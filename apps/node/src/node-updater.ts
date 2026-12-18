@@ -1,4 +1,5 @@
 import {nodeUpdateHttp, type NodeUpdateEvent} from '@nano/product-contracts/im-settings-http';
+import { verifyLanIdentity } from './lan-identity.js';
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { spawn } from 'node:child_process';
 import { open, readFile, rm } from 'node:fs/promises';
@@ -26,11 +27,13 @@ export async function validLease(lease: UpdateLease): Promise<boolean> {
   return Date.now() - lease.heartbeat < 15000 && await processBirth(lease.worker_pid) === lease.worker_birth;
 }
 /** Send only the authenticated operation protocol, never a caller-supplied package URL. */
-export async function reportUpdate(config: Pick<NodeConfigurationFile,"node" | "im_service">, operation: string, event: NodeUpdateEvent): Promise<NodeUpdateReport> {
+export async function reportUpdate(config: Pick<NodeConfigurationFile,"node" | "im_service">, operation: string, event: NodeUpdateEvent, authorize?: () => Promise<AbortSignal>): Promise<NodeUpdateReport> {
   const request = nodeUpdateHttp.report.request({body:{node_id:config.node.node_id,operation_id:operation,...event}});
+  const signal = authorize && await authorize();
+  if (!authorize) await verifyLanIdentity(config.im_service);
   const response = await fetchImHttp(new URL(request.path, config.im_service.url), {
     ...request.init, headers:{...request.init.headers,Authorization: `Bearer ${config.im_service.token}`},
-    signal: AbortSignal.timeout(10000),
+    ...(config.im_service.lan_im_id ? {redirect:'error'} : {}), signal: AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]),
   });
   if (!response.ok) throw new Error(`Update report rejected (${response.status})`);
   return request.decode(await response.json());
@@ -44,11 +47,13 @@ export class NodeUpdater {
   private handled = '';
   private closed = false;
   constructor(private readonly config: NodeConfiguration, private readonly hooks: {
+    authorize?: () => Promise<AbortSignal>;
     prepare(operationId: string): Promise<boolean>; resume(operationId: string): Promise<void>; onError?(error: unknown): void;
   }) {}
   /** Start recovery and barrier lease monitoring without authorizing new work. */
   async start(): Promise<void> {
-    await this.tick();
+    if (this.hooks.authorize) await this.tick().catch(error => this.hooks.onError?.(error));
+    else await this.tick();
     this.timer = setInterval(() => { void this.tick().catch(error => this.hooks.onError?.(error)); }, 500);
     this.timer.unref();
   }
@@ -84,7 +89,7 @@ export class NodeUpdater {
         if (this.handled === marker) return;
         await this.release(lease.operation_id);
         if (!nodeUpdateTerminal(lease.state)) await reportUpdate(this.config.value, lease.operation_id,
-          {action:'terminal',state: ['switching', 'verifying', 'rolling_back'].includes(lease.state) ? 'recovery_required' : 'interrupted', resumed: true, error_code: 'worker_lost'});
+          {action:'terminal',state: ['switching', 'verifying', 'rolling_back'].includes(lease.state) ? 'recovery_required' : 'interrupted', resumed: true, error_code: 'worker_lost'}, this.hooks.authorize);
         this.handled = marker;
         return;
       }

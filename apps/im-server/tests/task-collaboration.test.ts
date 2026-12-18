@@ -47,8 +47,9 @@ describe('conversation task collaboration',()=>{
     expect(messages).toHaveLength(1);
     expect(messages[0].sender_type).toBe('system');
     expect(messages[0].content).not.toContain('(u1)');
-    expect(ctx.messaging.mentionedAgents('chat',messages[0].content)).toEqual(['a']);
-    expect(messages[0].content.match(/<mention/g)).toHaveLength(1);
+    expect(ctx.messaging.mentionedAgents('chat',messages[0].content)).toEqual([]);
+    expect(messages[0].content).not.toContain('<mention');
+    expect(JSON.parse(messages[0].system_notice_json)).toMatchObject({status:'todo',mentioned_user_ids:[]});
     expect(all(db,'SELECT * FROM relay_tasks')).toHaveLength(1);
     expect(one(db,'SELECT status FROM relay_tasks')?.status).toBe('queued');
     expect(()=>s.execute(human,'apply',{graph_id:g.graph_id,base_revision:1,request_key:'bad',change_note:'',operations:[{op:'set_assignee',node_id:'n1',assignee:{type:'user',id:'u2'}}]})).toThrow();
@@ -121,7 +122,7 @@ describe('conversation task collaboration',()=>{
     expect(s.execute(human,'list',{statuses:'done',assignee_type:'user',assignee_id:'u1'})).toMatchObject({items:[],total:0});
   });
 
-  it('creates single-card roots by default, upgrades in place to goal graphs, routes proposed approvals by dependency, stamps doing_wake, and aggregates focus & nodes',()=>{
+  it('creates single-card roots by default, upgrades in place to goal graphs, routes proposed approvals by dependency, omits doing_wake, and aggregates focus & nodes',()=>{
     const {db,ctx,service:s}=setup();
     // 1. Single-card root (mode defaults to none) with proposed status -> approve lands in doing for unblocked Agent assignee.
     const card=s.execute(agent,'create',{
@@ -135,8 +136,9 @@ describe('conversation task collaboration',()=>{
     });
     expect(approvedSingle.status).toBe('doing');
     const snapshotAfterSingle=s.executionSnapshot(agent,'chat').items.find((item:any)=>item.graph_id===card.graph_id);
+    expect(snapshotAfterSingle).not.toHaveProperty('doing_wake');
     expect(snapshotAfterSingle).toMatchObject({
-      status:'doing',doing_wake:{revision:2,assignee_id:'a',actor:{type:'user',id:'u1'}},
+      status:'doing',
       root_node_id:'n1',root_title:'调研自媒体 Bot 平台限制',
     });
 

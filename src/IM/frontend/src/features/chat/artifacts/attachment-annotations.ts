@@ -1,0 +1,724 @@
+import type { AttachmentAnnotationAnchor, AttachmentAnnotationRef } from "@nano/product-contracts";
+
+import { desktopScopedKey } from "../../../desktop/desktop-context";
+import type { Message } from "../chat-types";
+import { registerComposerCleanupHooks } from "../components/composer-draft-store";
+import type { ArtifactKind } from "./artifact-types";
+
+/** One individual posted annotation entry expanded from either a single-annotation or batched message. */
+export interface AnnotationEntry {
+  /** Stable UI key (`msg.id` for single-annotation messages, `${msg.id}#${idx}` for batch items). */
+  id: string;
+  messageId: string;
+  sender: Message["sender"];
+  created_at: string;
+  content: string;
+  anchor: AttachmentAnnotationAnchor;
+  annotation: AttachmentAnnotationRef;
+}
+
+function normalizeComparableAttachmentUrl(raw: string): string {
+  const trimmed = raw.trim();
+  try {
+    const parsed = new URL(trimmed, "http://placeholder.local");
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** Expand single and batched annotation messages into flat per-spot entries for the Artifact Panel. */
+export function expandAttachmentAnnotations(
+  messages: readonly Message[],
+  attachmentUrl?: string,
+): AnnotationEntry[] {
+  const targetNorm = attachmentUrl ? normalizeComparableAttachmentUrl(attachmentUrl) : null;
+  const matches = (url: string) =>
+    !targetNorm || url === attachmentUrl || normalizeComparableAttachmentUrl(url) === targetNorm;
+
+  const entries: AnnotationEntry[] = [];
+  for (const msg of messages) {
+    if (msg.attachment_annotation?.anchor && matches(msg.attachment_annotation.attachment_url)) {
+      entries.push({
+        id: msg.id,
+        messageId: msg.id,
+        sender: msg.sender,
+        created_at: msg.created_at,
+        content: msg.content,
+        anchor: msg.attachment_annotation.anchor,
+        annotation: msg.attachment_annotation,
+      });
+    }
+    if (msg.attachment_annotations?.length) {
+      msg.attachment_annotations.forEach((item, idx) => {
+        if (!item.anchor || !matches(item.attachment_url)) return;
+        entries.push({
+          id: `${msg.id}#${idx}`,
+          messageId: msg.id,
+          sender: msg.sender,
+          created_at: msg.created_at,
+          content: item.comment,
+          anchor: item.anchor,
+          annotation: item,
+        });
+      });
+    }
+  }
+  return entries;
+}
+
+export interface QueuedDraftAnnotation {
+  id: string;
+  anchor: AttachmentAnnotationAnchor;
+  content: string;
+}
+
+const DRAFT_STORAGE_PREFIX = "crewden:annotation-drafts:v2::";
+const LEGACY_DRAFT_STORAGE_KEY = "crewden:annotation-drafts:v1";
+const MAX_STORED_ATTACHMENTS = 50;
+const MAX_DRAFTS_PER_ATTACHMENT = 50;
+
+// Keyed by scoped bucket (`desktopScopedKey(prefix + userId)`) → attachment storageKey → drafts.
+const inMemoryDraftFallback = new Map<string, Map<string, QueuedDraftAnnotation[]>>();
+
+function draftBucketKey(userId: string): string {
+  return desktopScopedKey(`${DRAFT_STORAGE_PREFIX}${userId}`);
+}
+
+function readAllStoredDrafts(bucketKey: string): Record<string, QueuedDraftAnnotation[]> {
+  if (typeof window !== "undefined") {
+    try {
+      const raw = window.localStorage.getItem(bucketKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const out: Record<string, QueuedDraftAnnotation[]> = {};
+          for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+            if (!Array.isArray(v)) continue;
+            const valid = v.filter(
+              (item): item is QueuedDraftAnnotation =>
+                Boolean(item) &&
+                typeof item === "object" &&
+                typeof (item as QueuedDraftAnnotation).id === "string" &&
+                typeof (item as QueuedDraftAnnotation).content === "string" &&
+                Boolean((item as QueuedDraftAnnotation).anchor) &&
+                typeof (item as QueuedDraftAnnotation).anchor.kind === "string",
+            );
+            if (valid.length > 0) out[k] = valid.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+          }
+          return out;
+        }
+      }
+    } catch {
+      // Fall back to in-memory store when localStorage is unavailable or corrupted.
+    }
+  }
+  const fallbackBucket = inMemoryDraftFallback.get(bucketKey);
+  const fallback: Record<string, QueuedDraftAnnotation[]> = {};
+  if (fallbackBucket) {
+    for (const [k, v] of fallbackBucket.entries()) {
+      if (v.length > 0) fallback[k] = v;
+    }
+  }
+  return fallback;
+}
+
+function writeAllStoredDrafts(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): void {
+  const keys = Object.keys(all);
+  const trimmed: Record<string, QueuedDraftAnnotation[]> = {};
+  for (const key of keys.slice(-MAX_STORED_ATTACHMENTS)) {
+    const list = all[key];
+    if (list && list.length > 0) {
+      trimmed[key] = list.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+    }
+  }
+  if (Object.keys(trimmed).length === 0) {
+    inMemoryDraftFallback.delete(bucketKey);
+  } else {
+    const bucket = new Map<string, QueuedDraftAnnotation[]>();
+    for (const [k, v] of Object.entries(trimmed)) {
+      bucket.set(k, v);
+    }
+    inMemoryDraftFallback.set(bucketKey, bucket);
+  }
+  if (typeof window !== "undefined") {
+    try {
+      if (Object.keys(trimmed).length === 0) {
+        window.localStorage.removeItem(bucketKey);
+      } else {
+        window.localStorage.setItem(bucketKey, JSON.stringify(trimmed));
+      }
+    } catch {
+      // Ignore quota / private-mode storage errors; in-memory fallback stays active.
+    }
+  }
+}
+
+/** Load persisted queued draft annotations for one attachment scoped to the signed-in user & origin. */
+export function loadQueuedDrafts(
+  storageKey: string | null,
+  userId?: string | null,
+): QueuedDraftAnnotation[] {
+  if (!storageKey || !userId) return [];
+  const all = readAllStoredDrafts(draftBucketKey(userId));
+  return all[storageKey] ?? [];
+}
+
+/** Persist the queued draft list for one attachment scoped to the signed-in user & origin. */
+export function saveQueuedDrafts(
+  storageKey: string | null,
+  drafts: readonly QueuedDraftAnnotation[],
+  userId?: string | null,
+): void {
+  if (!storageKey || !userId) return;
+  const bucketKey = draftBucketKey(userId);
+  const all = readAllStoredDrafts(bucketKey);
+  if (drafts.length === 0) {
+    delete all[storageKey];
+  } else {
+    all[storageKey] = [...drafts].slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+  }
+  writeAllStoredDrafts(bucketKey, all);
+}
+
+/** Remove all queued annotation drafts for a revoked conversation belonging to `userId`. */
+export function clearQueuedDraftsForConversation(
+  userId: string | null | undefined,
+  conversationId: string,
+): void {
+  if (!userId || !conversationId) return;
+  const bucketKey = draftBucketKey(userId);
+  const prefix = `${conversationId}:`;
+  const all = readAllStoredDrafts(bucketKey);
+  let mutated = false;
+  for (const key of Object.keys(all)) {
+    if (key.startsWith(prefix)) {
+      delete all[key];
+      mutated = true;
+    }
+  }
+  if (mutated) writeAllStoredDrafts(bucketKey, all);
+}
+
+/** Purge persisted and in-memory annotation drafts for one user (or all users when omitted). */
+export function clearQueuedDraftsForUser(userId?: string | null): void {
+  if (userId) {
+    const bucketKey = draftBucketKey(userId);
+    inMemoryDraftFallback.delete(bucketKey);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.removeItem(bucketKey);
+        window.localStorage.removeItem(LEGACY_DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    return;
+  }
+  inMemoryDraftFallback.clear();
+  if (typeof window !== "undefined") {
+    try {
+      const toRemove: string[] = [LEGACY_DRAFT_STORAGE_KEY];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const key = window.localStorage.key(i);
+        if (key && key.includes(DRAFT_STORAGE_PREFIX)) toRemove.push(key);
+      }
+      for (const key of toRemove) window.localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
+registerComposerCleanupHooks({
+  onReset: () => clearQueuedDraftsForUser(),
+  onForgetUser: (userId) => clearQueuedDraftsForUser(userId),
+  onForgetConversation: (userId, conversationId) => clearQueuedDraftsForConversation(userId, conversationId),
+});
+
+/** Format a non-negative playback timestamp in seconds as `MM:SS` or `H:MM:SS`. */
+export function formatMediaTimestamp(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+// Matches MAX_ANNOTATION_QUOTE_LENGTH in @nano/product-contracts.
+const MAX_ANCHOR_QUOTE_LENGTH = 400;
+
+/** Return whether an artifact kind/mode supports one of the 7 anchored annotation kinds. */
+export function isAnnotatableArtifactKind(kind: ArtifactKind, _viewMode: "rich" | "raw"): boolean {
+  return (
+    kind === "code" ||
+    kind === "diff" ||
+    kind === "json" ||
+    kind === "markdown" ||
+    kind === "csv" ||
+    kind === "html" ||
+    kind === "image" ||
+    kind === "svg" ||
+    kind === "pdf" ||
+    kind === "video" ||
+    kind === "audio"
+  );
+}
+
+/** Build a deterministic heading slug for Markdown section anchors. */
+export function slugifyMarkdownHeading(text: string): string {
+  const slug = text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]+/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return slug || "section";
+}
+
+function clampQuote(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/\r\n?/g, "\n").trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > MAX_ANCHOR_QUOTE_LENGTH
+    ? cleaned.slice(0, MAX_ANCHOR_QUOTE_LENGTH).trimEnd()
+    : cleaned;
+}
+
+/** Format a localized compact label for an attachment annotation anchor badge. */
+export function formatAnchorBadgeLabel(anchor: AttachmentAnnotationAnchor, zh: boolean): string {
+  switch (anchor.kind) {
+    case "lines":
+      return anchor.start === anchor.end ? `L${anchor.start}` : `L${anchor.start}–${anchor.end}`;
+    case "md-section":
+      return `§ ${anchor.heading_title}`;
+    case "csv-rows":
+      return anchor.start === anchor.end
+        ? `Row ${anchor.start}`
+        : `Rows ${anchor.start}–${anchor.end}`;
+    case "html-region":
+      return zh ? "框选区域" : "Selected region";
+    case "image-region":
+      if (anchor.w > 0 && anchor.h > 0) {
+        return zh ? "图片区域" : "Image region";
+      }
+      return zh ? "图片标点" : "Image pin";
+    case "pdf-page":
+      return zh ? `第 ${anchor.page} 页` : `p.${anchor.page}`;
+    case "media-timestamp":
+      return formatMediaTimestamp(anchor.time_sec);
+  }
+}
+
+/** Return the optional quoted snippet carried on an anchor. */
+export function anchorQuoteText(anchor: AttachmentAnnotationAnchor): string | undefined {
+  if (
+    anchor.kind === "lines" ||
+    anchor.kind === "md-section" ||
+    anchor.kind === "csv-rows" ||
+    anchor.kind === "html-region" ||
+    anchor.kind === "image-region" ||
+    anchor.kind === "pdf-page"
+  ) {
+    return anchor.quote?.trim() || undefined;
+  }
+  return undefined;
+}
+
+/** Numeric sort key ordering annotations by document/media position rather than raw message time. */
+export function anchorSortKey(
+  anchor: AttachmentAnnotationAnchor,
+  headingOrder?: ReadonlyMap<string, number>,
+): number {
+  switch (anchor.kind) {
+    case "lines":
+      return anchor.start * 10000 + anchor.end;
+    case "csv-rows":
+      return anchor.start * 10000 + anchor.end;
+    case "pdf-page":
+      return anchor.page * 10000;
+    case "media-timestamp":
+      return Math.round(anchor.time_sec * 1000);
+    case "html-region": {
+      const ny = Math.round((anchor.y / Math.max(1, anchor.viewport_height)) * 1000);
+      const nx = Math.round((anchor.x / Math.max(1, anchor.viewport_width)) * 1000);
+      return ny * 10000 + nx;
+    }
+    case "image-region": {
+      const ny = Math.round(anchor.y * 1000);
+      const nx = Math.round(anchor.x * 1000);
+      return ny * 10000 + nx;
+    }
+    case "md-section": {
+      const idx = headingOrder?.get(anchor.heading_id);
+      return idx !== undefined ? idx : Number.MAX_SAFE_INTEGER;
+    }
+  }
+}
+
+/** Sort expanded annotation entries by anchor location (falling back to creation timestamp). */
+export function sortAnnotationEntries(
+  entries: readonly AnnotationEntry[],
+  headingOrder?: ReadonlyMap<string, number>,
+): AnnotationEntry[] {
+  return [...entries].sort((a, b) => {
+    const keyA = anchorSortKey(a.anchor, headingOrder);
+    const keyB = anchorSortKey(b.anchor, headingOrder);
+    if (keyA !== keyB) return keyA - keyB;
+    const ta = Date.parse(a.created_at ?? "");
+    const tb = Date.parse(b.created_at ?? "");
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/** Sort attachment annotations by anchor location (falling back to creation timestamp). */
+export function sortAttachmentAnnotations(
+  items: readonly Message[],
+  headingOrder?: ReadonlyMap<string, number>,
+): Message[] {
+  return [...items].sort((a, b) => {
+    const anchorA = a.attachment_annotation?.anchor ?? a.attachment_annotations?.[0]?.anchor;
+    const anchorB = b.attachment_annotation?.anchor ?? b.attachment_annotations?.[0]?.anchor;
+    if (anchorA && anchorB) {
+      const keyA = anchorSortKey(anchorA, headingOrder);
+      const keyB = anchorSortKey(anchorB, headingOrder);
+      if (keyA !== keyB) return keyA - keyB;
+    }
+    const ta = Date.parse(a.created_at ?? "");
+    const tb = Date.parse(b.created_at ?? "");
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/** Check whether two anchors target the same visual spot (for grouping in-place comment cards). */
+export function anchorsOverlapSpot(
+  a: AttachmentAnnotationAnchor,
+  b: AttachmentAnnotationAnchor,
+): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "lines": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "lines" }>;
+      return a.start <= bb.end && bb.start <= a.end;
+    }
+    case "csv-rows": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "csv-rows" }>;
+      return a.start <= bb.end && bb.start <= a.end;
+    }
+    case "md-section": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "md-section" }>;
+      if (a.quote && bb.quote) {
+        return a.heading_id === bb.heading_id && a.quote.trim() === bb.quote.trim();
+      }
+      return a.heading_id === bb.heading_id;
+    }
+    case "pdf-page": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }>;
+      return a.page === bb.page;
+    }
+    case "html-region": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "html-region" }>;
+      return (
+        Math.abs(a.x - bb.x) <= 6 &&
+        Math.abs(a.y - bb.y) <= 6 &&
+        Math.abs(a.w - bb.w) <= 6 &&
+        Math.abs(a.h - bb.h) <= 6
+      );
+    }
+    case "image-region": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "image-region" }>;
+      return (
+        Math.abs(a.x - bb.x) <= 0.015 &&
+        Math.abs(a.y - bb.y) <= 0.015 &&
+        Math.abs(a.w - bb.w) <= 0.015 &&
+        Math.abs(a.h - bb.h) <= 0.015
+      );
+    }
+    case "media-timestamp": {
+      const bb = b as Extract<AttachmentAnnotationAnchor, { kind: "media-timestamp" }>;
+      return Math.abs(a.time_sec - bb.time_sec) < 0.5;
+    }
+  }
+}
+
+function elementForNode(node: Node | null): HTMLElement | null {
+  if (!node) return null;
+  if (node.nodeType === Node.ELEMENT_NODE) return node as HTMLElement;
+  return node.parentElement;
+}
+
+/** Capture a `lines` anchor from an active text selection inside a CodeLinesTable or DiffLinesTable. */
+export function captureCodeLineAnchor(
+  container: HTMLElement | null,
+  selection: Selection | null,
+): Extract<AttachmentAnnotationAnchor, { kind: "lines" }> | null {
+  if (!container || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  const startEl = elementForNode(range.startContainer);
+  const endEl = elementForNode(range.endContainer);
+  if (!startEl || !endEl || !container.contains(startEl) || !container.contains(endEl)) return null;
+
+  const startRow = startEl.closest<HTMLElement>("tr[data-anchor-line]");
+  const endRow = endEl.closest<HTMLElement>("tr[data-anchor-line]");
+  if (!startRow || !endRow) return null;
+
+  const a = Number.parseInt(startRow.dataset.anchorLine ?? "", 10);
+  const b = Number.parseInt(endRow.dataset.anchorLine ?? "", 10);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 1 || b < 1) return null;
+
+  const quote = clampQuote(selection.toString());
+  return {
+    kind: "lines",
+    start: Math.min(a, b),
+    end: Math.max(a, b),
+    ...(quote ? { quote } : {}),
+  };
+}
+
+/** Capture a `csv-rows` anchor from an active text selection inside a CSV/TSV preview table. */
+export function captureCsvRowAnchor(
+  container: HTMLElement | null,
+  selection: Selection | null,
+): Extract<AttachmentAnnotationAnchor, { kind: "csv-rows" }> | null {
+  if (!container || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  const startEl = elementForNode(range.startContainer);
+  const endEl = elementForNode(range.endContainer);
+  if (!startEl || !endEl || !container.contains(startEl) || !container.contains(endEl)) return null;
+
+  const startRow = startEl.closest<HTMLElement>("tr[data-anchor-row]");
+  const endRow = endEl.closest<HTMLElement>("tr[data-anchor-row]");
+  if (!startRow || !endRow) return null;
+
+  const a = Number.parseInt(startRow.dataset.anchorRow ?? "", 10);
+  const b = Number.parseInt(endRow.dataset.anchorRow ?? "", 10);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 1 || b < 1) return null;
+
+  const quote = clampQuote(selection.toString());
+  return {
+    kind: "csv-rows",
+    start: Math.min(a, b),
+    end: Math.max(a, b),
+    ...(quote ? { quote } : {}),
+  };
+}
+
+/** Capture a `md-section` anchor from an active text selection inside MarkdownArtifactView. */
+export function captureMarkdownSectionAnchor(
+  container: HTMLElement | null,
+  selection: Selection | null,
+  fallbackTitle: string,
+): Extract<AttachmentAnnotationAnchor, { kind: "md-section" }> | null {
+  if (!container || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  const startEl = elementForNode(range.startContainer);
+  const endEl = elementForNode(range.endContainer);
+  if (!startEl || !endEl || !container.contains(startEl) || !container.contains(endEl)) return null;
+
+  const mdRoot = startEl.closest<HTMLElement>('[data-anchor-md-root="true"]');
+  if (!mdRoot || !mdRoot.contains(endEl)) return null;
+
+  const quote = clampQuote(selection.toString());
+  if (!quote) return null;
+
+  // Walk headings in document order to find the last heading at or preceding the selection start.
+  const headings = Array.from(mdRoot.querySelectorAll<HTMLElement>("[data-anchor-heading-id]"));
+  let nearest: HTMLElement | null = startEl.closest<HTMLElement>("[data-anchor-heading-id]");
+  if (!nearest) {
+    for (const heading of headings) {
+      const pos = heading.compareDocumentPosition(startEl);
+      if (pos === 0 || (pos & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 || (pos & Node.DOCUMENT_POSITION_CONTAINED_BY) !== 0) {
+        nearest = heading;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const headingId = nearest?.dataset.anchorHeadingId || "document-top";
+  const headingTitle = nearest?.dataset.anchorHeadingTitle || fallbackTitle;
+  return {
+    kind: "md-section",
+    heading_id: headingId,
+    heading_title: headingTitle,
+    quote,
+  };
+}
+
+/** Capture a `pdf-page` anchor from an active text selection inside PdfArtifactView's selectable TextLayer. */
+export function capturePdfPageAnchor(
+  container: HTMLElement | null,
+  selection: Selection | null,
+): Extract<AttachmentAnnotationAnchor, { kind: "pdf-page" }> | null {
+  if (!container || !selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  const startEl = elementForNode(range.startContainer);
+  const endEl = elementForNode(range.endContainer);
+  if (!startEl || !endEl || !container.contains(startEl) || !container.contains(endEl)) return null;
+
+  const startPage = startEl.closest<HTMLElement>("[data-pdf-page]");
+  if (!startPage) return null;
+  const page = Number.parseInt(startPage.dataset.pdfPage ?? "", 10);
+  if (!Number.isFinite(page) || page < 1) return null;
+
+  const quote = clampQuote(selection.toString());
+  if (!quote) return null;
+  return {
+    kind: "pdf-page",
+    page,
+    quote,
+  };
+}
+
+export interface PersistentQuoteTarget {
+  id: string;
+  anchor: AttachmentAnnotationAnchor;
+  quote: string;
+  variant: "posted" | "draft";
+}
+
+/**
+ * Apply persistent clickable `<mark>` highlights for quoted passages inside a DOM subtree.
+ *
+ * Returns a cleanup callback that restores every wrapped text node and normalizes its parent
+ * so React reconciliation and subsequent updates never observe orphaned nodes.
+ */
+export function applyPersistentTextHighlights(
+  root: HTMLElement | null,
+  targets: readonly PersistentQuoteTarget[],
+  onClickTarget: (anchor: AttachmentAnnotationAnchor, rect: DOMRect) => void,
+): () => void {
+  if (!root || targets.length === 0 || typeof document === "undefined") {
+    return () => {};
+  }
+
+  const createdMarks: HTMLElement[] = [];
+  const unwrap = () => {
+    for (let i = createdMarks.length - 1; i >= 0; i -= 1) {
+      const mark = createdMarks[i]!;
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      while (mark.firstChild) {
+        parent.insertBefore(mark.firstChild, mark);
+      }
+      parent.removeChild(mark);
+      parent.normalize();
+    }
+    createdMarks.length = 0;
+  };
+
+  const collectTextNodes = (): Text[] => {
+    const out: Text[] = [];
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    let node: Node | null;
+    while ((node = tw.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (parent.closest("[data-artifact-doc-highlight]")) continue;
+      const tag = parent.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "BUTTON") continue;
+      if ((node.nodeValue ?? "").trim().length === 0) continue;
+      out.push(node as Text);
+    }
+    return out;
+  };
+
+  for (const target of targets) {
+    const needle = target.quote.trim();
+    if (needle.length < 2) continue;
+    const lowerNeedle = needle.toLowerCase();
+    const nodes = collectTextNodes();
+
+    // Fast path: match inside a single text node first.
+    let matched = false;
+    for (const textNode of nodes) {
+      const hay = textNode.nodeValue ?? "";
+      const idx = hay.toLowerCase().indexOf(lowerNeedle);
+      if (idx === -1) continue;
+      try {
+        const range = document.createRange();
+        range.setStart(textNode, idx);
+        range.setEnd(textNode, idx + needle.length);
+        const mark = document.createElement("mark");
+        mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
+        mark.dataset.artifactDocHighlight = target.variant;
+        mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
+        mark.setAttribute("role", "button");
+        mark.setAttribute("tabindex", "0");
+        mark.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          onClickTarget(target.anchor, mark.getBoundingClientRect());
+        });
+        mark.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            onClickTarget(target.anchor, mark.getBoundingClientRect());
+          }
+        });
+        range.surroundContents(mark);
+        createdMarks.push(mark);
+        matched = true;
+        break;
+      } catch {
+        // Ignore non-wrappable range edges.
+      }
+    }
+
+    // Fallback: match the first meaningful phrase (up to 48 chars) if selection crossed inline tags.
+    if (!matched && needle.length > 16) {
+      const prefix = needle.split(/\r?\n/)[0]?.trim().slice(0, 48).trim() ?? "";
+      if (prefix.length >= 4) {
+        const lowerPrefix = prefix.toLowerCase();
+        for (const textNode of nodes) {
+          const hay = textNode.nodeValue ?? "";
+          const idx = hay.toLowerCase().indexOf(lowerPrefix);
+          if (idx === -1) continue;
+          try {
+            const range = document.createRange();
+            range.setStart(textNode, idx);
+            range.setEnd(textNode, idx + prefix.length);
+            const mark = document.createElement("mark");
+            mark.className = `artifact-doc-highlight artifact-doc-highlight--${target.variant}`;
+            mark.dataset.artifactDocHighlight = target.variant;
+            mark.dataset.testid = `artifact-doc-highlight-${target.variant}`;
+            mark.setAttribute("role", "button");
+            mark.setAttribute("tabindex", "0");
+            mark.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              onClickTarget(target.anchor, mark.getBoundingClientRect());
+            });
+            range.surroundContents(mark);
+            createdMarks.push(mark);
+            break;
+          } catch {
+            // Ignore non-wrappable range edges.
+          }
+        }
+      }
+    }
+  }
+
+  return unwrap;
+}
+
+/** Scroll to and briefly flash an element inside the Artifact Panel. */
+export function flashAnchorElements(elements: HTMLElement[]): void {
+  if (elements.length === 0) return;
+  elements[0]?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  for (const el of elements) {
+    el.classList.remove("artifact-anchor--flash");
+    // Force reflow so consecutive jumps to the same anchor replay the flash.
+    void el.offsetWidth;
+    el.classList.add("artifact-anchor--flash");
+  }
+  window.setTimeout(() => {
+    for (const el of elements) {
+      el.classList.remove("artifact-anchor--flash");
+    }
+  }, 1900);
+}

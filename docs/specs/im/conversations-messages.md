@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-979
+> 对齐: feat-1006
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -552,6 +552,19 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 - **AND** 所有附件下载均返回 `X-Content-Type-Options: nosniff`；非光栅位图（含 `.svg`、`.html`）额外强制返回 `Content-Disposition: attachment`（含清理后的安全 ASCII 回退文件名与 RFC 5987 UTF-8 文件名）与 `Content-Security-Policy: default-src 'none'; sandbox`（不被全局响应头覆盖），且 Web 聊天消息、草稿预览、互动卡片与 Work 卡片均按光栅位图判定内联渲染；光栅位图返回 `Content-Disposition: inline` 以保留原始文件名与后缀。
 - **AND** Gateway 可经幂等会话附件接口（`POST/GET /im/v1/conversations/:id/attachments`，要求 `file=1`、`Idempotency-Key`、写权限与生命周期校验，独立 `file:` 键命名空间）为 Agent 上传和恢复通用文件附件。
 
+#### Scenario: HTML 附件专用沙箱预览鉴权与边界
+- **GIVEN** 会话中存在 `.html`、`.htm` 或 MIME 类型为 `text/html` 的已上传附件（排除 `.svg`、`.svgz`、`.xhtml`、`.mhtml` 与 `image/svg+xml`、`application/xhtml+xml`）
+- **WHEN** 具备当前会话读取资格的有效真人登录成员请求 `GET /im/v1/conversations/:id/attachments/:resource_id/html-preview-url`，再通过返回的短时单附件预览地址加载 `GET .../html-preview`
+- **THEN** `html-preview-url` 仅接受有效真人会话（拒绝 Gateway 机器凭据、未登录或无会话读取资格者），校验格式（非 HTML 返回 `415`）与 10 MiB 预览上限（超出返回 `413`），签发绑定 `(conversation_id, resource_id, sub, sid, epoch)` 且 120 秒有效的短时单附件预览令牌（不暴露用户登录 access token）
+- **AND** `html-preview` 验签失败、过期或路径不匹配时统一返回 `401` 并带 `Cache-Control: private, no-store`；验签通过后仍实时核验当前登录会话有效性与会话读取资格（登出、改密、撤销会话、停用账号或失去会话资格后立即失效），返回 `Content-Disposition: inline`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: SAMEORIGIN` 与独立沙箱策略 `Content-Security-Policy`（含 `default-src 'none'`、`sandbox allow-scripts`、允许内联与 HTTPS 静态脚本/样式/字体/图片/媒体、禁止 `connect-src`/`object-src`/`base-uri`/`form-action`/`worker-src`、`frame-ancestors 'self'`，且不附带通配 CORS 头）
+- **AND** 原有附件下载端点继续返回未修改原字节、`Content-Disposition: attachment` 与 `Content-Security-Policy: default-src 'none'; sandbox`
+
+#### Scenario: 受保护视频附件短时令牌签发与 HTTP Range 流式播放
+- **GIVEN** 会话中存在受支持的可播放视频附件（`.mp4`、`.m4v`、`.mov`、`.webm`、`.ogv`、`.3gp` 或对应白名单 `video/*` MIME，排除 `.html`/`.htm`/`.svg`/`.svgz`/`.xhtml`/`.mhtml` 及仅下载容器如 `.mkv`/`.avi`）
+- **WHEN** 具备当前会话读取资格的有效真人登录成员请求 `GET /im/v1/conversations/:id/attachments/:resource_id/video-stream-url`，再使用返回的短时单附件地址发起 `GET` 或 `HEAD` 请求（含 HTTP `Range` / `If-Range`）
+- **THEN** `video-stream-url` 仅接受有效真人会话（拒绝 Gateway 凭据、未登录或无会话读取资格者），校验格式（非受支持视频返回 `415`），签发与 HTML 预览域隔离的 HMAC-SHA256 `media_token`（绑定 `(conversation_id, resource_id, sub, sid, epoch)`，15 分钟有效）
+- **AND** `video-stream` 对缺失、无效、过期或路径不匹配的令牌返回 `401`，验签通过后实时核验当前登录会话有效性与会话读权限（登出、改密、停用账号或失去会话资格后立即失效），支持 `GET`/`HEAD`、`Accept-Ranges: bytes`、`ETag`/`If-Range`、`206 Partial Content` 与 `416 Range Not Satisfiable`，全响应携带 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 `Content-Security-Policy: default-src 'none'; sandbox`（正常流式响应额外带 `Content-Disposition: inline` 及白名单 `video/*` 类型），原有附件下载端点继续保持 `Content-Disposition: attachment` 与未修改原字节
+
 #### Scenario: 支持的图片编码与声明不一致
 - **GIVEN** 上传请求声明为现有支持的光栅图片类型（PNG/JPEG/GIF/WebP），内容具有受支持的图片签名
 - **WHEN** 实际图片编码与声明类型不一致
@@ -774,6 +787,7 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 #### Scenario: 目标不可写或已有草稿
 - **WHEN** 用户采用时目标不可写、失效，或已有不同未发送内容
 - **THEN** 无权限时保留编辑并说明原因；已有草稿时可取消或明确替换，不能静默覆盖或混合旧附件；替换后仍未发送。
+- **AND** Web 和共享前端的桌面端使用应用内确认，关闭或取消保留草稿及附件。确认期间目标内容、账号或权限改变时不得覆盖新内容。
 
 #### Scenario: 与明确请求区分
 - **WHEN** 用户点击 SendToChat 等明确提交请求的动作
@@ -896,6 +910,11 @@ IM SHALL 以运营者配置的服务凭据处理活跃账号主动提交的文�
 - **WHEN** 调用者没有当前会话的读取权限，或请求的标识数量超过上限
 - **THEN** 整个请求被拒绝，不返回任何消息或其他会话的信息
 
+#### Scenario: 按需核对文字作者身份
+
+- **WHEN** 支持作者身份的桌面客户端使用 x-crewden-history-author 头值 1 核对已读文字
+- **THEN** 仅对可见且身份可确定的消息返回公开作者的稳定用户标识和类型。外部未映射署名不冒用本地身份。未声明支持时保持原有响应字段。
+
 ### Requirement: 按当前查看者源会话读权限批量解析站内消息引用预览
 
 IM 服务端 SHALL 提供只读批量解析接口 `POST /im/v1/messages/previews`（仅限有效人类登录会话调用），依据当前查看者对各源会话的实时读权限返回被引用消息的结构化预览或受限降级状态，不复制源消息正文或受保护附件，也不向无权查看者泄露任何源会话或源消息信息；同时在生成 `last_message_preview` 执行长度截断前将正文中的当前 IM 裸消息链接净化为紧凑占位标记，避免会话列表暴露截断后的残缺 URL。
@@ -926,3 +945,91 @@ IM 服务端 SHALL 提供只读批量解析接口 `POST /im/v1/messages/previews
 - **GIVEN** 用户向包含 PA 或 Global Agent 的会话发送包含附言与站内消息链接的转发消息
 - **WHEN** Agent 接收该消息并尝试沿源会话与消息定位读取原文
 - **THEN** Agent 具备源会话读权限时可沿既有消息读取接口获取原文及上下文；不具备源会话读权限时仍被服务端拒绝，不借转发或消息链接获得源消息内容或附件访问权
+
+### Requirement: 系统动态可定位但不接受消息回复
+
+#### Scenario: 读取原系统动态
+- **WHEN** 从有权访问的记录请求查看原系统消息
+- **THEN** 可定位所属聊天或话题中的目标。已删除或失权时明确提示，不展示受限内容。
+
+#### Scenario: 尝试回复
+- **WHEN** 用户或 Agent 尝试引用系统消息或用它作话题根
+- **THEN** 不允许。仍能在原聊天或既有话题正常发言，已有系统操作入口保持。
+
+### Requirement: 实时流事件同步在游标超前、流式增量重放与轻量改名时保持幂等与连贯
+
+IM 服务端与客户端在 `/im/ws/user` 上执行游标恢复与事件投递时，须保证游标异常可自愈、流式增量可幂等合并，且纯标题修改不触发成员权限重构。
+
+#### Scenario: 客户端游标超前于事件存储时下发 `cursor_ahead_of_event_store`
+- **GIVEN** 客户端发送 `resume(after_event_id)` 且 `after_event_id` 大于服务端 `conversation_events` 的 `MAX(event_id)`
+- **WHEN** 服务端执行 `replay`
+- **THEN** 服务端立即下发 `op: "resync_required", reason: "cursor_ahead_of_event_store"` 并将连接游标对齐至当前 `MAX(event_id)`，客户端经 `/im/v1/sync` 重置游标后继续正常消费后续实时事件
+
+#### Scenario: `message.delta` 携带追加前字符偏移以支持重连与快照幂等合并
+- **GIVEN** 一条 `running` Agent 消息在服务端追加文本增量
+- **WHEN** 服务端持久化并广播 `message.delta`
+- **THEN** 事件携带追加前正文的 UTF-16 字符偏移 `offset`；客户端在 REST 快照已覆盖该区间或消息已进入 `completed`/`failed` 终态时幂等跳过，部分重叠时仅追加未覆盖尾部，不产生重复正文
+
+#### Scenario: 仅修改会话标题广播轻量 `conversation.updated`
+- **GIVEN** 成员通过 `PATCH /im/v1/conversations/:id` 仅修改 `title`（未改变 `visibility`）
+- **WHEN** 服务端更新成功并广播实时事件
+- **THEN** 服务端向该会话的全部合法读取者（成员与直聊观察者）广播 `conversation.updated`（含 `conversation_id` 与新 `title`）而非 `conversation.membership_changed`，在线浏览者就地刷新标题且不重建时间线；在 `PATCH /im/v1/conversations/:id` 中仅当提交 `visibility` 变更时继续广播 `conversation.membership_changed`
+
+### Requirement: 丢弃临时消息与撤销清理原子回滚未读计数并修复悬空已读水位线
+
+无论由 `message_discarded` 还是由协作范围收缩/移出群触发的空运行消息清理，服务端删除消息行时均须保持未读计数与 `last_read_message_id` 一致性。
+
+#### Scenario: 协作范围变更或移出群删除运行中空主消息后回滚未读计数
+- **GIVEN** 一条 `running` 空占位主消息在协作范围收缩或移出群时被 `cleanupRevokedConversationsInTx` 删除
+- **WHEN** 事务提交后查询其他成员的会话未读数
+- **THEN** `conversation_participants.unread_count` 准确回滚，不残留永久幽灵未读
+
+#### Scenario: 删除恰好被 `last_read_message_id` 引用的消息时不留下悬空水位线
+- **GIVEN** 某成员的 `conversation_participants.last_read_message_id` 或 `thread_follows.last_read_message_id` 恰好指向被丢弃的消息
+- **WHEN** 该消息被删除且后续客户端上报更早的消息为已读
+- **THEN** 删除事务同步将 `last_read_message_id` 回退至该时间线/话题内前一条存活消息（无前一条时为 `NULL`），后续旧消息 ID 不得让已读水位线倒退
+
+### Requirement: 非外部 1v1 单聊话题回复通知携带话题直达路由
+
+非外部 1v1 单聊与群聊在话题通知投影上保持一致，点击通知可直接打开对应话题栏。
+
+#### Scenario: 非外部 1v1 单聊话题回复生成带 `?thread=` 的 `notification_hint`
+- **GIVEN** 非外部 1v1 单聊内一条话题收到新回复
+- **WHEN** 服务端生成该事件的 `notification_hint`
+- **THEN** `notification_hint` 包含 `thread_root_message_id` 且 `target_route` 为 `/chat/<conversation_id>?thread=<thread_root_message_id>`
+
+### Requirement: 等待提示绑定当前私聊请求
+
+#### Scenario: 处理时间变长
+- **WHEN** 已确认读到本条消息的主执行仍在处理，长时间没有新进展，或明确报告正在恢复
+- **THEN** 发送者的原处理行提供简短说明。无 Work 权限的发送者在当前私聊也能按实际进展进入和退出久等，普通进展重新计算阈值。只有本条消息的有权查看者可从提示进入对应工作记录，不附带工具内容、模型明细和其他聊天信息。
+- **AND** 不因别的会话工作而改变本条提示。不再关联、失去可见性、收到对应回复、失败或结束时清除过期状态，不回退到旧消息。
+
+### Requirement: 内置默认贴纸消息仅限真人发送并同步支持引用、话题、fork、预览与搜索
+
+IM SHALL 支持来自内置官方默认贴纸目录的结构化贴纸消息（`sticker: { pack_id, sticker_id }`）。贴纸消息仅限真人用户身份在可写会话或话题中发送；Gateway 或 Agent 身份提交贴纸消息 MUST 被明确拒绝（403），未知贴纸或夹带正文/附件/卡片的非法贴纸请求 MUST 返回 422，相同幂等键提交不同贴纸 MUST 触发 409 冲突。已持久化的贴纸消息在历史分页（含摘要视图）、实时流、话题回复与摘要、引用回复、会话 fork、消息引用预览卡片与会话列表预览（含 `last_message_sticker` 与可读预览兜底，以及撤回 Agent 临时气泡后不清空前序贴纸预览）中保持完整；桌面已读历史复核对纯贴纸消息投影可读贴纸文本而不跳过条目；全文检索与字面回退检索均可按贴纸中英文名称或关键词命中并返回可读片段。
+
+#### Scenario: 真人发送合法官方贴纸并完整同步历史、引用、话题、预览与搜索
+- **GIVEN** 真人用户是可写单聊或群聊的成员
+- **WHEN** 用户在主时间线或群话题发送一枚官方目录中的默认贴纸（可携带 `reply_to_message_id`）
+- **THEN** IM 持久化该贴纸消息并实时推送给有权限的会话成员，历史读取（含摘要视图）、话题读取与摘要、fork 与消息引用预览卡片均保留 `sticker` 信息，桌面已读历史复核保留可读贴纸文本
+- **AND** 会话列表返回 `last_message_sticker` 与可读预览兜底（即使随后有 Agent 静默撤回临时气泡也不清空），全文检索与单字回退检索均可命中该贴纸消息并返回非空可读片段
+
+#### Scenario: 非真人发送贴纸、非法负载或幂等冲突被拒绝
+- **WHEN** Gateway 或 Agent 身份向消息接口提交 `sticker` 字段，或任意调用方提交不在内置目录中的 `sticker`、同时携带正文/附件的贴纸请求，或以同一 `Idempotency-Key` 提交另一枚不同贴纸
+- **THEN** 非真人贴纸提交返回 403 且不入库；非法目录 ID 或混合负载返回 422 且不入库；同幂等键不同贴纸返回 409
+
+### Requirement: 聊天附件支持复用原消息话题的七类结构化锚点批注、原子批量提交与消息局部摘录引用
+
+IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注（单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`，复用 `attachment_annotation_json` 存储且零表结构迁移）；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。
+
+#### Scenario: 局部引用摘录持久化、防孤立与幂等冲突校验
+- **GIVEN** 成员在可写会话（主聊天或话题内）针对一条可回复消息选中部分片段发起引用回复
+- **WHEN** 客户端携带 `reply_to_message_id` 与 `reply_quoted_text`（上限 1200 字）提交消息，或误携带孤立 `reply_quoted_text`、与 `interaction_reply` 混用、或复用同一 `Idempotency-Key` 但更换摘录内容
+- **THEN** 合法请求将摘录冻结写入 `reply_to.quoted_text` 并随历史摘要与 `forkConversation` 原样保留；孤立 `reply_quoted_text` 与 `interaction_reply` 混用返回 `422`；同 `Idempotency-Key` 变更摘录返回 `409`
+
+#### Scenario: 七类封闭锚点校验、原子批量提交、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
+- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`（1..50 项，每项 `comment` 1..4000 字且允许顶层 `content` 为空）批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`、`image-region`、`pdf-page`、`media-timestamp`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`，`image-region` 归一化 `[0, 1]`，`pdf-page` 页码 `1..10,000`）
+- **WHEN** 服务端校验每项 `attachment_message_id` 与 `attachment_url` 确属同会话宿主消息且 `thread_root_message_id` 等于该宿主消息的话题根，或客户端调用 `GET /im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations?attachment_url=...`
+- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`（对象表示单条，数组表示整批；纳入幂等指纹，且话题摘要与 `threadRelayMetadata` 在空 `content` 时自动回退至批量评论摘要），同时对外部影子会话、非宿主附件、越界锚点、错误话题根、空数组、同时携带单条与批量或与 `interaction_reply` 混用返回 `422`
+- **AND** 只读查询端点返回包含该 `(attachment_message_id, attachment_url)` 的单条与批量批注消息及 `thread_root_message_id`（不混入同话题普通聊天或其他附件批注）；若任一宿主消息作者为具备当前会话权限的 Agent，服务端将其纳入自动寻址与话题关注（含退订后重新唤醒，批量消息仅产生一次中继投递），严格遵守 `owner_only` / `project` 既有协作范围边界

@@ -1,3 +1,4 @@
+import { decodeRelayInput } from '@nano/product-contracts/im-chat-http';
 import type { ProtocolFrame } from '@nano/channels';
 import type { AgentConfiguration, RuntimePort, TaskWaitInspection } from '@nano/product-contracts';
 import type { EventInboxStore } from './event-inbox.js';
@@ -49,6 +50,7 @@ export interface PersonalAssistantRuntimeOptions<
   uploadAttachment?: AttachmentUploader;
   downloadAttachment?: AttachmentDownloader;
   onWork?(): void;
+  onProgress?(agentId:string,value?:Omit<import('@nano/product-contracts').NodeProgress,'revision'>):void;
   authorityEpoch?(): number | undefined;
   eventSources?: {
     eventInbox: EventInboxStore;
@@ -86,15 +88,13 @@ export interface PersonalAssistantRuntime<
   stopWatchers(): Promise<void>;
   /** Idempotently stop watchers and GlobalAgent cleanly. */
   stop(): Promise<void>;
-  /** Handle a `task.execution.changed` gateway notification (`recover: true` recovers scopes; otherwise notifies change with `reset = false` by default). */
-  handleTaskExecutionChanged(agentId: string, options?: { recover?: boolean; reset?: boolean }): Promise<void>;
+  /** Invalidate task state for existing sessions. */
+  handleTaskExecutionChanged(agentId: string): Promise<void>;
   /** Validate a schedule-backed task wait through TaskExecution. */
   validateTaskWait(input: { agent_id: string; conversation_id: string; schedule_id: string }): Promise<TaskWaitInspection>;
   /** Build gateway frame and wait-validation hooks for offline EvaluationChat hosts. */
   evaluationGatewayHooks(options?: {
     defaultAgentId?: string;
-    recoverOnChange?: boolean;
-    resetOnChange?: boolean;
     onError?: (error: unknown) => void;
   }): PersonalAssistantTaskGatewayHooks;
 }
@@ -145,6 +145,7 @@ export function assemblePersonalAssistantRuntime(
     ...(options.uploadAttachment ? { uploadAttachment: options.uploadAttachment } : {}),
     ...(options.downloadAttachment ? { downloadAttachment: options.downloadAttachment } : {}),
     onError: options.onError,
+    onProgress:options.onProgress,
     ...(options.onWork ? { onWork: options.onWork } : {}),
     ...(options.authorityEpoch ? { authorityEpoch: options.authorityEpoch } : {}),
     onProactiveActivity: agentId => proactive?.recordActivity(agentId),
@@ -173,6 +174,7 @@ export function assemblePersonalAssistantRuntime(
   }
 
   tasks = new TaskExecution({
+    authorityEpoch: options.authorityEpoch,
     nodeId: options.nodeId,
     ownerId: options.ownerId,
     agents: options.agents,
@@ -210,16 +212,7 @@ export function assemblePersonalAssistantRuntime(
     }
   };
 
-  const handleTaskExecutionChanged = async (
-    agentId: string,
-    changeOptions?: { recover?: boolean; reset?: boolean },
-  ): Promise<void> => {
-    if (changeOptions?.recover) {
-      await tasks.recover([agentId]);
-      return;
-    }
-    await tasks.changed(agentId, changeOptions?.reset ?? false);
-  };
+  const handleTaskExecutionChanged = (agentId: string) => tasks.changed(agentId);
 
   const validateTaskWait = (input: {
     agent_id: string;
@@ -272,23 +265,26 @@ export function assemblePersonalAssistantRuntime(
     validateTaskWait,
     evaluationGatewayHooks(hookOptions?: {
       defaultAgentId?: string;
-      recoverOnChange?: boolean;
-      resetOnChange?: boolean;
       onError?: (error: unknown) => void;
     }): PersonalAssistantTaskGatewayHooks {
       const fallbackAgentId = hookOptions?.defaultAgentId ?? options.agents[0]?.agentId;
       return {
         onGatewayFrame(frame: { type: string; payload: unknown }): void {
+          // EvaluationChat loops system notices back through the same chat entry as a live node.
+          if (frame.type === 'relay.message') {
+            const input = decodeRelayInput(frame.payload);
+            if (input.message.sender_type === 'system' && input.message.system_notice?.kind === 'task_graph') {
+              void globalAgent.receive(input).catch(hookOptions?.onError ?? options.onError);
+            }
+            return;
+          }
           if (frame.type !== 'task.execution.changed') return;
           const payload = (frame.payload ?? {}) as { agent_id?: unknown };
           const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id
             ? payload.agent_id
             : fallbackAgentId;
           if (!targetAgentId) return;
-          void handleTaskExecutionChanged(targetAgentId, {
-            recover: hookOptions?.recoverOnChange ?? false,
-            reset: hookOptions?.resetOnChange ?? false,
-          }).catch(error => {
+          void handleTaskExecutionChanged(targetAgentId).catch(error => {
             hookOptions?.onError?.(error);
           });
         },

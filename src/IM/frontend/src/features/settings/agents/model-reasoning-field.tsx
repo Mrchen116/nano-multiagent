@@ -54,9 +54,11 @@ export function isStaleReasoningEffort(
   modelOptions: ModelOption[],
   modelName: string | null,
   currentEffort: string | null,
+  allowUnprobed = false,
 ): boolean {
   if (!currentEffort) return false;
   const descriptor = descriptorForModel(modelOptions, modelName);
+  if (!descriptor && allowUnprobed) return false;
   return descriptor?.kind !== "selectable" || !descriptor.levels.includes(currentEffort);
 }
 
@@ -67,6 +69,8 @@ interface ModelReasoningFieldProps {
   value: string | null;
   disabled?: boolean;
   capabilitiesKnown?: boolean;
+  /** True only when the full runtime catalog has probed reasoning for built-in models. */
+  reasoningProbed?: boolean;
   lastKnownValue?: string | null;
   applyPending?: boolean;
   onChange: (value: string | null) => void;
@@ -79,6 +83,7 @@ export function ModelReasoningField({
   value,
   disabled = false,
   capabilitiesKnown = true,
+  reasoningProbed = true,
   lastKnownValue = null,
   applyPending = false,
   onChange,
@@ -86,10 +91,11 @@ export function ModelReasoningField({
   const { t } = useTranslation();
   const descriptor = descriptorForModel(modelOptions, selectedModel);
   const selectId = `${idPrefix}-reasoning-effort`;
-  const stale = capabilitiesKnown && isStaleReasoningEffort(modelOptions, selectedModel, value);
+  const reasoningUnknown = !capabilitiesKnown || (!reasoningProbed && !descriptor);
+  const stale = !reasoningUnknown && isStaleReasoningEffort(modelOptions, selectedModel, value);
 
   let field: ReactNode;
-  if (!capabilitiesKnown) {
+  if (reasoningUnknown) {
     const shown = value ?? lastKnownValue;
     field = <>
       <Label.Root htmlFor={selectId}>{t("agents.form.access.reasoning.label")}</Label.Root>

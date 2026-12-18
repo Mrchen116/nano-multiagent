@@ -387,11 +387,15 @@ impl TauriUiCoordinator {
         let coord_for_new_win = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
 
         let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
+            // Let the chat and thread drop zones receive DOM File events on both desktop platforms.
+            .disable_drag_drop_handler()
             .title("Crewden")
             .inner_size(1280.0, 840.0)
             .prevent_overflow();
         #[cfg(target_os = "windows")]
-        let window = window.center();
+        let window = window.center().data_directory(
+            app.state::<Arc<HostSharedState>>().paths.webview_data_dir.clone(),
+        );
         let win = window
             .visible(true)
             .focused(true)

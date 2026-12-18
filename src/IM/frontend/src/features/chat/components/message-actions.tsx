@@ -15,9 +15,14 @@ import {
 
 export { canShareMessage };
 
+/** Keep notice-only actions independent of the persisted sender. */
+export function isSystemMessage(message: Message): boolean {
+  return message.sender.type === "system" || message.sender_type === "system" || Boolean(message.system_notice);
+}
+
 /** Return whether a message supports being quoted/replied to. */
 export function canReplyMessage(message: Message): boolean {
-  return message.sender.type !== "system" && ["completed", "sent", "pending"].includes(message.delivery_status);
+  return !isSystemMessage(message) && ["completed", "sent", "pending"].includes(message.delivery_status);
 }
 
 /** Shared action buttons rendered in both desktop hover toolbars and pane-level context menus. */
@@ -225,7 +230,18 @@ export function useMessageActionTriggers({
     holdOrigin.current = null;
   }
 
-  useEffect(() => cancelHold, []);
+  useEffect(() => {
+    const onSelectionChange = () => {
+      if (holdTimer.current !== null && !window.getSelection()?.isCollapsed) {
+        cancelHold();
+      }
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      cancelHold();
+    };
+  }, []);
 
   function openMessageMenu(
     modality: Parameters<typeof shouldKeepNativeContextMenu>[0],
@@ -250,6 +266,10 @@ export function useMessageActionTriggers({
     holdOpenedMenu.current = false;
     if (!hasMessageActions || !onMenuRequest || e.touches.length !== 1 || recentPointerRef.current?.pointerType === "pen") return;
     if (isNativeInteractiveTarget(e.target)) return;
+    // Let touch long-press directly on selectable message text trigger OS native word selection
+    // (blue drag handles + bottom composer quote bar) without fighting a custom 500ms menu.
+    const targetEl = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null;
+    if (targetEl?.closest('[data-message-selectable="true"]')) return;
     const touch = e.touches[0];
     holdOrigin.current = { x: touch.clientX, y: touch.clientY };
     const target = e.target;

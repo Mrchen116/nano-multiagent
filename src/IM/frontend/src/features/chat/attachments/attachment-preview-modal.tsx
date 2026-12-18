@@ -1,4 +1,6 @@
+import { DownloadActions, readDownloadedPreview, useDesktopDownload } from "./desktop-download";
 import * as Dialog from "@radix-ui/react-dialog";
+import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import { AlertCircle, Check, Copy, Download, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
@@ -13,6 +15,7 @@ import { isCurrentImOrigin, remarkStripBareUrlTrailingPunctuation } from "../../
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { classifyChatLink } from "../components/message-content-policy";
 import { protectedResourceUrl } from "../components/message-image";
+import { DesktopMailLink } from "../components/desktop-mail-link";
 import { FileTypeBadge, fileAttachmentMeta } from "./attachment-chip";
 import {
   type AttachmentPreviewKind,
@@ -21,8 +24,10 @@ import {
   formatByteSize,
   isTsvFile,
   parseDelimitedTable,
+  parseProtectedAttachmentParams,
   readBoundedTextPreview,
 } from "./attachment-preview";
+import { HtmlPreviewFrame } from "./html-preview-frame";
 
 export interface AttachmentPreviewModalProps {
   open: boolean;
@@ -30,7 +35,7 @@ export interface AttachmentPreviewModalProps {
   href: string;
   fileName: string;
   contentType?: string | null;
-  kind: AttachmentPreviewKind;
+  kind: AttachmentPreviewKind | "details";
 }
 
 type PreviewState =
@@ -48,6 +53,12 @@ type PreviewState =
       byteLength: number;
     }
   | {
+      status: "html";
+      previewUrl?: string;
+      localBytes?: ArrayBuffer;
+      byteLength: number;
+    }
+  | {
       status: "binary";
       byteLength: number;
     }
@@ -59,14 +70,29 @@ type PreviewState =
       status: "error";
     };
 
+type HtmlSourceState =
+  | { status: "idle" | "loading" }
+  | {
+      status: "text";
+      text: string;
+      truncated: boolean;
+      byteLength: number;
+      totalBytes: number | null;
+    }
+  | { status: "binary"; byteLength: number }
+  | { status: "error" };
+
 function createMarkdownComponents(onClose: () => void): Components {
   return {
-    a({ href, children, ...props }) {
+    a({ href, children, node: _node, ...props }) {
       const disposition = classifyChatLink(href ?? "", window.location.href, getDesktopImOrigin());
       if (disposition === "unsupported") {
         return <span className="im-md-link-unsupported">{children}</span>;
       }
       if (disposition === "system") {
+        if (href && isDesktopClient()) {
+          return <DesktopMailLink key={href} {...props} href={href} className="im-md-link-system">{children}</DesktopMailLink>;
+        }
         return <a href={href} className="im-md-link-system" {...props}>{children}</a>;
       }
       const isExternal = disposition === "external";
@@ -114,7 +140,7 @@ function triggerBlobDownload(blob: Blob, fileName: string) {
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
-/** In-page preview modal for Markdown, CSV/TSV, plain text/code, and PDF attachments. */
+/** In-page preview modal for Markdown, CSV/TSV, plain text/code, PDF, and sandboxed HTML attachments. */
 export function AttachmentPreviewModal({
   open,
   onOpenChange,
@@ -127,6 +153,7 @@ export function AttachmentPreviewModal({
   const zh = i18n.language.startsWith("zh");
   const self = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
   const privateUrl = protectedResourceUrl(href);
+  const attachmentParams = useMemo(() => parseProtectedAttachmentParams(href), [href]);
   const sameOriginProxyUrl = privateUrl ? null : resolveSameOriginProxyUrl(href);
   const markdownComponents = useMemo(
     () => createMarkdownComponents(() => onOpenChange(false)),
@@ -135,19 +162,36 @@ export function AttachmentPreviewModal({
   const { ext } = fileAttachmentMeta(fileName, contentType);
 
   const [state, setState] = useState<PreviewState>({ status: "idle" });
+  const [htmlSourceState, setHtmlSourceState] = useState<HtmlSourceState>({ status: "idle" });
   const [viewMode, setViewMode] = useState<"rich" | "raw">("rich");
   const [copied, setCopied] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [webDownloading, setDownloading] = useState(false);
+  const desktop = useDesktopDownload(open ? privateUrl : null, fileName, self);
+  const downloading = webDownloading || desktop.busy;
   const [downloadFailed, setDownloadFailed] = useState(false);
 
   const cachedBlobRef = useRef<Blob | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const hadSelfRef = useRef(Boolean(self));
+  const htmlSourceAbortRef = useRef<AbortController | null>(null);
+  const htmlSourceLoadedRef = useRef(false);
 
   useEffect(() => {
     setViewMode("rich");
     setCopied(false);
     setDownloadFailed(false);
+    htmlSourceAbortRef.current?.abort();
+    htmlSourceAbortRef.current = null;
+    htmlSourceLoadedRef.current = false;
+    setHtmlSourceState({ status: "idle" });
   }, [open, href, kind]);
+
+  useEffect(() => {
+    if (open && hadSelfRef.current && !self) {
+      onOpenChange(false);
+    }
+    hadSelfRef.current = Boolean(self);
+  }, [open, self, onOpenChange]);
 
   useEffect(() => {
     const cancel = () => onOpenChange(false);
@@ -168,6 +212,7 @@ export function AttachmentPreviewModal({
       return;
     }
 
+    if (kind === "details") return;
     const controller = new AbortController();
     let pdfObjectUrl: string | null = null;
     cachedBlobRef.current = null;
@@ -175,8 +220,52 @@ export function AttachmentPreviewModal({
 
     async function load() {
       try {
+        const local = privateUrl && self && isDesktopClient()
+          ? await readDownloadedPreview(privateUrl, kind === "pdf" || kind === "html" ? kind : "text", controller.signal)
+              .catch(() => null)
+          : null;
+        if (controller.signal.aborted) return;
+        if (local?.status === 413) {
+          setState({ status: "too_large", totalBytes: null });
+          return;
+        }
+        if (kind === "html") {
+          if (local) {
+            const bytes = await local.arrayBuffer();
+            if (controller.signal.aborted) return;
+            setState({ status: "html", localBytes: bytes, byteLength: bytes.byteLength });
+            return;
+          }
+          if (!self || !attachmentParams) {
+            setState({ status: "error" });
+            return;
+          }
+          const op = mediaHttp.htmlPreviewUrl.request({ params: attachmentParams });
+          const response = await authFetch(op.path, {
+            signal: controller.signal,
+            cache: "no-store",
+            redirect: "error",
+          });
+          if (controller.signal.aborted) return;
+          if (response.status === 413) {
+            setState({ status: "too_large", totalBytes: null });
+            return;
+          }
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = op.decode(await response.json());
+          if (controller.signal.aborted) return;
+          setState({
+            status: "html",
+            previewUrl: data.url,
+            byteLength: data.byte_size,
+          });
+          return;
+        }
+
         let response: Response;
-        if (privateUrl) {
+        if (local) {
+          response = local;
+        } else if (privateUrl) {
           if (!self) {
             setState({ status: "error" });
             return;
@@ -238,7 +327,7 @@ export function AttachmentPreviewModal({
           text: result.text,
           truncated: result.truncated,
           byteLength: result.byteLength,
-          totalBytes: result.totalBytes,
+          totalBytes: Number(local?.headers.get("x-crewden-file-size")) || result.totalBytes,
         });
       } catch {
         if (!controller.signal.aborted) setState({ status: "error" });
@@ -251,7 +340,64 @@ export function AttachmentPreviewModal({
       controller.abort();
       if (pdfObjectUrl) URL.revokeObjectURL(pdfObjectUrl);
     };
-  }, [open, href, privateUrl, sameOriginProxyUrl, self, kind, contentType]);
+  }, [open, href, privateUrl, attachmentParams, sameOriginProxyUrl, self, kind, contentType]);
+
+  const localBytes = state.status === "html" ? state.localBytes : undefined;
+  // Lazy-load raw HTML source independently so source errors/non-UTF-8 never reset the sandbox iframe.
+  useEffect(() => {
+    if (!open || kind !== "html" || viewMode !== "raw" || htmlSourceLoadedRef.current) return;
+    if (!self || !privateUrl) {
+      setHtmlSourceState({ status: "error" });
+      return;
+    }
+    htmlSourceLoadedRef.current = true;
+    const controller = new AbortController();
+    htmlSourceAbortRef.current = controller;
+    setHtmlSourceState({ status: "loading" });
+
+    async function loadHtmlSource() {
+      try {
+        const response = localBytes
+          ? new Response(localBytes, { headers: { "Content-Length": String(localBytes.byteLength) } })
+          : await authFetch(privateUrl!, {
+              signal: controller.signal,
+              cache: "no-store",
+              redirect: "error",
+            });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const result = await readBoundedTextPreview(response, TEXT_PREVIEW_MAX_BYTES);
+        if (controller.signal.aborted) return;
+        if (result.status === "binary") {
+          setHtmlSourceState({ status: "binary", byteLength: result.byteLength });
+          return;
+        }
+        if (!result.truncated) {
+          cachedBlobRef.current = new Blob([new Uint8Array(result.bytes)], {
+            type: contentType || "text/html;charset=utf-8",
+          });
+        }
+        setHtmlSourceState({
+          status: "text",
+          text: result.text,
+          truncated: result.truncated,
+          byteLength: result.byteLength,
+          totalBytes: result.totalBytes,
+        });
+      } catch {
+        htmlSourceLoadedRef.current = false;
+        if (!controller.signal.aborted) setHtmlSourceState({ status: "error" });
+      }
+    }
+
+    void loadHtmlSource();
+  }, [open, kind, viewMode, self, privateUrl, contentType, localBytes]);
+
+  useEffect(() => {
+    return () => {
+      htmlSourceAbortRef.current?.abort();
+      htmlSourceAbortRef.current = null;
+    };
+  }, []);
 
   const parsedCsv = useMemo(() => {
     if (kind !== "csv" || state.status !== "text") return null;
@@ -259,10 +405,16 @@ export function AttachmentPreviewModal({
     return parseDelimitedTable(state.text, delimiter);
   }, [kind, state, fileName, contentType]);
 
+  const activeText = useMemo(() => {
+    if (state.status === "text") return state;
+    if (kind === "html" && viewMode === "raw" && htmlSourceState.status === "text") return htmlSourceState;
+    return null;
+  }, [state, kind, viewMode, htmlSourceState]);
+
   const lines = useMemo(() => {
-    if (state.status !== "text") return [];
-    return state.text.split(/\r\n|\n|\r/);
-  }, [state]);
+    if (!activeText) return [];
+    return activeText.text.split(/\r\n|\n|\r/);
+  }, [activeText]);
 
   const subtitle = useMemo(() => {
     const parts: string[] = [ext];
@@ -275,16 +427,21 @@ export function AttachmentPreviewModal({
       }
       const sizeBytes = state.totalBytes ?? state.byteLength;
       parts.push(formatByteSize(sizeBytes));
+    } else if (state.status === "html") {
+      if (viewMode === "raw" && htmlSourceState.status === "text") {
+        parts.push(zh ? `${lines.length} 行` : `${lines.length} lines`);
+      }
+      parts.push(formatByteSize(state.byteLength));
     } else if (state.status === "pdf") {
       parts.push(formatByteSize(state.byteLength));
     }
     return parts.join(" · ");
-  }, [ext, state, kind, parsedCsv, lines.length, zh]);
+  }, [ext, state, kind, viewMode, htmlSourceState, parsedCsv, lines.length, zh]);
 
   async function handleCopy() {
-    if (state.status !== "text") return;
+    if (!activeText) return;
     try {
-      await navigator.clipboard.writeText(state.text);
+      await navigator.clipboard.writeText(activeText.text);
       setCopied(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
@@ -295,6 +452,7 @@ export function AttachmentPreviewModal({
 
   async function handleDownload() {
     if (downloading) return;
+    if (desktop.start) return desktop.start();
     setDownloadFailed(false);
     if (cachedBlobRef.current) {
       triggerBlobDownload(cachedBlobRef.current, fileName);
@@ -323,15 +481,19 @@ export function AttachmentPreviewModal({
     }
   }
 
-  const showModeToggle = (kind === "markdown" || kind === "csv") && state.status === "text";
-  const wideDialog = kind === "pdf" || kind === "csv";
+  const showModeToggle =
+    ((kind === "markdown" || kind === "csv") && state.status === "text") ||
+    (kind === "html" && state.status === "html");
+  const wideDialog = kind === "pdf" || kind === "csv" || kind === "html";
+  const fullHeightDialog = kind === "pdf" || kind === "html";
+  const showTruncatedBanner = Boolean(activeText?.truncated);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="chat-file-preview-overlay" />
         <Dialog.Content
-          className={`chat-file-preview-dialog${wideDialog ? " chat-file-preview-dialog--wide" : ""}${kind === "pdf" ? " chat-file-preview-dialog--pdf" : ""}`}
+          className={`chat-file-preview-dialog${wideDialog ? " chat-file-preview-dialog--wide" : ""}${fullHeightDialog ? " chat-file-preview-dialog--pdf" : ""}${kind === "html" ? " chat-file-preview-dialog--html" : ""}`}
           aria-describedby={undefined}
         >
           <header className="chat-file-preview-header">
@@ -354,7 +516,7 @@ export function AttachmentPreviewModal({
                     className={`chat-file-preview-tab${viewMode === "rich" ? " is-active" : ""}`}
                     onClick={() => setViewMode("rich")}
                   >
-                    {kind === "markdown" ? (zh ? "预览" : "Preview") : (zh ? "表格" : "Table")}
+                    {kind === "csv" ? (zh ? "表格" : "Table") : (zh ? "预览" : "Preview")}
                   </button>
                   <button
                     type="button"
@@ -363,11 +525,11 @@ export function AttachmentPreviewModal({
                     className={`chat-file-preview-tab${viewMode === "raw" ? " is-active" : ""}`}
                     onClick={() => setViewMode("raw")}
                   >
-                    {kind === "markdown" ? (zh ? "源码" : "Source") : (zh ? "原文" : "Raw")}
+                    {kind === "csv" ? (zh ? "原文" : "Raw") : (zh ? "源码" : "Source")}
                   </button>
                 </div>
               )}
-              {state.status === "text" && (
+              {activeText && (
                 <button
                   type="button"
                   className="chat-file-preview-btn"
@@ -378,15 +540,21 @@ export function AttachmentPreviewModal({
                   <span>{copied ? (zh ? "已复制" : "Copied") : (zh ? "复制" : "Copy")}</span>
                 </button>
               )}
+              {desktop.file || desktop.failed ? <DownloadActions download={desktop} /> : (
               <button
                 type="button"
                 className="chat-file-preview-btn chat-file-preview-btn--primary"
-                onClick={() => void handleDownload()}
-                disabled={downloading}
+                onClick={desktop.cancel ?? handleDownload}
+                disabled={webDownloading || desktop.cancelling}
+                aria-label={desktop.busy ? desktop.label : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
+                title={desktop.busy ? desktop.label : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? `下载 ${fileName}` : `Download ${fileName}`)}
               >
-                <Download size={15} strokeWidth={1.85} />
-                <span>{downloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>
+                {desktop.busy ? <span className="desktop-download-spinner" aria-hidden><X size={10} /></span> : <Download size={15} strokeWidth={1.85} />}
+                <span>{desktop.busy
+                  ? desktop.cancelling ? desktop.label : desktop.progressText || (zh ? "取消下载" : "Cancel download")
+                  : webDownloading ? (zh ? "下载中…" : "Downloading…") : (zh ? "下载" : "Download")}</span>
               </button>
+              )}
               <Dialog.Close
                 className="chat-file-preview-close"
                 aria-label={zh ? "关闭预览" : "Close preview"}
@@ -396,7 +564,7 @@ export function AttachmentPreviewModal({
             </div>
           </header>
 
-          {state.status === "text" && state.truncated && (
+          {showTruncatedBanner && (
             <div className="chat-file-preview-banner" role="status">
               <AlertCircle size={15} strokeWidth={1.9} />
               <span>
@@ -415,7 +583,13 @@ export function AttachmentPreviewModal({
           )}
 
           <div className={`chat-file-preview-body chat-file-preview-body--${kind}`}>
-            {state.status === "loading" || state.status === "idle" ? (
+            {kind === "details" ? (
+              <div className="chat-file-preview-state">
+                <FileTypeBadge fileName={fileName} contentType={contentType} />
+                <p>{zh ? "暂不支持预览此格式。" : "Preview is unavailable for this file type."}</p>
+                <span>{desktop.file?.path}</span>
+              </div>
+            ) : state.status === "loading" || state.status === "idle" ? (
               <div className="chat-file-preview-state" role="status">
                 <span className="chat-composer-attachment-spinner" aria-hidden="true" />
                 <span>{zh ? "正在加载预览…" : "Loading preview…"}</span>
@@ -440,6 +614,55 @@ export function AttachmentPreviewModal({
                   <span>{zh ? "下载完整文件" : "Download file"}</span>
                 </button>
               </div>
+            ) : state.status === "html" ? (
+              <>
+                <HtmlPreviewFrame
+                  previewUrl={state.previewUrl}
+                  localBytes={state.localBytes}
+                  fileName={fileName}
+                  active={viewMode === "rich"}
+                  zh={zh}
+                />
+                {viewMode === "raw" && (
+                  htmlSourceState.status === "loading" || htmlSourceState.status === "idle" ? (
+                    <div className="chat-file-preview-state" role="status">
+                      <span className="chat-composer-attachment-spinner" aria-hidden="true" />
+                      <span>{zh ? "正在加载源码…" : "Loading source…"}</span>
+                    </div>
+                  ) : htmlSourceState.status === "binary" || htmlSourceState.status === "error" ? (
+                    <div className="chat-file-preview-state">
+                      <AlertCircle size={26} strokeWidth={1.7} className="chat-file-preview-state-icon" />
+                      <p className="chat-file-preview-state-title">
+                        {htmlSourceState.status === "binary"
+                          ? (zh ? "该 HTML 文件不是 UTF-8 编码，暂不支持源码预览" : "This HTML file is not UTF-8 encoded and cannot be shown as source.")
+                          : (zh ? "暂时无法加载 HTML 源码" : "Unable to load HTML source.")}
+                      </p>
+                      <button
+                        type="button"
+                        className="chat-file-preview-btn chat-file-preview-btn--primary"
+                        onClick={() => void handleDownload()}
+                        disabled={downloading}
+                      >
+                        <Download size={15} strokeWidth={1.85} />
+                        <span>{zh ? "下载完整文件" : "Download file"}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="chat-file-preview-code-wrap">
+                      <table className="chat-file-preview-code-table" aria-label={fileName}>
+                        <tbody>
+                          {lines.map((line, idx) => (
+                            <tr key={idx}>
+                              <td className="chat-file-preview-code-ln" aria-hidden="true">{idx + 1}</td>
+                              <td className="chat-file-preview-code-line"><code>{line || " "}</code></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
+              </>
             ) : state.status === "pdf" ? (
               <iframe
                 src={state.blobUrl}

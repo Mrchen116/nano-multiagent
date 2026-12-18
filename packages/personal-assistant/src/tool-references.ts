@@ -1,6 +1,7 @@
+import {taskNoticeFields} from './system-notice.js';
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { isRasterImageMime } from '@nano/product-contracts';
+import { isRasterImageMime, projectInlineEmojisForAgent } from '@nano/product-contracts';
 
 type ObjectValue = Record<string, unknown>;
 
@@ -289,7 +290,7 @@ export class ToolReferences {
    *   Error: A compact reference is unknown or outside this scope.
    */
   arguments(agent: string, method: string, args: ObjectValue): ObjectValue {
-    if (method !== 'agent_creation' && method !== 'agent_management' && !PROJECTED_RESULT_METHODS.has(method)) return args;
+    if (method !== 'agent_creation' && method !== 'agent_management' && method !== 'node_management' && !PROJECTED_RESULT_METHODS.has(method)) return args;
     const next: ObjectValue = { ...args };
     if (typeof args.target === 'string') next.target = this.resolveTarget(agent, args.target);
     if (typeof args.thread_target === 'string') next.thread_target = this.resolveTarget(agent, args.thread_target);
@@ -423,11 +424,7 @@ export class ToolReferences {
       if (typeof rr.actor_id === 'string') rr.actor_id = this.userRef(agent, rr.actor_id);
       out.resume_request = rr;
     }
-    if (out.doing_wake && typeof out.doing_wake === 'object' && !Array.isArray(out.doing_wake)) {
-      const dw: ObjectValue = { ...(out.doing_wake as ObjectValue) };
-      if (dw.actor !== undefined) dw.actor = this.projectTaskActor(agent, dw.actor);
-      out.doing_wake = dw;
-    }
+    delete out.doing_wake;
     if (out.provenance && typeof out.provenance === 'object' && !Array.isArray(out.provenance)) {
       const prov: ObjectValue = { ...(out.provenance as ObjectValue) };
       if (typeof prov.source_message_id === 'string') prov.source_message_id = this.messageRef(agent, prov.source_message_id);
@@ -493,17 +490,68 @@ export class ToolReferences {
     return obj;
   }
 
-  private projectMessageRecord(agent: string, raw: ObjectValue): ObjectValue {
+  /** Project verified system provenance consistently across chat, Inbox and history. */
+  projectMessageRecord(agent: string, raw: ObjectValue): ObjectValue {
     const out: ObjectValue = { ...raw };
+    if (out.sender_type === 'system' || out.type === 'system') {
+      delete out.sender;
+      delete out.sender_user_id;
+      delete out.sender_type;
+      out.type = 'system';
+      const notice = out.system_notice as ObjectValue | undefined;
+      if (notice?.kind === 'task_graph') {
+        Object.assign(out,taskNoticeFields(notice));
+        delete out.system_notice;
+        delete out.content;
+      }
+      if (out.actor) out.actor=this.projectTaskActor(agent,out.actor);
+      if (typeof out.conversation_id === 'string') out.conversation_id=this.conversationRef(agent,out.conversation_id);
+      for (const key of ['assignee','proposed_for']) {
+        const change=(out.changes as ObjectValue | undefined)?.[key] as ObjectValue | undefined;
+        if (change) out.changes={...out.changes as ObjectValue,[key]:{
+          from:this.projectTaskActor(agent,change.from), to:this.projectTaskActor(agent,change.to),
+        }};
+      }
+    }
     if (typeof out.message_id === 'string') out.message_id = this.messageRef(agent, out.message_id);
     if (typeof out.id === 'string') out.id = this.messageRef(agent, out.id);
     if (out.sender) out.sender = this.projectSender(agent, out.sender);
     if (out.reply_to) out.reply_to = this.projectReplyTo(agent, out.reply_to);
+    if (out.attachment_annotation && typeof out.attachment_annotation === 'object' && !Array.isArray(out.attachment_annotation)) {
+      const ann = { ...(out.attachment_annotation as ObjectValue) };
+      if (typeof ann.attachment_message_id === 'string') {
+        ann.attachment_message_id = this.messageRef(agent, ann.attachment_message_id);
+      }
+      if (typeof ann.attachment_url === 'string') {
+        const ref = this.attachmentRef(agent, ann.attachment_url);
+        if (ref) ann.attachment_id = ref;
+      }
+      out.attachment_annotation = ann;
+    }
+    if (Array.isArray(out.attachment_annotations)) {
+      out.attachment_annotations = out.attachment_annotations.map(rawItem => {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return rawItem;
+        const ann = { ...(rawItem as ObjectValue) };
+        if (typeof ann.attachment_message_id === 'string') {
+          ann.attachment_message_id = this.messageRef(agent, ann.attachment_message_id);
+        }
+        if (typeof ann.attachment_url === 'string') {
+          const ref = this.attachmentRef(agent, ann.attachment_url);
+          if (ref) ann.attachment_id = ref;
+        }
+        return ann;
+      });
+    }
     if (Array.isArray(out.content)) {
+      const textChunks: string[] = [];
       out.content = out.content.map(part => {
         if (!part || typeof part !== 'object' || Array.isArray(part)) return part;
         const entry = { ...part as ObjectValue };
-        if (typeof entry.text === 'string') entry.text = this.projectMentions(agent, entry.text);
+        if (typeof entry.text === 'string') {
+          const projectedText = this.projectMentions(agent, entry.text);
+          entry.text = projectedText;
+          textChunks.push(projectedText);
+        }
         if (typeof entry.url === 'string') {
           const ref = this.attachmentRef(agent, entry.url);
           if (ref) {
@@ -515,8 +563,19 @@ export class ToolReferences {
         }
         return entry;
       });
+      const senderKind = (out.sender as ObjectValue | undefined)?.kind ?? (out.sender as ObjectValue | undefined)?.type ?? out.sender_type;
+      if (senderKind === 'user' && !out.pa_agent_id && !out.emojis && textChunks.length) {
+        const inlineEmojis = projectInlineEmojisForAgent(textChunks.join('\n'));
+        if (inlineEmojis.length) out.emojis = inlineEmojis;
+      }
     } else if (typeof out.content === 'string') {
-      out.content = this.projectMentions(agent, out.content);
+      const projectedText = this.projectMentions(agent, out.content);
+      out.content = projectedText;
+      const senderKind = (out.sender as ObjectValue | undefined)?.kind ?? (out.sender as ObjectValue | undefined)?.type ?? out.sender_type;
+      if (senderKind === 'user' && !out.pa_agent_id && !out.emojis) {
+        const inlineEmojis = projectInlineEmojisForAgent(projectedText);
+        if (inlineEmojis.length) out.emojis = inlineEmojis;
+      }
     }
     if (Array.isArray(out.attachments)) {
       out.attachments = out.attachments.map(item => {

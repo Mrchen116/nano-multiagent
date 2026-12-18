@@ -385,14 +385,13 @@ fn spawn_managed_node_supervisor(
                         continue;
                     }
 
+                    let lock = state.node_lifecycle_lock(&storage_key);
+                    let _guard = lock.lock().unwrap();
                     let runtime_origin = if storage_key == crate::config::SOLO_STORAGE_KEY {
                         state.active_solo_runtime_origin()
                     } else {
-                        storage_key.clone()
+                        state.host_config.read().unwrap().origin_for_key(&storage_key)
                     };
-
-                    let lock = state.node_lifecycle_lock(&storage_key);
-                    let _guard = lock.lock().unwrap();
                     if state.shutdown_tx.lock().unwrap().is_none() {
                         return;
                     }

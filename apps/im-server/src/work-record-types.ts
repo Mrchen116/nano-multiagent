@@ -53,6 +53,10 @@ export interface WorkRecordView {
 }
 
 export interface WorkView extends Omit<WorkRecordView, 'node_id'> {
+  progress?: import('@nano/product-contracts').WorkProgress;
   node_connection_state: 'online' | 'offline';
   record_sync_state: 'current' | 'catching_up' | 'unknown';
+  lifecycle_disabled?: boolean;
+  lifecycle_stopping?: boolean;
+  health?: import('@nano/product-contracts').AgentHealthSummary | null;
 }

@@ -13,7 +13,7 @@ struct TasksView: View {
     }
 
     let client: IMClient
-    let onReference: (String, String, String?) -> Void
+    let onReference: (String, TaskReferencePayload?, String?) -> Void
 
     @State private var lens: Lens = .actions
     @State private var candidateTab: CandidateTab = .proposed
@@ -225,7 +225,7 @@ struct TasksView: View {
         .sheet(item: $selected, onDismiss: { Task { await load() } }) { item in
             NavigationStack {
                 TaskDetailLoader(client: client, graphID: item.graph_id, nodeID: item.effectiveNodeID,
-                                 onReference: { id, text, threadRootID in selected = nil; onReference(id, text, threadRootID) },
+                                 onReference: { id, payload, threadRootID in selected = nil; onReference(id, payload, threadRootID) },
                                  onOpenGraph: { gid, sid in
                                      selected = nil
                                      pushedGraph = GoalRoute(graphID: gid, scopeID: sid)
@@ -625,7 +625,7 @@ struct TasksView: View {
                         }
                         .buttonStyle(.plain)
                     } else if item.status == "waiting" {
-                        Button { onReference(item.conversation.id, "", item.thread_root_id) } label: {
+                        Button { onReference(item.conversation.id, nil, item.thread_root_id) } label: {
                             Text(L("回聊天回复", "Reply in chat"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(NanoTheme.accent)

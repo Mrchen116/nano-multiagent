@@ -118,7 +118,7 @@ export interface LocalAgent extends Record<string, unknown> {
 }
 export interface NodeConfigurationFile {
   node: { node_id: string; node_name?: string; user_id: string; workspace_base?: string };
-  im_service: { url: string; token: string;username?:string;password?:string;refresh_token?:string };
+  im_service: { lan_im_id?: string; url: string; token: string;username?:string;password?:string;refresh_token?:string };
   agents: LocalAgent[];
   gateway?: {worker_runtime?:WorkerRuntime;worker_runtimes?:WorkerRuntime[];acp_workers?:StoredAcpWorkerConfig[];autostart?:boolean;environment?:Record<string,string>;startup_timeout_seconds?:number;shutdown_grace_seconds?:number;poll_interval_seconds?:number};
   display?: { runtime_footer?: { enabled?: boolean }; platforms?: { feishu?: { runtime_footer?: { enabled?: boolean } }; wechat?: { runtime_footer?: { enabled?: boolean } } } };
@@ -152,7 +152,9 @@ export class NodeConfiguration {
       agent.workspace_root=resolve(agent.workspace_root??config.defaultWorkspace(agent.agent_id));
       if (!deletions.has(agent.agent_id)) await mkdir(agent.workspace_root,{recursive:true});
       agent.knowledge=normalizeKnowledge(agent.knowledge, agent.features);
-      agent.features={dreaming:true,...canonicalAgentConfiguration(agent).features};
+      // Strip retired feature keys without synthesizing dreaming:true into canonical config;
+      // runtime() defaults dreaming to true so fingerprints remain symmetric with IM mirrors.
+      agent.features=canonicalAgentConfiguration(agent).features;
     }
     return config;
   }

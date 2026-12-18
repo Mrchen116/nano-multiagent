@@ -5,6 +5,7 @@ struct ChatListView: View {
     var currentUser: AuthUser? = nil
     let open: (String) -> Void
     let setupAssistant: () -> Void
+    @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
     @State private var search = ""
     @FocusState private var searching: Bool
     @State private var personal: NativePersonalAgentState?
@@ -18,12 +19,66 @@ struct ChatListView: View {
     @State private var joinRequestsPresented = false
     @State private var newChat = false
     @State private var distill = false
+    /// Formats an unsent draft summary without polluting the pure-text `preview(_:)` used by search.
+    static func draftSummary(text: String?, photoCount: Int, fileCount: Int = 0, videoCount: Int = 0) -> String? {
+        if let raw = text {
+            let trimmed = ComposerTaskLink.stripIconAttachment(raw)
+            if !trimmed.isEmpty {
+                return trimmed
+                    .components(separatedBy: .whitespacesAndNewlines)
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+            }
+        }
+        if photoCount > 0 {
+            return L("[图片]", "[Image]")
+        }
+        if videoCount > 0 {
+            return L("[视频]", "[Video]")
+        }
+        if fileCount > 0 {
+            return L("[文件]", "[File]")
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func rowPreview(conversationID: String?, fallback: String, lineLimit: Int, color: Color) -> some View {
+        let isSearching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let readyAttachments = conversationID.flatMap { store.attachments[$0] } ?? []
+        let activeUploads = conversationID.flatMap { store.uploadDrafts[$0] } ?? []
+        let videoCount = readyAttachments.filter(\.isPlayableVideo).count
+            + activeUploads.filter { ChatAttachment.canonicalVideoMime(fileName: $0.fileName, contentType: $0.contentType) != nil }.count
+        if !isSearching,
+           let conversationID,
+           let draft = Self.draftSummary(
+               text: store.draftPreviewText(conversationID),
+               photoCount: store.draftPhotos[conversationID]?.count ?? 0,
+               fileCount: readyAttachments.count + activeUploads.count,
+               videoCount: videoCount
+           ) {
+            (Text(L("[草稿] ", "[Draft] "))
+                .foregroundStyle(NanoTheme.dangerText)
+                .fontWeight(.semibold)
+                + Text(DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(draft)).foregroundStyle(color))
+                .font(.subheadline)
+                .lineLimit(lineLimit)
+        } else {
+            Text(fallback)
+                .font(.subheadline)
+                .foregroundStyle(color)
+                .lineLimit(lineLimit)
+        }
+    }
+
     private func preview(_ chat: Conversation) -> String? {
-        if let notice = chat.last_message_system_notice?.summary(content: chat.last_message_preview) { return notice }
+        if let notice = chat.last_message_system_notice?.summary(content: chat.last_message_preview, participants: chat.participants) { return notice }
         let content: String?
         if let card = chat.last_message_card {
             let label = L("互动卡片", "Interactive card")
             content = card.title.map { "\(label) · \($0)" } ?? label
+        } else if let sticker = chat.last_message_sticker {
+            content = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
         } else if let raw = chat.last_message_preview {
             let cleaned = MessageReferenceParser.formatPreviewText(
                 ChatText.plainPreview(raw, participants: chat.participants),
@@ -33,7 +88,7 @@ struct ChatListView: View {
         } else {
             content = nil
         }
-        guard chat.type == "group", let sender = chat.last_message_sender_name, let content, !content.isEmpty else { return content }
+        guard chat.last_message_system_notice == nil, chat.type == "group", let sender = chat.last_message_sender_name, let content, !content.isEmpty else { return content }
         return "\(sender): \(content)"
     }
     var filtered: [Conversation] {
@@ -101,10 +156,24 @@ struct ChatListView: View {
             }
             if showPersonalRow {
                 if let chat = store.conversations.first(where: { $0.id == personalID }) {
-                    personalRow(chat: chat, conversationID: chat.id, name: chat.title, identity: .conversation(chat, selfID: store.user.id), presence: store.agentPresence(for: personal?.binding?.agent_id ?? chat.peerAgent?.id)) { open(chat.id) }
-                        .modifier(ChatRowActions(chat: chat, patch: patch))
+                    let paStatus = personalDisplayStatus(agentID: personal?.binding?.agent_id ?? chat.peerAgent?.id)
+                    personalRow(
+                        chat: chat,
+                        conversationID: chat.id,
+                        name: chat.title,
+                        identity: .conversation(chat, selfID: store.user.id),
+                        displayStatus: paStatus
+                    ) { open(chat.id) }
+                        .modifier(ChatRowActions(chat: chat, allowPin: false, patch: patch, markRead: markAllRead))
                 } else if let binding = personal?.binding, let id = personalID {
-                    personalRow(chat: nil, conversationID: id, name: binding.display_name, identity: .personal(binding), presence: store.agentPresence(for: binding.agent_id)) { open(id) }
+                    let paStatus = personalDisplayStatus(agentID: binding.agent_id)
+                    personalRow(
+                        chat: nil,
+                        conversationID: id,
+                        name: binding.display_name,
+                        identity: .personal(binding),
+                        displayStatus: paStatus
+                    ) { open(id) }
                 } else if personal != nil {
                     setupRow
                 }
@@ -130,7 +199,18 @@ struct ChatListView: View {
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
         .chatContinuityTitle(L("聊天", "Chats"), store: store, surface: .list)
+            .onChange(of: teamDiscoveryEnabled, initial: true) { _, enabled in
+                if !enabled && category == "people" { category = "all" }
+            }
             .task { await readPersonal() }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard note.object as? IMClient === store.client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      let paAgentID = personal?.binding?.agent_id,
+                      data["agent_id"].stringValue == paAgentID,
+                      data["runtime_unavailable"] != .null else { return }
+                Task { await readPersonal() }
+            }
             .refreshable {
                 await store.loadConversations()
                 await readPersonal()
@@ -193,7 +273,10 @@ struct ChatListView: View {
     private var filterRail: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                categoryButton("all", L("全部", "All")); categoryButton("people", L("同事", "People"))
+                categoryButton("all", L("全部", "All"))
+                if teamDiscoveryEnabled {
+                    categoryButton("people", L("同事", "People"))
+                }
                 categoryButton("agent", L("助手", "Assistants")); categoryButton("group", L("群聊", "Groups"))
                 categoryButton("network", L("AI 协作", "Network"))
             }
@@ -201,11 +284,28 @@ struct ChatListView: View {
             .listRowSeparator(.hidden)
     }
 
+    private func personalDisplayStatus(agentID: String?) -> AgentDisplayStatusContract? {
+        let bindingUnavailable = personal?.binding?.status == "unavailable"
+        if let agentID, let contact = store.agentContacts[agentID] {
+            let unavailable = contact.runtime_unavailable ?? bindingUnavailable
+            return resolveAgentDisplayStatus(
+                nodeStatus: contact.status,
+                healthState: contact.health?.state,
+                lifecycleDisabled: contact.lifecycle_disabled == true,
+                lifecycleStopping: contact.lifecycle_stopping == true,
+                isDeleted: false,
+                runtimeUnavailable: unavailable
+            )
+        }
+        return bindingUnavailable ? .offline : nil
+    }
+
     private func personalRow(chat: Conversation?, conversationID: String?, name: String, identity: AvatarIdentity,
-                             presence: AgentPresenceStatus? = nil, open: @escaping () -> Void) -> some View {
+                             displayStatus: AgentDisplayStatusContract? = nil, open: @escaping () -> Void) -> some View {
         let emptyPrompt = chat != nil && chat?.last_message_at == nil
             ? L("开始第一次交办", "Start your first request") : L("打开聊天", "Open chat")
         let rowID = chat?.id ?? conversationID
+        let presence = displayStatus.flatMap(resolveAgentAvatarDot)
         return Button(action: open) {
             HStack(spacing: 12) {
                 AvatarView(id: identity, size: 55, presence: presence)
@@ -218,13 +318,20 @@ struct ChatListView: View {
                     }
                     HStack(spacing: 6) {
                         Text(name).font(.system(.headline, design: .rounded, weight: .bold)).foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        if displayStatus == .disabled {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                        }
                         if chat?.is_muted == true { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
                         if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let rowID, store.hasFailedSends(rowID) { FailedSendBadgeView() }
-                        Text(chat.flatMap(preview) ?? emptyPrompt)
-                            .font(.subheadline).foregroundStyle(NanoTheme.ink.opacity(0.8)).lineLimit(2)
+                        rowPreview(
+                            conversationID: rowID,
+                            fallback: chat.flatMap(preview) ?? emptyPrompt,
+                            lineLimit: 2,
+                            color: NanoTheme.ink.opacity(0.8)
+                        )
                         Spacer(minLength: 0)
                         if let chat { unreadSegmentsBadge(chat) }
                     }
@@ -255,7 +362,10 @@ struct ChatListView: View {
     }
 
     private func conversationRow(_ chat: Conversation) -> some View {
-        let rowPresence: AgentPresenceStatus? = chat.category == "agent" ? store.agentPresence(for: chat.peerAgent?.id) : nil
+        let directAgentID: String? = (chat.category == "agent" && chat.is_observer != true && chat.direct_kind != "agent-agent")
+            ? chat.peerAgent?.id : nil
+        let rowStatus = store.agentDisplayStatus(for: directAgentID)
+        let rowPresence = store.agentAvatarDot(for: directAgentID)
         return Button { open(chat.id) } label: {
             HStack(spacing: 12) {
                 AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42, presence: rowPresence)
@@ -263,6 +373,9 @@ struct ChatListView: View {
                     HStack(spacing: 5) {
                         Text(chat.title).font(.body.weight(chat.unread_count > 0 ? .bold : .semibold))
                             .foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        if rowStatus == .disabled {
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                        }
                         if chat.is_pinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
                         if chat.is_muted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(NanoTheme.muted) }
                         Spacer(minLength: 0)
@@ -271,8 +384,12 @@ struct ChatListView: View {
                     HStack(spacing: 6) {
                         if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
-                        Text(preview(chat) ?? L("开始聊天", "Start a conversation"))
-                            .font(.subheadline).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                        rowPreview(
+                            conversationID: chat.id,
+                            fallback: preview(chat) ?? L("开始聊天", "Start a conversation"),
+                            lineLimit: 1,
+                            color: NanoTheme.muted
+                        )
                         Spacer(minLength: 0)
                         unreadSegmentsBadge(chat)
                     }
@@ -281,7 +398,7 @@ struct ChatListView: View {
         }.buttonStyle(.plain)
             .listRowInsets(EdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
-            .modifier(ChatRowActions(chat: chat, patch: patch))
+            .modifier(ChatRowActions(chat: chat, allowPin: chat.id != personalID, patch: patch, markRead: markAllRead))
     }
 
     @ViewBuilder
@@ -347,19 +464,34 @@ struct ChatListView: View {
     private func patch(_ chat: Conversation, _ key: String, _ value: Bool) {
         Task { await store.updateConversationPreference(chat.id, key: key, value: value) }
     }
+    private func markAllRead(_ chat: Conversation) {
+        Task { await store.markConversationAllRead(chat.id) }
+    }
 }
 
 private struct ChatRowActions: ViewModifier {
     let chat: Conversation
+    var allowPin: Bool = true
     let patch: (Conversation, String, Bool) -> Void
+    let markRead: (Conversation) -> Void
+    private var hasUnread: Bool {
+        let segments = chat.unreadSegments()
+        return segments.main > 0 || segments.threads > 0
+    }
     func body(content: Content) -> some View {
         if chat.can_write == false && !["agent_private", "agent_project_restricted"].contains(chat.write_blocked_reason ?? "") { content }
         else {
             content.contextMenu {
-                pinButton
+                if allowPin { pinButton }
                 muteButton
-            }.swipeActions(edge: .leading, allowsFullSwipe: false) { pinButton.tint(NanoTheme.accent) }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) { muteButton.tint(.gray) }
+                if hasUnread { markReadButton }
+            }.swipeActions(edge: .leading, allowsFullSwipe: false) {
+                if allowPin { pinButton.tint(NanoTheme.accent) }
+            }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    muteButton.tint(.gray)
+                    if hasUnread { markReadButton.tint(NanoTheme.accent) }
+                }
         }
     }
     private var pinButton: some View {
@@ -370,6 +502,11 @@ private struct ChatRowActions: ViewModifier {
     private var muteButton: some View {
         Button { patch(chat, "is_muted", !chat.is_muted) } label: {
             Label(chat.is_muted ? L("取消静音", "Unmute") : L("静音", "Mute"), systemImage: chat.is_muted ? "bell" : "bell.slash")
+        }
+    }
+    private var markReadButton: some View {
+        Button { markRead(chat) } label: {
+            Label(L("标为已读", "Mark as read"), systemImage: "checkmark.circle")
         }
     }
 }

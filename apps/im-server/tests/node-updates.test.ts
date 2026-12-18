@@ -116,14 +116,38 @@ it('arbitrates cancel and switch and rejects success until the exact release rec
   f.updates.register(id,{...old,...target,kind:'managed'});f.progress(b.id,'terminal','succeeded');
   expect(f.updates.view({node_id:'n',owner_id:'o1'}).reason).toBe('current');
 });
-it('replays a sent message when a preparation is cancelled without a reconnect', () => {
+function preparingWithMessage() {
   const f=setup(); const a=f.prepare();
   f.db.prepare("INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,delivery_status,created_at) VALUES('message','chat','u1','user','Continue after update','pending',?)").run(new Date().toISOString());
   f.db.prepare("INSERT INTO relay_tasks VALUES('relay','message','chat','n',?,'key','sent',NULL,NULL,?,?)")
     .run(JSON.stringify({agent_id:'a',conversation_id:'chat',idempotency_key:'key',metadata:{node_epoch:3}}),new Date().toISOString(),new Date().toISOString());
-  // The message projection is computed from durable relay rows, including after refresh.
+  const event=vi.fn();
+  f.ctx.messaging.event=event;
+  return {...f, a, event};
+}
+it('holds delivery during busy probes without flashing a switch notice, then shows switching and recovery', () => {
+  const f=preparingWithMessage();
+  for (let i=0;i<2;i++) {
+    expect(f.updates.acceptingQueue('n')).toBe(true);
+    expect(f.updates.messageWait('message')).toBeNull();
+    f.progress(f.a.id,'resume');
+    expect(f.updates.acceptingQueue('n')).toBe(false);
+    f.progress(f.a.id,'prepare');
+  }
+  expect(f.event).not.toHaveBeenCalled();
+  f.progress(f.a.id,'claim_switch');
   expect(f.updates.messageWait('message')).toBe('updating');
-  f.ctx.messaging.event=vi.fn();
+  f.progress(f.a.id,'progress','verifying');
+  f.progress(f.a.id,'terminal','recovery_required');
+  expect(f.updates.messageWait('message')).toBe('recovery_required');
+  f.updates.reconnect(id);
+  expect(f.updates.messageWait('message')).toBeNull();
+  expect(f.event.mock.calls.map(call=>call[3].update_wait)).toEqual(['updating','recovery_required',null]);
+});
+it('replays a sent message when a preparation is cancelled without a reconnect', () => {
+  const f=preparingWithMessage(), a=f.a;
+  expect(f.updates.acceptingQueue('n')).toBe(true);
+  expect(f.updates.messageWait('message')).toBeNull();
   f.updates.cancel('n','o1',a.id);f.progress(a.id,'terminal','cancelled',{resumed:true});
   expect(f.sent.filter(x=>x.type==='relay.message')).toHaveLength(1);
   expect(f.updates.messageWait('message')).toBeNull();

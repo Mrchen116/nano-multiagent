@@ -1,0 +1,106 @@
+import "fake-indexeddb/auto";
+import {AppProviders} from "../app/providers";
+import {prepareSendAttempt, listSendAttempts} from "../features/chat/components/send-attempt-store";
+import {useAuthStore} from "../features/auth/auth-store";
+import {testAuthUser} from "../test/auth-user";
+import {CACHED_PROFILE_STORAGE_KEY} from "../features/auth/cached-profile";
+import {render, screen, fireEvent, waitFor, act} from "@testing-library/react";
+import {afterEach, it, expect, vi} from "vitest";
+import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
+import {setDesktopBootContextForTest, getDesktopBootContext} from "./desktop-context";
+import {desktopLan} from "./desktop-api";
+import {LanProvider, LanEntry} from "./desktop-lan";
+import {setLanguage} from "../i18n";
+import {composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, writeComposerSnapshot} from "../features/chat/components/composer-draft-store";
+
+const boot = {imOrigin:"http://10.0.0.2:8000", platform:"darwin-arm64" as const, contextEpoch:1, storageKey:"lan://one"};
+const status = {version:2, previous_origin:"http://10.0.0.1:8000", current_origin:boot.imOrigin, pending:false, error:null, node_running:false};
+function mount(role:"owner"|"member") {
+  setLanguage("zh");
+  vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}});
+  setDesktopBootContextForTest({...boot, ...(role==="owner"?{workspaceMode:"solo", storageKey:"solo://local"}:{})});
+  vi.spyOn(desktopLan,"status").mockResolvedValue({...status, role, pending:role==="owner"});
+  render(<QueryClientProvider client={new QueryClient()}><LanProvider>
+    <LanEntry mode="sidebar"/><LanEntry mode="offline"/><textarea defaultValue="草稿"/>
+  </LanProvider></QueryClientProvider>);
+}
+afterEach(()=>{
+  setDesktopBootContextForTest(undefined);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+it("stores the first login profile under the trusted binding before the first cache write",()=>{
+  setDesktopBootContextForTest({...boot,storageKey:boot.imOrigin});
+  useAuthStore.getState().setSession({access_token:"test",user:testAuthUser("test","test","Test"),lan_im_id:"one"});
+  expect(localStorage.getItem(`${CACHED_PROFILE_STORAGE_KEY}::${boot.storageKey}`)).toContain("Test");
+  expect(localStorage.getItem(`${CACHED_PROFILE_STORAGE_KEY}::${boot.imOrigin}`)).toBeNull();
+  useAuthStore.getState().clear();
+});
+it("keeps the draft across address and epoch changes only for the same bound workspace and account",()=>{
+  setDesktopBootContextForTest(boot);
+  writeComposerSnapshot(composerStoreFor("me"),"chat",{...EMPTY_COMPOSER_SNAPSHOT,draft:"hello",revision:"one"});
+  // Changing the epoch creates a fresh store and exercises sessionStorage hydration.
+  setDesktopBootContextForTest({...boot,storageKey:"lan://two"});
+  expect(composerStoreFor("me").get("chat")).toBeUndefined();
+  // Refresh failed before another workspace could identify the user.
+  useAuthStore.getState().clear();
+  expect(sessionStorage.getItem("crewden:composer-drafts::lan://one::me")).toContain("hello");
+  setDesktopBootContextForTest({...boot,imOrigin:"http://10.0.0.9:8000",contextEpoch:3});
+  expect(composerStoreFor("someone").get("chat")).toBeUndefined();
+  expect(composerStoreFor("me").get("chat")?.draft).toBe("hello");
+});
+it("closes without acknowledging or disrupting the composer",async()=>{
+  mount("owner");
+  const ack = vi.spyOn(desktopLan,"acknowledge").mockResolvedValue({ok:true});
+  const trigger=await screen.findByText("团队连接地址已变化");
+  fireEvent.click(trigger);
+  expect(screen.getByText(status.previous_origin)).toBeVisible();
+  fireEvent.pointerDown(screen.getByDisplayValue("草稿"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(ack).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByText("我已通知成员"));
+  await waitFor(()=>expect(ack).toHaveBeenCalledWith(2));
+});
+it("cancels a delayed verification, preserves the preview and only commits a fresh ticket",async()=>{
+  mount("member");
+  let resolve!: (r:{ticket:string})=>void;
+  const verify = vi.spyOn(desktopLan,"verify").mockReturnValueOnce(new Promise(r=>{resolve=r})).mockRejectedValueOnce(new Error("地址不匹配")).mockResolvedValue({ticket:"new"});
+  const commit = vi.spyOn(desktopLan,"commit").mockResolvedValue({ok:true,context_epoch:2});
+  const trigger=await screen.findByText("更新连接地址");
+  fireEvent.click(trigger);
+  const input = screen.getByLabelText("管理员提供的新地址");
+  const origin = "http://10.1.1.1:8888";
+  fireEvent.change(input,{target:{value:"地址 "+origin}});
+  expect(input).toHaveValue(origin);
+  expect(verify).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("验证并更新"));
+  fireEvent.keyDown(document,{key:"Escape"});
+  await act(async()=>resolve({ticket:"old"}));
+  expect(commit).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  expect(screen.getByLabelText("管理员提供的新地址")).toHaveValue(origin);
+  fireEvent.click(screen.getByText("验证并更新"));
+  expect(await screen.findByText("地址不匹配")).toBeVisible();
+  fireEvent.click(screen.getByText("验证并更新"));
+  await waitFor(()=>expect(commit).toHaveBeenCalledWith(boot.storageKey,"new"));
+  expect(getDesktopBootContext()).toMatchObject({imOrigin:origin, storageKey:boot.storageKey});
+});
+
+it("preserves the LAN outbox and draft on a workspace switch, then clears them on logout",async()=>{
+  setDesktopBootContextForTest(boot);
+  const session = {access_token:"test",user:testAuthUser("alice","alice","Alice")};
+  useAuthStore.getState().setSession(session);
+  render(<AppProviders/>);
+  const draft = {...EMPTY_COMPOSER_SNAPSHOT,draft:"keep",revision:"rev-1"};
+  writeComposerSnapshot(composerStoreFor("alice"),"chat",draft);
+  await prepareSendAttempt("alice","chat",draft,{text:"keep",attachments:[]});
+  act(()=>useAuthStore.getState().clear({preservePersistence:true}));
+  setDesktopBootContextForTest({...boot,contextEpoch:4,imOrigin:"http://10.0.0.7:8000"});
+  act(()=>useAuthStore.getState().setSession(session));
+  expect(composerStoreFor("alice").get("chat")?.draft).toBe("keep");
+  expect(await listSendAttempts("alice","chat")).toHaveLength(1);
+  act(()=>useAuthStore.getState().clear());
+  expect(composerStoreFor("alice").get("chat")).toBeUndefined();
+  expect(await listSendAttempts("alice","chat")).toHaveLength(0);
+});

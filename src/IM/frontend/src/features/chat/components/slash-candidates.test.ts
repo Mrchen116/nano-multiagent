@@ -30,9 +30,9 @@ describe("buildSlashCommands (authoritative capability union)", () => {
     ]);
 
     expect(out).toEqual([
-      { kind: "command", name: "deep-research", description: "Run bundled research" },
-      { kind: "command", name: "project-review", description: "Run saved review" },
-      { kind: "command", name: "workflows", description: "Inspect Workflow runs" },
+      { kind: "command", name: "deep-research", description: "Run bundled research", agentIds: ["reviewer"] },
+      { kind: "command", name: "project-review", description: "Run saved review", agentIds: ["writer"] },
+      { kind: "command", name: "workflows", description: "Inspect Workflow runs", agentIds: ["reviewer", "writer"] },
     ]);
   });
 
@@ -62,6 +62,7 @@ describe("buildSlashCommands (authoritative capability union)", () => {
         description: "Set session reasoning effort: medium, max",
         fromAgents: ["Coder"],
         targetAgentId: "coder",
+        agentIds: ["coder"],
       },
       {
         kind: "command",
@@ -69,6 +70,7 @@ describe("buildSlashCommands (authoritative capability union)", () => {
         description: "Set session reasoning effort: low, high",
         fromAgents: ["Planner"],
         targetAgentId: "planner",
+        agentIds: ["planner"],
       },
     ]);
   });
@@ -145,13 +147,45 @@ describe("buildSlashSkills (group union + location dedup)", () => {
 
 describe("matchSlashTrigger", () => {
   it("matches a bare slash at the start", () => {
-    expect(matchSlashTrigger("/")).toEqual({ skillMode: false, prefix: "" });
-    expect(matchSlashTrigger("/pr")).toEqual({ skillMode: false, prefix: "pr" });
+    expect(matchSlashTrigger("/")).toEqual({
+      start: 0,
+      end: 1,
+      skillMode: false,
+      prefix: "",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+      leadingAgentIds: [],
+    });
+    expect(matchSlashTrigger("/pr")).toEqual({
+      start: 0,
+      end: 3,
+      skillMode: false,
+      prefix: "pr",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+      leadingAgentIds: [],
+    });
   });
 
   it("matches the /skill: namespace and supports prefix editing", () => {
-    expect(matchSlashTrigger("/skill:d")).toEqual({ skillMode: true, prefix: "d" });
-    expect(matchSlashTrigger("/skill:")).toEqual({ skillMode: true, prefix: "" });
+    expect(matchSlashTrigger("/skill:d")).toEqual({
+      start: 0,
+      end: 8,
+      skillMode: true,
+      prefix: "d",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+      leadingAgentIds: [],
+    });
+    expect(matchSlashTrigger("/skill:")).toEqual({
+      start: 0,
+      end: 7,
+      skillMode: true,
+      prefix: "",
+      hasLeadingMention: false,
+      leadingAgentId: null,
+      leadingAgentIds: [],
+    });
   });
 
   it("does not trigger when text precedes the slash", () => {

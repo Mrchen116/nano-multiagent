@@ -4,7 +4,7 @@ import { all, fail, now, one, transaction, type ImContext, type Row } from './co
 import { agentAvailable, canCollaborateWithAgent, ownerAccount } from './identity.js';
 import { lifecycleAllows } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
-import { discardThreadUnread } from './threads.js';
+import { discardMessageProjectionInTx } from './message-records.js';
 
 /** Target facts from the channel's authenticated original-event mirror. */
 export interface ProviderFacts {
@@ -211,7 +211,12 @@ export function reconcileMessageDeliveryStatus(db:DatabaseSync,messageId:string)
        EXISTS(
          SELECT 1 FROM agent_failure_notices fn
          WHERE fn.relay_task_id=r.relay_task_id OR fn.active_retry_relay_id=r.relay_task_id
-       ) AS has_failure_notice
+       ) AS has_failure_notice,
+       EXISTS(
+         SELECT 1 FROM agent_profiles ap
+         WHERE ap.agent_id = CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.agent_id') END
+           AND ap.work_mode = 'global'
+       ) AS is_global_agent
      FROM relay_tasks r
      WHERE r.message_id=? AND r.status!='cancelled'`,
     messageId,
@@ -224,11 +229,12 @@ export function reconcileMessageDeliveryStatus(db:DatabaseSync,messageId:string)
     return;
   }
   if(!nonRetryStates.every((row:Row)=>row.receipt_status!==null))return;
-  // Global Agent processing failures (attributed notices) and explicit user interruptions (/stop)
-  // do not regress the sender's delivered message bubble to 'failed'.
+  // Global Agent processing failures (including suppressed/coalesced notices) and explicit user
+  // interruptions (/stop) must never regress the sender's delivered message bubble to 'failed'.
   const nextStatus=nonRetryStates.some((row:Row)=>
     row.status==='failed'
     && !row.has_failure_notice
+    && !row.is_global_agent
     && !['cancelled','aborted','interrupted'].includes(String(row.receipt_detail ?? '')),
   )?'failed':'completed';
   db.prepare('UPDATE messages SET delivery_status=? WHERE id=?').run(nextStatus,messageId);
@@ -290,15 +296,7 @@ function cleanupRevokedConversationsInTx(
         ['pending', 'submitted'].includes(perm.status) ? { ...perm, status: 'invalidated', reason: 'collaboration_scope_restricted' } : perm);
       const hasVisibleContent = Boolean(String(msg.content ?? '').trim()) || JSON.parse(msg.attachments_json ?? '[]').length > 0;
       if (!hasVisibleContent && msg.delivery_status === 'running') {
-        if (msg.thread_root_id) {
-          discardThreadUnread(db, cid, msg.thread_root_id, msg.id);
-          db.prepare('DELETE FROM messages WHERE id=?').run(msg.id);
-        } else {
-          db.prepare('DELETE FROM messages WHERE id=?').run(msg.id);
-          const latest = one(db, 'SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1', cid);
-          const preview = latest ? String(latest.content ?? '').trim().slice(0, 120) || JSON.parse(latest.attachments_json ?? '[]')[0]?.file_name || '' : null;
-          db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(preview, latest?.created_at ?? null, cid);
-        }
+        discardMessageProjectionInTx(db, msg.id);
         effects.discardedEvents.push({
           conversationId: cid,
           messageId: msg.id,
@@ -330,6 +328,7 @@ export function applyCollaborationScopeTransitionInTx(
   nextScope: string | undefined,
   actorUserId: string,
   beforeTaskAccess?: readonly { agent_id: string; conversation_id: string }[],
+  queueTaskNotice?: (message: ChatMessage) => void,
 ): ScopeTransitionEffects {
   const prev = previousScope ?? 'team';
   const next = nextScope ?? 'team';
@@ -364,7 +363,7 @@ export function applyCollaborationScopeTransitionInTx(
       }
     }
     if (before.length) {
-      effects.notices.push(...revokeLostTaskContextAccess(db, before, actorUserId));
+      effects.notices.push(...revokeLostTaskContextAccess(db, before, actorUserId, queueTaskNotice));
     }
 
     for (const d of frozenDirects) {
@@ -414,6 +413,7 @@ export function* projectGroupDirects(db: DatabaseSync, groupId: string): Generat
 /** Capture authority before a membership loss, then reconcile its effects in the same transaction as its write. */
 export function changeGroupMembership<T>(
   db: DatabaseSync, group: Row, actorUserId: string, removedAgentId: string | undefined, write: () => T,
+  queueTaskNotice: (message: ChatMessage) => void,
 ) {
   return transaction(db, () => {
     const snapshot = group.visibility === 'private' ? [...projectGroupDirects(db, group.id)] : [];
@@ -428,7 +428,7 @@ export function changeGroupMembership<T>(
     const before = captureTaskContextAccess(db, {conversationIds});
     const value = write();
     const effects = reconcileProjectGroupLossInTx(db, group.id, snapshot, removedAgentId);
-    return {value, effects, notices: revokeLostTaskContextAccess(db, before, actorUserId)};
+    return {value, effects, notices: revokeLostTaskContextAccess(db, before, actorUserId, queueTaskNotice)};
   });
 }
 

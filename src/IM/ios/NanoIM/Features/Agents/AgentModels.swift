@@ -120,6 +120,10 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var profile_version: Int
     var features: [String: Bool]
     var heartbeat_json: String?
+    var health: AgentHealthSummary? = nil
+    var lifecycle_disabled: Bool? = nil
+    var lifecycle_stopping: Bool? = nil
+    var runtime_unavailable: Bool? = nil
 
     func matchesSignature(of draft: AgentDraft) -> Bool {
         switch draft.signatureIntent {
@@ -246,7 +250,7 @@ struct AgentDraft: Equatable, Sendable {
         "task_graph", "schedule_create", "schedule_list", "schedule_view", "schedule_edit",
         "delegate_worker", "read_worker", "external_credential", "dynamic_mcp",
         "memory_maintenance", "computer_use", "read", "skill",
-        "agent_creation", "agent_management"
+        "agent_creation", "agent_management", "node_management"
     ]
 
     mutating func switchMainRuntime(to next: String) {
@@ -282,7 +286,7 @@ struct AgentDraft: Equatable, Sendable {
         var cleanFeatures = features
         if isExternalCli { cleanFeatures.removeValue(forKey: "plugin_management") }
         let rawTools = sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        let cleanTools = isExternalCli ? rawTools.filter { Self.externalCliSupportedTools.contains($0) && (personal || ($0 != "agent_creation" && $0 != "agent_management")) } : rawTools
+        let cleanTools = isExternalCli ? rawTools.filter { Self.externalCliSupportedTools.contains($0) && (personal || ($0 != "agent_creation" && $0 != "agent_management" && $0 != "node_management")) } : rawTools
         var body: [String: JSONValue] = [
             "display_name": .string(display_name.trimmingCharacters(in: .whitespacesAndNewlines)),
             "description": .string(description),

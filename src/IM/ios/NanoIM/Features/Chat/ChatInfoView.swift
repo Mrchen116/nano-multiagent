@@ -25,6 +25,10 @@ struct ChatInfoView: View {
     @State private var editingName = false
     @State private var showingMembers = false
     @State private var rosterQuery = ""
+    @State private var work = ChatWorkNavigation()
+    @State private var card: ChatCardTarget?
+    @State private var peer: Contact?
+    @State private var pendingMemberTap: ActorRef?
     private var dirtyTitle: Bool { chat != nil && title != chat?.title }
     private var groupHasPrivateAgent: Bool {
         guard let chat, chat.type == "group" else { return false }
@@ -84,8 +88,8 @@ struct ChatInfoView: View {
                         }
                     }
                     if chat.type == "group" && chat.is_observer != true && chat.external_source == nil {
-                        NavigationLink { ConversationTasksView(client: store.client, conversationID: conversationID, onReference: { id, text, threadRootID in
-                            store.prepareTaskReference(conversationID: id, text: text, threadRootID: threadRootID)
+                        NavigationLink { ConversationTasksView(client: store.client, conversationID: conversationID, onReference: { id, payload, threadRootID in
+                            store.prepareTaskReference(conversationID: id, taskReference: payload, threadRootID: threadRootID)
                             openChat(id)
                         }) } label: {
                             CrewdenDestination(title: L("群任务", "Group tasks"), symbol: "checklist")
@@ -163,7 +167,13 @@ struct ChatInfoView: View {
                 }
             }.presentationDetents([.medium, .large]).interactiveDismissDisabled(dirtyTitle || busy)
         }
-        .sheet(isPresented: $showingMembers, onDismiss: { rosterQuery = ""; memberError = nil }) {
+        .sheet(isPresented: $showingMembers, onDismiss: {
+            rosterQuery = ""; memberError = nil
+            if let tapped = pendingMemberTap {
+                pendingMemberTap = nil
+                openMemberIdentity(tapped)
+            }
+        }) {
             if let chat {
                 NavigationStack {
                     List {
@@ -175,12 +185,25 @@ struct ChatInfoView: View {
                         if members.isEmpty { Text(L("没有匹配的成员", "No matching members")).foregroundStyle(.secondary) }
                         ForEach(members, id: \.self) { actor in
                             HStack(spacing: 12) {
-                                portrait(actor, size: 42)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(actor.display_name ?? actor.id).font(.body.weight(.medium))
-                                    Text(memberRole(actor, chat: chat)).font(.caption).foregroundStyle(NanoTheme.muted)
+                                Button {
+                                    pendingMemberTap = actor
+                                    showingMembers = false
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        portrait(actor, size: 42)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(actor.display_name ?? actor.id).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink)
+                                            Text(memberRole(actor, chat: chat)).font(.caption).foregroundStyle(NanoTheme.muted)
+                                        }
+                                        Spacer()
+                                        if actor.type != "system" && actor.avatar_id?.hasPrefix("external:") != true {
+                                            Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                Spacer()
+                                .buttonStyle(.plain)
+                                .disabled(actor.type == "system" || actor.avatar_id?.hasPrefix("external:") == true)
                                 if canManageMembers(chat), let userID = actor.user_id, userID != store.user.id {
                                     Menu {
                                         Button(L("移除", "Remove"), systemImage: "person.crop.circle.badge.minus", role: .destructive) { remove = actor }
@@ -200,8 +223,19 @@ struct ChatInfoView: View {
                 }
             }
         }
+            .contactDirectory(directory, client: store.client, search: "")
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard note.object as? IMClient === store.client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      let agentID = data["agent_id"].stringValue else { return }
+                if personal?.agent_id == agentID, data["runtime_unavailable"] != .null {
+                    Task { await load() }
+                }
+            }
+            .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: chat, openChat: openChat))
+            .modifier(ConversationContacts(store: store, conversation: chat, openChat: openChat, card: $card, peer: $peer))
             .task { await load() }
-            .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; directory = ContactDirectoryPages(allPages: true); memberError = nil }) {
+            .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; memberError = nil }) {
                 NavigationStack {
                     List {
                         if let memberError { ErrorNotice(message: memberError).listRowSeparator(.hidden) }
@@ -231,7 +265,6 @@ struct ChatInfoView: View {
                         }
                         if !directory.loading && directory.error == nil && availableContacts.isEmpty { Text(memberSearch.isEmpty ? L("没有可添加的成员", "No members to add") : L("没有匹配的成员", "No matching members")).foregroundStyle(.secondary) }
                     }.disabled(busy)
-                        .contactDirectory(directory, client: store.client, search: "")
                         .onChange(of: contacts) { _, rows in selected.formIntersection(rows.map(\.id)) }
                         .nanoList().navigationTitle(L("添加成员", "Add members"))
                         .searchable(text: $memberSearch, prompt: L("搜索名称、ID 或设备", "Search name, ID, or device"))
@@ -254,7 +287,14 @@ struct ChatInfoView: View {
             } message: { Text(L("未完成任务会关闭，已完成结果与聊天历史保留，只读查看。", "Unfinished tasks close. Completed results and conversation history remain read-only.")) }
     }
     private func portrait(_ actor: ActorRef, size: CGFloat) -> some View {
-        AvatarView(id: .actor(actor), size: size)
+        let presence: AgentPresenceDot? = {
+            guard actor.type == "agent", actor.is_deleted != true else { return nil }
+            if let contact = resolvedContact(for: actor) {
+                return contact.avatarDotStatus
+            }
+            return store.agentAvatarDot(for: actor.id)
+        }()
+        return AvatarView(id: .actor(actor), size: size, presence: presence)
     }
 
     private func identityHeader(_ chat: Conversation) -> some View {
@@ -286,15 +326,56 @@ struct ChatInfoView: View {
         }.padding(.vertical, 4)
     }
 
+    private func resolvedContact(for actor: ActorRef) -> Contact? {
+        if actor.type == "agent" {
+            return contacts.first { $0.kind == "agent" && $0.agent_id == actor.id }
+                ?? store.agentContacts[actor.id]
+        }
+        let uid = actor.user_id ?? actor.id
+        return contacts.first { $0.kind == "human" && $0.user_id == uid }
+    }
+
+    private func openMemberIdentity(_ actor: ActorRef) {
+        guard actor.type != "system", actor.avatar_id?.hasPrefix("external:") != true else { return }
+        if actor.type == "agent",
+           let contact = resolvedContact(for: actor),
+           contact.offersWork(to: store.user),
+           contact.lifecycle_disabled != true {
+            work.activity = contact
+            return
+        }
+        card = ChatCardTarget(actor: actor)
+    }
+
     private func memberRole(_ actor: ActorRef, chat: Conversation) -> String {
         let id = actor.user_id ?? actor.id
-        if chat.type == "group", id == chat.creator_id { return id == store.user.id ? L("我 · 群主", "You · Group owner") : L("群主", "Group owner") }
-        if id == store.user.id { return L("我", "You") }
+        let contact = resolvedContact(for: actor)
         if actor.type == "agent" {
-            if personal?.agent_id == actor.id { return L("我的个人助手", "My personal assistant") }
-            return actor.role == "personal" ? L("个人助手", "Personal assistant") : L("助手", "Assistant")
+            if actor.is_deleted == true {
+                return agentDisplayStatusLabel(.deleted)
+            }
+            if let contact {
+                let status = agentDisplayStatusLabel(contact.displayStatus)
+                let owner = contact.agentOwnershipSubtitle(for: store.user)
+                return "\(status) · \(owner)"
+            }
+            let roleFallback = personal?.agent_id == actor.id
+                ? L("我的个人助手", "My personal assistant")
+                : (actor.role == "personal" ? L("个人助手", "Personal assistant") : L("数字员工", "Agent"))
+            if let status = store.agentDisplayStatus(for: actor.id) {
+                return "\(agentDisplayStatusLabel(status)) · \(roleFallback)"
+            }
+            return roleFallback
         }
-        return L("同事", "Person")
+        let handle = contact?.username.flatMap { $0.isEmpty ? nil : "@\($0)" }
+        if chat.type == "group", id == chat.creator_id {
+            let role = id == store.user.id ? L("我 · 群主", "You · Group owner") : L("群主", "Group owner")
+            return [handle, role].compactMap { $0 }.joined(separator: " · ")
+        }
+        if id == store.user.id {
+            return [handle, L("我", "You")].compactMap { $0 }.joined(separator: " · ")
+        }
+        return handle ?? L("同事", "Person")
     }
 
     private func membersPreview(_ chat: Conversation) -> some View {
@@ -321,10 +402,15 @@ struct ChatInfoView: View {
                         }.disabled(busy).accessibilityLabel(L("添加成员", "Add members"))
                     }
                     ForEach(chat.participants.prefix(7), id: \.self) { actor in
-                        VStack(spacing: 6) {
-                            portrait(actor, size: 44)
-                            Text(actor.display_name ?? actor.id).font(.caption).lineLimit(1)
-                        }.frame(width: 54).accessibilityElement(children: .combine)
+                        Button { openMemberIdentity(actor) } label: {
+                            VStack(spacing: 6) {
+                                portrait(actor, size: 44)
+                                Text(actor.display_name ?? actor.id).font(.caption).lineLimit(1)
+                            }.frame(width: 54).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(actor.type == "system" || actor.avatar_id?.hasPrefix("external:") == true)
+                        .accessibilityElement(children: .combine)
                     }
                 }
             }

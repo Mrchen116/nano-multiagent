@@ -1,3 +1,4 @@
+import {nodeProgress, workStopTarget} from './work-progress.js';
 import {z} from 'zod';
 import {workerRuntimeSchema} from './worker-runtimes.js';
 import {AGENT_LIFECYCLE_OBSERVED_STATES} from './agent-lifecycle.js';
@@ -43,6 +44,17 @@ export const personalGatewayInputs = {
     personal.extend({action:z.literal('update'),target_agent_id:id,...source,expected_profile_version:number.positive(),changes:record}),
     personal.extend({action:z.literal('get_role'),target_agent_id:id}),
     personal.extend({action:z.literal('update_role'),target_agent_id:id,...source,expected_role_version:text.nullable(),content:text}),
+    personal.extend({action:z.literal('set_enabled'),target_agent_id:id,...source,enabled:z.boolean().optional(),expected_lifecycle_revision:number.positive().optional(),lifecycle_request_id:id.optional(),retry_stop:z.boolean().optional()}),
+    personal.extend({action:z.literal('reconnect'),target_agent_id:id,...source,force_unverified:z.boolean().optional()}),
+  ]),
+  'pa.node.management':z.discriminatedUnion('action',[
+    personal.extend({action:z.literal('list')}),
+    personal.extend({action:z.literal('get'),target_node_id:id}),
+    personal.extend({action:z.literal('rename'),target_node_id:id,...source,alias:text}),
+    personal.extend({action:z.literal('refresh_workers'),target_node_id:id,...source}),
+    personal.extend({action:z.literal('update_runtime_settings'),target_node_id:id,...source,worker_runtimes:z.array(id).optional(),tool_approval_model:text.nullable().optional()}),
+    personal.extend({action:z.literal('upsert_acp_worker'),target_node_id:id,...source,runtime_id:id,acp_worker:record}),
+    personal.extend({action:z.literal('delete_acp_worker'),target_node_id:id,...source,runtime_id:id}),
   ]),
   'pa.input.context':z.union([personal.extend({...source}),personal.extend({...conversation,source_message_ids:z.array(id)})]),
   'pa.source.admit':personal.extend({...conversation,...source}),
@@ -76,7 +88,8 @@ export const gatewayInputs = {
   ...personalGatewayInputs,
   ...eventRequests,
   'node.heartbeat':z.object({signature_roles:z.record(id,text.regex(/^(?:[0-9a-f]{64})?$/)).optional(),status:text.optional(),last_error:text.nullish(),agent_count:number.nonnegative().optional()}),
-  'node.capabilities.changed':z.object({model_revision:text.optional()}),
+  'node.work.progress':agent.extend({progress:z.union([nodeProgress,z.strictObject({revision:z.int().nonnegative()})])}),
+  'node.capabilities.changed':z.object({model_revision:text.optional(),agent_id:id.optional()}),
   'agent.session.ensure':agent.extend({session_id:id,main_runtime:workerRuntimeSchema.optional(),supersedes_session_ids:z.array(id).optional()}),
   'agent.message.status':agent.extend({operation_id:id}),
   'node.system_message':z.object({...conversation,text:id,agent_id:id.optional(),system_notice:z.object({
@@ -96,8 +109,11 @@ export const gatewayInputs = {
   'agent.config.boundary':agent.extend({...conversation,before_message_id:id,runtime_fingerprint:id,fingerprint_schema:z.union([number,id])}),
   'task.context.sync':agent.extend({after:number.optional(),through:number.nullish(),limit:number.optional(),pending:z.array(id).optional()}),
   'task.execution.snapshot':agent.extend({conversation_id:id.nullish()}),
-  'task.execution.scopes':agent,
-  'task.execution.pause':agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish()}),
+  'task.execution.pause':z.union([
+    agent.extend({...requestKey,control_message_id:id,conversation_id:id.nullish(),work_stop:z.never().optional()}),
+    agent.extend({work_stop:z.object({operation_id:id,target:workStopTarget,claimed:z.literal(true)}),
+      lifecycle_revision:number.positive(),control_message_id:z.never().optional(),conversation_id:z.never().optional()}),
+  ]),
   'task.execution.expire_waiting':agent.extend({now_iso:text.optional()}),
   'task.execution.frozen_schedules':agent,
   'task_graph.command':taskCommand,

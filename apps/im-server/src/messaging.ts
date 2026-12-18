@@ -28,7 +28,28 @@ import {
 import { matchesExternalChannel } from './channels.js';
 import { conversationName } from './conversation-name.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import { chatTaskCards, interactiveResponse, modelInteractiveContent, type AgentPublication, type ChatPublicationReceipt, type TaskCardRef } from '@nano/product-contracts';
+import {
+  MAX_ANNOTATION_COMMENT_LENGTH,
+  MAX_ANNOTATION_JSON_BYTES,
+  MAX_ANNOTATION_QUOTE_LENGTH,
+  MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE,
+  MAX_REPLY_QUOTED_TEXT_LENGTH,
+  chatTaskCards,
+  findSticker,
+  formatStickerPreview,
+  interactiveResponse,
+  modelInteractiveContent,
+  normalizeAttachmentUrlPath,
+  type AgentPublication,
+  type AttachmentAnnotationAnchor,
+  type AttachmentAnnotationBatchItem,
+  type AttachmentAnnotationBatchItemInput,
+  type AttachmentAnnotationInput,
+  type AttachmentAnnotationRef,
+  type ChatPublicationReceipt,
+  type MessageSticker,
+  type TaskCardRef,
+} from '@nano/product-contracts';
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
@@ -36,7 +57,7 @@ import { contactDetail, contactPage, mentionContactNames, peoplePage, personProf
 import { resolveMessagePreviews, sanitizeMessagePreviewLinks } from './message-previews.js';
 import { allowedBrowserOrigins } from './server.js';
 import { lifecycle, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
-import { captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
+import { ownTaskNotice, taskNotice, captureTaskContextAccess, revokeLostTaskContextAccess, taskContextEligible, taskContextEntryAllowed, taskContextRevocation } from './task-context-access.js';
 import {RelayDelivery} from './relay-delivery.js';
 import { assertMessageAttempt, messageAttemptPayload } from './message-attempts.js';
 import { executionCleanupRevision } from './agent-deletion.js';
@@ -203,6 +224,7 @@ export class Messaging {
     this.interactions=new Interactions(ctx);this.delivery=new RelayDelivery(ctx);
     this.background=new InteractionBackground(ctx.db, this.interactions);
     this.records=new MessageRecords(ctx.db,{interactions:this.interactions,agentUserId:id=>this.agentUser(id).id,
+      agentWait:(root,session,turn,viewer)=>ctx.gateway.work?.agentWait(root,session,turn,viewer),
       messageWait:(id,hasRelay)=>hasRelay === false && this.ctx.updates ? null : this.ctx.updates?.messageWait(id),
       sanitizePreview:(text)=>this.ctx.publicUrl?.trim() ? sanitizeMessagePreviewLinks(text, allowedBrowserOrigins(this.ctx.publicUrl)) : text,
       publish:(frame,enabled)=>this.publishEvent(frame,enabled)});
@@ -265,6 +287,16 @@ export class Messaging {
   mentionedUsers(conversationId:string,content:string):Row[] {
     const targets = new Set([...content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)].map(match => match[1]));
     return this.members(conversationId).filter(user=>targets.has(user.id));
+  }
+  /** Read system Task recipients from the frozen member IDs rather than member-editable text. */
+  messageMentions(message:Row):Row[] {
+    const task = taskNotice(message);
+    if (!task) return this.mentionedUsers(message.conversation_id,message.content);
+    const targets = new Set(task.mentioned_user_ids);
+    return this.members(message.conversation_id).filter(user=>targets.has(user.id));
+  }
+  messageMentionedAgents(message:Row):string[] {
+    return this.messageMentions(message).filter(user=>user.username.startsWith('agent:')).map(user=>user.username.slice(6));
   }
   /** Resolve the same XML mention format used by Web and native clients. */
   mentionedAgents(conversationId: string, content: string): string[] {
@@ -357,7 +389,7 @@ export class Messaging {
     if (!visible.length) return [];
     const ids = JSON.stringify(visible.map(({c}) => c.id));
     const previews = new Map(all(this.db, `
-      SELECT c.id, m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
+      SELECT c.id, m.content, m.sticker_json, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
         u.display_name AS account_display_name, i.message_id AS card_id, i.preview_title,
         CASE WHEN i.message_id IS NOT NULL THEN json_extract(m.attachments_json, '$[0].file_name') END AS card_attachment_name,
         r.revision, ap.node_id,
@@ -390,7 +422,10 @@ export class Messaging {
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
     const content = lastMessage?.content?.trim() ?? "";
-    const preview = content || storedPreview;
+    const lastSticker = lastMessage?.sticker_json
+      ? (() => { try { return JSON.parse(lastMessage.sticker_json) as MessageSticker; } catch { return null; } })()
+      : null;
+    const preview = content || (lastSticker ? formatStickerPreview(lastSticker, 'zh') : storedPreview);
     const senderName = c.type === "group" && !lastMessage?.system_notice_json
       && (lastMessage?.sender_type === "user" || lastMessage?.sender_type === "agent")
       ? lastMessage.sender_display_name?.trim() || lastMessage.sender_source_id || lastMessage.account_display_name?.trim() || null
@@ -438,11 +473,9 @@ export class Messaging {
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
-      last_message_system_notice: projectFailureNoticeForViewer(
-        this.db,
-        JSON.parse(lastMessage?.system_notice_json ?? "null"),
-        readerId,
-      ),
+      last_message_sticker: !content && lastSticker ? lastSticker : null,
+      // Conversation previews, including Personal Agent sources, only need the public summary.
+      last_message_system_notice: projectFailureNoticeForViewer(this.db, JSON.parse(lastMessage?.system_notice_json ?? "null")),
       run_state: lastMessage.running ? "running" : "idle",
       source_agent_id: c.config_agent_id ?? (agents.length === 1 ? agents[0]!.username.slice(6) : null),
       source_node_id: c.config_agent_id ? lastMessage.node_id : agents.length === 1 ? agents[0]!.node_id : null,
@@ -758,15 +791,180 @@ export class Messaging {
    * Raises:
    *   Error: The target is absent, belongs to another chat, or cannot be replied to.
    */
-  replyReference(conversationId:string,messageId?:string):ChatMessage['reply_to'] {
-    if(messageId===undefined)return;
+  replyReference(conversationId:string,messageId?:string,quotedText?:string):ChatMessage['reply_to'] {
+    const trimmedQuote = typeof quotedText === 'string' ? quotedText.trim() : '';
+    if(messageId===undefined) {
+      if (trimmedQuote) fail(422, 'reply_quoted_text requires reply_to_message_id');
+      return;
+    }
     if(typeof messageId!=='string'||!messageId)fail(422,'invalid reply target');
+    if (trimmedQuote.length > MAX_REPLY_QUOTED_TEXT_LENGTH) fail(422, 'reply_quoted_text is too long');
     const original=this.records.find(messageId);
     if(!original||original.conversation_id!==conversationId)fail(404,'reply target not found');
     if(!['user','agent'].includes(original.sender_type)||!['completed','sent','pending'].includes(original.delivery_status))fail(422,'reply target is not available');
     const source=this.message(original.id);
-    return {message_id:source.id,sender:source.sender,content:source.content,attachments:source.attachments,
+    return {message_id:source.id,sender:source.sender,content:source.content,
+      ...(trimmedQuote ? {quoted_text:trimmedQuote} : {}),
+      attachments:source.attachments,
+      ...(source.sticker ? {sticker:source.sticker} : {}),
       ...(source.interactive ? {interactive:modelInteractiveContent(source.interactive)} : {})};
+  }
+
+  private normalizeAnnotationAnchor(raw: AttachmentAnnotationAnchor): AttachmentAnnotationAnchor {
+    const cleanQuote = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      if (!trimmed) return undefined;
+      return trimmed.length > MAX_ANNOTATION_QUOTE_LENGTH ? trimmed.slice(0, MAX_ANNOTATION_QUOTE_LENGTH) : trimmed;
+    };
+    switch (raw.kind) {
+      case 'lines':
+      case 'csv-rows': {
+        if (
+          !Number.isInteger(raw.start) ||
+          !Number.isInteger(raw.end) ||
+          raw.start < 1 ||
+          raw.end < raw.start ||
+          raw.end > 1_000_000 ||
+          raw.end - raw.start > 10_000
+        ) {
+          fail(422, `invalid ${raw.kind} anchor range`);
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: raw.kind, start: raw.start, end: raw.end, ...(quote ? { quote } : {}) };
+      }
+      case 'md-section': {
+        const heading_id = raw.heading_id.trim();
+        const heading_title = raw.heading_title.trim();
+        if (!heading_id || !heading_title || heading_id.length > 200 || heading_title.length > 200) {
+          fail(422, 'invalid md-section anchor');
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'md-section', heading_id, heading_title, ...(quote ? { quote } : {}) };
+      }
+      case 'html-region': {
+        const nums = [raw.x, raw.y, raw.w, raw.h, raw.viewport_width, raw.viewport_height];
+        if (!nums.every(n => typeof n === 'number' && Number.isFinite(n)) || raw.x < 0 || raw.y < 0 || raw.w <= 0 || raw.h <= 0 || raw.viewport_width <= 0 || raw.viewport_height <= 0) {
+          fail(422, 'invalid html-region anchor');
+        }
+        const clamp = (n: number) => Math.min(100_000, Math.round(n));
+        const quote = cleanQuote(raw.quote);
+        return {
+          kind: 'html-region',
+          x: clamp(raw.x),
+          y: clamp(raw.y),
+          w: Math.max(1, clamp(raw.w)),
+          h: Math.max(1, clamp(raw.h)),
+          viewport_width: Math.max(1, clamp(raw.viewport_width)),
+          viewport_height: Math.max(1, clamp(raw.viewport_height)),
+          ...(quote ? { quote } : {}),
+        };
+      }
+      case 'image-region': {
+        const nums = [raw.x, raw.y, raw.w, raw.h];
+        if (!nums.every(n => typeof n === 'number' && Number.isFinite(n)) || raw.x < 0 || raw.x > 1 || raw.y < 0 || raw.y > 1 || raw.w < 0 || raw.w > 1 || raw.h < 0 || raw.h > 1) {
+          fail(422, 'invalid image-region anchor');
+        }
+        const round4 = (n: number) => Math.max(0, Math.min(1, Math.round(n * 10_000) / 10_000));
+        const x = round4(raw.x);
+        const y = round4(raw.y);
+        const w = round4(Math.min(raw.w, 1 - x));
+        const h = round4(Math.min(raw.h, 1 - y));
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'image-region', x, y, w, h, ...(quote ? { quote } : {}) };
+      }
+      case 'pdf-page': {
+        if (!Number.isInteger(raw.page) || raw.page < 1 || raw.page > 100_000) {
+          fail(422, 'invalid pdf-page anchor');
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'pdf-page', page: raw.page, ...(quote ? { quote } : {}) };
+      }
+      case 'media-timestamp': {
+        if (typeof raw.time_sec !== 'number' || !Number.isFinite(raw.time_sec) || raw.time_sec < 0 || raw.time_sec > 864_000) {
+          fail(422, 'invalid media-timestamp anchor');
+        }
+        return { kind: 'media-timestamp', time_sec: Math.round(raw.time_sec * 1000) / 1000 };
+      }
+    }
+  }
+
+  /** Validate and freeze an attachment annotation against its authoritative host message attachment. */
+  attachmentAnnotationReference(
+    conversationId: string,
+    input: AttachmentAnnotationInput | undefined,
+    threadRoot: string | undefined,
+  ): AttachmentAnnotationRef | undefined {
+    if (input === undefined) return undefined;
+    const chat = one(this.db, 'SELECT external_source FROM conversations WHERE id=?', conversationId);
+    if (chat?.external_source) fail(422, 'attachment annotations are not available in external chats');
+    const host = this.records.find(input.attachment_message_id);
+    if (!host || host.conversation_id !== conversationId) fail(404, 'attachment message not found');
+    if (!['user', 'agent'].includes(host.sender_type) || !['completed', 'sent', 'pending'].includes(host.delivery_status)) {
+      fail(422, 'attachment message is not available');
+    }
+    const hostRoot = host.thread_root_id ?? host.id;
+    if (!threadRoot || threadRoot !== hostRoot) {
+      fail(422, 'attachment annotation must target the attachment message thread');
+    }
+    const hostAttachments = JSON.parse(host.attachments_json ?? '[]') as ChatAttachment[];
+    const targetPath = normalizeAttachmentUrlPath(input.attachment_url);
+    const matched = hostAttachments.find(att => typeof att.url === 'string' && normalizeAttachmentUrlPath(att.url) === targetPath);
+    if (!matched || typeof matched.url !== 'string') fail(422, 'attachment not found on target message');
+    const anchor = input.anchor ? this.normalizeAnnotationAnchor(input.anchor) : undefined;
+    const frozen: AttachmentAnnotationRef = {
+      attachment_message_id: host.id,
+      attachment_url: matched.url,
+      file_name: (matched.file_name ?? '').trim() || targetPath.split('/').pop() || 'file',
+      ...(matched.content_type ? { content_type: matched.content_type } : {}),
+      ...(anchor ? { anchor } : {}),
+    };
+    if (Buffer.byteLength(JSON.stringify(frozen), 'utf8') > MAX_ANNOTATION_JSON_BYTES) {
+      fail(422, 'attachment annotation payload exceeds maximum size');
+    }
+    return frozen;
+  }
+
+  /** Validate and freeze a batched multi-annotation review array on one thread reply. */
+  attachmentAnnotationBatchReferences(
+    conversationId: string,
+    inputs: readonly AttachmentAnnotationBatchItemInput[] | undefined,
+    threadRoot: string | undefined,
+  ): AttachmentAnnotationBatchItem[] | undefined {
+    if (inputs === undefined) return undefined;
+    if (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE) {
+      fail(422, 'invalid attachment_annotations count');
+    }
+    const items: AttachmentAnnotationBatchItem[] = [];
+    for (const entry of inputs) {
+      const comment = typeof entry.comment === 'string' ? entry.comment.trim() : '';
+      if (!comment || comment.length > MAX_ANNOTATION_COMMENT_LENGTH) {
+        fail(422, 'invalid attachment annotation comment');
+      }
+      const ref = this.attachmentAnnotationReference(conversationId, entry, threadRoot)!;
+      items.push({ ...ref, comment });
+    }
+    return items;
+  }
+
+  private attachmentAnnotationHostAgentIds(message: Row): string[] {
+    const raw =
+      message.attachment_annotations ??
+      message.attachment_annotation ??
+      (message.attachment_annotation_json ? JSON.parse(message.attachment_annotation_json) : null);
+    const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const agentIds = new Set<string>();
+    for (const ann of items) {
+      if (!ann || typeof ann.attachment_message_id !== 'string') continue;
+      const host = one(
+        this.db,
+        "SELECT u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=? AND m.conversation_id=?",
+        ann.attachment_message_id,
+        message.conversation_id,
+      );
+      if (host?.username?.startsWith('agent:')) agentIds.add(host.username.slice(6));
+    }
+    return [...agentIds];
   }
 
   private publicationAttachments(principal: Row, id: string, attachments: AgentPublication['attachments'], agentId: string) {
@@ -929,12 +1127,29 @@ export class Messaging {
     if (b.interaction_contexts !== undefined && c.type !== 'direct') fail(422, 'Private interaction background is only supported in direct chats');
     if (c.type === 'group' && b.interaction_reply && !b.interaction_reply.action_id && !b.interaction_reply.event)
       fail(422, 'Group interaction state requires an explicit card action');
-    if (b.interaction_reply !== undefined && b.reply_to_message_id !== undefined) fail(422, 'Send quoted replies separately from card actions');
+    if (b.interaction_reply !== undefined && (b.reply_to_message_id !== undefined || Boolean(b.reply_quoted_text?.trim()))) fail(422, 'Send quoted replies separately from card actions');
+    if (b.interaction_reply !== undefined && (b.attachment_annotation !== undefined || b.attachment_annotations !== undefined)) fail(422, 'Send attachment annotations separately from card actions');
+    if (b.attachment_annotation !== undefined && b.attachment_annotations !== undefined) fail(422, 'Provide either attachment_annotation or attachment_annotations, not both');
     if (b.interaction_reply !== undefined) return this.sendInteraction(p, id, b, key);
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
     if (attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(400, "too many attachments");
-    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length)
+    const sticker = b.sticker ?? undefined;
+    if (sticker !== undefined) {
+      if (p.kind === 'gateway' || type !== 'user') fail(403, 'Only human messages may send stickers');
+      if (!findSticker(sticker.pack_id, sticker.sticker_id)) fail(422, 'invalid sticker');
+      if (
+        b.content?.trim() ||
+        attachments.length ||
+        b.interactive ||
+        b.task_cards?.length ||
+        b.attachment_annotation ||
+        b.attachment_annotations?.length
+      ) {
+        fail(422, 'sticker messages must not include text, attachments, or cards');
+      }
+    }
+    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !sticker && !b.attachment_annotations?.length)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
@@ -942,7 +1157,9 @@ export class Messaging {
     const old=key?this.records.attempt(id,key):undefined;
     if (old) {assertMessageAttempt(old,sender,type,messageAttemptPayload(b));return this.message(old.id);}
     const threadRoot=threadRootOrFail(this.db,id,b.thread_root_message_id ?? b.in_thread_of);
-    const replyTo=this.replyReference(id,b.reply_to_message_id);
+    const replyTo=this.replyReference(id,b.reply_to_message_id,b.reply_quoted_text);
+    const attachmentAnnotation=this.attachmentAnnotationReference(id,b.attachment_annotation,threadRoot);
+    const attachmentAnnotations=this.attachmentAnnotationBatchReferences(id,b.attachment_annotations,threadRoot);
     assertThreadQuote(this.db,id,threadRoot,replyTo?.message_id);
     // Must stay after the attempt hit: a retry returns the original message, so a carried
     // background can never reappear as a second injection or vanish from a retried send.
@@ -958,7 +1175,7 @@ export class Messaging {
     // Freeze private background with its message; publish only after both are durable.
     const {m} = transaction(this.db, () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
-        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
       const relays = this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
@@ -973,6 +1190,7 @@ export class Messaging {
   }
   private sendInteraction(p:SendPrincipal,id:string,b:MessageInput,rawKey:string|null):ChatMessage {
     if(p.kind==='gateway')fail(403,'Human viewer required');
+    if (b.sticker) fail(422, 'Sticker messages must not include text, attachments, or cards');
     if (b.attachments?.length) fail(422, 'Send attachments in a separate message');
     const key = rawKey ? `interaction:${p.id}:${String(rawKey)}` : null;
     const prepared = this.interactions.prepare(p, id, b, key);
@@ -1018,11 +1236,21 @@ export class Messaging {
   }
   /** Persist a task event inside the caller's graph transaction; never publish early. */
   persistTaskNotice(id: string, sender: string, content: string, metadata: Row, contextOnlyAgentId?: string, threadRootId?: string): ChatMessage {
-    const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,...(threadRootId?{thread_root_id:threadRootId}:{})});
-    this.enqueueRelays(m,null,this.relayAgents(id),[],contextOnlyAgentId);
-    for(const agentId of metadata.attention_actor_ids ?? [])if(taskContextEligible(this.db,agentId,id))
-      this.db.prepare('INSERT OR IGNORE INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES(?,?,?,?)').run(agentId,m.id,id,'full');
+    const m = this.insertMessage(id,sender,"system",content,[],null,"completed",{system_notice:metadata,publish:false,
+      ...(this.ctx.now ? {created_at:new Date(this.ctx.now()).toISOString()} : {}),...(threadRootId?{thread_root_id:threadRootId}:{})});
+    this.queueTaskNotice(m,contextOnlyAgentId);
     return m;
+  }
+  /** Index actual relay and observation recipients within the message transaction. */
+  queueTaskNotice(m:ChatMessage,contextOnlyAgentId?:string):void {
+    const relays=this.enqueueRelays(m,null,this.relayAgents(m.conversation_id),[],contextOnlyAgentId);
+    const recipients=new Set<string>(relays.map(row=>JSON.parse(row.payload_json).agent_id));
+    for(const binding of all(this.db,`SELECT b.* FROM pa_source_events e JOIN personal_agent_bindings b USING(binding_id)
+      WHERE e.message_id=? AND e.state='pending'`,m.id)) {
+      if(this.ctx.personal?.messageAllowed(binding,m))recipients.add(binding.agent_id);
+    }
+    for(const agentId of recipients)if(taskContextEligible(this.db,agentId,m.conversation_id))
+      this.db.prepare('INSERT OR IGNORE INTO task_context_index(agent_id,message_id,conversation_id,projection_kind) VALUES(?,?,?,?)').run(agentId,m.id,m.conversation_id,'full');
   }
   /** Read one fixed authority range; the index contains references, never a second message body. */
   syncTaskContext(agentId:string, after:number, through:number|undefined, limit:number, allowedSource?:((id:string)=>boolean), pending:string[]=[]):Row {
@@ -1035,11 +1263,18 @@ export class Messaging {
         const allowed=row.projection_kind==='revoked'||row.projection_kind==='full'&&taskContextEntryAllowed(this.db,row)&&(!allowedSource||allowedSource(row.conversation_id));
         const ref={seq:row.seq,message_id:row.message_id,conversation_id:row.conversation_id,projection_kind:row.projection_kind,allowed};
         if(!allowed)return ref;
-        const m=row.projection_kind==='revoked'?taskContextRevocation(this.db,row.message_id):this.message(row.message_id);
+        // Normal originals are available through chat only. The control channel carries no display text.
+        const control=row.projection_kind==='full' && one(this.db,`SELECT json_extract(system_notice_json,'$.human_control') AS proof FROM messages
+          WHERE id=? AND (json_extract(system_notice_json,'$.human_control.scope.agent_id')=?
+          OR EXISTS (SELECT 1 FROM json_each(system_notice_json,'$.mentioned_user_ids') m JOIN users u ON u.id=m.value WHERE u.username='agent:'||?))`,row.message_id,agentId,agentId)?.proof;
+        if(row.projection_kind==='full'&&!control)return ref;
+        const m=row.projection_kind==='revoked'?taskContextRevocation(this.db,row.message_id):{
+          ...this.message(row.message_id),content:'',system_notice:{kind:'task_graph',human_control:JSON.parse(control)},
+        };
         if(!m)return {...ref,allowed:false};
         const c=one(this.db,'SELECT type FROM conversations WHERE id=?',row.conversation_id);
         return {...ref,input:{agent_id:agentId,conversation_id:row.conversation_id,relay_task_id:'task-context:'+row.message_id+':'+agentId,idempotency_key:row.message_id+':'+agentId,
-          lifecycle_revision:lifecycle(this.db,agentId).revision,message:m,sender:m.sender,participants:row.projection_kind==='revoked'?[]:this.members(row.conversation_id).map(u=>this.actor(u)),metadata:{conversation_type:c?.type??'direct',mentioned_agent_ids:[agentId],participant_agent_ids:[agentId],task_context:true,...(m.thread_root_message_id?{thread_root_message_id:m.thread_root_message_id}:{})}}};
+          lifecycle_revision:lifecycle(this.db,agentId).revision,message:m,sender:m.sender,participants:[],metadata:{conversation_type:c?.type??'direct',mentioned_agent_ids:[agentId],participant_agent_ids:[agentId],task_context:true,context_only:true,...(m.thread_root_message_id?{thread_root_message_id:m.thread_root_message_id}:{})}}};
       });
       const revoked_message_ids=pending.filter(messageId=>{
         const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',agentId,messageId);
@@ -1065,6 +1300,8 @@ export class Messaging {
       extra?: (agent: Row) => Row;
       deferDelivery?: boolean;
       requireAgentContent?: boolean;
+      failureBounceTargetAgentId?: string;
+      bounceSourceMessageId?: string;
     } = {},
   ): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
     const c = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id);
@@ -1085,21 +1322,26 @@ export class Messaging {
     const relays: Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] = [];
     const isTaskNotice = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'task_graph';
     const isFailureBounce = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'agent_processing_failed';
-    const failureBounceTarget = isFailureBounce && typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
-      ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+    const failureBounceTarget = isFailureBounce
+      ? (options.failureBounceTargetAgentId
+        ?? (typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
+          ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+          : null))
       : null;
     const failureBounceFailedAgent = isFailureBounce && typeof (m.system_notice as { agent_id?: unknown }).agent_id === 'string'
       ? String((m.system_notice as { agent_id: string }).agent_id)
       : null;
-    const taskAttention = isTaskNotice && Array.isArray((m.system_notice as { attention_actor_ids?: unknown[] } | undefined)?.attention_actor_ids)
-      ? new Set(((m.system_notice as { attention_actor_ids: unknown[] }).attention_actor_ids).filter((value): value is string => typeof value === 'string'))
-      : null;
+    const bounceSourceId = isFailureBounce && options.bounceSourceMessageId ? options.bounceSourceMessageId : null;
+    const bounceSourceRow = bounceSourceId
+      ? one(this.db, 'SELECT id, thread_root_id FROM messages WHERE id=?', bounceSourceId)
+      : undefined;
     const members = this.members(c.id);
     const participants = members.map(u => this.actor(u));
     const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
     const nodeMessage = agentMessageSources(this.db, m);
     for (const a of agents) {
       if (excluded.has(a.agent_id)) continue;
+      if (isTaskNotice && (ownTaskNotice(m,a.agent_id) || !taskContextEligible(this.db,a.agent_id,c.id))) continue;
       if (isFailureBounce) {
         if (!failureBounceTarget || a.agent_id !== failureBounceTarget || a.agent_id === failureBounceFailedAgent) continue;
       }
@@ -1109,21 +1351,35 @@ export class Messaging {
       if (!chatAllowed(this.db,a.agent_id,m.id)) continue;
       const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',a.agent_id);
       if (personal && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, m)) continue;
-      if (!isFailureBounce && !taskAttention?.has(a.agent_id) && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
+      if (!isFailureBounce && !threadAddressesAgent(this.db,m.id,a.agent_id)) continue;
       const relayKey = options.keyPrefix
         ? `${options.keyPrefix}:${m.id}:${a.agent_id}`
         : `${options.key ?? m.id}:${a.agent_id}`;
       if (one(this.db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", relayKey)) continue;
       const background = contexts.filter(context => context.agent_id === a.agent_id);
       const id = randomUUID().replaceAll("-","");
-      const mentioned = [...new Set([...this.mentionedAgents(c.id,m.content), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : [])])];
+      const annotationHostAgents = this.attachmentAnnotationHostAgentIds(m);
+      const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : []), ...annotationHostAgents])];
       const agentReceipt = m.receipts_requested && this.db.prepare(`
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
-      const relayMessagePayload = isFailureBounce && m.system_notice && typeof m.system_notice === 'object'
-        ? { ...nodeMessage, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
-        : nodeMessage;
+      let relayMessagePayload = nodeMessage;
+      if (isFailureBounce && m.system_notice && typeof m.system_notice === 'object') {
+        const projectedNotice = projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>);
+        if (bounceSourceId) {
+          projectedNotice.source_message_id = bounceSourceId;
+          const { thread_root_message_id: _dropThreadRoot, ...baseNodeMessage } = nodeMessage;
+          relayMessagePayload = {
+            ...baseNodeMessage,
+            ...(bounceSourceRow?.thread_root_id ? { thread_root_message_id: String(bounceSourceRow.thread_root_id) } : {}),
+            system_notice: projectedNotice,
+          };
+        } else {
+          relayMessagePayload = { ...nodeMessage, system_notice: projectedNotice };
+        }
+      }
+      const threadMetadataSourceId = bounceSourceId ?? m.id;
       const payload = {lifecycle_revision:lifecycle(this.db,a.agent_id).revision,relay_task_id:id,idempotency_key:relayKey,conversation_id:c.id,agent_id:a.agent_id,
         message:relayMessagePayload,sender:m.sender,participants,metadata:{
           conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:participantAgentIds,
@@ -1131,7 +1387,7 @@ export class Messaging {
           ...(m.sender.type==='agent' ? {source_agent_id:m.sender.id,sender_display_name:m.sender.display_name} : {}),
           ...(m.reply_to?.sender.type==='agent' ? {reply_to_agent_id:m.reply_to.sender.id} : {}),
           ...this.deliveryFacts(a.agent_id,m),
-          ...threadRelayMetadata(this.db, m.id, a.agent_id),
+          ...threadRelayMetadata(this.db, threadMetadataSourceId, a.agent_id),
           ...(isFailureBounce ? { addressed_to_agent: true, failure_bounce: true } : {}),
           ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice && !isFailureBounce ? {addressed_to_agent:true} : {}),
           config_profile_version:a.profile_version,node_epoch:one(this.db,"SELECT node_epoch FROM node_binding_state WHERE node_id=?",a.node_id)?.node_epoch ?? 0,
@@ -1183,13 +1439,14 @@ export class Messaging {
     const provider=storedProviderFacts(this.db,message.id);
     const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',message.conversation_id)!;
     const profile=one(this.db,'SELECT * FROM agent_profiles WHERE agent_id=?',agentId);
-    const explicit=provider ? (provider.mentioned_bot?[agentId]:[]) : this.mentionedAgents(message.conversation_id,message.content);
+    const explicit=provider ? (provider.mentioned_bot?[agentId]:[]) : this.messageMentionedAgents(message);
+    const annotationHostAgents = this.attachmentAnnotationHostAgentIds(message);
     return {owner_direct:ownerDirect(this.db,agentId,message.id),
       owner_internal:!!profile && isOwnerInternalConversation(this.db,message.conversation_id,profile.owner_id),
       ...(profile && !chat.external_source
         ? {project_allowed:canAgentAccessConversation(this.db,{...profile,collaboration_scope:'project'},chat)}
         : {}),
-      addressed_to_agent:chat.type==='direct'||explicit.includes(agentId)||provider?.replied_to_bot===true||message.reply_to?.sender.id===agentId||message.interaction_reply?.agent_id===agentId,
+      addressed_to_agent:chat.type==='direct'||explicit.includes(agentId)||provider?.replied_to_bot===true||message.reply_to?.sender.id===agentId||message.interaction_reply?.agent_id===agentId||annotationHostAgents.includes(agentId),
       addressed_to_owner:false,explicit_mentioned_agent_ids:explicit,
       ...(provider||message.sender_source_id?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
@@ -1202,7 +1459,8 @@ export class Messaging {
     if(!agent)return false;
     const entry=one(this.db,'SELECT * FROM task_context_index WHERE agent_id=? AND message_id=?',payload.agent_id,task.message_id);
     if(entry?.projection_kind==='revoked')return !!taskContextRevocation(this.db,task.message_id);
-    if(entry)return taskContextEntryAllowed(this.db,entry);
+    if(entry && !taskContextEntryAllowed(this.db,entry))return false;
+    if(payload.message && taskNotice(payload.message) && (!entry || !threadAddressesAgent(this.db,task.message_id,agent.agent_id)))return false;
     const personal = one(this.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',payload.agent_id);
     const messageRow = personal ? one(this.db,'SELECT * FROM messages WHERE id=?',task.message_id) : undefined;
     if(personal && messageRow && this.ctx.personal && !this.ctx.personal.messageAllowed(personal, messageRow)) return false;
@@ -1398,7 +1656,7 @@ export class Messaging {
       const graphIds = this.ctx.gateway.tasks.closeForConversationDissolution(id,userId,at);
       this.db.prepare("UPDATE relay_tasks SET status='cancelled',updated_at=? WHERE conversation_id=? AND status IN ('queued','sent','accepted')").run(at,id);
       return graphIds;
-    });
+    }, notice => this.queueTaskNotice(notice));
     publishContacts?.();
     for (const graphId of graphIds) this.ctx.gateway.tasks.notifyChange(undefined,graphId);
     if (notices.length) this.publishMessages(notices);
@@ -1585,9 +1843,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const directory = mentionDirectory(db, user.id, hits);
     const messages = hits.map(({row, message, chat}) => {
       const readable = readableMentions(message.content, chat.participants, directory);
+      const stickerLabel = !readable && message.sticker ? formatStickerPreview(message.sticker, 'zh') : '';
       const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
         ? String(row.interactive_search_text)
-        : readable;
+        : (readable || stickerLabel);
       const hit = findSnippetMatch(content, highlightTerms);
       const position = hit ? hit.index : 0;
       const hitLength = hit ? hit.length : term.length;
@@ -1678,11 +1937,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       );
     }
     if (b.visibility !== undefined) {
-      transaction(db,()=>{
+      const withdrawals=transaction(db,()=>{
         const before=captureTaskContextAccess(db,{conversationIds:[id]});
         db.prepare("UPDATE conversations SET visibility=? WHERE id=?").run(b.visibility,id);
-        revokeLostTaskContextAccess(db,before,p.id);
+        return revokeLostTaskContextAccess(db,before,p.id,m=>s.queueTaskNotice(m));
       });
+      s.publishMessages(withdrawals);
       s.wakePersonalForConversation(id);
     }
     const prefChanged = b.is_pinned !== undefined || b.is_muted !== undefined;
@@ -1691,8 +1951,16 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         db.prepare(
           `UPDATE conversation_participants SET ${key}=? WHERE conversation_id=? AND user_id=?`,
         ).run(b[key] ? 1 : 0, id, p.id);
-    if (!prefsOnly) s.membership(id, s.members(id).map(u => u.id));
+    if (b.visibility !== undefined) s.membership(id, s.members(id).map(u => u.id));
     const updated = s.conversation(id, p.id);
+    if (b.title !== undefined && b.visibility === undefined) {
+      ctx.gateway.broadcast('conversation-readers', {
+        op: 'event',
+        event_type: 'conversation.updated',
+        conversation_id: id,
+        data: { conversation_id: id, title: updated.title },
+      });
+    }
     if (prefChanged) {
       ctx.gateway.broadcast([p.id], {
         op: "event",
@@ -1823,7 +2091,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
-    });
+    }, notice => s.queueTaskNotice(notice));
     publishContacts?.();
     s.publishMessages(notices);
     for (const [agentId, effects] of projectEffects) {
@@ -1938,7 +2206,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         access: conversation.is_member ? 'member' : conversation.is_observer ? 'observer' : 'visitor',
         dissolved_at: conversation.dissolved_at ?? null,
         execution_cleanup_revision: executionCleanupRevision(ctx, id),
-        items: readHistoryItems(db, id, input.data.message_ids),
+        items: readHistoryItems(db, id, input.data.message_ids, req.headers['x-crewden-history-author'] === '1'),
       };
     }, 'read');
   } });
@@ -1949,6 +2217,39 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!input.success) fail(400, 'invalid message preview references');
     reply.header('Cache-Control', 'no-store');
     return transaction(db, () => resolveMessagePreviews(ctx, principal, input.data.references, readableMentions), 'read');
+  } });
+  app.route({ ...chatRoute('listAttachmentAnnotations'), handler: req => {
+    const {conversation_id, message_id} = params(req);
+    const principal = s.principal(req);
+    s.access(principal, conversation_id);
+    const q = query(req, chatHttp.listAttachmentAnnotations.route);
+    const targetPath = normalizeAttachmentUrlPath(q.attachment_url);
+    if (!targetPath) fail(400, 'invalid attachment_url');
+    const host = s.records.find(message_id);
+    if (!host || host.conversation_id !== conversation_id) fail(404, 'message not found');
+    const hostRoot = host.thread_root_id ?? host.id;
+    const reader = principal.kind === 'gateway' ? principal.owner_id : principal.id;
+    const rows = all(
+      db,
+      'SELECT id, attachment_annotation_json FROM messages WHERE conversation_id=? AND thread_root_id=? AND attachment_annotation_json IS NOT NULL ORDER BY rowid ASC',
+      conversation_id,
+      hostRoot,
+    );
+    const matchingIds: string[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.attachment_annotation_json) as AttachmentAnnotationRef | AttachmentAnnotationBatchItem[];
+        const entries = Array.isArray(parsed) ? parsed : [parsed];
+        if (entries.some(ann => ann.attachment_message_id === host.id && normalizeAttachmentUrlPath(ann.attachment_url) === targetPath)) {
+          matchingIds.push(row.id);
+        }
+      } catch {
+        // Ignore malformed legacy rows if any.
+      }
+    }
+    const items = matchingIds.map(id => s.records.senderView(s.message(id), reader));
+    const res = { thread_root_message_id: hostRoot, items };
+    return principal.kind === 'gateway' ? res : attachHumanAvatars(db, res);
   } });
   app.route({ ...chatRoute('getMessageDetail'), handler: req => {
     const {conversation_id, message_id}=params(req);

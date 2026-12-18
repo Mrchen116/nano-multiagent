@@ -23,7 +23,7 @@ import { contextTools } from '../agent-context.js';
 import { normalizeMessageArguments, normalizeThreadReplyArguments } from '../message-arguments.js';
 import type { CliWorkerOptions } from '../local-workers/drivers.js';
 import type { WorkerRecord } from '../local-workers/manager.js';
-import { isHumanSource } from '../input-source.js';
+import { isHumanSource, isRestartContinuation } from '../input-source.js';
 import { globalWorkRole, isOrdinaryChild } from '../child-role.js';
 import type {} from '../computer/host.js';
 
@@ -88,10 +88,10 @@ export function classifyDispatchTurn(agent: Agent): {
   const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
     .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
   const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
-  const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
+  const unattended = externalEvent || inputs.some(source => isRestartContinuation(source) || source.kind === 'schedule' || source.kind === 'nano-system'
     && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
   const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
-    source.kind === 'nano-system' && ['inbox', 'task-execution', 'task-change'].includes(source.channel));
+    source.kind === 'nano-system' && ['inbox', 'task-notice'].includes(source.channel));
   return {
     ...(dispatch?.data.turn !== undefined ? { dispatchTurn: dispatch.data.turn } : {}),
     ...(dispatch?.seq !== undefined ? { dispatchSeq: dispatch.seq } : {}),
@@ -188,11 +188,11 @@ export class NanoApproval extends Service {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
-    if (inputs.some(input => input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
+    if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
     return inputs.some(input =>
       isHumanSource(input.source)
-      || input.source?.kind === 'nano-system' && ['task-execution', 'task-change'].includes(String(input.source.channel))
+      || input.source?.kind === 'nano-system' && input.source.channel === 'task-notice'
       || (input.source?.kind === 'nano-system'
         && String(input.source.channel) === 'credential-handoff'
         && (input.source as { credentialResume?: { status?: string } }).credentialResume?.status === 'authorized')
@@ -308,12 +308,24 @@ export class NanoApproval extends Service {
         return allow('owner_event_source_proposal');
       }
       if (config.personal && exec.name === 'agent_creation' && ['options','status'].includes(String((exec.arguments as {action?:unknown}).action))) return allow('owner_creation_query');
-      if (config.personal && exec.name === 'agent_management') {
+      if (config.personal && (exec.name === 'agent_management' || exec.name === 'node_management')) {
         const action = String((exec.arguments as { action?: unknown })?.action ?? '');
-        if (['list', 'get', 'get_role'].includes(action)) return allow('owner_agent_query');
-        if (this.isExternalEventTurn(agent)) {
-          await this.record(exec, 'external_event', 'deny', 'agent_management_mutation_forbidden_in_external_event_turn', policy);
-          return { kind: 'deny', reason: 'agent_management_mutation_forbidden_in_external_event_turn' };
+        const isReadOnly = exec.name === 'agent_management'
+          ? ['list', 'get', 'get_role'].includes(action)
+          : ['list', 'get'].includes(action);
+        const currentRoute = this.route(agent, config);
+        const isExt = this.isExternalEventTurn(agent);
+        if (isExt || currentRoute === 'unattended') {
+          const reason = exec.name === 'node_management'
+            ? (isExt ? 'node_management_forbidden_in_external_event_turn' : 'node_management_forbidden_in_unattended_turn')
+            : (isExt
+                ? (isReadOnly ? 'agent_management_read_forbidden_in_external_event_turn' : 'agent_management_mutation_forbidden_in_external_event_turn')
+                : 'agent_management_forbidden_in_unattended_turn');
+          await this.record(exec, isExt ? 'external_event' : 'management_unattended_fail_closed', 'deny', reason, policy);
+          return { kind: 'deny', reason };
+        }
+        if (isReadOnly) {
+          return allow(exec.name === 'node_management' ? 'owner_node_query' : 'owner_agent_query');
         }
       }
       if (exec.name === 'external_credential') {
@@ -353,7 +365,7 @@ export class NanoApproval extends Service {
           || exec.name === 'skill_manage' && (exec.arguments as { action?: unknown }).action === 'list'
           || exec.name === 'task_graph' && ['list', 'get'].includes((exec.arguments as { action: string }).action)
           || exec.name === 'workflow' && ['list', 'read'].includes((exec.arguments as { action: string }).action))
-        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management'].includes(exec.name)
+        || !['bash', 'send_message', 'send_user_message', 'thread_reply', 'external_credential', 'dynamic_mcp', 'agent_management', 'node_management'].includes(exec.name)
           && !exec.name.startsWith('mcp__')
           && exec.name !== 'computer_use'
           && policy.alwaysAllowTools.includes(exec.name)

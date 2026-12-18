@@ -12,7 +12,7 @@ import {
   type OAuthProviderName,
 } from '@nano/product-contracts/im-identity-http';
 import { generateCodeVerifier } from 'arctic';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
@@ -34,7 +34,7 @@ import {
 } from "./identity.js";
 import { renderEmailCodeMessage, renderPasswordChangedNotice } from './mailer.js';
 import { oauthNonceCookieName, sanitizeReturnTo } from './oauth.js';
-import { isTrustedBrowserOrigin } from './server.js';
+import { isRfc1918Ipv4, isTrustedBrowserOrigin } from './server.js';
 
 type Row = Record<string, any>;
 function string(input: Row, key: string, minimum = 0, maximum = Infinity): string {
@@ -99,6 +99,30 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     `${nonceCookieName}=${value}; Max-Age=${age}; Path=/im/v1/auth/oauth; HttpOnly; SameSite=Lax${shouldUseSecureCookie(request) ? "; Secure" : ""}`;
   const effectivePublicOrigin = () => (ctx.soloMode ? soloShareOrigin(ctx.db) : null) ?? ctx.publicUrl;
 
+  // Only an exact, currently published LAN origin may identify this Solo database.
+  const lanIdentity = (request: FastifyRequest) => {
+    if (!ctx.soloMode || !ctx.soloAllowLan) return;
+    const host = request.headers.host ?? '';
+    if (!isRfc1918Ipv4(host.split(':')[0]!)) return;
+    const allowed = ctx.db.prepare(`SELECT 1 FROM solo_team_hosting, json_each(allowed_origins_json)
+      WHERE singleton=1 AND json_each.value=?`).get('http://' + host);
+    if (!allowed) return;
+    const read = () => ctx.db.prepare('SELECT lan_im_id FROM solo_lan_identity WHERE singleton=1').get();
+    return identityHttp.lanIdentity.response.parse(read() ?? identity.transaction(() => {
+      ctx.db.prepare('INSERT OR IGNORE INTO solo_lan_identity VALUES(1,?)').run(randomUUID());
+      return read();
+    }));
+  };
+  if (ctx.soloMode) {
+    app.route({
+      ...identityHttp.lanIdentity.route,
+      handler(request, reply) {
+        reply.header('Cache-Control', 'no-store');
+        return lanIdentity(request) ?? reply.code(404).send({detail:'LAN sharing unavailable'});
+      },
+    });
+  }
+
   const respond = (
     operation:
       | typeof identityHttp.login
@@ -111,12 +135,13 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     reply: FastifyReply,
   ) => {
     reply.header("Cache-Control", "no-store");
-    if (!browser(request)) return operation.session.program.parse(pair);
+    const binding = operation === identityHttp.login || operation === identityHttp.register ? lanIdentity(request) : undefined;
+    if (!browser(request)) return operation.session.program.parse({...pair, ...binding});
     const session = pair.refresh_token.split(".").length === 3
       ? identity.refreshBrowser(pair.refresh_token)
       : pair;
     reply.header("Set-Cookie", cookie(request, session.refresh_token, identity.refreshTtl));
-    return operation.session.browser.parse({ access_token: session.access_token, user: session.user });
+    return operation.session.browser.parse({ ...binding, access_token: session.access_token, user: session.user });
   };
 
   const decodeInput = <T>(schema: IdentityBodySchema<T>, value: unknown): T => {
@@ -335,7 +360,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const redeemed = identity.redeemSoloPairing(payload, String(request.headers["user-agent"] ?? ""));
       reply.header("Cache-Control", "no-store");
       if (!browser(request)) {
-        return identityHttp.pairRedeem.session.program.parse(redeemed);
+        return identityHttp.pairRedeem.session.program.parse({...redeemed,...lanIdentity(request)});
       }
       const session =
         redeemed.refresh_token.split(".").length === 3
@@ -346,6 +371,7 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
         access_token: session.access_token,
         user: session.user,
         kind: redeemed.kind,
+        ...lanIdentity(request),
       });
     },
   });
@@ -690,13 +716,14 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
           : exchanged;
         reply.header("Set-Cookie", cookie(request, session.refresh_token, identity.refreshTtl));
         return identityHttp.oauthExchange.session.browser.parse({
+          ...lanIdentity(request),
           access_token: session.access_token,
           user: session.user,
           is_new_user: exchanged.is_new_user,
           return_to: exchanged.return_to,
         });
       }
-      return identityHttp.oauthExchange.session.program.parse(exchanged);
+      return identityHttp.oauthExchange.session.program.parse({...exchanged,...lanIdentity(request)});
     },
   });
 

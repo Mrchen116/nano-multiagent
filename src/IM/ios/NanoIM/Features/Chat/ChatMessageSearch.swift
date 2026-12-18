@@ -135,7 +135,14 @@ struct ChatReplyLabel: View {
             RoundedRectangle(cornerRadius: 2).fill(NanoTheme.accent).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
                 Text(reply.sender.display_name ?? reply.sender.id).font(.caption.weight(.semibold))
-                Text(reply.preview(participants: participants)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                if let sticker = reply.sticker {
+                    HStack(spacing: 5) {
+                        StickerMiniThumbView(sticker: sticker)
+                        Text(reply.preview(participants: participants)).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                } else {
+                    Text(reply.preview(participants: participants)).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
         }.fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_DREAMING_SCHEDULE } from '@nano/product-contracts';
+import { DEFAULT_DREAMING_SCHEDULE, isHumanProposalDecision } from '@nano/product-contracts';
 import { definitionsForRole, effectiveCapabilityFeatures } from '@nano/product-contracts/capabilities';
 import { lstat, mkdir, readFile, realpath, writeFile, readdir, chmod, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -116,45 +116,11 @@ function parseJsonObject(value: unknown): Record<string, unknown> | undefined {
   }
 }
 
-function isHumanTaskRecord(text: string, source?: Record<string, unknown>): boolean {
-  if (source && (('humanControl' in source && Boolean(source.humanControl)) || ('human_control' in source && Boolean(source.human_control)))) {
-    return true;
-  }
-  if (text.includes('Application-attested human Task control follows.') || text.startsWith('Your access or handling eligibility')) {
-    return true;
-  }
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('{')) continue;
-    const parsed = parseJsonObject(trimmed);
-    if (!parsed) continue;
-    if (parsed.human_control) return true;
-    const actor = parsed.actor;
-    if (actor && typeof actor === 'object' && (actor as { type?: unknown }).type === 'user') return true;
-  }
-  return false;
-}
-
-function hasHumanTaskSignal(
-  selectedPending: readonly DreamingPendingTaskContext[],
-  units: readonly FrozenBatch['units'][number][],
-): boolean {
-  if (selectedPending.some(item => isHumanTaskRecord(item.text))) return true;
-  for (const unit of units) {
-    for (const raw of unit.events as Array<Record<string, unknown>>) {
-      const record = raw.type === 'source_text_continuation'
-        ? (raw.source as Record<string, unknown> | undefined)
-        : raw;
-      const src = record?.source as Record<string, unknown> | undefined;
-      if (src?.kind === 'nano-system' && src.channel === 'task-context') {
-        const body = raw.type === 'source_text_continuation'
-          ? String(raw.text ?? '')
-          : textBlocksToString(record?.content);
-        if (isHumanTaskRecord(body, src)) return true;
-      }
-    }
-  }
-  return false;
+function isHumanTaskRecord(text: string): boolean {
+  return text.split('\n').some(line=>{
+    const event=parseJsonObject(line.trim());
+    return !!event && isHumanProposalDecision(event);
+  });
 }
 
 /** Determine whether a memory repository still holds only its initial empty seed.
@@ -499,6 +465,33 @@ export class Dreaming {
       && typeof (item as DreamingPendingTaskContext).timeMs === 'number'
       && typeof (item as DreamingPendingTaskContext).text === 'string');
   }
+  /** Associate chat evidence with original IM IDs without inferring an actor from prose. */
+  private async readTaskSignals(parent:Agent, batch:FrozenBatch, signal:AbortSignal) {
+    type Signal = {messageId:string;ref?:string;human:boolean};
+    const items: Signal[]=[];
+    const calls:{sessionId:string;callId:string}[]=[];
+    for(const unit of batch.units) {
+      for(const raw of unit.events as Record<string,unknown>[]) {
+        const record=raw.type==='source_text_continuation'?raw.source as Record<string,unknown>:raw;
+        const source=record?.source as {taskSignals?:Signal[];kind?:string;channel?:string;messageId?:string}|undefined;
+        if(source?.taskSignals)items.push(...source.taskSignals);
+        if(source?.kind==='nano-system' && source.channel==='task-context' && source.messageId) {
+          items.push({messageId:source.messageId,human:isHumanTaskRecord(textBlocksToString(record.content))});
+        }
+        if(record?.type==='tool/result' && !record.isError && typeof record.callId==='string'
+          && textBlocksToString(record.content).includes('task_graph')) {
+          calls.push({sessionId:unit.sessionId,callId:record.callId});
+        }
+      }
+    }
+    if(calls.length && this.options.configOf(parent)?.mode==='global') {
+      const reply=await this.ctx.nanoProduct.call('memory.sources.refresh',{taskReads:calls},
+        {agent:parent,signal,callId:ToolCallId('dreaming-reads-'+randomUUID())}) as {taskSignals?:Signal[]};
+      items.push(...(reply.taskSignals??[]));
+    }
+    return items;
+  }
+
   /** Manually requested work bypasses automatic timing, not scope, budgets or lifecycle. */
   start(parent: Agent, automatic: boolean, _requestRef?: string, importLegacy = false): Promise<unknown> {
     const config = this.options.configOf(parent);
@@ -534,16 +527,8 @@ export class Dreaming {
         const integratedTaskIds=new Set(owner.integratedTaskContextIds??[]);
         const options={maxInputTokens:budget,rotation:owner.rotation++,target,excludeTaskContextIds:integratedTaskIds};
         let batch=deferred ? {...deferred.batch,id:randomUUID(),units:[],text:'',inputTokens:0} : await this.sources.freeze(config.agentId,owner.streams,options);
-        const batchTaskIds=new Set<string>();
-        for(const unit of batch.units){
-          for(const item of unit.events as Array<Record<string,unknown>>){
-            const record=item.type==='source_text_continuation'?(item.source as Record<string,unknown>|undefined):item;
-            const src=record?.source as {kind?:string;channel?:string;messageId?:string}|undefined;
-            if(src?.kind==='nano-system'&&src.channel==='task-context'){
-              batchTaskIds.add(String(src.messageId??record?.messageId??''));
-            }
-          }
-        }
+        let readSignals=await this.readTaskSignals(parent,batch,signal);
+        const batchTaskIds=new Set(readSignals.map(item=>item.messageId));
         pendingTaskPool=pendingTaskPool.filter(item=>!integratedTaskIds.has(item.messageId)&&!batchTaskIds.has(item.messageId));
         let selectedPending=deferred?[]:[...pendingTaskPool];
         let materials=deferred ? [] : await this.sources.children(config.agentId,target,batch,options);
@@ -610,7 +595,8 @@ export class Dreaming {
             const daysSinceConsolidated=daysBetweenDateKeys(baselineSlot,currentSlot);
             if(
               daysSinceConsolidated<maxDeferDays
-              &&!hasHumanTaskSignal(selectedPending,batch.units)
+              &&!readSignals.some(item=>item.human&&!integratedTaskIds.has(item.messageId))
+              &&!selectedPending.some(item=>isHumanTaskRecord(item.text))
               &&!await isInitialSeedMemory(library)
             ){
               const substantiveTokens=substantiveSourceTokens(batch.units);
@@ -632,6 +618,7 @@ export class Dreaming {
         }
         run=this.newRun(parent,config,work,library,target,cycleId,batch,'consolidate');
         run.importLegacy=importPending;
+        if(readSignals.length)run.readTaskSignals=readSignals;
         if(selectedPending.length)run.pendingTaskContext=selectedPending;
         await this.prepare(run,library);
         await this.saveRun(run);
@@ -673,6 +660,8 @@ export class Dreaming {
                 current.batch.id=id;
               }
               batch=current.batch;
+              readSignals=await this.readTaskSignals(parent,batch,signal);
+              current.readTaskSignals=readSignals;
               materials=await this.sources.children(config.agentId,target,batch,options);
             }else if(selectedPending.length>1){
               selectedPending=selectedPending.slice(0,Math.max(1,Math.floor(selectedPending.length/2)));
@@ -784,6 +773,10 @@ export class Dreaming {
     if(run.stage==='extract')inputs.push('# Task extraction',run.batch.text??'');
     else{
       inputs.push('# Batch materials (evidence included below)');
+      const integrated = new Set(owner.integratedTaskContextIds);
+      const repeated = run.readTaskSignals?.filter(item=>integrated.has(item.messageId)).map(item=>item.ref??item.messageId.slice(0,8));
+      if (repeated?.length) inputs.push('Task decisions already consolidated (message refs): '+JSON.stringify([...new Set(repeated)])+
+        '. Later reads are part of the trajectory only. Do not count these decisions again or infer new feedback.');
       for(const material of renderSessionMaterials(run.batch.units))inputs.push(`## Main Agent trajectory\n${material.text}`);
       if(run.pendingTaskContext?.length){
         const renderedPending=run.pendingTaskContext.map(item=>[
@@ -861,8 +854,8 @@ export class Dreaming {
   private async commitProgress(run:DreamingRun,owner:DreamingOwner){
     for(const range of run.batch.ranges)if(owner.streams[range.sessionId])commitSourceRange(owner.streams[range.sessionId]!,range);
     for(const summary of run.summaries)owner.integrated[summary.sessionId]=summary.sourceVersion;
-    if(run.pendingTaskContext?.length){
-      const merged=[...(owner.integratedTaskContextIds??[]),...run.pendingTaskContext.map(item=>item.messageId)];
+    if(run.pendingTaskContext?.length || run.readTaskSignals?.length){
+      const merged=[...(owner.integratedTaskContextIds??[]),...(run.readTaskSignals??[]).map(item=>item.messageId),...(run.pendingTaskContext??[]).map(item=>item.messageId)];
       owner.integratedTaskContextIds=[...new Set(merged)].slice(-512);
     }
     const anchorHour=this.configuration(run.agentId)?.knowledge?.dreaming?.nightlyHour??DEFAULT_DREAMING_SCHEDULE.nightlyHour;

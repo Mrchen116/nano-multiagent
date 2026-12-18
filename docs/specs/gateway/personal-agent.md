@@ -1,6 +1,6 @@
 # Gateway Personal Agent Specification
 
-> 对齐: feat-936
+> 对齐: feat-1004
 
 ## Purpose
 
@@ -19,7 +19,7 @@
 - **GIVEN** 存在已绑定的 PA
 - **WHEN** 主 PA 将主人 1:1 私聊内的一条具体话题移交给一级 Worker
 - **THEN** 主人在该话题内可直接与该 Worker 多轮直连并收到同一 PA 身份的无损回复、OpenUI 卡片与附件（沿用纯主人私有域免独立披露审核边界）
-- **AND** 该 Worker 不获得主 PA 的 `ROLE.md`、`MEMORY.md`、跨会话观察流读取权，也不获得任何 PA 专属高危控制（`send_user_message`、`personal_sources`、`agent_creation`、`agent_management`、`incident_ref`）
+- **AND** 该 Worker 不获得主 PA 的 `ROLE.md`、`MEMORY.md`、跨会话观察流读取权，也不获得任何 PA 专属高危控制（`send_user_message`、`personal_sources`、`agent_creation`、`agent_management`、`node_management`、`incident_ref`）
 - **WHEN** 主 PA 尝试将含外部成员的群聊话题、非主人私聊话题或主时间线移交给 Worker
 - **THEN** 宿主明确拒绝移交，维持主 PA 统一出站与既有单作用域独立披露审核闭环
 
@@ -151,8 +151,13 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 - **THEN** 保留累计消息与已确定期限，空闲且可用时唤醒；忙碌时在下一次模型请求前合并通知，不硬中断当前工作、不逐批补发过时通知、不从重启重新计十分钟。
 
 #### Scenario: 主人提前来信
-- **WHEN** 主人直接请求，或他人私聊主人、实际 @ 主人、回复或引用主人的消息
+- **WHEN** 直接联系 PA，或在主人未近期参与的旁观聊天中私聊主人、实际 @ 主人、回复或引用主人
 - **THEN** 及时合并提醒并允许立即读取积压；主人主动与别人聊天属于背景。提醒区分消息发给谁与 PA 的观察身份，已带出的同一批不在原到期时重复提醒。
+
+#### Scenario: 主人近期参与的旁观聊天
+- **WHEN** PA 仅旁观，来信前不足十分钟内主人本人曾在同一聊天的主线或任意话题发言
+- **THEN** 真人与 Agent 私聊主人、实际 @ 主人、回复或引用主人的普通消息均按背景合并，立即可读并保留收件人与原话题。跨聊天不生效，代发不计，距最后发言满十分钟恢复原优先级。
+- **AND** 明确联系 PA 的即时通道及任务、系统事件维持原规则。后续发言不追溯改变先前来信的优先级，也不推迟背景批次期限。
 
 #### Scenario: 提醒与消费独立
 - **WHEN** 已提醒但尚未完整持久摄取消息
@@ -204,7 +209,12 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 
 ### Requirement: PA 输入审核以消息为独立准入单位
 
-入站 LLM 分类审核仅适用于 `main_runtime = "dsh"` 的 PA；选用本机外部 CLI 作为主运行引擎的 PA 在完成确定性 `pa.source.admit` 校验后直接跳过入站 LLM 分类审核与 10 分钟批量暂存队列快速准入 Inbox，仍完整保留所有确定性宿主硬边界（发信人身份事实、`is_owner` 标记、已排除会话硬拦截、已屏蔽联系人硬拒绝与协作范围访问校验）。
+除真实系统消息外，入站 LLM 分类审核仅适用于 `main_runtime = "dsh"` 的 PA；选用本机外部 CLI 作为主运行引擎的 PA 在完成确定性 `pa.source.admit` 校验后直接跳过入站 LLM 分类审核与 10 分钟批量暂存队列快速准入 Inbox，仍完整保留所有确定性宿主硬边界（发信人身份事实、`is_owner` 标记、已排除会话硬拦截、已屏蔽联系人硬拒绝与协作范围访问校验）。
+
+#### Scenario: 真实系统通知与相同文案
+- **WHEN** 宿主核实消息确实由系统发布，或普通成员发送相同文案
+- **THEN** 在既有可见范围内，所有真实系统消息免入站内容审核，均不作为主人原话、联系人指令或违规来源。普通成员消息保留实际身份与既有审核，不得据正文仿冒系统。
+- **AND** 外发、审批、来源资格、排除会话和授权边界保持。系统消息中的成员可编辑文字没有额外权限。
 
 #### Scenario: 参与群背景消息按唤醒批次合并送审
 - **WHEN** 「团队公开」下，`main_runtime = "dsh"` 的 PA 参与的含外部成员群收到无需立即唤醒的非主人文本消息（含文本加附件或交互卡片消息）
@@ -380,6 +390,21 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 #### Scenario: 审批规则锁定
 - PA 代建内置助手使用 Codex，不提供策略选择。即使用户确认也不支持代改审批模式，其他授权操作沿用既有规则。
 
+### Requirement: 主 PA 通过成体系工具与专属 Skill 承接节点日常运维及独立助手启停/重连
+
+#### Scenario: 主 PA 独占 `node_management` 与扩展后的 `agent_management`（DSH 与外部 CLI 一致）
+- **WHEN** 绑定主 PA 以 DSH 主引擎或外部 CLI 主引擎运行
+- **THEN** 主 PA 根会话常驻可见 `node_management` 与扩展后的 `agent_management`（静态参数 schema，保持 Prompt Cache 前缀稳定），并可按需读取 PA 专属内置 Skill `nano-node-management` 与 `nano-agent-management`
+- **AND** 宿主自动为 `node_management` 与 `agent_management` 还原 `source_message_id` 短消息引用，为慢控制 RPC（重连验证、刷新引擎目录、保存自定义 ACP 与在线节点详情探测）按请求扩展 Relay 确认超时以接收真实结构化结果；写操作断线回执不确定时返回 `status: "unknown"` 并引导先只读复查再决定是否重试；主机轨迹/日志对 `acp_worker.env_updates[*].value` 脱敏不落明文
+- **AND** 普通 Global/SingleThread Agent、内部子 Agent 与话题直交 Worker 均不可见也不可调用 `node_management`、`agent_management` 及对应 PA 专属 Skill；主人在 PA 设置页关闭对应工具后，宿主与服务端均拒绝调用，历史上下文中的 Skill 正文无法绕过
+
+#### Scenario: 后台与外部事件全动作硬拦截、交互只读免逐次审与写操作来源溯源
+- **WHEN** 主 PA 处于外部事件唤醒轮次（`external_event`）或无人值守后台轮次（`schedule` / `heartbeat` / `proactive_review` / `proactive_nightly`），并尝试调用 `node_management` 或 `agent_management` 的任一动作（含只读查询与写操作）
+- **THEN** DSH 审批层与外部 CLI 安全网关均直接 fail-closed 拒绝，不向后台或外部事件轮次暴露主人私有电脑与助手配置
+- **WHEN** 主 PA 在正常主人交互轮次响应主人明确提出的管理查询，或为执行主人明确管理操作进行必需定位/前置查询（`list` / `get` / `get_role`），或执行写动作
+- **THEN** 交互轮次只读查询快速放行，不增加逐步请示或逐次只读审批；所有写动作排除在 `alwaysAllowTools` 之外，须携带主人直接发给 PA 的 `source_message_id`（跨轮确认重试如 `force_unverified: true` 须使用主人新确认消息 ID），由服务端核验消息身份与渠道溯源（注意该校验证明消息来自直达 PA 的主人本人，不替代语义授权的行为遵守）
+- **AND** 模型上下文（工具 description 与专属 Skill）明确约束只读仅服务于主人当前明确管理查询或必需前置定位，严禁主动巡检或在旁观/非主人对话中查私有配置；仅在纯主人私域会话披露节点报错与助手 `degraded`/`failure_category`；对首版不支持的高影响操作（节点在线重启升级、删除或迁移 Agent、修改 PA 自身、密码与 API 密钥、团队安全与远程访问设备）明确说明边界并给出设置页链接
+
 ### Requirement: 未关注的话题不进入 PA 的十分钟观察批
 
 #### Scenario: 观察中的群话题
@@ -389,8 +414,12 @@ PA 与普通/全局 Agent 各档位的协作与免审边界遵循 [IM 统一权�
 - **AND** PA 此后有权读取该聊天时，仍可按话题根读到这些消息
 
 #### Scenario: 被点名或主人已关注的话题及时进入观察
-- **WHEN** 观察或参与的话题里 @ 了 PA、引用了 PA、PA 已经关注，或该群话题已被主人关注/参与
+- **WHEN** 普通话题发言中 @ 了 PA、引用了 PA、PA 已经关注，或该群话题已被主人关注/参与
 - **THEN** 对应回复写入观察事件（点名或 PA 参与时按高优及时可读；仅主人关注时按正常观察规则供 PA 读取背景）
+
+#### Scenario: 已关注话题中的任务动态
+- **WHEN** 群话题中出现系统发布的 Task 变化
+- **THEN** 作为参与者，PA 被实际 @ 才按高优处理，已关注且未被 @ 按普通群背景合并，未关注且未被 @ 不因成员资格自动投递。仅主人关注时继续按既有只读观察规则处理，不能借此让 PA 取得参与身份或高优。
 
 ### Requirement: PA 主动筹划执行主会话平时轻量记账、夜间深度筹划、实质早报触达与唤醒前观察流同步
 

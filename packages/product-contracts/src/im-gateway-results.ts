@@ -1,4 +1,12 @@
-import {workerRuntimeSchema} from './worker-runtimes.js';
+import {
+  cliAuthStatusSchema,
+  cliUnreadyReasonSchema,
+  customAcpWorkerMetadataSchema,
+  workerModelProbeStatuses,
+  workerRuntimeSchema,
+  workerRuntimeSources,
+} from './worker-runtimes.js';
+import { AGENT_LIFECYCLE_OBSERVED_STATES } from './agent-lifecycle.js';
 import { z } from 'zod';
 import {agentFailureCategorySchema, recipientStatusSchema, unavailableRecipientSchema} from './agent-health.js';
 import { chatHttp, decodeRelayInput, observationMessage } from './im-chat-http.js';
@@ -11,12 +19,16 @@ import { taskHttp } from './im-task-http.js';
 const text=z.string(), id=text.min(1), integer=z.int(), flag=z.boolean(), strings=z.array(text);
 const record=z.record(text,z.unknown());
 const page={has_more:flag,next_cursor:text.nullable()};
-const sourceFacts=z.object({is_owner:flag,delivery:z.enum(['participant','observer']),conversation_type:text,channel:text,
+const sourceFacts=z.object({is_owner:flag,trusted_system_notice:z.literal(true).optional(),delivery:z.enum(['participant','observer']),conversation_type:text,channel:text,
   owner_direct:flag,owner_internal:flag,addressed_to_agent:flag,addressed_to_owner:flag,explicit_mentioned_agent_ids:strings});
 const reviewFor = z.object({assistant:paPrincipal,owner:paPrincipal}).optional();
 const actor=z.object({id:text,name:text,type:text,is_owner:flag,represents:paPrincipal.optional()});
-const compactEvidence=z.object({id,sender:actor,content:text,created_at:text,addressed_to_agent:flag});
-const evidence=z.object({id,conversation_id:id,sender:actor,content:text,created_at:text,attachments:z.array(z.object({url:text}))}).extend(sourceFacts.shape);
+const systemEvidence=z.object({id,type:z.literal('system'),created_at:text,system_notice:record.nullish(),needs_decision:z.literal(false).optional()});
+const compactEvidence=z.union([z.object({id,sender:actor,content:text,created_at:text,addressed_to_agent:flag}),systemEvidence]);
+const evidence=z.union([
+  z.object({id,conversation_id:id,sender:actor,content:text,created_at:text,attachments:z.array(z.object({url:text}))}).extend(sourceFacts.shape),
+  systemEvidence.extend({...sourceFacts.shape,conversation_id:id,is_owner:z.literal(false),trusted_system_notice:z.literal(true)}),
+]);
 const unavailable=z.union([z.object({message_id:id,reason:z.enum(['history_unavailable','reply_target_unavailable'])}),
   z.object({limit:integer,reason:z.enum(['history_window','timeline_window'])})]);
 const conversationMeta=z.object({id,name:text,conversation_type:text,channel:text});
@@ -54,7 +66,7 @@ const paResults = {
     conversations:z.array(conversationMeta.extend({messages:z.array(evidence)})),proposals:z.array(z.object({id,conversation_id:id,content:text,created_at:text,source:text,superseded_by:text.nullable()}))}),
   'pa.source.admit':z.discriminatedUnion('allowed',[
     z.object({allowed:z.literal(false),scope_skipped:flag.optional()}),
-    sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer}),
+    sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer,owner_recently_active:flag.optional()}),
   ]),
   'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
   'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
@@ -71,10 +83,14 @@ const paResults = {
 const personSummary=z.object({id,name:text,kind:text});
 const roomSummary=z.object({target:id,name:text,kind:text,channel:text,participants:z.array(personSummary)});
 const thread=z.object({target:id,parent_target:id,parent_name:text,root_message_id:id,root_sender:text,root_represents:paPrincipal.optional(),root_excerpt:text,reply_count:integer,latest_at:text,followed_at:text});
+const queryContentPart=z.union([
+  z.object({type:z.literal('sticker'),pack_id:id,sticker_id:id,label:text,meaning:text}),
+  z.object({type:text}),
+]);
 const queryPart=z.object({reply_to:z.object({sender:z.object({represents:paPrincipal.optional()})}).optional(),
-  message_id:id,sender:z.object({name:text,kind:text,represents:paPrincipal.optional()}),source_time:text,
+  message_id:id,sender:z.object({name:text,kind:text,represents:paPrincipal.optional()}),sender_type:text.optional(),system_notice:record.nullish(),source_time:text,
   source:z.object({channel:text,conversation_id:id,target:id,name:text,url:text}),part_key:text,total_parts:integer,
-  content:z.array(z.object({type:text})),complete_message:flag});
+  content:z.array(queryContentPart),complete_message:flag});
 const readMessages=z.object({...page,channel:text,messages:z.array(queryPart),
   thread_root:queryPart.omit({part_key:true,total_parts:true,complete_message:true}).optional(),history_scope:z.literal('im_history')});
 const queryResults={
@@ -87,11 +103,14 @@ const queryResults={
   thread_follow:z.object({target:id,following:flag}),thread_unfollow:z.object({target:id,following:flag,reason:text.optional()}),
   thread_list:z.object({...page,threads:z.array(thread)}),read:readMessages,search:readMessages,
 };
-const taskContext=z.object({through:integer,next:integer,revoked_message_ids:strings,items:z.array(z.discriminatedUnion('allowed',[
-  z.object({allowed:z.literal(false),seq:integer,message_id:id,conversation_id:id,projection_kind:text}),
-  z.object({allowed:z.literal(true),seq:integer,message_id:id,conversation_id:id,projection_kind:text,input:z.custom(value=>{
-    try {decodeRelayInput(value);return true;}catch{return false;}
-  })}),
+const taskContextInput=z.custom(value=>{
+  try {decodeRelayInput(value);return true;}catch{return false;}
+});
+const taskContextRef=z.object({seq:integer,message_id:id,conversation_id:id});
+const taskContext=z.object({through:integer,next:integer,revoked_message_ids:strings,items:z.array(z.union([
+  taskContextRef.extend({allowed:z.literal(false),projection_kind:text}),
+  taskContextRef.extend({allowed:z.literal(true),projection_kind:z.literal('full'),input:taskContextInput.optional()}),
+  taskContextRef.extend({allowed:z.literal(true),projection_kind:z.literal('revoked'),input:taskContextInput}),
 ]))});
 const taskCard=taskHttp.nodes.response.shape.items.element;
 const summary=taskCard.pick({graph_id:true,root_node_id:true,revision:true,title:true,mode:true,status:true,updated_at:true,updated_by:true,relative_url:true});
@@ -116,7 +135,7 @@ const directResults={
   'channel.reconcile.result':z.object({manifest_revision:integer,head_outcome:z.enum(['already_applied','accepted','stale','already_applied_by_head']),
     removal_token_outcomes:z.array(z.object({removal_token:id,outcome:z.enum(['fatal_unknown','already_applied_by_head','already_applied','accepted'])}))}),
   'task.context.sync':taskContext,'task.execution.snapshot':z.object({items:z.array(taskCard.required({node_id:true,conversation:true}).extend({status:z.enum(['doing','waiting'])}))}),
-  'task.execution.scopes':z.object({conversation_ids:strings}),'task.execution.pause':z.object({paused:integer}),
+  'task.execution.pause':z.object({paused:integer}),
   'task.execution.expire_waiting':z.object({expired_count:integer,expired_nodes:z.array(z.object({graph_id:id,node_id:id})),next_expiry_at:text.nullable()}),
   'task.execution.frozen_schedules':z.object({schedule_ids:strings}),
   'credential.request.create':z.object({
@@ -185,6 +204,13 @@ function managedPresence<Shape extends z.ZodRawShape>(shape: Shape) {
     }
   });
 }
+const managementLifecycle=z.object({
+  desired:z.enum(['enabled','disabled']),
+  observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),
+  revision:integer,
+  applied_revision:integer,
+  error_code:text.nullable(),
+});
 const managementAgentSummary=managedPresence({
   agent_id:id,
   display_name:text,
@@ -193,6 +219,7 @@ const managementAgentSummary=managedPresence({
   node_name:text.nullable(),
   node_online:flag,
   lifecycle_desired:z.enum(['enabled','disabled']),
+  lifecycle_observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),
   workspace_root:text.nullable(),
   workspace_is_default:flag.nullable(),
   work_mode:text,
@@ -261,6 +288,7 @@ const managementResults={
   get:z.object({
     agent:managementAgentProfile,
     node:managedPresence({node_id:text.nullable(),node_name:text.nullable(),online:flag,updating:flag}),
+    lifecycle:managementLifecycle,
     config_source:z.enum(['current','last_known','saved_only']),
     pending_operation:z.object({operation_id:id,status:text}).nullable(),
     capabilities:managementCompactCapabilities.optional(),
@@ -272,6 +300,101 @@ const managementResults={
   update:z.object({status:z.literal('updated'),agent:managementAgentProfile,urls:managementUrls}),
   get_role:z.object({agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
   update_role:z.object({status:z.literal('updated'),agent_id:id,content:text,version:text.nullable(),urls:z.object({settings:text})}),
+  set_enabled:z.object({
+    status:z.enum(['applied','pending_confirmation','unchanged']),
+    agent_id:id,
+    request_id:id,
+    lifecycle:managementLifecycle,
+    urls:managementUrls,
+  }),
+  reconnect:z.discriminatedUnion('status',[
+    z.object({status:z.literal('reconnected'),agent_id:id,main_runtime:workerRuntimeSchema,verification:z.enum(['verified','forced_unverified']),urls:managementUrls}),
+    z.object({status:z.literal('verification_failed'),agent_id:id,main_runtime:workerRuntimeSchema,verification_code:text,message:text,can_force:z.literal(false),urls:managementUrls}),
+    z.object({status:z.literal('verification_uncertain'),agent_id:id,main_runtime:workerRuntimeSchema,verification_code:z.enum(['timeout','unsupported']),message:text,can_force:z.literal(true),urls:managementUrls}),
+    z.object({status:z.literal('busy'),agent_id:id,main_runtime:workerRuntimeSchema,code:z.literal('agent_busy'),message:text,urls:managementUrls}),
+    z.object({status:z.literal('failed'),agent_id:id,main_runtime:workerRuntimeSchema,code:text,message:text,urls:managementUrls}),
+  ]),
+};
+const nodeManagementAgentSummary=managedPresence({
+  agent_id:id,
+  display_name:text,
+  is_personal:flag,
+  work_mode:text,
+  main_runtime:text,
+  lifecycle_desired:z.enum(['enabled','disabled']),
+  lifecycle_observed:z.enum(AGENT_LIFECYCLE_OBSERVED_STATES),
+});
+const nodeManagementUpdateView=z.object({
+  available:flag,
+  reason:text,
+  installation:text,
+  current_version:text.nullable(),
+  target_version:text.nullable(),
+  operation_state:text.nullable(),
+}).nullable();
+const nodeManagementNodeSummary=z.object({
+  node_id:id,
+  node_name:text,
+  alias:text.nullable(),
+  display_name:text,
+  status:text,
+  connected:flag,
+  updating:flag,
+  version:text,
+  last_heartbeat_at:text.nullable(),
+  last_error:text.nullable(),
+  agent_count:integer,
+  agents:z.array(nodeManagementAgentSummary),
+  update:nodeManagementUpdateView,
+  urls:z.object({settings:text}),
+});
+const nodeManagementWorkerRuntime=z.object({
+  runtime:workerRuntimeSchema,
+  display_name:text.optional(),
+  source:z.enum(workerRuntimeSources),
+  acp:customAcpWorkerMetadataSchema.optional(),
+  enabled:flag,
+  available:flag,
+  resolved_path:text.nullable(),
+  detail:text,
+  model_probe_status:z.enum(workerModelProbeStatuses),
+  default_model:text.nullable(),
+  models:z.array(z.object({
+    id:text,
+    display_name:text.optional(),
+    is_default:flag.optional(),
+    reasoning_efforts:strings.optional(),
+    default_reasoning_effort:text.nullish(),
+  })),
+  checked_at:text.nullable(),
+  auth_status:cliAuthStatusSchema.optional(),
+  ready_for_main:flag.optional(),
+  unready_reason:cliUnreadyReasonSchema.nullish(),
+  auth_checked_at:text.nullish(),
+});
+const nodeManagementRuntimeSettings=z.object({
+  enabled_worker_runtimes:z.array(workerRuntimeSchema),
+  tool_approval_model:text.nullable(),
+  registered_models:z.array(z.object({
+    name:id,
+    display_name:text.optional(),
+    provider:text,
+    provider_display_name:text.optional(),
+  })),
+  worker_runtimes:z.array(nodeManagementWorkerRuntime),
+});
+const nodeManagementResults={
+  list:z.object({nodes:z.array(nodeManagementNodeSummary),urls:z.object({settings:text})}),
+  get:z.object({
+    node:nodeManagementNodeSummary,
+    runtime_settings:nodeManagementRuntimeSettings.optional(),
+    runtime_error:z.object({code:text,message:text}).nullable().optional(),
+  }),
+  rename:z.object({status:z.literal('updated'),node:nodeManagementNodeSummary}),
+  refresh_workers:z.object({status:z.literal('refreshed'),node_id:id,worker_runtimes:z.array(nodeManagementWorkerRuntime),urls:z.object({settings:text})}),
+  update_runtime_settings:z.object({status:z.literal('updated'),node_id:id,enabled_worker_runtimes:z.array(workerRuntimeSchema),tool_approval_model:text.nullable(),urls:z.object({settings:text})}),
+  upsert_acp_worker:z.object({status:z.literal('saved'),node_id:id,enabled_worker_runtimes:z.array(workerRuntimeSchema),catalog_item:nodeManagementWorkerRuntime,urls:z.object({settings:text})}),
+  delete_acp_worker:z.object({status:z.literal('deleted'),node_id:id,runtime_id:id,enabled_worker_runtimes:z.array(workerRuntimeSchema),urls:z.object({settings:text})}),
 };
 const singleContext=z.object({review_for:reviewFor,current:evidence,previous:z.array(evidence),reply_target:evidence.optional(),omissions:z.array(unavailable)});
 const batchContext=z.discriminatedUnion('source_allowed',[z.object({source_allowed:z.literal(false)}),
@@ -282,6 +405,8 @@ const selectedResults = {
   'pa.agent.creation':(args:Record<string,unknown>) => args.action==='options' ? creationOptions : createStatus,
   'pa.agent.management':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(managementResults,args.action)
     ? managementResults[args.action as keyof typeof managementResults] : undefined,
+  'pa.node.management':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(nodeManagementResults,args.action)
+    ? nodeManagementResults[args.action as keyof typeof nodeManagementResults] : undefined,
   'pa.input.context':(args:Record<string,unknown>) => Array.isArray(args.source_message_ids) ? batchContext : singleContext,
   'task_graph.command':(args:Record<string,unknown>) => typeof args.action==='string' && Object.hasOwn(graphResults,args.action)
     ? graphResults[args.action as keyof typeof graphResults] : undefined,

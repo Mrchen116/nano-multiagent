@@ -106,7 +106,7 @@ export const Badge = defineComponent({
 
 function CardLinkComponent({ text, url }: { text: string; url: string }) {
   const renderLink = useContext(InteractiveLinkContext);
-  const href = linkUrl(url);
+  const href = linkUrl(url, Boolean(renderLink));
   if (!href) return <span>{str(text)}</span>;
   const fallbackLabel = (() => {
     const trimmed = str(text);

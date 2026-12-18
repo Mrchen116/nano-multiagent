@@ -14,8 +14,9 @@ import { workReads, workRequest } from "./agent-work-api";
 import "./agent-overview.css";
 import type { ReactNode } from "react";
 import { ConversationAvatar } from "../../chat/components/avatar";
+import { deviceStatusLabel, resolveAgentStatus, resolveDeviceStatus, type AgentDisplayStatus } from "../../chat/agent-presence";
 
-function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
+function WorkPulse({agentId, agentStatus, onView}: {agentId: string; agentStatus?: AgentDisplayStatus; onView(): void}) {
   const {i18n} = useTranslation();
   const text = (zh: string, en: string) => i18n.language.startsWith("zh") ? zh : en;
   const activity = useQuery({
@@ -27,11 +28,23 @@ function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
   });
   // A previous avatar popover may have cached an older activity read.
   const data = activity.isFetchedAfterMount ? activity.data : undefined;
+  const effectiveStatus = agentStatus ?? (data ? resolveAgentStatus({
+    node_status: data.node_connection_state,
+    health: data.health ?? null,
+    lifecycle_disabled: data.lifecycle_disabled,
+    lifecycle_stopping: data.lifecycle_stopping,
+  }) : undefined);
+  const isDisabled = effectiveStatus === "disabled" || Boolean(data?.lifecycle_disabled);
+  const isStopping = !isDisabled && (effectiveStatus === "stopping" || Boolean(data?.lifecycle_stopping));
+  const isDegraded = !isDisabled && !isStopping && (effectiveStatus === "degraded" || data?.health?.state === "degraded");
   const online = !activity.isError && data?.node_connection_state === "online";
   const syncing = data?.record_sync_state === "catching_up";
-  const status = activity.isError ? text("暂时无法获取工作状态", "Work status unavailable")
+  const status = isDisabled ? text("已停用", "Disabled")
+    : isStopping ? text("正在停用", "Disabling")
+    : activity.isError ? text("暂时无法获取工作状态", "Work status unavailable")
     : !data ? text("正在读取工作状态…", "Checking work status…")
-    : data.node_connection_state === "offline" ? text("设备离线", "Device offline")
+    : data.node_connection_state === "offline" || effectiveStatus === "offline" ? text("设备离线", "Device offline")
+    : isDegraded ? text("运行异常", "Degraded")
     : !online ? text("状态待确认", "Status unconfirmed")
     : data.main_execution === "waiting_permission" ? text("助手正在等待授权", "Waiting for permission")
     : data.main_execution === "running" ? text("助手正在工作", "Working")
@@ -39,14 +52,19 @@ function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
     : syncing ? text("正在同步工作记录…", "Syncing work records…") : text("状态待确认", "Status unconfirmed");
 
   // Titles belong to running delegations. Tool output and old session names are not task summaries.
-  const current = online && data.record_sync_state === "current";
+  const canShowWorkDetails = !isDisabled && !isStopping && !isDegraded && online;
+  const current = canShowWorkDetails && data.record_sync_state === "current";
   const titles = current && data.running_count
     ? data.sessions.filter(item => item.status === "running" && item.title?.trim()).slice(0, 3)
     : [];
   const idle = current && data.main_execution === "idle" && data.running_count === 0 && data.waiting_permission_count === 0;
   // The counts exclude the main execution and can remain unknown after it is confirmed.
   let delegated = "";
-  if (online) {
+  if (isDisabled) {
+    delegated = text("重新启用后可以接收新工作", "Re-enable to receive new work");
+  } else if (isStopping) {
+    delegated = text("停用期间不接收新工作", "Not accepting new work while stopping");
+  } else if (canShowWorkDetails) {
     const {running_count: running, waiting_permission_count: waiting} = data;
     if (data.record_sync_state === "current" && running !== null && waiting !== null) {
       const counts = [
@@ -62,11 +80,17 @@ function WorkPulse({agentId, onView}: {agentId: string; onView(): void}) {
   const headline = mainIdle && data.waiting_permission_count
     ? text("有工作等你授权", "Permission needed")
     : mainIdle && data.running_count ? text("正在处理已分派的工作", "Delegated work in progress") : status;
+  const waiting = canShowWorkDetails && (data.main_execution === "waiting_permission" ||
+    (data.record_sync_state === "current" && data.running_count !== null && (data.waiting_permission_count ?? 0) > 0));
+  const tone = isDisabled || isStopping || activity.isError || !data || data.node_connection_state === "offline" || effectiveStatus === "offline"
+    ? "muted"
+    : isDegraded || waiting
+      ? "warning"
+      : "healthy";
   return (
     <section className="agent-now">
       <h3>{text("当前工作", "Current work")}</h3>
-      <div className="agent-pulse" data-idle={idle} data-waiting={online && (data.main_execution === "waiting_permission" ||
-        (data.record_sync_state === "current" && data.running_count !== null && (data.waiting_permission_count ?? 0) > 0))}>
+      <div className="agent-pulse" data-tone={tone} data-idle={idle} data-waiting={waiting || isDegraded}>
         <Activity size={20} aria-hidden="true" />
         <div role="status">
           <strong>{headline}</strong>
@@ -88,6 +112,7 @@ export function AgentOverviewPanel({
   runtimes,
   nodeName,
   nodeState,
+  agentStatus,
   personal,
   children,
   onOpen,
@@ -98,6 +123,7 @@ export function AgentOverviewPanel({
   runtimes: WorkerRuntimeCatalogItem[];
   nodeName: string;
   nodeState: string;
+  agentStatus?: AgentDisplayStatus;
   personal: boolean;
   children?: ReactNode;
   onConfigure(group?: string): void;
@@ -121,16 +147,10 @@ export function AgentOverviewPanel({
     ? (runtimes.find((entry) => entry.runtime === config.main_runtime)?.default_model ?? null)
     : model;
   const savedModel = config.default_model || defaultModelLabel(external, fallback);
-  const status = t(
-    nodeState === "online"
-      ? "agents.redesign.online"
-      : nodeState === "offline"
-        ? "agents.redesign.offline"
-        : "agents.redesign.unknown",
-  );
+  const status = deviceStatusLabel(resolveDeviceStatus(nodeState), zh);
   return (
     <section className="im-settings-overview agent-overview" aria-label={t("agents.detail.sections.overview")}>
-      {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} onView={() => onOpen("work")} />}
+      {config.work_mode === "global" && <WorkPulse agentId={config.agent_id} agentStatus={agentStatus} onView={() => onOpen("work")} />}
       {children}
       <details className="agent-technical">
         <summary>

@@ -15,11 +15,18 @@ const stateEvents: Readonly<Record<string,z.ZodType>> = {
   'agent.lifecycle.changed':settingsHttp.lifecycle.response,
   'agent.event_source.status_changed':z.object({agent_id:id,source_id:id}),
   'agent.channel.status_changed':z.object({agent_id:id,channel_id:id}),
-  'agent.status_changed':presence.extend({agent_id:id, health:agentHealthSummarySchema.nullish()}),
+  'agent.status_changed':presence.extend({
+    agent_id:id,
+    health:agentHealthSummarySchema.nullish(),
+    runtime_unavailable:z.boolean().optional(),
+    lifecycle_disabled:z.boolean().optional(),
+    lifecycle_stopping:z.boolean().optional(),
+  }),
   'node.status_changed':presence,
   'node.update_changed':z.object({node_id:id}),
   'node.update_wait_changed':conversation.extend({message_id:id,update_wait:z.enum(['updating','recovery_required']).nullable()}),
   'conversation.membership_changed':conversation,
+  'conversation.updated':conversation.extend({title:id}),
   'conversation.execution_cleanup':conversation.extend({execution_cleanup_revision:z.int().nonnegative()}),
   'conversation.preference_updated':preference,
   'conversation.read':z.union([
@@ -199,7 +206,10 @@ export function validateCanonicalUserStreamEvent(
       ) malformed(eventType);
       return;
     case "message.delta":
-      if (typeof payload.delta_text !== "string") malformed(eventType);
+      if (
+        typeof payload.delta_text !== "string"
+        || (payload.offset !== undefined && (typeof payload.offset !== "number" || !Number.isInteger(payload.offset) || payload.offset < 0))
+      ) malformed(eventType);
       return;
     case "message.completed":
       if (

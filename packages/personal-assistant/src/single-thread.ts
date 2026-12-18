@@ -1,3 +1,5 @@
+import {revokedTasks} from './task-context.js';
+import {ownTaskNotice,taskSignal} from './system-notice.js';
 import { executionFailureCategory } from '@nano/product-contracts';
 import {computerOwnerText} from './computer-source.js';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +10,7 @@ import { RelayDeliveryError } from '@nano/channels';
 import { chatDelivery, controlText, isOwnerDirectMessage, needsAttention } from './attention.js';
 import { SessionControls, sessionControl } from './session-controls.js';
 import { NodeStore } from './store.js';
-import { CHAT_BACKGROUND_DELAY_MS, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { argumentsObject, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
 
 interface RelayPort { readonly ready?:boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> }
@@ -37,7 +39,7 @@ function threadEnvelope(
   truncated: boolean,
   reactivated: boolean,
 ): string {
-  const sender = input.metadata.sender_display_name ?? input.message.sender_user_id;
+  const sender = input.message.sender_type==='system' ? 'system' : input.metadata.sender_display_name ?? input.message.sender_user_id;
   const lines = [
     `Thread ${JSON.stringify(threadTarget)} started by ${rootSender}. Reply inside this thread with send_message(target=${JSON.stringify(threadTarget)}) (or let your final reply go to this thread). Do not also post it on the main timeline.`,
     ...(reactivated ? ['Note: You had unfollowed this thread; a mention or quote reactivated your follow.'] : []),
@@ -218,9 +220,8 @@ export class SingleThread {
     const { store, runtime, agents } = this.options;
     const config = agents.find(agent => agent.agentId === input.agent_id);
     if (!config || config.mode !== 'single_thread') throw new Error('Input has no single-thread Agent on this node');
-    // Task originals are indexed by IM and caught up at native pre-step. Routing
-    // them through ordinary chat would create a second identity and idle wake.
-    if(input.message.sender_type==='system'&&input.message.system_notice?.kind==='task_graph') {
+    // Permission controls arrive independently from the authority log.
+    if (ownTaskNotice(input) || input.metadata.task_context) {
       await this.options.relay.request('node.delivery_receipt',{node_id:this.options.nodeId,relay_task_id:input.relay_task_id,delivery_status:'sent'});
       return;
     }
@@ -434,7 +435,27 @@ export class SingleThread {
     const inputId = `${input.agent_id}:${input.message.id}`;
     const evidence = await runtime.request('session.lookup', { sessionId: binding.sessionId, inputId });
     if (!evidence.accepted) {
-      const members = store.batchInputs(binding.sessionId,inputId);
+      let members = store.batchInputs(binding.sessionId,inputId);
+      const batch=members.length?members:[input];
+      const taskIds=batch.flatMap(taskSignal).map(item=>item.messageId);
+      let withdrawn:Set<string>, retry=false;
+      try { withdrawn=await revokedTasks(this.options,binding.agentId,taskIds); }
+      catch {
+        // A permission outage must not block unrelated chat or expose stale task content.
+        withdrawn=new Set(taskIds);
+        retry=true;
+      }
+      if (withdrawn.size) {
+        const affected=batch.filter(item=>withdrawn.has(item.message.id));
+        members=members.filter(item=>!withdrawn.has(item.message.id));
+        const carrierGone=withdrawn.has(input.message.id);
+        store.withholdTaskInputs(binding,inputId,affected,retry,carrierGone?members:[]);
+        if(retry||carrierGone)this.schedule(this.options.agents.find(agent=>agent.agentId===binding.agentId)!);
+        if(!retry)for(const item of affected)await this.options.relay.request('node.delivery_receipt',{
+          node_id:this.options.nodeId,relay_task_id:item.relay_task_id,delivery_status:'skipped'
+        });
+        if(carrierGone)return;
+      }
       const chatBatch = members.length > 0 && input.metadata.chat_batch;
       const deadline = chatBatch === 'deadline';
       const content: SubmitInput['content'] = [];
@@ -443,7 +464,7 @@ export class SingleThread {
       const newlyRenderedThreads: string[] = [];
       for (const member of members.length ? members : [input]) {
         const carrier = member.message.id === input.message.id;
-        if (deadline || members.length > 1) {
+        if ((deadline || members.length > 1) && member.message.sender_type !== 'system') {
           const label = !deadline && carrier ? 'Current message' : 'Background message';
           const sender = member.message.sender?.display_name ?? member.metadata.sender_display_name ?? member.message.sender_user_id;
           const shortMemberId = store.toolReferences.messageRef(binding.agentId, member.message.id);
@@ -465,7 +486,10 @@ export class SingleThread {
       const credentialResume = input.metadata.channel === 'credential-handoff' && input.metadata.credential_resume
         ? input.metadata.credential_resume as import('@nano/product-contracts/runtime-rpc').CredentialResumeContext
         : undefined;
-      const source: SubmitInput['source'] = deadline
+      const taskSignals=(members.length ? members : [input]).flatMap(taskSignal);
+      const source: SubmitInput['source'] = input.message.sender_type==='system' && input.message.system_notice?.kind==='task_graph'
+        ? {kind:'system', channel:'task-notice', actorId:binding.agentId, messageId:input.message.id}
+        : deadline
         ? {kind:'system', channel:'chat-background', actorId:binding.agentId, messageId:inputId}
         : {kind:input.message.sender_type === 'user' ? 'human' : 'system', actorId:input.message.sender_user_id,
           ...((input.metadata.channel === 'feishu' || input.metadata.channel === 'wechat') && input.metadata.owner_user_id === binding.ownerId ? {roleAccountId:binding.ownerId} : {}),
@@ -473,10 +497,12 @@ export class SingleThread {
           ...(input.message.pa_agent_id ? {pa_agent_id:input.message.pa_agent_id} : {}), contextEnvelope,
           ...(credentialResume ? {credentialResume} : {}),
           ...(computerRequest ? {computerOwnerRequest:store.toolReferences.messageRef(binding.agentId,input.message.id)} : {}),
-          ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id) ? {directHumanText:input.message.content} : {})};
+          ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id)
+            ? { directHumanText: input.message.content || (input.message.sticker ? formatStickerForAgent(input.message.sticker) : '') }
+            : {})};
       await runtime.request('session.submit', {sessionId:binding.sessionId, inputId,
         mode:chatBatch ? 'steer' : input.metadata.context_only ? 'inject' : 'followup', content,
-        attachmentSources, source:{...source,...(teamChat ? {nanoTeamChat:true} : {})}});
+        attachmentSources, source:{...source,...(taskSignals.length ? {taskSignals} : {}),...(teamChat ? {nanoTeamChat:true} : {})}});
       if (newlyRenderedThreads.length) {
         let seen = this.seenThreads.get(binding.sessionId);
         if (!seen) { seen = new Set(); this.seenThreads.set(binding.sessionId, seen); }
@@ -496,7 +522,18 @@ export class SingleThread {
     const refs = this.options.store.toolReferences;
     const shortChat = refs.conversationRef(binding.agentId, input.conversation_id);
     const shortMsgId = refs.messageRef(binding.agentId, input.message.id);
-    const humanText = withInteractionContext(input.message.content, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
+    const system = input.message.sender_type === 'system' && input.message.system_notice;
+    const rawHumanBase = input.message.sticker && !input.message.content.trim()
+      ? formatStickerForAgent(input.message.sticker)
+      : input.message.content;
+    const baseHumanText = system && system.kind === 'task_graph' ? JSON.stringify(refs.projectMessageRecord(binding.agentId,{
+      id:input.message.id, conversation_id:input.conversation_id, time:input.message.created_at,
+      sender_type:'system',system_notice:system,
+    })) : withInteractionContext(rawHumanBase, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
+    const emojiNote = input.message.sender_type === 'user' && !input.message.pa_agent_id && !input.message.sticker
+      ? formatInlineEmojiNoteForAgent(input.message.content)
+      : null;
+    const humanText = emojiNote ? `${baseHumanText}\n${emojiNote}` : baseHumanText;
     const attribution = (value: unknown) => {
       const principal = refs.principalRef(binding.agentId, value);
       return principal ? ' (PA represents ' + JSON.stringify(principal) + ')' : '';
@@ -521,11 +558,11 @@ export class SingleThread {
         threadText = threadEnvelope(input, threadTarget, shortMsgId, humanText, rootSender, earlier, input.metadata.thread_history_truncated === true, reactivated);
         renderedThreadRoot = threadRoot;
       } else {
-        const sender = input.metadata.sender_display_name ?? input.message.sender_user_id;
+        const sender = input.message.sender_type==='system' ? 'system' : input.metadata.sender_display_name ?? input.message.sender_user_id;
         threadText = `[Thread ${threadTarget}] [${sender} (${shortMsgId})] ${humanText}`;
       }
     }
-    const text = threadText ?? (input.metadata.conversation_type === 'group' ? `[${input.metadata.sender_display_name ?? input.message.sender_user_id}] ${humanText}` : humanText);
+    const text = threadText ?? (!system && input.metadata.conversation_type === 'group' ? `[${input.metadata.sender_display_name ?? input.message.sender_user_id}] ${humanText}` : humanText);
     const ordered = input.metadata.content_parts as { type: string; text?: string; url?: string }[] | undefined;
     const parts: { type: string; text?: string; url?: string }[] = ordered ?? [{ type: 'text', text }, ...input.message.attachments.map(attachment => ({ type: isRasterImageMime(attachment.content_type) ? 'image' : 'attachment', url: attachment.url }))];
     const content: SubmitInput['content'] = [];
@@ -554,17 +591,29 @@ export class SingleThread {
       const quote = projectChatReplyContext(original);
       const shortQuoteId = refs.messageRef(binding.agentId, quote.message_id);
       const name = quote.sender.name.replace(/[\r\n]+/g, ' ');
-      const lines = [`Quoted earlier message from ${name} (${quote.sender.type})${attribution(quote.sender.represents)}, IM message ID ${shortQuoteId}:`];
+      const lines = [`${quote.is_excerpt ? 'Quoted excerpt from' : 'Quoted earlier message from'} ${name} (${quote.sender.type})${attribution(quote.sender.represents)}, IM message ID ${shortQuoteId}:`];
       if (quote.text) lines.push(...quote.text.split(/\r\n?|\n/).map(line => `> ${line}`));
+      if (quote.sticker_text) lines.push(`> ${quote.sticker_text}`);
       if (quote.interactive) lines.push('[Interactive UI content from the quoted message]', JSON.stringify(quote.interactive));
       if (quote.attachment_names) lines.push(`> Attachments: ${quote.attachment_names.join(', ').replace(/[\r\n]+/g, ' ')}`);
       const textOmitted = (quote.text ?? '') !== original.content;
       const uiOmitted = quote.interactive?.source !== original.interactive?.source;
-      if (textOmitted || uiOmitted || quote.attachment_names || (!quote.text && !quote.interactive)) {
+      if (textOmitted || uiOmitted || quote.attachment_names || (!quote.text && !quote.sticker_text && !quote.interactive)) {
         lines.push(`Read the original with read_messages(message_id=${JSON.stringify(shortQuoteId)}).`);
       }
       // Some model adapters concatenate adjacent text parts without separators.
       content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${lines.join('\n')}\n\nCurrent message:\n` });
+    }
+    if (input.message.attachment_annotations?.length) {
+      const scopeBlock = formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+        attachmentIdForUrl: url => refs.attachmentRef(binding.agentId, url),
+      });
+      content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${scopeBlock}\n` });
+    } else if (input.message.attachment_annotation) {
+      const ann = input.message.attachment_annotation;
+      const attId = refs.attachmentRef(binding.agentId, ann.attachment_url);
+      const scopeBlock = formatAttachmentAnnotationForAgent(ann, { attachmentId: attId });
+      content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${scopeBlock}\n` });
     }
     if (ordered && input.metadata.conversation_type === 'group') content.push({ type: 'text', text: `[${input.metadata.sender_display_name ?? input.message.sender_user_id}] ` });
     let prevWasMessageText = false;

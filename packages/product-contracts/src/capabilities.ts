@@ -88,9 +88,10 @@ export const externalCliSupportedTools = [
   'skill',
   'agent_creation',
   'agent_management',
+  'node_management',
 ] as const;
 const externalCliSupportedToolSet = new Set<string>(externalCliSupportedTools);
-const personalOnlyCliTools = new Set<string>(['agent_creation', 'agent_management']);
+const personalOnlyCliTools = new Set<string>(['agent_creation', 'agent_management', 'node_management']);
 
 /** Filter a static tool allowlist to tools supported by the target `main_runtime`. */
 export function filterToolsForMainRuntime(

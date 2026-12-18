@@ -1,11 +1,13 @@
 import { testConversation } from "../../../test/chat-records";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { i18n } from "../../../i18n";
 import type { Conversation, Message } from "../chat-types";
+import { conversationPreview } from "./conversation-preview";
+import { canReplyMessage } from "./message-actions";
 import { pane } from "./message-pane-test-fixture";
 
 const conversation: Conversation = testConversation("group-1", "SpecLab", "user-1", {
@@ -145,6 +147,33 @@ describe("structured system notice", () => {
     expect(screen.getByText("legacy fallback")).toBeTruthy();
   });
 
+  it("uses the stored operator name, the current participant ID and a main-line locator without bubble actions", async () => {
+    await changeLanguage("zh");
+    const item = notice({
+      sender: conversation.participants[1]!,
+      sender_type: "agent",
+      content: "林 新建了[清单](/tasks/g?scope=n&node=n)",
+      system_notice: { kind: "task_graph", actor: { type: "agent", id: "product" }, actor_display_name: "林", title: "清单" },
+    });
+    const {container} = renderNotice(item);
+    const row = container.querySelector("#chat-message-notice-1.chat-bubble-system");
+    expect(row).toHaveAttribute("data-message-id", item.id);
+    expect(row?.textContent).toContain("林 新建了清单");
+    expect(canReplyMessage(item)).toBe(false);
+    fireEvent.contextMenu(row!);
+    expect(screen.queryByRole("menu")).toBeNull();
+    await userEvent.click(screen.getByRole("button", {name: "查看林的名片"}));
+    expect(await screen.findByRole("dialog", {name: /Renamed Product/})).toBeVisible();
+  });
+
+  it("does not infer an operator from a legacy name or add a sender prefix in the sidebar", () => {
+    const item = notice({system_notice:{kind:"task_graph"}, content:"Renamed Product：[清单](/tasks/g?scope=n&node=n)"});
+    renderNotice(item);
+    expect(document.querySelector(".chat-system-actor-chip")).toBeNull();
+    expect(conversationPreview({...conversation, last_message_preview: item.content, last_message_sender_name:"PA",
+      last_message_system_notice:item.system_notice}, i18n.t)).toBe("Renamed Product：清单");
+  });
+
   it("hides raw actor IDs in task_graph notices and opens a profile card on actor or mention click", async () => {
     await changeLanguage("zh");
     const richConversation: Conversation = {
@@ -180,14 +209,15 @@ describe("structured system notice", () => {
     expect(sysText).not.toContain("u_5mguhd");
     expect(sysText).not.toContain("pa_75ec7e281fe6");
 
-    // Click operator name -> opens human profile card with disambiguating ID
+    // Click operator name -> opens unified self identity card without leaking raw user_id
     await userEvent.click(screen.getByRole("button", { name: "查看Test User的名片" }));
     const userDialog = await screen.findByRole("dialog", { name: /Test User/ });
-    expect(userDialog.textContent).toContain("u_5mguhd");
+    expect(userDialog.textContent).toContain("本人");
+    expect(userDialog.textContent).not.toContain("u_5mguhd");
 
-    // Click @mention chip -> switches to PA profile card with disambiguating agent ID
+    // Click @mention chip -> switches to PA identity card without leaking raw agent_id
     await userEvent.click(screen.getByText("@PA · 个人助手"));
     const agentDialog = await screen.findByRole("dialog", { name: /PA · 个人助手/ });
-    expect(agentDialog.textContent).toContain("pa_75ec7e281fe6");
+    expect(agentDialog.textContent).not.toContain("pa_75ec7e281fe6");
   });
 });

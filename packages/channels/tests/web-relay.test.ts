@@ -53,9 +53,9 @@ test('registration gates business sends and blocked inbound handlers do not bloc
   expect(received).toEqual(['relay.message', 'agent.work.cancel', 'agent.work.permission']);
 });
 
-test.each(['conversation.query','pa.runtime.status','pa.action.commit','task.context.sync','task.execution.snapshot','task.execution.scopes','task.execution.pause'])('typed %s responses require matching correlation and generic rejection advances FIFO', async type => {
+test.each(['conversation.query','pa.runtime.status','pa.action.commit','task.context.sync','task.execution.snapshot','task.execution.pause'])('typed %s responses require matching correlation and generic rejection advances FIFO', async type => {
   const expected = type==='task.context.sync' ? {through:0,next:0,items:[],revoked_message_ids:[]}
-    : type==='task.execution.snapshot' ? {items:[]} : type==='task.execution.scopes' ? {conversation_ids:[]}
+    : type==='task.execution.snapshot' ? {items:[]}
     : type==='task.execution.pause' ? {paused:0} : type==='pa.action.commit' ? {state:'confirmed',conversation_id:'room',message_id:'m'}
     : type==='pa.runtime.status' ? {recorded:true} : {conversations:[]};
   const s = await server((socket, frame) => {
@@ -273,4 +273,29 @@ test('a malformed correlated publication receipt leaves delivery unknown and the
   await expect(relay.request('agent.message',{from_session_id:'agent',to:'conversation:room',text:'hello'})).rejects.toMatchObject({delivery:'unknown'});
   expect(relay.ready).toBe(true);
   await expect(relay.request('node.delivery_receipt',{relay_task_id:'task',delivery_status:'read'})).resolves.toMatchObject({payload:{relay_task_id:'task'}});
+});
+
+test('supports per-request timeoutMs override without affecting default ackTimeoutMs on subsequent requests', async () => {
+  const s = await server((socket, frame) => {
+    if (frame.type === 'node.register') { ack(socket, frame); return; }
+    if (frame.type === 'pa.node.management') {
+      setTimeout(() => {
+        socket.send(JSON.stringify({
+          type: 'pa.node.management.result',
+          payload: { request_id: frame.payload.request_id, ok: true, result: { nodes: [], urls: { settings: 'https://example.test/settings/nodes' } } },
+        }));
+      }, 250);
+    }
+  });
+  const relay = connection(s.url, { ackTimeoutMs: 80 });
+  await relay.start();
+  // Custom timeoutMs exceeds default 80ms ackTimeoutMs and succeeds
+  const slow = await relay.request(
+    'pa.node.management',
+    { agent_id: 'pa', action: 'list' },
+    { timeoutMs: 800 },
+  );
+  expect(slow.payload.ok).toBe(true);
+  // Subsequent request without timeoutMs still enforces the default 80ms deadline
+  await expect(relay.request('pa.node.management', { agent_id: 'pa', action: 'list' })).rejects.toMatchObject({ delivery: 'unknown' });
 });

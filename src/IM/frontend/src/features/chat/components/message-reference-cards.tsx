@@ -1,4 +1,6 @@
-import { ChevronRight, Lock, MessageSquareOff, Paperclip } from "lucide-react";
+import { formatStickerPreview, localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
+import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
+import { ChevronRight, Film, Lock, MessageSquareOff, Paperclip } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
@@ -58,18 +60,28 @@ function AvailableReferenceCard({
   item: Extract<MessagePreviewItem, { status: "available" }>;
   canonicalUrl: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const threadParam = item.thread_root_message_id
     ? `thread=${encodeURIComponent(item.thread_root_message_id)}&`
     : "";
   const inAppPath = `/chat/${encodeURIComponent(item.conversation_id)}?${threadParam}message_id=${encodeURIComponent(item.message_id)}`;
   const timeText = formatShortTime(item.created_at);
-  const excerpt = formatMessagePreviewText(
-    item.content_excerpt,
-    t("chat.messageReference.linkPlaceholder"),
-  );
+  const lang: "zh" | "en" = zh ? "zh" : "en";
+  const excerpt = item.sticker
+    ? formatStickerPreview(item.sticker, lang)
+    : localizeInlineEmojiPreview(
+        formatMessagePreviewText(
+          item.content_excerpt,
+          t("chat.messageReference.linkPlaceholder"),
+        ),
+        lang,
+      );
   const imageAttachments = item.attachments.filter((att) => att.is_image).slice(0, 2);
-  const nonImageCount = item.attachments.filter((att) => !att.is_image).length;
+  const videoAttachments = item.attachments.filter(
+    (att) => !att.is_image && isVideoAttachment(att.file_name ?? att.url, att.content_type),
+  );
+  const otherCount = item.attachments.length - imageAttachments.length - videoAttachments.length;
 
   return (
     <Link
@@ -118,10 +130,18 @@ function AvailableReferenceCard({
               alt={att.file_name || t("chat.messageReference.imageAttachment")}
             />
           ))}
-          {(nonImageCount > 0 || item.attachments.length > imageAttachments.length) && (
+          {videoAttachments.length > 0 && (
+            <span className="chat-ref-card-attachment-pill">
+              <Film size={12} strokeWidth={1.8} aria-hidden="true" />
+              {videoAttachments.length === 1
+                ? (videoAttachments[0]?.file_name || (zh ? "[视频]" : "[Video]"))
+                : (zh ? `${videoAttachments.length} 个视频` : `${videoAttachments.length} videos`)}
+            </span>
+          )}
+          {otherCount > 0 && (
             <span className="chat-ref-card-attachment-pill">
               <Paperclip size={12} strokeWidth={1.8} aria-hidden="true" />
-              {t("chat.messageReference.attachmentCount", { count: item.attachments.length })}
+              {t("chat.messageReference.attachmentCount", { count: otherCount })}
             </span>
           )}
         </div>
@@ -141,7 +161,8 @@ export function MessageReferenceCards({
 }: {
   references: readonly ExtractedMessageReference[];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const slots = useMessageReferencePreviews(references);
   if (!references.length) return null;
 

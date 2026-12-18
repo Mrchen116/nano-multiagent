@@ -378,10 +378,24 @@ pub fn sha256_hex(input: &[u8]) -> String {
     hex_encode(&hasher.finalize())
 }
 
+#[cfg(windows)]
+fn installed_data_root() -> Result<Option<PathBuf>, String> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let result = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Crewden\Desktop")
+        .and_then(|key| key.get_value::<std::ffi::OsString, _>("DataRoot"));
+    match result {
+        Ok(root) => Ok(Some(PathBuf::from(root))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot read Crewden Desktop storage location: {e}")),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DesktopPaths {
     pub desktop_home: PathBuf,
     pub nano_install_root: PathBuf,
+    legacy_connections: Option<PathBuf>,
     pub webview_data_dir: PathBuf,
     pub test_autostart_dir: Option<PathBuf>,
 }
@@ -407,11 +421,16 @@ impl DesktopPaths {
                 desktop_home,
                 nano_install_root,
                 webview_data_dir,
+                legacy_connections: None,
                 test_autostart_dir: Some(autostart_dir),
             });
         }
 
         let home = home_dir().ok_or_else(|| "Cannot determine user home directory".to_string())?;
+        #[cfg(windows)]
+        let data = installed_data_root()?;
+        #[cfg(not(windows))]
+        let data: Option<PathBuf> = None;
         let local_app_data = if cfg!(target_os = "windows") {
             Some(
                 std::env::var("LOCALAPPDATA")
@@ -423,6 +442,8 @@ impl DesktopPaths {
         };
         let desktop_home = if let Ok(env_home) = std::env::var("CREWDEN_DESKTOP_HOME") {
             PathBuf::from(env_home)
+        } else if let Some(ref root) = data {
+            root.join("desktop")
         } else if let Some(ref lad) = local_app_data {
             lad.join("CrewdenDesktop")
         } else {
@@ -437,6 +458,8 @@ impl DesktopPaths {
             .filter(|v| !v.is_empty())
         {
             PathBuf::from(env_wv)
+        } else if let Some(ref root) = data {
+            root.join("webview")
         } else if let Some(ref lad) = local_app_data {
             lad.join("work.crewden.desktop")
         } else {
@@ -445,9 +468,12 @@ impl DesktopPaths {
                 .join("work.crewden.desktop")
         };
 
-        let nano_install_root = std::env::var("NANO_INSTALL_ROOT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| home.join(".nanoassistant"));
+        let default_nano = home.join(".nanoassistant");
+        let (nano_install_root, legacy_connections) = match (std::env::var_os("NANO_INSTALL_ROOT"), data) {
+            (Some(root), _) => (PathBuf::from(root), None),
+            (None, Some(root)) => (root.join("nano"), Some(default_nano.join("connections"))),
+            (None, None) => (default_nano, None),
+        };
 
         let test_autostart_dir = std::env::var("NANO_TEST_AUTOSTART_DIR")
             .ok()
@@ -461,6 +487,7 @@ impl DesktopPaths {
         Ok(Self {
             desktop_home,
             nano_install_root,
+            legacy_connections,
             webview_data_dir,
             test_autostart_dir,
         })
@@ -554,9 +581,47 @@ impl DesktopPaths {
         if key_or_origin == SOLO_STORAGE_KEY {
             return Ok(self.solo_connection_dir());
         }
-        let normalized = normalize_im_origin(key_or_origin)?;
+        let normalized = if lan_id(key_or_origin).is_some() {
+            key_or_origin.to_string()
+        } else {
+            normalize_im_origin(key_or_origin)?
+        };
         let hash = &sha256_hex(normalized.as_bytes())[..16];
-        Ok(self.nano_install_root.join("connections").join(hash))
+        let selected = self.nano_install_root.join("connections").join(&hash);
+        if let Some(legacy) = &self.legacy_connections {
+            let old = legacy.join(hash);
+            if !selected.join("config.yaml").is_file() && old.join("config.yaml").is_file() {
+                return Ok(old);
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Include taken-over remote nodes, never an unrelated installation's Solo or active pointers.
+    pub(crate) fn connection_entries(&self) -> std::io::Result<impl Iterator<Item = std::io::Result<fs::DirEntry>>> {
+        let current = self.nano_install_root.join("connections");
+        let entries = match fs::read_dir(&current) {
+            Ok(entries) => Some(entries),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let mut all: Vec<_> = entries.into_iter().flatten().collect();
+        if let Some(legacy) = &self.legacy_connections {
+            let versions = self.desktop_home.join("versions");
+            for entry in fs::read_dir(legacy).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name == "solo-local" || current.join(&name).join("config.yaml").is_file() {
+                    continue;
+                }
+                let Some(ptr) = fs::read(entry.path().join(".desktop-active.json")).ok()
+                    .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok()) else { continue };
+                if ptr["managed_by"] == "crewden-desktop" &&
+                    ptr["version_root"].as_str().and_then(|v| Path::new(v).parent()) == Some(&versions) {
+                    all.push(Ok(entry));
+                }
+            }
+        }
+        Ok(all.into_iter())
     }
 
     pub fn connection_config_path(&self, key_or_origin: &str) -> Result<PathBuf, String> {
@@ -755,7 +820,18 @@ pub struct PersistedHostConfig {
     pub saved_workspaces: Vec<SavedWorkspaceEntry>,
 }
 
+pub(crate) fn lan_id(key: &str) -> Option<&str> {
+    let id = key.strip_prefix("lan://")?;
+    let parsed = uuid::Uuid::parse_str(id).ok()?;
+    (parsed.get_version_num() == 4 && parsed.to_string() == id).then_some(id)
+}
+
 impl PersistedHostConfig {
+    pub(crate) fn origin_for_key(&self, key: &str) -> String {
+        self.saved_workspaces.iter().find(|w| w.storage_key == key)
+            .map(|w| w.im_origin.clone()).unwrap_or_else(|| key.to_string())
+    }
+
     pub fn is_solo(&self) -> bool {
         self.workspace_mode == WorkspaceMode::Solo
     }
@@ -764,7 +840,9 @@ impl PersistedHostConfig {
         if self.is_solo() {
             SOLO_STORAGE_KEY.to_string()
         } else {
-            self.im_origin.clone()
+            self.saved_workspaces.iter()
+                .find(|w| w.im_origin == self.im_origin && lan_id(&w.storage_key).is_some())
+                .map(|w| w.storage_key.clone()).unwrap_or_else(|| self.im_origin.clone())
         }
     }
 
@@ -959,7 +1037,7 @@ impl PersistedHostConfig {
         storage_key: &str,
         keep_alive_in_background: Option<bool>,
     ) -> Result<SavedWorkspaceEntry, (u16, String)> {
-        let key = if storage_key == SOLO_STORAGE_KEY {
+        let key = if lan_id(storage_key).is_some() { storage_key.to_string() } else if storage_key == SOLO_STORAGE_KEY {
             SOLO_STORAGE_KEY.to_string()
         } else {
             normalize_im_origin(storage_key).map_err(|msg| (400, msg))?
@@ -1320,9 +1398,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_storage_preserves_only_existing_remote_connections() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("selected drive")), ..Default::default()
+        }).unwrap();
+        let legacy = tmp.path().join("old/connections");
+        paths.legacy_connections = Some(legacy.clone());
+        let team = "https://one.example.com";
+        let new = paths.connection_dir(team).unwrap();
+        let old = legacy.join(new.file_name().unwrap());
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("config.yaml"), "old team").unwrap();
+        assert_eq!(paths.connection_dir(team).unwrap(), old);
+        assert!(paths.connection_dir("https://two.example.com").unwrap().starts_with(&paths.nano_install_root));
+        assert!(paths.solo_im_db_path().starts_with(&paths.nano_install_root));
+        assert!(paths.solo_im_uploads_dir().starts_with(&paths.nano_install_root));
+        let ptr = old.join(".desktop-active.json");
+        for (root, count) in [(tmp.path().join("other"), 0), (paths.desktop_home.clone(), 1)] {
+            fs::write(&ptr, serde_json::json!({"managed_by":"crewden-desktop","version_root":root.join("versions/release")}).to_string()).unwrap();
+            assert_eq!(paths.connection_entries().unwrap().count(), count);
+        }
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("config.yaml"), "new team").unwrap();
+        assert_eq!(paths.connection_dir(team).unwrap(), new);
+        assert_eq!(paths.connection_entries().unwrap().count(), 1);
+    }
+
+    #[test]
     fn usage_distribution_is_explicit_and_rejects_unsafe_receivers() {
         let root = tempfile::tempdir().unwrap();
-        let paths = DesktopPaths { desktop_home:root.path().into(), nano_install_root:root.path().join("nano"), webview_data_dir:root.path().join("web"), test_autostart_dir:None };
+        let paths = DesktopPaths { legacy_connections:None, desktop_home:root.path().into(), nano_install_root:root.path().join("nano"), webview_data_dir:root.path().join("web"), test_autostart_dir:None };
         assert!(resolve_usage_distribution(&paths,None).is_none());
         fs::write(paths.desktop_defaults_path(), r#"{"default_im_origin":"https://im.example.com"}"#).unwrap();
         assert!(resolve_usage_distribution(&paths,None).is_none());

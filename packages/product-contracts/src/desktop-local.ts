@@ -1,7 +1,9 @@
 import {z} from 'zod';
 import {macDistributions} from './node-update.js';
 import {desktopBootPayload} from './desktop-local-wire.js';
-import type { DesktopProxySettings } from './desktop-local-wire.js';
+import type { DesktopProxyConfigInput, DesktopProxySettings } from './desktop-local-wire.js';
+import { redactUrlCredentials } from './agent-health.js';
+export { redactUrlCredentials };
 
 /** Managed proxy environment keys synchronized atomically from the Desktop proxy form. */
 export const DESKTOP_PROXY_MANAGED_KEYS = [
@@ -42,7 +44,7 @@ export const DESKTOP_BLOCKED_OPEN_EXTENSIONS = [
 export const DEFAULT_DESKTOP_NO_PROXY = 'localhost,127.0.0.1,::1';
 
 export type {
-  DesktopProxySettings, DesktopLocalOwnership, DesktopWorkerProbeItem, DesktopBrowserPairingState, DesktopBrowserProfileItem,
+  DesktopProxySettings, DesktopProxyConfigInput, DesktopLocalOwnership, DesktopWorkerProbeItem, DesktopBrowserPairingState, DesktopBrowserProfileItem,
   DesktopBrowserStatus, DesktopBrowserActionInput, DesktopBrowserActionResponse, DesktopLocalInspectResponse, DesktopLocalConfigInput,
   DesktopWorkspaceMode, DesktopSoloStartupState, DesktopSoloBridgeModelService, DesktopSoloBridgeAgentSummary,
   DesktopSoloBridgeAssets, DesktopImportSoloModelsInput, DesktopImportSoloModelsResponse, DesktopCloneSoloAgentInput,
@@ -107,16 +109,41 @@ export interface DesktopUpdaterDismissInput {
   kind: 'just_updated' | 'capsule' | 'reopen_capsule';
 }
 
-/** Validate an HTTP(S) proxy URL and reject unsupported schemes such as socks://.
+const CONTROL_CHAR_RE = /[\0\r\n]/;
+
+/** Result of parsing a clean or authenticated HTTP(S) proxy URL. */
+export interface SplitDesktopProxyUrlResult {
+  origin: string;
+  hasCredentials: boolean;
+  username?: string;
+  password?: string;
+}
+
+function safeDecodeUserinfoComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Validate a credential-free HTTP(S) proxy origin (`scheme://host[:port]`) and strip any trailing slash.
  *
  * Args:
- *   raw: User-supplied proxy URL string.
+ *   raw: Candidate HTTP(S) proxy origin without userinfo, path, query, or hash.
  * Returns:
- *   Normalized HTTP(S) URL string without trailing whitespace.
+ *   Canonical origin string such as `http://proxy.corp:8080`.
  */
-export function validateDesktopProxyUrl(raw: string): string {
+export function validateDesktopProxyOrigin(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('Proxy URL is required when proxy is enabled');
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error('Proxy URL must be a valid http:// or https:// address');
+  }
+  if (/^socks\d*:/i.test(trimmed)) {
+    throw new Error('Only http:// and https:// proxies are supported; socks:// is not supported');
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -129,22 +156,142 @@ export function validateDesktopProxyUrl(raw: string): string {
   if (!parsed.hostname) {
     throw new Error('Proxy URL must include a hostname');
   }
-  return trimmed;
+  if (parsed.username || parsed.password) {
+    throw new Error('Proxy URL must not embed credentials when validated as an origin');
+  }
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    throw new Error('Proxy URL must only include scheme, host, and optional port');
+  }
+  return `${parsed.protocol}//${parsed.host}`;
 }
 
-/** Split `gateway.environment` into structured proxy settings and editable user variables.
+/**
+ * Split a clean or authenticated HTTP(S) proxy URL into a canonical origin and decoded optional credentials.
+ *
+ * Supports unencoded special characters (`@`, `:`, `#`, `?`, `/`, `\`) inside passwords as well as
+ * already percent-encoded userinfo (decoded once to avoid double-encoding on save).
  *
  * Args:
- *   environment: Raw `gateway.environment` map from `config.yaml`.
+ *   raw: User-supplied HTTP(S) proxy URL string.
  * Returns:
- *   Structured proxy state and filtered non-internal user environment entries.
+ *   Canonical origin and extracted credentials when userinfo is present.
  */
-export function extractDesktopProxySettings(environment?: Record<string, string>): {
-  proxy: DesktopProxySettings;
-  userEnvironment: { key: string; value: string }[];
-} {
+export function splitDesktopProxyUrl(raw: string): SplitDesktopProxyUrlResult {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('Proxy URL is required when proxy is enabled');
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error('Proxy URL must be a valid http:// or https:// address');
+  }
+  if (/^socks\d*:/i.test(trimmed)) {
+    throw new Error('Only http:// and https:// proxies are supported; socks:// is not supported');
+  }
+  const schemeMatch = /^(https?):\/\/(.*)$/i.exec(trimmed);
+  if (!schemeMatch) {
+    throw new Error('Proxy URL must be a valid http:// or https:// address');
+  }
+  const scheme = schemeMatch[1].toLowerCase();
+  const rest = schemeMatch[2];
+  if (!rest) {
+    throw new Error('Proxy URL must include a hostname');
+  }
+
+  // Reject path/query/hash containing `@` (e.g. `http://proxy.corp/foo@bar`) before splitting on the last `@`.
+  try {
+    const std = new URL(trimmed);
+    if (!std.username && !std.password && (std.pathname !== '/' || std.search || std.hash)) {
+      throw new Error('Proxy URL must only include scheme, host, and optional port');
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Proxy URL')) {
+      throw error;
+    }
+  }
+
+  const lastAt = rest.lastIndexOf('@');
+  if (lastAt === -1) {
+    return {
+      origin: validateDesktopProxyOrigin(`${scheme}://${rest}`),
+      hasCredentials: false,
+    };
+  }
+
+  const userinfo = rest.slice(0, lastAt);
+  const hostPart = rest.slice(lastAt + 1);
+  if (userinfo === '' || userinfo === ':') {
+    throw new Error('Proxy credentials cannot be empty when @ is present in the proxy URL');
+  }
+  if (!hostPart) {
+    throw new Error('Proxy URL must include a hostname');
+  }
+
+  const firstColon = userinfo.indexOf(':');
+  const rawUser = firstColon === -1 ? userinfo : userinfo.slice(0, firstColon);
+  const rawPass = firstColon === -1 ? '' : userinfo.slice(firstColon + 1);
+  if (/[/?#]/.test(rawUser)) {
+    throw new Error('Proxy URL must only include scheme, host, and optional port');
+  }
+
+  const origin = validateDesktopProxyOrigin(`${scheme}://${hostPart}`);
+  return {
+    origin,
+    hasCredentials: true,
+    username: safeDecodeUserinfoComponent(rawUser),
+    password: safeDecodeUserinfoComponent(rawPass),
+  };
+}
+
+/**
+ * Format an HTTP(S) proxy origin and optional credentials into a standard RFC 3986 proxy URL.
+ *
+ * Uses `encodeURIComponent` directly instead of WHATWG `URL.password =` so literal `%20`/`%25`
+ * sequences and symbols round-trip losslessly through `EnvHttpProxyAgent` and `ProxyAgent`.
+ *
+ * Args:
+ *   origin: Clean HTTP(S) proxy origin (`http://host:port`).
+ *   username: Optional raw proxy username.
+ *   password: Optional raw proxy password (never trimmed).
+ * Returns:
+ *   Canonical encoded HTTP(S) proxy URL string.
+ */
+export function formatDesktopProxyUrl(
+  origin: string,
+  username?: string,
+  password?: string,
+): string {
+  const cleanOrigin = validateDesktopProxyOrigin(origin);
+  const user = username ?? '';
+  const pass = password ?? '';
+  if (CONTROL_CHAR_RE.test(user) || CONTROL_CHAR_RE.test(pass)) {
+    throw new Error('Proxy credentials cannot contain control characters');
+  }
+  if (!user && !pass) {
+    return cleanOrigin;
+  }
+  const auth = pass
+    ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}`
+    : encodeURIComponent(user);
+  const schemeEnd = cleanOrigin.indexOf('://') + 3;
+  return `${cleanOrigin.slice(0, schemeEnd)}${auth}@${cleanOrigin.slice(schemeEnd)}`;
+}
+
+/** Alias of `formatDesktopProxyUrl` for callers composing authenticated proxy URLs. */
+export const composeDesktopProxyUrl = formatDesktopProxyUrl;
+
+/** Validate an HTTP(S) proxy URL (clean or authenticated) and reject unsupported schemes such as socks://.
+ *
+ * Args:
+ *   raw: User-supplied proxy URL string.
+ * Returns:
+ *   Canonical HTTP(S) URL string with RFC 3986 encoded credentials when present.
+ */
+export function validateDesktopProxyUrl(raw: string): string {
+  const parsed = splitDesktopProxyUrl(raw);
+  return formatDesktopProxyUrl(parsed.origin, parsed.username, parsed.password);
+}
+
+function readRawProxyEnvValue(environment?: Record<string, string>): string {
   const env = environment ?? {};
-  const url = (
+  return (
     env.HTTPS_PROXY ??
     env.HTTP_PROXY ??
     env.ALL_PROXY ??
@@ -153,29 +300,97 @@ export function extractDesktopProxySettings(environment?: Record<string, string>
     env.all_proxy ??
     ''
   ).trim();
+}
+
+function failClosedProxyInspect(rawUrl: string): { url: string; has_password?: boolean } {
+  const stripped = redactUrlCredentials(rawUrl).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/\s]*@/i, '$1');
+  const hadPass = /^([a-z][a-z0-9+.-]*:\/\/)[^/\s]*:[^/\s]*@/i.test(rawUrl);
+  return {
+    url: stripped,
+    ...(hadPass ? { has_password: true } : {}),
+  };
+}
+
+/** Split `gateway.environment` into structured, password-free proxy settings and editable user variables.
+ *
+ * Args:
+ *   environment: Raw `gateway.environment` map from `config.yaml`.
+ * Returns:
+ *   Desensitized proxy state (never containing plaintext password) and filtered non-internal user environment entries.
+ */
+export function extractDesktopProxySettings(environment?: Record<string, string>): {
+  proxy: DesktopProxySettings;
+  userEnvironment: { key: string; value: string }[];
+} {
+  const env = environment ?? {};
+  const rawUrl = readRawProxyEnvValue(env);
   const noProxy = (env.NO_PROXY ?? env.no_proxy ?? DEFAULT_DESKTOP_NO_PROXY).trim();
-  const enabled = env.NODE_USE_ENV_PROXY === '1' && url.length > 0;
+  const enabled = env.NODE_USE_ENV_PROXY === '1' && rawUrl.length > 0;
+  let proxy: DesktopProxySettings;
+  if (!rawUrl) {
+    proxy = { enabled, url: '', no_proxy: noProxy };
+  } else {
+    try {
+      const parsed = splitDesktopProxyUrl(rawUrl);
+      proxy = {
+        enabled,
+        url: parsed.origin,
+        no_proxy: noProxy,
+        ...(parsed.username ? { username: parsed.username } : {}),
+        ...(parsed.password ? { has_password: true } : {}),
+      };
+    } catch {
+      const safe = failClosedProxyInspect(rawUrl);
+      proxy = {
+        enabled,
+        url: safe.url,
+        no_proxy: noProxy,
+        ...(safe.has_password ? { has_password: true } : {}),
+      };
+    }
+  }
   const userEnvironment = Object.entries(env)
     .filter(([key]) => !HIDDEN_KEY_SET.has(key))
     .map(([key, value]) => ({ key, value }));
   return {
-    proxy: { enabled, url, no_proxy: noProxy },
+    proxy,
     userEnvironment,
   };
 }
 
+function extractRawExistingProxy(existing?: Record<string, string>): {
+  username: string;
+  password: string;
+} {
+  const raw = readRawProxyEnvValue(existing);
+  if (!raw) return { username: '', password: '' };
+  try {
+    const parsed = splitDesktopProxyUrl(raw);
+    return {
+      username: parsed.username ?? '',
+      password: parsed.password ?? '',
+    };
+  } catch {
+    return { username: '', password: '' };
+  }
+}
+
 /** Merge structured proxy settings and user environment rows back into `gateway.environment`.
  *
+ * Preserves existing saved proxy passwords on unrelated edits, rejects conflicting embedded and
+ * separate credentials, clears orphaned passwords when a previously non-empty username is cleared,
+ * and deletes all managed proxy keys when disabled.
+ *
  * Args:
- *   existing: Existing `gateway.environment` from `config.yaml` (to preserve owner root).
- *   proxy: Structured HTTP(S) proxy configuration.
+ *   existing: Existing `gateway.environment` from `config.yaml` (to preserve owner root and write-only password).
+ *   proxy: Structured HTTP(S) proxy configuration input.
  *   userEnvironment: Editable non-proxy environment entries.
  * Returns:
  *   Canonical `gateway.environment` map ready for persistence.
  */
 export function mergeDesktopEnvironment(
   existing: Record<string, string> | undefined,
-  proxy: DesktopProxySettings,
+  proxy: DesktopProxyConfigInput,
   userEnvironment: readonly { key: string; value: string }[],
 ): Record<string, string> {
   const next: Record<string, string> = {};
@@ -202,7 +417,47 @@ export function mergeDesktopEnvironment(
     next[key] = row.value;
   }
   if (proxy.enabled) {
-    const normalizedUrl = validateDesktopProxyUrl(proxy.url);
+    const parsedUrl = splitDesktopProxyUrl(proxy.url);
+    const hasSeparateCredentialIntent =
+      Boolean(proxy.username?.trim()) ||
+      Boolean(proxy.password) ||
+      Boolean(proxy.clear_password);
+    if (parsedUrl.hasCredentials && hasSeparateCredentialIntent) {
+      throw new Error(
+        'Proxy credentials conflict: provide credentials either in the proxy URL or in the separate fields, not both',
+      );
+    }
+
+    let finalUsername: string;
+    let finalPassword: string;
+    if (parsedUrl.hasCredentials) {
+      finalUsername = parsedUrl.username ?? '';
+      finalPassword = parsedUrl.password ?? '';
+    } else {
+      const rawInputUsername = proxy.username;
+      const rawInputPassword = proxy.password ?? '';
+      if (rawInputUsername !== undefined && CONTROL_CHAR_RE.test(rawInputUsername)) {
+        throw new Error('Proxy credentials cannot contain control characters');
+      }
+      if (CONTROL_CHAR_RE.test(rawInputPassword)) {
+        throw new Error('Proxy credentials cannot contain control characters');
+      }
+      const existingProxy = extractRawExistingProxy(existing);
+      finalUsername = rawInputUsername === undefined ? existingProxy.username : rawInputUsername.trim();
+      const clearedPreviousUsername =
+        rawInputUsername !== undefined &&
+        finalUsername === '' &&
+        existingProxy.username !== '';
+      if (rawInputPassword.length > 0) {
+        finalPassword = rawInputPassword;
+      } else if (proxy.clear_password || clearedPreviousUsername) {
+        finalPassword = '';
+      } else {
+        finalPassword = existingProxy.password;
+      }
+    }
+
+    const normalizedUrl = formatDesktopProxyUrl(parsedUrl.origin, finalUsername, finalPassword);
     const noProxy = proxy.no_proxy.trim();
     if (noProxy.includes('\0')) throw new Error('Invalid NO_PROXY value');
     next.NODE_USE_ENV_PROXY = '1';

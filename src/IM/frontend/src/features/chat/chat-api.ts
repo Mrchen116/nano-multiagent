@@ -51,6 +51,58 @@ export function listUnreadThreads(conversationId: string, signal?: AbortSignal) 
   return readChat(chatRelayHttp.unreadThreads.request({params:{conversation_id:conversationId}}),'listUnreadThreads',signal);
 }
 
+/**
+ * Mark both main-timeline and unread-thread boundaries read using authoritative server tails
+ * (never trusting stale local caches for inactive conversations).
+ */
+export async function markConversationAllRead(
+  conversation: Pick<Conversation, "id" | "unread_count" | "main_unread_count" | "unread_thread_count">,
+): Promise<void> {
+  const hasMainUnread =
+    conversation.main_unread_count !== undefined
+      ? conversation.main_unread_count > 0
+      : conversation.unread_count > 0;
+  if (hasMainUnread) {
+    const page = await listMessages(conversation.id, { limit: 5, view: "summary" });
+    const latestMain = [...page.items]
+      .reverse()
+      .find((item) => item.type === "message" && !item.message.id.includes(":relay:"));
+    if (latestMain && latestMain.type === "message") {
+      await markConversationRead(conversation.id, latestMain.message.id);
+    }
+  }
+
+  if ((conversation.unread_thread_count ?? 0) > 0) {
+    const unread = await listUnreadThreads(conversation.id);
+    const roots = unread.unread_threads.map((item) => item.root_message_id);
+    const concurrency = Math.min(4, roots.length);
+    let cursor = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (cursor < roots.length) {
+        const rootId = roots[cursor++];
+        try {
+          const threadPage = await readChat(
+            chatRelayHttp.thread.request({
+              params: { conversation_id: conversation.id, root_id: rootId },
+              query: { limit: 1 },
+            }),
+            "readThreadTailForMarkRead",
+          );
+          const latestReply = [...threadPage.items]
+            .reverse()
+            .find((item) => !item.message.id.includes(":relay:"));
+          if (latestReply) {
+            await markConversationRead(conversation.id, latestReply.message.id);
+          }
+        } catch {
+          // Best-effort per-thread tolerance so one unavailable thread does not abort others.
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+}
+
 export async function listMessages(
   conversationId: string,
   opts: ListMessagesOptions = {}
@@ -160,11 +212,15 @@ function parseApiErrorDetail(rawText: string): { code?: string; detail: string; 
 
 export interface CreateMessageRequest {
   replyToMessageId?: string;
+  replyQuotedText?: string;
+  attachmentAnnotation?: import("./chat-types").AttachmentAnnotationInput;
+  attachmentAnnotations?: import("./chat-types").AttachmentAnnotationBatchItemInput[];
   threadRootMessageId?: string;
   interactionReply?: InteractionReplyInput;
   idempotencyKey?: string;
   conversationId: string;
   content: string;
+  sticker?: import("./chat-types").MessageSticker;
   attachments?: Attachment[];
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -193,7 +249,11 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
   const body = {
     sender: { type: "user" as const, id: self.id },
     content: req.content,
+    ...(req.sticker ? { sticker: req.sticker } : {}),
     ...(req.replyToMessageId ? {reply_to_message_id:req.replyToMessageId} : {}),
+    ...(req.replyQuotedText ? {reply_quoted_text:req.replyQuotedText} : {}),
+    ...(req.attachmentAnnotation ? {attachment_annotation:req.attachmentAnnotation} : {}),
+    ...(req.attachmentAnnotations?.length ? {attachment_annotations:req.attachmentAnnotations} : {}),
     ...(req.threadRootMessageId ? {thread_root_message_id:req.threadRootMessageId} : {}),
     attachments: (req.attachments ?? []).map(item => ({...item,content_type:item.content_type ?? undefined,file_name:item.file_name ?? undefined})),
     timezone: browserTimezone(),
@@ -285,6 +345,21 @@ export async function lookupMessageAttempt(
     timeout.cleanup();
     self.release();
   }
+}
+
+/** List annotations anchored to a single attachment inside its host message's Thread. */
+export async function listAttachmentAnnotations(
+  conversationId: string,
+  messageId: string,
+  attachmentUrl: string,
+): Promise<ChatResult<'listAttachmentAnnotations'>> {
+  return readChat(
+    chatRequest('listAttachmentAnnotations', {
+      params: { conversation_id: conversationId, message_id: messageId },
+      query: { attachment_url: attachmentUrl },
+    }),
+    'listAttachmentAnnotations',
+  );
 }
 
 export type CreateConversationRequest = ChatBody<'createConversation'>;
@@ -390,6 +465,11 @@ export interface AgentRow {
   description?: string;
   /** IM user UUID for ``agent:<agent_id>`` — used to map WS sender_user_id → display_name. */
   user_id?: string | null;
+  node_status?: string | null;
+  health?: import("@nano/product-contracts/agent-health").AgentHealthSummary | null;
+  lifecycle_disabled?: boolean;
+  lifecycle_stopping?: boolean;
+  runtime_unavailable?: boolean;
 }
 
 /** Advance this person's read boundary only through a message actually displayed. */

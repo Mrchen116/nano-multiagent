@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { decodeRuntimeResult } from '@nano/product-contracts/runtime-rpc';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import { jsonBytes, workPage, workPageBytes, WorkCatalogPages } from '../src/work-page.js';
+import { jsonBytes, workEvent, workPage, workPageBytes, WorkCatalogPages } from '../src/work-page.js';
 
 it('starts after the durable cursor, removes request snapshots and lets one large fact make progress', async () => {
   const body='中'.repeat(workPageBytes / 2);
@@ -61,4 +61,11 @@ it('walks a catalog once, replays an acknowledged page, and restarts an interrup
   }
   expect(result.map(child=>child.id)).toEqual(Array.from({length:1000},(_,i)=>String(i)));
   expect(visits).toBe(1000);
+});
+
+it.each(['assistant/attempt','assistant/message'])('retains the first effective output timestamp from a long %s',type=>{
+  const project=(texts:string[])=>workEvent({type,seq:42,time:125200,data:{turn:1,step:2,
+    stream:[{type:'text-chunks',index:0,time0:100,dt:[100],texts}]}} as SessionEvent);
+  expect(project(['','hi']).data.first_output_ms).toBe(200);
+  expect(project(['','']).data.first_output_ms).toBeUndefined();
 });

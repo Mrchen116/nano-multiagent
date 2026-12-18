@@ -39,7 +39,7 @@ export interface LedgerInputReceipt {
 export interface PendingContextItem {
   inputId: string;
   sessionId: string;
-  kind: 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
+  kind: 'manual_restart' | 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
   conversationId: string | null;
   payload: Record<string, unknown>;
   createdAt: number;
@@ -58,6 +58,16 @@ export interface LedgerWorkerChange {
   detail?: Record<string, unknown>;
   launch?: { callId: string; turnId: string };
   turnUsage?: { id: string; totalTokens: number | null };
+}
+
+export interface LedgerDreamingRunRecord {
+  runId: string;
+  agentId: string;
+  rootSessionId: string;
+  childSessionId: string;
+  status: string;
+  review: Record<string, unknown>;
+  updatedAt: number;
 }
 
 /**
@@ -128,6 +138,22 @@ export class HostEventLedger {
         payload_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, run_id)
+      );
+      CREATE TABLE IF NOT EXISTS dreaming_runs (
+        run_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        root_session_id TEXT NOT NULL,
+        child_session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        review_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_dreaming_runs_child ON dreaming_runs (child_session_id);
+      CREATE TABLE IF NOT EXISTS knowledge_facts (
+        fact_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
     `);
   }
@@ -257,6 +283,22 @@ export class HostEventLedger {
       max_seq: number;
     };
     return Number(row.max_seq);
+  }
+
+  /** Protect mixed external or worker callbacks even when another input in the turn was interactive. */
+  restartChannel(sessionId: string, turn: number): string | undefined {
+    const inputs = this.db.prepare(`SELECT json_extract(payload_json,'$.source.channel') AS channel
+      FROM events WHERE session_id=? AND turn=? AND type='user/message' ORDER BY seq`).all(sessionId, turn);
+    const channels = ['inbox', 'proactive_review', 'proactive_nightly', 'schedule', 'cron', 'heartbeat', 'runtime-recovery'];
+    return inputs.length && inputs.every(input => channels.includes(String(input.channel)))
+      ? String(inputs[0].channel) : undefined;
+  }
+
+  /** Only restart the turn whose driver we actually interrupted. */
+  turnCancelled(sessionId: string, turn: number): boolean {
+    const row = this.db.prepare(`SELECT json_extract(payload_json,'$.reason.kind') AS kind FROM events
+      WHERE session_id=? AND turn=? AND type='turn/end' ORDER BY seq DESC LIMIT 1`).get(sessionId, turn);
+    return row?.kind === 'cancelled';
   }
 
   /** Return the highest turn number for a session (0 if empty). */
@@ -459,6 +501,108 @@ export class HostEventLedger {
     };
   }
 
+  /** Build a contract-valid `RuntimeWorkPage` for `session.work.child` (e.g. Dreaming maintenance child sessions). */
+  workChildPage(childSessionId: string, afterSeq = -1): RuntimeWorkPage {
+    const normalizedAfter = Math.max(-1, afterSeq);
+    const { events, throughSeq, more } = this.readEvents(childSessionId, normalizedAfter);
+    return {
+      durable: true,
+      events,
+      modelRuns: this.listModelRuns(childSessionId),
+      modelVersion: this.modelVersion(childSessionId),
+      throughSeq: events.length > 0 ? throughSeq : normalizedAfter,
+      more,
+    };
+  }
+
+  /** Persist or update a durable Dreaming run header and review without adding it to foreground `sessions`. */
+  upsertDreamingRun(params: {
+    runId: string;
+    agentId: string;
+    rootSessionId: string;
+    childSessionId: string;
+    status: string;
+    review: Record<string, unknown>;
+    updatedAt?: number;
+  }): void {
+    const updatedAt = params.updatedAt ?? Date.now();
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO dreaming_runs (
+          run_id, agent_id, root_session_id, child_session_id, status, review_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        params.runId,
+        params.agentId,
+        params.rootSessionId,
+        params.childSessionId,
+        params.status,
+        JSON.stringify(params.review),
+        updatedAt,
+      );
+  }
+
+  /** Look up a persisted Dreaming run by its maintenance `childSessionId`. */
+  getDreamingRunByChild(childSessionId: string): LedgerDreamingRunRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM dreaming_runs WHERE child_session_id = ?')
+      .get(childSessionId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return this.mapDreamingRunRow(row);
+  }
+
+  /** List persisted Dreaming runs for `agentId`, optionally narrowed to one `rootSessionId`. */
+  listDreamingRuns(agentId: string, rootSessionId?: string): LedgerDreamingRunRecord[] {
+    const rows = (rootSessionId
+      ? this.db
+          .prepare('SELECT * FROM dreaming_runs WHERE agent_id = ? AND root_session_id = ? ORDER BY updated_at ASC')
+          .all(agentId, rootSessionId)
+      : this.db
+          .prepare('SELECT * FROM dreaming_runs WHERE agent_id = ? ORDER BY updated_at ASC')
+          .all(agentId)) as Record<string, unknown>[];
+    return rows.map(row => this.mapDreamingRunRow(row));
+  }
+
+  private mapDreamingRunRow(row: Record<string, unknown>): LedgerDreamingRunRecord {
+    return {
+      runId: String(row.run_id),
+      agentId: String(row.agent_id),
+      rootSessionId: String(row.root_session_id),
+      childSessionId: String(row.child_session_id),
+      status: String(row.status),
+      review: JSON.parse(String(row.review_json)) as Record<string, unknown>,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  /** Persist an unacknowledged knowledge fact for `knowledge.facts` recovery across restarts. */
+  putKnowledgeFact(fact: Record<string, unknown>, createdAt = Date.now()): void {
+    const factId = typeof fact.id === 'string' ? fact.id : '';
+    const agentId = typeof fact.agentId === 'string' ? fact.agentId : '';
+    if (!factId || !agentId) return;
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO knowledge_facts (fact_id, agent_id, payload_json, created_at)
+        VALUES (?, ?, ?, ?)
+      `)
+      .run(factId, agentId, JSON.stringify(fact), createdAt);
+  }
+
+  /** List unacknowledged persisted knowledge facts for `agentId`. */
+  listKnowledgeFacts(agentId: string): Record<string, unknown>[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM knowledge_facts WHERE agent_id = ? ORDER BY created_at ASC')
+      .all(agentId) as Array<{ payload_json: string }>;
+    return rows.map(row => JSON.parse(String(row.payload_json)) as Record<string, unknown>);
+  }
+
+  /** Remove an acknowledged knowledge fact (retaining Dreaming review history for Work idempotency). */
+  acknowledgeKnowledgeFact(factId: string): boolean {
+    const res = this.db.prepare('DELETE FROM knowledge_facts WHERE fact_id = ?').run(factId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
   /** Build `RuntimePublicationEvidence` for `session.publication`. */
   publicationEvidence(sessionId: string, afterSeq: number, callId?: string, readIds: readonly string[] = []): RuntimePublicationEvidence {
     const head = this.headSeq(sessionId);
@@ -587,9 +731,11 @@ export class HostEventLedger {
     for (const r of rows) {
       const data = JSON.parse(r.payload_json) as Record<string, unknown>;
       if (r.type === 'user/message') {
-        if ((data.source as {channel?:string}|undefined)?.channel === 'inbox') continue;
+        const source = data.source as {channel?:string;kind?:string}|undefined;
+        if (source?.channel === 'inbox') continue;
         const text = extractTextFromBlocks(data.content);
-        if (text) lines.push(`[user] ${text.slice(0, 400)}`);
+        const role = source?.kind === 'system' ? `system:${source.channel}` : 'user';
+        if (text) lines.push(`[${role}] ${text.slice(0, 400)}`);
       } else if (r.type === 'assistant/message') {
         const msg = data.message as { content?: unknown } | undefined;
         const text = extractTextFromBlocks(msg?.content);

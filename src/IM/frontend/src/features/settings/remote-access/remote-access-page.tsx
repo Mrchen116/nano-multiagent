@@ -1,5 +1,7 @@
+import { LanEntry } from "../../../desktop/desktop-lan";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { ManualCopy, useClipboardWrite } from "../../../hooks/use-clipboard-write";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   getDesktopSoloNetwork,
@@ -53,7 +55,7 @@ export function RemoteAccessPage() {
 
   const [activePairing, setActivePairing] = useState<SoloPairingResponse | null>(null);
   const [nodeMethodTab, setNodeMethodTab] = useState<"desktop" | "cli">("cli");
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const { copyText, copiedKey, failed, reset } = useClipboardWrite();
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingScopeWiden, setPendingScopeWiden] = useState<PendingScopeWiden | null>(null);
   const [dockerExportOpen, setDockerExportOpen] = useState(false);
@@ -233,16 +235,6 @@ export function RemoteAccessPage() {
     },
   });
 
-  function copyText(key: string, value: string) {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value);
-    }
-    setCopiedKey(key);
-    window.setTimeout(() => {
-      setCopiedKey((prev) => (prev === key ? null : prev));
-    }, 1800);
-  }
-
   function handleScopeClick(agentId: string, agentName: string, currentScope: ScopeOption, nextScope: ScopeOption) {
     if (currentScope === nextScope || scopeMutation.isPending) return;
     if (currentScope === "owner_only" && (nextScope === "project" || nextScope === "team")) {
@@ -269,6 +261,8 @@ export function RemoteAccessPage() {
     if (!inviteState?.invite_enabled || !inviteState.invite_code || !activeShareOrigin) return null;
     return `${activeShareOrigin}/register?invite=${encodeURIComponent(inviteState.invite_code)}`;
   }, [activeShareOrigin, inviteState?.invite_code, inviteState?.invite_enabled]);
+
+  useLayoutEffect(reset, [reset, user?.id, isSoloOwnerSession, activeShareOrigin, activePairing, nodeMethodTab, effectiveInviteUrl, dockerExportOpen]);
 
   if (!isSoloOwnerSession) {
     return (
@@ -339,6 +333,7 @@ export function RemoteAccessPage() {
               >
                 {copiedKey === "origin" ? text("已复制", "Copied") : text("复制", "Copy")}
               </button>
+              {failed?.key === "origin" && <ManualCopy value={failed.value} />}
             </div>
           ) : (
             <div className="remote-access-origin-pill is-offline" data-testid="active-share-origin-pill">
@@ -411,6 +406,7 @@ export function RemoteAccessPage() {
                     "Zero extra software needed — connect devices on the same home or office Wi-Fi / LAN.",
                   )}
                 </p>
+                {net?.lan_enabled && <LanEntry mode="settings" />}
                 {net?.primary_lan_origin && (
                   <div className="remote-access-toggle-url" data-testid="lan-origin-url">
                     {net.primary_lan_origin}
@@ -556,6 +552,7 @@ export function RemoteAccessPage() {
                         : text("复制配对码", "Copy code")}
                     </button>
                   </div>
+                  {(failed?.key === "pair-code" || failed?.key === "pair-url") && <ManualCopy value={failed.value} />}
                 </div>
               </div>
 
@@ -598,6 +595,7 @@ export function RemoteAccessPage() {
                           ? text("已复制终端命令", "Command copied")
                           : text("复制单行终端命令", "Copy terminal command")}
                       </button>
+                      {failed?.key === "cli-cmd" && <ManualCopy value={failed.value} />}
                     </div>
                   )}
 
@@ -616,6 +614,7 @@ export function RemoteAccessPage() {
                           ? text("已复制桌面唤醒链接", "Deep link copied")
                           : text("复制桌面配对链接", "Copy Desktop link")}
                       </button>
+                      {failed?.key === "desktop-dl" && <ManualCopy value={failed.value} />}
                     </div>
                   )}
                 </div>
@@ -764,6 +763,7 @@ export function RemoteAccessPage() {
                     ? text("✓ 已复制邀请链接", "✓ Invite link copied")
                     : text("复制邀请链接发给同事", "Copy invite link")}
                 </button>
+                {failed?.key === "team-invite" && <ManualCopy value={failed.value} />}
                 <button
                   type="button"
                   data-testid="rotate-team-invite-btn"

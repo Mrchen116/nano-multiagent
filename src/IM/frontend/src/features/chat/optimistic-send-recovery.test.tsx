@@ -90,13 +90,15 @@ describe("optimistic-send-store recovery & error classification", () => {
       enqueue({ conversationId: "c-grp", threadRootMessageId: "root-gone", text: "reply", displayDraft: "reply" });
       await waitFor(() => expect(events).toContain("thread_gone:c-grp:root-gone"));
 
-      // 5. 404 reply target not found -> non-retryable; Re-edit strips invalid replyTo and restores @DisplayName + mentions
+      // 5. 404 reply target not found -> non-retryable; Re-edit strips invalid replyTo and restores @DisplayName + mentions + task links
       vi.mocked(createMessage).mockRejectedValueOnce(apiError(404, undefined, "reply target not found"));
       const replyItem = enqueue({
         conversationId: "c-ok",
-        text: "@user:u2 check this",
+        text: "@user:u2 [check this](/tasks/tg_1?scope=n1&node=n1)",
         displayDraft: "@Bob check this",
         draftMentions: [{ label: "@Bob", type: "user", target_id: "u2" }],
+        draftTaskLinks: [{ label: "check this", url: "/tasks/tg_1?scope=n1&node=n1", start: 5, end: 15 }],
+        draftEmojis: [],
         attachments: [{ url: "/im/uploads/a.png", file_name: "a.png" }],
         replyTo: { message_id: "deleted-msg", sender: { type: "user", id: "u2" }, content: "old", attachments: [] },
       });
@@ -107,6 +109,8 @@ describe("optimistic-send-store recovery & error classification", () => {
       expect(reedit).toEqual({
         displayDraft: "@Bob check this",
         draftMentions: [{ label: "@Bob", type: "user", target_id: "u2" }],
+        draftTaskLinks: [{ label: "check this", url: "/tasks/tg_1?scope=n1&node=n1", start: 5, end: 15 }],
+        draftEmojis: [],
         attachments: [{ url: "/im/uploads/a.png", file_name: "a.png" }],
         replyTo: undefined,
         errorCode: "reply_target_not_found",

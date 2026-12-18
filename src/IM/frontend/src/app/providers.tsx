@@ -1,10 +1,11 @@
+import { DesktopDownloadSession } from "../features/chat/attachments/desktop-download";
 import { AvatarIdentities } from "../features/chat/components/avatar";
 import { clearAvatarBlobStore, resetFailedAvatarBlobs } from "../features/chat/components/avatar-blob-store";
 import { contactAvatarActor, listContacts } from "../features/chat/contacts-api";
 import type { Actor } from "../features/chat/chat-types";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { PropsWithChildren, useEffect, useMemo, useState } from "react";
-import { desktopScopedKey, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
+import { desktopScopedKey, getDesktopStorageKey, syncDesktopDocumentAttribute } from "../desktop/desktop-context";
 import { DesktopServerSwitchModal } from "../desktop/desktop-server-switch-modal";
 import { useMobileViewport } from "../hooks/use-mobile-viewport";
 import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
@@ -13,6 +14,7 @@ import { forgetChatListCache } from "../features/chat/chat-list-cache";
 
 import {
   clearDesktopComposerDraftStorage,
+  clearWebComposerDraftStorage,
   forgetComposerUser,
 } from "../features/chat/components/composer-draft-store";
 import { forgetInteractionBackground } from '../features/chat/interaction-background';
@@ -74,7 +76,10 @@ export function AppProviders({ children }: PropsWithChildren) {
       if (previousUserId !== null && (previousUserId !== nextUserId || disabledAccount || membershipChanged)) {
         clearAvatarBlobStore();
         queryClient.clear();
-        forgetComposerUser(previousUserId);
+        // Switching away from a bound LAN team must not revoke its queued sends.
+        if (!(state.preservingWorkspace && getDesktopStorageKey()?.startsWith("lan://"))) {
+          forgetComposerUser(previousUserId);
+        }
         void forgetInteractionBackground(previousUserId).catch(() => {});
         window.sessionStorage.removeItem(desktopScopedKey(`im:user_stream_cursor:${previousUserId}`));
         if (switchedAccount) {
@@ -83,9 +88,10 @@ export function AppProviders({ children }: PropsWithChildren) {
           clearCachedProfile();
           void forgetChatListCache(previousUserId);
         }
-      } else if (nextUserId === null) {
+      } else if (nextUserId === null && state.sessionMode === "signed_out") {
         clearAvatarBlobStore();
         clearDesktopComposerDraftStorage();
+        clearWebComposerDraftStorage();
       } else if (
         previousUserId === nextUserId &&
         previousSessionMode === "offline_cached" &&
@@ -110,6 +116,7 @@ export function AppProviders({ children }: PropsWithChildren) {
       <AccountAvatarDirectory>
         {children}
         <DesktopServerSwitchModal />
+        <DesktopDownloadSession />
       </AccountAvatarDirectory>
     </QueryClientProvider>
   );

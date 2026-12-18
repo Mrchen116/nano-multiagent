@@ -27,6 +27,7 @@ export function optimisticItemToMessage(item: OptimisticSendItem, selfActor?: Ac
     sender_user_id: item.userId || sender.user_id || sender.id,
     sender_type: "user",
     content: item.text,
+    ...(item.sticker ? { sticker: item.sticker } : {}),
     attachments: item.attachments,
     ...(item.replyTo ? { reply_to: item.replyTo } : {}),
     ...(item.threadRootMessageId ? { thread_root_message_id: item.threadRootMessageId } : {}),
@@ -65,13 +66,20 @@ export function OptimisticStatusSlot({
   const isFailed = isRetryable || isNonRetryable;
   const showSpinner = useQuietWindowElapsed(isInFlight, item.startedAtMs);
 
-  const action = isRetryable ? onRetry : isNonRetryable ? onReedit : undefined;
-  const label = isRetryable ? t("chat.messagePane.sendRetry") : t("chat.messagePane.sendReedit");
+  const canReedit = !item.sticker && Boolean(onReedit);
+  const action = isRetryable ? onRetry : (isNonRetryable && canReedit) ? onReedit : undefined;
+  const label = isRetryable
+    ? t("chat.messagePane.sendRetry")
+    : canReedit
+      ? t("chat.messagePane.sendReedit")
+      : t("chat.messagePane.sendFailedBadge");
   const title = item.errorCode === "interaction_background_too_large" && item.errorMessage
     ? item.errorMessage
     : isRetryable
       ? t("chat.messagePane.sendRetryTitle")
-      : t("chat.messagePane.sendReeditTitle");
+      : canReedit
+        ? t("chat.messagePane.sendReeditTitle")
+        : (item.errorMessage || t("chat.messagePane.sendFailedBadge"));
 
   return (
     <span className="chat-optimistic-status-slot" aria-live="polite">
@@ -159,7 +167,7 @@ export function OptimisticFailedContextMenu({
           {t("chat.messagePane.sendResend")}
         </button>
       )}
-      {!isRetryable && onReedit && (
+      {!isRetryable && !item.sticker && onReedit && (
         <button
           type="button"
           role="menuitem"
@@ -261,6 +269,8 @@ export function useOptimisticReedit({
       writeSnapshot({
         draft: payload.displayDraft,
         draftMentions: payload.draftMentions,
+        draftTaskLinks: payload.draftTaskLinks,
+        draftEmojis: payload.draftEmojis,
         pending: payload.attachments,
         uploads: [],
         replyTo: payload.replyTo,
@@ -276,7 +286,11 @@ export function useOptimisticReedit({
     (itemKey: string) => {
       const current = readDraft();
       const hasConflict = Boolean(
-        current.draft.trim() || current.pending.length > 0 || (current.uploads?.length ?? 0) > 0,
+        current.draft.trim() ||
+          (current.draftEmojis?.length ?? 0) > 0 ||
+          current.pending.length > 0 ||
+          (current.uploads?.length ?? 0) > 0 ||
+          current.replyTo,
       );
       if (hasConflict) {
         setPendingReeditKey(itemKey);
@@ -357,9 +371,10 @@ export function OptimisticMessageRow({
     }
   }
 
+  const effectiveReedit = item.sticker ? undefined : onReedit;
   const card = (
     <div
-      className="chat-bubble-card"
+      className={projected.sticker ? "chat-bubble-card chat-bubble-card--sticker" : "chat-bubble-card"}
       data-testid={variant === "timeline" ? `message-bubble-${item.key}` : undefined}
       onContextMenu={
         isFailed
@@ -393,7 +408,7 @@ export function OptimisticMessageRow({
           <div className="chat-thread-byline">
             <strong>{name}</strong>
             <time dateTime={projected.created_at}>{formatHM(projected.created_at)}</time>
-            <OptimisticStatusSlot item={item} onRetry={onRetry} onReedit={onReedit} />
+            <OptimisticStatusSlot item={item} onRetry={onRetry} onReedit={effectiveReedit} />
           </div>
           {card}
         </div>
@@ -411,7 +426,7 @@ export function OptimisticMessageRow({
       {avatar}
       <div className="chat-bubble-column flex flex-col min-w-0">
         <div className="chat-optimistic-bubble-row">
-          <OptimisticStatusSlot item={item} onRetry={onRetry} onReedit={onReedit} />
+          <OptimisticStatusSlot item={item} onRetry={onRetry} onReedit={effectiveReedit} />
           {card}
         </div>
       </div>

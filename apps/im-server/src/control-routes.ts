@@ -9,25 +9,28 @@ import {bearer, canAccessSpace, isPersonalAgent, ownerAccount, requireCompanyAdm
 import {registerAgentDeletionRoutes} from './agent-deletion.js';
 import {lifecycle, registerAgentLifecycleRoutes} from './agent-lifecycle.js';
 import {projectAgentHealthForViewer, readAgentHealth} from './agent-health.js';
+import {
+  lifecycleDisabledSql,
+  lifecycleStoppingSql,
+  nodeStatusSql,
+  paRuntimeUnavailableSql,
+  readAgentStatusSignals,
+  settingsNodeState,
+} from './agent-status.js';
 import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
-import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField, normalizeMainRuntimeTransition} from './control.js';
+import {profileResponse, fromProfile, optionalText, stringList, normalizeMainRuntimeTransition, convergeAgentProfileFromNode} from './control.js';
+import {captureContactChanges} from './contact-changes.js';
+import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import {configurationOperations} from './configuration-assembly.js';
-import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
+import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
-import {CLI_PROBE_REQUEST_TIMEOUT_MS} from './node-rpc.js';
+import {deleteNodeAcpWorker, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
 import type {NodeCommand, NodeInput, NodeCapabilities} from '@nano/product-contracts/node-rpc';
-import {
-  inspectionTimeouts,
-  isCustomAcpWorkerRuntime,
-  normalizeCustomAcpWorkerUpsert,
-  normalizeNodeWorkerRuntimes,
-  type CustomAcpWorkerRuntime,
-  type WorkerRuntime,
-} from '@nano/product-contracts';
+import {inspectionTimeouts} from '@nano/product-contracts';
 import {isRecord} from './node-rpc-values.js';
 import {catalogReads, type CatalogRead, type CatalogScope} from './catalog-reads.js';
 function requireProfile(ctx: ImContext, agent: string, owner: string): AgentProfileRecord {
@@ -63,6 +66,16 @@ function agentCapabilities(profile: Row, capabilities: NodeCapabilities | undefi
     inherited_approval_rules:capabilities.inherited_approval_rules ?? null,
     commands:capabilities.commands ?? [],features:featureOptions(capabilities.features, workMode),fixed_tools:stringList(capabilities.fixed_tools),platform_default_model:capabilities.platform_default_model ?? null,
     ...(Array.isArray(capabilities.worker_runtimes) ? {worker_runtimes:capabilities.worker_runtimes} : {})};
+}
+function projectLiveModels(source: Row | undefined): import('@nano/product-contracts/im-control-http').WireLiveModels | null {
+  if (!source || !Array.isArray(source.models)) return null;
+  return {
+    platform_default_model: typeof source.platform_default_model === 'string' ? source.platform_default_model : null,
+    ...(source.tool_approval_model !== undefined ? { tool_approval_model: source.tool_approval_model } : {}),
+    models: modelOptions(source.models) as import('@nano/product-contracts/im-control-http').WireLiveModels['models'],
+    ...(Array.isArray(source.worker_runtimes) ? { worker_runtimes: source.worker_runtimes } : {}),
+    ...(Array.isArray(source.main_runtimes) ? { main_runtimes: source.main_runtimes } : {}),
+  };
 }
 function settingsError(code: string) {
   return {code,message:code === 'offline' ? 'The Agent computer is offline.' : code === 'timeout' ? 'The computer did not respond in time.' : 'Settings could not be confirmed. Refresh to try again.'};
@@ -174,28 +187,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) fail(503, "target_node_id is not connected");
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Worker refresh timed out"), { statusCode: 504 })),
-      CLI_PROBE_REQUEST_TIMEOUT_MS,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.workers.refresh", {}, controller.signal);
-      if (!response) fail(503, "target_node_id is not connected");
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        fail(502, response.message || "Worker model refresh failed");
-      }
-      catalogs.invalidateNode(nodeId);
-      return { node_id: nodeId, worker_runtimes: response.worker_runtimes ?? [] };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, "Worker refresh timed out");
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return refreshNodeWorkers(ctx, u.owner_id, nodeId);
   }});
   app.route({ ...jsonRouteOptions(controlHttp.verifyRuntime), handler: async req => {
     const u = await user(req);
@@ -206,185 +198,39 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!input.success) fail(422, 'invalid verification request');
     return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(nodeId, 'node.runtime.verify', input.data));
   }});
-  app.route({ ...jsonRouteOptions(controlHttp.reconnect), handler: async req => {
+  app.route({ ...jsonRouteOptions(controlHttp.restart), handler: async req => {
     const u = await user(req);
     const id = controlRouteId(req, 'agent_id');
     const profile = requireProfile(ctx, id, u.owner_id);
     const state = lifecycle(ctx.db,id);
-    if (!profile.node_id || profile.work_mode !== 'global' || state.desired !== 'enabled' || profile.is_stale) fail(409,'agent_unavailable');
+    if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
+    if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
     requireSettingsNodeOnline(ctx, profile);
-    const input = controlHttp.reconnect.bodySchema.safeParse(req.body);
-    if (!input.success) fail(422, 'invalid verification request');
-    return controlHttp.reconnect.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.reconnect', {
-      ...input.data, agent_id:id, lifecycle_revision:state.revision,
+    if (activeConfigOperation(ctx.db, id, u.owner_id)) fail(409, {code:'config_operation_pending'});
+    if (!controlHttp.restart.bodySchema.safeParse(req.body).success) fail(422, 'invalid restart request');
+    return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
+      agent_id:id, lifecycle_revision:state.revision,
     }));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.updateRuntimeSettings), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
-      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-    }
-    const raw = body(req);
-    const hasRuntimes = Object.prototype.hasOwnProperty.call(raw, "worker_runtimes");
-    const hasApproval = Object.prototype.hasOwnProperty.call(raw, "tool_approval_model");
-    if (!hasRuntimes && !hasApproval) {
-      fail(422, { code: "invalid_node_runtime_settings", message: "Provide worker_runtimes or tool_approval_model" });
-    }
-    let workerRuntimesInput: WorkerRuntime[] | undefined;
-    if (hasRuntimes) {
-      if (!Array.isArray(raw.worker_runtimes)) {
-        fail(422, { code: "invalid_worker_runtimes", message: "worker_runtimes must be a non-empty list" });
-      }
-      try {
-        const requestedCustom = new Set<CustomAcpWorkerRuntime>(
-          raw.worker_runtimes.filter((item): item is CustomAcpWorkerRuntime => isCustomAcpWorkerRuntime(item)),
-        );
-        workerRuntimesInput = normalizeNodeWorkerRuntimes(raw.worker_runtimes, undefined, requestedCustom);
-      } catch (error) {
-        fail(422, {
-          code: "invalid_worker_runtimes",
-          message: error instanceof Error ? error.message : "Invalid worker_runtimes",
-        });
-      }
-    }
-    let approvalModelInput: string | null | undefined;
-    if (hasApproval) {
-      if (raw.tool_approval_model !== null && typeof raw.tool_approval_model !== "string") {
-        fail(422, { code: "invalid_node_runtime_settings", message: "tool_approval_model must be a string or null" });
-      }
-      approvalModelInput = raw.tool_approval_model === null ? null : raw.tool_approval_model.trim() || null;
-    }
-
-    const payload: NodeInput<"node.runtime_settings.update"> = {
-      ...(workerRuntimesInput !== undefined ? { worker_runtimes: workerRuntimesInput as [WorkerRuntime, ...WorkerRuntime[]] } : {}),
-      ...(approvalModelInput !== undefined ? { tool_approval_model: approvalModelInput } : {}),
-    };
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Node runtime settings update timed out"), { statusCode: 504 })),
-      15_000,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.runtime_settings.update", payload, controller.signal);
-      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        const code = response.error_code;
-        const message = response.message || "Failed to update node runtime settings";
-        if (code === "invalid_worker_runtimes" || code === "unregistered_approval_model" || code === "invalid_node_runtime_settings") {
-          fail(422, { code, message });
-        }
-        if (code === "node_updating") fail(409, { code, message });
-        fail(502, { code, message });
-      }
-      catalogs.invalidateNode(nodeId);
-      return {
-        node_id: nodeId,
-        worker_runtimes: response.worker_runtimes ?? [],
-        tool_approval_model: response.tool_approval_model ?? null,
-      };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, { code: "runtime_settings_timeout", message: "Node runtime settings update timed out" });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return updateNodeRuntimeSettings(ctx, u.owner_id, nodeId, body(req));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.upsertAcpWorker), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     const runtimeId = controlRouteId(req, "runtime_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
-      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-    }
-    const raw = body(req);
-    let normalized: ReturnType<typeof normalizeCustomAcpWorkerUpsert>;
-    try {
-      normalized = normalizeCustomAcpWorkerUpsert(runtimeId, raw);
-    } catch (error) {
-      fail(422, {
-        code: "invalid_acp_worker",
-        message: error instanceof Error ? error.message : "Invalid custom ACP worker configuration",
-      });
-    }
-    const payload: NodeInput<"node.acp_workers.upsert"> = {
-      runtime_id: normalized.runtimeId,
-      ...normalized.input,
-    };
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Custom ACP worker save timed out"), { statusCode: 504 })),
-      CLI_PROBE_REQUEST_TIMEOUT_MS,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.acp_workers.upsert", payload, controller.signal);
-      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        const code = response.error_code;
-        const message = response.message || "Failed to save custom ACP worker";
-        if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
-        if (code === "node_updating") fail(409, { code, message });
-        fail(502, { code, message });
-      }
-      catalogs.invalidateNode(nodeId);
-      return {
-        node_id: nodeId,
-        worker_runtimes: response.worker_runtimes ?? [],
-        catalog_item: response.catalog_item!,
-      };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, { code: "acp_worker_timeout", message: "Custom ACP worker save timed out" });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return upsertNodeAcpWorker(ctx, u.owner_id, nodeId, runtimeId, body(req));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.deleteAcpWorker), handler: async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const u = await user(req);
     const nodeId = controlRouteId(req, "node_id");
     const runtimeId = controlRouteId(req, "runtime_id");
-    requireNode(ctx, nodeId, u.owner_id);
-    if (!isCustomAcpWorkerRuntime(runtimeId)) {
-      fail(422, { code: "invalid_acp_worker", message: "runtime_id must be a valid acp:<slug> identifier" });
-    }
-    if (ctx.updates?.gate(nodeId)) fail(409, { code: "node_updating", message: "Computer update is in progress" });
-    if (!settingsConnection(ctx, { owner_id: u.owner_id, node_id: nodeId })) {
-      fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(Object.assign(new Error("Custom ACP worker delete timed out"), { statusCode: 504 })),
-      15_000,
-    );
-    try {
-      const response = await ctx.gateway.request(nodeId, "node.acp_workers.delete", { runtime_id: runtimeId }, controller.signal);
-      if (!response) fail(503, { code: "node_offline", message: "target_node_id is not connected" });
-      if ("error_code" in response && response.error_code && !Array.isArray(response.worker_runtimes)) {
-        const code = response.error_code;
-        const message = response.message || "Failed to delete custom ACP worker";
-        if (code === "invalid_acp_worker" || code === "invalid_worker_runtimes") fail(422, { code, message });
-        if (code === "acp_worker_not_found") fail(404, { code, message });
-        if (code === "node_updating" || code === "cannot_delete_last_enabled_runtime" || code === "acp_worker_in_use_by_main_agent") fail(409, { code, message });
-        fail(502, { code, message });
-      }
-      catalogs.invalidateNode(nodeId);
-      return {
-        node_id: nodeId,
-        worker_runtimes: response.worker_runtimes ?? [],
-      };
-    } catch (error) {
-      if (controller.signal.aborted) fail(504, { code: "acp_worker_timeout", message: "Custom ACP worker delete timed out" });
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    return deleteNodeAcpWorker(ctx, u.owner_id, nodeId, runtimeId);
   }});
   app.route({...jsonRouteOptions(controlHttp.nodeApproval), handler: async (req) => {
     const u = await user(req), id = controlRouteId(req, 'node_id');
@@ -443,7 +289,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const u = await user(req);
     return all(
       ctx.db,
-      "SELECT p.*,CASE WHEN n.revoked_at IS NOT NULL THEN 'offline' ELSE COALESCE(n.status,'offline') END AS node_status,u.id AS user_id FROM agent_profiles p LEFT JOIN nodes n ON n.node_id=p.node_id LEFT JOIN users u ON u.username='agent:'||p.agent_id WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL) ORDER BY p.created_at,p.rowid",
+      `SELECT p.*,${nodeStatusSql('n')} AS node_status,u.id AS user_id,
+        ${lifecycleDisabledSql('l')} AS lifecycle_disabled,
+        ${lifecycleStoppingSql('l')} AS lifecycle_stopping,
+        ${paRuntimeUnavailableSql('pb', 'prs')} AS runtime_unavailable
+      FROM agent_profiles p
+      LEFT JOIN nodes n ON n.node_id=p.node_id
+      LEFT JOIN users u ON u.username='agent:'||p.agent_id
+      LEFT JOIN agent_lifecycle l ON l.agent_id=p.agent_id
+      LEFT JOIN personal_agent_bindings pb ON pb.agent_id=p.agent_id
+      LEFT JOIN pa_runtime_status prs ON prs.binding_id=pb.binding_id AND prs.node_epoch=pb.node_epoch
+      WHERE p.is_stale=0 AND p.node_id IS NOT NULL AND p.owner_id=? AND (n.owner_id=? OR n.node_id IS NULL)
+      ORDER BY p.created_at,p.rowid`,
       u.owner_id,
       u.owner_id,
     ).filter(p => canAccessSpace(u, p.space_id)).map((p) => ({
@@ -467,6 +324,9 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       ),
       workspace_is_default: p.workspace_is_default == null ? null : !!p.workspace_is_default,
       health: projectAgentHealthForViewer(readAgentHealth(ctx.db, String(p.agent_id)), true),
+      lifecycle_disabled: !!p.lifecycle_disabled,
+      lifecycle_stopping: !!p.lifecycle_stopping,
+      ...(p.runtime_unavailable ? { runtime_unavailable: true } : {}),
     }));
   }});
   const settingsProfile = (req: FastifyRequest) => {
@@ -476,6 +336,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
   const activeOperation = (profile: Row) => one(ctx.db,
     "SELECT operation_id,status FROM agent_config_operations WHERE agent_id=? AND owner_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1",
     profile.agent_id, profile.owner_id) ?? null;
+  const readNodeModels = async (profile: Row, connection: Row) => {
+    try {
+      return await catalogs.readModels(profile.node_id, connection, async () => {
+        const response = await ctx.gateway.request(profile.node_id, 'node.models.catalog', {});
+        const projected = projectLiveModels(response);
+        if (!projected) fail(502, 'Node model catalog is unavailable');
+        return projected;
+      });
+    } catch {
+      return null;
+    }
+  };
   app.route({...jsonRouteOptions(controlHttp.settings), handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     let profile = settingsProfile(req);
@@ -484,10 +356,24 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const pendingOperation = activeOperation(profile);
     if (connection && pendingOperation) recoverSettings(profile);
     let live: Row | null = null;
+    let liveModels: import('@nano/product-contracts/im-control-http').WireLiveModels | null =
+      connection && !pendingOperation && profile.node_id ? catalogs.peekModels(profile.node_id, connection) ?? null : null;
     let display = readSettingsSnapshot(ctx,profile,'configuration');
-    // A saved read must never wait for a node inspection. The full read still
-    // owns live capability confirmation and the existing mutation gates.
-    if (connection && !pendingOperation && query(req, controlHttp.settings.route).view !== 'saved') {
+    const view = query(req, controlHttp.settings.route).view;
+    // A saved read never waits for any node RPC; a models read hits only the
+    // pure-memory node.models.catalog RPC so model switching never waits for inspection.
+    if (view === 'models') {
+      if (connection && !pendingOperation) {
+        const before = profile;
+        const models = await readNodeModels(profile, connection);
+        profile = settingsProfile(req);
+        if (models && settingsReadCurrent(ctx, before, profile, connection) && !activeOperation(profile)) {
+          liveModels = models;
+        } else if (!settingsReadCurrent(ctx, before, profile, connection) || activeOperation(profile)) {
+          liveModels = null;
+        }
+      }
+    } else if (connection && !pendingOperation && view !== 'saved') {
       const before = profile;
       let catalog: CatalogRead | undefined;
       try {
@@ -503,11 +389,33 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         const capturedAt = catalog.captured_at, data = configurationDisplay(profile,live);
         writeSettingsSnapshot(ctx,profile,'configuration',data,capturedAt);
         display = {source:'current',captured_at:capturedAt,data,error:null};
-      } else display = readSettingsSnapshot(ctx,profile,'configuration');
+        liveModels = projectLiveModels(live);
+        if (liveModels && profile.node_id) catalogs.recordModels(profile.node_id, connection, liveModels);
+      } else {
+        display = readSettingsSnapshot(ctx,profile,'configuration');
+        if (settingsReadCurrent(ctx, before, profile, connection) && !activeOperation(profile)) {
+          liveModels = await readNodeModels(profile, connection) ?? liveModels;
+        } else {
+          liveModels = null;
+        }
+      }
     }
     if (error) display.error = error;
-    return {config:{...profileResponse(profile,true),...signatureView(ctx.db,profile)},node:{node_id:profile.node_id,state:!profile.node_id?'unknown':settingsConnection(ctx,profile)?'online':'offline'},
-      display,live_capabilities:live,pending_operation:pendingOperation ?? activeOperation(profile),ready:!!live && !activeOperation(profile)};
+    const signals = readAgentStatusSignals(ctx.db, String(profile.agent_id));
+    const health = projectAgentHealthForViewer(readAgentHealth(ctx.db, String(profile.agent_id)), true);
+    const nodeState = settingsNodeState(ctx.db, profile, !!settingsConnection(ctx, profile));
+    return {
+      config: {
+        ...profileResponse(profile, true),
+        ...signatureView(ctx.db, profile),
+        health,
+        lifecycle_disabled: signals.lifecycle_disabled,
+        lifecycle_stopping: signals.lifecycle_stopping,
+        ...(signals.runtime_unavailable ? { runtime_unavailable: true } : {}),
+      },
+      node: { node_id: profile.node_id, state: nodeState },
+      display, live_capabilities: live, live_models: liveModels, pending_operation: pendingOperation ?? activeOperation(profile), ready: !!live && !activeOperation(profile),
+    };
   }});
   app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
@@ -550,25 +458,32 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (source !== "live" && source !== "mirror") fail(422, "source must be live or mirror");
     return ops.serialized(id, async () => {
       await ops.recover(id, u.owner_id);
-      const p = requireProfile(ctx, id, u.owner_id),
-        r = profileResponse(p, source === "mirror");
+      let p = requireProfile(ctx, id, u.owner_id);
       if (source === "live" && p.node_id) {
         const response = await gatewayRequest(ctx, p.node_id, "agent.config.get", { agent_id: id });
         const live = response?.agent ?? response;
-        if (live && (!live.agent_id || live.agent_id === id))
-          for (const k of gatewayKeys)
-            if (
-              k in live &&
-              ![
-                "agent_id",
-                "workspace_root",
-                "features",
-                "heartbeat_json",
-                "work_mode",
-              ].includes(k)
-            )
-              copyConfigurationField(r, live, k);
+        if (live && (!live.agent_id || live.agent_id === id)) {
+          const publishContacts = captureContactChanges(ctx, { agentIds: [id] });
+          const converged = convergeAgentProfileFromNode(ctx.db, p, live as Record<string, unknown>, {
+            queueTaskNotice: message => ctx.messaging?.queueTaskNotice(message),
+          });
+          if (converged.changed) {
+            p = converged.profile;
+            publishContacts();
+            if (converged.scopeEffects) {
+              publishCollaborationScopeTransitionEffects(
+                ctx,
+                id,
+                `live:${p.profile_version}`,
+                converged.scopeEffects,
+              );
+            }
+          }
+          const r = profileResponse(p, false);
+          return {...r,...signatureView(ctx.db,p)};
+        }
       }
+      const r = profileResponse(p, source === "mirror");
       return {...r,...signatureView(ctx.db,p)};
     });
   }});

@@ -1,5 +1,32 @@
 /** Shared parsing and name resolution for user_id mention tags. */
 
+import {
+  MENTION_TRIGGER_RE,
+  resolveMentionSpans,
+  trimDraftWithMentions,
+  type DraftMention,
+} from "./composer-mentions";
+import {
+  resolveDraftEmojiSpans,
+  type DraftEmoji,
+} from "../emoji/composer-emoji";
+import {
+  formatTaskLinkMarkdown,
+  getTaskLinkCanonicalTitle,
+  resolveTaskLinkSpans,
+  trimDraftWithEntities,
+  type DraftTaskLink,
+} from "./composer-task-links";
+
+export {
+  resolveMentionSpans,
+  resolveTaskLinkSpans,
+  trimDraftWithEntities,
+  trimDraftWithMentions,
+  type DraftMention,
+  type DraftTaskLink,
+};
+
 export type TextSegment = { kind: "text"; text: string };
 export type MentionSegment = { kind: "mention"; type: "user"; target_id: string };
 export type Segment = TextSegment | MentionSegment;
@@ -79,28 +106,69 @@ export function plainPreviewText(content: string, names: ReadonlyMap<string, str
     .trimEnd();
 }
 
-export type DraftMention = {
-  label: string;       // e.g. "@架构" — visible text inserted into textarea
-  type: "agent" | "user";
-  target_id: string;
-};
-
-export const MENTION_RE = /@([^@\s]*)$/;
+export const MENTION_RE = MENTION_TRIGGER_RE;
 
 /**
- * Reconstruct wire content from visible draft + picker-tracked mention metadata.
+ * Reconstruct wire content from visible draft + tracked mention and task link spans.
  *
- * 遍历每个 tracked mention,在 draft 中按 label 找第一处匹配替换为对应的 inline XML 标签。
- * 同一 label 多次出现(用户连续选同一 agent): 每次循环替换第一处, 下一轮自然替换下一处。
- * 用户已删除某 label: indexOf 返回 -1, 该项跳过——不会污染最终 wire 文本。
+ * Merges resolved non-overlapping UTF-16 spans in ascending order in a single pass so
+ * prefix-overlapping mention labels (`@Al` vs `@Alice`), duplicate display names, deleted
+ * spans, and `@` characters inside task titles never corrupt the outgoing message.
  */
-export function reconstructWireContent(draftText: string, mentions: DraftMention[]): string {
-  let wire = draftText;
-  for (const m of mentions) {
-    const pos = wire.indexOf(m.label);
-    if (pos === -1) continue;
-    const xml = `<mention type="${m.type}" target_id="${m.target_id}"/>`;
-    wire = wire.slice(0, pos) + xml + wire.slice(pos + m.label.length);
+export function reconstructWireContent(
+  draftText: string,
+  mentions: readonly DraftMention[],
+  taskLinks: readonly DraftTaskLink[] = [],
+  emojis: readonly DraftEmoji[] = [],
+): string {
+  const linkSpans = resolveTaskLinkSpans(draftText, taskLinks);
+  const emojiSpans = resolveDraftEmojiSpans(draftText, emojis, linkSpans);
+  const mentionSpans = resolveMentionSpans(draftText, mentions).filter(
+    (m) =>
+      !linkSpans.some((l) => m.start < l.end && m.end > l.start) &&
+      !emojiSpans.some((e) => m.start < e.end && m.end > e.start),
+  );
+  if (mentionSpans.length === 0 && linkSpans.length === 0 && emojiSpans.length === 0) return draftText;
+
+  type WireToken =
+    | { kind: "mention"; start: number; end: number; wire: string }
+    | { kind: "task_link"; start: number; end: number; wire: string }
+    | { kind: "emoji"; start: number; end: number; wire: string };
+
+  const tokens: WireToken[] = [
+    ...mentionSpans.map((m) => ({
+      kind: "mention" as const,
+      start: m.start,
+      end: m.end,
+      wire: `<mention type="${m.type}" target_id="${m.target_id}"/>`,
+    })),
+    ...linkSpans.map((l) => ({
+      kind: "task_link" as const,
+      start: l.start,
+      end: l.end,
+      wire: formatTaskLinkMarkdown(getTaskLinkCanonicalTitle(l), l.url),
+    })),
+    ...emojiSpans.map((e) => ({
+      kind: "emoji" as const,
+      start: e.start,
+      end: e.end,
+      wire: e.token,
+    })),
+  ];
+  tokens.sort((a, b) => a.start - b.start);
+
+  let wire = "";
+  let last = 0;
+  for (const token of tokens) {
+    if (token.start < last) continue;
+    if (token.start > last) {
+      wire += draftText.slice(last, token.start);
+    }
+    wire += token.wire;
+    last = token.end;
+  }
+  if (last < draftText.length) {
+    wire += draftText.slice(last);
   }
   return wire;
 }

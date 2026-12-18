@@ -87,7 +87,7 @@ struct UserStreamHandshakeTiming: Sendable {
 /// One foreground connection. The owning feature controls resync and reconnection.
 actor UserStream {
     private let client: IMClient
-    private let transport = URLSession(configuration: .ephemeral, delegate: OriginRedirectDelegate(), delegateQueue: nil)
+    private let transport: URLSession
     private var socket: (any UserStreamSocket)?
     private let makeSocket: (@Sendable (URLRequest) -> any UserStreamSocket)?
     private var generation = UUID()
@@ -97,6 +97,7 @@ actor UserStream {
     private let handshakeTiming: UserStreamHandshakeTiming
     init(client: IMClient, makeSocket: (@Sendable (URLRequest) -> any UserStreamSocket)? = nil,
          handshakeTiming: UserStreamHandshakeTiming = .init()) {
+        transport = URLSession(configuration: client.session.binding == nil ? .ephemeral : LANTransport.configuration(), delegate: OriginRedirectDelegate(), delegateQueue: nil)
         self.client = client; self.makeSocket = makeSocket; self.handshakeTiming = handshakeTiming
     }
 
@@ -107,15 +108,19 @@ actor UserStream {
             static let imReplies: Set<IMNativeOperation> = [.chatRelayWsTicket]
             let ticket: String
         }
+        let server = client.baseURL
         let ticket: Ticket = try await client.send("/im/v1/auth/ws-ticket", body: EmptyResponse())
         guard owner == generation else { throw CancellationError() }
         try Task.checkCancellation()
-        var url = URLComponents(url: client.baseURL, resolvingAgainstBaseURL: false)!
+        try await client.session.verifyLANIdentity()
+        guard owner == generation else { throw CancellationError() }
+        guard client.baseURL == server else { throw CancellationError() }
+        var url = URLComponents(url: server, resolvingAgainstBaseURL: false)!
         url.scheme = url.scheme == "https" ? "wss" : "ws"
         url.path = "/im/ws/user"; url.queryItems = IMQuery.chatRelayUserSocket(ticket: ticket.ticket).items
         try IMHTTPRoute.validateQuery(url: url.url!, method: "GET", template: url.path)
         var request = URLRequest(url: url.url!)
-        request.setValue(client.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
+        request.setValue(server.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), forHTTPHeaderField: "Origin")
         let connection = makeSocket?(request) ?? LiveUserStreamSocket(task: transport.webSocketTask(with: request))
         socket = connection; connection.resume()
         let (events, continuation) = AsyncThrowingStream<UserEvent, Error>.makeStream()

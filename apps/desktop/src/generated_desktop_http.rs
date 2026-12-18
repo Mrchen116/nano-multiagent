@@ -31,11 +31,23 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/server/pending/dismiss", post(handle_dismiss_pending_server).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/seed/retry", post(handle_seed_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
         .route("/desktop/v1/solo/retry", post(handle_solo_retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/lan/status", get(lan::status).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_status_reply))))
+        .route("/desktop/v1/lan/notice", post(lan::notice).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_notice_reply))))
+        .route("/desktop/v1/lan/acknowledge", post(lan::acknowledge).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/lan/retry", post(lan::retry).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/lan/verify", post(lan::verify).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_verify_reply))))
+        .route("/desktop/v1/lan/commit", post(lan::commit).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_lan_commit_reply))))
         .route("/desktop/v1/solo/network", get(handle_get_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
         .route("/desktop/v1/solo/network", put(handle_put_solo_network).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_network_reply))))
         .route("/desktop/v1/solo/docker-export", post(handle_solo_docker_export).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_solo_docker_export_reply))))
         .route("/desktop/v1/solo/docker-export/reveal", post(handle_solo_docker_export_reveal).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/open-external", post(handle_open_external).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/open-mail", post(system_actions::open_mail).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/attachment/save", post(system_actions::save).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_attachment_save_reply))))
+        .route("/desktop/v1/attachment/status", post(system_actions::status).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_attachment_status_reply))))
+        .route("/desktop/v1/attachment/preview", post(system_actions::preview))
+        .route("/desktop/v1/attachment/cancel", post(system_actions::cancel).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/attachment/action", post(system_actions::act).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/desktop/v1/local-node/inspect", get(handle_local_inspect).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/solo-assets", get(handle_local_solo_assets).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_solo_assets_reply))))
         .route("/desktop/v1/local-node/import-solo-models", post(handle_local_import_solo_models).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_import_solo_models_reply))))
@@ -49,6 +61,9 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/v1/local-node/lifecycle", post(handle_local_lifecycle).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_inspect_reply))))
         .route("/desktop/v1/local-node/config", put(handle_local_config).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_local_config_reply))))
         .route("/desktop/v1/workspace/open", post(handle_workspace_open).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_workspace_open_reply))))
+        .route("/desktop/v1/workspace/file-meta", post(handle_workspace_file_meta).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_workspace_file_meta_reply))))
+        .route("/desktop/v1/workspace/file-read", post(handle_workspace_file_read))
+        .route("/desktop/v1/workspace/html-preview", get(handle_workspace_html_preview))
         .route("/desktop/v1/trajectory/prepare", post(handle_local_trajectory_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_trajectory_prepare_reply))))
         .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
         .route("/im/v1/auth/login", post(handle_im_auth_login))
@@ -62,7 +77,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/status" | "/desktop/v1/attachment/preview" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/workspace/file-meta" | "/desktop/v1/workspace/file-read" | "/desktop/v1/trajectory/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -89,6 +104,14 @@ impl BootstrapQuery {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LocalInspectQuery {
     pub(crate) log_query: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkspaceHtmlPreviewQuery {
+    pub(crate) preview_token: String,
+    pub(crate) bridge_nonce: Option<String>,
+    pub(crate) bridge_parent_origin: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -147,11 +170,23 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/server/pending/dismiss"),
     ("POST", "/desktop/v1/seed/retry"),
     ("POST", "/desktop/v1/solo/retry"),
+    ("GET", "/desktop/v1/lan/status"),
+    ("POST", "/desktop/v1/lan/notice"),
+    ("POST", "/desktop/v1/lan/acknowledge"),
+    ("POST", "/desktop/v1/lan/retry"),
+    ("POST", "/desktop/v1/lan/verify"),
+    ("POST", "/desktop/v1/lan/commit"),
     ("GET", "/desktop/v1/solo/network"),
     ("PUT", "/desktop/v1/solo/network"),
     ("POST", "/desktop/v1/solo/docker-export"),
     ("POST", "/desktop/v1/solo/docker-export/reveal"),
     ("POST", "/desktop/v1/open-external"),
+    ("POST", "/desktop/v1/open-mail"),
+    ("POST", "/desktop/v1/attachment/save"),
+    ("POST", "/desktop/v1/attachment/status"),
+    ("POST", "/desktop/v1/attachment/preview"),
+    ("POST", "/desktop/v1/attachment/cancel"),
+    ("POST", "/desktop/v1/attachment/action"),
     ("GET", "/desktop/v1/local-node/inspect"),
     ("GET", "/desktop/v1/local-node/solo-assets"),
     ("POST", "/desktop/v1/local-node/import-solo-models"),
@@ -165,6 +200,9 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/v1/local-node/lifecycle"),
     ("PUT", "/desktop/v1/local-node/config"),
     ("POST", "/desktop/v1/workspace/open"),
+    ("POST", "/desktop/v1/workspace/file-meta"),
+    ("POST", "/desktop/v1/workspace/file-read"),
+    ("GET", "/desktop/v1/workspace/html-preview"),
     ("POST", "/desktop/v1/trajectory/prepare"),
     ("GET", "/desktop/ws/trajectory"),
     ("POST", "/im/v1/auth/login"),
@@ -300,9 +338,16 @@ pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method:
 pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models" };
 #[cfg(test)]
 pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent" };
+#[cfg(test)]
+pub(crate) const WORKSPACE_FILE_META: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-meta" };
+#[cfg(test)]
+pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-read" };
+#[cfg(test)]
+pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview" };
 pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
 pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
+pub(crate) const LAN_IDENTITY: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/lan/identity" };
 pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
 pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
 pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
@@ -410,7 +455,9 @@ pub(super) fn valid_read_history_read_reply(v: &Value) -> bool {
         && obj.get("author").is_some_and(|v| v.is_string())
         && obj.get("text").is_some_and(|v| v.is_string())
         && obj.get("created_at").is_some_and(|v| v.is_string())
-        && obj.get("position").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))
+        && obj.get("position").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("sender_user_id").is_none_or(|v| v.is_string())
+        && obj.get("sender_type").is_none_or(|v| matches!(v.as_str(), Some("user" | "agent")))))))
         && obj.get("topics").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("root_id").is_some_and(|v| v.is_string())
         && obj.get("preview").is_some_and(|v| v.is_string())
@@ -480,6 +527,34 @@ pub(super) fn valid_dismiss_pending_server_reply(v: &Value) -> bool {
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true)))
 }
 
+pub(super) fn valid_lan_status_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("role").is_some_and(|v| matches!(v.as_str(), Some("owner" | "member" | "none")))
+        && obj.get("version").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("previous_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("current_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("pending").is_some_and(|v| v.is_boolean())
+        && obj.get("error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("node_running").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_lan_notice_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("text").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_lan_verify_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ticket").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_lan_commit_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("context_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("node_error").is_none_or(|v| v.is_string()))
+}
+
 pub(super) fn valid_solo_network_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("lan_enabled").is_some_and(|v| v.is_boolean())
@@ -502,6 +577,29 @@ pub(super) fn valid_solo_docker_export_reply(v: &Value) -> bool {
         && obj.get("size_bytes").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("admin_username").is_some_and(|v| v.is_string())
         && obj.get("public_url").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_attachment_save_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("download_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("file_name").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("path").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("can_open").is_some_and(|v| v.is_boolean())
+        && obj.get("remembered").is_none_or(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_attachment_status_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("items").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| v.is_string())
+        && obj.get("file").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("download_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("file_name").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("path").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("can_open").is_some_and(|v| v.is_boolean())
+        && obj.get("remembered").is_none_or(|v| v.is_boolean())))
+        && obj.get("received").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("total").is_none_or(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991)))))))
 }
 
 pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
@@ -563,7 +661,9 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
@@ -959,7 +1059,9 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
@@ -979,7 +1081,22 @@ pub(super) fn valid_workspace_open_reply(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
         && obj.get("resolved_path").is_some_and(|v| v.is_string())
-        && obj.get("is_directory").is_some_and(|v| v.is_boolean()))
+        && obj.get("is_directory").is_some_and(|v| v.is_boolean())
+        && obj.get("workspace_root").is_none_or(|v| v.is_string()))
+}
+
+pub(super) fn valid_workspace_file_meta_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("file_name").is_some_and(|v| v.is_string())
+        && obj.get("relative_path").is_some_and(|v| v.is_string())
+        && obj.get("resolved_path").is_some_and(|v| v.is_string())
+        && obj.get("is_directory").is_some_and(|v| v.is_boolean())
+        && obj.get("byte_size").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("mtime_ms").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("mime_type").is_some_and(|v| v.is_string())
+        && obj.get("blocked_external_open").is_some_and(|v| v.is_boolean())
+        && obj.get("html_preview_url").is_none_or(|v| v.is_string()))
 }
 
 pub(super) fn valid_trajectory_prepare_reply(v: &Value) -> bool {
@@ -1106,6 +1223,8 @@ pub(super) struct ProgramSessionUser {
 #[allow(dead_code)]
 #[derive(Deserialize)]
 pub(super) struct ProgramSession {
+    #[serde(default, deserialize_with = "optional_value")]
+    pub(super) lan_im_id: Option<String>,
     #[serde(deserialize_with = "nonempty")]
     pub(super) access_token: String,
     pub(super) user: ProgramSessionUser,

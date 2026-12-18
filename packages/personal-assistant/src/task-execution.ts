@@ -3,17 +3,19 @@ import type { ControlIntent } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentConfiguration, RelayInput, RuntimePort, SessionBinding, TaskExecutionSnapshot, TaskResponsibility, TaskWaitInspection } from '@nano/product-contracts';
 import type { ProtocolFrame } from '@nano/channels';
-import type { NodeStore } from './store.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { NodeParams, NodeReply } from '@nano/product-contracts/node-rpc';
+import type { NodeStore, WorkStopClaim } from './store.js';
 
 interface Options {
+  authorityEpoch?:()=>number|undefined;
   nodeId:string;ownerId:string;agents:AgentConfiguration[];store:NodeStore;runtime:RuntimePort;
   relay:{request(type:string,payload:Record<string,unknown>):Promise<ProtocolFrame>};
   drain(sessionId:string):Promise<void>;
   context(binding:SessionBinding):Promise<{messages:{inputId:string;conversationId:string;content:{type:'text';text:string}[]}[];revoked:string[];unavailable?:boolean}>;
 }
-/** Resolve product scope and edge-triggered doing watermarks without scheduling a polling loop. */
+/** Resolve current responsibility, waiting deadlines and authenticated stops. */
 export class TaskExecution {
-  private readonly waitingAgents=new Set<string>();
   private readonly nextEventCueExpiry=new Map<string, number | null>();
   private expiryTimer?: ReturnType<typeof setInterval>;
   private hostClock = false;
@@ -31,7 +33,7 @@ export class TaskExecution {
   private scope(binding:SessionBinding):string|undefined {
     return this.options.agents.find(a=>a.agentId===binding.agentId)?.mode==='global'?undefined:this.options.store.imConversation(binding.agentId,binding.conversationId);
   }
-  /** Read current full responsibility and compute unconsumed doing_wake transitions. */
+  /** Read current responsibility without starting work. */
   async snapshot(identity:{sessionId:string;agentId:string;ownerId:string}):Promise<TaskExecutionSnapshot> {
     if(!this.options.store.lifecycle.allowed(identity.agentId))return {kind:'quiescent',tasks:[],reason:'agent_disabled'};
     return this.options.store.lifecycle.run(identity.agentId,undefined,()=>this.snapshotAdmitted(identity));
@@ -42,7 +44,7 @@ export class TaskExecution {
     if(!this.options.store.lifecycle.allowed(binding.agentId))return {kind:'quiescent',...empty,reason:'agent_disabled'};
     if(this.options.store.bindingFor(binding.agentId,binding.conversationId)?.sessionId!==binding.sessionId)return {kind:'quiescent',...empty,reason:'session_superseded'};
     if(config.features?.task_graph===false||config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'))return {kind:'quiescent',...empty};
-    if(this.options.store.controls().some(i=>i.action==='task-stop'&&i.binding.sessionId===binding.sessionId&&!i.text))return {kind:'unavailable',...empty,reason:'stop_pending'};
+    if(this.options.store.recoveryStopped(binding.sessionId))return {kind:'unavailable',...empty,reason:'stop_pending'};
     const conversation=this.scope(binding);
     if(config.mode==='single_thread'&&!conversation)return {kind:'quiescent',...empty};
     try {
@@ -51,14 +53,6 @@ export class TaskExecution {
       if(!frame.payload.ok)throw new Error('Task source unavailable');
       const items=(frame.payload.result as {items:TaskResponsibility[]}).items;
       const tasks:TaskResponsibility[]=items.map(item=>{
-        let unwoken_doing=false;
-        if(item.status==='doing'&&item.doing_wake?.assignee_id===binding.agentId){
-          if(item.doing_wake.actor.type==='agent'&&item.doing_wake.actor.id===binding.agentId){
-            this.options.store.advanceDoingWatermark(binding.agentId,item.graph_id,item.node_id,item.doing_wake.revision);
-          }else{
-            unwoken_doing=item.doing_wake.revision>this.options.store.doingWatermark(binding.agentId,item.graph_id,item.node_id);
-          }
-        }
         const refs = this.options.store.toolReferences;
         const conversationRef = refs.conversationRef(binding.agentId, item.conversation.id);
         const threadRootRef = typeof item.thread_root_id === 'string' && item.thread_root_id
@@ -83,13 +77,10 @@ export class TaskExecution {
           ...(item.root_title?{root_title:item.root_title}:{}),
           ...(item.root_goal_summary!==undefined?{root_goal_summary:item.root_goal_summary}:{}),
           ...(item.parent_path?{parent_path:item.parent_path}:{}),
-          ...(item.doing_wake!==undefined?{doing_wake:item.doing_wake}:{}),
-          ...(unwoken_doing?{unwoken_doing:true}:{}),
           ...(projectedWait?{wait:projectedWait}:{}),
           ...(item.resume_request?{resume_request:item.resume_request}:{}),
         };
       });
-      if(tasks.some(t=>t.status==='waiting'&&t.wait?.schedule_id))this.waitingAgents.add(binding.agentId);else this.waitingAgents.delete(binding.agentId);
       let earliestExpiry: number | null = null;
       for (const t of tasks) {
         if (t.status !== 'waiting' || t.wait?.kind !== 'event_cue' || typeof t.wait.expires_at !== 'string') continue;
@@ -100,14 +91,8 @@ export class TaskExecution {
         if (earliestExpiry === null || effectiveAt < earliestExpiry) earliestExpiry = effectiveAt;
       }
       this.nextEventCueExpiry.set(binding.agentId, earliestExpiry);
-      return {kind:tasks.some(t=>t.unwoken_doing)?'continue':'quiescent',tasks};
+      return {kind:'quiescent',tasks};
     } catch {return {kind:'unavailable',...empty,reason:'task_source_unavailable'};}
-  }
-  /** Persist consumed doing_wake watermarks after the runtime completes the corresponding wake turn. */
-  ackDoing(input:{sessionId:string;agentId:string;ownerId:string;items:{graph_id:string;node_id:string;revision:number}[]}):{ok:true} {
-    const binding=this.binding(input);
-    for(const item of input.items)this.options.store.advanceDoingWatermark(binding.agentId,item.graph_id,item.node_id,item.revision);
-    return {ok:true};
   }
   /** Resolve a Schedule only within the assignee's current product session scope. */
   async inspect(input:{agent_id:string;conversation_id:string;schedule_id:string}):Promise<TaskWaitInspection> {
@@ -134,52 +119,83 @@ export class TaskExecution {
     await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:true});
     await this.options.runtime.request('session.ensure',(({conversationId,...value})=>value)(binding));
     const cancelled=await this.options.runtime.request('session.cancel',{sessionId:binding.sessionId,stoppedAt:intent.stoppedAt});
-    await this.options.drain(binding.sessionId);
-    if(taskGraphDisabled) {
-      const result={...cancelled,paused:0};
-      intent.text=JSON.stringify(result);intent.delivered=true;this.options.store.saveControl(intent);
-      await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:false});
-      return result;
-    }
-    const frame=await this.options.relay.request('task.execution.pause',{node_id:this.options.nodeId,agent_id:binding.agentId,conversation_id:this.scope(binding),request_id:randomUUID(),request_key:id,control_message_id:input.message.id});
-    if(!frame.payload.ok)throw new Error('Stop is pending until Task state can be confirmed');
-    const pauseResult=frame.payload.result as {paused:number;offline_unmirrored?:boolean};
-    const result={...cancelled,paused:Number(pauseResult.paused)};
-    if(!pauseResult.offline_unmirrored) {
-      // The authority transaction created the real Task originals. Admit those same
-      // IDs passively; a parallel private summary would split their consumption.
-      const prepared=await this.options.context(binding);
-      if(prepared.unavailable)throw new Error('Task context synchronization unavailable');
-      await this.options.runtime.request('task.context.passive',{sessionId:binding.sessionId,agentId:binding.agentId,...prepared});
-    }
+    const paused=await this.pause(binding,taskGraphDisabled,{request_key:id,control_message_id:input.message.id});
+    const result={...cancelled,paused};
     intent.text=JSON.stringify(result);intent.delivered=true;this.options.store.saveControl(intent);
     await this.options.runtime.request('task.execution.block',{sessionId:binding.sessionId,blocked:false});
     return result;
   }
+  private async pause(binding:SessionBinding,disabled:boolean,credential:Record<string,unknown>):Promise<number> {
+    await this.options.drain(binding.sessionId);
+    if(disabled)return 0;
+    const frame=await this.options.relay.request('task.execution.pause',{
+      node_id:this.options.nodeId,agent_id:binding.agentId,conversation_id:this.scope(binding),request_id:randomUUID(),...credential,
+    });
+    if(!frame.payload.ok)throw new Error('Stop is pending until Task state can be confirmed');
+    const result=frame.payload.result as {paused:number;offline_unmirrored?:boolean};
+    if(!result.offline_unmirrored) {
+      // Keep the stop fence until the authenticated control is durable.
+      const prepared=await this.options.context(binding);
+      if(prepared.unavailable)throw new Error('Task context synchronization unavailable');
+      await this.options.runtime.request('task.context.passive',{sessionId:binding.sessionId,agentId:binding.agentId,...prepared});
+    }
+    return Number(result.paused);
+  }
+
+  private readonly activeStops=new Map<string,Promise<NodeReply<'agent.work.stop'>>>();
+  /** Match the current authorized main session and resume only claims already held by this node. */
+  async stopWork(request:NodeParams<'agent.work.stop'>):Promise<NodeReply<'agent.work.stop'>> {
+    const {agent_id,owner_id,lifecycle_revision,target,operation_id}=request;
+    const {store,agents,authorityEpoch}=this.options;
+    const binding=store.bindingFor(agent_id,'global:'+agent_id);
+    const config=agents.find(a=>a.agentId===agent_id);
+    if(config?.mode!=='global'||!binding||binding.sessionId!==target.session_id||binding.ownerId!==owner_id||
+       owner_id!==this.options.ownerId||authorityEpoch?.()!==target.node_epoch||!store.lifecycle.allowed(agent_id,lifecycle_revision))
+      return {status:'stale'};
+    const claim=store.workStop(operation_id);
+    if(claim&&(!isDeepStrictEqual(claim.target,target)||claim.agent_id!==agent_id||claim.lifecycle_revision!==lifecycle_revision))
+      return {status:'stale'};
+    const active=this.activeStops.get(operation_id);
+    if(active)return active;
+    if(claim?.paused!==undefined)return {status:'stopped',paused:claim.paused};
+    if(request.check_only&&!claim)return {status:'pending'};
+    const task=store.lifecycle.run(agent_id,lifecycle_revision,()=>this.finishWorkStop(binding,config,request,claim));
+    this.activeStops.set(operation_id,task);
+    try{return await task;}finally{this.activeStops.delete(operation_id);}
+  }
+  private async finishWorkStop(binding:SessionBinding,config:AgentConfiguration,request:NodeParams<'agent.work.stop'>,claim?:WorkStopClaim):Promise<NodeReply<'agent.work.stop'>> {
+    const {runtime,store}=this.options;
+    const {sessionId,agentId}=binding;
+    const {target,operation_id:operationId,lifecycle_revision}=request;
+    if(!claim) {
+      const stoppedAt=new Date(this.now()).toISOString();
+      const result=await runtime.request('session.cancelRetry',{sessionId,agentId,target,operationId,stoppedAt,lifecycle_revision});
+      if(!result.claimed)return {status:'stale'};
+      store.lifecycle.assert(agentId,lifecycle_revision);
+      claim={...request,stoppedAt};
+      store.saveWorkStop(claim);
+    }
+    if(!claim.settled) {
+      await runtime.request('session.settleRetryStop',{sessionId,operationId});
+      store.lifecycle.assert(agentId,lifecycle_revision);
+      claim.settled=true;
+      store.saveWorkStop(claim);
+    }
+    const disabled=config.features?.task_graph===false||!!(config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'));
+    claim.paused=await this.pause(binding,disabled,{work_stop:{operation_id:operationId,target,claimed:true}});
+    await runtime.request('task.execution.block',{sessionId,blocked:false,workOperationId:operationId});
+    store.lifecycle.assert(agentId,lifecycle_revision);
+    store.saveWorkStop(claim);
+    return {status:'stopped',paused:claim.paused};
+  }
   /** Restore pending stop fences before any runtime session is recovered. */
   async recoverStops(agentIds?:string[]):Promise<void> {
+    for(const claim of this.options.store.workStops(true))
+      if(!agentIds||agentIds.includes(claim.agent_id))await this.stopWork({...claim,check_only:true});
     const intents=agentIds ? agentIds.flatMap(id=>this.options.store.pendingControls(id)) : this.options.store.pendingControls();
     for(const intent of intents)
       if(this.options.store.lifecycle.allowed(intent.binding.agentId,intent.input.lifecycle_revision??1)&&intent.action==='task-stop'&&!intent.text)
         await this.stop(intent.binding,intent.input);
-  }
-  /** Restore responsibility even when a UI action preceded the first chat input. */
-  async recover(agentIds:string[]):Promise<void> {
-    for(const agentId of agentIds) {
-      if(!this.options.store.lifecycle.allowed(agentId))continue;
-      await this.options.store.lifecycle.run(agentId,undefined,async()=>{
-      const config=this.options.agents.find(a=>a.agentId===agentId)!;
-      if(config.features?.task_graph===false||config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'))return;
-      const frame=await this.options.relay.request('task.execution.scopes',{node_id:this.options.nodeId,agent_id:agentId,request_id:randomUUID()});
-      if(!frame.payload.ok)return;
-      const scopes=(frame.payload.result as {conversation_ids:string[]}).conversation_ids;
-      for(const conversationId of config.mode==='global'?(scopes.length?[`global:${agentId}`]:[]):scopes) {
-        const binding=this.options.store.bindingFor(agentId,conversationId)??this.options.store.bind({agentId,conversationId,sessionId:randomUUID(),ownerId:this.options.ownerId,cwd:config.workspace,revision:config.revision});
-        await this.options.runtime.request('session.ensure',(({conversationId,...value})=>value)(binding));
-      }
-      await this.changed(agentId);
-      });
-    }
   }
   /** Switch expiry sweeps to an isolated logical clock; disables wall-clock polling. */
   useClock(now: () => number): void {
@@ -228,13 +244,17 @@ export class TaskExecution {
         totalExpired += count;
         const nextMs = typeof result?.next_expiry_at === 'string' ? Date.parse(result.next_expiry_at) : NaN;
         if (count > 0) {
-          await this.changed(config.agentId, false);
+          await this.changed(config.agentId);
         }
         this.nextEventCueExpiry.set(config.agentId, Number.isFinite(nextMs) ? nextMs : null);
       } catch { /* Retry on next sweep or after task mutation. */ }
     }
     return totalExpired;
   }
-  async changed(agentId:string,reset=true):Promise<void> {this.nextEventCueExpiry.delete(agentId);if(!this.options.store.lifecycle.allowed(agentId))return;await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId,reset}));}
-  async watch():Promise<void> {await Promise.allSettled([...this.waitingAgents].map(id=>this.changed(id,false)));}
+  /** Invalidate current work without creating or activating a session. */
+  async changed(agentId:string):Promise<void> {
+    this.nextEventCueExpiry.delete(agentId);
+    if(!this.options.store.lifecycle.allowed(agentId))return;
+    await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId}));
+  }
 }

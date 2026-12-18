@@ -19,6 +19,11 @@ struct ProcessingNoticePresentation {
     var retrying: Bool { !recovered && (submitting || notice["retry_state"].stringValue == "retrying") }
     var showActions: Bool { !recovered && notice["can_retry"].boolValue == true }
     var canRetry: Bool { showActions && !retrying }
+    var errorDetail: String? {
+        guard showActions, !retrying, let text = notice["detail"].stringValue,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
     var category: String? { notice["failure_category"].stringValue }
     var cliIssue: Bool { category == "cli_auth_required" || category == "cli_rate_limited" }
 
@@ -57,27 +62,34 @@ struct AgentProcessingFailedNoticeView: View {
     var body: some View {
         let notice = message.system_notice ?? .null
         let state = ProcessingNoticePresentation(notice: notice, submitting: submitting, retryFailed: retryFailed)
-        HStack(spacing: 4) {
-            if state.recovered { Image(systemName: "checkmark").accessibilityHidden(true) }
-            Text(state.text(showName: showName)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            if state.canRetry {
-                Button(action: retry) {
-                    Text(L("重试", "Retry")).fontWeight(.medium).foregroundStyle(NanoTheme.accent)
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                }.fixedSize()
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if state.recovered { Image(systemName: "checkmark").accessibilityHidden(true) }
+                Text(state.text(showName: showName)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             }
-            if state.showActions { more(state) }
+            if state.showActions {
+                HStack(spacing: 12) {
+                    if state.canRetry {
+                        Button(action: retry) {
+                            Text(L("重试", "Retry")).fontWeight(.medium).foregroundStyle(NanoTheme.accent)
+                                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        Button { showDetails = true } label: {
+                            Text(L("查看错误详情", "View error details")).foregroundStyle(NanoTheme.accent)
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("chat.processing.details.\(message.id)")
+                        .sheet(isPresented: $showDetails) { ProcessingErrorSheet(state: state) }
+                    }
+                    more(state)
+                }
+            }
         }
         .font(.caption).foregroundStyle(NanoTheme.muted).buttonStyle(.plain)
     }
 
     private func more(_ state: ProcessingNoticePresentation) -> some View {
         let notice = state.notice
-        let details = [
-            notice["failed_model"].stringValue.map { L("模型：", "Model: ") + $0 },
-            notice["turn_id"].stringValue.map { L("回合：", "Turn: ") + $0 },
-            notice["detail"].stringValue
-        ].compactMap { $0 }.joined(separator: "\n")
         return Menu {
             if let id = notice["agent_id"].stringValue, !id.isEmpty {
                 Button(state.cliIssue ? L("切换引擎", "Switch engine") : L("切换模型", "Switch model"), systemImage: "slider.horizontal.3") {
@@ -87,17 +99,11 @@ struct AgentProcessingFailedNoticeView: View {
                     work.failureDestination = .work(id)
                 }
             }
-            if !details.isEmpty {
-                Button(L("查看详情", "View details"), systemImage: "info.circle") { showDetails = true }
-            }
         } label: {
             Image(systemName: "ellipsis").font(.body).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(L("更多操作", "More actions"))
         .accessibilityIdentifier("chat.processing.more.\(message.id)")
-        .alert(L("技术详情", "Technical details"), isPresented: $showDetails) {
-            Button(L("关闭", "Close"), role: .cancel) {}
-        } message: { Text(details) }
     }
 
     private func retry() {
@@ -108,6 +114,50 @@ struct AgentProcessingFailedNoticeView: View {
             defer { submitting = false }
             do { try await chat.retryProcessing(message.conversation_id, noticeMessageID: message.id) }
             catch { retryFailed = true }
+        }
+    }
+}
+
+private struct ProcessingErrorSheet: View {
+    let state: ProcessingNoticePresentation
+    @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let model = state.notice["failed_model"].stringValue {
+                        Text(L("模型：", "Model: ") + model)
+                    }
+                    if let turn = state.notice["turn_id"].stringValue {
+                        Text(L("回合：", "Turn: ") + turn)
+                    }
+                    Text(verbatim: state.errorDetail ?? L("本次处理没有返回具体错误信息。", "No error details were returned."))
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(NanoTheme.ink)
+                }
+                .font(.subheadline).foregroundStyle(NanoTheme.muted)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .foregroundStyle(NanoTheme.ink)
+            .navigationTitle(L("错误详情", "Error details"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("关闭", "Close")) { dismiss() }
+                }
+                if let detail = state.errorDetail {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(copied ? L("已复制", "Copied") : L("复制错误", "Copy error")) {
+                            UIPasteboard.general.string = detail
+                            copied = true
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -125,70 +175,141 @@ struct ChatMessageView: View {
     var locateQuote: ((String) -> Void)?
     var openActivity: (() -> Void)?
     var openCard: (() -> Void)?
+    var onLongPressMention: (() -> Void)?
+    var onQuoteSelection: ((String) -> Void)?
+    var onOpenThreadFromSelection: (() -> Void)?
+    var contextMenuActions: (() -> AnyView)?
     var optimisticLeadingStatus: AnyView?
     var optimisticPhotos: OptimisticPhotoPresentation?
     var suppressDeliveryMetadata = false
     var composerEditing = false
     var onCardFocus: (() -> Void)?
+    var cachedInteractiveSummary: CachedInteractiveCardSummary? = nil
+    var isOffline = false
     let refreshed: () -> Void
+    @Environment(\.openURL) private var openURL
     @State private var showProcess = false
     @State private var previewLocalImage: UIImage?
+    @State private var pressingAvatar = false
+    @State private var suppressNextAvatarTap = false
     private var mine: Bool { message.sender.id == selfID }
     private var receipts: [MessageReceipt] { mine && message.sender_type == "user" ? message.receipts ?? [] : [] }
-    private var intelligentUI: Bool { message.interactive?.catalog_version == "nano-iui-1" }
+    private var intelligentUI: Bool {
+        message.interactive?.catalog_version == "nano-iui-1"
+            || cachedInteractiveSummary?.catalog_version == "nano-iui-1"
+    }
+    private var isStandaloneSticker: Bool {
+        message.sticker != nil && message.content.isEmpty && message.attachments.isEmpty && message.interactive == nil
+    }
     private var senderName: String { message.sender.display_name ?? participants.first { ($0.user_id ?? $0.id) == message.sender.id }?.display_name ?? message.sender.id }
     var body: some View {
         if message.system_notice?["kind"].stringValue == "task_graph" {
             VStack(spacing: 4) {
                 NanoTimestamp(value: message.created_at)
                 Text(taskNoticeText).font(.caption).multilineTextAlignment(.center).tint(NanoTheme.accent)
-            }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6).textSelection(.enabled)
-        } else if message.system_notice?["kind"].stringValue == "thread_unfollowed" {
-            Text(ChatText.display(message.content, participants: participants))
-                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity).padding(.vertical, 4).textSelection(.enabled)
+                    .environment(\.openURL, OpenURLAction { url in
+                        if url == Self.operatorURL { openCard?() }
+                        else { openURL(url) }
+                        return .handled
+                    })
+            }.font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity).padding(.vertical, 6)
         } else if message.system_notice?["kind"].stringValue == "agent_processing_failed" {
             AgentProcessingFailedNoticeView(chat: chat, message: message, showName: showSenderName)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 4)
+        } else if message.isSystemMessage {
+            Text(ChatText.display(message.content, participants: participants))
+                .font(.caption).foregroundStyle(NanoTheme.muted).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).padding(.vertical, 4)
         } else if intelligentUI {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     senderAvatar
                     senderIdentity
                 }
-                messageContent
+                if let contextMenuActions, !usesNativeTextSelectionMenu {
+                    messageContent.contextMenu { contextMenuActions() }
+                } else {
+                    messageContent
+                }
                 if hasMetadata { metadata }
             }.frame(maxWidth: .infinity, alignment: .leading)
         } else { bubble }
     }
     @ViewBuilder private var senderAvatar: some View {
         let avatar = AvatarView(id: .sender(message), size: 32)
-        if let openActivity {
-            Button(action: openActivity) { avatar }.buttonStyle(.plain)
-                .accessibilityLabel(L("查看\(senderName)的活动", "View activity for \(senderName)"))
-                .accessibilityIdentifier("chat.message.activity." + message.id)
-        } else if let openCard {
-            Button(action: openCard) { avatar }.buttonStyle(.plain)
-                .accessibilityLabel(L("查看\(senderName)的名片", "View contact for \(senderName)"))
-                .accessibilityIdentifier("chat.message.contact." + message.id)
-        } else { avatar }
+            .scaleEffect(pressingAvatar ? 0.91 : 1.0)
+            .overlay {
+                if pressingAvatar {
+                    Circle().strokeBorder(NanoTheme.accent, lineWidth: 2).padding(-3)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: pressingAvatar)
+        let tapAction = openActivity ?? openCard
+        let a11yLabel = openActivity != nil
+            ? L("查看\(senderName)的活动", "View activity for \(senderName)")
+            : L("查看\(senderName)的名片", "View contact for \(senderName)")
+        let a11yID = openActivity != nil
+            ? "chat.message.activity." + message.id
+            : "chat.message.contact." + message.id
+        if let onLongPressMention {
+            avatar
+                .contentShape(Circle())
+                .onLongPressGesture(
+                    minimumDuration: 0.45,
+                    maximumDistance: 12,
+                    perform: {
+                        suppressNextAvatarTap = true
+                        pressingAvatar = false
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onLongPressMention()
+                    },
+                    onPressingChanged: { pressing in
+                        if pressing { suppressNextAvatarTap = false }
+                        pressingAvatar = pressing
+                    }
+                )
+                .onTapGesture {
+                    if suppressNextAvatarTap {
+                        suppressNextAvatarTap = false
+                        return
+                    }
+                    tapAction?()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(a11yLabel)
+                .accessibilityHint(L("轻点查看名片，长按 @ 提及", "Tap to view card, long-press to @mention"))
+                .accessibilityIdentifier(a11yID)
+                .accessibilityAction { tapAction?() }
+                .accessibilityAction(named: L("提及 \(senderName)", "Mention \(senderName)")) { onLongPressMention() }
+        } else if let tapAction {
+            Button(action: tapAction) { avatar }.buttonStyle(.plain)
+                .accessibilityLabel(a11yLabel)
+                .accessibilityIdentifier(a11yID)
+        } else {
+            avatar
+        }
     }
+
+    private static let operatorURL = URL(string: "nano-action:task-operator")!
 
     private var taskNoticeText: AttributedString {
         let text = ChatText.display(message.content, participants: participants)
         var notice = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace), baseURL: client.baseURL)) ?? AttributedString(text)
-        if let actorID = message.system_notice?["actor"]["id"].stringValue,
-           let colon = notice.characters.firstIndex(of: "：") {
-            let actor = String(notice.characters[..<colon])
+        guard openCard != nil, let actorID = message.system_notice?["actor"]["id"].stringValue else { return notice }
+        let name: String
+        if let snapshot = message.system_notice?["actor_display_name"].stringValue {
+            name = snapshot
+        } else if let colon = notice.characters.firstIndex(of: "：") {
+            // Older notices displayed a raw ID before the colon. Identity comes only from the actor reference.
+            let prefix = String(notice.characters[..<colon])
             let suffix = " (" + actorID + ")"
-            if actor.hasSuffix(suffix) {
-                let name = String(actor.dropLast(suffix.count))
-                if !name.isEmpty, participants.filter({ $0.display_name == name }).count <= 1 {
-                    let start = notice.characters.index(colon, offsetBy: -suffix.count)
-                    notice.removeSubrange(start..<colon)
-                }
-            }
+            name = prefix.hasSuffix(suffix) ? String(prefix.dropLast(suffix.count)) : prefix
+            notice.removeSubrange(notice.characters.index(notice.startIndex, offsetBy: name.count)..<colon)
+        } else { return notice }
+        if !name.isEmpty, let range = notice.range(of: name), range.lowerBound == notice.startIndex {
+            notice[range].link = Self.operatorURL
         }
         return notice
     }
@@ -205,10 +326,10 @@ struct ChatMessageView: View {
                 if mine, let optimisticLeadingStatus {
                     HStack(alignment: .center, spacing: 6) {
                         optimisticLeadingStatus
-                        messageContent
+                        bubbleMessageContent
                     }
                 } else {
-                    messageContent
+                    bubbleMessageContent
                 }
                 if hasMetadata { metadata }
             }
@@ -224,6 +345,29 @@ struct ChatMessageView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(message.pa_agent_id != nil ? senderName + L("，由 PA 代发", ", sent by PA") : senderName + (message.delegation?["label"].stringValue.map { ", " + $0 } ?? ""))
     }
+    private var usesNativeTextSelectionMenu: Bool {
+        guard onQuoteSelection != nil else { return false }
+        let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let isHumanPlain = message.sender_type == "user" && message.pa_agent_id == nil
+        if isHumanPlain, message.attachments.isEmpty {
+            let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
+            let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
+            let displayContent = ChatText.display(visibleContent, participants: participants)
+            if visibleContent.isEmpty || DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent) {
+                return false
+            }
+        }
+        return true
+    }
+
+    @ViewBuilder private var bubbleMessageContent: some View {
+        if let contextMenuActions, !usesNativeTextSelectionMenu {
+            messageContent.contextMenu { contextMenuActions() }
+        } else {
+            messageContent
+        }
+    }
     private var messageContent: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let reply = message.reply_to {
@@ -232,20 +376,67 @@ struct ChatMessageView: View {
                     else { chat.messageLocation = ChatMessageLocation(conversationID: message.conversation_id, messageID: reply.message_id) }
                 } label: {
                     ChatReplyLabel(reply: reply, participants: participants)
+                        .padding(isStandaloneSticker ? 8 : 0)
+                        .background(isStandaloneSticker ? NanoTheme.canvas : Color.clear, in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(.plain).accessibilityHint(L("查看原文", "Show original message"))
+            }
+            if let sticker = message.sticker, message.content.isEmpty {
+                StickerMessageView(sticker: sticker)
+                    .equatable()
+                    .textSelection(.disabled)
             }
             if let notice = message.system_notice {
                 Label(notice["kind"].stringValue ?? L("系统通知", "System notice"), systemImage: "info.circle").font(.callout)
                 if let name = notice["source_agent_display_name"].stringValue { Text(name).font(.caption).foregroundStyle(.secondary) }
                 if let targets = notice["updated_targets"].arrayValue { Text(targets.compactMap(\.stringValue).joined(separator: ", ")).font(.caption) }
             }
+            if let batchAnnotations = message.attachment_annotations, !batchAnnotations.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(batchAnnotations.enumerated()), id: \.offset) { idx, item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("re: \(item.file_name)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            if let quote = item.anchor?["quote"].stringValue, !quote.isEmpty {
+                                Text("“\(quote)”")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Text(item.comment)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                        }
+                        if idx < batchAnnotations.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+            }
             if !message.content.isEmpty {
                 let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
                 let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
                 if !visibleContent.isEmpty {
-                    // Scroll and receipt updates can leave the rendered message body identical.
-                    MarkdownView(text: ChatText.display(visibleContent, participants: participants), client: client, fillsWidth: intelligentUI)
-                        .equatable()
+                    let displayContent = ChatText.display(visibleContent, participants: participants)
+                    let isHumanPlain = message.sender_type == "user" && message.pa_agent_id == nil
+                    if isHumanPlain,
+                       message.attachments.isEmpty,
+                       DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent) {
+                        HumanInlineEmojiTextView(text: displayContent, enlarged: true)
+                            .equatable()
+                    } else {
+                        // Scroll and receipt updates can leave the rendered message body identical.
+                        MarkdownView(
+                            text: displayContent,
+                            client: client,
+                            fillsWidth: intelligentUI,
+                            enablesNativeSelectionMenu: onQuoteSelection != nil,
+                            enableInlineEmojis: isHumanPlain
+                        )
+                            .equatable()
+                            .environment(\.markdownQuoteSelection, onQuoteSelection)
+                            .environment(\.markdownOpenThread, onOpenThreadFromSelection)
+                    }
                 }
                 if !extractedRefs.references.isEmpty {
                     MessageReferenceCardsView(references: extractedRefs.references, chat: chat, client: client)
@@ -259,6 +450,10 @@ struct ChatMessageView: View {
                     .id(InteractiveCardIdentity(message))
                     .textSelection(.disabled)
             } else {
+                if let cachedInteractiveSummary {
+                    CachedInteractiveCardPlaceholderView(summary: cachedInteractiveSummary, isOffline: isOffline)
+                        .textSelection(.disabled)
+                }
                 if let optimisticPhotos, !optimisticPhotos.photos.isEmpty {
                     ChatOptimisticPhotoGrid(
                         presentation: optimisticPhotos,
@@ -330,9 +525,9 @@ struct ChatMessageView: View {
                 )
                     .textSelection(.disabled)
             }
-            }.padding(intelligentUI ? 0 : 10)
+            }.padding((intelligentUI || isStandaloneSticker) ? 0 : 10)
                 .padding(.trailing, receipts.isEmpty ? 0 : 24)
-                .background(intelligentUI ? Color.clear : mine ? Color("OutgoingBubble") : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                .background((intelligentUI || isStandaloneSticker) ? Color.clear : mine ? Color("OutgoingBubble") : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
                 .foregroundStyle(NanoTheme.ink).textSelection(.enabled)
                 .overlay(alignment: .bottomTrailing) {
                     if !receipts.isEmpty {
@@ -348,11 +543,13 @@ struct ChatMessageView: View {
     }
     private var hasMetadata: Bool {
         if suppressDeliveryMetadata { return false }
-        return message.delivery_status == "running" || (message.delivery_status == "failed" && receipts.isEmpty)
+        return (usesNativeTextSelectionMenu && contextMenuActions != nil)
+            || message.delivery_status == "running"
+            || (message.delivery_status == "failed" && receipts.isEmpty)
             || (message.sender_type == "agent" && (message.token_usage != nil || message.elapsed_ms != nil))
     }
     private var metadata: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             if mine { Spacer(minLength: 0) }
             if message.delivery_status == "failed" { Label(mine ? L("发送失败", "Send failed") : L("失败", "Failed"), systemImage: "exclamationmark.circle").foregroundStyle(.red) }
             else if message.delivery_status == "running" { Text(L("进行中", "Running")) }
@@ -363,6 +560,19 @@ struct ChatMessageView: View {
                 else if message.delivery_status == "running", let start = nanoDate(message.created_at) {
                     Text(start, style: .timer).monospacedDigit().accessibilityLabel(L("本轮耗时", "Turn duration"))
                 }
+            }
+            if usesNativeTextSelectionMenu, let contextMenuActions {
+                Menu {
+                    contextMenuActions()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.muted)
+                        .frame(minWidth: 28, minHeight: 22)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L("更多操作", "More actions"))
+                .accessibilityIdentifier("chat.message.more.\(message.id)")
             }
         }.font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 4)
     }
@@ -984,7 +1194,6 @@ struct ChatEventSourceProposalCard: View {
     }
 }
 
-
 /// Shared single-image and 2-column grid layout for confirmed raster image attachments.
 private struct ChatConfirmedPhotoGrid: View {
     let client: IMClient
@@ -1572,5 +1781,54 @@ struct ChatCredentialRequestCard: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// Non-executable placeholder rendered for cached or offline interactive messages.
+struct CachedInteractiveCardPlaceholderView: View {
+    let summary: CachedInteractiveCardSummary
+    let isOffline: Bool
+
+    private var titleText: String {
+        if let title = summary.title, !title.isEmpty { return title }
+        return L("交互卡片", "Interactive card")
+    }
+
+    private var statusText: String {
+        if summary.read_only == true || summary.superseded_by != nil {
+            return L("历史交互卡片 · 仅供阅读", "Historical interactive card · read only")
+        }
+        if isOffline {
+            return L("离线缓存预览 · 联网后可交互", "Cached preview · Connect to interact")
+        }
+        return L("正在载入交互卡片…", "Loading interactive card…")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles.rectangle.stack")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.accent)
+                    .accessibilityHidden(true)
+                Text(titleText)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(NanoTheme.ink)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+            }
+            Text(statusText)
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(NanoTheme.border, lineWidth: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("chat.cachedInteractiveCard")
     }
 }

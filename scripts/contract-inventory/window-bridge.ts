@@ -1,13 +1,16 @@
 import ts from 'typescript';
-import {desktopWindowEvents, htmlFrameHeight, htmlFrameMeasure, sessionChanges, viewerFrameMessage, viewerHostMessage, viewerRequest, wkOperations, wkStatusFunction} from '../../packages/product-contracts/src/window-bridge.js';
+import {desktopWindowEvents, htmlFrameHeight, htmlFrameMeasure, htmlPreviewFrameMessage, htmlPreviewHostMessage, sessionChanges, viewerFrameMessage, viewerHostMessage, viewerRequest, wkOperations, wkStatusFunction} from '../../packages/product-contracts/src/window-bridge.js';
 import type {SourceFinding} from './source.js';
 
 const viewers = [...viewerFrameMessage.options, ...viewerHostMessage.options].map(s=>s.shape.type.value);
 const requests = viewerRequest.options.map(s=>s.shape.type.value);
 const wk = Object.keys(wkOperations);
 const desktop = Object.values(desktopWindowEvents);
+const htmlPreviewHostOps: string[] = htmlPreviewHostMessage.options.map(s=>s.shape.type.value);
+const htmlPreviewFrameOps: string[] = htmlPreviewFrameMessage.options.map(s=>s.shape.type.value);
 const ops = [...viewers.map(s=>'frame '+s), ...requests.map(s=>'port '+s), ...wk.map(s=>'wk '+s), wkStatusFunction, ...desktop,
-  ...sessionChanges.options.map(s=>'session '+s), htmlFrameHeight.shape.type.value, htmlFrameMeasure];
+  ...sessionChanges.options.map(s=>'session '+s), htmlFrameHeight.shape.type.value, htmlFrameMeasure,
+  ...htmlPreviewHostOps.map(s=>'html-preview '+s), ...htmlPreviewFrameOps.map(s=>'html-preview '+s)];
 type Emit = (node:ts.Node,boundary:string,role:SourceFinding['role'],operation:string,symbol:string)=>void;
 const opTag = (obj?:ts.Node) => obj && ts.isObjectLiteralExpression(obj) ? obj.properties.flatMap(p =>
   ts.isPropertyAssignment(p) && p.name.getText()==='type' && ts.isStringLiteralLike(p.initializer) ? [p.initializer.text] : [])[0] : undefined;
@@ -42,7 +45,23 @@ export function recordWindowBridge(node:ts.Node, checker:ts.TypeChecker, add:Emi
       if (key==='stringify' && first?.getText()==='htmlFrameMeasure') record('provider',htmlFrameMeasure);
       if (key==='postMessage' && first?.getText()==='htmlFrameMeasure') record('consumer',htmlFrameMeasure);
       if (key==='safeParse' && ts.isPropertyAccessExpression(expr) && expr.expression.getText()==='htmlFrameHeight') record('provider',htmlFrameHeight.shape.type.value);
+    } else if (file.endsWith('/im-server/src/html-preview-bridge.ts')) {
+      if (key==='htmlPreviewBridgeScript') {
+        for (const op of htmlPreviewHostOps) record('provider','html-preview '+op);
+        for (const op of htmlPreviewFrameOps) record('consumer','html-preview '+op);
+      }
+    } else if (file.endsWith('/attachments/html-preview-bridge.ts')) {
+      const tag = opTag(first);
+      if (key==='postMessage' && tag && htmlPreviewHostOps.includes(tag)) {
+        record('consumer','html-preview '+tag);
+      }
     }
+  }
+  if (file.endsWith('/attachments/html-preview-bridge.ts') && ts.isBinaryExpression(node)
+      && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(node.operatorToken.kind)
+      && node.left.getText()==='payload.type' && ts.isStringLiteralLike(node.right)
+      && htmlPreviewFrameOps.includes(node.right.text)) {
+    add(node,'window-protocol','provider','html-preview '+node.right.text,'payload.type');
   }
   if (file.endsWith('/ios-interactive/main.tsx') && ts.isBinaryExpression(node) && node.operatorToken.kind===ts.SyntaxKind.EqualsToken
       && ts.isElementAccessExpression(node.left) && node.left.expression.getText()==='window'

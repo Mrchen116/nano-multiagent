@@ -124,6 +124,13 @@ jobs:
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 scripts/check_platform_parity.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
 
+      - name: Desktop native acceptance records
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_desktop_acceptance.py --head-sha "$PR_HEAD"
+
       - name: Standalone helper and Python contract tests
         env:
           NANO_TEST_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.merge_group.base_sha || format('origin/{0}', github.ref_name) }}
@@ -236,10 +243,51 @@ jobs:
       - name: Native runtime and IM regressions
         run: pnpm test --shard=${{ matrix.shard }}/6
 
+  ios-mini:
+    name: "Mini iOS #${{ github.event.number }} ${{ github.sha }} ${{ needs.changes.outputs.ios_journey }}"
+    needs: changes
+    if: >-
+      vars.MINI_IOS_ENABLED == 'true' && needs.changes.outputs.ios_test == 'true' &&
+      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
+      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+      github.triggering_actor == 'Mrchen116'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: read
+    timeout-minutes: 22
+    outputs:
+      route: ${{ steps.wait.outputs.route }}
+    steps:
+      - name: Wait for authenticated Mini result
+        id: wait
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
+          claimed=false
+          while true; do
+            result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | .description) // empty') || result=""
+            case "$result" in
+              claimed) claimed=true ;;
+              pass) echo "route=mini" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              fail) echo "::error::Mini iOS test failed"; exit 1 ;;
+              cloud) break ;;
+            esac
+            if [[ $claimed == false && $SECONDS -ge 50 ]]; then break; fi
+            sleep 10
+          done
+          echo "route=hosted" >> "$GITHUB_OUTPUT"
+
   ios-test:
     name: iOS test
-    needs: changes
-    if: needs.changes.outputs.ios_test == 'true'
+    needs: [changes, ios-mini]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.ios_test == 'true' &&
+      (needs.ios-mini.result == 'skipped' ||
+       (needs.ios-mini.result == 'success' && needs.ios-mini.outputs.route == 'hosted')) }}
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer

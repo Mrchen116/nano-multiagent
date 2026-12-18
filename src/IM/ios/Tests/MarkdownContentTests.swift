@@ -173,4 +173,140 @@ final class MarkdownContentTests: XCTestCase {
             XCTAssertEqual(source, imageURL)
         } else { XCTFail("Bare same-origin image URL must split into ProtectedImageView") }
     }
+
+    func testNamedCurrentIMTaskLinksRenderInlineTaskTagAndKeepCopyAndOtherLinksClean() throws {
+        let base = URL(string: "https://im.nanoim.win")!
+        let raw = "查看 [整理发布说明](https://im.nanoim.win/tasks/tg_1?node=n1) 和 [原会话](https://im.nanoim.win/chat/c1) 以及 [Docs](https://example.com)"
+        let paragraph = try XCTUnwrap(Array(Document(parsing: raw).children).first)
+        let pieces = MarkdownContent.pieces(paragraph, baseURL: base, directory: .init(), locale: "zh")
+        XCTAssertEqual(pieces.count, 1)
+        guard case .text(let attr) = pieces[0] else {
+            return XCTFail("Expected single coalesced text piece")
+        }
+
+        let taskRuns = attr.runs.compactMap { run -> (TaskTagRole, String, String?)? in
+            guard let role = run[TaskTagRoleAttribute.self] else { return nil }
+            return (role, String(attr[run.range].characters), run.link?.absoluteString)
+        }
+        XCTAssertEqual(taskRuns.count, 3)
+        XCTAssertEqual(taskRuns[0].0, .icon)
+        XCTAssertEqual(taskRuns[0].2, "https://im.nanoim.win/tasks/tg_1?node=n1")
+        XCTAssertEqual(taskRuns[1].0, .prefix)
+        XCTAssertEqual(taskRuns[1].1, "任务 · ")
+        XCTAssertEqual(taskRuns[1].2, "https://im.nanoim.win/tasks/tg_1?node=n1")
+        XCTAssertEqual(taskRuns[2].0, .title)
+        XCTAssertEqual(taskRuns[2].1, "整理发布说明")
+        XCTAssertEqual(taskRuns[2].2, "https://im.nanoim.win/tasks/tg_1?node=n1")
+
+        // Ordinary non-task links must not acquire task-tag roles.
+        let nonTaskLinks = attr.runs.compactMap { run -> String? in
+            guard run[TaskTagRoleAttribute.self] == nil, let link = run.link else { return nil }
+            return "\(String(attr[run.range].characters))->\(link.absoluteString)"
+        }
+        XCTAssertEqual(nonTaskLinks, [
+            "原会话->https://im.nanoim.win/chat/c1",
+            "Docs->https://example.com",
+        ])
+
+        // Plain copy walks raw Markdown AST and never leaks visual tag decoration.
+        let copied = MarkdownContent.copy(raw)
+        XCTAssertTrue(copied.contains("整理发布说明 (https://im.nanoim.win/tasks/tg_1?node=n1)"))
+        XCTAssertFalse(copied.contains("任务 ·"))
+    }
+
+    @MainActor
+    func testTaskTagUITextViewUpdatesLinkTargetsOnSameTitleDifferentURLAndKeepsInlineCodeMonospace() throws {
+        let base = URL(string: "https://im.nanoim.win")!
+        let p1 = try XCTUnwrap(Array(Document(parsing: "修复 [整理发布说明](https://im.nanoim.win/tasks/tg_1?node=n1) 中的 `MarkdownView.swift`").children).first)
+        let p2 = try XCTUnwrap(Array(Document(parsing: "修复 [整理发布说明](https://im.nanoim.win/tasks/tg_2?node=n2) 中的 `MarkdownView.swift`").children).first)
+
+        guard case .text(let attr1) = MarkdownContent.pieces(p1, baseURL: base, directory: .init(), locale: "zh").first,
+              case .text(let attr2) = MarkdownContent.pieces(p2, baseURL: base, directory: .init(), locale: "zh").first
+        else { return XCTFail("Expected text pieces") }
+
+        let view = TaskTagMarkdownTextView.TaskTagUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.apply(attributed: attr1, baseFont: body)
+        XCTAssertEqual(view.linkTargets.first?.url.absoluteString, "https://im.nanoim.win/tasks/tg_1?node=n1")
+
+        // W2: inline code inside a task-tag paragraph must keep monospace font.
+        let fullNS = (view.attributedText?.string ?? "") as NSString
+        let codeRange = fullNS.range(of: "MarkdownView.swift")
+        XCTAssertNotEqual(codeRange.location, NSNotFound)
+        let codeFont = view.attributedText?.attribute(.font, at: codeRange.location, effectiveRange: nil) as? UIFont
+        XCTAssertEqual(codeFont?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace), true)
+
+        // W1: identical visible characters + run count with a different destination URL must update linkTargets.
+        view.apply(attributed: attr2, baseFont: body)
+        XCTAssertEqual(view.linkTargets.first?.url.absoluteString, "https://im.nanoim.win/tasks/tg_2?node=n2")
+    }
+
+    @MainActor
+    func testTaskTagUITextViewEditMenuInjectsQuoteAndThreadActionsAndQuotesSelectedRange() throws {
+        let view = TaskTagMarkdownTextView.TaskTagUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.apply(attributed: AttributedString("Please verify TLS certificate rotation before release."), baseFont: body)
+
+        var quotedExcerpt: String?
+        var openedThread = false
+        view.onQuoteSelection = { quotedExcerpt = $0 }
+        view.onOpenThread = { openedThread = true }
+
+        let fullNS = (view.attributedText?.string ?? "") as NSString
+        let targetRange = fullNS.range(of: "verify TLS certificate rotation")
+        XCTAssertNotEqual(targetRange.location, NSNotFound)
+
+        let copyMenu = UIMenu(title: "", identifier: .standardEdit, options: .displayInline, children: [
+            UIAction(title: "Copy") { _ in }
+        ])
+        let lookupMenu = UIMenu(title: "", identifier: .lookup, options: .displayInline, children: [
+            UIAction(title: "Look Up") { _ in }
+        ])
+
+        let menu = try XCTUnwrap(view.textView(view, editMenuForTextIn: targetRange, suggestedActions: [copyMenu, lookupMenu]))
+        XCTAssertEqual(menu.children.count, 4)
+
+        let quoteAction = try XCTUnwrap(menu.children[0] as? UIAction)
+        XCTAssertTrue([L("引用", "Quote"), "引用", "Quote"].contains(quoteAction.title))
+        XCTAssertEqual((menu.children[1] as? UIMenu)?.identifier, .standardEdit)
+        let threadAction = try XCTUnwrap(menu.children[2] as? UIAction)
+        XCTAssertTrue([L("话题", "Thread"), "话题", "Thread"].contains(threadAction.title))
+
+        quoteAction.performWithSender(nil, target: nil)
+        XCTAssertEqual(quotedExcerpt, "verify TLS certificate rotation")
+
+        threadAction.performWithSender(nil, target: nil)
+        XCTAssertTrue(openedThread)
+
+        // Empty range or missing callback returns nil so system default menu applies.
+        XCTAssertNil(view.textView(view, editMenuForTextIn: NSRange(location: 0, length: 0), suggestedActions: [copyMenu]))
+        view.onQuoteSelection = nil
+        XCTAssertNil(view.textView(view, editMenuForTextIn: targetRange, suggestedActions: [copyMenu]))
+    }
+
+    func testChatReplyQuotedTextPreviewAndWirePayload() throws {
+        let sender = ActorRef(type: "agent", id: "a1", display_name: "Reviewer")
+        let msg = ChatMessage(
+            id: "m1",
+            conversation_id: "c1",
+            sender: sender,
+            sender_user_id: "u_a1",
+            sender_type: "agent",
+            content: "Full original message with lots of extra details.",
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-01-01T00:00:00Z"
+        )
+        let partialReply = try XCTUnwrap(msg.availableReply(quotedText: "  lots of extra details  "))
+        XCTAssertEqual(partialReply.quoted_text, "lots of extra details")
+        XCTAssertEqual(partialReply.preview(participants: []), "lots of extra details")
+
+        let client = IMClient(baseURL: URL(string: "http://127.0.0.1:18080")!)
+        let draft = PendingSend(content: "Noted!", attachments: [], reply: partialReply)
+        let frozen = try client.prepareMessage(draft, userID: "u1")
+        let bodyData = try XCTUnwrap(frozen.requestBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        XCTAssertEqual(json["reply_to_message_id"] as? String, "m1")
+        XCTAssertEqual(json["reply_quoted_text"] as? String, "lots of extra details")
+    }
 }

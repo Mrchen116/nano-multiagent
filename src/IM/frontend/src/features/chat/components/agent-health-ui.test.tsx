@@ -65,6 +65,7 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
   it("renders AgentProcessingFailedNotice for owner retry & details, recovered state, and desensitized peer view", async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn().mockResolvedValue(undefined);
+    const raw = "503 No available accounts\n  " + "x".repeat(300) + "\n  actual cause";
     const baseMsg: Message = {
       id: "m_notice_1",
       conversation_id: "c_dm",
@@ -86,7 +87,7 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
         failure_category: "model_unavailable",
         failed_model: "claude-opus-5-5",
         turn_id: "2793",
-        detail: "503 No available accounts",
+        detail: raw,
         failed_at: "2026-12-10T08:33:49.340Z",
         retry_state: "failed",
         retry_count: 0,
@@ -107,10 +108,17 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     const more = screen.getByRole("button", {name: i18n.t("chat.messagePane.failureNotice.more")});
     await user.click(more);
     expect(screen.getByRole("link", {name: i18n.t("chat.messagePane.agentHealth.openWork")})).toHaveAttribute("href", "/settings/agents/pa?view=work");
-    await user.click(screen.getByText(i18n.t("chat.messagePane.failureNotice.detailsToggle")));
-    expect(screen.getByText(/claude-opus-5-5/)).toBeVisible();
     await user.keyboard("{Escape}");
     expect(more).toHaveFocus();
+    const details = within(card).getByRole("button", { name: i18n.t("chat.messagePane.failureNotice.detailsToggle") });
+    await user.click(details);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("pre")?.textContent).toBe(raw);
+    expect(screen.getByText(/claude-opus-5-5/)).toBeVisible();
+    await user.click(within(dialog).getByRole("button", { name: i18n.t("chat.messagePane.failureNotice.copy") }));
+    expect(await navigator.clipboard.readText()).toBe(raw);
+    await user.keyboard("{Escape}");
+    expect(details).toHaveFocus();
     expect(screen.queryByText(/claude-opus-5-5/)).toBeNull();
     const retryBtn = within(card).getByRole("button", { name: i18n.t("chat.messagePane.failureNotice.retry") });
     await user.click(retryBtn);
@@ -170,6 +178,18 @@ describe("feat-926 Web/Desktop agent health & failure notice UI", () => {
     expect(peerCard).not.toHaveTextContent("claude-opus-5-5");
     expect(within(peerCard).queryByRole("button")).toBeNull();
     expect(within(peerCard).queryByRole("link")).toBeNull();
+  });
+
+  it("explains when no error text was returned", async () => {
+    const user = userEvent.setup();
+    render(<MemoryRouter>
+      <AgentProcessingFailedNotice message={{id:"empty",system_notice:{
+        kind:"agent_processing_failed",agent_id:"pa",failure_category:"execution_failed",can_retry:true,
+      }} as Message} />
+    </MemoryRouter>);
+    await user.click(screen.getByRole("button", {name:i18n.t("chat.messagePane.failureNotice.detailsToggle")}));
+    expect(screen.getByText(i18n.t("chat.messagePane.failureNotice.noDetails"))).toBeVisible();
+    expect(screen.queryByRole("button", {name:i18n.t("chat.messagePane.failureNotice.copy")})).toBeNull();
   });
 
   it("patches health in place on agent.status_changed without resetting settings detail-state when node_status is unchanged", () => {

@@ -26,6 +26,7 @@ export interface LocalNodeBridgeOptions {
   bindings: () => readonly SessionBinding[];
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
+  holdLanMove?: () => Promise<(() => void) | undefined>;
   workerSnapshot?: () => Promise<WorkerRuntimeCatalogItem[]>;
   refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
   updateHolding?: () => boolean;
@@ -134,7 +135,7 @@ export class LocalNodeBridge {
     rl.on('error', () => socket.destroy());
     rl.on('line', line => {
       if (!line.trim()) return;
-      void this.dispatchLine(line, activeObservers, sendFrame, sendChunked).catch(error => {
+      void this.dispatchLine(line, socket, activeObservers, sendFrame, sendChunked).catch(error => {
         void sendFrame(localBridgeReply('transportError', {
           type: 'bridge_error',
           message: error instanceof Error ? error.message : String(error),
@@ -156,6 +157,7 @@ export class LocalNodeBridge {
 
   private async dispatchLine(
     line: string,
+    socket: net.Socket,
     activeObservers: Set<string>,
     sendFrame: (frame: unknown) => Promise<void>,
     sendChunked: (frame: unknown) => Promise<void>,
@@ -170,6 +172,19 @@ export class LocalNodeBridge {
       return;
     }
     const msg = parsed.data;
+    if (msg.method === localBridgeRequests.holdLanMove.shape.method.value) {
+      const release = msg.ownerId === this.options.ownerId() && !this.options.activeTasks?.()
+        ? await this.options.holdLanMove?.() : undefined;
+      if (!release) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'node_busy', message:'Node is not idle'}));
+        return;
+      }
+      // The host keeps this connection open through stop. Disconnect releases a cancelled move.
+      if (socket.destroyed) { release(); return; }
+      socket.once('close', release);
+      await sendFrame(localBridgeReply('closed',{id:rpcId,ok:true}));
+      return;
+    }
     if (msg.method === localBridgeRequests.ping.shape.method.value) {
       await sendFrame(localBridgeReply('ping', {
         id: rpcId,

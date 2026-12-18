@@ -1,13 +1,16 @@
+import { localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
+import { Pin } from "lucide-react";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
 
 import { useTranslation } from "../../../i18n";
 import { classifyConversationKind, type Conversation, type ConversationKind } from "../chat-types";
 import type { Contact } from "../contacts-api";
 import { Avatar, ConversationAvatar, contactPresenceStatus, type AvatarStatus } from "./avatar";
+import { resolveContactStatus, type AgentDisplayStatus } from "../agent-presence";
 import { ConversationMutedIcon, ConversationUnreadBadge } from "./conversation-unread-badge";
 import { FailedSendRowIndicator } from "./optimistic-send-bubble";
 import { useFailedSendConversationIds } from "../optimistic-send-store";
@@ -16,11 +19,13 @@ import {
   getDistillConversationUnavailableKey,
   isDistillConversationEligible,
 } from "./distill-selection";
+import { hasSidebarContextActions, SidebarRowContextMenu } from "./sidebar-context-menu";
 
 interface SidebarAgent {
   agent_id: string;
   display_name?: string;
-  status: "online" | "degraded" | "offline";
+  status: AvatarStatus | null;
+  displayStatus?: AgentDisplayStatus;
 }
 
 type FilterKey = "all" | ConversationKind;
@@ -71,6 +76,12 @@ export interface ConversationSidebarProps {
   onEnterDistillMode?(conversationId?: string): void;
   onCancelDistillMode?(): void;
   onStartDistill?(): void;
+  draftPreviews?: ReadonlyMap<string, string>;
+  /** Authoritative personal assistant conversation ID (pinned entry managed separately, never pinnable as ordinary row). */
+  personalConversationId?: string | null;
+  onTogglePin?(conversation: Conversation): void;
+  onToggleMute?(conversation: Conversation): void;
+  onMarkRead?(conversation: Conversation): void;
 }
 
 
@@ -115,20 +126,32 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
 }
 
 // Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
-const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, preview, query, reason, hasFailedSend}: {
-  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; preview:string; query:string; reason:string|null; hasFailedSend?:boolean;
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, agentDisabled = false, preview, draftPreview, query, reason, hasFailedSend}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; agentDisabled?:boolean; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean;
 }) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const date = formatConversationDate(chat.last_message_at);
   return <SidebarRowContents
     avatar={<ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} status={agentStatus} groupLabel={t("chat.list.filters.group")} />}
     avatarTestId={`conv-avatar-${chat.id}`}
     title={query ? highlightMatch(chat.title,query) : chat.title}
-    titleSuffix={<ConversationMutedIcon muted={chat.is_muted} />}
+    titleSuffix={
+      <>
+        {agentDisabled && <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>}
+        {chat.is_pinned && <Pin size={12} className="chat-sidebar-pin-icon" aria-hidden="true" data-testid={`conv-pin-${chat.id}`} />}
+        <ConversationMutedIcon muted={chat.is_muted} />
+      </>
+    }
     detail={reason ? <span className="chat-sidebar-run-state">{reason}</span>
       : date && <span className="chat-sidebar-row-time">{date}</span>}
     previewLeading={hasFailedSend ? <FailedSendRowIndicator /> : undefined}
-    preview={query ? highlightMatch(preview,query) : preview}
+    preview={draftPreview && !query ? (
+      <>
+        <span className="chat-sidebar-draft-tag">{zh ? "[草稿]" : "[Draft]"}</span>{" "}
+        {localizeInlineEmojiPreview(draftPreview, zh ? "zh" : "en")}
+      </>
+    ) : query ? highlightMatch(preview,query) : preview}
     badge={<ConversationUnreadBadge conversation={chat} />}
   />;
 });
@@ -165,7 +188,12 @@ export function ConversationSidebar({
   onToggleDistillConversation,
   onEnterDistillMode,
   onCancelDistillMode,
-  onStartDistill
+  onStartDistill,
+  draftPreviews,
+  personalConversationId = null,
+  onTogglePin,
+  onToggleMute,
+  onMarkRead,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
   const visibleFilters = useMemo(
@@ -197,9 +225,11 @@ export function ConversationSidebar({
     onSearchChange?.(searchState.current);
   };
   const [contextMenu, setContextMenu] = useState<{ conversationId: string; x: number; y: number } | null>(null);
+  const [activeSearchIndex, setActiveSearchIndex] = useState(0);
 
   useEffect(() => {
     setShowAllContacts(false);
+    setActiveSearchIndex(0);
   }, [search, filter]);
 
   useEffect(() => {
@@ -221,6 +251,16 @@ export function ConversationSidebar({
   }, [distillMode, filter, searchActive, searchMessages]);
 
   const directory = useMentionDirectory();
+  // Fingerprint directory contents so periodic polling with identical contacts does not reset open
+  // search results/pagination, while losing a contact or renaming one still refreshes snippets.
+  const directoryKey = useMemo(
+    () =>
+      [...directory.entries()]
+        .map(([k, v]) => `${k}=${v}`)
+        .sort()
+        .join("\0"),
+    [directory],
+  );
   useEffect(() => {
     const q = search.trim();
     if (!q || !searchMessages || distillMode) { setSearchResult(null); setSearchError(false); setSearchLoading(false); return; }
@@ -242,7 +282,7 @@ export function ConversationSidebar({
         .finally(() => { if (!controller.signal.aborted) setSearchLoading(false); });
     }, 250);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [search, filter, searchMessages, distillMode, retrySearch, directory]);
+  }, [search, filter, searchMessages, distillMode, retrySearch, directoryKey]);
 
   useEffect(() => {
     if (searchResult && restoreScroll.current !== null && listRef.current) {
@@ -343,21 +383,78 @@ export function ConversationSidebar({
     [contacts, selfUserId]
   );
 
-  const openContactChat = (contact: Contact) => {
-    if (!onStartDirectChat || pendingContactId) return;
-    setPendingContactId(contact.user_id);
-    void Promise.resolve(onStartDirectChat(contact)).finally(() => setPendingContactId(null));
-  };
+  const visibleMatchedContacts = useMemo(
+    () => (showAllContacts ? matchedContacts : matchedContacts.slice(0, CONTACT_PREVIEW_LIMIT)),
+    [showAllContacts, matchedContacts],
+  );
+
+  const openContactChat = useCallback(
+    (contact: Contact) => {
+      if (!onStartDirectChat || pendingContactId) return;
+      setPendingContactId(contact.user_id);
+      void Promise.resolve(onStartDirectChat(contact)).finally(() => setPendingContactId(null));
+    },
+    [onStartDirectChat, pendingContactId],
+  );
+
+  const searchItems = useMemo(() => {
+    const q = search.trim();
+    if (!q || distillMode) return [] as Array<{ key: string; activate(): void }>;
+    const items: Array<{ key: string; activate(): void }> = [];
+    for (const c of filtered) {
+      items.push({ key: `conv:${c.id}`, activate: () => onSelect(c.id) });
+    }
+    for (const contact of visibleMatchedContacts) {
+      items.push({ key: `contact:${contact.user_id}`, activate: () => openContactChat(contact) });
+    }
+    if (searchMessages && searchResult?.messages.length) {
+      for (const message of searchResult.messages) {
+        items.push({
+          key: `msg:${message.message_id}`,
+          activate: () =>
+            message.thread_root_message_id
+              ? onSelectMessage?.(message.conversation_id, message.message_id, message.thread_root_message_id)
+              : onSelectMessage?.(message.conversation_id, message.message_id),
+        });
+      }
+    }
+    return items;
+  }, [search, distillMode, filtered, visibleMatchedContacts, searchMessages, searchResult, onSelect, onSelectMessage, openContactChat]);
+
+  const effectiveSearchIndex =
+    searchItems.length === 0 ? -1 : Math.min(Math.max(activeSearchIndex, 0), searchItems.length - 1);
+  const activeSearchKey = effectiveSearchIndex >= 0 ? searchItems[effectiveSearchIndex]?.key ?? null : null;
+
+  useEffect(() => {
+    if (!activeSearchKey || !listRef.current) return;
+    const rows = listRef.current.querySelectorAll<HTMLElement>("[data-search-item-key]");
+    for (const row of rows) {
+      if (row.dataset.searchItemKey === activeSearchKey) {
+        row.scrollIntoView?.({ block: "nearest" });
+        break;
+      }
+    }
+  }, [activeSearchKey]);
 
   function startChatRow(contact: Contact, source: "contact" | "colleague", subtitle: string) {
     const match = source === "contact";
+    const isDisabledAgent = match && contact.kind === "agent" && resolveContactStatus(contact) === "disabled";
+    const itemKey = match ? `contact:${contact.user_id}` : undefined;
+    const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
     return (
       <li key={`${source}:${contact.user_id}`}>
-        <button type="button" className="chat-sidebar-row" disabled={pendingContactId === contact.user_id}
-          onClick={() => openContactChat(contact)}>
+        <button
+          type="button"
+          className={`chat-sidebar-row${keyboardActive ? " chat-sidebar-row--keyboard-active" : ""}`}
+          data-search-item-key={itemKey}
+          aria-selected={keyboardActive ? "true" : undefined}
+          disabled={pendingContactId === contact.user_id}
+          onClick={() => openContactChat(contact)}
+        >
           <SidebarRowContents
             avatar={<Avatar id={contact.user_id} size={36} status={match ? (contact.kind === "agent" ? contactPresenceStatus(contact) : contact.status) : undefined} />}
             title={match ? highlightMatch(contact.display_name, search.replace(/^@/, "")) : contact.display_name}
+            titleSuffix={isDisabledAgent ? <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span> : undefined}
             detail={<span className="chat-sidebar-row-time">{t("chat.list.startChat")}</span>}
             preview={match ? highlightMatch(subtitle, search) : subtitle}
           />
@@ -415,43 +512,50 @@ export function ConversationSidebar({
           onFocus={() => { if (!searchActive && searchMessages && !distillMode) { listFilter.current = filter; saveSearch({listFilter:filter}); setSearchActive(true); } }}
           onChange={(e) => { restoreScroll.current = null; setSearch(e.target.value); saveSearch({query:e.target.value,filter,pages:1,scrollTop:0}); }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Escape" && searchActive) {
               e.preventDefault();
               exitSearch();
               searchInputRef.current?.blur();
-            } else if (e.key === "Enter" && !e.nativeEvent.isComposing && search.trim() && !distillMode && filtered.length === 0 && matchedContacts.length > 0) {
+              return;
+            }
+            if (distillMode || !search.trim() || searchItems.length === 0) return;
+            const noModifiers = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+            if (e.key === "ArrowDown" && noModifiers) {
               e.preventDefault();
-              openContactChat(matchedContacts[0]!);
+              setActiveSearchIndex((i) => (i + 1) % searchItems.length);
+            } else if (e.key === "ArrowUp" && noModifiers) {
+              e.preventDefault();
+              setActiveSearchIndex((i) => (i - 1 + searchItems.length) % searchItems.length);
+            } else if (e.key === "Enter" && noModifiers && effectiveSearchIndex >= 0) {
+              e.preventDefault();
+              searchItems[effectiveSearchIndex]?.activate();
             }
           }}
         />
         {!searchActive && !search && !distillMode && <kbd className="chat-search-shortcut" aria-hidden="true">{shortcutLabel}</kbd>}
-        {searchActive && search && <button type="button" className="chat-search-clear" aria-label={t("chat.list.clearSearch")} onClick={() => { restoreScroll.current = null; setSearch(""); saveSearch({query:"",filter,pages:1,scrollTop:0}); }}>×</button>}
+        {searchActive && search && <button type="button" className="chat-search-clear" aria-label={t("chat.list.clearSearch")} onClick={() => { restoreScroll.current = null; setSearch(""); saveSearch({query:"",filter,pages:1,scrollTop:0}); searchInputRef.current?.focus(); }}>×</button>}
         </div>
 
       </header>
-      {contextMenu ? (
-        <div
-          role="menu"
-          aria-label="Conversation actions"
-          className="chat-sidebar-context-menu"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <button
-            type="button"
-            role="menuitem"
-            className="chat-sidebar-context-menu-item"
-            onClick={() => {
-              const { conversationId } = contextMenu;
-              setContextMenu(null);
-              onEnterDistillMode?.(conversationId);
-            }}
-          >
-            {t("chat.list.distillToSkill")}
-          </button>
-        </div>
-      ) : null}
+      {contextMenu ? (() => {
+        const targetConversation =
+          searchConversations.find((c) => c.id === contextMenu.conversationId) ??
+          conversations.find((c) => c.id === contextMenu.conversationId);
+        if (!targetConversation) return null;
+        return (
+          <SidebarRowContextMenu
+            conversation={targetConversation}
+            anchor={{ x: contextMenu.x, y: contextMenu.y }}
+            allowPin={targetConversation.id !== personalConversationId}
+            onTogglePin={onTogglePin}
+            onToggleMute={onToggleMute}
+            onMarkRead={onMarkRead}
+            onEnterDistillMode={onEnterDistillMode}
+            onClose={() => setContextMenu(null)}
+          />
+        );
+      })() : null}
       {joinRequestsEntry}
       {!searchActive && personalAgentEntry}
       <div className="chat-sidebar-filters" role="tablist">
@@ -462,7 +566,7 @@ export function ConversationSidebar({
             role="tab"
             aria-selected={filter === key}
             className={`chat-sidebar-filter${filter === key ? " chat-sidebar-filter--active" : ""}`}
-            onClick={() => { restoreScroll.current = null; setFilter(key); saveSearch({query:search,filter:key,pages:1,scrollTop:0}); }}
+            onClick={() => { restoreScroll.current = null; setFilter(key); saveSearch({query:search,filter:key,pages:1,scrollTop:0}); if (searchActive) searchInputRef.current?.focus(); }}
           >
             {t(FILTER_LABEL[key])}
           </button>
@@ -502,10 +606,14 @@ export function ConversationSidebar({
             const agentStatus = kind === "direct-agent" && agentParticipant
               ? (agentRow?.status ?? null)
               : null;
+            const agentDisabled = kind === "direct-agent" && agentRow?.displayStatus === "disabled";
             const preview = previews.get(c.id) ?? "";
             const highlight = searchActive && !distillMode;
-            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus}
-              preview={preview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
+            const draftPreview = !active && !highlight ? draftPreviews?.get(c.id) : undefined;
+            const itemKey = search.trim() && !distillMode ? `conv:${c.id}` : undefined;
+            const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
+            const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus} agentDisabled={agentDisabled}
+              preview={preview} draftPreview={draftPreview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
               hasFailedSend={failedSendConversationIds.has(c.id)} />;
             return (
               <li key={c.id}>
@@ -526,10 +634,23 @@ export function ConversationSidebar({
                 ) : (
                   <button
                     type="button"
-                    className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}`}
+                    className={`chat-sidebar-row${active ? " chat-sidebar-row--active" : ""}${keyboardActive ? " chat-sidebar-row--keyboard-active" : ""}`}
+                    data-search-item-key={itemKey}
+                    aria-selected={keyboardActive ? "true" : undefined}
                     onClick={() => onSelect(c.id)}
                     onContextMenu={(event) => {
-                      if (!onEnterDistillMode) return;
+                      if (
+                        !hasSidebarContextActions(c, {
+                          allowPin: c.id !== personalConversationId,
+                          hasPin: Boolean(onTogglePin),
+                          hasMute: Boolean(onToggleMute),
+                          hasMarkRead: Boolean(onMarkRead),
+                          hasDistill: Boolean(onEnterDistillMode),
+                        })
+                      ) {
+                        setContextMenu(null);
+                        return;
+                      }
                       event.preventDefault();
                       event.stopPropagation();
                       setContextMenu({ conversationId: c.id, x: event.clientX, y: event.clientY });
@@ -545,7 +666,7 @@ export function ConversationSidebar({
         )}
         {matchedContacts.length > 0 && !distillMode ? <>
           <li className="chat-search-heading">{t("chat.list.contactResults")}</li>
-          {(showAllContacts ? matchedContacts : matchedContacts.slice(0, CONTACT_PREVIEW_LIMIT)).map((contact) => {
+          {visibleMatchedContacts.map((contact) => {
             const subtitle = contact.kind === "human"
               ? (contact.username ? `@${contact.username}` : t("chat.contacts.person"))
               : [contact.owner_display_name, contact.role === "personal" ? t("pa.label") : contact.node_name].filter(Boolean).join(" · ");
@@ -578,10 +699,18 @@ export function ConversationSidebar({
           {searchResult && searchResult.messages.length > 0 ? <li className="chat-search-heading">{t('chat.list.messageResults')}</li> : null}
           {searchResult?.messages.map(message => {
             const chat = searchConversations.find(c => c.id === message.conversation_id);
+            const itemKey = `msg:${message.message_id}`;
+            const keyboardActive = itemKey === activeSearchKey;
             return <li key={message.message_id}>
-            <button type="button" className="chat-sidebar-row chat-search-result" onClick={() => message.thread_root_message_id
-              ? onSelectMessage?.(message.conversation_id, message.message_id, message.thread_root_message_id)
-              : onSelectMessage?.(message.conversation_id, message.message_id)}>
+            <button
+              type="button"
+              className={`chat-sidebar-row chat-search-result${keyboardActive ? " chat-sidebar-row--keyboard-active" : ""}`}
+              data-search-item-key={itemKey}
+              aria-selected={keyboardActive ? "true" : undefined}
+              onClick={() => message.thread_root_message_id
+                ? onSelectMessage?.(message.conversation_id, message.message_id, message.thread_root_message_id)
+                : onSelectMessage?.(message.conversation_id, message.message_id)}
+            >
               <span className="chat-sidebar-row-avatar"><ConversationAvatar chat={chat} selfUserId={selfUserId} size={36} groupLabel={t("chat.list.filters.group")} /></span>
               <span className="chat-sidebar-row-body"><span className="chat-sidebar-row-title-line"><span className="chat-sidebar-row-title">{message.conversation_name}</span><span className="chat-sidebar-row-time">{formatSearchDate(message.created_at)}</span></span>
                 <span className="chat-search-snippet">{message.sender_name}: {highlightMatch(message.snippet, search)}</span></span>

@@ -1,9 +1,11 @@
+import { formatStickerPreview, type MessageSticker } from "@nano/product-contracts/default-emojis";
 import { mentionNameMap, mentionPlainText } from "../components/mention-parser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
 import type { Conversation } from "../chat-types";
+import { compareConversationsPinnedFirst } from "../chat-list-cache";
 import { patchPendingChatReads, scheduleChatList } from "../chat-event-refresh";
 import { getConversation, listConversations } from "../chat-api";
 import { isDesktopClient } from "../../../desktop/desktop-context";
@@ -21,8 +23,10 @@ import {
 } from "../../notifications/agent-completion-accumulator";
 import {
   clearLocalUnreadFeedback,
+  clearLocalUnreadFeedbackIfUnchanged,
   markLocalUnreadFeedback,
-  resetLocalUnreadFeedback
+  resetLocalUnreadFeedback,
+  snapshotLocalUnreadFeedback
 } from "../../notifications/local-unread-feedback";
 
 /** 应用内 toast 通知的载荷。 */
@@ -41,6 +45,7 @@ interface NotificationCandidate {
   messageKey: string;
   senderName: string;
   preview: string;
+  sticker?: MessageSticker | null;
   cardOnly?: true;
   createdAt?: string;
 }
@@ -92,10 +97,25 @@ function mentionsUserInContent(payload: Record<string, unknown>, userId: string 
   );
 }
 
+function extractSticker(payload: Record<string, unknown>): MessageSticker | null {
+  const raw = payload.sticker;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.pack_id === "string" && obj.pack_id && typeof obj.sticker_id === "string" && obj.sticker_id) {
+    return { pack_id: obj.pack_id, sticker_id: obj.sticker_id };
+  }
+  return null;
+}
+
 function extractPreview(payload: Record<string, unknown>): string | null {
   const content = normalizeText(payload.content);
   if (content) {
     return content;
+  }
+  const sticker = extractSticker(payload);
+  if (sticker) {
+    const lang: "zh" | "en" = i18n.language.startsWith("zh") ? "zh" : "en";
+    return formatStickerPreview(sticker, lang);
   }
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
   const fileName = normalizeText(payload.file_name) ?? normalizeText(attachments[0]?.file_name);
@@ -123,7 +143,7 @@ function extractSenderName(payload: Record<string, unknown>): string {
 function patchConversationPreview(
   items: Conversation[] | undefined,
   conversationId: string,
-  { preview, createdAt, cardOnly, senderName }: NotificationCandidate,
+  { preview, sticker, createdAt, cardOnly, senderName }: NotificationCandidate,
   markUnread = false,
   explicitUnread?: number
 ) {
@@ -140,8 +160,16 @@ function patchConversationPreview(
           : item.unread_count;
     const nextMainUnread =
       typeof item.main_unread_count === "number"
-        ? explicitUnread === 0
-          ? 0
+        ? typeof explicitUnread === "number"
+          ? explicitUnread === 0
+            ? 0
+            : Math.max(
+                0,
+                explicitUnread -
+                  ((item.unread_thread_count ?? 0) === 0
+                    ? 0
+                    : Math.max(0, item.unread_count - item.main_unread_count))
+              )
           : markUnread
             ? item.main_unread_count + 1
             : item.main_unread_count
@@ -160,6 +188,7 @@ function patchConversationPreview(
     return {
       ...item,
       last_message_preview: cardOnly ? "" : preview,
+      last_message_sticker: cardOnly ? null : (sticker ?? null),
       ...(item.type === "group" ? { last_message_sender_name: senderName } : {}),
       last_message_card: cardOnly
         ? (createdAt === item.last_message_at ? item.last_message_card : null) ?? { title: null }
@@ -170,12 +199,7 @@ function patchConversationPreview(
       ...(nextMainUnread !== undefined ? { main_unread_count: nextMainUnread } : {})
     };
   });
-  return patched.sort((left, right) => {
-    const leftTime = Date.parse(left.last_message_at ?? "");
-    const rightTime = Date.parse(right.last_message_at ?? "");
-    if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return 0;
-    return rightTime - leftTime;
-  });
+  return patched.sort(compareConversationsPinnedFirst);
 }
 
 function isViewingConversation(pathname: string, conversationId: string): boolean {
@@ -224,6 +248,7 @@ export function buildNotificationCandidate(event: UserStreamEvent): Notification
     };
   }
 
+  const sticker = extractSticker(payload);
   const preview = extractPreview(payload);
   if (!preview && !hasInteractiveCard(payload)) {
     return null;
@@ -241,6 +266,7 @@ export function buildNotificationCandidate(event: UserStreamEvent): Notification
       messageKey: `message:${messageId}`,
       senderName: extractSenderName(payload),
       preview: preview ?? i18n.t("chat.toast.card"),
+      sticker: sticker ?? null,
       ...(!preview ? { cardOnly: true } : {}),
       createdAt: normalizeText(payload.created_at) ?? undefined
     };
@@ -288,7 +314,9 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
   useEffect(() => {
     return subscribeUserStream({
       onRecovery: async () => {
+        const staleUnreadSnapshot = snapshotLocalUnreadFeedback();
         await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+        clearLocalUnreadFeedbackIfUnchanged(staleUnreadSnapshot);
         for (const pending of pendingExternalClassificationsRef.current.values()) {
           pending.retry();
         }
@@ -296,28 +324,51 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
       onEvent: (event) => {
         const payload = event.payload as Record<string, unknown>;
 
+        if (event.eventType === "conversation.updated") {
+          const cid = normalizeText(payload.conversation_id);
+          const nextTitle = normalizeText(payload.title);
+          if (!cid || !nextTitle) return;
+          const patchList = (previous: Conversation[]) =>
+            previous.map((item) => (item.id === cid ? { ...item, title: nextTitle } : item));
+          const patchDetail = (previous: Conversation) =>
+            previous.id === cid ? { ...previous, title: nextTitle } : previous;
+          const listKey = ["chat", "conversations"];
+          patchPendingChatReads(queryClient, { queryKey: listKey }, patchList);
+          queryClient.setQueryData<Conversation[]>(listKey, (previous) => previous && patchList(previous));
+          const detailFilter = { queryKey: ["chat", "conversation-detail", cid] };
+          patchPendingChatReads<Conversation>(queryClient, detailFilter, patchDetail);
+          queryClient.setQueriesData<Conversation>(detailFilter, (previous) => previous && patchDetail(previous));
+          void queryClient.invalidateQueries({ queryKey: ["work-conversation-names"] }).catch(() => undefined);
+          return;
+        }
+
         if (event.eventType === "conversation.read" || event.eventType === "conversation.preference_updated") {
           const cid = normalizeText(payload.conversation_id);
           if (!cid) return;
           if (event.eventType === "conversation.read") {
             clearLocalUnreadFeedback(cid);
           }
-          const patch = (previous: Conversation[]) =>
-            previous.map((item) =>
-              item.id === cid
-                ? {
-                    ...item,
-                    ...(typeof payload.unread_count === "number" ? { unread_count: payload.unread_count } : {}),
-                    ...(typeof payload.main_unread_count === "number" ? { main_unread_count: payload.main_unread_count } : {}),
-                    ...(typeof payload.unread_thread_count === "number" ? { unread_thread_count: payload.unread_thread_count } : {}),
-                    ...(typeof payload.is_muted === "boolean" ? { is_muted: payload.is_muted } : {}),
-                    ...(typeof payload.is_pinned === "boolean" ? { is_pinned: payload.is_pinned } : {})
-                  }
-                : item
-            );
+          const pinChanged = typeof payload.is_pinned === "boolean";
+          const applyFields = (item: Conversation): Conversation => ({
+            ...item,
+            ...(typeof payload.unread_count === "number" ? { unread_count: payload.unread_count } : {}),
+            ...(typeof payload.main_unread_count === "number" ? { main_unread_count: payload.main_unread_count } : {}),
+            ...(typeof payload.unread_thread_count === "number" ? { unread_thread_count: payload.unread_thread_count } : {}),
+            ...(typeof payload.is_muted === "boolean" ? { is_muted: payload.is_muted } : {}),
+            ...(pinChanged ? { is_pinned: payload.is_pinned as boolean } : {})
+          });
+          const patch = (previous: Conversation[]) => {
+            const updated = previous.map((item) => (item.id === cid ? applyFields(item) : item));
+            return pinChanged ? updated.sort(compareConversationsPinnedFirst) : updated;
+          };
+          const patchDetail = (previous: Conversation) =>
+            previous.id === cid ? applyFields(previous) : previous;
           const queryKey = ["chat", "conversations"];
           patchPendingChatReads(queryClient, { queryKey }, patch);
           queryClient.setQueryData<Conversation[]>(queryKey, previous => previous && patch(previous));
+          const detailFilter = { queryKey: ["chat", "conversation-detail", cid] };
+          patchPendingChatReads<Conversation>(queryClient, detailFilter, patchDetail);
+          queryClient.setQueriesData<Conversation>(detailFilter, previous => previous && patchDetail(previous));
           return;
         }
 
@@ -351,7 +402,12 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
         }
 
         if (hint) {
-          if (event.eventType === "message.completed" || hint.has_interactive_card) {
+          if (
+            event.eventType === "message.completed" ||
+            event.eventType === "permission.request" ||
+            hint.kind === "chat_permission" ||
+            hint.has_interactive_card
+          ) {
             if (threadRootId) scheduleChatList(queryClient);
             else void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
           }
@@ -497,7 +553,11 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
             createdAt: completion.candidate.createdAt
           };
         }
-        if (event.eventType === "message.completed" || (candidate && hasInteractiveCard(payload))) {
+        if (
+          event.eventType === "message.completed" ||
+          event.eventType === "permission.request" ||
+          (candidate && hasInteractiveCard(payload))
+        ) {
           if (threadRootId) scheduleChatList(queryClient);
           else void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }).catch(() => undefined);
         }

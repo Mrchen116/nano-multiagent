@@ -1,3 +1,4 @@
+import {workStopTarget} from './work-progress.js';
 import { z } from 'zod';
 import type { RuntimeWorkPage } from './index.js';
 import type { TaskWaitInspection } from './task-execution.js';
@@ -44,6 +45,7 @@ export type CredentialResumeContext = z.infer<typeof credentialResumeSchema>;
 const source = z.object({
   kind: z.enum(['human','system']), actorId: id, channel: id, messageId: id,
   lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
+  taskSignals: z.array(z.object({messageId:id,human:bool})).optional(),
   humanTaskControl: dataObject.optional(), contextEnvelope: text.optional(), conversationId: id.optional(),
   sender: dataObject.optional(), pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
@@ -85,6 +87,8 @@ const methods = {
     z.object({accepted: z.literal(false), busy: z.literal(true)}),
     z.object({accepted: z.literal(false), withdrawn: z.literal(true), durable: z.literal(true)}),
   ])),
+  'session.cancelRetry': rpc(input({...session, ...agent, operationId:id, target:workStopTarget, stoppedAt:id}), z.object({claimed:bool})),
+  'session.settleRetryStop': rpc(input({...session, operationId:id}), ok),
   'session.cancel': rpc(input({...session, stoppedAt: text.optional(), settleTaskContext: bool.optional()}), z.object({stopped: z.literal(true), wasRunning: bool})),
   'session.command': rpc(input({...session, id, action: z.enum(['compact','effort','config','workflows']), argument: text.optional()}), z.object({text, success: bool.optional()})),
   'session.observe': rpc(input({...session, afterSeq: cursor.optional()}), z.object({
@@ -102,8 +106,8 @@ const methods = {
   'task.context.passive': rpc(input({...session, ...agent, messages: z.array(z.object({
     inputId: id, conversationId: id, conversationRef: id.optional(), humanControl: dataObject.optional(), content,
   })), revoked: ids}), durable),
-  'task.execution.block': rpc(input({...session, blocked: bool}), ok),
-  'task.execution.changed': rpc(input({...agent, reset: bool.optional()}), ok),
+  'task.execution.block': rpc(input({...session, blocked: bool, workOperationId:id.optional()}), ok),
+  'task.execution.changed': rpc(input(agent), ok),
   'runtime.timezone': rpc(input({timezone: id}), ok),
   'runtime.workers.catalog.updated': rpc(input({
     workerCatalog: z.array(workerRuntimeCatalogItemSchema),
@@ -127,7 +131,7 @@ const methods = {
   'workflow.acknowledge': rpc(input({runId: id}), accepted),
   'approval.answer': rpc(input({requestId: id, decision: z.enum(['allowed-once', 'rejected']), reason: text.optional()}), z.object({answered: z.literal(true)})),
   'worker.thread.deliver': rpc(input({
-    ...agent, ...session, workerId: id, threadTarget: id, messageId: id,
+    ...agent, ...session, workerId: id, threadTarget: id, messageId: id, bindingCreatedAt: z.number().optional(),
     mode: z.enum(['user_message', 'fallback_notice']), text,
     images: z.array(z.object({
       mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),

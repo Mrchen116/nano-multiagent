@@ -26,7 +26,7 @@ function renderSettings(overrides: Partial<GroupSettingsProps> = {}) {
     onAddParticipants: vi.fn(),
     onRemoveParticipant: vi.fn(),
     onDissolve: vi.fn(),
-    onOpenAgentConfig: vi.fn(),
+    onSelectMember: vi.fn(),
     ...overrides
   };
   render(<GroupSettings {...props} />);
@@ -43,11 +43,11 @@ describe("GroupSettings (desktop drawer)", () => {
     expect(screen.getByText(/Creator/i)).toBeInTheDocument();
   });
 
-  it("clicking an agent member opens that agent's config", async () => {
+  it("clicking any agent or human member calls onSelectMember with member and anchor element", async () => {
     const user = userEvent.setup();
     const props = renderSettings();
     await user.click(screen.getByText("Planner"));
-    expect(props.onOpenAgentConfig).toHaveBeenCalledWith("planner");
+    expect(props.onSelectMember).toHaveBeenCalledWith(MEMBERS[1], expect.any(HTMLButtonElement));
   });
 
   it("rename: empty name disables save; a new name calls onRename trimmed", async () => {
@@ -150,7 +150,7 @@ describe("GroupSettings (mobile fullscreen)", () => {
 
 it("lets an authorized member switch visibility and freezes controls for read-only history", async () => {
   const change = vi.fn().mockResolvedValue(undefined);
-  const { unmount } = render(<GroupSettings title="History" members={MEMBERS} addableAgents={ADDABLE} isMobile={false} visibility="public" canChangeVisibility onVisibilityChange={change} onClose={vi.fn()} onRename={vi.fn()} onAddParticipants={vi.fn()} onRemoveParticipant={vi.fn()} onDissolve={vi.fn()} onOpenAgentConfig={vi.fn()} />);
+  const { unmount } = render(<GroupSettings title="History" members={MEMBERS} addableAgents={ADDABLE} isMobile={false} visibility="public" canChangeVisibility onVisibilityChange={change} onClose={vi.fn()} onRename={vi.fn()} onAddParticipants={vi.fn()} onRemoveParticipant={vi.fn()} onDissolve={vi.fn()} onSelectMember={vi.fn()} />);
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visibility" }), "private");
   expect(change).toHaveBeenCalledWith("private");
   unmount();
@@ -175,17 +175,18 @@ it("does not grant visibility changes from group creator identity alone", () => 
   expect(change).toHaveBeenCalledWith({is_muted:false});
 });
 
-it("keeps human members in the header avatar cluster, displays @username, and triggers colleague card on click", async () => {
+it("keeps human members in the header avatar cluster, shows @username and agent owner subtitle, and opens unified card on member click", async () => {
   const user = userEvent.setup();
-  const onSelectHumanMember = vi.fn();
+  const onSelectMember = vi.fn();
+  const members: GroupSettingsProps["members"] = [
+    { id: "user-1", userId: "user-1", type: "user", displayName: "Alex", username: "alex", isSelf: true, isCreator: true },
+    { id: "user-2", userId: "user-2", type: "user", displayName: "Lin Xia", username: "linxia", isSelf: false, isCreator: false },
+    { id: "planner", userId: "uuid-planner", type: "agent", displayName: "Planner", subtitle: "Online · Managed by Lin Xia", isSelf: false, isCreator: false, status: "online" }
+  ];
   const { container } = render(
     <GroupSettings
       title="Product Sync"
-      members={[
-        { id: "user-1", userId: "user-1", type: "user", displayName: "Alex", username: "alex", isSelf: true, isCreator: true },
-        { id: "user-2", userId: "user-2", type: "user", displayName: "Lin Xia", username: "linxia", isSelf: false, isCreator: false },
-        { id: "planner", userId: "uuid-planner", type: "agent", displayName: "Planner", isSelf: false, isCreator: false, status: "online" }
-      ]}
+      members={members}
       addableAgents={[]}
       isMobile={false}
       onClose={vi.fn()}
@@ -193,15 +194,17 @@ it("keeps human members in the header avatar cluster, displays @username, and tr
       onAddParticipants={vi.fn()}
       onRemoveParticipant={vi.fn()}
       onDissolve={vi.fn()}
-      onOpenAgentConfig={vi.fn()}
-      onSelectHumanMember={onSelectHumanMember}
+      onSelectMember={onSelectMember}
     />
   );
   // Cluster shows all 3 actual members rather than excluding humans when an Agent is present.
   expect(container.querySelectorAll(".group-settings-cluster .chat-avatar")).toHaveLength(3);
   expect(screen.getByText("@linxia")).toBeVisible();
+  expect(screen.getByText("Online · Managed by Lin Xia")).toBeVisible();
   await user.click(screen.getByText("Lin Xia"));
-  expect(onSelectHumanMember).toHaveBeenCalledWith("user-2", expect.any(HTMLButtonElement));
+  expect(onSelectMember).toHaveBeenCalledWith(members[1], expect.any(HTMLButtonElement));
+  await user.click(screen.getByText("Planner"));
+  expect(onSelectMember).toHaveBeenCalledWith(members[2], expect.any(HTMLButtonElement));
 });
 
 it("filters addable colleagues and agents by name or @username while preserving prior selections", async () => {

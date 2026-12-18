@@ -245,6 +245,8 @@
     }
   },
   "common": {
+    "copied": "Copied",
+    "manualCopy": "Could not copy. Select the text and copy it manually.",
     "loading": "Loading…",
     "save": "Save",
     "saving": "Saving…",
@@ -1417,6 +1419,10 @@
       "refreshingEditable": "Refreshing · You can edit; save after confirmation",
       "failedEditable": "Confirmation failed · You can keep editing; retry before saving",
       "failed": "Refresh failed",
+      "capabilityTimeoutRetrying": "Capability refresh timed out; retrying automatically…",
+      "capabilityTimeoutExhausted": "Node is busy; capability refresh timed out (showing last confirmed snapshot). Click refresh shortly.",
+      "capabilityRefreshing": "Refreshing capability catalog…",
+      "capabilityFailed": "Capability catalog could not be confirmed (showing last confirmed snapshot). Click refresh to retry.",
       "pending": "Save awaiting confirmation",
       "retry": "Refresh status",
       "lastKnown": "Last confirmed {{time}}",
@@ -1474,6 +1480,11 @@
       "attachmentCount": "{{count}} attachments",
       "attachmentCount_one": "1 attachment",
       "openOriginalAria": "View original message from {{sender}} in {{conversation}}"
+    },
+    "selectionQuote": {
+      "toolbarLabel": "Selected text actions",
+      "copy": "Copy",
+      "quote": "Quote"
     },
     "forward": {
       "title": "Forward message",
@@ -1594,6 +1605,24 @@
       "idLabel": "ID",
       "openAccount": "Account profile"
     },
+    "identityCard": {
+      "trigger": "View {{name}}’s card",
+      "mentionSender": "Mention {{name}}",
+      "myPersonalAssistant": "My personal assistant",
+      "ownerPersonalAssistant": "{{owner}}’s personal assistant",
+      "ownerPersonalAssistantSuffix": "’s personal assistant",
+      "managedByMe": "Managed by me",
+      "managedByOwner": "Managed by {{owner}}",
+      "managedByPrefix": "Managed by",
+      "managedBySuffix": "",
+      "agentRole": "Agent",
+      "disabledBadge": "Disabled",
+      "disabledNotice": "This assistant is disabled and not accepting new messages.",
+      "deletedBadge": "Deleted",
+      "unavailableNotice": "This contact is currently unavailable.",
+      "openingChat": "Opening…",
+      "workRecords": "Work records"
+    },
     "agentActivity": {
       "starting": "Starting",
       "trigger": "View {{name}}’s activity",
@@ -1620,6 +1649,10 @@
       "computer": "Node"
     },
     "messagePane": {
+      "mailInvalid": "The email link is invalid or has unsupported fields.",
+      "mailFailed": "Could not open a mail app. Check your default mail app or copy the address.",
+      "recipient": "Recipient",
+      "copyAddress": "Copy address",
       "accessErrorTitle": "Conversation unavailable",
       "accessErrorDismiss": "Dismiss notice",
       "detailLoadError": "Could not load this conversation. Check your connection and try again.",
@@ -1652,7 +1685,10 @@
         "retryDone": "Request completed",
         "interrupted": "Retry interrupted. Check the work record first to avoid repeating actions.",
         "retryFailed": "Retry request failed. Please try again.",
-        "detailsToggle": "Technical details",
+        "detailsToggle": "View error details",
+        "detailsTitle": "Error details",
+        "copy": "Copy error",
+        "noDetails": "No error details were returned.",
         "modelLabel": "Model",
         "turnLabel": "Turn",
         "more": "More actions"
@@ -1955,6 +1991,18 @@
       "invalidatedAgentDisabled": "Permission expired · Agent disabled",
       "invalidatedScopeRestricted": "Permission expired · Collaboration scope changed"
     },
+    "emoji": {
+      "buttonLabel": "Emoji & Stickers",
+      "pickerTitle": "Emoji & Stickers",
+      "searchPlaceholder": "Search emojis or stickers...",
+      "clearSearch": "Clear search",
+      "emptySearch": "No matching emojis found",
+      "recent": "Recently Used",
+      "categoryDaily": "Daily",
+      "categoryWork": "Work",
+      "tabInline": "Emojis",
+      "tabStickers": "Crewden Buddies"
+    },
     "slash": {
       "header": "Select a slash command or skill",
       "commands": "Commands",
@@ -2062,6 +2110,7 @@
     }
   },
   "tasks": {
+    "inlineTagLabel": "Task",
     "conversationPanel": {
       "heading": "Conversation tasks",
       "openAria": "Open conversation tasks",
@@ -2740,6 +2789,9 @@
       "startExercise": "I want to exercise three times a week. Help me make a beginner plan.",
       "findNextStep": "I keep putting a few things off. Help me figure out my next step."
     },
+    "replaceDraftDetail": "This will replace the draft in “{{title}}”, including any reply and attachments. Nothing will be sent.",
+    "replaceDraftAction": "Replace draft",
+    "draftChanged": "The draft changed. Review it and try again.",
     "replaceDraft": "Replace unsent content?",
     "return": "← Back to personal assistant",
     "create": "My personal assistant",

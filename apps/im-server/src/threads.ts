@@ -1,6 +1,6 @@
 import { paPrincipal } from './pa-principal.js';
 import type { DatabaseSync } from 'node:sqlite';
-import type { UnreadThreadSummary } from '@nano/product-contracts';
+import { formatStickerForAgent, type MessageSticker, type UnreadThreadSummary } from '@nano/product-contracts';
 import { all, fail, now, one } from './context.js';
 import { isOwnerInternalConversation } from './collaboration.js';
 import { isExternalPeerInboundMessage, resolveConversationExternalOwnerSourceId } from './notification-projector.js';
@@ -24,8 +24,9 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
     JOIN messages root ON root.id=m.thread_root_id JOIN conversations c ON c.id=m.conversation_id
     WHERE m.id=? AND c.type IN ('group','direct') AND c.external_source IS NULL`, messageId);
   if (!m) return;
-  const noticeKind = m.system_notice_json ? (JSON.parse(m.system_notice_json) as { kind?: unknown } | null)?.kind : undefined;
-  if (m.sender_type === 'system' || noticeKind === 'thread_unfollowed') return;
+  const notice = m.system_notice_json ? JSON.parse(m.system_notice_json) : null;
+  const task = m.sender_type === 'system' && notice?.kind === 'task_graph';
+  if ((m.sender_type === 'system' && !task) || notice?.kind === 'thread_unfollowed') return;
   const at = now();
   if (m.type === 'direct') {
     db.prepare(`INSERT OR IGNORE INTO thread_follows(conversation_id,root_message_id,user_id,following,followed_at)
@@ -33,14 +34,22 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
       m.conversation_id, m.thread_root_id, at, m.conversation_id,
     );
   } else {
-    const named = new Set<string>([m.sender_user_id]);
-    for (const match of m.content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) named.add(match[1]);
+    const named = new Set<string>(task ? notice.mentioned_user_ids : [m.sender_user_id]);
+    if (!task) for (const match of m.content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)) named.add(match[1]);
     const quoted = JSON.parse(m.reply_to_json ?? 'null')?.sender;
     if (quoted?.user_id) named.add(quoted.user_id);
     else if (quoted?.type==='user') named.add(quoted.id);
     else if (quoted?.type==='agent') {
       const user=one(db,'SELECT id FROM users WHERE username=?','agent:'+quoted.id);
       if(user)named.add(user.id);
+    }
+    const rawAnnotation = m.attachment_annotation_json ? JSON.parse(m.attachment_annotation_json) : null;
+    const annotationList = Array.isArray(rawAnnotation) ? rawAnnotation : rawAnnotation ? [rawAnnotation] : [];
+    for (const annotation of annotationList) {
+      if (typeof annotation?.attachment_message_id === 'string' && annotation.attachment_message_id) {
+        const host = one(db, 'SELECT sender_user_id FROM messages WHERE id=? AND conversation_id=?', annotation.attachment_message_id, m.conversation_id);
+        if (host?.sender_user_id) named.add(host.sender_user_id);
+      }
     }
     // A root author follows by default only once. Their explicit unfollow survives later replies
     // unless explicitly re-mentioned or quoted, which reactivates follow and records the trigger message.
@@ -80,10 +89,16 @@ function adjustUnread(db:DatabaseSync,cid:string,root:string,userId:string,delta
   db.prepare('UPDATE conversation_participants SET unread_count=max(0,unread_count+?) WHERE conversation_id=? AND user_id=?').run(delta,cid,userId);
 }
 
-/** Undo only outstanding deliveries of a discarded provisional topic bubble. */
+/** Undo outstanding deliveries and repair dangling read watermarks for a discarded provisional topic bubble. */
 export function discardThreadUnread(db:DatabaseSync,cid:string,root:string,id:string):void {
-  for(const row of all(db,'SELECT user_id FROM thread_deliveries WHERE message_id=? AND unread=1',id))
-    adjustUnread(db,cid,root,row.user_id,-1);
+  const row=one(db,'SELECT rowid FROM messages WHERE id=?',id);
+  const prevReply=row
+    ? one(db,'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id=? AND rowid<? ORDER BY rowid DESC LIMIT 1',cid,root,row.rowid)
+    : undefined;
+  db.prepare('UPDATE thread_follows SET last_read_message_id=? WHERE conversation_id=? AND root_message_id=? AND last_read_message_id=?')
+    .run(prevReply?.id??null,cid,root,id);
+  for(const r of all(db,'SELECT user_id FROM thread_deliveries WHERE message_id=? AND unread=1',id))
+    adjustUnread(db,cid,root,r.user_id,-1);
 }
 
 /** Clear any remaining unread deliveries for a thread when the user explicitly unfollows it. */
@@ -157,7 +172,7 @@ export function listUnreadThreads(
     db,
     `SELECT f.root_message_id, f.unread_count, root.created_at AS root_created_at,
         coalesce((SELECT max(r.created_at) FROM messages r WHERE r.thread_root_id=f.root_message_id
-          AND r.sender_type!='system'
+          AND (r.sender_type!='system' OR json_extract(r.system_notice_json,'$.kind')='task_graph')
           AND coalesce(json_extract(r.system_notice_json,'$.kind'),'')!='thread_unfollowed'), root.created_at) AS latest_reply_at
      FROM thread_follows f
      JOIN messages root ON root.id=f.root_message_id AND root.conversation_id=f.conversation_id
@@ -189,22 +204,48 @@ function excerpt(value: unknown, limit = EXCERPT_LIMIT): { text: string; truncat
   return text.length > limit ? { text: `${text.slice(0, limit - 1)}…`, truncated: true } : { text, truncated: false };
 }
 
+function threadTextOrSticker(content: unknown, stickerJson: unknown): string {
+  const raw = String(content ?? '').trim();
+  if (raw) return raw;
+  if (typeof stickerJson === 'string' && stickerJson) {
+    try { return formatStickerForAgent(JSON.parse(stickerJson) as MessageSticker); } catch { return ''; }
+  }
+  return '';
+}
+
 /** Root and bounded recent replies for first-sight or reactivated thread delivery. */
 export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId?: string): Record<string, unknown> {
   const message = one(db, 'SELECT thread_root_id, conversation_id, rowid FROM messages WHERE id=?', messageId);
   if (!message?.thread_root_id) return {};
-  const root = one(db, "SELECT coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", message.thread_root_id);
-  const rawEarlier = all(db, `SELECT m.id,coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content FROM messages m
+  const root = one(db, "SELECT coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS name,m.content,m.sticker_json FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", message.thread_root_id);
+  const rawEarlier = all(db, `SELECT m.id,CASE WHEN m.sender_type='system' THEN '系统' ELSE coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) END AS name,m.content,m.sticker_json,m.attachment_annotation_json FROM messages m
     JOIN users u ON u.id=m.sender_user_id WHERE m.conversation_id=? AND m.thread_root_id=? AND m.rowid<?
       AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed'
     ORDER BY m.rowid DESC LIMIT ?`,
     message.conversation_id, message.thread_root_id, message.rowid, EARLIER_REPLY_LIMIT + 1);
   const hasOlderReplies = rawEarlier.length > EARLIER_REPLY_LIMIT;
   const earlierRows = (hasOlderReplies ? rawEarlier.slice(0, EARLIER_REPLY_LIMIT) : rawEarlier).reverse();
-  const rootExcerpt = excerpt(root?.content);
+  const rootExcerpt = excerpt(threadTextOrSticker(root?.content, root?.sticker_json));
   let truncated = hasOlderReplies || rootExcerpt.truncated;
   const earlier = earlierRows.map(row => {
-    const item = excerpt(row.content);
+    let rawText = threadTextOrSticker(row.content, row.sticker_json).trim();
+    if (!rawText && typeof row.attachment_annotation_json === 'string') {
+      try {
+        const parsed = JSON.parse(row.attachment_annotation_json) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const items = parsed as Array<{ file_name?: string; comment?: string }>;
+          const first = items[0]!;
+          const summary = items
+            .map(item => (item.file_name ? `[${item.file_name}] ${item.comment ?? ''}` : String(item.comment ?? '')))
+            .filter(Boolean)
+            .join('; ');
+          rawText = summary || String(first.comment ?? '');
+        }
+      } catch {
+        // Ignore malformed legacy annotation JSON.
+      }
+    }
+    const item = excerpt(rawText);
     if (item.truncated) truncated = true;
     return { id: row.id, sender: row.name, represents: paPrincipal(db, message.conversation_id, row.id), excerpt: item.text };
   });
@@ -226,7 +267,7 @@ export function threadRelayMetadata(db: DatabaseSync, messageId: string, agentId
 export function listAgentFollowedThreads(db: DatabaseSync, agentUserId: string, conversationIds: readonly string[]) {
   if (!conversationIds.length) return [];
   const rows = all(db, `SELECT f.conversation_id, f.root_message_id, f.followed_at,
-      root.content AS root_content, root.created_at AS root_created_at,
+      root.content AS root_content, root.sticker_json AS root_sticker_json, root.created_at AS root_created_at,
       coalesce(nullif(root.sender_display_name,''), ru.display_name, root.sender_user_id) AS root_sender,
       (SELECT count(*) FROM messages r WHERE r.thread_root_id=f.root_message_id
         AND coalesce(json_extract(r.system_notice_json,'$.kind'),'')!='thread_unfollowed') AS reply_count,
@@ -244,7 +285,7 @@ export function listAgentFollowedThreads(db: DatabaseSync, agentUserId: string, 
     parent_target: String(row.conversation_id),
     root_message_id: String(row.root_message_id),
     root_sender: String(row.root_sender ?? ''),
-    root_excerpt: excerpt(row.root_content, 200).text,
+    root_excerpt: excerpt(threadTextOrSticker(row.root_content, row.root_sticker_json), 200).text,
     reply_count: Number(row.reply_count ?? 0),
     latest_at: String(row.latest_reply_at ?? row.root_created_at),
     followed_at: String(row.followed_at ?? row.root_created_at),

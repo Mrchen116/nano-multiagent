@@ -11,6 +11,7 @@ import {
   EMPTY_COMPOSER_SNAPSHOT,
   threadDraftKey,
 } from "../chat/components/composer-draft-store";
+import { appendTaskLinkToDraft } from "../chat/components/composer-task-links";
 import {
   CONVERSATION_TASK_INITIAL_COLLAPSED,
   groupConversationTasks,
@@ -130,7 +131,7 @@ export function ConversationTasksPanel({
     if (!selectedRef || editorTarget) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      if (document.querySelector(".chat-agent-activity, .tasks-more-dropdown")) return;
+      if (document.querySelector('[data-identity-card="true"], .tasks-more-dropdown')) return;
       setSelectedRef(null);
     };
     document.addEventListener("keydown", onKeyDown);
@@ -172,17 +173,21 @@ export function ConversationTasksPanel({
     const store = composerStoreFor(useAuthStore.getState().user?.id ?? null);
     const draftKey = threadRoot ? threadDraftKey(targetChatId, threadRoot) : targetChatId;
     const current = store.get(draftKey) ?? EMPTY_COMPOSER_SNAPSHOT;
-    const escapedTitle = node.title.replace(/([\\[\]])/g, "\\$1");
-    const reference = `[${t("tasks.taskReference")}: ${escapedTitle}](${taskGraphUrl(
-      detailGraph.graph_id,
-      node.container_id ?? node.id,
-      node.id,
-    )})`;
+    const label = node.title.trim() || t("tasks.taskReference");
+    const url = taskGraphUrl(detailGraph.graph_id, node.container_id ?? node.id, node.id);
+    const next = appendTaskLinkToDraft(
+      current.draft,
+      current.draftMentions,
+      current.draftTaskLinks ?? [],
+      { label, url, tagLabel: t("tasks.inlineTagLabel") },
+    );
     editComposerDraft(
       store,
       draftKey,
       {
-        draft: `${current.draft}${current.draft ? "\n\n" : ""}${reference}\n`,
+        draft: next.draft,
+        draftMentions: next.mentions,
+        draftTaskLinks: next.taskLinks,
       },
       targetChatId,
     );
@@ -194,7 +199,11 @@ export function ConversationTasksPanel({
       } else {
         if (mobile) onClose();
         window.requestAnimationFrame(() => {
-          document.querySelector<HTMLTextAreaElement>(".chat-pane-composer textarea")?.focus();
+          const el = document.querySelector<HTMLTextAreaElement>(".chat-pane-composer textarea");
+          if (el) {
+            el.focus();
+            el.setSelectionRange(next.cursor, next.cursor);
+          }
         });
       }
       return;

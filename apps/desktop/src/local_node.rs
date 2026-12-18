@@ -503,12 +503,7 @@ fn advance_managed_active_pointers_to_seed(
         }
     }
 
-    let connections_dir = paths.nano_install_root.join("connections");
-    let entries = match fs::read_dir(&connections_dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.to_string()),
-    };
+    let entries = paths.connection_entries().map_err(|e| e.to_string())?;
     for entry in entries {
         let connection = entry.map_err(|e| e.to_string())?.path();
         if !connection.is_dir() {
@@ -773,8 +768,7 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
     }
 
     let mut workers = Vec::new();
-    let connections_root = paths.nano_install_root.join("connections");
-    if let Ok(entries) = fs::read_dir(&connections_root) {
+    if let Ok(entries) = paths.connection_entries() {
         for entry in entries.flatten() {
             let conn_dir = entry.path();
             if !conn_dir.is_dir() || !conn_dir.join(".desktop-active.json").is_file() {
@@ -796,6 +790,10 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                     Some(crate::config::SOLO_STORAGE_KEY.to_string()),
                     Some(solo_origin),
                 )
+            } else if let Some(ws) = host_cfg.as_ref().and_then(|cfg| cfg.saved_workspaces.iter().find(|ws| {
+                crate::config::lan_id(&ws.storage_key).is_some() && sha256_hex(ws.storage_key.as_bytes())[..16] == slug
+            })) {
+                (Some(ws.storage_key.clone()), Some(ws.im_origin.clone()))
             } else {
                 let origin = read_origin_from_node_config(&cfg_raw)
                     .or_else(|| slug_to_origin.get(&slug).cloned());
@@ -1417,9 +1415,17 @@ pub fn run_local_admin_sync(
         return Err(format!("Invalid local-admin {subcommand:?} request"));
     }
     cmd.arg("--origin").arg(im_origin);
-    if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
+    cmd.env_remove("CREWDEN_LAN_IM_ID");
+    if let Some(id) = storage_key.and_then(crate::config::lan_id) {
+        cmd.arg("--config").arg(paths.connection_config_path(storage_key.unwrap())?);
+        cmd.env("CREWDEN_LAN_IM_ID", id);
+    } else if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
         cmd.arg("--config")
             .arg(paths.solo_connection_dir().join("config.yaml"));
+    } else if let Ok(config) = paths.connection_config_path(im_origin) {
+        if !config.starts_with(&paths.nano_install_root) {
+            cmd.arg("--config").arg(config);
+        }
     }
     if let Some(owner) = owner_id {
         if !owner.is_empty() {

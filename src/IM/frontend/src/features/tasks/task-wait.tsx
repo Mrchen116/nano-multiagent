@@ -1,22 +1,23 @@
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { Link, useInRouterContext } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useInRouterContext, useNavigate } from "react-router-dom";
+import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { useTranslation } from "../../i18n";
 import { useAuthStore } from "../auth/auth-store";
+import { createConversation } from "../chat/chat-api";
 import {
-  AgentActivityPopover,
-  type AgentActivityAnchor,
-} from "../chat/components/agent-activity-popover";
-import {
-  ActorProfilePopover,
-  type ActorProfileAnchor,
-} from "../chat/components/actor-profile-popover";
+  IdentityCardPopover,
+  resolveIdentitySubject,
+  type IdentityCardAnchor,
+} from "../chat/components/identity-card-popover";
+import { contactActor, listContacts, type Contact } from "../chat/contacts-api";
 import type { Actor } from "../chat/chat-types";
 import {
   Avatar,
   AvatarIdentities,
   actorAvatarId,
 } from "../chat/components/avatar";
+import { avatarDotForStatus, resolveAgentStatus, resolveContactStatus } from "../chat/agent-presence";
 import {
   getTaskRuntime,
   isTaskWaitKind,
@@ -259,37 +260,83 @@ export function TaskAssigneeInline({
   );
 }
 
+function TaskAssigneeRouterCard({
+  anchor,
+  contacts,
+  selfUserId,
+  onClose,
+}: {
+  anchor: IdentityCardAnchor;
+  contacts?: Contact[];
+  selfUserId?: string | null;
+  onClose(): void;
+}) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const soloState = useSoloWorkspaceState();
+  const handleMessage = useCallback(
+    async (contact: Contact) => {
+      const chat = await createConversation({
+        title: contact.display_name,
+        type: "direct",
+        participants: [contactActor(contact)],
+      });
+      await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+      navigate(`/chat/${chat.id}`);
+    },
+    [navigate, queryClient],
+  );
+  const subject = resolveIdentitySubject({
+    actor: anchor.actor,
+    contacts,
+    selfUserId,
+    teamDiscoveryEnabled: !soloState.isSoloPersonalOnly,
+    canStartDirectChat: true,
+  });
+  return (
+    <IdentityCardPopover
+      key={`${subject.kind}:${subject.id}`}
+      anchor={anchor}
+      subject={subject}
+      onMessage={handleMessage}
+      onClose={onClose}
+    />
+  );
+}
+
 /**
  * Interactive assignee chip for the task detail header: displays the person's or Agent's
- * avatar and name cleanly, and opens the Chat-consistent AgentActivityPopover on click
- * when assigned to an Agent so live status and Work stay one tap away without cluttering the page.
+ * avatar and name cleanly, and opens the unified IdentityCardPopover on click.
  */
 export function TaskAssigneePill({
   assignee,
   graphId,
   nodeId,
-  canConfigureAgent = false,
   canEdit = false,
   onAssignClick,
 }: {
   assignee?: TaskActor | null;
   graphId: string;
   nodeId: string;
-  canConfigureAgent?: boolean;
   canEdit?: boolean;
   onAssignClick?(): void;
 }) {
   const { t } = useTranslation();
   const inRouter = useInRouterContext();
   const selfUserId = useAuthStore(state => state.user?.id);
-  const [anchor, setAnchor] = useState<AgentActivityAnchor | null>(null);
-  const [humanAnchor, setHumanAnchor] = useState<ActorProfileAnchor | null>(null);
+  const [anchor, setAnchor] = useState<IdentityCardAnchor | null>(null);
   const isAgent = assignee?.type === "agent";
   const runtimeState = useTaskAgentRuntimeState(isAgent ? assignee.id : undefined, graphId, nodeId);
+  // Share the contacts query key with Chat so standalone /tasks views also resolve ownership, DM, and work_mode.
+  const contactsQuery = useQuery({
+    queryKey: ["contacts", selfUserId ?? null],
+    queryFn: ({ signal }) => listContacts("", undefined, signal),
+    enabled: Boolean(selfUserId),
+    staleTime: 30_000,
+  });
 
   useEffect(() => {
     setAnchor(null);
-    setHumanAnchor(null);
   }, [graphId, nodeId, assignee?.id]);
 
   const name = actorName(assignee);
@@ -304,77 +351,83 @@ export function TaskAssigneePill({
   }
 
   const actor = toIdentityActor(assignee, name);
+  const agentContact = isAgent
+    ? contactsQuery.data?.find(c => c.kind === "agent" && c.agent_id === assignee.id)
+    : undefined;
+  const agentDisplayStatus = isAgent
+    ? agentContact
+      ? resolveContactStatus(agentContact)
+      : runtimeState === "offline"
+        ? resolveAgentStatus({ node_status: "offline", health: null })
+        : runtimeState === "running" || runtimeState === "idle"
+          ? resolveAgentStatus({ node_status: "online", health: null })
+          : null
+    : null;
+  const avatarStatus = agentDisplayStatus ? avatarDotForStatus(agentDisplayStatus) : null;
+  const showRunningTag =
+    isAgent &&
+    runtimeState === "running" &&
+    agentDisplayStatus !== "disabled" &&
+    agentDisplayStatus !== "stopping" &&
+    agentDisplayStatus !== "deleted";
 
-  if (!isAgent) {
-    return (
-      <AvatarIdentities actors={[actor]} source="names">
-        <button
-          type="button"
-          className="tasks-assignee-pill tasks-assignee-pill--agent"
-          aria-label={t("chat.actorCard.trigger", { name })}
-          aria-expanded={Boolean(humanAnchor)}
-          title={t("chat.actorCard.trigger", { name })}
-          onClick={event => {
-            const element = event.currentTarget;
-            setHumanAnchor(current =>
-              current
-                ? null
-                : {
-                    type: "user",
-                    id: assignee.id,
-                    userId: assignee.user_id,
-                    name,
-                    avatarVersion: assignee.avatar_version,
-                    isSelf: Boolean(selfUserId && assignee.id === selfUserId),
-                    element,
-                  },
-            );
-          }}
-        >
-          <Avatar id={actorAvatarId(actor)} size={20} />
-          <span>{name}</span>
-        </button>
-        {humanAnchor && <ActorProfilePopover anchor={humanAnchor} onClose={() => setHumanAnchor(null)} />}
-      </AvatarIdentities>
-    );
-  }
-
-  const avatarStatus =
-    runtimeState === "running"
-      ? "running"
-      : runtimeState === "idle"
-        ? "online"
-        : runtimeState === "offline"
-          ? "offline"
-          : null;
+  const fallbackSubject = !inRouter && anchor
+    ? resolveIdentitySubject({
+        actor: anchor.actor,
+        contacts: contactsQuery.data,
+        selfUserId,
+        teamDiscoveryEnabled: true,
+        canStartDirectChat: false,
+      })
+    : null;
 
   return (
     <AvatarIdentities actors={[actor]} source="names">
       <button
         type="button"
         className="tasks-assignee-pill tasks-assignee-pill--agent"
-        aria-label={t("chat.agentActivity.trigger", { name })}
+        aria-label={t("chat.identityCard.trigger", { name })}
+        aria-haspopup="dialog"
         aria-expanded={Boolean(anchor)}
-        title={t("chat.agentActivity.trigger", { name })}
+        title={t("chat.identityCard.trigger", { name })}
         onClick={event => {
           const element = event.currentTarget;
-          setAnchor(current => (current ? null : { agentId: assignee.id, name, element }));
+          setAnchor(current =>
+            current
+              ? null
+              : {
+                  actor,
+                  element,
+                  fallbackRuntimeState: isAgent ? runtimeState : undefined,
+                },
+          );
         }}
       >
         <Avatar id={actorAvatarId(actor)} size={20} status={avatarStatus} />
         <span>{name}</span>
-        {runtimeState === "running" && (
+        {agentDisplayStatus === "disabled" && (
+          <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>
+        )}
+        {showRunningTag && (
           <span className="tasks-assignee-live-tag">{t("tasks.runtime.running")}</span>
         )}
       </button>
-      {anchor && inRouter && (
-        <AgentActivityPopover
-          anchor={anchor}
-          canConfigure={canConfigureAgent}
-          fallbackRuntimeState={runtimeState}
-          onClose={() => setAnchor(null)}
-        />
-      )}
+      {anchor &&
+        (inRouter ? (
+          <TaskAssigneeRouterCard
+            anchor={anchor}
+            contacts={contactsQuery.data}
+            selfUserId={selfUserId}
+            onClose={() => setAnchor(null)}
+          />
+        ) : fallbackSubject ? (
+          <IdentityCardPopover
+            key={`${fallbackSubject.kind}:${fallbackSubject.id}`}
+            anchor={anchor}
+            subject={fallbackSubject}
+            onClose={() => setAnchor(null)}
+          />
+        ) : null)}
     </AvatarIdentities>
   );
 }

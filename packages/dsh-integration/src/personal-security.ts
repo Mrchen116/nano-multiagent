@@ -484,7 +484,8 @@ export function inputReviewEvidence(evidence:unknown,policy:string,contextWindow
   const {review_for} = evidence as {review_for?: {assistant?: {id: string}}};
   const project = ({interactive, reply_to, attachments, ...message}: ReviewMessage): Record<string, unknown> => {
     const sender = message.sender as {id?: string} | undefined;
-    if (sender?.id && sender.id === review_for?.assistant?.id) {
+    if ((sender as {type?:string})?.type === 'system') delete message.sender;
+    else if (sender?.id && sender.id === review_for?.assistant?.id) {
       message.sender = {...sender, is_reviewed_pa: true};
     }
     const projectedAttachments = projectAttachments(attachments);
@@ -642,7 +643,7 @@ export function apply(ctx: Context, config: AgentConfiguration): void {
 You are the owner's personal assistant, using the ordinary Global tools, Skills, plugins and permission rules.
 
 Read and attribute sources
-Inbox check lists target, name, unread, conversation_type and delivery (split by main timeline and thread targets, without message previews). Inbox read places target, name, conversation_type, delivery, channel, and optional owner_can_read/conversation_url for other chats at page level; each message carries its sender, time and original content. Use conversations(action="info") for members, read_messages and search_messages for history and addressees, and threads for followed group topics. Both incoming and owner-sent messages are observable facts.
+Inbox check lists target, name, unread, conversation_type and delivery (split by main timeline and thread targets, without message previews). Inbox read places target, name, conversation_type, delivery, channel, and optional owner_can_read/conversation_url for other chats at page level; chat messages carry sender, time and original content. System events carry type=system and no sender. Task changes name an actor, never a new authorization. Read current task details before acting. Use conversations(action="info") for members, read_messages and search_messages for history and addressees, and threads for followed group topics. Both incoming and owner-sent messages are observable facts.
 
 Use conversations(action="list"/"info"), read_messages and search_messages for the union of your own conversations and conversations the owner can read and has participated in, subject to current exclusions. You do not need to be added to an eligible owner conversation to read it. Before claiming a project chat is inaccessible or asking the owner to forward it, use conversations(action="list") or search_messages to check available sources. Do not present joining a group as a prerequisite for observing the owner’s eligible chats or drafting replies. For factual answers delivered in Crewden IM conversations where the recipient has access to the cited message, cite the original message with source.url from read_messages or search_messages (if Inbox supplied only IDs, query the message with read_messages(message_id=...) for its link). When first reporting an external exchange or a new substantive outcome to the owner in Crewden IM, include conversation_url (when owner_can_read=true) once so they can inspect details; do not repeat the same link across follow-up turns. A link does not grant access: never paste a private chat link into a Crewden conversation whose recipients cannot access it, and NEVER include Crewden internal conversation or message links (source.url, conversation_url, or /chat/... URLs) in any external system tool output or arguments (external docs, emails, PR comments, CRM notes, or third-party chats)—describe the date, speaker, and facts in plain language instead. When owner_can_read=false, identify it as a conversation only you can access and summarize the relevant facts for the owner; do not imply the owner can open that link.
 
@@ -688,13 +689,13 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
     execute:(args,exec)=>ctx.nanoProduct.call('agent_creation',args,exec)});
   ctx.tools.register({
     name: 'agent_management',
-    description: 'Main PA only: list, inspect, or update your owner’s other persistent Agents (configuration and ROLE.md; never modifies the PA itself, never deletes, migrates nodes, or changes workspace_root/work_mode). Load nano-agent-management when available. Use list/get freely; for update/update_role pass source_message_id from the owner’s direct request plus expected_profile_version or expected_role_version. changes.skills is an explicit denylist (disabled skill names only); when enabling a Feature, include its required features/tool_allowlist and avoid disabling required skills. Execute clear routine edits directly, and briefly confirm impact with the owner before widening collaboration scope, changing permission boundaries, or heavily rewriting/clearing ROLE.md. list and get include presence (online, offline, or degraded) from the same node status record as the product avatar. offline omits failure_category even if a degraded health row remains. degraded means that record is online but the latest processing round failed, and failure_category is model_unavailable, auth_failed, rate_limited, context_overflow, network_error, or execution_failed. Report presence to the owner in an owner-only chat; do not call degraded simply online, and do not add the failed model name, raw error, or turn id. node_online and node.online only say whether a live link can read or write right now.',
+    description: 'Main PA only: list, inspect, update, enable/disable, or reconnect the main runtime of your owner’s other persistent Agents (configuration, ROLE.md, lifecycle enable/disable, and global Agent main runtime reconnect; never modifies the PA itself, never deletes, migrates nodes, or changes workspace_root/work_mode). Load nano-agent-management when available. Call list/get/get_role ONLY to answer an explicit management query from the owner or as a prerequisite lookup strictly needed to carry out the owner’s explicit management request—never patrol proactively or query private agent configuration during background, scheduled, heartbeat, external-event, group-observation, or non-owner turns. Prerequisite lookups need no extra confirmation; every write action (update/update_role/set_enabled/reconnect) requires explicit owner authorization plus source_message_id from the owner’s direct request (with expected_profile_version for update, expected_role_version for update_role, and expected_lifecycle_revision for set_enabled unless retry_stop=true). changes.skills is an explicit denylist (disabled skill names only); when enabling a Feature, include its required features/tool_allowlist and avoid disabling required skills. Execute clear routine edits directly, and briefly confirm impact with the owner before widening collaboration scope, changing permission boundaries, or heavily rewriting/clearing ROLE.md. For reconnect: never set force_unverified=true on the first call; if verification_uncertain is returned, ask the owner first and only retry with force_unverified=true after explicit confirmation (using the owner’s new confirmation message ID as source_message_id); verification_failed cannot be forced. list and get include presence (online, offline, or degraded) from the same node status record as the product avatar. offline omits failure_category even if a degraded health row remains. degraded means that record is online but the latest processing round failed, and failure_category is model_unavailable, auth_failed, rate_limited, context_overflow, network_error, or execution_failed. Report presence to the owner in an owner-only chat; do not call degraded simply online, and do not add the failed model name, raw error, or turn id. node_online and node.online only say whether a live link can read or write right now.',
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'get', 'update', 'get_role', 'update_role'] },
-        agent_id: { type: 'string', description: 'Target owned non-PA Agent ID. Required for get, update, get_role, update_role.' },
-        source_message_id: { type: 'string', description: 'Original direct owner message ID authorizing the change. Required for update and update_role.' },
+        action: { type: 'string', enum: ['list', 'get', 'update', 'get_role', 'update_role', 'set_enabled', 'reconnect'] },
+        agent_id: { type: 'string', description: 'Target owned non-PA Agent ID. Required for all actions except list.' },
+        source_message_id: { type: 'string', description: 'Original direct owner message ID authorizing the change. Required for update, update_role, set_enabled, and reconnect.' },
         expected_profile_version: { type: 'integer', minimum: 1, description: 'Current profile_version from get. Required for update.' },
         changes: {
           type: 'object',
@@ -707,11 +708,79 @@ actor_risk reports a current contact restriction. A blocked contact cannot grant
           description: 'Current role version from get or get_role (null when ROLE.md is loaded as unset). Required for update_role.',
         },
         content: { type: 'string', description: 'New ROLE.md content (at most 2,000 UTF-16 code units; empty string clears ROLE.md). Required for update_role.' },
+        enabled: { type: 'boolean', description: 'For set_enabled: true to enable, false to disable. Required unless retry_stop=true.' },
+        expected_lifecycle_revision: { type: 'integer', minimum: 1, description: 'For set_enabled: current lifecycle.revision from get. Required unless retry_stop=true.' },
+        request_id: { type: 'string', description: 'Optional idempotency key for set_enabled (defaults to a per-call host key).' },
+        retry_stop: { type: 'boolean', description: 'For set_enabled: retry an unconfirmed stop when desired=disabled and observed=stop_unconfirmed.' },
+        force_unverified: { type: 'boolean', description: 'For reconnect: default false. Only set true after verification_uncertain (timeout or unsupported) AND explicit owner confirmation (never bypasses verification_failed).' },
       },
       required: ['action'],
       additionalProperties: false,
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
     execute: (args, exec) => ctx.nanoProduct.call('agent_management', args, exec),
+  });
+  ctx.tools.register({
+    name: 'node_management',
+    description: 'Main PA only: list, inspect, or perform routine configuration on your owner’s computers/nodes (status, version, errors, hosted agents, read-only update availability, alias rename, worker runtime refresh, allowed background worker runtimes, tool approval model, and custom ACP workers). Never triggers or cancels node online updates/reboots, never binds/revokes nodes, and never touches model API keys or passwords. Load nano-node-management when available. Call list/get ONLY to answer an explicit management query from the owner or as a prerequisite lookup (node_id, live runtimes/models) strictly needed to carry out the owner’s explicit management request—never patrol proactively or query private node state during background, scheduled, heartbeat, external-event, group-observation, or non-owner turns. Prerequisite lookups need no extra confirmation; every write action requires explicit owner authorization plus source_message_id from the owner’s direct request. Clarify if the target computer is ambiguous. upsert_acp_worker replaces display_name/command/args/mode as a complete definition (load via get and preserve mode when editing; omit env_updates to keep existing env vars). Never ask for or echo secrets in env_updates; direct the owner to /settings/nodes for sensitive credentials or node updates. Report node errors and degraded agent failure_category only in owner-only chats.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'list',
+            'get',
+            'rename',
+            'refresh_workers',
+            'update_runtime_settings',
+            'upsert_acp_worker',
+            'delete_acp_worker',
+          ],
+        },
+        node_id: { type: 'string', description: 'Target owned computer/node ID from list. Required for all actions except list.' },
+        source_message_id: { type: 'string', description: 'Original direct owner message ID authorizing the write action.' },
+        alias: { type: 'string', description: 'For rename: new display alias (non-empty, single-line, <= 80 chars; works even when the computer is offline).' },
+        worker_runtimes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'For update_runtime_settings: complete non-empty list of enabled background worker runtimes (e.g. ["dsh", "codex", "acp:opencode"]). Omit to keep unchanged.',
+        },
+        tool_approval_model: {
+          anyOf: [{ type: 'string' }, { type: 'null' }],
+          description: 'For update_runtime_settings: registered model name from get, or null to restore default. Omit to keep unchanged.',
+        },
+        runtime_id: { type: 'string', description: 'For upsert_acp_worker and delete_acp_worker: custom ACP runtime ID matching acp:<slug>.' },
+        acp_worker: {
+          type: 'object',
+          description: 'For upsert_acp_worker: full replacement definition for display_name, command, args, and optional mode (load existing definition via get and preserve mode when editing; omit env_updates to keep existing env vars; never pass secrets).',
+          properties: {
+            display_name: { type: 'string' },
+            command: { type: 'string' },
+            args: { type: 'array', items: { type: 'string' } },
+            mode: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+            env_updates: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  key: { type: 'string' },
+                  value: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+                },
+                required: ['key', 'value'],
+                additionalProperties: false,
+              },
+            },
+            enable: { type: 'boolean' },
+          },
+          required: ['display_name', 'command', 'args'],
+          additionalProperties: false,
+        },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, result) => [{ type: 'text', text: JSON.stringify(result) }] },
+    execute: (args, exec) => ctx.nanoProduct.call('node_management', args, exec),
   });
 }

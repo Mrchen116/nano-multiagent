@@ -43,10 +43,9 @@ export function apply(ctx) {
   registerNoopTaskContext(client);
   let snapshotTasks: any[] = [];
   client.rpc.handle('product.task_execution.snapshot', async () => ({
-    kind: snapshotTasks.some(t => t.status === 'doing' && t.unwoken_doing) ? 'continue' : 'quiescent',
+    kind: 'quiescent',
     tasks: snapshotTasks,
   }));
-  client.rpc.handle('product.task_execution.ack', () => ({ ok: true }));
   await client.rpc.request('initialize', {
     protocol: 1,
     ownerTimezone: 'Asia/Shanghai',

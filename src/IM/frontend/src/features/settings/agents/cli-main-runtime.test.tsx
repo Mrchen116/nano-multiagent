@@ -1,3 +1,4 @@
+import { runtimeRecoveryReason } from "./runtime-verification";
 import * as configApi from "./im-agent-config-api";
 import * as desktop from "../../../desktop/desktop-api";
 import { setDesktopBootContextForTest } from "../../../desktop/desktop-context";
@@ -170,6 +171,14 @@ describe("cli main runtime frontend UX", () => {
     expect(screen.getByTestId("trajectory-unsupported-state")).toHaveTextContent("Codex");
     fireEvent.click(screen.getByRole("button", { name: "返回工作记录" }));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps known switch and reset failures actionable without echoing unknown codes", () => {
+    expect(runtimeRecoveryReason("agent_disabled")).toContain("先启用");
+    expect(runtimeRecoveryReason("cli_runtime_unready")).toContain("安装和登录");
+    expect(runtimeRecoveryReason("connection_failed")).toContain("引擎连接失败");
+    expect(runtimeRecoveryReason("recovery_failed")).toContain("重置当前会话");
+    expect(runtimeRecoveryReason("private detail")).not.toContain("private detail");
   });
 
   it.each([

@@ -6,7 +6,7 @@ import {scheduleActions} from './runtime-rpc-schedule.js';
 import {approvalView, catalog, createProfile, nodeInfo, profile, settings, settingsRead, summaries, updateProfile} from './im-control-catalog.js';
 
 export {channelHttp, channelForm, wechatInput, type CreateAgentChannelInput, type UpdateAgentChannelInput, type WeChatChannelSetupInput, type WeChatChannelSetupResponse} from './im-channel-http.js';
-export {type WireAgentConfig, type ConfigurationDisplay} from './im-control-catalog.js';
+export {type WireAgentConfig, type ConfigurationDisplay, type WireLiveModels} from './im-control-catalog.js';
 const text = z.string();
 const strings = z.array(text);
 const rpc = nodeCommands;
@@ -45,7 +45,7 @@ const empty = z.object({});
 const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
 export const controlHttp = {
   verifyRuntime:imJsonOperation(`${node}/runtime-verification`,'POST',rpc['node.runtime.verify'].result,rpc['node.runtime.verify'].input),
-  reconnect:imJsonOperation(`${agent}/reconnect`,'POST',rpc['agent.runtime.reconnect'].result,rpc['agent.runtime.reconnect'].input.pick({runtime_verification:true})),
+  restart:imJsonOperation(`${agent}/restart`,'POST',rpc['agent.runtime.restart'].result,z.strictObject({})),
   creationNodes:{...creationNodes, request() {
     return creationNodes.request({query:{include:'creation_capabilities'}});
   }},
@@ -63,8 +63,9 @@ export const controlHttp = {
   }},
   configure:imJsonOperation(`${agent}/config`,'PATCH',profile,updateProfile),
   create:imJsonOperation(`${node}/agents`,'POST',profile,createProfile),
-  settings:{...settingsOperation, request(agentId:string, savedOnly:boolean) {
-    return settingsOperation.request({params:{agent_id:agentId},query:savedOnly ? {view:"saved"} : undefined});
+  settings:{...settingsOperation, request(agentId:string, view?:boolean | 'saved' | 'models') {
+    const resolved = view === true ? 'saved' : view === false || view === undefined ? undefined : view;
+    return settingsOperation.request({params:{agent_id:agentId},query:resolved ? {view:resolved} : undefined});
   }},
   nodeApproval:{...approvalOperation, request(nodeId:string, workspaceRoot:string) {
     return approvalOperation.request({params:{node_id:nodeId},query:{workspace_root:workspaceRoot}});

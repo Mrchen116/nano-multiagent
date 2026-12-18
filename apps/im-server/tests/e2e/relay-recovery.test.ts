@@ -145,11 +145,12 @@ it.each([['turn_end','socket'],['message_sent','socket'],['message_sent','http']
   let seq = 0;
   const append = async (type: string, payload: object) => {
     seq++;
-    const batch = {from_seq:seq,events:[{seq,type,payload,event_id:'work-'+seq,root_agent_id:'global',session_id:'main',
+    const batch = {from_seq:seq,events:[{seq,type,payload,event_id:type==='retry_summary'?'main:retry:7':'work-'+seq,root_agent_id:'global',session_id:'main',
       observed_at:new Date().toISOString(),...(seq > 1 ? {turn_id:'1'} : {})}]};
     if(transport==='http'){
       for(let i=0;i<2;i++){
-        const ack = await f.http('POST','/im/v1/gateway/work-sync/journals/handling/events',batch,g.runtime);
+        const ack = await f.http('POST','/im/v1/gateway/work-sync/journals/handling/events',batch,g.runtime,
+          {'x-work-produced-seq':String(seq),'x-work-processing-pending':'false'});
         expect(ack.body).toMatchObject({through_seq:seq});
       }
       return;
@@ -179,8 +180,26 @@ it.each([['turn_end','socket'],['message_sent','socket'],['message_sent','http']
   await read('other', true);
   await read(chat, false);
   expect((await history()).agent_handling).toBe('accepted');
+  const retry={segment_id:'7',retry_count:100000,reason:'connection',started_ms:Date.now()-120000,last_retry_ms:Date.now()};
+  const report=(revision:number)=>g.frames.send('node.work.progress',{node_id:g.node,agent_id:'global',request_id:'progress-'+revision,
+    progress:{session_id:'main',turn_id:'1',native_turn:1,revision,phase:'retrying',since_ms:retry.started_ms,retry}});
+  if (transport==='http') {
+    expect(await report(1)).toMatchObject({type:'ack'});
+    expect((await history()).agent_wait).toBeUndefined();
+  }
   await read(chat, true);
   expect((await history()).agent_handling).toBe('thinking');
+  if (transport==='http') {
+    const get=async()=> (await f.http('GET','/im/v1/agents/global/work',undefined,f.tokens.alice)).body;
+    expect((await history()).agent_wait).toMatchObject({kind:'retrying',session_id:'main',turn_id:'1',reason:'connection'});
+    expect((await get()).progress).toMatchObject({retry,stop_target:{segment_id:'7',native_turn:1}});
+    await append('retry_summary',{...retry,ended_ms:Date.now(),outcome:'recovered'});
+    expect(await report(2)).toMatchObject({type:'ack'});
+    expect((await history()).agent_wait).toBeUndefined();
+    const view=await get();
+    expect(view.progress).toBeUndefined();
+    expect(view.turns[0].items.filter((i:any)=>i.kind==='retry_summary')).toMatchObject([{payload:{retry_count:100000}}]);
+  }
   if (finish === 'message_sent') {
     const reply = await g.frames.send('agent.message', {node_id:g.node, to:'conversation:'+chat,
       from_session_id:'global|tool_call:reply', text:'Itinerary'});

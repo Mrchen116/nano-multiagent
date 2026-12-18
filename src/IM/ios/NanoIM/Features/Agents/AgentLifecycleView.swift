@@ -30,6 +30,9 @@ final class AgentLifecycleStore {
     private(set) var actionError: String?
     private(set) var readFailed = false
     var confirmDisable = false
+    var confirmRestart = false
+    private(set) var restarting = false
+    private(set) var restartMessage: String?
     private var requestGeneration = 0
     private var refreshing = false
 
@@ -43,8 +46,47 @@ final class AgentLifecycleStore {
         actionError = nil
         readFailed = false
         confirmDisable = false
+        clearRestart()
         refreshing = false
         requestGeneration += 1
+    }
+
+    private func clearRestart() {
+        confirmRestart = false
+        restarting = false
+        restartMessage = nil
+    }
+
+    func canRestart(online: Bool) -> Bool {
+        online && !restarting && !busy && !readFailed && state?.desired == "enabled" && state?.observed == "enabled"
+    }
+
+    func restart(client: IMClient, agentID: String, canManage: Bool, online: Bool) async {
+        guard canManage, self.agentID == agentID, canRestart(online: online) else { return }
+        let revision = state?.revision
+        restarting = true
+        restartMessage = L("正在重启助手…", "Restarting assistant…")
+        let failure = L("未能重启助手。", "Could not restart the assistant. ")
+        let message: String
+        do {
+            let result: RuntimeRestartReply = try await client.send(agentPath(agentID) + "/restart", body: [String: JSONValue](), timeout: 50)
+            if result.ok {
+                message = result.resumed == true
+                    ? L("助手已重启，已提交继续处理未完成工作的请求。", "Assistant restarted. Requested continuation of unfinished work.")
+                    : L("助手已重启，没有需要继续处理的工作。", "Assistant restarted. No work to resume.")
+            } else if result.message == "resume_failed" {
+                message = L("工作已中断，尚未确认能否继续。请先查看工作记录，避免重复操作。", "Work interrupted. Continuation not confirmed. Check work records before retrying.")
+            } else {
+                message = failure + runtimeRecoveryReason(result.message)
+            }
+        } catch let error as APIError where error.status < 500 {
+            message = failure + runtimeRecoveryReason(error.code)
+        } catch {
+            message = L("尚未确认重启结果，请先查看工作记录，避免重复重启。", "Restart not confirmed. Check work records before trying again.")
+        }
+        guard self.agentID == agentID, state?.revision == revision, restarting else { return }
+        restarting = false
+        restartMessage = message
     }
 
     func action(online: Bool) -> AgentLifecycleAction? {
@@ -93,8 +135,9 @@ final class AgentLifecycleStore {
     func applyBroadcast(_ snapshot: AgentLifecycleSnapshot, expectedAgentID: String) {
         guard snapshot.agent_id == expectedAgentID else { return }
         if agentID != expectedAgentID { bind(agentID: expectedAgentID) }
-        if let current = state, snapshot.revision < current.revision { return }
+        if let current = state, snapshot.isOlderThan(current) { return }
         requestGeneration += 1
+        if state?.revision != snapshot.revision { clearRestart() }
         state = snapshot
         readFailed = false
         error = nil
@@ -112,8 +155,9 @@ final class AgentLifecycleStore {
         do {
             let value: AgentLifecycleSnapshot = try await client.get(path)
             guard !Task.isCancelled, generation == requestGeneration, self.agentID == agentID else { return }
-            if let current = state, value.revision < current.revision { return }
+            if let current = state, value.isOlderThan(current) { return }
             if let current = state, value.revision > current.revision { actionError = nil }
+            if state?.revision != value.revision { clearRestart() }
             state = value
             readFailed = false
             error = nil
@@ -129,6 +173,7 @@ final class AgentLifecycleStore {
         bind(agentID: agentID)
         guard canManage, !busy, !readFailed, let state, state.action == action else { return }
         busy = true
+        clearRestart()
         pendingAction = action
         requestGeneration += 1
         actionError = nil
@@ -155,14 +200,15 @@ final class AgentLifecycleStore {
                 }
             }
             guard !Task.isCancelled, self.agentID == agentID else { return }
-            self.state = result
+            let winning = (self.state.map { result.isOlderThan($0) ? $0 : result }) ?? result
+            self.state = winning
             self.readFailed = false
             self.error = nil
-            if result.action != .disable { confirmDisable = false }
+            if winning.action != .disable { confirmDisable = false }
             NotificationCenter.default.post(
                 name: .crewdenAgentLifecycleChanged,
                 object: client,
-                userInfo: [AgentLifecycleNotificationKey.snapshot: result]
+                userInfo: [AgentLifecycleNotificationKey.snapshot: winning]
             )
         } catch {
             if !Task.isCancelled, self.agentID == agentID {
@@ -192,6 +238,26 @@ struct AgentLifecycleSnapshot: Decodable, Sendable {
 
     var desiredContract: AgentLifecycleDesiredContract? { AgentLifecycleDesiredContract(rawValue: desired) }
     var observedContract: AgentLifecycleObservedContract? { AgentLifecycleObservedContract(rawValue: observed) }
+
+    var lifecycleFlags: (disabled: Bool, stopping: Bool) {
+        deriveAgentLifecycleFlags(
+            desired: desired,
+            observed: observed,
+            revision: revision,
+            appliedRevision: applied_revision
+        )
+    }
+
+    func isOlderThan(_ current: AgentLifecycleSnapshot) -> Bool {
+        if revision != current.revision { return revision < current.revision }
+        if applied_revision != current.applied_revision { return applied_revision < current.applied_revision }
+        return !lifecycleFlags.disabled && current.lifecycleFlags.disabled
+    }
+
+    static func decode(from value: JSONValue) -> AgentLifecycleSnapshot? {
+        guard case .object = value, let data = try? JSONEncoder().encode(value) else { return nil }
+        return try? JSONDecoder().decode(AgentLifecycleSnapshot.self, from: data)
+    }
 
     var canEnable: Bool {
         guard let d = desiredContract, let o = observedContract else { return false }
@@ -241,35 +307,91 @@ struct AgentLifecycleChange: Encodable, Sendable {
     let expected_revision: Int
 }
 
+enum AgentLifecycleChatNoticePresentation {
+    struct Content: Equatable {
+        let title: String
+        let body: String?
+    }
+
+    static func content(agentName: String, isDeleted: Bool, state: AgentLifecycleSnapshot?) -> Content? {
+        if isDeleted {
+            return Content(title: "\(agentName) · \(L("Agent 已删除", "Agent deleted"))", body: nil)
+        }
+        guard let state, state.desired == "disabled" else { return nil }
+        let flags = state.lifecycleFlags
+        if flags.disabled {
+            return Content(
+                title: "\(agentName) · \(L("已停用", "Disabled"))",
+                body: L("新消息会保留，但该 Agent 不会处理。", "New messages are kept, but this Agent will not process them.")
+            )
+        }
+        return Content(
+            title: "\(agentName) · \(L("正在停用", "Stopping"))",
+            body: L("新消息会保留，但该 Agent 暂不处理。", "New messages are kept, but this Agent will not process them while stopping.")
+        )
+    }
+}
+
 struct AgentLifecycleChatNotice: View {
     let client: IMClient
     let agent: ActorRef
     @Environment(\.scenePhase) private var phase
     @State private var state: AgentLifecycleSnapshot?
     var body: some View {
+        let content = AgentLifecycleChatNoticePresentation.content(
+            agentName: agent.display_name ?? agent.id,
+            isDeleted: agent.is_deleted == true,
+            state: state
+        )
         VStack(spacing: 0) {
-            if agent.is_deleted == true {
-                Text("\(agent.display_name ?? agent.id) · \(L("Agent 已删除", "Agent deleted"))")
-                    .font(.caption.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
-            } else if state?.desired == "disabled" {
+            if let content {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(agent.display_name ?? agent.id) · \(L("已停用", "Disabled"))").font(.caption.weight(.semibold))
-                    Text(L("新消息会保留，但该 Agent 不会处理。", "New messages are kept, but this Agent will not process them.")).font(.caption)
+                    Text(content.title).font(.caption.weight(.semibold))
+                    if let body = content.body {
+                        Text(body).font(.caption)
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(10).background(.bar)
             }
         }.task(id: "\(agent.id)-\(phase == .active)-\(agent.is_deleted == true)") {
             guard phase == .active, agent.is_deleted != true else { return }
             repeat {
-                if let current: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") { state = current }
+                if let fetched: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
+                    if state.map({ !fetched.isOlderThan($0) }) ?? true { state = fetched }
+                }
                 try? await Task.sleep(for: .seconds(3))
             } while !Task.isCancelled
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard agent.is_deleted != true,
+                  note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  data["agent_id"].stringValue == agent.id,
+                  data["desired"].stringValue != nil else { return }
+            if let snapshot = AgentLifecycleSnapshot.decode(from: data) {
+                if let current = state, snapshot.isOlderThan(current) { return }
+                state = snapshot
+            } else {
+                Task {
+                    if let fetched: AgentLifecycleSnapshot = try? await client.get(agentPath(agent.id) + "/lifecycle") {
+                        if state.map({ !fetched.isOlderThan($0) }) ?? true { state = fetched }
+                    }
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
+            guard agent.is_deleted != true,
+                  note.object as? IMClient === client,
+                  let snapshot = note.agentLifecycleSnapshot,
+                  snapshot.agent_id == agent.id else { return }
+            if let current = state, snapshot.isOlderThan(current) { return }
+            state = snapshot
         }
     }
 }
 
 enum AgentLifecycleBrakeStyle { case header, toolbar }
 
-/// Direct brake button shared by the Overview hero action row and the Work navigation toolbar.
+/// Overview and Work share the management menu and the direct enable action.
 struct AgentLifecycleBrakeButton: View {
     let store: AgentLifecycleStore
     let client: IMClient
@@ -278,66 +400,93 @@ struct AgentLifecycleBrakeButton: View {
     let online: Bool
     var displayName: String? = nil
     var style: AgentLifecycleBrakeStyle = .header
+    var supportsRestart = false
 
     var body: some View {
         let action = store.action(online: online)
         let disabled = store.busy || store.readFailed || action == nil
-        let isDestructive = action == .disable || action == .retry
-        let isEnable = action == .enable
-        let label = store.shortLabel(online: online)
-        let symbol = store.symbolName(online: online)
-
-        Button {
-            store.triggerPrimary(client: client, agentID: agentID, canManage: canManage, online: online)
-        } label: {
-            switch style {
-            case .header:
-                HStack(spacing: 6) {
-                    if !store.busy {
-                        Image(systemName: symbol)
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    Text(label)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
+        if supportsRestart && action == .disable && !store.busy && canManage {
+            Menu {
+                Button {
+                    store.confirmRestart = true
+                } label: {
+                    Label(L("重启助手", "Restart assistant"), systemImage: "arrow.clockwise")
                 }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 46)
+                .disabled(!store.canRestart(online: online))
+                .accessibilityIdentifier("agent-restart")
+                Button(role: .destructive) {
+                    store.confirmDisable = true
+                } label: {
+                    Label(L("停用助手", "Disable assistant"), systemImage: "power")
+                }
+            } label: {
+                actionLabel(manage: true)
+            }
+            .disabled(disabled)
+            .accessibilityLabel(L("管理", "Manage"))
+            .accessibilityIdentifier("agent-manage")
+        } else {
+            Button {
+                store.triggerPrimary(client: client, agentID: agentID, canManage: canManage, online: online)
+            } label: {
+                actionLabel(manage: false)
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.55 : 1)
+            .accessibilityLabel(store.accessibilityLabel(online: online, displayName: displayName))
+        }
+    }
+
+    @ViewBuilder private func actionLabel(manage: Bool) -> some View {
+        let action = store.action(online: online)
+        let isDestructive = !manage && (action == .disable || action == .retry)
+        let isEnable = action == .enable || manage
+        let label = manage ? L("管理", "Manage") : store.shortLabel(online: online)
+        let symbol = manage ? "chevron.down" : store.symbolName(online: online)
+        switch style {
+        case .header:
+            HStack(spacing: 6) {
+                if !store.busy {
+                    Image(systemName: symbol)
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(label)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 46)
+            .foregroundStyle(
+                isDestructive ? Color(red: 0.64, green: 0.20, blue: 0.20)
+                    : isEnable ? NanoTheme.accent
+                    : NanoTheme.muted
+            )
+            .background(
+                isDestructive ? Color(red: 1.0, green: 0.96, blue: 0.95)
+                    : isEnable ? NanoTheme.softAccent
+                    : NanoTheme.surface,
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        isDestructive ? Color(red: 0.92, green: 0.78, blue: 0.77)
+                            : isEnable ? NanoTheme.accent.opacity(0.32)
+                            : NanoTheme.border,
+                        lineWidth: 1
+                    )
+            }
+        case .toolbar:
+            Label(label, systemImage: symbol)
+                .labelStyle(.titleAndIcon)
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(
                     isDestructive ? Color(red: 0.64, green: 0.20, blue: 0.20)
                         : isEnable ? NanoTheme.accent
                         : NanoTheme.muted
                 )
-                .background(
-                    isDestructive ? Color(red: 1.0, green: 0.96, blue: 0.95)
-                        : isEnable ? NanoTheme.softAccent
-                        : NanoTheme.surface,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            isDestructive ? Color(red: 0.92, green: 0.78, blue: 0.77)
-                                : isEnable ? NanoTheme.accent.opacity(0.32)
-                                : NanoTheme.border,
-                            lineWidth: 1
-                        )
-                }
-            case .toolbar:
-                Label(label, systemImage: symbol)
-                    .labelStyle(.titleAndIcon)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(
-                        isDestructive ? Color(red: 0.64, green: 0.20, blue: 0.20)
-                            : isEnable ? NanoTheme.accent
-                            : NanoTheme.muted
-                    )
-            }
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.55 : 1)
-        .accessibilityLabel(store.accessibilityLabel(online: online, displayName: displayName))
     }
 }
 
@@ -356,6 +505,7 @@ struct AgentLifecycleFeedbackBanner: View {
         let activeError = store.actionError ?? store.error
         let visible = (showDisabled && (showDisabledPill || !compactBanner))
             || detail != nil
+            || store.restartMessage != nil
             || activeError != nil
             || store.readFailed
 
@@ -364,7 +514,7 @@ struct AgentLifecycleFeedbackBanner: View {
                 if showDisabled {
                     if showDisabledPill {
                         HStack(spacing: 6) {
-                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .warm)
+                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
                             Text(L("重新启用后可以接收新工作，旧任务继续暂停。", "Re-enabling allows new work. Previous tasks stay paused."))
                                 .font(.caption)
                                 .foregroundStyle(NanoTheme.muted)
@@ -376,7 +526,10 @@ struct AgentLifecycleFeedbackBanner: View {
                     }
                 }
                 if let detail {
-                    Text(detail).font(.caption).foregroundStyle(NanoTheme.muted)
+                    CrewdenStatusPill(text: detail, tone: .warm)
+                }
+                if let message = store.restartMessage {
+                    Text(message).font(.footnote).foregroundStyle(NanoTheme.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 if let activeError {
                     Text(activeError).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
@@ -424,6 +577,18 @@ private struct AgentLifecycleSyncModifier: ViewModifier {
                 guard enabled, note.object as? IMClient === client, let snapshot = note.agentLifecycleSnapshot else { return }
                 store.applyBroadcast(snapshot, expectedAgentID: agentID)
             }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard enabled,
+                      note.object as? IMClient === client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      data["agent_id"].stringValue == agentID,
+                      data["desired"].stringValue != nil else { return }
+                if let snapshot = AgentLifecycleSnapshot.decode(from: data) {
+                    store.applyBroadcast(snapshot, expectedAgentID: agentID)
+                } else {
+                    Task { await store.refresh(client: client, agentID: agentID) }
+                }
+            }
     }
 }
 
@@ -433,6 +598,7 @@ private struct AgentLifecycleDialogModifier: ViewModifier {
     let agentID: String
     let canManage: Bool
     let displayName: String?
+    let online: Bool
 
     private var title: String {
         if let displayName, !displayName.isEmpty {
@@ -443,6 +609,17 @@ private struct AgentLifecycleDialogModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .confirmationDialog(L("重启助手？", "Restart assistant?"), isPresented: $store.confirmRestart, titleVisibility: .visible) {
+                Button(L("确认重启", "Confirm restart")) {
+                    Task { await store.restart(client: client, agentID: agentID, canManage: canManage, online: online) }
+                }
+                .disabled(!store.canRestart(online: online) || !canManage)
+                .accessibilityIdentifier("agent-confirm-restart")
+                Button(L("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(L("当前处理会中断。助手将重新启动，并尝试继续未完成的工作。聊天记录、记忆和工作文件都会保留。",
+                       "This will interrupt current work. The assistant will restart and try to resume unfinished work. Chat history, memories and work files will be kept."))
+            }
             .confirmationDialog(title, isPresented: $store.confirmDisable, titleVisibility: .visible) {
                 Button(L("确认停用", "Confirm disable"), role: .destructive) {
                     Task { await store.change(.disable, client: client, agentID: agentID, canManage: canManage) }
@@ -459,9 +636,9 @@ extension View {
         modifier(AgentLifecycleSyncModifier(store: store, client: client, agentID: agentID, enabled: enabled))
     }
 
-    /// Present the native disable confirmation dialog at page level instead of inside toolbar buttons.
-    func agentLifecycleDialog(store: AgentLifecycleStore, client: IMClient, agentID: String, canManage: Bool, displayName: String?) -> some View {
-        modifier(AgentLifecycleDialogModifier(store: store, client: client, agentID: agentID, canManage: canManage, displayName: displayName))
+    /// Present confirmations at page level so toolbar actions can use them.
+    func agentLifecycleDialog(store: AgentLifecycleStore, client: IMClient, agentID: String, canManage: Bool, displayName: String?, online: Bool) -> some View {
+        modifier(AgentLifecycleDialogModifier(store: store, client: client, agentID: agentID, canManage: canManage, displayName: displayName, online: online))
     }
 }
 
@@ -525,7 +702,7 @@ struct AgentLifecycleControls: View {
             }
         }
         .agentLifecycleSync(store: store, client: client, agentID: agentID, enabled: true)
-        .agentLifecycleDialog(store: store, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? deletionName)
+        .agentLifecycleDialog(store: store, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? deletionName, online: online)
     }
 }
 

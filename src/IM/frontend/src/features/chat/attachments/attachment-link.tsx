@@ -1,14 +1,20 @@
+import { CancelIcon, DownloadActions, useDesktopDownload } from "./desktop-download";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
+import { baseNameFromPath, classifyArtifactKind } from "../artifacts/artifact-types";
 import { protectedResourceUrl } from "../components/message-image";
+import { parseProtectedAttachmentParams } from "./attachment-preview";
 
-/** Download member-protected bytes through authFetch, never via a tokenized URL. */
+/** Download member-protected bytes through authFetch, or open previewable links in the Artifact Panel. */
 export function AttachmentLink({
   href,
   children,
   fileName,
+  messageId,
+  forceDownload = false,
   className = "chat-attachment-name",
   wrapperClassName = "chat-attachment-link-wrap",
   title,
@@ -17,17 +23,27 @@ export function AttachmentLink({
   href: string;
   children: ReactNode;
   fileName?: string;
+  messageId?: string;
+  forceDownload?: boolean;
   className?: string;
   wrapperClassName?: string;
   title?: string;
   ariaLabel?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const self = useAuthStore(s => s.accessToken ? s.user?.id : undefined);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   const url = protectedResourceUrl(href);
+  const inferredName = fileName ?? (typeof children === "string" && children.trim() ? children.trim() : baseNameFromPath(href));
+  const previewableInWorkspace =
+    !forceDownload &&
+    Boolean(artifactWorkspace) &&
+    Boolean(url) &&
+    classifyArtifactKind(inferredName, null) !== "unsupported";
+  const desktop = useDesktopDownload(url, inferredName || "attachment", self);
   useEffect(() => {
     const cancel = () => request.current?.abort();
     window.addEventListener("im:conversation-invalidated", cancel);
@@ -38,6 +54,7 @@ export function AttachmentLink({
   }
   async function download() {
     if (!self || !url || busy) return;
+    if (desktop.start) return desktop.start();
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setFailed(false);
     try {
@@ -53,11 +70,46 @@ export function AttachmentLink({
     } catch { if (!controller.signal.aborted) setFailed(true); }
     finally { setBusy(false); }
   }
+  if (!previewableInWorkspace && (desktop.file || desktop.failed)) {
+    return <span className={wrapperClassName}>
+      {!ariaLabel && children}
+      <DownloadActions download={desktop} />
+    </span>;
+  }
+  const cancelLabel = desktop.busy ? desktop.label : undefined;
+  const card = className === "chat-attachment-card-action";
   return (
-    <span className={wrapperClassName} data-busy={busy ? "true" : undefined}>
-      <button type="button" className={className} disabled={!self || busy} title={title} aria-label={ariaLabel} onClick={() => void download()}>
-        {children}
+    <span className={wrapperClassName} data-busy={busy || desktop.busy ? "true" : undefined}>
+      <button
+        type="button"
+        className={className}
+        disabled={!self || busy || (!previewableInWorkspace && desktop.cancelling)}
+        title={previewableInWorkspace ? title : (cancelLabel ?? title)}
+        aria-label={previewableInWorkspace ? ariaLabel : (cancelLabel ?? ariaLabel)}
+        onClick={() => {
+          if (previewableInWorkspace && artifactWorkspace) {
+            const params = parseProtectedAttachmentParams(href);
+            artifactWorkspace.openArtifact({
+              kind: "im_attachment",
+              href,
+              fileName: inferredName,
+              contentType: null,
+              conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+              ...(messageId ? { messageId } : {}),
+            });
+            return;
+          }
+          if (desktop.cancel) {
+            void desktop.cancel();
+            return;
+          }
+          void download();
+        }}
+      >
+        {(previewableInWorkspace || !desktop.busy || card) && children}
+        {!previewableInWorkspace && desktop.busy && <><CancelIcon />{desktop.progressText}</>}
       </button>
+      {desktop.cancelled && className !== "chat-message-video-fallback-dl" && <span role="status">{i18n.language.startsWith("zh") ? "已取消" : "Cancelled"}</span>}
       {failed && <span className="chat-attachment-link-error" role="alert">{t("chat.messagePane.attachmentNetwork")}</span>}
     </span>
   );

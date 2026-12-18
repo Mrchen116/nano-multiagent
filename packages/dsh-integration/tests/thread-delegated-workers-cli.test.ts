@@ -37,7 +37,7 @@ const fileMode = isFile ? (statSync(mcpArg).mode & 0o777) : null;
 const mcpConfig = isFile ? JSON.parse(readFileSync(mcpArg, 'utf8')) : JSON.parse(mcpArg);
 const threadServer = mcpConfig.mcpServers?.['nano-thread'];
 
-async function runThreadMcp() {
+async function runThreadMcp(handback) {
   const child = spawn(threadServer.command, threadServer.args, {
     env: { ...process.env, ...threadServer.env },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -58,7 +58,8 @@ async function runThreadMcp() {
     await call(1, 'initialize', { protocolVersion: '2025-03-26' });
     const listRes = await call(2, 'tools/list');
     const replyRes = await call(3, 'tools/call', { name: 'thread_reply', arguments: { text: 'Trying group reply' } });
-    return { listed: (listRes.result?.tools ?? []).map(t => t.name).sort(), replyRes: replyRes.result };
+    const back = handback && await call(4, 'tools/call', {name:'thread_handback',arguments:{status:'done',summary:'Delivered',worth_remembering:'none'}});
+    return { back, listed: (listRes.result?.tools ?? []).map(t => t.name).sort(), replyRes: replyRes.result };
   } finally {
     child.kill('SIGTERM');
   }
@@ -74,9 +75,9 @@ async function runThreadMcp() {
       continue;
     }
     if (msg.type === 'user') {
-      const mcpResult = await runThreadMcp();
+      const mcpResult = await runThreadMcp(JSON.stringify(msg).includes('Follow-up after main'));
       writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({
-        argv,
+        argv, cliSessionId,
         isFile,
         fileMode,
         mcpServers: Object.keys(mcpConfig.mcpServers ?? {}),
@@ -96,8 +97,16 @@ async function runThreadMcp() {
         `export const name = 'cli-thread-fixture';
 export const inject = ['llm'];
 export function apply(ctx) {
-  let dispatched = false;
+  let dispatched = false, resumed = false;
   ctx.on('llm/stream', async function* (o) {
+    const restore = JSON.stringify(o.messages).match(/rebind:(worker-[a-f0-9]+)/);
+    if (restore && !resumed) {
+      resumed = true;
+      yield {type:'block-end', index:0, block:{type:'tool-call',id:'rebind-cli', name:'delegate_worker',
+        arguments:JSON.stringify({action:'send', worker_id:restore[1], thread_target:'c_grp:m_root',message:'New decision'})}};
+      yield {type:'finish',reason:{kind:'tool-calls'}};
+      return;
+    }
     if (o.sessionId === 'root-cli-thread' && !dispatched) {
       dispatched = true;
       yield {
@@ -128,9 +137,12 @@ export function apply(ctx) {
       client = new RuntimeClient({ home: runtimeHome, cwd: runtimeHome, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
       registerNoopTaskHosts(client);
       let boundWorkerId = '';
+      let returned = false;
+      let rebound = '';
       client.rpc.handle('product.call', async (req: any) => {
         if (req.method === 'thread_delegation.bind') {
-          boundWorkerId = String(req.args.worker_id);
+          if (req.args.rebind) rebound = String(req.args.worker_id);
+          else boundWorkerId = String(req.args.worker_id);
           return {
             ok: true,
             worker_id: boundWorkerId,
@@ -140,6 +152,10 @@ export function apply(ctx) {
             conversation_name: 'Eng Group',
             conversation_type: 'group',
           };
+        }
+        if (req.method === 'worker.thread.handback') {
+          returned = true;
+          return { ok:true, released:true, short_thread_target:'c_grp:m_root' };
         }
         if (req.method === 'send_message.context') {
           return { target: req.args.target, sender: { type: 'agent', agent_id: 'g-1' }, recipient: { kind: 'group' }, channel: 'web' };
@@ -197,6 +213,10 @@ export function apply(ctx) {
       expect(cap.mcpResult.replyRes.isError).toBe(true);
       expect(JSON.stringify(cap.mcpResult.replyRes.content)).toContain('manual_required');
 
+      const workerFile = join(runtimeHome, 'storages/nano_local_workers/workers', boundWorkerId + '.json');
+      await vi.waitFor(async () => {
+        expect(JSON.parse(await readFile(workerFile, 'utf8')).record.state).toBe('completed');
+      }, { timeout: 5000 });
       // Main-timeline session.cancel keeps the delegated thread worker intact so turn 2 still delivers!
       await client.rpc.request('session.cancel', { sessionId: 'root-cli-thread', stoppedAt: new Date().toISOString() });
       const turn2 = await client.rpc.request('worker.thread.deliver', {
@@ -209,6 +229,29 @@ export function apply(ctx) {
         text: '[Thread message] Follow-up after main /stop',
       });
       expect(turn2.delivered).toBe(true);
+      await vi.waitFor(async () => {
+        const after = JSON.parse(await readFile(capturePath, 'utf8'));
+        expect(after.mcpResult.back).toBeTruthy();
+        expect(returned, JSON.stringify(after.mcpResult.back)).toBe(true);
+      }, {timeout:5000});
+      await vi.waitFor(async () => {
+        const store = JSON.parse(await readFile(workerFile, 'utf8'));
+        expect(store.record.state).toBe('completed');
+        expect(store.record.delegatedThreadTarget).toBeUndefined();
+      }, { timeout:5000 });
+      const text = 'rebind:' + boundWorkerId;
+      await client.rpc.request('session.submit', {
+        sessionId:binding.sessionId, inputId:'in-cli-2', mode:'followup', content:[{type:'text',text}],
+        source:{kind:'human',channel:'web',actorId:'owner-1',messageId:'m2',directHumanText:text},
+      });
+      await vi.waitFor(async () => {
+        expect(rebound).toBe(boundWorkerId);
+        const next = JSON.parse(await readFile(capturePath, 'utf8'));
+        expect(next.argv).toContain('--resume');
+        expect(next.cliSessionId).toBe(cap.cliSessionId);
+        expect(next.mcpServers).toEqual(['nano-thread']);
+        expect(JSON.stringify(next.mcpResult.replyRes.content)).toContain('manual_required');
+      }, { timeout:6000 });
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-cli-thread' }).catch(e => String(e)) as any;
       const summary = obs?.events?.filter((e: any) => !['system/message', 'user/message', 'request/header'].includes(e.type)).map((e: any) => ({ type: e.type, data: e.data }));

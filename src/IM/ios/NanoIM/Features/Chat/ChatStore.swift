@@ -22,6 +22,7 @@ final class ChatStore {
         let conversationID: String
         let rootMessageID: String
         var fallbackDraft: String? = nil
+        var fallbackTaskReference: TaskReferencePayload? = nil
     }
 
     var conversations: [Conversation] = []
@@ -39,7 +40,11 @@ final class ChatStore {
     /// Conversations with a known incomplete local window: older history needs the network.
     var olderNeedsNetwork: Set<String> = []
     var drafts: [String: String] = [:]
+    var draftTaskLinks: [String: [DraftTaskLink]] = [:]
+    var draftEmojis: [String: [DraftEmoji]] = [:]
     var threadDrafts: [String: String] = [:]
+    var threadDraftTaskLinks: [String: [DraftTaskLink]] = [:]
+    var threadDraftEmojis: [String: [DraftEmoji]] = [:]
     private(set) var replies: [String: ChatReply] = [:]
     var messageLocation: ChatMessageLocation?
     struct CachedMessagePreview: Equatable {
@@ -109,6 +114,7 @@ final class ChatStore {
                         thread_root_message_id: nil,
                         sender: nil,
                         content_excerpt: nil,
+                        sticker: nil,
                         created_at: nil,
                         attachments: nil,
                         is_interactive: nil
@@ -124,6 +130,11 @@ final class ChatStore {
     var attachments: [String: [ChatAttachment]] = [:]
     var draftPhotos: [String: [DraftPhoto]] = [:]
     var uploadDrafts: [String: [AttachmentUpload]] = [:]
+    /// In-memory per-thread draft assets keyed by `"\(conversationID)::\(rootMessageID)"` so leaving/re-entering a thread preserves attachments & quotes without altering SQLite schema.
+    var threadDraftPhotos: [String: [DraftPhoto]] = [:]
+    var threadUploadedFiles: [String: [ChatAttachment]] = [:]
+    var threadUploadDrafts: [String: [AttachmentUpload]] = [:]
+    var threadReplies: [String: ChatReply] = [:]
     let localMediaImages = LocalMediaImageStore()
     /// Ordered local optimistic/failed outbox covering both main chat and thread scopes.
     var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
@@ -165,9 +176,12 @@ final class ChatStore {
         let text: String
     }
     var composeRequest: ComposeRequest?
+    // A wait is valid only for the live selection. Never restore it from the offline timeline.
+    private(set) var currentWait: (messageID: String, wait: ChatAgentWait, received: Date)?
     var selectedID: String? {
         didSet {
             if let oldValue, oldValue != selectedID {
+                currentWait = nil
                 cancelThreadRefresh()
                 interactionDrafts.leave(oldValue)
             }
@@ -179,6 +193,7 @@ final class ChatStore {
     /// Connection phase: how the correction is going.
     var connection: ConnectionState = .starting {
         didSet {
+            if connection != .online { currentWait = nil }
             continuity.updateTransport(connection, now: continuityTiming.now())
             scheduleContinuityDeadline()
         }
@@ -195,9 +210,9 @@ final class ChatStore {
     var pendingCount = 0
     var lastFullAt: String?
     var storage: ChatStorageState = .opening
-    // Replacing the shared business notice also retires the old preference retry. A late
-    // successful Pin must never clear a newer draft/storage/Mute failure with the same text.
-    var listError: String? { didSet { failedPreference = nil } }
+    // Replacing the shared business notice also retires the old preference/read-all retry. A late
+    // successful action must never clear a newer draft/storage/Mute failure with the same text.
+    var listError: String? { didSet { failedPreference = nil; failedReadAllID = nil } }
     private struct PreferenceOperation {
         let id: String
         let key: String
@@ -205,6 +220,7 @@ final class ChatStore {
         var scope: String { "\(id):\(key)" }
     }
     @ObservationIgnored private var failedPreference: PreferenceOperation?
+    @ObservationIgnored private var failedReadAllID: String?
     @ObservationIgnored private var preferenceOwners: [String: UUID] = [:]
     var banner: ChatBanner?
     var checkingAccess: Set<String> = []
@@ -217,6 +233,14 @@ final class ChatStore {
     /// An authoritative discard retires reads, not unrelated frozen send ownership.
     private var discardReadRevision = UUID()
     @ObservationIgnored private var threadAccessGeneration = UUID()
+    private struct CachedThreadMemoryEntry {
+        var window: CachedThreadWindow
+        let cleanupRevision: Int
+        let accessGeneration: UUID
+    }
+    @ObservationIgnored private var recentThreadWindows: [String: CachedThreadMemoryEntry] = [:]
+    @ObservationIgnored private var recentThreadOrder: [String] = []
+    private static let recentThreadMemoryLimit = 16
     @ObservationIgnored private var readSequence: UInt64 = 0
     @ObservationIgnored private var latestReadResult: [ChatReadScope: UInt64] = [:]
 
@@ -352,6 +376,7 @@ final class ChatStore {
             return
         }
         guard acceptReadResult(scope, request: request) else { return }
+        if case .timeline(let id) = scope, id == selectedID { currentWait = nil }
         // Protocol/local correction failures also belong to the read, not to a failed send or
         // pin operation. Their no-cache state must finish without diagnosing a network fault.
         // Known authority refusals are handled by the caller before reaching this adapter.
@@ -426,7 +451,10 @@ final class ChatStore {
     func bind(storage next: ChatStorageState, seed: ChatBootstrapSeed? = nil) {
         let previous = repository
         storage = next
-        if previous !== repository { projectionRevision = UUID() }
+        if previous !== repository {
+            projectionRevision = UUID()
+            evictAllThreadCache()
+        }
         guard case .ready = next else {
             if case .degraded = next { scheduleAttemptRestore() }
             return
@@ -480,9 +508,24 @@ final class ChatStore {
     private func applySeed(_ seed: ChatBootstrapSeed) {
         conversations = normalizingDeletedActors(seed.conversations)
         for chat in seed.conversations { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
+        let readOnlyIDs = Set(seed.conversations.filter { $0.can_write == false || $0.dissolved_at != nil }.map(\.id))
         for (id, body) in seed.drafts where !dirtyDraftIDs.contains(id) && (drafts[id] == nil || drafts[id]?.isEmpty == true) {
-            drafts[id] = body
+            if readOnlyIDs.contains(id) {
+                if !body.isEmpty || seed.replies[id] != nil {
+                    replies[id] = nil
+                    setDraft(id, "", taskLinks: [])
+                }
+                continue
+            }
+            let decodedLinks = ComposerTaskLink.decodeStoredDraft(body, origin: client.baseURL)
+            let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
+            drafts[id] = hydrated.text
+            draftTaskLinks[id] = hydrated.links.isEmpty ? nil : hydrated.links
+            draftEmojis[id] = hydrated.emojis.isEmpty ? nil : hydrated.emojis
             replies[id] = seed.replies[id]
+        }
+        for id in readOnlyIDs {
+            clearReadOnlyDrafts(for: id)
         }
         pendingCount = seed.pendingCount
         lastFullAt = seed.connection.lastFullAt
@@ -632,22 +675,58 @@ final class ChatStore {
     }
     func adoptCompose(_ target: String, text: String) {
         cancelDraftPhotoUploads(for: target)
-        setDraft(target, text); attachments[target] = []; draftPhotos[target] = []; uploadDrafts[target] = []
+        setDraft(target, text, taskLinks: []); attachments[target] = []; draftPhotos[target] = []; uploadDrafts[target] = []
         composeRequest = ComposeRequest(target: target, text: text)
+    }
+
+    /// Returns the Markdown-serialized draft string persisted in local storage for `id`.
+    func serializedDraftForStorage(_ id: String) -> String {
+        let text = drafts[id] ?? ""
+        let links = draftTaskLinks[id] ?? []
+        let emojis = draftEmojis[id] ?? []
+        let materialized = ComposerInlineEmoji.serializeForWire(text, links: links, emojis: emojis)
+        return ComposerTaskLink.markdownStorageText(materialized.text, links: materialized.links)
+    }
+
+    /// Returns a readable single-line draft preview (materializing WYSIWYG emojis to tokens while preserving task-link stripping).
+    func draftPreviewText(_ id: String) -> String? {
+        guard let text = drafts[id] else { return nil }
+        return ComposerInlineEmoji.plainText(text, emojis: draftEmojis[id] ?? [], taskLinks: draftTaskLinks[id] ?? [])
     }
 
     /// Composer edits land in memory only; the flush points below persist the newest text.
     func setReply(_ id: String, _ reply: ChatReply?) {
         guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
         replies[id] = reply
-        setDraft(id, drafts[id] ?? "")
+        setDraft(id, drafts[id] ?? "", taskLinks: draftTaskLinks[id] ?? [], emojis: draftEmojis[id] ?? [])
     }
 
-    func setDraft(_ id: String, _ text: String) {
+    func setDraft(_ id: String, _ text: String, taskLinks: [DraftTaskLink]? = nil, emojis: [DraftEmoji]? = nil) {
+        let previousText = drafts[id] ?? ""
+        let existingLinks = draftTaskLinks[id] ?? []
+        let existingEmojis = draftEmojis[id] ?? []
+        let nextLinks: [DraftTaskLink]
+        if let explicit = taskLinks {
+            nextLinks = ComposerTaskLink.resolve(text, links: explicit)
+        } else if text.isEmpty {
+            nextLinks = []
+        } else {
+            nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
+        }
+        let nextEmojis: [DraftEmoji]
+        if let explicit = emojis {
+            nextEmojis = ComposerInlineEmoji.resolve(text, emojis: explicit, taskLinks: nextLinks)
+        } else if text.isEmpty {
+            nextEmojis = []
+        } else {
+            nextEmojis = ComposerInlineEmoji.reconcile(previousText: previousText, nextText: text, emojis: existingEmojis, nextTaskLinks: nextLinks)
+        }
         drafts[id] = text
+        draftTaskLinks[id] = nextLinks.isEmpty ? nil : nextLinks
+        draftEmojis[id] = nextEmojis.isEmpty ? nil : nextEmojis
         // One serial writer keeps "last text wins": a fire-and-forget task per keystroke could
         // commit an older snapshot after a newer one.
-        queuedDrafts[id] = text
+        queuedDrafts[id] = serializedDraftForStorage(id)
         dirtyDraftIDs.insert(id)
         guard draftFlush == nil else { return }
         let token = epoch
@@ -685,10 +764,10 @@ final class ChatStore {
                 do {
                     guard self.repository === repository else { throw ChatRepositoryError.databaseUnavailable("storage changed before draft flush") }
                     try await write(repository, id, body, frozenReplies[id])
-                    if self.drafts[id] == body, self.queuedDrafts[id] == nil { self.dirtyDraftIDs.remove(id) }
+                    if self.serializedDraftForStorage(id) == body, self.queuedDrafts[id] == nil { self.dirtyDraftIDs.remove(id) }
                 } catch {
                     guard owner == self.sendEpoch else { return }
-                    if self.drafts[id] == body, self.queuedDrafts[id] == nil { self.queuedDrafts[id] = body }
+                    if self.serializedDraftForStorage(id) == body, self.queuedDrafts[id] == nil { self.queuedDrafts[id] = body }
                     failure = error.localizedDescription
                 }
             }
@@ -702,7 +781,16 @@ final class ChatStore {
         await task.value
     }
 
+    var lanAddressDraft = ""
+    private(set) var connectionRevision = 0
+
+    func restartConnection() {
+        stop()
+        connectionRevision += 1
+    }
+
     func stop() {
+        currentWait = nil
         cancelThreadRefresh()
         invalidateMessagePreviews()
         inflightMessagePreviewKeys.removeAll()
@@ -740,15 +828,16 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; threadDrafts = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; draftEmojis = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; threadDraftEmojis = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
+        threadDraftPhotos = [:]; threadUploadedFiles = [:]; threadUploadDrafts = [:]; threadReplies = [:]
         optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
         conversations = []
-        inspectedConversation = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
+        inspectedConversation = nil; openThreadRoot = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
         interactionPending = [:]; interactionSending = []; sending = []
         discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
         pendingThreadTarget = nil; notifiedDedupeKeys = []
-        listPhase = .loadingFirst; connection = .starting; pendingCount = 0; lastFullAt = nil; listError = nil
+        listPhase = .loadingFirst; connection = .starting; pendingCount = 0; lastFullAt = nil; listError = nil; failedReadAllID = nil
         cursor = nil; needsList = false; dirtyChats = []
         errors = [:]; preferenceOwners = [:]; agentContacts = [:]
         continuity = ChatConnectionContinuity()
@@ -756,20 +845,121 @@ final class ChatStore {
         cancelContinuityDeadline()
         executionCleanupRevisions = [:]; knownDeletedActorIDs = []; readingPositions = [:]; pendingReadingPositions = [:]; restoreReadingPositions = [:]
         taskCardsRevision = 0
+        evictAllThreadCache()
     }
 
     func isThreadMessageDiscarded(_ id: String) -> Bool { discarded.contains(id) }
 
     func threadCleanupRevision(_ conversationID: String) -> Int { executionCleanupRevisions[conversationID] ?? 0 }
 
-    func cachedThreadReplies(conversationID: String, rootID: String) async -> [CachedThreadReply] {
-        guard !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID), !discarded.contains(rootID),
-              let request = try? await readRequest(), let repository = request.repository else { return [] }
+    private func isEligibleForThreadCache(_ conversationID: String) -> Bool {
+        let chat = (inspectedConversation?.id == conversationID ? inspectedConversation : conversations.first { $0.id == conversationID })
+        guard let chat else { return false }
+        let isMember = chat.is_member ?? chat.participant_ids.contains(user.id)
+        return isMember && chat.dissolved_at == nil && chat.is_observer != true
+    }
+
+    private func threadCacheKey(_ conversationID: String, _ rootID: String) -> String {
+        "\(conversationID)::\(rootID)"
+    }
+
+    private func storeInMemoryThreadWindow(_ window: CachedThreadWindow, conversationID: String, rootID: String, cleanupRevision: Int, generation: UUID) {
+        guard !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID),
+              cleanupRevision == threadCleanupRevision(conversationID),
+              generation == threadAccessGeneration,
+              let cleaned = window.filteringDiscarded(discarded), !cleaned.isEmpty else { return }
+        let key = threadCacheKey(conversationID, rootID)
+        recentThreadWindows[key] = CachedThreadMemoryEntry(window: cleaned, cleanupRevision: cleanupRevision, accessGeneration: generation)
+        recentThreadOrder.removeAll { $0 == key }
+        recentThreadOrder.append(key)
+        while recentThreadOrder.count > Self.recentThreadMemoryLimit {
+            let oldest = recentThreadOrder.removeFirst()
+            recentThreadWindows.removeValue(forKey: oldest)
+        }
+    }
+
+    private func evictThreadCache(conversationID: String) {
+        let prefix = "\(conversationID)::"
+        recentThreadWindows = recentThreadWindows.filter { !$0.key.hasPrefix(prefix) }
+        recentThreadOrder.removeAll { $0.hasPrefix(prefix) }
+    }
+
+    private func evictThreadCache(conversationID: String, rootID: String) {
+        let key = threadCacheKey(conversationID, rootID)
+        recentThreadWindows.removeValue(forKey: key)
+        recentThreadOrder.removeAll { $0 == key }
+    }
+
+    private func evictAllThreadCache() {
+        recentThreadWindows.removeAll()
+        recentThreadOrder.removeAll()
+    }
+
+    private func pruneIneligibleThreadCaches(for chats: [Conversation]) {
+        for chat in chats {
+            let isMember = chat.is_member ?? chat.participant_ids.contains(user.id)
+            if !isMember || chat.dissolved_at != nil || chat.is_observer == true {
+                evictThreadCache(conversationID: chat.id)
+            }
+        }
+    }
+
+    private func removeDiscardedMessageFromThreadCache(conversationID: String?, messageID: String) {
+        for key in Array(recentThreadWindows.keys) {
+            if let conversationID, !key.hasPrefix("\(conversationID)::") { continue }
+            guard let entry = recentThreadWindows[key] else { continue }
+            if entry.window.root?.id == messageID || key.hasSuffix("::\(messageID)") {
+                recentThreadWindows.removeValue(forKey: key)
+                recentThreadOrder.removeAll { $0 == key }
+            } else if let filtered = entry.window.filteringDiscarded([messageID]), !filtered.isEmpty {
+                recentThreadWindows[key] = CachedThreadMemoryEntry(
+                    window: filtered,
+                    cleanupRevision: entry.cleanupRevision,
+                    accessGeneration: entry.accessGeneration
+                )
+            } else {
+                recentThreadWindows.removeValue(forKey: key)
+                recentThreadOrder.removeAll { $0 == key }
+            }
+        }
+    }
+
+    /// Synchronously returns a sanitized, authorized in-memory thread window for Frame-0 painting.
+    func inMemoryThreadWindow(conversationID: String, rootID: String) -> CachedThreadWindow? {
+        guard !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID) else { return nil }
+        let key = threadCacheKey(conversationID, rootID)
+        guard let entry = recentThreadWindows[key],
+              entry.cleanupRevision == threadCleanupRevision(conversationID),
+              entry.accessGeneration == threadAccessGeneration else { return nil }
+        return entry.window.filteringDiscarded(discarded)
+    }
+
+    /// Loads the structured cached window from local SQLite (and warms in-memory LRU if authorized).
+    func cachedThreadWindow(conversationID: String, rootID: String) async -> CachedThreadWindow? {
+        if let memory = inMemoryThreadWindow(conversationID: conversationID, rootID: rootID) {
+            return memory
+        }
+        guard !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID),
+              let request = try? await readRequest(), let repository = request.repository else { return nil }
         let revision = threadCleanupRevision(conversationID), generation = threadAccessGeneration
-        let rows = (try? await repository.cachedThreadReplies(conversationID, rootID: rootID)) ?? []
+        let loaded = try? await repository.cachedThreadWindow(conversationID, rootID: rootID)
         guard await isCurrent(request), generation == threadAccessGeneration, revision == threadCleanupRevision(conversationID),
-              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID) else { return [] }
-        return rows.filter { !discarded.contains($0.id) }
+              !cleanupBlocked, !connection.requiresSignOut,
+              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
+              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              isEligibleForThreadCache(conversationID),
+              let filtered = loaded?.filteringDiscarded(discarded), !filtered.isEmpty else { return nil }
+        storeInMemoryThreadWindow(filtered, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)
+        return filtered
     }
 
     func readThreadPage(conversationID: String, rootID: String, before: String? = nil,
@@ -794,8 +984,11 @@ final class ChatStore {
             // The thread route checks conversation access first, then looks up the root.
             if error.status == 403 || (error.status == 404 && error.detail == "conversation_id not found") {
                 await revokeConversation(conversationID, reason: .detailForbidden)
-            } else if let repository = request.repository, let context = request.context {
-                try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
+            } else {
+                evictThreadCache(conversationID: conversationID, rootID: rootID)
+                if let repository = request.repository, let context = request.context {
+                    try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
+                }
             }
             throw error
         }
@@ -804,15 +997,41 @@ final class ChatStore {
         guard page.root.id == rootID, page.root.conversation_id == conversationID else {
             throw APIError(status: 0, detail: L("服务器返回了其他话题。", "The server returned a different thread."))
         }
-        if before == nil, let repository = request.repository, let context = request.context {
-            let participants = conversations.first { $0.id == conversationID }?.participants ?? []
-            do {
-                try await repository.saveThreadReplies(conversationID, rootID: rootID, replies: page.replies, participants: participants,
-                                                       replyCount: page.root.thread?.reply_count, cleanupRevision: revision, write: context)
-            } catch ChatRepositoryError.staleWrite { throw CancellationError() }
-            catch { /* Online reading survives local storage failures. */ }
-            guard await isCurrent(request) else { throw CancellationError() }
-            try checkAccess()
+        // Only persist full latest windows; a short retained-range (`fromCursor != nil`) refresh must not overwrite a 15-reply cache.
+        let isCacheableLatestWindow = before == nil && (fromCursor == nil || page.replies.count >= 15)
+        if isCacheableLatestWindow {
+            let sanitizedRoot = CachedThreadMessage(root: page.root)
+            let sanitizedReplies = page.replies.suffix(15).compactMap { message -> CachedThreadMessage? in
+                guard message.conversation_id == conversationID,
+                      message.thread_root_message_id == rootID,
+                      !discarded.contains(message.id) else { return nil }
+                return CachedThreadMessage(reply: message)
+            }
+            let cachedWindow = CachedThreadWindow(
+                root: sanitizedRoot,
+                replies: sanitizedReplies,
+                replyCount: page.root.thread?.reply_count
+            )
+            if let repository = request.repository, let context = request.context {
+                do {
+                    try await repository.saveThreadWindow(
+                        conversationID,
+                        rootID: rootID,
+                        root: page.root,
+                        replies: page.replies,
+                        replyCount: page.root.thread?.reply_count,
+                        cleanupRevision: revision,
+                        write: context
+                    )
+                } catch ChatRepositoryError.staleWrite { throw CancellationError() }
+                catch { /* Online reading survives local storage failures. */ }
+                guard await isCurrent(request) else { throw CancellationError() }
+                try checkAccess()
+            }
+            // Populate in-memory LRU only after the durable write fence and post-await access checks pass.
+            if !cachedWindow.isEmpty {
+                storeInMemoryThreadWindow(cachedWindow, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)
+            }
         }
         return page
     }
@@ -890,27 +1109,194 @@ final class ChatStore {
         "\(conversationID):\(rootMessageID)"
     }
 
+    static func threadScopeKey(conversationID: String, rootMessageID: String) -> String {
+        "\(conversationID)::\(rootMessageID)"
+    }
+
+    /// Clears main and thread drafts (text, photos, uploaded files, in-flight uploads, and quotes) when a
+    /// conversation enters read-only state (`can_write == false` or `dissolved_at != nil`). Uses
+    /// `setDraft(id, "")` so `flushDrafts()` erases the persisted SQLite row instead of letting it resurrect on cold restart.
+    func clearReadOnlyDrafts(for id: String) {
+        let hadMainText = !(drafts[id] ?? "").isEmpty || !(draftTaskLinks[id] ?? []).isEmpty || !(draftEmojis[id] ?? []).isEmpty || queuedDrafts[id] != nil || dirtyDraftIDs.contains(id)
+        let hadMainReply = replies[id] != nil
+        if hadMainText || hadMainReply {
+            replies[id] = nil
+            setDraft(id, "", taskLinks: [], emojis: [])
+        }
+        draftTaskLinks[id] = nil
+        draftEmojis[id] = nil
+        cancelDraftPhotoUploads(for: id)
+        draftPhotos[id] = nil
+        attachments[id] = nil
+        uploadDrafts[id] = nil
+        let threadPrefix = "\(id):"
+        for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
+            threadDrafts[key] = nil
+        }
+        for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
+            threadDraftTaskLinks[key] = nil
+        }
+        for key in threadDraftEmojis.keys where key.hasPrefix(threadPrefix) {
+            threadDraftEmojis[key] = nil
+        }
+        let scopePrefix = "\(id)::"
+        for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {
+            threadDraftPhotos[key] = nil
+        }
+        for key in threadUploadedFiles.keys where key.hasPrefix(scopePrefix) {
+            threadUploadedFiles[key] = nil
+        }
+        for key in threadUploadDrafts.keys where key.hasPrefix(scopePrefix) {
+            threadUploadDrafts[key] = nil
+        }
+        for key in threadReplies.keys where key.hasPrefix(scopePrefix) {
+            threadReplies[key] = nil
+        }
+    }
+
+    @discardableResult
+    func addThreadDraftPhoto(conversationID id: String, rootMessageID rootID: String, data: Data, fileName: String, contentType: String) -> UUID? {
+        guard !checkingAccess.contains(id), !revokedChats.contains(id) else { return nil }
+        let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
+        cacheLocalMedia(data: data, url: "draft://\(photo.id.uuidString)", conversationID: id)
+        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        threadDraftPhotos[key, default: []].append(photo)
+        return photo.id
+    }
+
+    func removeThreadDraftPhoto(conversationID id: String, rootMessageID rootID: String, photoID: UUID) {
+        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        threadDraftPhotos[key]?.removeAll { $0.id == photoID }
+        if threadDraftPhotos[key]?.isEmpty == true { threadDraftPhotos[key] = nil }
+    }
+
+    func restoreThreadDraftPhotos(conversationID id: String, rootMessageID rootID: String, photos: [DraftPhoto]) {
+        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        for photo in photos {
+            cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
+        }
+        threadDraftPhotos[key] = photos.isEmpty ? nil : photos
+    }
+
+    func addThreadUpload(conversationID id: String, rootMessageID rootID: String, data: Data?, name: String, type: String, error: String? = nil) async {
+        guard !checkingAccess.contains(id), !revokedChats.contains(id),
+              inspectedConversation?.id == id || conversations.contains(where: { $0.id == id }) else { return }
+        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let item = AttachmentUpload(data: data, fileName: name, contentType: type, error: error, retryable: data != nil)
+        threadUploadDrafts[key, default: []].append(item)
+        if data != nil { await retryThreadUpload(conversationID: id, rootMessageID: rootID, uploadID: item.id) }
+    }
+
+    func removeThreadUpload(conversationID id: String, rootMessageID rootID: String, uploadID: UUID) {
+        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        threadUploadDrafts[key]?.removeAll { $0.id == uploadID && !$0.uploading }
+        if threadUploadDrafts[key]?.isEmpty == true { threadUploadDrafts[key] = nil }
+    }
+
+    func retryThreadUpload(conversationID id: String, rootMessageID rootID: String, uploadID: UUID) async {
+        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        guard !checkingAccess.contains(id), !revokedChats.contains(id),
+              let index = threadUploadDrafts[key]?.firstIndex(where: { $0.id == uploadID }),
+              let item = threadUploadDrafts[key]?[index], let data = item.data,
+              item.retryable, !item.uploading, (item.retryAt ?? .distantPast) <= Date() else { return }
+        threadUploadDrafts[key]?[index].uploading = true
+        threadUploadDrafts[key]?[index].error = nil
+        do {
+            let attachment = try await client.upload(data, fileName: item.fileName, contentType: item.contentType, conversationID: id)
+            guard !revokedChats.contains(id),
+                  inspectedConversation?.id == id || conversations.contains(where: { $0.id == id }),
+                  threadUploadDrafts[key]?.contains(where: { $0.id == uploadID }) == true else { return }
+            threadUploadDrafts[key]?.removeAll { $0.id == uploadID }
+            if threadUploadDrafts[key]?.isEmpty == true { threadUploadDrafts[key] = nil }
+            threadUploadedFiles[key, default: []].append(attachment)
+        } catch {
+            guard let current = threadUploadDrafts[key]?.firstIndex(where: { $0.id == uploadID }) else { return }
+            let api = error as? APIError
+            if [403, 404].contains(api?.status ?? 0) {
+                await revokeConversation(id, reason: .detailForbidden)
+                errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                await loadConversations()
+                return
+            }
+            let reason: String
+            switch api?.status {
+            case 413: reason = L("文件超过服务允许的大小。", "The file exceeds the server's size limit.")
+            case 415: reason = L("不支持此文件格式。", "This file format is not supported.")
+            case 507: reason = L("暂时无法上传附件。", "Attachments cannot be uploaded right now.")
+            case 429: reason = L("上传过于频繁，请稍后重试。", "Uploads are temporarily rate limited. Try again later.")
+            default: reason = L("上传失败，请重试。", "Upload failed. Please retry.")
+            }
+            threadUploadDrafts[key]?[current].uploading = false
+            threadUploadDrafts[key]?[current].error = reason
+            threadUploadDrafts[key]?[current].retryable = ![413, 415].contains(api?.status ?? 0)
+            let delay = max(api?.retryAfter ?? 0, api?.status == 429 ? 2 : 0)
+            threadUploadDrafts[key]?[current].retryAt = delay > 0 ? Date().addingTimeInterval(delay) : nil
+        }
+    }
+
     func threadDraft(conversationID: String, rootMessageID: String) -> String {
         threadDrafts[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? ""
     }
 
-    func setThreadDraft(conversationID: String, rootMessageID: String, text: String) {
+    func threadTaskLinks(conversationID: String, rootMessageID: String) -> [DraftTaskLink] {
+        threadDraftTaskLinks[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
+    }
+
+    func threadEmojis(conversationID: String, rootMessageID: String) -> [DraftEmoji] {
+        threadDraftEmojis[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
+    }
+
+    func setThreadDraft(
+        conversationID: String,
+        rootMessageID: String,
+        text: String,
+        taskLinks: [DraftTaskLink]? = nil,
+        emojis: [DraftEmoji]? = nil
+    ) {
         let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)
+        let previousText = threadDrafts[key] ?? ""
+        let existingLinks = threadDraftTaskLinks[key] ?? []
+        let existingEmojis = threadDraftEmojis[key] ?? []
+        let nextLinks: [DraftTaskLink]
+        if let explicit = taskLinks {
+            nextLinks = ComposerTaskLink.resolve(text, links: explicit)
+        } else if text.isEmpty {
+            nextLinks = []
+        } else {
+            nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
+        }
+        let nextEmojis: [DraftEmoji]
+        if let explicit = emojis {
+            nextEmojis = ComposerInlineEmoji.resolve(text, emojis: explicit, taskLinks: nextLinks)
+        } else if text.isEmpty {
+            nextEmojis = []
+        } else {
+            nextEmojis = ComposerInlineEmoji.reconcile(previousText: previousText, nextText: text, emojis: existingEmojis, nextTaskLinks: nextLinks)
+        }
         if text.isEmpty {
             threadDrafts[key] = nil
+            threadDraftTaskLinks[key] = nil
+            threadDraftEmojis[key] = nil
         } else {
             threadDrafts[key] = text
+            threadDraftTaskLinks[key] = nextLinks.isEmpty ? nil : nextLinks
+            threadDraftEmojis[key] = nextEmojis.isEmpty ? nil : nextEmojis
         }
     }
 
     func appendThreadDraft(conversationID: String, rootMessageID: String, text: String) {
         guard !text.isEmpty else { return }
         let existing = threadDraft(conversationID: conversationID, rootMessageID: rootMessageID)
-        setThreadDraft(conversationID: conversationID, rootMessageID: rootMessageID,
-                       text: [existing, text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+        let existingLinks = threadTaskLinks(conversationID: conversationID, rootMessageID: rootMessageID)
+        setThreadDraft(
+            conversationID: conversationID,
+            rootMessageID: rootMessageID,
+            text: [existing, text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            taskLinks: existingLinks
+        )
     }
 
-    /// Prepare navigation + optional reference draft from a task entry back to its chat or thread.
+    /// Prepare navigation + optional raw-text reference draft (retained for legacy callers & unit tests).
     func prepareTaskReference(conversationID: String, text: String, threadRootID: String?) {
         if let rootID = threadRootID, !rootID.isEmpty {
             if !text.isEmpty {
@@ -921,7 +1307,43 @@ final class ChatStore {
         } else {
             pendingThreadTarget = nil
             if !text.isEmpty {
-                setDraft(conversationID, [drafts[conversationID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                let existingLinks = draftTaskLinks[conversationID] ?? []
+                setDraft(
+                    conversationID,
+                    [drafts[conversationID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                    taskLinks: existingLinks
+                )
+            }
+        }
+    }
+
+    /// Prepare navigation + structured clickable task link draft from native task views back into a chat or thread.
+    func prepareTaskReference(conversationID: String, taskReference: TaskReferencePayload?, threadRootID: String?) {
+        if let rootID = threadRootID, !rootID.isEmpty {
+            if let payload = taskReference {
+                let existing = threadDraft(conversationID: conversationID, rootMessageID: rootID)
+                let existingLinks = threadTaskLinks(conversationID: conversationID, rootMessageID: rootID)
+                let appended = ComposerTaskLink.append(to: existing, existingLinks: existingLinks, payload: payload)
+                setThreadDraft(
+                    conversationID: conversationID,
+                    rootMessageID: rootID,
+                    text: appended.text,
+                    taskLinks: appended.links
+                )
+            }
+            pendingThreadTarget = .init(
+                conversationID: conversationID,
+                rootMessageID: rootID,
+                fallbackDraft: nil,
+                fallbackTaskReference: taskReference
+            )
+        } else {
+            pendingThreadTarget = nil
+            if let payload = taskReference {
+                let existing = drafts[conversationID] ?? ""
+                let existingLinks = draftTaskLinks[conversationID] ?? []
+                let appended = ComposerTaskLink.append(to: existing, existingLinks: existingLinks, payload: payload)
+                setDraft(conversationID, appended.text, taskLinks: appended.links)
             }
         }
     }
@@ -949,15 +1371,41 @@ final class ChatStore {
         // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
         guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
         pendingThreadTarget = nil
-        if loaded == nil, let fallback = target.fallbackDraft, !fallback.isEmpty {
-            // Stale thread root could not be loaded: preserve the reference draft on the main timeline.
+        if loaded == nil {
             let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
-            if threadDrafts[key] == fallback {
-                threadDrafts[key] = nil
-            } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
-                threadDrafts[key] = String(existing.dropLast(fallback.count + 2))
+            if let fallbackRef = target.fallbackTaskReference {
+                if let stripped = ComposerTaskLink.removeTrailingAppended(
+                    from: threadDrafts[key] ?? "",
+                    links: threadDraftTaskLinks[key] ?? [],
+                    payload: fallbackRef
+                ) {
+                    setThreadDraft(
+                        conversationID: conversationID,
+                        rootMessageID: target.rootMessageID,
+                        text: stripped.text,
+                        taskLinks: stripped.links
+                    )
+                }
+                let appended = ComposerTaskLink.append(
+                    to: drafts[conversationID] ?? "",
+                    existingLinks: draftTaskLinks[conversationID] ?? [],
+                    payload: fallbackRef
+                )
+                setDraft(conversationID, appended.text, taskLinks: appended.links)
+            } else if let fallback = target.fallbackDraft, !fallback.isEmpty {
+                // Stale thread root could not be loaded: preserve the legacy reference draft on the main timeline.
+                if threadDrafts[key] == fallback {
+                    threadDrafts[key] = nil
+                    threadDraftTaskLinks[key] = nil
+                } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
+                    setThreadDraft(
+                        conversationID: conversationID,
+                        rootMessageID: target.rootMessageID,
+                        text: String(existing.dropLast(fallback.count + 2))
+                    )
+                }
+                setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
             }
-            setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
         }
         return loaded
     }
@@ -1116,6 +1564,7 @@ final class ChatStore {
             for chat in result.conversations { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
             for (id, revision) in sync.execution_cleanup_revisions ?? [:] { observeExecutionCleanup(id, revision: revision) }
             conversations = normalizingDeletedActors(result.conversations)
+            pruneIneligibleThreadCaches(for: conversations)
             revokedChats.subtract(Set(result.conversations.map(\.id)))
             pendingCount = result.pendingCount
             lastFullAt = (try? await repository.connectionSeed())?.lastFullAt ?? lastFullAt
@@ -1132,6 +1581,7 @@ final class ChatStore {
                 guard request.epoch == epoch else { throw CancellationError() }
             }
             for chat in result.conversations where chat.can_write == false || chat.dissolved_at != nil {
+                clearReadOnlyDrafts(for: chat.id)
                 await discardConversationAttempts(chat.id)
             }
             guard request.epoch == epoch, request.discardRevision == discardReadRevision, self.repository === repository else { throw CancellationError() }
@@ -1178,16 +1628,21 @@ final class ChatStore {
         revokedChats.formUnion(checkingAccess.subtracting(allowed))
         revokedChats.subtract(allowed)
         let optimisticConversationIDs = Set(optimisticMessages.map(\.conversationID))
-        for id in Set(timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
+        let cachedThreadConversationIDs = Set(recentThreadWindows.keys.compactMap { key in
+            key.components(separatedBy: "::").first
+        })
+        for id in Set(timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }
         for chat in values where chat.can_write == false || chat.dissolved_at != nil {
+            clearReadOnlyDrafts(for: chat.id)
             await discardConversationAttempts(chat.id)
         }
         guard token == epoch, discardRevision == discardReadRevision else { return }
         checkingAccess = Set([pendingDetail].compactMap { $0 })
         conversations = values
+        pruneIneligibleThreadCaches(for: conversations)
         listPhase = values.isEmpty ? .empty : .loaded
     }
 
@@ -1211,7 +1666,9 @@ final class ChatStore {
 
     /// The notice retries its actual failed action, not an unrelated successful GET.
     func retryListError() async {
-        if let failedPreference {
+        if let failedReadAllID {
+            await markConversationAllRead(failedReadAllID)
+        } else if let failedPreference {
             await updateConversationPreference(failedPreference.id, key: failedPreference.key, value: failedPreference.value)
         } else { await loadConversations() }
     }
@@ -1249,8 +1706,14 @@ final class ChatStore {
         }
         guard await isCurrent(request) else { return false }
         guard values.allSatisfy({ ($0.execution_cleanup_revision ?? 0) >= (executionCleanupRevisions[$0.id] ?? 0) }) else { throw CancellationError() }
-        for chat in values { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
+        for chat in values {
+            observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0)
+            if chat.can_write == false || chat.dissolved_at != nil {
+                clearReadOnlyDrafts(for: chat.id)
+            }
+        }
         conversations = normalizingDeletedActors(values)
+        pruneIneligibleThreadCaches(for: conversations)
         listPhase = values.isEmpty && pendingCount == 0 ? .empty : (values.isEmpty ? .loadingFirst : .loaded)
         return true
     }
@@ -1265,6 +1728,9 @@ final class ChatStore {
             let value = try await persistConversation(loaded, request: request)
             guard await isCurrent(request) else { return false }
             inspectedConversation = value; revokedChats.remove(id); checkingAccess.remove(id)
+            if value.can_write == false || value.dissolved_at != nil {
+                clearReadOnlyDrafts(for: value.id)
+            }
             readSucceeded(.detail(id), request: request); readSucceeded(.access(id), request: request)
             return true
         } catch {
@@ -1301,6 +1767,10 @@ final class ChatStore {
         if let index = updated.firstIndex(where: { $0.id == projection.id }) { updated[index] = projection }
         updated = normalizingDeletedActors(updated, including: [projection])
         if updated != conversations { conversations = updated }
+        pruneIneligibleThreadCaches(for: [projection])
+        if projection.can_write == false || projection.dissolved_at != nil {
+            clearReadOnlyDrafts(for: projection.id)
+        }
         return projection
     }
 
@@ -1449,7 +1919,7 @@ final class ChatStore {
                 page.next_before_message_id = previous.next_before_message_id
             }
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
-            try await applyPage(id, page: page, older: older, request: request)
+            let waiting = try await applyNetworkPage(id, page: page, older: older, request: request)
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
             confirmMessageDelivery(page.items.compactMap(\.message).filter {
                 $0.receipts_requested == true && $0.sender_user_id != user.id
@@ -1463,6 +1933,9 @@ final class ChatStore {
                 if page.items.contains(where: { $0.id == anchor }) { restoreReadingPositions[id] = anchor }
             }
             readSucceeded(scope, request: request)
+            if !older, selectedID == id, latestReadResult[scope] == request.sequence {
+                currentWait = waiting.map { ($0.messageID, $0.wait, Date()) }
+            }
             await recoverPending(id)
         } catch {
             guard await isCurrent(request), !(error is CancellationError) else { return }
@@ -1475,6 +1948,21 @@ final class ChatStore {
             guard token == epoch else { return }
             recordReadFailure(scope, error: error, request: request)
         }
+    }
+
+    // Keep volatile waits out of the offline cache. Return only the latest hint so the
+    // caller can confirm the request is still current after the repository write.
+    private func applyNetworkPage(_ id: String, page: MessagePage, older: Bool, request: ReadRequest) async throws
+        -> (messageID: String, wait: ChatAgentWait)? {
+        var page = page
+        var latest: (messageID: String, wait: ChatAgentWait)?
+        for index in page.items.indices {
+            guard let message = page.items[index].message, let wait = message.agent_wait else { continue }
+            latest = (message.id, wait)
+            page.items[index].message?.agent_wait = nil
+        }
+        try await applyPage(id, page: page, older: older, request: request)
+        return latest
     }
 
     /// Merge the durable window into the rendered projection. `TimelineMerge` supplies the
@@ -1565,18 +2053,33 @@ final class ChatStore {
     }
 
     func applyAgentStatusEvent(_ data: JSONValue) {
-        guard let agentID = data["agent_id"].stringValue, !agentID.isEmpty else { return }
-        guard var contact = agentContacts[agentID] else { return }
-        if let status = data["status"].stringValue { contact.status = status }
-        if case let .object(map) = data, let rawHealth = map["health"] {
-            contact.health = AgentHealthSummary.decode(from: rawHealth)
+        guard let map = data.objectValue,
+              let agentID = map["agent_id"]?.stringValue, !agentID.isEmpty else { return }
+        guard let contact = agentContacts[agentID] else {
+            if agentContactRead == nil && agentContactRefresh == nil {
+                agentContactRefresh = Task {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                    agentContactRefresh = nil
+                    await loadAgentHealthContacts()
+                }
+            }
+            return
         }
-        agentContacts[agentID] = contact
+        agentContacts[agentID] = contact.applyingStatusEvent(map)
     }
 
-    func agentPresence(for agentID: String?) -> AgentPresenceStatus? {
+    func agentDisplayStatus(for agentID: String?) -> AgentDisplayStatusContract? {
         guard let agentID, let contact = agentContacts[agentID] else { return nil }
-        return contact.presenceStatus
+        return contact.displayStatus
+    }
+
+    func agentAvatarDot(for agentID: String?) -> AgentPresenceDot? {
+        guard let status = agentDisplayStatus(for: agentID) else { return nil }
+        return resolveAgentAvatarDot(status)
+    }
+
+    func agentPresence(for agentID: String?) -> AgentPresenceDot? {
+        agentAvatarDot(for: agentID)
     }
 
     func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws {
@@ -1614,7 +2117,7 @@ final class ChatStore {
         if event.event_type == "node.status_changed", let id = data["node_id"].stringValue, let status = data["status"].stringValue {
             NotificationCenter.default.post(name: .crewdenNodeStatusChanged, object: client, userInfo: ["node_id": id, "status": status])
         }
-        if ["agent.work.updated", "agent.status_changed"].contains(event.event_type),
+        if ["agent.work.updated", "agent.status_changed", "agent.lifecycle.changed"].contains(event.event_type),
            let id = data["agent_id"].stringValue {
             NotificationCenter.default.post(name: .crewdenWorkUpdated, object: client, userInfo: ["agent_id": id])
         }
@@ -1704,6 +2207,21 @@ final class ChatStore {
             NotificationCenter.default.post(name: UserProfileUpdate.notification, object: client, userInfo: ["update": update])
             return
         }
+        if event.event_type == "conversation.updated", let chat, let nextTitle = data["title"].stringValue, !nextTitle.isEmpty {
+            if let index = conversations.firstIndex(where: { $0.id == chat }) {
+                conversations[index].title = nextTitle
+                let updated = conversations[index]
+                Task {
+                    if let request = try? await readRequest() {
+                        _ = try? await persistConversation(updated, request: request)
+                    }
+                }
+            }
+            if inspectedConversation?.id == chat {
+                inspectedConversation?.title = nextTitle
+            }
+            return
+        }
         if event.event_type == "conversation.read" || event.event_type == "conversation.preference_updated" {
             if let chat, let index = conversations.firstIndex(where: { $0.id == chat }) {
                 if let unread = data["unread_count"].intValue { conversations[index].unread_count = max(0, unread) }
@@ -1747,7 +2265,13 @@ final class ChatStore {
             scheduleRefresh()
             return
         }
-        if event.event_type == "agent.work.updated" {
+        if event.event_type == "agent.work.updated" { return }
+        // Transient receipt hints are not journal events and have no durable cursor.
+        if event.event_type == "message.receipts_changed", event.event_id == nil {
+            if let chat, chat == selectedID {
+                dirtyChats.insert(chat)
+                scheduleRefresh()
+            }
             return
         }
         guard let eventID = event.event_id, eventID > (cursor ?? 0) else { return }
@@ -1758,6 +2282,7 @@ final class ChatStore {
             if !checkingAccess.isEmpty { scheduleAccessRecovery() }
             discarded.insert(id)
             if let chat { timelines[chat]?.removeAll { $0.id == id } }
+            removeDiscardedMessageFromThreadCache(conversationID: chat, messageID: id)
         }
         if event.event_type == "message.reconciled", let chat, let id = data["message_id"].stringValue {
             invalidateMessagePreviews(conversationID: chat, messageID: id)
@@ -1891,6 +2416,7 @@ final class ChatStore {
     private func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
         if id == selectedID { cancelThreadRefresh() }
         checkingAccess.insert(id)
+        evictThreadCache(conversationID: id)
         if !preserveTimeline {
             timelines[id] = nil; before[id] = nil; olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
             readSucceeded(.earlier(id))
@@ -1994,6 +2520,7 @@ final class ChatStore {
         guard revision > (executionCleanupRevisions[id] ?? 0) else { return false }
         if id == selectedID { cancelThreadRefresh() }
         executionCleanupRevisions[id] = revision
+        evictThreadCache(conversationID: id)
         pendingReadingPositions[id] = readingPositions[id] ?? pendingReadingPositions[id]
         timelines[id] = nil
         before[id] = nil
@@ -2003,15 +2530,133 @@ final class ChatStore {
     }
 
 
-    func markRead(_ id: String, messageID: String) async {
-        guard selectedID == id, let request = try? await readRequest() else { return }
+    @discardableResult
+    private func submitReadBoundary(_ id: String, messageID: String, request: ReadRequest) async -> Error? {
         do {
             let updated: Conversation = try await client.send("/im/v1/conversations/\(id.pathComponent)/read", body: ["last_read_message_id": messageID])
-            guard await isCurrent(request) else { return }
-            try await persistConversation(updated, request: request)
+            guard await isCurrent(request) else { return nil }
+            do {
+                try await persistConversation(updated, request: request)
+            } catch ChatRepositoryError.staleWrite {
+                // Server already persisted the read boundary; a concurrent snapshot will reflect it.
+            }
             // U1 records only the confirmed boundary. U3 owns monotonic read semantics.
             try? await request.repository?.markReadBoundary(id, messageID: messageID)
-        } catch { /* Reading stays usable; the next visible message retries the boundary. */ }
+            return nil
+        } catch {
+            if error is CancellationError { return nil }
+            guard await isCurrent(request) else { return nil }
+            return error
+        }
+    }
+
+    private func zeroCachedThreadUnread(conversationID id: String, rootID: String) {
+        guard var items = timelines[id],
+              let idx = items.firstIndex(where: { $0.message?.id == rootID }),
+              var msg = items[idx].message,
+              var summary = msg.thread,
+              (summary.unread_count ?? 0) > 0 else { return }
+        summary.unread_count = 0
+        msg.thread = summary
+        items[idx].message = msg
+        timelines[id] = items
+    }
+
+    func markRead(_ id: String, messageID: String) async {
+        guard selectedID == id, let request = try? await readRequest() else { return }
+        _ = await submitReadBoundary(id, messageID: messageID, request: request)
+    }
+
+    /// Marks an entire conversation (main timeline + all unread threads) as read from the chat list,
+    /// fetching authoritative server tails instead of trusting potentially stale local caches.
+    func markConversationAllRead(_ id: String) async {
+        guard let chat = (inspectedConversation?.id == id ? inspectedConversation : conversations.first(where: { $0.id == id })) else { return }
+        let token = epoch
+        let segments = chat.unreadSegments()
+        var firstError: String?
+
+        if segments.main > 0 {
+            do {
+                let page = try await client.latestMessageSummaries(id, limit: 5)
+                guard token == epoch, !Task.isCancelled else { return }
+                if let latestMainID = page.items.reversed().compactMap({ item -> String? in
+                    guard item.type == "message", let msg = item.message, !msg.id.contains(":relay:") else { return nil }
+                    return msg.id
+                }).first, let request = try? await readRequest() {
+                    if let err = await submitReadBoundary(id, messageID: latestMainID, request: request) {
+                        firstError = firstError ?? err.localizedDescription
+                    }
+                }
+            } catch {
+                guard token == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
+                firstError = firstError ?? error.localizedDescription
+            }
+        }
+
+        if segments.threads > 0 {
+            do {
+                let unread = try await client.unreadThreads(id)
+                guard token == epoch, !Task.isCancelled else { return }
+                let roots = unread.unread_threads.map(\.root_message_id)
+                let batchSize = 4
+                var offset = 0
+                while offset < roots.count {
+                    guard token == epoch, !Task.isCancelled else { return }
+                    let slice = Array(roots[offset..<min(offset + batchSize, roots.count)])
+                    offset += batchSize
+                    let pairs: [(rootID: String, replyID: String?, error: String?)] = await withTaskGroup(of: (String, String?, String?).self) { group in
+                        for rootID in slice {
+                            group.addTask { [client] in
+                                do {
+                                    let threadPage = try await client.threadMessages(id, root: rootID, limit: 1)
+                                    let replyID = threadPage.items.reversed().compactMap { row -> String? in
+                                        guard let msg = row.message, !msg.id.contains(":relay:") else { return nil }
+                                        return msg.id
+                                    }.first
+                                    return (rootID, replyID, nil)
+                                } catch {
+                                    return (rootID, nil, error.localizedDescription)
+                                }
+                            }
+                        }
+                        var results: [(String, String?, String?)] = []
+                        for await pair in group {
+                            results.append(pair)
+                        }
+                        return results
+                    }
+                    for pair in pairs {
+                        guard token == epoch, !Task.isCancelled else { return }
+                        if let err = pair.error {
+                            firstError = firstError ?? err
+                            continue
+                        }
+                        guard let replyID = pair.replyID, let request = try? await readRequest() else { continue }
+                        if let err = await submitReadBoundary(id, messageID: replyID, request: request) {
+                            firstError = firstError ?? err.localizedDescription
+                        } else {
+                            zeroCachedThreadUnread(conversationID: id, rootID: pair.rootID)
+                        }
+                    }
+                }
+                guard token == epoch, !Task.isCancelled else { return }
+                if let request = try? await readRequest(), let refreshed = try? await client.unreadThreads(id) {
+                    guard await isCurrent(request) else { return }
+                    unreadThreads[id] = applyingThreadReads(refreshed.unread_threads, request: request)
+                }
+            } catch {
+                guard token == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
+                firstError = firstError ?? error.localizedDescription
+            }
+        }
+
+        guard token == epoch, !Task.isCancelled else { return }
+        if let firstError {
+            listError = firstError
+            failedReadAllID = id
+        } else if failedReadAllID == id {
+            listError = nil
+        }
     }
     /// Add a picked or pasted photo to the compact composer strip and begin quiet background pre-upload.
     /// Pre-upload failures stay silent here; sending always succeeds or reports failure inside the outgoing bubble.
@@ -2043,7 +2688,7 @@ final class ChatStore {
             do {
                 let attachment = try await task.value
                 guard token == self.sendEpoch, !self.revokedChats.contains(id),
-                      self.conversations.contains(where: { $0.id == id }) else { return }
+                      self.inspectedConversation?.id == id || self.conversations.contains(where: { $0.id == id }) else { return }
                 self.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
                 if let idx = self.draftPhotos[id]?.firstIndex(where: { $0.id == photo.id }) {
                     self.draftPhotos[id]?[idx].uploaded = attachment
@@ -2120,17 +2765,17 @@ final class ChatStore {
     }
 
     func addUpload(_ id: String, data: Data?, name: String, type: String, error: String? = nil) async {
-        guard pending[id] == nil, !checkingAccess.contains(id), !revokedChats.contains(id), conversations.contains(where: { $0.id == id }) else { return }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id),
+              inspectedConversation?.id == id || conversations.contains(where: { $0.id == id }) else { return }
         let item = AttachmentUpload(data: data, fileName: name, contentType: type, error: error, retryable: data != nil)
         uploadDrafts[id, default: []].append(item)
         if data != nil { await retryUpload(id, uploadID: item.id) }
     }
     func removeUpload(_ id: String, uploadID: UUID) {
-        guard pending[id] == nil else { return }
         uploadDrafts[id]?.removeAll { $0.id == uploadID && !$0.uploading }
     }
     func retryUpload(_ id: String, uploadID: UUID) async {
-        guard pending[id] == nil, !checkingAccess.contains(id), !revokedChats.contains(id),
+        guard !checkingAccess.contains(id), !revokedChats.contains(id),
               let index = uploadDrafts[id]?.firstIndex(where: { $0.id == uploadID }),
               let item = uploadDrafts[id]?[index], let data = item.data,
               item.retryable, !item.uploading, (item.retryAt ?? .distantPast) <= Date() else { return }
@@ -2140,7 +2785,8 @@ final class ChatStore {
             // The server applies its current policy; a fixed client limit would reject valid files.
             let attachment = try await client.upload(data, fileName: item.fileName, contentType: item.contentType, conversationID: id)
             // Stream suspension keeps uploads alive; clear/revoke remove this UUID before a late reply.
-            guard !revokedChats.contains(id), conversations.contains(where: { $0.id == id }),
+            guard !revokedChats.contains(id),
+                  inspectedConversation?.id == id || conversations.contains(where: { $0.id == id }),
                   uploadDrafts[id]?.contains(where: { $0.id == uploadID }) == true else { return }
             uploadDrafts[id]?.removeAll { $0.id == uploadID }
             attachments[id, default: []].append(attachment)
@@ -2213,18 +2859,26 @@ final class ChatStore {
         guard !checkingAccess.contains(id), !revokedChats.contains(id) else { return nil }
         guard !(uploadDrafts[id] ?? []).contains(where: \.uploading),
               textOnly || (uploadDrafts[id] ?? []).isEmpty else { return nil }
-        let content = drafts[id] ?? ""
+        let visibleContent = drafts[id] ?? ""
+        let visibleLinks = ComposerTaskLink.resolve(visibleContent, links: draftTaskLinks[id] ?? [])
+        let visibleEmojis = ComposerInlineEmoji.resolve(visibleContent, emojis: draftEmojis[id] ?? [], taskLinks: visibleLinks)
         let existingFiles = textOnly ? [] : (attachments[id] ?? [])
         let photos = textOnly ? [] : (draftPhotos[id] ?? [])
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
+        guard !visibleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
         let clickedReply = replies[id]
         let now = Date()
         let createdAt = ISO8601DateFormatter().string(from: now)
         let isDirect = !isGroupConversation(id)
         let needsPhotoUpload = photos.contains { $0.uploaded == nil }
         let readyAttachments = needsPhotoUpload ? existingFiles : (existingFiles + photos.compactMap(\.uploaded))
+        let materialized = ComposerInlineEmoji.serializeForWire(visibleContent, links: visibleLinks, emojis: visibleEmojis)
+        let displayContent = ComposerTaskLink.markdownStorageText(materialized.text, links: materialized.links)
+        let frozenWire = materialized.links.isEmpty
+            ? nil
+            : ComposerTaskLink.wireContent(materialized.text, links: materialized.links, participants: chat?.participants ?? [])
         let rawDraft = PendingSend(
-            content: content,
+            content: displayContent,
+            wireContent: frozenWire,
             attachments: readyAttachments,
             requestBody: nil,
             reply: clickedReply,
@@ -2255,7 +2909,7 @@ final class ChatStore {
         errors[id] = nil
         // 0ms composer release: clear draft, quote, and sent media immediately so user can keep typing.
         replies[id] = nil
-        setDraft(id, "")
+        setDraft(id, "", taskLinks: [], emojis: [])
         if !textOnly {
             attachments[id] = []
             draftPhotos[id] = nil
@@ -2268,18 +2922,108 @@ final class ChatStore {
         return item.key
     }
 
+    /// Synchronously enqueue a 0ms optimistic Crewden Buddies sticker without clearing unsent draft text.
+    @discardableResult
+    func enqueueStickerSend(_ id: String, sticker: MessageSticker) -> String? {
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id) else { return nil }
+        let clickedReply = replies[id]
+        let now = Date()
+        let createdAt = ISO8601DateFormatter().string(from: now)
+        let isDirect = !isGroupConversation(id)
+        let rawDraft = PendingSend(
+            content: "",
+            sticker: sticker,
+            attachments: [],
+            requestBody: nil,
+            reply: clickedReply,
+            threadRootMessageID: nil,
+            createdAt: createdAt
+        )
+        let prepared = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let item = OptimisticMessage(
+            conversationID: id,
+            draft: prepared,
+            state: .queued,
+            startedAt: now,
+            hasPosted: false,
+            needsCardFlush: isDirect,
+            isDirectChat: isDirect,
+            errorMessage: nil,
+            errorCode: nil,
+            errorDetail: nil
+        )
+        optimisticMessages.append(item)
+        syncLegacyPending()
+        errors[id] = nil
+        if clickedReply != nil {
+            replies[id] = nil
+        }
+        if isDirect {
+            interactionDrafts.beginDmSend(id)
+            dmBarrierKeys.insert(item.key)
+        }
+        startDrainScope(conversationID: id, threadRootID: nil)
+        return item.key
+    }
+
+    /// Synchronously enqueue a 0ms optimistic thread sticker reply without clearing unsent thread text.
+    @discardableResult
+    func enqueueThreadStickerSend(
+        _ id: String,
+        rootID: String,
+        sticker: MessageSticker,
+        reply: ChatReply? = nil
+    ) -> String? {
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
+        guard !checkingAccess.contains(id), !revokedChats.contains(id), !unavailableThreadRoots.contains(rootID) else { return nil }
+        let now = Date()
+        let createdAt = ISO8601DateFormatter().string(from: now)
+        let rawDraft = PendingSend(
+            content: "",
+            sticker: sticker,
+            attachments: [],
+            requestBody: nil,
+            reply: reply,
+            threadRootMessageID: rootID,
+            createdAt: createdAt
+        )
+        let prepared = (try? client.prepareMessage(rawDraft, userID: user.id, participants: chat?.participants ?? [])) ?? rawDraft
+        let item = OptimisticMessage(
+            conversationID: id,
+            draft: prepared,
+            state: .queued,
+            startedAt: now,
+            hasPosted: false,
+            needsCardFlush: false,
+            isDirectChat: false,
+            errorMessage: nil,
+            errorCode: nil,
+            errorDetail: nil
+        )
+        optimisticMessages.append(item)
+        syncLegacyPending()
+        startDrainScope(conversationID: id, threadRootID: rootID)
+        return item.key
+    }
+
     /// Synchronously enqueue a 0ms optimistic thread reply with Idempotency-Key and FIFO delivery.
     @discardableResult
     func enqueueThreadSend(
         _ id: String,
         rootID: String,
         text: String,
+        taskLinks: [DraftTaskLink] = [],
+        emojis: [DraftEmoji] = [],
         reply: ChatReply? = nil,
         photos: [DraftPhoto] = [],
         attachments: [ChatAttachment] = []
     ) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !photos.isEmpty || !attachments.isEmpty else { return nil }
+        let materialized = ComposerInlineEmoji.serializeForWire(text, links: taskLinks, emojis: emojis)
+        let trimmed = ComposerTaskLink.trim(materialized.text, links: materialized.links)
+        guard !trimmed.text.isEmpty || !photos.isEmpty || !attachments.isEmpty else { return nil }
         let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
         guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
         guard !checkingAccess.contains(id), !revokedChats.contains(id), !unavailableThreadRoots.contains(rootID) else { return nil }
@@ -2290,8 +3034,13 @@ final class ChatStore {
         for photo in photos {
             cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
         }
+        let displayContent = ComposerTaskLink.markdownStorageText(trimmed.text, links: trimmed.links)
+        let frozenWire = trimmed.links.isEmpty
+            ? nil
+            : ComposerTaskLink.wireContent(trimmed.text, links: trimmed.links, participants: chat?.participants ?? [])
         let rawDraft = PendingSend(
-            content: trimmed,
+            content: displayContent,
+            wireContent: frozenWire,
             attachments: readyAttachments,
             requestBody: nil,
             reply: reply,
@@ -2401,11 +3150,14 @@ final class ChatStore {
 
     /// Apply a re-edited main-chat failed bubble directly into the main composer.
     func applyReeditToMainComposer(_ key: String) {
-        guard let item = optimisticMessages.first(where: { $0.key == key }) else { return }
+        guard let item = optimisticMessages.first(where: { $0.key == key }),
+              item.draft.sticker == nil else { return }
         let cid = item.conversationID
         guard let payload = consumeOptimisticForReedit(key) else { return }
         cancelDraftPhotoUploads(for: cid)
-        setDraft(cid, payload.content)
+        let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: client.baseURL)
+        let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
+        setDraft(cid, hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
         replies[cid] = payload.reply
         attachments[cid] = payload.attachments
         draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos
@@ -2626,9 +3378,10 @@ final class ChatStore {
             if let api = error as? APIError {
                 let detailLower = api.detail.lowercased()
 
-                // 1. Conversation dissolved or DM assistant tightened -> preserve read-only history, clear outbox.
+                // 1. Conversation dissolved or DM assistant tightened -> preserve read-only history, clear outbox & drafts.
                 if (api.status == 409 && api.code == "conversation_dissolved")
                     || (api.status == 403 && ["agent_private", "agent_project_restricted"].contains(api.code ?? "")) {
+                    clearReadOnlyDrafts(for: conversationID)
                     await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
                     errors[conversationID] = api.detail
                     await inspectConversation(conversationID)
@@ -2639,6 +3392,11 @@ final class ChatStore {
                 if let threadRootID, api.isThreadUnavailable {
                     await clearOutboxScope(conversationID: conversationID, threadRootID: threadRootID, revision: revision)
                     unavailableThreadRoots.insert(threadRootID)
+                    threadAccessGeneration = UUID()
+                    evictThreadCache(conversationID: conversationID, rootID: threadRootID)
+                    if let req = try? await readRequest(), let repository = req.repository, let context = req.context {
+                        try? await repository.clearThreadReplies(conversationID, rootID: threadRootID, write: context)
+                    }
                     return
                 }
 
@@ -2688,6 +3446,7 @@ final class ChatStore {
                             let detail: Conversation = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)")
                             guard token == sendEpoch else { return }
                             if detail.dissolved_at != nil || detail.can_write == false {
+                                clearReadOnlyDrafts(for: conversationID)
                                 await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
                                 await inspectConversation(conversationID)
                                 return
@@ -3098,14 +3857,6 @@ final class ChatStore {
                 try await currentRepository.upsertPending(attempt, write: context)
                 guard token == self.sendEpoch, projection == self.projectionRevision else { throw CancellationError() }
                 try self.requireWritable(attempt.conversationID)
-                if attempt.sourceMessageID == nil, self.drafts[attempt.conversationID] == attempt.draft.content,
-                   self.replies[attempt.conversationID] == attempt.draft.reply {
-                    self.replies[attempt.conversationID] = nil
-                    // Absence means this attempt owns the text. An explicitly cleared
-                    // newer composer draft is the empty string and stays independent.
-                    self.drafts[attempt.conversationID] = nil; self.queuedDrafts[attempt.conversationID] = nil
-                    self.dirtyDraftIDs.remove(attempt.conversationID)
-                }
             }
             draftWriteTail = Task { _ = try? await task.value }
             try await task.value
@@ -3231,17 +3982,35 @@ final class ChatStore {
     }
 
     private func clearConversationState(_ id: String) {
-        if id == selectedID { cancelThreadRefresh() }
+        if id == selectedID { currentWait = nil; cancelThreadRefresh() }
+        evictThreadCache(conversationID: id)
         unreadThreads[id] = nil
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
         cancelAllPhotoUploads(for: id)
         localMediaImages.remove(conversationID: id)
+        ProtectedMediaCleanup.notifyRevoked(conversationID: id)
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         recordReadingPosition(nil, in: id)
-        timelines[id] = nil; before[id] = nil; drafts[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
+        timelines[id] = nil; before[id] = nil; drafts[id] = nil; draftTaskLinks[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
         let threadPrefix = "\(id):"
         for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
             threadDrafts[key] = nil
+        }
+        for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
+            threadDraftTaskLinks[key] = nil
+        }
+        let scopePrefix = "\(id)::"
+        for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {
+            threadDraftPhotos[key] = nil
+        }
+        for key in threadUploadedFiles.keys where key.hasPrefix(scopePrefix) {
+            threadUploadedFiles[key] = nil
+        }
+        for key in threadUploadDrafts.keys where key.hasPrefix(scopePrefix) {
+            threadUploadDrafts[key] = nil
+        }
+        for key in threadReplies.keys where key.hasPrefix(scopePrefix) {
+            threadReplies[key] = nil
         }
         olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
         clearPending(id)

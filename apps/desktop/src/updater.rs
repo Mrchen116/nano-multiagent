@@ -986,7 +986,7 @@ pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]
         keep_shas.insert(ptr.sha256.clone());
     }
 
-    if let Ok(entries) = fs::read_dir(paths.nano_install_root.join("connections")) {
+    if let Ok(entries) = paths.connection_entries() {
         for entry in entries.flatten() {
             let dir = entry.path();
             for fname in [".desktop-active.json", ".desktop-switch.json"] {
@@ -1773,8 +1773,9 @@ async fn obtain_im_access_token(
     runtime_origin: &str,
     bearer_override: Option<String>,
 ) -> Option<(String, String)> {
+    crate::host_server::lan::check(storage_key, runtime_origin).await.ok()?;
     if let Some(token) = bearer_override {
-        if let Ok(res) = desktop_http::IM_ME.request(&state.http_client, runtime_origin).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME.request(state.im_client(storage_key), runtime_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -2324,7 +2325,7 @@ async fn apply_desktop_update_internal(
         let update = desktop_http::BeginNodeUpdate {
             request_id: req_id, version:target.version.clone(), sha256:target.sha256.clone(),
         };
-        let op = begin_node_update(&state.http_client, &runtime_origin, &node_id, &access_token, &update).await?;
+        let op = begin_node_update(state.im_client(&storage_key), &runtime_origin, &node_id, &access_token, &update).await?;
         let op_id = op.id;
         let op_state = op.state.as_str();
 
@@ -2471,7 +2472,8 @@ fn spawn_online_node_update_poller(
                     return;
                 }
             }
-            let Ok(res) = desktop_http::NODES.request(&state.http_client, &runtime_origin).bearer_auth(&token).send().await else {
+            if crate::host_server::lan::check(&storage_key,&runtime_origin).await.is_err() { continue; }
+            let Ok(res) = desktop_http::NODES.request(state.im_client(&storage_key), &runtime_origin).bearer_auth(&token).send().await else {
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -2600,7 +2602,7 @@ pub async fn cancel_desktop_update(
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &storage_key, &runtime_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        request_node_cancellation(&state.http_client, &runtime_origin, &node_id, &token, &op_id).await?;
+        request_node_cancellation(state.im_client(&storage_key), &runtime_origin, &node_id, &token, &op_id).await?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
     }

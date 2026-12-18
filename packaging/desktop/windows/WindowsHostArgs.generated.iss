@@ -8,3 +8,8 @@ function PrepareOverwriteHostArgs(app, desktopHome: String): String;
 begin
   Result := 'prepare-overwrite' + ' "' + app + '"' + ' "' + desktopHome + '"';
 end;
+
+function PrepareInstallHostArgs(directory: String): String;
+begin
+  Result := 'prepare-install' + ' "' + directory + '"';
+end;

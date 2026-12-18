@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sourceInstant } from './attention.js';
 import type { ScheduleDeletionIntent } from './schedule-deletions.js';
+import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { ControlIntent } from './session-controls.js';
 import { DatabaseSync } from 'node:sqlite';
 import { writeTransaction } from './sqlite.js';
@@ -9,6 +10,7 @@ import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
 import { ThreadDelegationStore } from './thread-delegations.js';
 
+export type WorkStopClaim = NodeParams<'agent.work.stop'> & {stoppedAt:string;settled?:boolean;paused?:number};
 interface RecoveryCandidate { binding: SessionBinding; generation: string | null | undefined }
 const receiptIdentity = "coalesce(json_extract(payload,'$.metadata.runtime_input_id'),input_id)";
 const inputReceiptIdentity = "coalesce(json_extract(i.payload,'$.metadata.runtime_input_id'),i.input_id)";
@@ -101,14 +103,15 @@ export class NodeStore {
       CREATE TABLE IF NOT EXISTS task_context_cursors(agent_id TEXT PRIMARY KEY,seq INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS system_context_inputs(agent_id TEXT,message_id TEXT,conversation_id TEXT,session_id TEXT,input_id TEXT,digest TEXT,state TEXT NOT NULL,turn INTEGER,PRIMARY KEY(agent_id,message_id),UNIQUE(session_id,input_id));
       CREATE INDEX IF NOT EXISTS system_context_state ON system_context_inputs(agent_id,state);
+      CREATE TABLE IF NOT EXISTS work_stop_claims (
+        operation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+        claim TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS pending_work_stop ON work_stop_claims(session_id) WHERE json_extract(claim,'$.paused') IS NULL;
       CREATE TABLE IF NOT EXISTS control_intents(id TEXT PRIMARY KEY, intent TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS pending_controls ON control_intents(json_extract(intent,'$.binding.agentId')) WHERE coalesce(json_extract(intent,'$.delivered'),0)=0;
       CREATE TABLE IF NOT EXISTS command_results (id TEXT PRIMARY KEY, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS input_receipts (input_id TEXT PRIMARY KEY REFERENCES inputs(input_id), status TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS task_doing_watermarks (
-        agent_id TEXT NOT NULL, graph_id TEXT NOT NULL, node_id TEXT NOT NULL,
-        revision INTEGER NOT NULL, PRIMARY KEY(agent_id, graph_id, node_id)
-      );
       CREATE TABLE IF NOT EXISTS proactive_state (
         agent_id TEXT PRIMARY KEY,
         last_activity_seq INTEGER NOT NULL DEFAULT 0,
@@ -241,9 +244,25 @@ export class NodeStore {
     return !!this.db.prepare(`SELECT 1 FROM sessions s WHERE s.session_id=? AND (${this.localRecoveryWork('s.session_id')})`).get(sessionId);
   }
 
+  /** Only a successful synchronous runtime claim can create a recoverable Work stop. */
+  saveWorkStop(claim: WorkStopClaim):void {
+    this.db.prepare('INSERT INTO work_stop_claims VALUES(?,?,?) ON CONFLICT(operation_id) DO UPDATE SET claim=excluded.claim')
+      .run(claim.operation_id,claim.target.session_id,JSON.stringify(claim));
+  }
+  /** Recover only the exact operation, never a cancellation by session alone. */
+  workStop(operationId:string):WorkStopClaim|undefined {
+    const row=this.db.prepare('SELECT claim FROM work_stop_claims WHERE operation_id=?').get(operationId) as {claim:string}|undefined;
+    return row&&JSON.parse(row.claim);
+  }
+  /** Restore fences before native recovery and replay only unfinished pauses. */
+  workStops(pendingOnly=false):WorkStopClaim[] {
+    return (this.db.prepare("SELECT claim FROM work_stop_claims"+(pendingOnly?" WHERE json_extract(claim,'$.paused') IS NULL":"")+" ORDER BY rowid")
+      .all() as {claim:string}[]).map(row=>JSON.parse(row.claim));
+  }
   /** A pending human stop remains authoritative until the host confirms it. */
   recoveryStopped(sessionId: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM control_intents WHERE json_extract(intent,'$.binding.sessionId')=?
+    return !!this.db.prepare("SELECT 1 FROM work_stop_claims WHERE session_id=? AND json_extract(claim,'$.paused') IS NULL").get(sessionId)
+      || !!this.db.prepare(`SELECT 1 FROM control_intents WHERE json_extract(intent,'$.binding.sessionId')=?
       AND json_extract(intent,'$.action')='task-stop' AND coalesce(json_extract(intent,'$.text'),'')='' LIMIT 1`).get(sessionId);
   }
 
@@ -270,6 +289,7 @@ export class NodeStore {
       this.db.prepare("UPDATE deliveries SET state=CASE WHEN state IN ('sending','completing') THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND state IN ('prepared','sending','completing')").run(agentId);
       this.db.prepare('DELETE FROM recovery_delivery_inputs WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?)').run(agentId);
       this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=?').run(agentId);
+      this.db.prepare("DELETE FROM work_stop_claims WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND json_extract(claim,'$.paused') IS NULL").run(agentId);
       this.db.prepare("UPDATE control_intents SET intent=json_set(intent,'$.delivered',json('true'),'$.text','cancelled_by_disable') WHERE json_extract(intent,'$.binding.agentId')=? AND coalesce(json_extract(intent,'$.delivered'),0)=0").run(agentId);
       this.db.prepare('UPDATE proactive_state SET last_reviewed_seq=last_activity_seq,last_nightly_seq=last_activity_seq WHERE agent_id=?').run(agentId);
     });
@@ -278,7 +298,7 @@ export class NodeStore {
   /** Drop target-owned execution rows after native purge and Work receipt. */
   purgeAgent(agentId: string, sessionIds: readonly string[]): void {
     writeTransaction(this.db, () => {
-      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','task_doing_watermarks','proactive_state'])
+      for (const table of ['conversation_aliases','input_lifecycles','group_background','canonical_sessions','task_context_cursors','system_context_inputs','proactive_state'])
         this.db.prepare(`DELETE FROM ${table} WHERE agent_id=?`).run(agentId);
       if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schedule_runs'").get())
         this.db.prepare('DELETE FROM schedule_runs WHERE agent_id=?').run(agentId);
@@ -308,17 +328,6 @@ export class NodeStore {
   /** Cache an IM-confirmed owner timezone without changing message snapshots. */
   setOwnerTimezone(timezone: string): void {
     this.db.prepare('INSERT INTO owner_timezone VALUES(?,?) ON CONFLICT(owner_id) DO UPDATE SET timezone=excluded.timezone WHERE timezone!=excluded.timezone').run(this.ownerId, timezone);
-  }
-  /** Read the highest doing_wake revision already consumed for one owned Task node. */
-  doingWatermark(agentId: string, graphId: string, nodeId: string): number {
-    return (this.db.prepare('SELECT revision FROM task_doing_watermarks WHERE agent_id=? AND graph_id=? AND node_id=?')
-      .get(agentId, graphId, nodeId) as { revision: number } | undefined)?.revision ?? 0;
-  }
-  /** Advance the consumed doing_wake revision monotonically after self-start or completed wake turn. */
-  advanceDoingWatermark(agentId: string, graphId: string, nodeId: string, revision: number): void {
-    if (!Number.isSafeInteger(revision) || revision <= 0) return;
-    this.db.prepare(`INSERT INTO task_doing_watermarks(agent_id,graph_id,node_id,revision) VALUES(?,?,?,?)
-      ON CONFLICT(agent_id,graph_id,node_id) DO UPDATE SET revision=max(revision,excluded.revision)`).run(agentId, graphId, nodeId, revision);
   }
   /** Read durable three-watermark proactive coordination state for one PA. */
   proactiveState(agentId: string): ProactiveStateRecord {
@@ -553,7 +562,7 @@ export class NodeStore {
       if (!duplicate) {
         const rows = this.db.prepare(`SELECT payload,due_at FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0 ORDER BY rowid`)
           .all(binding.agentId, binding.conversationId) as {payload:string;due_at:number|null}[];
-        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null}));
+        const members = rows.map(row => ({input:JSON.parse(row.payload) as RelayInput, live:row.due_at !== null, dueAt:row.due_at}));
         let carrier = trigger;
         if (!carrier) {
           let latest = -Infinity;
@@ -564,9 +573,9 @@ export class NodeStore {
         }
         if (carrier) {
           const nativeId = idOf(carrier);
-          for (const {input} of members) {
+          for (const {input,dueAt} of members) {
             if (idOf(input) === nativeId) continue;
-            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true}}, nativeId);
+            this.receive(binding.sessionId, {...input, metadata:{...input.metadata, context_only:true, parked_due_at:dueAt}}, nativeId);
           }
           this.receive(binding.sessionId, {...carrier, metadata:{...carrier.metadata, chat_batch:trigger ? 'high' : 'deadline'}}, nativeId);
           this.db.prepare('DELETE FROM group_background WHERE agent_id=? AND conversation_id=? AND cancelled=0').run(binding.agentId, binding.conversationId);
@@ -644,8 +653,32 @@ export class NodeStore {
   chatBlocked(inputId:string):boolean {
     return !!this.db.prepare('SELECT 1 FROM inputs WHERE input_id=? AND scope_blocked=1').get(inputId);
   }
+  /** Split an unsubmitted batch without losing its authorized siblings on restart. */
+  withholdTaskInputs(binding:SessionBinding, nativeId:string, items:RelayInput[], retry:boolean, parked:RelayInput[]):void {
+    writeTransaction(this.db,()=>{
+      for(const item of items) {
+        const id=item.agent_id+':'+item.message.id;
+        if (retry) {
+          this.db.prepare('DELETE FROM inputs WHERE input_id=? AND accepted=0').run(id);
+          const due=item.metadata.parked_due_at;
+          const passive=item.metadata.context_only && typeof due!=='number';
+          this.bufferGroup(item,passive?null:Math.max(Number(due??0),Date.now()+30_000));
+        } else {
+          this.skipChat(item);
+          this.db.prepare("UPDATE inputs SET scope_blocked=1,evidence_final=1,terminal=? WHERE input_id=?").run(JSON.stringify({kind:'cancelled_by_scope'}),id);
+        }
+      }
+      // The failed trigger never earned an immediate wake for its background siblings.
+      for(const item of parked) {
+        const due=item.metadata.parked_due_at;
+        this.db.prepare('DELETE FROM inputs WHERE session_id=? AND native_input_id=? AND input_id=? AND accepted=0')
+          .run(binding.sessionId,nativeId,item.agent_id+':'+item.message.id);
+        this.bufferGroup(item,typeof due==='number'?due:null);
+      }
+    });
+  }
   batchInputs(sessionId:string, nativeId:string):RelayInput[] {
-    return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? ORDER BY rowid')
+    return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? AND scope_blocked=0 ORDER BY rowid')
       .all(sessionId,nativeId) as {payload:string}[]).map(row=>JSON.parse(row.payload));
   }
 
@@ -748,7 +781,7 @@ export class NodeStore {
   /** Native scheduled messages already exist in DSH; never submit them a second time. */
   private runtimeInput(sessionId: string, message: RuntimeInput, inserted: boolean): void {
     const source = message.source;
-    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','task-execution','task-change','external_event'].includes(String(source.channel)))) return;
+    if (source?.kind !== 'schedule' && !(source?.kind === 'nano-system' && ['heartbeat','external_event'].includes(String(source.channel)))) return;
     const binding = this.bindingForSession(sessionId)!;
     // Schedule publishes its native insertion before the integration can stamp
     // the same message through public Inbox.replace. Do not bind that transient
@@ -757,7 +790,7 @@ export class NodeStore {
     const input: RelayInput = {
       relay_task_id: `runtime:${sessionId}:${message.id}`, idempotency_key: message.id,
       agent_id: binding.agentId, conversation_id: binding.conversationId,lifecycle_revision:source.lifecycle_revision??1,
-      metadata: { runtime_input_id: message.id, ...(source.kind==='nano-system'&&source.channel==='task-change'?{context_only:true}:{}), origin: source.kind === 'schedule' ? 'schedule' : ['task-execution','task-change'].includes(String(source.channel))?'task_execution':source.channel==='external_event'?'external_event':'heartbeat',
+      metadata: { runtime_input_id: message.id, origin: source.kind === 'schedule' ? 'schedule' : source.channel==='external_event'?'external_event':'heartbeat',
         ...(binding.conversationId.startsWith('external:')
           ? {
             external_reply: `runtime:${message.id}`,

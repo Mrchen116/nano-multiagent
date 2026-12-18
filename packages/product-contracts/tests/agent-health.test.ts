@@ -1,8 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   classifyAgentFailure,
+  deriveAgentLifecycleFlags,
   desensitizedFailureReason,
+  resolveAgentAvatarDot,
+  resolveAgentDisplayStatus,
   resolveAgentPresenceStatus,
+  resolveDeviceConnectivity,
   sanitizeFailureDetail,
 } from '../src/agent-health.js';
 import { checkGatewayReply, checkNodeChatOperation } from '../src/im-chat-frames.js';
@@ -36,9 +42,11 @@ describe('agent-health contracts and failure classification', () => {
     expect(classifyAgentFailure({ message: 'port 4020 closed' }).category).toBe('execution_failed');
   });
 
-  it('redacts bearer tokens and API keys from failure detail and bounds length', () => {
-    const raw = `Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret sk-ant-api03-abcdef123456 ${'x'.repeat(300)}`;
+  it('redacts bearer tokens, API keys, and proxy URL credentials from failure detail and bounds length', () => {
+    const raw = `Proxy http://w00123:TopSecret@123@proxy.corp:8080 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret sk-ant-api03-abcdef123456 ${'x'.repeat(300)}`;
     const detail = sanitizeFailureDetail(raw)!;
+    expect(detail).not.toContain('TopSecret');
+    expect(detail).toContain('http://w00123:[redacted]@proxy.corp:8080');
     expect(detail).not.toContain('eyJhbGci');
     expect(detail).not.toContain('sk-ant-api03');
     expect(detail).toContain('[redacted-auth]');
@@ -53,6 +61,60 @@ describe('agent-health contracts and failure classification', () => {
     expect(resolveAgentPresenceStatus('online', { state: 'healthy' })).toBe('online');
     expect(resolveAgentPresenceStatus('online', null)).toBe('online');
     expect(resolveAgentPresenceStatus(null, { state: 'degraded' })).toBeNull();
+  });
+
+  it('matches all cross-platform golden vectors in src/IM/shared/agent-status-vectors.json', () => {
+    const vectorsPath = resolve(import.meta.dirname, '../../../src/IM/shared/agent-status-vectors.json');
+    const vectors = JSON.parse(readFileSync(vectorsPath, 'utf8')) as Array<{
+      name: string;
+      input: {
+        node_status: string | null;
+        health_state: 'healthy' | 'degraded' | null;
+        lifecycle_disabled: boolean;
+        lifecycle_stopping: boolean;
+        is_deleted: boolean;
+        runtime_unavailable: boolean;
+      };
+      expected: {
+        display_status: string;
+        avatar_dot: string | null;
+        device_status: string;
+      };
+    }>;
+    expect(vectors.length).toBeGreaterThanOrEqual(10);
+    for (const vector of vectors) {
+      const displayStatus = resolveAgentDisplayStatus({
+        node_status: vector.input.node_status,
+        health: vector.input.health_state ? { state: vector.input.health_state } : null,
+        lifecycle_disabled: vector.input.lifecycle_disabled,
+        lifecycle_stopping: vector.input.lifecycle_stopping,
+        is_deleted: vector.input.is_deleted,
+        runtime_unavailable: vector.input.runtime_unavailable,
+      });
+      expect(displayStatus, vector.name).toBe(vector.expected.display_status);
+      expect(resolveAgentAvatarDot(displayStatus), vector.name).toBe(vector.expected.avatar_dot);
+      expect(resolveDeviceConnectivity(vector.input.node_status), vector.name).toBe(vector.expected.device_status);
+    }
+  });
+
+  it('derives lifecycle_disabled and lifecycle_stopping mutually exclusively', () => {
+    expect(deriveAgentLifecycleFlags(null)).toEqual({ lifecycle_disabled: false, lifecycle_stopping: false });
+    expect(deriveAgentLifecycleFlags({ desired: 'enabled', observed: 'enabled', revision: 1, applied_revision: 1 })).toEqual({
+      lifecycle_disabled: false,
+      lifecycle_stopping: false,
+    });
+    expect(deriveAgentLifecycleFlags({ desired: 'disabled', observed: 'stopping', revision: 2, applied_revision: 1 })).toEqual({
+      lifecycle_disabled: false,
+      lifecycle_stopping: true,
+    });
+    expect(deriveAgentLifecycleFlags({ desired: 'disabled', observed: 'stop_unconfirmed', revision: 2, applied_revision: 1 })).toEqual({
+      lifecycle_disabled: false,
+      lifecycle_stopping: true,
+    });
+    expect(deriveAgentLifecycleFlags({ desired: 'disabled', observed: 'disabled', revision: 2, applied_revision: 2 })).toEqual({
+      lifecycle_disabled: true,
+      lifecycle_stopping: false,
+    });
   });
 
   it('returns desensitized localized labels without technical leakage', () => {
@@ -79,7 +141,8 @@ describe('agent-health contracts and failure classification', () => {
       validateCanonicalUserStreamEvent('agent.status_changed', {
         node_id: 'mac-mini',
         agent_id: 'personal-agent',
-        status: 'online',
+        status: 'degraded',
+        runtime_unavailable: true,
         health: {
           state: 'degraded',
           failure_category: 'model_unavailable',

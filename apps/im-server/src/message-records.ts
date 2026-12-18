@@ -1,11 +1,12 @@
 import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
+import { formatStickerPreview, type ChatActor, type ChatAttachment, type ChatEvent, type ChatEventSourceProposal, type ChatHistoryMessage, type ChatMessage, type ChatPermission, type ChatProcessItem, type ChatProcessSummary, type ChatStreamFact, type ChatThinking, type ChatToolCall, type InteractionSnapshot, type MessageInteractive, type MessageSticker, type TaskCardRef } from '@nano/product-contracts';
 import { externalAvatarId } from './identity.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForViewer } from './agent-health.js';
+import { isAgentDisableRequested } from './agent-status.js';
 import { all, fail, now, transaction } from './context.js';
 
 import { chatAllowed, type ProviderFacts } from './collaboration.js';
@@ -24,11 +25,11 @@ function publicSnapshot(json: string | null): InteractionSnapshot | null {
 /** Fixed SQLite columns are distinct from the public JSON projection. */
 export interface MessageRecord {
   id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null;
-  content:string; attachments_json:string; task_cards_json:string|null; delivery_status:string; created_at:string; caller_idempotency_key:string|null;
+  content:string; attachments_json:string; sticker_json:string|null; task_cards_json:string|null; delivery_status:string; created_at:string; caller_idempotency_key:string|null;
   caller_payload_json:string|null; sender_display_name:string|null; sender_source_id:string|null; timezone:string|null;
   tool_calls_json:string|null; thinking_json:string|null; background_returns_json:string|null; reply_process_json:string|null;
   permission_request_json:string|null; token_usage_json:string|null; system_notice_json:string|null; interaction_reply_json:string|null;
-  reply_to_json:string|null; thread_root_id:string|null;
+  reply_to_json:string|null; attachment_annotation_json:string|null; thread_root_id:string|null;
   elapsed_ms:number|null; kernel_message_id:string|null; awaiting_permission_at:string|null;
 }
 interface MessageDelegation {agent_id:string;authorized_by:string;display_name:string;representation_operation_id:string|null}
@@ -46,6 +47,9 @@ interface HistoryFacts extends MessageUser {
 }
 export interface MessageMetadata {
   reply_to?:ChatMessage['reply_to'];
+  attachment_annotation?:ChatMessage['attachment_annotation'];
+  attachment_annotations?:ChatMessage['attachment_annotations'];
+  sticker?:MessageSticker;
   task_cards?:TaskCardRef[];
   thread_root_id?:string;
   skipThreadDelivery?: boolean;
@@ -62,6 +66,7 @@ export interface MessageRelayRecord {relay_task_id:string; target_node_id:string
 interface Ports {
   interactions:{message(id:string):MessageInteractive|null|undefined; record(id:string,cid:string,sender:string,input:unknown):unknown};
   agentUserId(agentId:string):string;
+  agentWait?(root:string,session:string,turn:string,viewer:string):ChatMessage['agent_wait'];
   messageWait?(id:string, hasRelay?:boolean):ChatMessage['update_wait'];
   sanitizePreview?(text:string):string;
   publish(frame:MessageEventFrame, enabled:boolean):void;
@@ -152,13 +157,15 @@ export class MessageRecords {
   }
   /** Append to a running message inside the caller's delta event transaction.
    * Returns:
-   *   False if this key already contributed to the projection.
+   *   The UTF-16 character offset before appending `text`, or null if this key already contributed.
    */
-  appendDelta(messageId:string,text:string,key?:string):boolean {
-    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return false;
+  appendDelta(messageId:string,text:string,key?:string):number|null {
+    if(key&&!this.db.prepare('INSERT OR IGNORE INTO message_delta_idempotency VALUES(?,?)').run(messageId,key).changes)return null;
+    const existing=this.db.prepare('SELECT content FROM messages WHERE id=?').get(messageId) as {content:string}|undefined;
+    const offset=existing?String(existing.content??'').length:0;
     this.db.prepare('UPDATE messages SET content=content||? WHERE id=?').run(text,messageId);
     syncMessageFts(this.db, messageId);
-    return true;
+    return offset;
   }
   /** Store the producer's final text/statistics and release its permission wait. */
   complete(m:ChatMessage,p:Extract<ChatStreamFact,{kind:'message_completed'}>):void {
@@ -184,34 +191,7 @@ export class MessageRecords {
    *   row was already discarded together with its rollback, so a replay never rolls back twice.
    */
   discard(id:string):void {
-    const row=this.db.prepare('SELECT m.rowid AS row_id,m.conversation_id,m.sender_user_id,m.sender_type,m.sender_source_id,m.thread_root_id,c.type,c.external_source,c.config_agent_id,c.owner_id,c.external_chat_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?').get(id) as unknown as {row_id:number;conversation_id:string;sender_user_id:string;sender_type:string;sender_source_id:string|null;thread_root_id:string|null;type:string;external_source:string|null;config_agent_id:string|null;owner_id:string|null;external_chat_id:string|null}|undefined;
-    if(!row)return;
-    const externalPeer=isExternalPeerInboundMessage(this.db,row as unknown as Record<string,unknown>,row.sender_type,row.sender_source_id,false,id)?1:0;
-    if(row.thread_root_id && !row.external_source){
-      discardThreadUnread(this.db,row.conversation_id,row.thread_root_id,id);
-      this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
-      return;
-    }
-    this.db.prepare('DELETE FROM messages WHERE id=?').run(id);
-    // insert() writes the projection from the row it just stored, and ingress can backdate
-    // created_at, so insertion order (rowid) is what "the message before this one" means.
-    const latest=this.db.prepare('SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1').get(row.conversation_id) as unknown as {content:string;attachments_json:string;created_at:string}|undefined;
-    // Mirror insert() so the stored preview keeps the same shape as a normal last message.
-    const latestText = latest ? (this.ports.sanitizePreview ? this.ports.sanitizePreview(latest.content) : latest.content.trim()) : '';
-    const preview=latest?latestText.slice(0,120)||(JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name||'':null;
-    this.db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(preview,latest?.created_at??null,row.conversation_id);
-    // unread_count is not a simple counter: read marks rewrite it from a watermark, so
-    // rolling back by one for everybody would erase real unread and could go negative.
-    for(const p of this.db.prepare('SELECT p.user_id,p.unread_count,p.last_read_message_id,(SELECT m.rowid FROM messages m WHERE m.id=p.last_read_message_id AND m.conversation_id=p.conversation_id) AS read_row_id FROM conversation_participants p WHERE p.conversation_id=? AND (p.user_id!=? OR ?=1)').all(row.conversation_id,row.sender_user_id,externalPeer) as unknown as {user_id:string;unread_count:number;last_read_message_id:string|null;read_row_id:number|null}[]) {
-      // A participant who already marked something as read no longer counts this message;
-      // recompute from that watermark so unread that arrived later survives. Only a
-      // participant without a usable watermark still holds this message's own +1.
-      const watermark=p.last_read_message_id===null?null:p.last_read_message_id===id?Number(row.row_id):p.read_row_id;
-      const unread=watermark===null
-        ?Math.max(p.unread_count-1,0)
-        :listUnread(this.db,row.conversation_id,p.user_id,watermark);
-      if(unread!==p.unread_count)this.db.prepare('UPDATE conversation_participants SET unread_count=? WHERE conversation_id=? AND user_id=?').run(unread,row.conversation_id,p.user_id);
-    }
+    discardMessageProjectionInTx(this.db, id, this.ports.sanitizePreview);
   }
   /** Persist the caller's sequence-deduplicated thinking projection. */
   thinking(id:string,items:ChatThinking[]):void {this.db.prepare('UPDATE messages SET thinking_json=? WHERE id=?').run(JSON.stringify(items),id);}
@@ -266,9 +246,9 @@ export class MessageRecords {
     // The relay's transport "sent" does not mean the node acknowledged this message.
     // Only a committed read in a running turn can advance the line past acceptance.
     const recipient = receipts.length === 1 ? receipts[0]?.recipient : undefined;
-    if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id) {
+    if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id && !isAgentDisableRequested(this.db, recipient.id)) {
       const relay = this.db.prepare(`
-        SELECT r.receipt_status, json_extract(t.payload,'$.status') AS turn_status
+        SELECT r.receipt_status,d.session_id,d.turn_id, json_extract(t.payload,'$.status') AS turn_status
         FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
         LEFT JOIN direct_message_turns d ON d.message_id=r.message_id
         LEFT JOIN agent_work_turns t USING(session_id,turn_id)
@@ -278,7 +258,8 @@ export class MessageRecords {
           AND json_extract(r.payload_json,'$.agent_id')=?
       `).get(next.id, recipient.id);
       if (relay && (!relay.turn_status || relay.turn_status === 'running' || relay.turn_status === 'waiting_permission')) {
-        next = {...next, agent_handling: relay.turn_status === 'running' ? 'thinking'
+        const wait=relay.turn_status==='running' ? this.ports.agentWait?.(recipient.id,String(relay.session_id),String(relay.turn_id),viewerId) : undefined;
+        next = {...next, ...(wait && {agent_wait:wait}), agent_handling: relay.turn_status === 'running' ? 'thinking'
           : relay.receipt_status || relay.turn_status ? 'accepted' : 'waiting'};
       }
     }
@@ -347,9 +328,9 @@ export class MessageRecords {
         SELECT m.*,m.sender_type='agent' AND m.delivery_status IN ('completed','failed') AS summarized
         ${pageSource} WHERE m.conversation_id=?
       )
-      SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,task_cards_json,
+      SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,sticker_json,task_cards_json,
         delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,
-        token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,thread_root_id,elapsed_ms,kernel_message_id,
+        token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,attachment_annotation_json,thread_root_id,elapsed_ms,kernel_message_id,
         awaiting_permission_at,
         CASE WHEN summarized THEN (
           SELECT json_group_array(json(CASE WHEN permission.value->>'status'='resolved' THEN
@@ -406,15 +387,26 @@ export class MessageRecords {
     const count=this.db.prepare("SELECT count(*) AS count FROM messages WHERE thread_root_id=? AND coalesce(json_extract(system_notice_json,'$.kind'),'')!='thread_unfollowed'").get(id) as {count:number};
     if(!count.count)return {};
     const newest = this.db.prepare(`SELECT m.id, m.sender_user_id, coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS display_name,
-      m.content, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name
+      m.content, m.sticker_json, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name,
+      CASE WHEN json_type(m.attachment_annotation_json)='array' THEN json_extract(m.attachment_annotation_json, '$[0].comment') ELSE NULL END AS batch_comment
       FROM messages m LEFT JOIN users u ON u.id=m.sender_user_id
       WHERE m.thread_root_id=? AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed' ORDER BY m.rowid DESC LIMIT 2`).all(id) as {
-      id:string; sender_user_id:string; display_name:string; content:string; created_at:string; file_name:string|null;
+      id:string; sender_user_id:string; display_name:string; content:string; sticker_json:string|null; created_at:string; file_name:string|null; batch_comment:string|null;
     }[];
+    const rowPreview = (row: { content: string; sticker_json: string | null; file_name: string | null; batch_comment: string | null }) => {
+      const trimmed = row.content.trim();
+      if (trimmed) return trimmed;
+      const batch = row.batch_comment?.trim();
+      if (batch) return batch;
+      if (row.sticker_json) {
+        try { return formatStickerPreview(JSON.parse(row.sticker_json) as MessageSticker, 'zh'); } catch { return '[贴纸]'; }
+      }
+      return row.file_name || '';
+    };
     const latest = newest[0]!;
     const recent_replies = newest.reverse().map(row => ({
       id:row.id, sender_user_id:row.sender_user_id, display_name:row.display_name,
-      preview:(row.content.trim() || row.file_name || '').replace(/\s+/g, ' ').slice(0, 160),
+      preview:rowPreview(row).replace(/\s+/g, ' ').slice(0, 160),
     }));
     const participants = this.db.prepare(`
       SELECT m.sender_user_id, m.sender_source_id, m.conversation_id, u.username, a.avatar_variant, b.binding_id,
@@ -429,7 +421,7 @@ export class MessageRecords {
       if (row.sender_source_id) actor.avatar_id = externalAvatarId(`external:${row.conversation_id}:${row.sender_source_id}`);
       return {id:actor.avatar_id ?? actor.user_id, display_name:actor.display_name, actor};
     });
-    return {thread:{reply_count:count.count, latest_preview:latest.content.trim().slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
+    return {thread:{reply_count:count.count, latest_preview:rowPreview(latest).slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
   }
   private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>, loaded?:HistoryFacts):ChatMessage {
     const {id}=m;
@@ -450,9 +442,16 @@ export class MessageRecords {
       ...(updateWait!==undefined?{update_wait:updateWait}:{}),
       ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(this.db.prepare('SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
       ...(m.reply_to_json?{reply_to:JSON.parse(m.reply_to_json)}:{}),
+      ...(m.attachment_annotation_json
+        ? (() => {
+            const parsed = JSON.parse(m.attachment_annotation_json);
+            return Array.isArray(parsed) ? { attachment_annotations: parsed } : { attachment_annotation: parsed };
+          })()
+        : {}),
       ...(m.thread_root_id?{thread_root_message_id:m.thread_root_id}:{}),
       ...(!m.thread_root_id && (!loaded || loaded.has_replies) ? this.threadSummary(m.id) : {}),
       attachments:JSON.parse(m.attachments_json??'[]'),
+      ...(m.sticker_json ? {sticker:JSON.parse(m.sticker_json) as MessageSticker} : {}),
       ...(m.task_cards_json ? {task_cards:JSON.parse(m.task_cards_json)} : {}),
       tool_calls:(JSON.parse(m.tool_calls_json??'[]') as ChatToolCall[]).map(call=>withHumanApproval(call,permissions)),
       thinking:JSON.parse(m.thinking_json??'[]'),background_returns:JSON.parse(m.background_returns_json??'[]'),
@@ -573,9 +572,13 @@ export class MessageRecords {
     const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
     if (!extra.thread_root_id) {
       const sanitizedPreview = this.ports.sanitizePreview ? this.ports.sanitizePreview(content) : content.trim();
+      const stickerPreview = extra.sticker ? formatStickerPreview(extra.sticker, 'zh') : '';
       this.db
         .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
-        .run(sanitizedPreview.slice(0, 120) || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
+        .run(sanitizedPreview.slice(0, 120) || stickerPreview || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
+    }
+    if (extra.sticker) {
+      this.db.prepare("UPDATE messages SET sticker_json=? WHERE id=?").run(JSON.stringify(extra.sticker), id);
     }
     if (extra.task_cards?.length) {
       this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
@@ -610,6 +613,11 @@ export class MessageRecords {
     }
     if (extra.interaction_reply) this.db.prepare('UPDATE messages SET interaction_reply_json=? WHERE id=?').run(JSON.stringify(extra.interaction_reply), id);
     if (extra.reply_to) this.db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(JSON.stringify(extra.reply_to),id);
+    if (extra.attachment_annotations?.length) {
+      this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotations),id);
+    } else if (extra.attachment_annotation) {
+      this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotation),id);
+    }
     if (extra.thread_root_id) {
       this.db.prepare('UPDATE messages SET thread_root_id=? WHERE id=?').run(extra.thread_root_id,id);
       if (isInternalThread && !extra.skipThreadDelivery) recordThreadDelivery(this.db,id);
@@ -654,5 +662,118 @@ export class MessageRecords {
         : {})};
     this.chatEvent(cId, id, {type:"message.created", data}, status, extra.publish !== false);
     return m;
+  }
+}
+
+/**
+ * Delete a provisional message row inside an active transaction, rolling back conversation
+ * previews, unread counts, and any dangling `last_read_message_id` watermarks.
+ */
+export function discardMessageProjectionInTx(
+  db: DatabaseSync,
+  id: string,
+  sanitizePreview?: (content: string) => string,
+): void {
+  const row = db
+    .prepare(
+      'SELECT m.rowid AS row_id,m.conversation_id,m.sender_user_id,m.sender_type,m.sender_source_id,m.thread_root_id,c.type,c.external_source,c.config_agent_id,c.owner_id,c.external_chat_id FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.id=?',
+    )
+    .get(id) as unknown as
+    | {
+        row_id: number;
+        conversation_id: string;
+        sender_user_id: string;
+        sender_type: string;
+        sender_source_id: string | null;
+        thread_root_id: string | null;
+        type: string;
+        external_source: string | null;
+        config_agent_id: string | null;
+        owner_id: string | null;
+        external_chat_id: string | null;
+      }
+    | undefined;
+  if (!row) return;
+  const externalPeer = isExternalPeerInboundMessage(
+    db,
+    row as unknown as Record<string, unknown>,
+    row.sender_type,
+    row.sender_source_id,
+    false,
+    id,
+  )
+    ? 1
+    : 0;
+  if (row.thread_root_id && !row.external_source) {
+    discardThreadUnread(db, row.conversation_id, row.thread_root_id, id);
+    db.prepare('DELETE FROM messages WHERE id=?').run(id);
+    return;
+  }
+  // Locate the surviving main-timeline message immediately preceding the discarded row so
+  // participants whose `last_read_message_id` points here never keep a dangling reference.
+  const prevMain = db
+    .prepare(
+      'SELECT id,rowid AS row_id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND rowid<? ORDER BY rowid DESC LIMIT 1',
+    )
+    .get(row.conversation_id, row.row_id) as unknown as { id: string; row_id: number } | undefined;
+  db.prepare('DELETE FROM messages WHERE id=?').run(id);
+  const latest = db
+    .prepare(
+      'SELECT content,sticker_json,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1',
+    )
+    .get(row.conversation_id) as unknown as
+    | { content: string; sticker_json: string | null; attachments_json: string; created_at: string }
+    | undefined;
+  const latestText = latest
+    ? sanitizePreview
+      ? sanitizePreview(latest.content)
+      : latest.content.trim()
+    : '';
+  const latestStickerPreview = latest?.sticker_json
+    ? (() => { try { return formatStickerPreview(JSON.parse(latest.sticker_json) as MessageSticker, 'zh'); } catch { return '[贴纸]'; } })()
+    : '';
+  const preview = latest
+    ? latestText.slice(0, 120) || latestStickerPreview || (JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name || ''
+    : null;
+  db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(
+    preview,
+    latest?.created_at ?? null,
+    row.conversation_id,
+  );
+  // Repair dangling `last_read_message_id` for all participants; only recompute/decrement
+  // `unread_count` for participants who actually received unread from this message.
+  for (const p of db
+    .prepare(
+      'SELECT p.user_id,p.unread_count,p.last_read_message_id,(SELECT m.rowid FROM messages m WHERE m.id=p.last_read_message_id AND m.conversation_id=p.conversation_id) AS read_row_id FROM conversation_participants p WHERE p.conversation_id=?',
+    )
+    .all(row.conversation_id) as unknown as {
+    user_id: string;
+    unread_count: number;
+    last_read_message_id: string | null;
+    read_row_id: number | null;
+  }[]) {
+    const nextLastRead = p.last_read_message_id === id ? (prevMain?.id ?? null) : p.last_read_message_id;
+    const affectsUnread = p.user_id !== row.sender_user_id || externalPeer === 1;
+    let nextUnread = p.unread_count;
+    if (affectsUnread) {
+      const watermark =
+        p.last_read_message_id === null
+          ? null
+          : p.last_read_message_id === id
+            ? prevMain
+              ? Number(prevMain.row_id)
+              : Number(row.row_id)
+            : p.read_row_id;
+      nextUnread =
+        watermark === null ? Math.max(p.unread_count - 1, 0) : listUnread(db, row.conversation_id, p.user_id, watermark);
+    }
+    if (nextLastRead !== p.last_read_message_id || nextUnread !== p.unread_count) {
+      db.prepare('UPDATE conversation_participants SET last_read_message_id=?,unread_count=? WHERE conversation_id=? AND user_id=?').run(
+        nextLastRead,
+        nextUnread,
+        row.conversation_id,
+        p.user_id,
+      );
+    }
   }
 }

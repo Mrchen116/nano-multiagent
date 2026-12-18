@@ -2,21 +2,40 @@ import SwiftUI
 
 /// Pure presentation helpers for Agent Work views so status wording can be verified directly in unit tests.
 enum AgentWorkPresentation {
-    /// Produce a header status that reflects active background work when `main_execution` is `"idle"`.
+    /// Produce a header status that respects canonical 6-state Agent status before `main_execution`.
     static func headerStatus(root: AgentWorkPage, online: Bool) -> String {
-        guard online else { return L("离线", "Offline") }
-        let main = root.main_execution ?? "unknown"
-        if main == "idle" {
-            let otherStatuses = (root.other_executions ?? []).compactMap(\.status)
-            let activeTurnStatuses = root.turns.map(\.status)
-            if otherStatuses.contains("waiting_permission") || activeTurnStatuses.contains("waiting_permission") {
-                return L("协作待授权", "Delegation awaiting permission")
+        let effectiveNodeStatus = online ? "online" : (root.node_connection_state == "online" ? "offline" : root.node_connection_state)
+        let status = resolveAgentDisplayStatus(
+            nodeStatus: effectiveNodeStatus,
+            healthState: root.health?.state,
+            lifecycleDisabled: root.lifecycle_disabled == true,
+            lifecycleStopping: root.lifecycle_stopping == true
+        )
+        switch status {
+        case .deleted:
+            return L("已删除", "Deleted")
+        case .disabled:
+            return L("已停用", "Disabled")
+        case .stopping:
+            return L("正在停用", "Stopping")
+        case .offline:
+            return L("离线", "Offline")
+        case .degraded:
+            return L("运行异常", "Degraded")
+        case .online:
+            let main = root.main_execution ?? "unknown"
+            if main == "idle" {
+                let otherStatuses = (root.other_executions ?? []).compactMap(\.status)
+                let activeTurnStatuses = root.turns.map(\.status)
+                if otherStatuses.contains("waiting_permission") || activeTurnStatuses.contains("waiting_permission") {
+                    return L("协作待授权", "Delegation awaiting permission")
+                }
+                if otherStatuses.contains("running") || activeTurnStatuses.contains("running") {
+                    return L("后台进行中", "Running in background")
+                }
             }
-            if otherStatuses.contains("running") || activeTurnStatuses.contains("running") {
-                return L("后台进行中", "Running in background")
-            }
+            return agentWorkStatus(main)
         }
-        return agentWorkStatus(main)
     }
 }
 
@@ -58,7 +77,7 @@ struct AgentWorkView: View {
     private var base: String { agentPath(agentID) + "/work" }
     private var path: String { sessionID.map { base + "/sessions/" + agentSegment($0) + "/turns" } ?? base }
     private var online: Bool { root?.node_connection_state == "online" }
-    private var lifecycleOnline: Bool { root.map { $0.node_connection_state == "online" } ?? true }
+    private var lifecycleOnline: Bool { root?.node_connection_state == "online" }
     var body: some View {
         VStack(spacing: 0) {
             if sessionID == nil {
@@ -107,10 +126,13 @@ struct AgentWorkView: View {
             }
         }
         .background(NanoTheme.surface)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            root?.progress = nil
+        }
         .navigationTitle(sessionID == nil ? displayName ?? L("工作", "Work") : selectedSession?.label ?? L("工作记录", "Work records"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .agentLifecycleSync(store: lifecycle, client: client, agentID: agentID, enabled: sessionID == nil && canManage)
-        .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? agentID)
+        .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? agentID, online: lifecycleOnline)
         .toolbar {
             if sessionID == nil && canManage {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -121,7 +143,8 @@ struct AgentWorkView: View {
                         canManage: true,
                         online: lifecycleOnline,
                         displayName: displayName ?? agentID,
-                        style: .toolbar
+                        style: .toolbar,
+                        supportsRestart: true
                     )
                 }
             }
@@ -194,6 +217,7 @@ struct AgentWorkView: View {
                         canManage: canManage, onOpenChat: onOpenChat, separate: separate,
                         active: headTurnIDs.contains(turn.id) && ["running", "waiting_permission", "unknown"].contains(turn.status),
                         headUpdate: headUpdate, linkRevision: root?.execution_links_revision,
+                        progress: error == nil ? root?.confirmedProgress(for: turn) : nil,
                         focusLabel: focus?.turn.id == turn.id ? L("这条回复的工作", "Work for this reply")
                             : linkedFocus?.turn.id == turn.id ? L("本次执行", "Selected execution") : nil, previewLatest: index == 0)
                         .id(turn.id)
@@ -391,16 +415,16 @@ private struct AgentWorkControls: View {
     }
 }
 
-private let workClock = Date.VerbatimFormatStyle(
-    format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits):\(second: .twoDigits)",
-    timeZone: .autoupdatingCurrent, calendar: .autoupdatingCurrent
-)
-
 struct AgentWorkTurnView: View {
     let client: IMClient; let agentID: String; let turn: AgentWorkTurn; let sessions: [AgentWorkSession]
     let online: Bool; let canManage: Bool; let onOpenChat: @MainActor (String) -> Void
     let separate: Bool; let active: Bool; let headUpdate: Int
     let linkRevision: Int?
+    var progress: AgentWorkProgress? = nil
+    @State private var expandedRetries = Set<String>()
+    @State private var stopTarget: WorkStopTarget?
+    @State private var stopping = false
+    @State private var stopFeedback: String?
     var focusLabel: String?
     var previewLatest = false
     @State private var preview: String?
@@ -453,16 +477,28 @@ struct AgentWorkTurnView: View {
             }.disclosureGroupStyle(WorkInlineDisclosure()).font(.caption)
                 .foregroundStyle(NanoTheme.muted).accessibilityIdentifier("work.turn." + turn.id)
             let previewSource = previewLatest ? delivery : nil
-            ForEach(items) { item in
-                AgentWorkItemView(client: client, agentID: agentID, item: item, sessions: sessions, online: online, canManage: canManage, onOpenChat: onOpenChat,
-                    excerpt: previewSource != nil && WorkDelivery(item) == previewSource ? preview : nil)
-                    .task(id: item.execution_links_pending == true ? headUpdate : 0) {
-                        // A dispatch can precede its worker’s first readable record.
-                        guard item.execution_links_pending == true, let linkRevision,
-                              (pendingLinksReadAt[item.id] ?? 0) < linkRevision else { return }
-                        guard let current: AgentWorkItem = try? await client.get(path + "/" + agentSegment(item.id)), !Task.isCancelled else { return }
-                        store([current], linksReadAt: linkRevision)
+            let visible = items
+            ForEach(visible) { item in
+                if item.kind == "retry_summary" {
+                    if let summary = item.retrySummary { retryRow(summary) }
+                } else {
+                    workItem(item, previewSource: previewSource)
+                }
+            }
+            if let progress {
+                if let retry = progress.liveRetry(items: visible) {
+                    retryRow(retry, target: canManage ? progress.stop_target : nil)
+                } else if let step = progress.step(items: visible) {
+                    Text(step).font(.subheadline.weight(.medium)).foregroundStyle(NanoTheme.muted)
+                    if let detail = progress.activityDetail(now: progress.server_ms) {
+                        Text(detail).font(.footnote).foregroundStyle(NanoTheme.muted)
                     }
+                }
+            }
+            if stopping {
+                ProgressView(L("正在停止…", "Stopping…")).controlSize(.small)
+            } else if let stopFeedback {
+                Text(stopFeedback).font(.footnote).foregroundStyle(NanoTheme.muted)
             }
             if (didLoad ? extraCursor : turn.next_items_cursor) != nil {
                 Button(L("加载更多过程", "Load more process")) { Task { await loadMore() } }
@@ -493,6 +529,17 @@ struct AgentWorkTurnView: View {
             Divider()
         }
         .foregroundStyle(NanoTheme.ink)
+        .alert(L("停止本轮工作？", "Stop this turn?"), isPresented: Binding(
+            get: { stopTarget != nil }, set: { if !$0 { stopTarget = nil } }
+        ), presenting: stopTarget) { target in
+            Button(L("继续等待", "Keep waiting"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L("确认停止", "Confirm stop"), role: .destructive) {
+                Task { await stop(target) }
+            }
+        } message: { _ in
+            Text(L("本轮正在处理的工作将中断。该助手在各个可写聊天中负责的进行中和等待中任务也会暂缓，包括本轮未处理的任务。已完成的操作不会撤销。",
+                   "This interrupts the current turn. All in-progress and waiting tasks assigned to this assistant across writable chats will be paused, including tasks untouched this turn. Completed actions will remain in effect."))
+        }
         .task { if separate && !didLoad { await loadMore() } }
         .task(id: previewLatest ? delivery : nil) {
             preview = nil
@@ -509,6 +556,65 @@ struct AgentWorkTurnView: View {
             if separate && (active || wasActive || moreChanges) { Task { await refreshItems() } }
         }
     }
+    private func workItem(_ item: AgentWorkItem, previewSource: WorkDelivery?) -> some View {
+        AgentWorkItemView(client: client, agentID: agentID, item: item, sessions: sessions, online: online, canManage: canManage, onOpenChat: onOpenChat,
+            excerpt: previewSource != nil && WorkDelivery(item) == previewSource ? preview : nil)
+            .task(id: item.execution_links_pending == true ? headUpdate : 0) {
+                // A dispatch can precede its worker’s first readable record.
+                guard item.execution_links_pending == true, let linkRevision,
+                      (pendingLinksReadAt[item.id] ?? 0) < linkRevision else { return }
+                guard let current: AgentWorkItem = try? await client.get(path + "/" + agentSegment(item.id)), !Task.isCancelled else { return }
+                store([current], linksReadAt: linkRevision)
+            }
+    }
+
+    private func retryRow(_ summary: WorkRetrySummary, target: WorkStopTarget? = nil) -> some View {
+        let id = summary.segment_id
+        return DisclosureGroup(isExpanded: Binding(
+            get: { expandedRetries.contains(id) },
+            set: { if $0 { expandedRetries.insert(id) } else { expandedRetries.remove(id) } }
+        )) {
+            VStack(alignment: .leading, spacing: 10) {
+                LabeledContent(L("开始等待", "Wait started"), value: summary.startLabel)
+                LabeledContent(L("最近重试", "Last retry"), value: summary.lastLabel)
+                LabeledContent(L("最近错误", "Last error"), value: summary.reason.label ?? L("原因未确认", "Cause unknown"))
+                if let target {
+                    Button(L("停止本轮", "Stop this turn"), role: .destructive) { stopTarget = target }
+                        .buttonStyle(.bordered).tint(NanoTheme.dangerText).disabled(stopping)
+                }
+            }.font(.footnote).padding(.top, 10)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(summary.title).font(.subheadline.weight(.semibold))
+                    .foregroundStyle(summary.outcome == nil ? NanoTheme.warmText : NanoTheme.ink)
+                let count = summary.retry_count.formatted(.number.grouping(.automatic))
+                let time = summary.duration(now: progress?.server_ms ?? 0)
+                let countLabel = summary.outcome == nil ? L("已重试 \(count) 次", "\(count) retries") : L("重试 \(count) 次", "\(count) retries")
+                let timeLabel = summary.outcome == nil ? L("已等待 \(time)", "Waited \(time)") : L("共等待 \(time)", "Total wait \(time)")
+                ViewThatFits(in: .horizontal) {
+                    Text(countLabel + " · " + timeLabel).fixedSize()
+                    VStack(alignment: .leading, spacing: 3) { Text(countLabel); Text(timeLabel) }
+                }.font(.footnote).foregroundStyle(NanoTheme.muted)
+            }
+        }
+        .disclosureGroupStyle(WorkInlineDisclosure()).padding(12)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func stop(_ target: WorkStopTarget) async {
+        guard canManage, !stopping else { return }
+        stopping = true
+        let body = WorkStopRequest(target: target)
+        let endpoint = agentPath(agentID) + "/work/stop"
+        var result: WorkStopReply? = try? await client.send(endpoint, body: body)
+        if result == nil || result?.status == "pending" {
+            result = try? await client.send(endpoint, body: body)
+        }
+        stopFeedback = (result ?? WorkStopReply(status: "pending")).feedback
+        stopping = false
+        NotificationCenter.default.post(name: .crewdenWorkUpdated, object: client, userInfo: ["agent_id": agentID])
+    }
+
     private func store(_ items: [AgentWorkItem], linksReadAt: Int?) {
         for item in items where (extra[item.id]?.revision ?? 0) <= (item.revision ?? 0) {
             extra[item.id] = item

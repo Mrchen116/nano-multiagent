@@ -80,9 +80,22 @@ const UNAVAILABLE_TEXT_RE =
 const NETWORK_TEXT_RE =
   /econnrefused|etimedout|enotfound|econnreset|ehostunreach|fetch failed|socket hang up|timed?\s*out|network error|connection refused|连接超时|网络错误|无法连接/i;
 
+const SECRET_URL_CREDENTIALS_RE = /(https?:\/\/[^\s/'"`<>:]*:)[^\s/'"`<>]*@/gi;
 const SECRET_BEARER_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
 const SECRET_KEY_RE = /\b(?:sk-[A-Za-z0-9_-]{8,}|api[_-]?key\s*[:=]\s*[^\s,"'}{]+)/gi;
 const MAX_FAILURE_DETAIL_LENGTH = 240;
+
+/**
+ * Redact password segments inside `http://` or `https://` URL userinfo without altering non-credential `@` paths.
+ *
+ * Args:
+ *   text: Raw log line, error message, or diagnostic excerpt.
+ * Returns:
+ *   String with every HTTP(S) URL password replaced by `[redacted]`.
+ */
+export function redactUrlCredentials(text: string): string {
+  return text.replace(SECRET_URL_CREDENTIALS_RE, '$1[redacted]@');
+}
 
 /**
  * Strip credential-like tokens and bound length before persisting or returning owner diagnostic text.
@@ -94,7 +107,7 @@ const MAX_FAILURE_DETAIL_LENGTH = 240;
  */
 export function sanitizeFailureDetail(raw?: string | null): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
+  const cleaned = redactUrlCredentials(raw)
     .replace(SECRET_BEARER_RE, '[redacted-auth]')
     .replace(SECRET_KEY_RE, '[redacted-key]')
     .replace(/\s+/g, ' ')
@@ -204,8 +217,119 @@ export function desensitizedFailureReason(category: AgentFailureCategory, locale
   }
 }
 
+export const AGENT_DISPLAY_STATUSES = [
+  'deleted',
+  'disabled',
+  'stopping',
+  'offline',
+  'degraded',
+  'online',
+] as const;
+export type AgentDisplayStatus = (typeof AGENT_DISPLAY_STATUSES)[number];
+export const agentDisplayStatusSchema = z.enum(AGENT_DISPLAY_STATUSES);
+
+export type AgentAvatarDotStatus = 'online' | 'degraded' | 'offline';
+export type DeviceConnectivityStatus = 'online' | 'degraded' | 'offline' | 'unknown';
+
+export interface AgentStatusInput {
+  node_status: string | null | undefined;
+  health?: Pick<AgentHealthSummary, 'state'> | null;
+  lifecycle_disabled?: boolean | null;
+  lifecycle_stopping?: boolean | null;
+  is_deleted?: boolean | null;
+  runtime_unavailable?: boolean | null;
+}
+
+/**
+ * Derive canonical confirmed-disabled and in-progress stopping booleans from a lifecycle snapshot.
+ *
+ * Args:
+ *   state: Lifecycle snapshot or event payload carrying desired/observed/revision fields.
+ * Returns:
+ *   Mutually exclusive `{ lifecycle_disabled, lifecycle_stopping }` flags.
+ */
+export function deriveAgentLifecycleFlags(state: {
+  desired?: unknown;
+  observed?: unknown;
+  revision?: unknown;
+  applied_revision?: unknown;
+} | null | undefined): { lifecycle_disabled: boolean; lifecycle_stopping: boolean } {
+  if (!state || state.desired !== 'disabled') {
+    return { lifecycle_disabled: false, lifecycle_stopping: false };
+  }
+  const confirmed =
+    state.observed === 'disabled' &&
+    typeof state.revision === 'number' &&
+    state.applied_revision === state.revision;
+  return {
+    lifecycle_disabled: confirmed,
+    lifecycle_stopping: !confirmed,
+  };
+}
+
+/**
+ * Resolve the canonical 6-state Agent display availability across Web, Desktop, and iOS.
+ *
+ * Precedence: deleted > disabled > stopping > offline (node offline/degraded/unbound or PA unavailable) > degraded > online.
+ *
+ * Args:
+ *   input: Orthogonal Agent status signals (node connectivity, health, lifecycle, deletion, PA availability).
+ * Returns:
+ *   Mutually exclusive canonical `AgentDisplayStatus`.
+ */
+export function resolveAgentDisplayStatus(input: AgentStatusInput): AgentDisplayStatus {
+  if (input.is_deleted) return 'deleted';
+  if (input.lifecycle_disabled) return 'disabled';
+  if (input.lifecycle_stopping) return 'stopping';
+  if (!input.node_status || input.node_status !== 'online' || input.runtime_unavailable) return 'offline';
+  if (input.health?.state === 'degraded') return 'degraded';
+  return 'online';
+}
+
+/**
+ * Resolve the avatar presence dot from canonical `AgentDisplayStatus`.
+ *
+ * Disabled, stopping, and deleted Agents never show an avatar dot (especially never a green dot).
+ *
+ * Args:
+ *   status: Canonical Agent display status.
+ * Returns:
+ *   'online' | 'degraded' | 'offline', or null when no dot should be rendered.
+ */
+export function resolveAgentAvatarDot(status: AgentDisplayStatus): AgentAvatarDotStatus | null {
+  switch (status) {
+    case 'online':
+      return 'online';
+    case 'degraded':
+      return 'degraded';
+    case 'offline':
+      return 'offline';
+    case 'disabled':
+    case 'stopping':
+    case 'deleted':
+      return null;
+  }
+}
+
+/**
+ * Resolve host device/node connectivity separately from Agent availability.
+ *
+ * Args:
+ *   nodeStatus: Underlying node status string.
+ * Returns:
+ *   Canonical device connectivity state for management/device attribution views.
+ */
+export function resolveDeviceConnectivity(nodeStatus: string | null | undefined): DeviceConnectivityStatus {
+  if (nodeStatus === 'online' || nodeStatus === 'degraded' || nodeStatus === 'offline') {
+    return nodeStatus;
+  }
+  return 'unknown';
+}
+
 /**
  * Resolve effective 3-state avatar presence for a single Agent from node status and runtime health.
+ *
+ * @deprecated Prefer `resolveAgentDisplayStatus` + `resolveAgentAvatarDot` in UI consumers so lifecycle and PA availability are never bypassed. Retained only for `pa.agent.management` compatibility.
  *
  * Args:
  *   nodeStatus: Underlying node connection state ('online' | 'offline' | null | undefined).

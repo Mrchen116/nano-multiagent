@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "../../../i18n";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
+import { deviceStatusLabel, resolveDeviceStatus, type AgentDisplayStatus } from "../../chat/agent-presence";
 import "./agent-details.css";
 
 export type AgentDetailSection =
@@ -40,6 +41,7 @@ export function AgentIdentity({
   badge,
   device,
   status,
+  agentStatus,
   showStatus = true,
   children,
   onBack,
@@ -49,13 +51,20 @@ export function AgentIdentity({
   badge?: ReactNode;
   device?: string | null;
   status?: string | null;
+  agentStatus?: AgentDisplayStatus | null;
   showStatus?: boolean;
   children: ReactNode;
   onBack: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
   const mobile = useIsMobile();
-  const state = status === "online" || status === "offline" ? status : "unknown";
+  const deviceState = resolveDeviceStatus(status);
+  const degradedBadge = agentStatus === "degraded" ? (
+    <span className="im-agent-lifecycle-badge" style={{ background: "#fef3c7", color: "#92400e" }}>
+      {zh ? "运行异常" : "Degraded"}
+    </span>
+  ) : null;
   return (
     <div className="agent-identity">
       {mobile && (
@@ -70,10 +79,11 @@ export function AgentIdentity({
             {name}
           </h2>
           {badge}
+          {degradedBadge}
         </div>
         <div className="agent-device" title={device ?? undefined}>
           {device && <span>{device}</span>}
-          {showStatus && <span className={`im-agent-panel-node ${state}`}>{t(`agents.redesign.${state}`)}</span>}
+          {showStatus && <span className={`im-agent-panel-node ${deviceState}`}>{deviceStatusLabel(deviceState, zh)}</span>}
         </div>
       </div>
       <div className="agent-actions">{children}</div>

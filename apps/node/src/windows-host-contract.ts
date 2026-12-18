@@ -20,6 +20,7 @@ export const windowsHostCommands = {
   'autostart-on': command(lifecycle, [], enabled),
   'autostart-off': command(lifecycle, [], enabled),
   start: command(lifecycle, ['originFlag','origin'], enabled),
+  'prepare-install': command(['directory'], [], '^$', true),
   'prepare-overwrite': command(['app','desktopHome'], [], '^$', true),
   uninstall: command(['app','desktopHome'], [], '^$', true),
   'retire-standalone': command(['config'], ['reservedPid','reservedBirth'], '^retired$', true),

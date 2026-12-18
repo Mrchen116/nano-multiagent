@@ -1,12 +1,18 @@
+import {
+  DENIED_HTML_PREVIEW_EXTENSIONS,
+  DENIED_HTML_PREVIEW_MIMES,
+  isHtmlAttachment,
+} from "@nano/product-contracts/im-media-http";
+import { protectedResourceUrl } from "../components/message-image";
 import { isRasterImageMime } from "./attachment-chip";
 
-export type AttachmentPreviewKind = "markdown" | "csv" | "text" | "pdf";
+export type AttachmentPreviewKind = "markdown" | "csv" | "text" | "pdf" | "html";
 
 export const TEXT_PREVIEW_MAX_BYTES = 512 * 1024;
 export const PDF_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
+export const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
 
-const DENIED_PREVIEW_EXTENSIONS = new Set(["svg", "svgz", "html", "htm", "xhtml", "mhtml"]);
-const DENIED_PREVIEW_MIMES = new Set(["image/svg+xml", "text/html", "application/xhtml+xml"]);
+const PROTECTED_ATTACHMENT_PATH = /^\/im\/v1\/conversations\/([a-zA-Z0-9_-]+)\/attachments\/([a-zA-Z0-9_-]+)$/;
 
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdx"]);
 const MARKDOWN_MIMES = new Set(["text/markdown", "text/x-markdown"]);
@@ -57,8 +63,8 @@ function extractExtension(fileName: string): string {
 
 /** Classify whether a non-image attachment is safe for in-page modal preview.
  *
- * Active document formats (SVG, HTML, XHTML) and unknown binaries always return null
- * so they remain download-only.
+ * Active SVG/XHTML/MHTML formats and unknown binaries always return null so they remain
+ * download-only. HTML/HTM documents use a dedicated sandboxed preview endpoint.
  */
 export function attachmentPreviewKind(
   fileName: string,
@@ -68,14 +74,30 @@ export function attachmentPreviewKind(
   const ext = extractExtension(fileName);
   const baseName = (fileName.split("/").pop()?.split("\\").pop() ?? fileName).toLowerCase();
 
-  if (DENIED_PREVIEW_EXTENSIONS.has(ext) || DENIED_PREVIEW_MIMES.has(mime)) return null;
+  if (DENIED_HTML_PREVIEW_EXTENSIONS.has(ext) || DENIED_HTML_PREVIEW_MIMES.has(mime)) return null;
   if (isRasterImageMime(mime)) return null;
 
+  if (isHtmlAttachment(fileName, contentType)) return "html";
   if (ext === "pdf" || mime === "application/pdf") return "pdf";
   if (MARKDOWN_EXTENSIONS.has(ext) || MARKDOWN_MIMES.has(mime)) return "markdown";
   if (CSV_EXTENSIONS.has(ext) || CSV_MIMES.has(mime)) return "csv";
   if (TEXT_EXTENSIONS.has(ext) || TEXT_FILENAMES.has(baseName) || TEXT_MIMES.has(mime)) return "text";
   return null;
+}
+
+/** Extract `{ conversation_id, resource_id }` strictly from a protected IM attachment URL. */
+export function parseProtectedAttachmentParams(
+  href: string,
+): { conversation_id: string; resource_id: string } | null {
+  const normalized = protectedResourceUrl(href);
+  if (!normalized) return null;
+  try {
+    const match = PROTECTED_ATTACHMENT_PATH.exec(new URL(normalized).pathname);
+    if (!match) return null;
+    return { conversation_id: match[1]!, resource_id: match[2]! };
+  } catch {
+    return null;
+  }
 }
 
 /** Return true when a delimited file should split columns on tabs instead of commas. */

@@ -70,11 +70,12 @@ impl LocalAdminCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalBridgeMethod { Ping, Prepare, AttachmentSources, Request, Close }
+pub enum LocalBridgeMethod { Ping, HoldLanMove, Prepare, AttachmentSources, Request, Close }
 impl LocalBridgeMethod {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ping => "local.ping",
+            Self::HoldLanMove => "local.lan.hold",
             Self::Prepare => "local.trajectory.prepare",
             Self::AttachmentSources => "local.trajectory.attachment_sources",
             Self::Request => "local.trajectory.request",
@@ -84,6 +85,7 @@ impl LocalBridgeMethod {
     pub(crate) fn valid(self, v: &Value) -> bool {
         match self {
             Self::Ping => ipc_ping(v),
+            Self::HoldLanMove => ipc_hold_lan_move(v),
             Self::Prepare => ipc_prepare(v),
             Self::AttachmentSources => ipc_attachment_sources(v),
             Self::Request => ipc_request(v),
@@ -261,7 +263,10 @@ fn admin_config_input(v: &Value) -> bool {
         && obj.get("proxy").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("password").is_none_or(|v| v.is_string())
+        && obj.get("clear_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("environment").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("key").is_some_and(|v| v.is_string())
@@ -273,7 +278,7 @@ fn admin_resolve_workspace_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("agent_id").is_some_and(|v| v.is_string())
         && obj.get("target_path").is_some_and(|v| v.is_string())
-        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("open" | "reveal"))))
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("open" | "reveal" | "read"))))
 }
 
 fn admin_import_solo_models_input(v: &Value) -> bool {
@@ -362,7 +367,9 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
@@ -651,7 +658,8 @@ fn admin_resolve_workspace_output(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
         && obj.get("resolved_path").is_some_and(|v| v.is_string())
-        && obj.get("is_directory").is_some_and(|v| v.is_boolean()))
+        && obj.get("is_directory").is_some_and(|v| v.is_boolean())
+        && obj.get("workspace_root").is_none_or(|v| v.is_string()))
 }
 
 fn admin_inspect_solo_assets_output(v: &Value) -> bool {
@@ -737,6 +745,13 @@ fn ipc_ping(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("method").is_some_and(|v| v.as_str() == Some("local.ping"))
         && obj.get("id").is_none_or(|v| v.is_string()))
+}
+
+fn ipc_hold_lan_move(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.lan.hold"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("ownerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
 }
 
 fn ipc_prepare(v: &Value) -> bool {

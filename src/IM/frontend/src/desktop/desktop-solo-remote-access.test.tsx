@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appRoutes } from "../app/router";
@@ -322,16 +322,46 @@ describe("feat-929 Desktop Solo multi-device QR pairing & in-place team hosting"
       expect(screen.getByTestId("active-share-origin-pill")).toHaveTextContent("https://jj-mac.tail99.ts.net"),
     );
 
+    const write = vi.spyOn(navigator.clipboard, "writeText");
+    const address = within(screen.getByTestId("active-share-origin-pill")).getByRole("button");
+    const origin = "https://jj-mac.tail99.ts.net";
+    write.mockRejectedValueOnce(new Error("denied"));
+    await user.click(address);
+    expect(address).toHaveTextContent(/^复制$/);
+    expect(await screen.findByRole("textbox", { name: /手动复制/ })).toHaveValue(origin);
+    write.mockResolvedValue(undefined);
+    await user.click(address);
+    expect(address).toHaveTextContent("已复制");
+    expect(screen.queryByRole("textbox", { name: /手动复制/ })).toBeNull();
+
     // 4. Generate Phone Pairing QR & Node Pairing CLI command
     await user.click(screen.getByTestId("pair-phone-btn"));
     expect(await screen.findByTestId("pairing-code-value")).toHaveTextContent("CRWD-9K2M-4X7P-8Q1Z");
     expect(screen.getByTestId("pairing-qr-svg").querySelector("svg")).not.toBeNull();
+
+    const pairUrl = screen.getByTestId("copy-pair-url-btn");
+    let finish!: () => void;
+    write.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    await user.click(pairUrl);
+    expect(write).toHaveBeenLastCalledWith(origin + "/pair#code=CRWD-9K2M-4X7P-8Q1Z");
+    expect(pairUrl).not.toHaveTextContent("已复制");
+    await user.click(screen.getByTestId("copy-pair-code-btn"));
+    expect(write).toHaveBeenLastCalledWith("CRWD-9K2M-4X7P-8Q1Z");
+    await act(async () => finish());
+    expect(pairUrl).not.toHaveTextContent("已复制");
+    expect(screen.getByTestId("copy-pair-code-btn")).toHaveTextContent("已复制配对码");
 
     await user.click(screen.getByTestId("pair-node-btn"));
     expect(await screen.findByTestId("pairing-cli-command")).toHaveTextContent(
       "https://jj-mac.tail99.ts.net/install.sh",
     );
     expect(screen.getByTestId("pairing-cli-command")).toHaveTextContent("--pairing-code CRWD-9K2M-4X7P-8Q1Z");
+
+    await user.click(screen.getByTestId("copy-cli-cmd-btn"));
+    expect(write).toHaveBeenLastCalledWith(screen.getByTestId("pairing-cli-command").textContent);
+    await user.click(screen.getByRole("tab", { name: /另一台 Crewden/ }));
+    await user.click(screen.getByRole("button", { name: "复制桌面配对链接" }));
+    expect(write).toHaveBeenLastCalledWith(screen.getByTestId("pairing-desktop-deeplink").textContent);
 
     // 5. Revoke paired iPhone session while host node stays protected
     expect(screen.queryByTestId("revoke-device-node:node-host-1")).toBeNull();
@@ -343,6 +373,10 @@ describe("feat-929 Desktop Solo multi-device QR pairing & in-place team hosting"
     expect(await screen.findByTestId("team-invite-url")).toHaveTextContent(
       "https://jj-mac.tail99.ts.net/register?invite=TEAM-7H3K",
     );
+
+    await user.click(screen.getByTestId("copy-team-invite-btn"));
+    expect(write).toHaveBeenLastCalledWith(screen.getByTestId("team-invite-url").textContent);
+    expect(screen.getByTestId("copy-team-invite-btn")).toHaveTextContent("已复制邀请链接");
 
     // PA only has 2 pills (no `project`), digital employee has 3 pills
     const paRow = screen.getByTestId("team-agent-row-pa-1");

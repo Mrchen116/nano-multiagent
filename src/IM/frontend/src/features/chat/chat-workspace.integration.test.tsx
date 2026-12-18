@@ -16,7 +16,7 @@ import { ChatWorkspacePage } from "./chat-workspace-page";
 // Load the real interactive renderer once so an isolated first card has the same setup as a warm test worker.
 import "./interactive/interactive-card";
 import { awaitWatermarkWrite, loadWatermarks, noteDraftFailed, noteDraftSaved, registerDraftHandle, resetInteractionBackground } from "./interaction-background";
-import type { Conversation } from "./chat-types";
+import type { Conversation, Message } from "./chat-types";
 import { composerStoreFor, EMPTY_COMPOSER_SNAPSHOT, forgetComposerUser } from "./components/composer-draft-store";
 import type { UserStreamEvent, UserStreamSync } from "../../realtime/user-stream";
 import { settingsNode } from "../../test/agent-settings-fixtures";
@@ -437,6 +437,25 @@ describe("ChatWorkspacePage — integration", () => {
     forgetComposerUser("u-self");
   });
 
+  it("re-reads and clears a chat-only wait on receipt refresh without a Work event", async () => {
+    let wait: Message["agent_wait"];
+    stubHistoryGet("c1", () => historyPage([{...historyMessage("mine", 2), agent_handling: "thinking", agent_wait: wait}]));
+    const refresh = () => act(() => emitSharedChatEvent({ type: "message.receipts_changed", conversation_id: "c1" }));
+    renderAtRoute("/chat/c1");
+    expect(await screen.findByText("Thinking…")).toBeVisible();
+    wait = {kind:"quiet",since_ms:1000,server_ms:61000};
+    refresh();
+    expect(await screen.findByText("Still working. Waiting for 1 min")).toBeVisible();
+    expect(screen.queryByRole("link", {name:"View details"})).toBeNull();
+    wait = {kind:"retrying",since_ms:61000,server_ms:62000,reason:"unknown"};
+    refresh();
+    expect(await screen.findByText("Retrying automatically…")).toBeVisible();
+    wait = undefined;
+    refresh();
+    expect(await screen.findByText("Thinking…")).toBeVisible();
+    expect(screen.queryByText("Retrying automatically…")).toBeNull();
+  });
+
   function mockThreads({readOnly = false} = {}) {
     const roots = ["topic-a", "topic-b", "topic-c"].map((id, index) => ({
       ...historyMessage(id, index * 2 + 1, `Root ${id}`),
@@ -635,7 +654,7 @@ describe("ChatWorkspacePage — integration", () => {
     renderAtRoute("/chat/c2");
     await user.click(await screen.findByTestId("thread-entry-topic-a"));
     const thread = screen.getByRole("complementary", { name: "Thread" });
-    const activity = { name: "View Planner’s activity" };
+    const activity = { name: "View Planner’s card" };
     const [rootAvatar, replyAvatar] = await within(thread).findAllByRole("button", activity);
     const timelineAvatar = within(document.getElementById("chat-message-topic-a")!).getByRole("button", activity);
 
@@ -643,7 +662,7 @@ describe("ChatWorkspacePage — integration", () => {
       await user.click(avatar);
       const card = await screen.findByRole("dialog", { name: "Planner" });
       expect(await within(card).findByText("Running")).toBeVisible();
-      expect(within(card).getByRole("link", { name: "Open Work" })).toHaveAttribute("href", "/settings/agents/a-planner?view=work");
+      expect(within(card).getByRole("link", { name: "Work records" })).toHaveAttribute("href", "/settings/agents/a-planner?view=work");
       expect(avatar).toHaveAttribute("aria-expanded", "true");
       expect(timelineAvatar).toHaveAttribute("aria-expanded", "false");
 
@@ -813,14 +832,56 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it("protects PA starter drafts on Escape, concurrent edits and lost write access before explicit replacement", async () => {
+    let writable = true;
+    const requests = stubHttpOverride(fetchSpy, url => {
+      if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({
+        binding: {binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status:'active'},
+        policy: {revision:1,excluded_conversation_ids:[]},
+      });
+      if (url.endsWith("/im/v1/conversations/c1")) return jsonResponse({ ...FIXTURES.conversations[0], can_write: writable });
+    });
+    const store = composerStoreFor('u-self');
+    const snapshot = { ...EMPTY_COMPOSER_SNAPSHOT, uploads: [{ id: 'a', file: new File(['doc'], 'a.pdf'), status: 'uploading' as const }] };
+    store.set('c1', snapshot);
+    renderAtRoute('/chat');
+    const starter = await screen.findByRole('button', { name: /Plan the week ahead/ });
+    async function requestReplacement() {
+      await waitFor(() => expect(starter).toBeEnabled());
+      fireEvent.click(starter);
+      return within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace draft' });
+    }
+    await requestReplacement();
+    await userEvent.keyboard('{Escape}');
+    expect(store.get('c1')).toEqual(snapshot);
+    const replace = await requestReplacement();
+    const newer = { ...snapshot, draft: 'A newer draft' };
+    store.set('c1', newer);
+    fireEvent.click(replace);
+    await waitFor(() => expect(starter).toBeEnabled());
+    expect(store.get('c1')).toEqual(newer);
+    const revoked = await requestReplacement();
+    writable = false;
+    fireEvent.click(revoked);
+    await waitFor(() => expect(starter).toBeEnabled());
+    expect(store.get('c1')).toEqual(newer);
+    writable = true;
+    fireEvent.click(await requestReplacement());
+    await waitFor(() => expect((screen.getByPlaceholderText(/^Message/) as HTMLTextAreaElement).value).toMatch(/^Help me plan/));
+    expect(store.get('c1')?.uploads).toEqual([]);
+    expect(requests.mock.calls.some(([url,init]) => String(url).endsWith('/messages') && init?.method === 'POST')).toBe(false);
+  });
+
   it.each(['c1','c2'])('adopts edited text into %s with access checks, explicit replacement and no send', async target => {
     let privateState: Record<string,unknown>={'$reply':'Saved reply'};
     let revision=1;
     let writable=false;
     let checkingDestination=false;
+    const upload = deferredResponse();
     const card={...FIXTURES.messagesC1[0],id:'reply-card',sender:{type:'agent',id:'a-planner',display_name:'Planner'},sender_user_id:'user-uuid-planner',sender_type:'agent',content:'Suggested reply',
       interactive:{format:'openui',catalog_version:'nano-iui-1',source:`$reply = "Initial reply"\nroot = Col([TextArea($reply, null, "Reply draft"), Button("Adopt", @ComposeMessage("${target}", $reply))])`}};
     const customFetch=stubHttpOverride(fetchSpy, (url, init) => {
+      if (url.includes('/im/v1/uploads') && init?.method === 'POST') return upload.promise;
       if(url.endsWith('/im/v1/personal-agent'))return jsonResponse({binding:{binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status:'active'},policy:{revision:1,excluded_conversation_ids:[]}});
       if(url.endsWith('/im/v1/personal-agent/incidents'))return jsonResponse({items:[]});
       if(url.endsWith('/interaction-state')){
@@ -833,42 +894,72 @@ describe("ChatWorkspacePage — integration", () => {
       }
       if(url.endsWith(`/im/v1/conversations/${target}`)) return jsonResponse({...FIXTURES.conversations.find(c=>c.id===target),can_write:writable});
     });
-    composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft:'Existing reply',pending:[{url:'/old.png',file_name:'old.png'}]});
-    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const original = 'Existing reply';
+    const draftEmojis = target === 'c2'
+      ? [{ id: 'smile', token: '[微笑]', start: original.length, end: original.length + 1 }]
+      : [];
+    const draft = draftEmojis.length ? original + '\u3000' : original;
+    composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft,draftEmojis,pending:[{url:'/old.png',file_name:'old.png'}]});
+    const dialog = () => screen.findByRole('dialog', { name: 'Replace unsent content?' });
     const view=renderAtRoute('/chat/c1');
     try {
       const field=await screen.findByPlaceholderText('Reply draft', {}, {timeout:10000});
       await waitFor(()=>expect(field).toHaveValue('Saved reply'));
       fireEvent.change(field,{target:{value:'Edited reply'}});
       if(target==='c1') fireEvent.change(screen.getByPlaceholderText(/^Message/),{target:{value:'Existing reply'}});
+      if (target === 'c1') {
+        pasteImages(screen.getByPlaceholderText(/^Message/), ['late.png']);
+        await waitFor(() => expect(customFetch.sent.some(call => call.url.includes('/im/v1/uploads'))).toBe(true));
+      }
       checkingDestination=true;
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
       await screen.findByRole('alert');
-      expect(confirm).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).toBeNull();
       expect(field).toHaveValue('Edited reply');
       writable=true;
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
-      await waitFor(()=>expect(confirm).toHaveBeenCalledTimes(1));
+      const prompt = await dialog();
+      expect(prompt).toHaveTextContent(target === 'c1' ? 'Planner' : 'Research Squad');
+      const cancel = within(prompt).getByRole('button', { name: 'Cancel' });
+      expect(cancel).toHaveFocus();
+      fireEvent.click(cancel);
+      await waitFor(() => expect(screen.getByRole('button', {name:'Adopt'})).toBeEnabled());
+      expect(composerStoreFor('u-self').get(target)?.pending).toEqual([{url:'/old.png',file_name:'old.png'}]);
       expect(screen.getByRole('heading',{name:'Planner'})).toBeInTheDocument();
       expect(field).toHaveValue('Edited reply');
-      expect(composerStoreFor('u-self').get(target)?.draft).toBe('Existing reply');
+      expect(composerStoreFor('u-self').get(target)?.draft).toBe(draft);
+      expect(composerStoreFor('u-self').get(target)?.draftEmojis).toEqual(draftEmojis);
       expect(privateState['$reply']).toBe('Edited reply');
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
+      fireEvent.click(within(await dialog()).getByRole('button', { name: 'Replace draft' }));
       await screen.findByRole('heading',{name:target==='c1'?'Planner':'Research Squad'});
       await waitFor(()=>expect(screen.getByPlaceholderText(/^Message/)).toHaveValue('Edited reply'));
+      if (target === 'c1') {
+        await act(async () => {
+          upload.resolve(jsonResponse({url:'http://im.local/im/uploads/late.png',file_name:'late.png',content_type:'image/png'}, {status:201}));
+          await upload.promise;
+        });
+        expect(composerStoreFor('u-self').get(target)?.uploads).toEqual([]);
+      }
       expect(composerStoreFor('u-self').get(target)?.pending).toEqual([]);
+      expect(composerStoreFor('u-self').get(target)?.draftEmojis).toEqual([]);
       expect(customFetch.mock.calls.filter(([input,init])=>String(input).endsWith('/messages')&&init?.method==='POST')).toEqual([]);
       if(target!=='c1') fireEvent.click(screen.getByRole('button',{name:/Planner.*Personal assistant/}));
       await waitFor(()=>expect(screen.getByPlaceholderText('Reply draft')).toHaveValue('Edited reply'));
-      fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
-      await waitFor(()=>expect(screen.getByPlaceholderText(/^Message/)).toHaveValue('Edited reply'));
-      expect(confirm).toHaveBeenCalledTimes(2);
-    } finally {confirm.mockRestore();view.unmount();}
+      const adopted = composerStoreFor('u-self').get(target);
+      const adopt = screen.getByRole('button',{name:'Adopt'});
+      adopt.focus();
+      fireEvent.click(adopt);
+      await waitFor(() => expect(screen.getByPlaceholderText(/^Message/)).toHaveFocus());
+      expect(composerStoreFor('u-self').get(target)).toBe(adopted);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {view.unmount();}
   }, 15000);
 
   it("renders the conversation list and the active conversation messages", async () => {
     renderAtRoute("/chat/c1");
-    expect(await screen.findByRole("button", { name: /Planner/ })).toBeInTheDocument();
+    const sidebar = document.querySelector(".chat-sidebar") as HTMLElement;
+    expect(await within(sidebar).findByRole("button", { name: /Planner/ })).toBeInTheDocument();
     expect(await screen.findByText("Hi Planner")).toBeInTheDocument();
     // Header title rendered too:
     expect(screen.getByRole("heading", { name: "Planner" })).toBeInTheDocument();
@@ -1074,12 +1165,15 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("separator", { name: "Agent 配置已更新" })).not.toBeInTheDocument();
   });
 
-  it("hides skill distillation in both menus and leaves the native context menu alone", async () => {
+  it("hides skill distillation in both menus while exposing regular sidebar quick actions", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat");
     const row = await screen.findByRole("button", { name: /Planner/ });
-    expect(fireEvent.contextMenu(row)).toBe(true);
+    expect(fireEvent.contextMenu(row)).toBe(false);
+    expect(screen.getByRole("menuitem", { name: /Pin|置顶/ })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: /Mute|静音/ })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: "Distill to skill" })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
     const trigger = screen.getByRole("button", { name: "New conversation" });
     expect(trigger.title).not.toContain("Generate skill");
     await user.click(trigger);
@@ -2746,12 +2840,120 @@ describe("ChatWorkspacePage — integration", () => {
     renderAtRoute("/chat/c2");
     expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
 
-    await user.click(screen.getByRole("button", { name: /Planner/i }));
+    const sidebar = document.querySelector(".chat-sidebar") as HTMLElement;
+    await user.click(within(sidebar).getByRole("button", { name: /Planner/i }));
     await screen.findByText("Hi Planner");
     expect(screen.queryByTestId("thread-unread-jump-pill")).not.toBeInTheDocument();
 
     // Return to c2 while messagesQuery.data is already warm in React Query cache.
     await user.click(screen.getByRole("button", { name: /Research Squad/i }));
     expect(await screen.findByTestId("thread-unread-jump-pill")).toHaveTextContent("1 unread thread");
+  });
+
+  it("bugfix-987: group @ mention picker excludes selfUserId and matches agent_id / substring", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    const composer = await screen.findByRole("textbox");
+    await user.type(composer, "@");
+    const options = await screen.findAllByRole("option");
+    const names = options.map((el) => el.querySelector(".chat-mention-picker-name")?.textContent);
+    expect(names).toContain("Planner");
+    expect(names).not.toContain("You");
+    await user.type(composer, "a-planner");
+    expect(screen.getAllByRole("option").map((el) => el.querySelector(".chat-mention-picker-name")?.textContent)).toEqual(["Planner"]);
+  });
+
+  it("bugfix-1014: group @ mention picker falls back to agentsQuery.data and live-updates degraded warning badge on agent.status_changed", async () => {
+    const user = userEvent.setup();
+    const baseFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      // Simulate contacts endpoint omitting owned agent a-planner so mentionCandidates must fall back to agentsQuery.data.
+      if (/\/im\/v1\/contacts/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
+        return new Response(JSON.stringify({ items: [], next_cursor: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (/\/im\/v1\/agents(\?|$)/.test(url) && (!init || init.method === undefined || init.method === "GET")) {
+        return new Response(
+          JSON.stringify([
+            {
+              agent_id: "a-planner",
+              display_name: "Planner",
+              user_id: "user-uuid-planner",
+              node_id: "node-prod",
+              owner_id: "u-self",
+              description: "",
+              profile_version: 1,
+              default_model: null,
+              workspace_root: null,
+              workspace_is_default: true,
+              node_status: "online",
+              health: { state: "healthy" },
+            },
+            {
+              agent_id: "a-writer",
+              display_name: "Writer",
+              user_id: "user-uuid-writer",
+              node_id: "node-other",
+              owner_id: "u-self",
+              description: "",
+              profile_version: 1,
+              default_model: null,
+              workspace_root: null,
+              workspace_is_default: true,
+              node_status: "online",
+              health: { state: "degraded", failure_category: "model_unavailable" },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return baseFetch(input, init);
+    }));
+
+    renderAtRoute("/chat/c2");
+    const composer = await screen.findByRole("textbox");
+    await user.type(composer, "@");
+
+    // Writer is initially degraded via agentsQuery.data fallback; Planner is online (no badge).
+    await waitFor(() => {
+      const writerOpt = screen.getByRole("option", { name: /Writer/ });
+      expect(writerOpt.querySelector(".im-agent-lifecycle-badge.warning")).toBeInTheDocument();
+      expect(writerOpt.querySelector(".chat-avatar-status--degraded")).toBeInTheDocument();
+    });
+    const plannerOptBefore = screen.getByRole("option", { name: /Planner/ });
+    expect(plannerOptBefore.querySelector(".im-agent-lifecycle-badge")).toBeNull();
+
+    // Realtime agent.status_changed(degraded) flips Planner into warning badge immediately via agentsQuery.data dependency.
+    act(() => {
+      emitSharedChatEvent({
+        type: "agent.status_changed",
+        agent_id: "a-planner",
+        status: "online",
+        health: { state: "degraded", failure_category: "model_unavailable" },
+      });
+    });
+    await waitFor(() => {
+      const plannerOpt = screen.getByRole("option", { name: /Planner/ });
+      expect(plannerOpt.querySelector(".im-agent-lifecycle-badge.warning")).toBeInTheDocument();
+      expect(plannerOpt.querySelector(".chat-avatar-status--degraded")).toBeInTheDocument();
+    });
+
+    // Realtime agent.status_changed(healthy) clears Planner's warning badge and restores online dot.
+    act(() => {
+      emitSharedChatEvent({
+        type: "agent.status_changed",
+        agent_id: "a-planner",
+        status: "online",
+        health: { state: "healthy" },
+      });
+    });
+    await waitFor(() => {
+      const plannerOpt = screen.getByRole("option", { name: /Planner/ });
+      expect(plannerOpt.querySelector(".im-agent-lifecycle-badge")).toBeNull();
+      expect(plannerOpt.querySelector(".chat-avatar-status--online")).toBeInTheDocument();
+    });
   });
 });

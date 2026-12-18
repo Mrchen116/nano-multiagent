@@ -1,0 +1,19 @@
+[
+  {"input":"192.168.2.156:8000","origin":"http://192.168.2.156:8000"},
+  {"input":"  http://10.0.0.1:80  ","origin":"http://10.0.0.1:80"},
+  {"input":"设计组的连接地址已更新。请在原团队打开更新连接地址，粘贴整段通知并验证，无需重新入队。\nhttp://172.31.4.22:65535","origin":"http://172.31.4.22:65535"},
+  {"input":"10.0.0.1:0","origin":null},
+  {"input":"172.32.0.1:80","origin":null},
+  {"input":"127.0.0.1:8080","origin":null},
+  {"input":"8.8.8.8:80","origin":null},
+  {"input":"10.0.00.1:8080","origin":null},
+  {"input":"10.0.0.1:080","origin":null},
+  {"input":"10.0.0.1:65536","origin":null},
+  {"input":"https://10.0.0.1:8000","origin":null},
+  {"input":"http://user@10.0.0.1:8000","origin":null},
+  {"input":"http://10.0.0.1:8000/a","origin":null},
+  {"input":"10.0.0.1:8000?x","origin":null},
+  {"input":"10.0.0.1:8000#x","origin":null},
+  {"input":"10.0.0.1:8000 10.0.0.2:8000","origin":null},
+  {"input":"http://example.com 10.0.0.2:8000","origin":null}
+]

@@ -51,12 +51,12 @@ struct UserProfileUpdate: Sendable {
 
 /// Typed feature operations share this authenticated transport rather than managing tokens.
 actor IMClient {
-    nonisolated let baseURL: URL
+    nonisolated var baseURL: URL { session.baseURL }
+    nonisolated var storageOrigin: URL { session.storageOrigin }
     private var usageGate = UsageActivityGate()
     private var usageUserID: String?
     nonisolated let session: Session
     init(baseURL: URL, session: Session? = nil) {
-        self.baseURL = baseURL
         self.session = session ?? Session(baseURL: baseURL)
     }
     func serverURL() -> URL { baseURL }
@@ -103,7 +103,7 @@ actor IMClient {
         if !result.enabled { UserDefaults.standard.removeObject(forKey: usageIdentityKey(user.id)) }
         return result
     }
-    private func usageIdentityKey(_ userID: String) -> String { "crewden.usage.identity." + baseURL.absoluteString + "." + userID }
+    private func usageIdentityKey(_ userID: String) -> String { "crewden.usage.identity." + storageOrigin.absoluteString + "." + userID }
     /// Only a foreground touch/text edit calls this; failed delivery is intentionally dropped.
     func recordUsageInteraction() async {
         guard usageGate.interaction(at: Date().timeIntervalSince1970) else { return }

@@ -18,7 +18,9 @@ struct AgentsView: View {
     @State private var openingChatAgentID: String?
     @State private var quickChatError: String?
     private var binding: NativePersonalAgentState.Binding? {
-        personal?.creation == nil && personal?.binding?.status == "active" ? personal?.binding : nil
+        guard personal?.creation == nil, let binding = personal?.binding,
+              ["active", "unavailable"].contains(binding.status) else { return nil }
+        return binding
     }
     private var searching: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var team: Bool { teamDiscoveryEnabled && showTeam && !searching }
@@ -139,6 +141,14 @@ struct AgentsView: View {
         .sheet(isPresented: $creating, onDismiss: { Task { await load() } }) { NavigationStack { AgentCreateView(client: client) } }
         .refreshable { await load() }
         .contactDirectory(directory, client: client, kind: "agent", search: search)
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+            guard note.object as? IMClient === client,
+                  let data = note.userInfo?["data"] as? JSONValue,
+                  let paAgentID = personal?.binding?.agent_id,
+                  data["agent_id"].stringValue == paAgentID,
+                  data["runtime_unavailable"] != .null else { return }
+            Task { await loadPersonal() }
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             repeat { await loadPersonal(); try? await Task.sleep(for: .seconds(3)) } while !Task.isCancelled
@@ -146,16 +156,37 @@ struct AgentsView: View {
     }
 
     private func personalEntry(_ assistant: NativePersonalAgentState.Binding) -> some View {
-        HStack(spacing: 8) {
+        let contact = directory.items.first { $0.agent_id == assistant.agent_id }
+        let bindingUnavailable = assistant.status == "unavailable"
+        let paStatus: AgentDisplayStatusContract? = {
+            if let contact {
+                return resolveAgentDisplayStatus(
+                    nodeStatus: contact.status,
+                    healthState: contact.health?.state,
+                    lifecycleDisabled: contact.lifecycle_disabled == true,
+                    lifecycleStopping: contact.lifecycle_stopping == true,
+                    isDeleted: false,
+                    runtimeUnavailable: contact.runtime_unavailable ?? bindingUnavailable
+                )
+            }
+            return bindingUnavailable ? .offline : nil
+        }()
+        let paAvatarDot = paStatus.flatMap(resolveAgentAvatarDot)
+        return HStack(spacing: 8) {
             NavigationLink {
                 BoundAssistantProfile(client: client, user: user, agentID: assistant.agent_id, onOpenChat: onOpenChat)
             } label: {
                 HStack(spacing: 12) {
-                    AvatarView(id: .personal(assistant), size: 46)
+                    AvatarView(id: .personal(assistant), size: 46, presence: paAvatarDot)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(L("我的个人助手", "My personal assistant"))
                             .font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.accent)
-                        Text(assistant.display_name).font(.headline).foregroundStyle(NanoTheme.ink).lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(assistant.display_name).font(.headline).foregroundStyle(NanoTheme.ink).lineLimit(1)
+                            if paStatus == .disabled {
+                                CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                            }
+                        }
                         if let scope = scopeTag(assistant.collaboration_scope) {
                             CrewdenStatusPill(text: scope.title, tone: scope.tone)
                         }
@@ -204,17 +235,7 @@ struct AgentsView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(assistantPaper(id, contact.avatar_variant))
                         .frame(width: 44, height: 44)
-                    AvatarView(id: .contact(contact), size: 36)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if let status = contact.status {
-                        Circle()
-                            .fill(status == "online" ? Color.green : Color.secondary)
-                            .frame(width: 9, height: 9)
-                            .overlay(Circle().stroke(NanoTheme.surface, lineWidth: 1.5))
-                            .offset(x: 2, y: 2)
-                            .accessibilityLabel(settingsStatus(status))
-                    }
+                    AvatarView(id: .contact(contact), size: 36, presence: contact.avatarDotStatus)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
@@ -248,7 +269,7 @@ struct AgentsView: View {
                             .foregroundStyle(NanoTheme.muted)
                             .lineLimit(1)
                     }
-                    if contact.lifecycle_disabled == true { CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral) }
+                    if contact.displayStatus == .disabled { CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral) }
                 }
                 Spacer(minLength: 4)
                 if isOpening {
@@ -408,7 +429,7 @@ struct AgentProfileView: View {
             details
         }
             .agentLifecycleSync(store: lifecycle, client: client, agentID: agentID, enabled: owned)
-            .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: owned, displayName: shownContact.display_name)
+            .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: owned, displayName: shownContact.display_name, online: shownContact.deviceConnectivity == .online)
             .navigationTitle(owned ? L("概览", "Overview") : L("智能体资料", "Agent profile"))
             .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
             .toolbar {
@@ -443,6 +464,23 @@ struct AgentProfileView: View {
                 }
                 contactRevision += 1
             }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
+                guard note.object as? IMClient === client,
+                      let data = note.userInfo?["data"] as? JSONValue,
+                      let map = data.objectValue,
+                      map["agent_id"]?.stringValue == agentID else { return }
+                refreshedContact = shownContact.applyingStatusEvent(map)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
+                guard note.object as? IMClient === client,
+                      let snapshot = note.agentLifecycleSnapshot,
+                      snapshot.agent_id == agentID else { return }
+                var updated = shownContact
+                let flags = snapshot.lifecycleFlags
+                updated.lifecycle_disabled = flags.disabled
+                updated.lifecycle_stopping = flags.stopping
+                refreshedContact = updated
+            }
             .task(id: [String(scenePhase == .active), String(contactRevision)]) {
                 guard scenePhase == .active else { return }
                 if contactRevision != 0 {
@@ -467,28 +505,44 @@ struct AgentProfileView: View {
             }
     }
     private var header: some View {
-        let online = shownContact.status == "online"
-        let isDisabled = owned
-            ? (lifecycle.state != nil && !lifecycle.readFailed ? lifecycle.isConfirmedDisabled : shownContact.lifecycle_disabled == true)
-            : (shownContact.lifecycle_disabled == true)
+        let lifecycleFlags: (disabled: Bool, stopping: Bool) = {
+            if owned, let snapshot = lifecycle.state, !lifecycle.readFailed {
+                return snapshot.lifecycleFlags
+            }
+            return (shownContact.lifecycle_disabled == true, shownContact.lifecycle_stopping == true)
+        }()
+        let displayStatus = resolveAgentDisplayStatus(
+            nodeStatus: shownContact.status,
+            healthState: shownContact.health?.state,
+            lifecycleDisabled: lifecycleFlags.disabled,
+            lifecycleStopping: lifecycleFlags.stopping,
+            isDeleted: false,
+            runtimeUnavailable: shownContact.runtime_unavailable == true
+        )
+        let deviceStatus = shownContact.deviceConnectivity
+        let online = deviceStatus == .online
+        let deviceAttribution = owned
+            ? deviceConnectivityAttribution(nodeName: shownContact.node_name, status: deviceStatus)
+            : nil
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                AvatarView(id: .contact(shownContact), size: 58)
+                AvatarView(id: .contact(shownContact), size: 58, presence: resolveAgentAvatarDot(displayStatus))
                     .padding(5)
                     .background(assistantPaper(agentID, shownContact.avatar_variant), in: RoundedRectangle(cornerRadius: 18))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(shownContact.display_name).font(.title2.bold())
                     HStack(spacing: 8) {
-                        if isDisabled {
-                            CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
-                        }
-                        if let status = shownContact.status {
-                            HStack(spacing: 5) {
-                                Circle().fill(status == "online" ? Color.green : NanoTheme.muted).frame(width: 7, height: 7)
-                                Text(settingsStatus(status))
-                            }
-                        }
-                    }.font(.subheadline).foregroundStyle(NanoTheme.muted)
+                        CrewdenStatusPill(
+                            text: agentDisplayStatusLabel(displayStatus),
+                            tone: agentDisplayStatusTone(displayStatus),
+                            dot: agentDisplayStatusDotColor(displayStatus)
+                        )
+                    }
+                    if let deviceAttribution {
+                        Label(deviceAttribution, systemImage: "desktopcomputer")
+                            .font(.caption)
+                            .foregroundStyle(NanoTheme.muted)
+                    }
                     if let owner = shownContact.owner_display_name {
                         Group {
                             if teamDiscoveryEnabled, let ownerID = shownContact.owner_user_id {
@@ -518,7 +572,8 @@ struct AgentProfileView: View {
                             canManage: true,
                             online: online,
                             displayName: shownContact.display_name,
-                            style: .header
+                            style: .header,
+                            supportsRestart: isPersonal || shownContact.work_mode == "global"
                         )
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -536,7 +591,8 @@ struct AgentProfileView: View {
                             canManage: true,
                             online: online,
                             displayName: shownContact.display_name,
-                            style: .header
+                            style: .header,
+                            supportsRestart: isPersonal || shownContact.work_mode == "global"
                         )
                     }
                 }

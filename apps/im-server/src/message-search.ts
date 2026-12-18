@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { stickerSearchText, type MessageSticker } from '@nano/product-contracts';
 import { all, type Row } from './context.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
 
@@ -176,6 +177,31 @@ function searchMessagesLexical(db: DatabaseSync, options: SearchMessagesOptions)
         if (seen.has(row.id)) continue;
         seen.add(row.id);
         hits.push({ row, bm25: -1 });
+      }
+      const lowerNeedle = rawTerm.toLowerCase();
+      const stickerRows = all(
+        db,
+        `SELECT m.id,m.created_at,m.sender_type,m.sender_source_id,m.sender_display_name,
+                m.sticker_json, i.search_text AS interactive_search_text
+         FROM messages m
+         JOIN conversations c ON c.id=m.conversation_id
+         LEFT JOIN message_interactive i ON i.message_id=m.id
+         WHERE ${whereClause} AND m.sticker_json IS NOT NULL
+         ORDER BY julianday(m.created_at) DESC, m.id DESC`,
+        ...targetParams,
+        ...values,
+      );
+      for (const row of stickerRows) {
+        if (seen.has(row.id)) continue;
+        try {
+          const sticker = JSON.parse(String(row.sticker_json)) as MessageSticker;
+          if (!stickerSearchText(sticker).toLowerCase().includes(lowerNeedle)) continue;
+        } catch {
+          continue;
+        }
+        seen.add(row.id);
+        const { sticker_json: _ignored, ...cleanRow } = row;
+        hits.push({ row: cleanRow, bm25: -1 });
       }
     }
     perQueryLists.push({ hits, literalPrimary: plan.exactOnly || !plan.ftsQuery });

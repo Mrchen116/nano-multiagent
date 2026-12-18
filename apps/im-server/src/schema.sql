@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS messages (
     lifecycle_revision INTEGER,
     content TEXT NOT NULL,
     attachments_json TEXT NOT NULL DEFAULT '[]',
+    sticker_json TEXT,
     task_cards_json TEXT,
     delivery_status TEXT NOT NULL,
     created_at TEXT NOT NULL,
@@ -151,6 +152,7 @@ CREATE TABLE IF NOT EXISTS messages (
     token_usage_json TEXT,
     interaction_reply_json TEXT,
     reply_to_json TEXT,
+    attachment_annotation_json TEXT,
     thread_root_id TEXT,
     -- feat-439-M2: 整轮多段思考（过程时间线），nullable JSON。无思考的轮 / 旧行为 NULL。
     thinking_json TEXT,
@@ -508,6 +510,7 @@ CREATE INDEX IF NOT EXISTS conversation_events_latest ON conversation_events(mes
 CREATE INDEX IF NOT EXISTS participants_by_user ON conversation_participants(user_id,conversation_id);
 CREATE INDEX IF NOT EXISTS public_groups ON conversations(id) WHERE type='group' AND visibility='public';
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id);
+CREATE INDEX IF NOT EXISTS messages_owner_activity ON messages(conversation_id,sender_user_id,created_at) WHERE sender_type='user';
 CREATE INDEX IF NOT EXISTS messages_running ON messages(id,conversation_id,created_at) WHERE delivery_status='running';
 CREATE INDEX IF NOT EXISTS messages_running_conversation ON messages(conversation_id) WHERE delivery_status='running';
 CREATE INDEX IF NOT EXISTS idx_conversations_external_identity
@@ -627,7 +630,11 @@ BEGIN
  -- close old in-flight approvals and should not wake the Personal Agent as fresh conversation activity.
  AND NOT (NEW.event_type='message.completed' AND COALESCE(json_extract(NEW.payload_json,'$.interruption_reason'),'') IN ('agent_disabled','collaboration_scope_restricted'))
  AND EXISTS(SELECT 1 FROM conversation_participants cp WHERE cp.conversation_id=NEW.conversation_id AND cp.user_id=b.owner_user_id)
- AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND u.username='agent:'||b.agent_id)
+ -- For a Task, sender_user_id is a storage association. A human /stop can use the Agent's row.
+ AND NOT EXISTS(SELECT 1 FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=NEW.message_id AND
+    CASE WHEN m.sender_type='system' AND json_extract(m.system_notice_json,'$.kind')='task_graph'
+      THEN json_extract(m.system_notice_json,'$.actor.type')='agent' AND json_extract(m.system_notice_json,'$.actor.id')=b.agent_id
+      ELSE u.username='agent:'||b.agent_id END)
  AND NOT EXISTS(SELECT 1 FROM messages sm WHERE sm.id=NEW.message_id AND sm.sender_type='system' AND json_extract(sm.system_notice_json,'$.kind') IN ('thread_unfollowed','agent_processing_failed'))
  AND (
    NOT EXISTS (SELECT 1 FROM messages tm WHERE tm.id=NEW.message_id AND tm.thread_root_id IS NOT NULL)
@@ -739,6 +746,11 @@ CREATE TABLE IF NOT EXISTS pa_reply_drafts (
  field_name TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS agent_work_stops (
+  operation_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL REFERENCES agent_profiles(agent_id) ON DELETE CASCADE,
+  actor_user_id TEXT NOT NULL, owner_id TEXT NOT NULL, node_id TEXT NOT NULL, lifecycle_revision INTEGER NOT NULL,
+  target_json TEXT NOT NULL, confirmed_at TEXT NOT NULL, result_json TEXT
+);
 CREATE TABLE IF NOT EXISTS task_execution_stops (agent_id TEXT NOT NULL, request_key TEXT NOT NULL, conversation_id TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(agent_id,request_key));
 
 CREATE TABLE IF NOT EXISTS agent_settings_snapshots (
@@ -1221,6 +1233,9 @@ CREATE TABLE IF NOT EXISTS agent_failure_notices (
   conversation_id TEXT NOT NULL,
   source_message_id TEXT NOT NULL,
   failed_agent_id TEXT NOT NULL,
+  thread_root_id TEXT NOT NULL DEFAULT '',
+  turn_id TEXT,
+  health_epoch INTEGER,
   retry_count INTEGER NOT NULL DEFAULT 0,
   active_retry_relay_id TEXT,
   created_at TEXT NOT NULL,
@@ -1242,6 +1257,11 @@ CREATE TABLE IF NOT EXISTS solo_pairing_codes (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS solo_pairing_codes_owner ON solo_pairing_codes(owner_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS solo_lan_identity (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  lan_im_id TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS solo_team_hosting (
   singleton INTEGER PRIMARY KEY CHECK(singleton = 1),

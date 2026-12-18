@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Routing and Delivery Specification
 
-> 对齐: feat-934
+> 对齐: feat-986
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -647,16 +647,16 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 
 ### Requirement: 通知遵循已有 Agent 群接收策略及忙闲处理
 
-复用现有消息／Inbox 与执行机制，群内可见不等于所有 Agent 立即执行。分配通知是可由负责人接手的交办信息，读取并领取后才表示开始推进。
+任务动态复用所属会话普通投递和优先级。投递成功不等于已开工，执行依据[最新任务事实](task-graphs.md)。
 
 #### Scenario: 协作范围不同的 Agent 同群
 - **WHEN** 含外部成员的私密群内改派消息 @ A 和 B，A、B 处于团队公开或项目级，C 处于项目级，D 处于私有（仅在同主人私密专属群中与主人协作）
-- **THEN** 私密群的聊天提醒向群内团队公开及项目级成员按范围送达（A、B 被明确指向，C 的普通聊天消息按批次处理，D 不在含外部成员群接收聊天）；在仅含主人及同主人名下 Agent 的私密专属群中，私有 Agent 正常按群提及与批次策略接收提醒。任务原件及面向负责人的任务控制仍依其专有授权和触发规则。
+- **THEN** 私密群的聊天提醒向群内团队公开及项目级成员按范围送达（A、B 被明确指向，C 的普通聊天消息按批次处理，D 不在含外部成员群接收聊天）；在仅含主人及同主人名下 Agent 的私密专属群中，私有 Agent 正常按群提及与批次策略接收提醒。原有任务权限、停止与定时复查继续生效。
 
 #### Scenario: 空闲、忙碌、离线与取消当前执行
 - **WHEN** 应处理通知的 Agent 空闲、忙碌或离线
-- **THEN** 分别采用主动触发、排队等待合适处理时机、保留待处理通知；不等用户必须再次发话，也不把已投递显示成已开工。
-- **AND** `/stop` 保持取消当前执行的语义；后续有效任务消息仍按既有群策略触发处理，不新增持久停止或等待真人恢复的状态。
+- **THEN** 私聊或被 @ 的空闲 Agent 按聊天高优时机处理，忙时下一模型请求前提醒，不硬中断在途动作。未提及的群动态立即可读，按下次高优输入或首条积压满十分钟先到者合并提醒。离线按普通未读恢复。
+- **AND** Global/PA 从 Inbox 读取，SingleThread 在绑定聊天沿普通入口接收同一事实。没有独立任务通知注入。`/stop` 仍按停止契约保护，停止操作本身不自唤醒。
 - **AND** 不另开一个冲突执行，不把整张任务图或依赖关系自动变成任务调度器。
 
 #### Scenario: 重投与权限撤回
@@ -690,7 +690,7 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 
 ### Requirement: 话题回复只把关注者及时叫醒
 
-有权接收群消息的群里（「团队公开」群、「项目级」Agent 所参与的未解散私密群，或「私有」Agent 所在的同主人私密专属群），未关注、未被 @、也未被引用的话题回复不中继。它不进入该 Agent 的群背景，也不在十分钟后并入下一次运行。私聊话题仍按私聊新消息及时到达。「私有」Agent 不在含外部成员的群中接收群话题，「项目级」Agent 不参与公开群话题；创建者、同主人名下 Agent 或所参与私密群中的已关注/被点名话题正常及时到达。
+有权接收群消息的群里（「团队公开」群、「项目级」Agent 所参与的未解散私密群，或「私有」Agent 所在的同主人私密专属群），未关注、未被 @、也未被引用的话题回复不中继。它不进入该 Agent 的群背景，也不在十分钟后并入下一次运行。私聊话题仍按私聊新消息及时到达。「私有」Agent 不在含外部成员的群中接收群话题，「项目级」Agent 不参与公开群话题；创建者、同主人名下 Agent 或所参与私密群中的已关注/被点名话题中普通发言正常及时到达。任务系统动态的提及时机见本条末项。
 
 #### Scenario: 未关注的群话题
 - **GIVEN** 有权接收该群消息的 Agent 没有关注这条群话题
@@ -698,13 +698,17 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 - **THEN** 不创建运行，群背景和十分钟积压里也没有这条消息
 
 #### Scenario: 已关注或被点名
-- **WHEN** 话题回复来自该 Agent 在有权接收群中已关注的话题，或 @ 了它，或引用了它
+- **WHEN** 普通成员的话题回复来自该 Agent 在有权接收群中已关注的话题，或 @ 了它，或引用了它
 - **THEN** 按现在的高优路径及时叫醒，并把话题根和这条回复交给该聊天现有的 session
 - **AND** 它随后要人看见的话写回这个话题，不另写一条主时间线消息
 
 #### Scenario: 私有与项目级档位下的话题边界
 - **WHEN** 外部会话话题尝试指向一个「私有」Agent，或公开群话题尝试指向一个「项目级」Agent，同时创建者在同项目私密群话题里 `@` 该「项目级」Agent、或在同主人私密专属群话题里 `@` 该「私有」Agent
 - **THEN** 越界群话题不叫醒对应 Agent，而在有权接收的私密群或私聊话题中正常到达并建立初始话题关注
+
+#### Scenario: 群话题中的 Task 动态
+- **WHEN** 有资格的 Agent 在群话题收到任务系统动态
+- **THEN** 仅真实 @ 走高优。已关注但未被 @ 时按该群普通背景合并，未关注且未被 @ 不投递。普通成员话题发言和私聊的时机不变。
 
 ### Requirement: 自动正文和 send_message 能写进话题
 
@@ -724,3 +728,18 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 #### Scenario: 从话题叫醒就回到话题
 - **WHEN** single_thread Agent 由一条话题回复叫醒并输出自动正文
 - **THEN** 自动正文进入该话题；显式 `send_message` 传该话题 `target` 亦进入该话题，传主时间线 `target` 则发往主时间线
+
+#### Scenario: 局部引用摘录与单条/批量附件锚点批注在多模式上下文中无损透传并支持按 `attachment_id` 下载
+- **GIVEN** 用户向 Single-Thread、Global Inbox、PA 观察通道或委派线程 Worker 发送带 `reply_to.quoted_text` 的局部引用，或带单条 `attachment_annotation` / 原子批量 `attachment_annotations[]` 的附件批注
+- **WHEN** Gateway 与 Personal Assistant 将该消息投影进模型上下文或 `read_messages` 结果
+- **THEN** 局部引用投影为 `reply_to.text = quoted_text` 且标记 `is_excerpt: true`（Single-Thread 标注 `Quoted excerpt`），单条与批量附件批注均经 `ToolReferences` 压缩 `attachment_message_id`（`<= 8` 字符）并附带可下载的 `attachment_id`（`a_...`），同时附可读摘要（单条 `[Attachment annotation on \`file\` · <anchor> (attachment_id=...)]`；批量 `[Attachment review on \`file\` (N annotations, attachment_id=...)]` 且 `inbox.read` 头部去重不复读结构化 `quote`），委派线程 Worker 凭 `attachment_id` 可从宿主话题中安全校验并下载单条或批量批注对应的原附件；宿主作者自动寻址受既有 `owner_only` / `project` 协作范围严格约束且整批批注仅触发一次轮次唤醒
+
+### Requirement: Agent 可完整读取真人发送的默认贴纸与内置小表情语义，不具备发送贴纸能力
+
+Gateway（`personal_assistant`）在将真人消息送入 `single_thread`、`global` / Personal Agent Inbox、`read_messages`、引用上下文、话题直交 Worker 与 PA 入站审核时，SHALL 对官方默认贴纸消息投影其规范中英文名称与明确语义说明（避免模型收到空正文），并对含内置默认小表情的消息在保留用户原话的前提下提供去重后的情绪/语气说明；普通不含贴纸与内置小表情的消息保持原样不增加冗余上下文。Agent 产品投递工具（`send_message`、`thread_reply`、`send_user_message`）SHALL NOT 提供发送官方贴纸的能力。
+
+#### Scenario: 真人向单线程或全局 Agent 发送官方贴纸或内置小表情
+- **GIVEN** 真人在私聊、群聊或话题向单线程 Agent 或全局 Agent / Personal Agent 发送一枚官方大贴纸（如「收到！」或「摸鱼中」），或包含内置小表情的文本（如「行吧 [狗头]」）
+- **WHEN** Gateway 将该消息送入对应 Agent 的会话输入、Inbox、`read_messages` 结果、引用上下文或话题 Worker 上下文
+- **THEN** Agent 获得贴纸的名称与清晰语义说明（非空）以及内置小表情的语气/含义提示，并可据此给出贴合语境的普通文字回复
+- **AND** 普通无贴纸/无内置小表情的消息不附加额外表情说明；Agent 产品工具不暴露贴纸发送参数

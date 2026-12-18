@@ -43,8 +43,8 @@ const resolvedReasoning = z.object({default:text.optional(),levels:ids});
 const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
   model_reasoning:z.record(text,resolvedReasoning).optional()});
 const preview = z.object({prompt:text,section_count:count,tools:ids,skills:z.array(named),catalog});
-const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional()});
-const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional()});
+const inspectionInput = z.object({cwd:id,config:agentConfig,freshDefaultWorkspace:bool.optional(),validationOnly:bool.optional()});
+const catalogInput = z.object({cwd:id,agentId:id.optional(),config:agentConfig.optional(),freshDefaultWorkspace:bool.optional(),validationOnly:bool.optional()});
 const providers = z.record(id,z.custom<unknown>(v=>dataObject.safeParse(v).success));
 const packageManager = z.object({command:id,args:z.array(text).readonly(),env:z.record(text,text)});
 // Provider credentials have SDK-owned fields (e.g. an API key) which must survive a host handoff.
@@ -78,7 +78,7 @@ export const hostControl = {
     acpWorkers:z.array(resolvedAcpWorkerLaunchConfigSchema).optional(),
     initialLogicalNowMs:count.optional(),providers:providers.optional(),packageManager:packageManager.optional(),
     pendingConfigurations:z.array(z.object({...operation,fingerprint:id,config:agentConfig})).optional(),observationOnly:bool.optional(),recoveryMarkers:bool.optional(),
-    lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional()})])).optional(),
+    lifecycle:z.record(id,lifecycle).optional(),blockedScheduleIds:ids.optional(),taskStops:ids.optional(),taskStopFences:z.array(z.union([id,z.object({sessionId:id,stoppedAt:text.optional(),workOperationId:id.optional()})])).optional(),
     nodeDshHome:id.optional(),nodeCredentialsDir:id.optional(),channelKeyPath:id.optional(),acpWorkerSecretsPath:id.optional(),
     hostServices:z.object({schedule:bool.optional(),credentials:bool.optional(),dynamicMcp:bool.optional()}).optional(),
     inspectionCheckout:z.object({cwd:id,deadlineAt:z.number(),requestId:id.optional()}).optional()}),
@@ -113,7 +113,7 @@ export const hostControl = {
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
   'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
-  'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text})),
+  'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),restart:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text,interruptedTurn:z.object({turn:count,channel:id}).optional()})),
   'configuration.features':rpc(dataObject,z.never()),
   'schedule.enabled':rpc(dataObject,z.never()),
   'trajectory.prepare':rpc(input({...observer,rootAgentId:id,rootSessionId:id,...session,ownerId:id,nodeId:id,nodeEpoch:count}),z.object({version:id,initialCatalog:dataObject.optional()})),
@@ -197,8 +197,7 @@ export const nodeControl = {
   'knowledge.role.workspace':rpc(input(agent),z.object({workspace:text.nullable()})),
   'product.task_context.prepare':rpc(input({...identity,evidenceReady:bool.optional()}),z.object({messages:z.array(message),revoked:ids,unavailable:bool.optional()})),
   'product.task_context.commit':rpc(input({...identity,evidence:z.array(evidence)}),z.object({confirmed:z.array(z.object({inputId:id,consumedSeq:count,status:z.enum(['consumed','discarded'])}))})),
-  'product.task_execution.snapshot':rpc(input(identity),z.object({kind:z.enum(['continue','quiescent','unavailable']),tasks:z.array(task),reason:text.optional()})),
-  'product.task_execution.ack':rpc(input({...identity,items:z.array(z.object({graph_id:id,node_id:id,revision:count}))}),ok),
+  'product.task_execution.snapshot':rpc(input(identity),z.object({kind:z.enum(['quiescent','unavailable']),tasks:z.array(task),reason:text.optional()})),
   'product.proactive.sync_observations':rpc(input(identity),z.object({synced_count:count,unread_conversations:z.array(z.object({conversation_id:id,title:text,count}))})),
   'host.computer.lock.acquire':rpc(input({surface:z.enum(['browser','desktop'])}),z.object({leaseId:id})),
   'host.computer.lock.release':rpc(input({leaseId:id}),z.object({released:bool})),
