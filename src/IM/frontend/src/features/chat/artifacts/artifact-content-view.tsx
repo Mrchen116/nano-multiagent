@@ -1760,7 +1760,7 @@ export function ArtifactContentView({
       annotationTarget &&
       effectiveKind === "html" &&
       viewMode === "rich" &&
-      (state.status === "html_url" || state.status === "html_srcdoc"),
+      (state.status === "html_url" || state.status === "html_srcdoc" || state.status === "html_local"),
   );
   const showImageRegionAnnotateBtn = Boolean(
     canWrite &&

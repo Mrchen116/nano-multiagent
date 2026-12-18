@@ -838,6 +838,7 @@ export function ThreadColumn({
         draftMentions: [],
         draftTaskLinks: [],
         draftEmojis: [],
+        artifactQuote: undefined,
         pending: [],
         uploads: [],
       },

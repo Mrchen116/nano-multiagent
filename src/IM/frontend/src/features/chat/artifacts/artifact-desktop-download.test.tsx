@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
@@ -262,5 +264,61 @@ describe("Desktop downloaded attachment integration in Artifact Panel", () => {
     expect(cancelButtons.length).toBeGreaterThanOrEqual(2);
     fireEvent.click(cancelButtons[0]);
     await waitFor(() => expect(desktopMocks.cancel).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows HTML region annotation button for Desktop local-first HTML attachments with messageId", async () => {
+    const href = "/im/v1/conversations/conv-1/attachments/att-local-html";
+    const saved = {
+      download_id: "dl-html",
+      file_name: "report.html",
+      path: "/Users/tester/Downloads/report.html",
+      byte_size: 42,
+      can_open: true,
+    };
+    desktopMocks.status.mockResolvedValue({ items: [{ source: href, file: saved }] });
+    desktopMocks.preview.mockResolvedValue(
+      new Response("<html><body><h1>Local Report</h1></body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      }),
+    );
+
+    function AnnotatableHarness() {
+      const ws = useArtifactWorkspace();
+      useEffect(() => {
+        ws.registerComposerBridge({
+          conversationId: "conv-1",
+          canWrite: true,
+          appendQuote: () => {},
+          attachFiles: () => {},
+        });
+        return () => ws.registerComposerBridge(null);
+      }, [ws.registerComposerBridge]);
+      return (
+        <div>
+          <DesktopDownloadSession />
+          <AttachmentChip
+            attachment={{ url: href, file_name: "report.html", content_type: "text/html" }}
+            messageId="msg-html-1"
+          />
+          {ws.isOpen && <ArtifactPanel asDrawer={false} availableRowWidth={1280} />}
+        </div>
+      );
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+          <AnnotatableHarness />
+        </ArtifactWorkspaceProvider>
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("Downloaded");
+    fireEvent.click(screen.getByRole("button", { name: "report.html · Preview" }));
+
+    expect(await screen.findByTestId("artifact-html-annotate-btn")).toBeTruthy();
+    expect(desktopMocks.preview).toHaveBeenCalledWith(href, "dl-html", "html", expect.any(AbortSignal));
   });
 });

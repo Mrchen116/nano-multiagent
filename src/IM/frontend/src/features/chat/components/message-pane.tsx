@@ -213,7 +213,7 @@ export interface MessagePaneProps {
   /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
   isOffline?: boolean;
   onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string, replyQuotedText?: string): void | Promise<void | Message>;
-  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
+  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string, replyQuotedText?: string): void | Promise<void | Message>;
   /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
   useDirectOutbox?: boolean;
   /** Merge a previously committed send through the same message-id projection as HTTP success. */
@@ -939,13 +939,14 @@ export function MessagePane({
         draftMentions: [],
         draftTaskLinks: [],
         draftEmojis: [],
+        artifactQuote: undefined,
         pending: [],
         uploads: [],
       },
       ...(!useDirectOutbox && onSendSticker
         ? {
             customSend: async args => {
-              const result = await onSendSticker(sticker, args.idempotencyKey, args.replyToMessageId);
+              const result = await onSendSticker(sticker, args.idempotencyKey, args.replyToMessageId, args.replyQuotedText);
               return result ?? undefined;
             },
           }

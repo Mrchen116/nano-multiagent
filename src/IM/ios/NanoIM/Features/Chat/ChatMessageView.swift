@@ -346,7 +346,19 @@ struct ChatMessageView: View {
             .accessibilityLabel(message.pa_agent_id != nil ? senderName + L("，由 PA 代发", ", sent by PA") : senderName + (message.delegation?["label"].stringValue.map { ", " + $0 } ?? ""))
     }
     private var usesNativeTextSelectionMenu: Bool {
-        onQuoteSelection != nil && !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard onQuoteSelection != nil else { return false }
+        let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let isHumanPlain = message.sender_type == "user" && message.pa_agent_id == nil
+        if isHumanPlain, message.attachments.isEmpty {
+            let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
+            let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
+            let displayContent = ChatText.display(visibleContent, participants: participants)
+            if visibleContent.isEmpty || DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent) {
+                return false
+            }
+        }
+        return true
     }
 
     @ViewBuilder private var bubbleMessageContent: some View {
