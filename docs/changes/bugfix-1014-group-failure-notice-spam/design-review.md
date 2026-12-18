@@ -130,3 +130,49 @@
 | `R1-R1` | Fixed | 在 `design.md` §数据模型增量补入 `db.ts` 轻量索引 `agent_failure_bounces_notice(notice_message_id, notify_agent_id)`。 |
 | `R1-R2` | Fixed | 在 `design.md` D6 与 M1 `[worker]` 明确将 `agentsQuery.data` 加入 `chat-workspace-page.tsx:791` 的 `mentionCandidates` `useMemo` 依赖数组。 |
 | `R1-R3` | Fixed | 在 `design.md` 可复用能力、D6 与五端对齐矩阵补齐 iOS 准确路径（`src/IM/ios/NanoIM/Features/Me/SettingsPresentation.swift`、`src/IM/ios/NanoIM/UI/CrewdenFormKit.swift`），并要求 `global.css` 中 `.im-agent-lifecycle-badge.warning` 基于 `--im-warning` / `color-mix` 保证浅/深色主题高对比度可读。 |
+
+
+## Round 2
+
+- **Reviewer**: independent Gate 2 `change-design-reviewer` (subagent `e16eb05f-7748-4060-88aa-3136259db5d0`)
+- **Target**: `docs/changes/bugfix-1014-group-failure-notice-spam/` (`55ab4dd71bead02ab939e68bcf0f98bd077c8763`)
+- **review_mode**: `delta`
+- **mode_reason**: 针对 Round 1 提出的 2 项 CRITICAL、3 项 WARNING 与 3 项 Recommendations 的有界修订复审（`git diff fc0f70636..55ab4dd71`），验证历史问题闭环与改动波及范围无新增回归；未受影响的现状入口、包边界、`Node` 五端对齐与录屏/审查安排沿用 Round 1 证据。
+- **started_at**: `2026-12-18T15:06:33+09:00`
+- **completed_at**: `2026-12-18T15:07:30+09:00`
+- **duration**: `57s`
+
+### Verdict
+
+**Approved** (`0 CRITICAL` / `0 WARNING` / `0 Recommendations`)
+
+Round 1 全部 5 项阻断问题（`R1-C1`、`R1-C2`、`R1-W1`、`R1-W2`、`R1-W3`）与 3 项建议（`R1-R1`、`R1-R2`、`R1-R3`）均已核实完整闭环，delta-spec 与 `design.md`、`incident.md` 及 M1 退出标准前后一致，无新增阻断项，Gate 2 通过，可进入实施阶段。
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-C1` | Fixed — 补齐三份 `MODIFIED Requirements` delta-spec 仍适用的 canonical 正文与全部 Scenario | 逐份对照 canonical spec：`specs/im/gateway-relay.md`（L1–L56）完整保留原 3 条 Scenario（含 Owner/非 Owner 投影、`retry-processing` 幂等与 403、外部 CLI 分类与恢复）并补齐 4 条新规则 Scenario；`specs/im/web-chat-ux.md`（L1–L17）完整保留 `按显示名子串、用户名或 Agent 标识检索并支持键盘与 IME 操作`；`specs/im/ios-client.md`（L1–L34）完整保留 Requirement 正文段、其余 4 条同级 Scenario 及 `聊天输入和身份延续 Web 体验` 原有全部条款。 | **closed** |
+| `R1-C2` | Fixed — `schema.sql` 仅补新库建表列，全部新增索引置于 `db.ts` `db.exec(schema.sql)` 与 `addColumn` 之后 | 核实 `design.md` L114–L136、L247 与 M1（L265）：明确禁止将依赖新列的索引写入 `schema.sql`，改为在 `db.ts` 顺序执行 `addColumn` 后再创建 `agent_failure_notices_turn`、`agent_failure_notices_epoch` 与 `agent_failure_bounces_notice`（与 `db.ts:56,178` 一致），并要求 M1 补齐预建旧表 → `openDatabase()` 存量升级单测。 | **closed** |
+| `R1-W1` | Fixed — 规则 1 静默排除 `failure_bounce` 自身失败，`shouldAdvanceCoalescedAnchor` 真人判定收紧为 `sender_type === 'user'` | 核实 `design.md` D2（L86）、流程图（L62–L63）、时序图（L151）、`isRelayAddressedToAgent`（L173–L177）、`shouldAdvanceCoalescedAnchor`（L178–L182）、M1（L265），以及 `incident.md`（L91–L94）与 `specs/im/gateway-relay.md`（L9、L23–L27）全部同步收口，杜绝共享上游 503 时失败回流引发级联卡片或反向回流。 | **closed** |
+| `R1-W2` | Fixed — 为 `dispatchMessageRelays` 增加 `bounceSourceMessageId` 覆写参数 | 核实 `design.md` D4（L96）、时序图（L168）、`dispatchMessageRelays` 契约（L190–L193）、M1（L265），以及 `incident.md`（L120–L122）与 `specs/im/gateway-relay.md`（L11、L37–L38）：复用既有通知 `N1` 向新发信 Agent C 回流时不改写落库 `N1`，按本次失败 `sourceMsg` 计算 `threadRelayMetadata`、`thread_root_message_id` 与脱敏 `system_notice.source_message_id`，无跨话题历史串扰。 | **closed** |
+| `R1-W3` | Fixed — 规则 2 原地推进守卫补齐 `retry_count === 0` 与精确字段更新契约 | 核实 `design.md` D3（L91–L92）、流程图（L65）、时序图（L154）、核心辅助契约（L183–L186）、风险 2（L240）、M1（L265）与 `specs/im/gateway-relay.md`（L10、L32）：明确要求 `retry_state === 'failed' && active_retry_relay_id === null && Number(existingNoticeRow.retry_count ?? 0) === 0`，精确界定 `agent_failure_notices` 更新列及 `messages.system_notice_json` / `messages.content` 保留与覆写字段集合（保留既有 `notify_agent_id` 兼容且不泄露给人类视图）。 | **closed** |
+| `R1-R1` | Fixed — 补入 `agent_failure_bounces_notice` 索引 | 核实 `design.md` L131–L133、L194，已在 `db.ts` 索引清单中纳入。 | **closed** |
+| `R1-R2` | Fixed — `mentionCandidates` `useMemo` 依赖补入 `agentsQuery.data` | 核实 `design.md` D6（L107）与 M1（L265），已明确补齐依赖数组更新要求。 | **closed** |
+| `R1-R3` | Fixed — 补齐 iOS 精确路径与深色模式徽标对比度要求 | 核实 `design.md` L46、L107–L108、L213，已注明 `Features/Me/SettingsPresentation.swift`、`UI/CrewdenFormKit.swift`，并明确 `.im-agent-lifecycle-badge.warning` 基于 `--im-warning` / `color-mix` 适配浅/深色主题。 | **closed** |
+
+### Coverage 与证据
+
+- **变更范围核验（`git diff fc0f70636..55ab4dd71`）**：核实全部 6 个变更文件（`design.md`、`incident.md`、`specs/im/gateway-relay.md`、`specs/im/web-chat-ux.md`、`specs/im/ios-client.md`、`design-review.md`），各项修订彼此一致，未引入新包依赖、新线协议变更或新边界矛盾。
+- **自动化门禁复验（只读）**：
+  - `./scripts/docs-check`：通过（`266 maintained Markdown sources, 77 required routes`）。
+  - `python3 scripts/check_platform_parity.py`：通过（`7 changed file(s) verified against origin/develop`）。
+- **未受影响项**：`retained_from: Round 1` — 现状组装入口核验、`agent_failure_notices` 主键更新与 `gateway.ts:1032` / `retryFailedProcessing` 幂等闭环、`reconcileMessageDeliveryStatus` 全局豁免、PA `global-agent.ts` & `inbox.ts` 补强、五端对齐矩阵（含 `Node` 为 `shared`）、原型边界及审查/录屏计划未受本轮局部修订负面影响，沿用 Round 1 核验结论。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
