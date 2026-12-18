@@ -14,6 +14,7 @@ struct ConversationView: View {
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var previewDraftImage: UIImage?
     @State private var pickingPhoto = false
+    @State private var showEmojiPicker = false
     @State private var importing = false
     @State private var commands: [ChatCommandSet] = []
     @State private var scrollState = ChatScrollCoordinator()
@@ -236,7 +237,13 @@ struct ConversationView: View {
     private var draftTaskLinks: Binding<[DraftTaskLink]> {
         Binding(
             get: { store.draftTaskLinks[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0) }
+            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.draftEmojis[conversationID] ?? []) }
+        )
+    }
+    private var draftEmojis: Binding<[DraftEmoji]> {
+        Binding(
+            get: { store.draftEmojis[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: store.draftTaskLinks[conversationID] ?? [], emojis: $0) }
         )
     }
     private var optimisticTail: [OptimisticMessage] {
@@ -447,6 +454,20 @@ struct ConversationView: View {
         }
         .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
+        .sheet(isPresented: $showEmojiPicker) {
+            EmojiPickerSheet(
+                userID: store.user.id,
+                onSelectInlineEmoji: { emoji, token in
+                    insertInlineEmoji(emojiID: emoji.id, token: token)
+                },
+                onSelectSticker: { sticker in
+                    voice.clearNotice()
+                    _ = store.enqueueStickerSend(conversationID, sticker: sticker)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .confirmationDialog(L("从这条回复创建新分支？", "Create a new branch from this reply?"), isPresented: Binding(get: { confirmFork != nil }, set: { if !$0 { confirmFork = nil } }), titleVisibility: .visible) {
             Button(L("创建分支", "Create branch")) { if let message = confirmFork { Task { await fork(message) } } }
@@ -516,17 +537,33 @@ struct ConversationView: View {
                         .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
                         .opacity(voice.isHolding ? 0 : 1)
                         .allowsHitTesting(!voice.isHolding)
+                    Button {
+                        showEmojiPicker = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.title2)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(NanoTheme.muted)
+                    .accessibilityLabel(L("表情与贴纸", "Emoji & Stickers"))
+                    .accessibilityIdentifier("composer.emoji.button")
+                    .opacity(voice.isHolding ? 0 : 1)
+                    .allowsHitTesting(!voice.isHolding)
                     HStack(alignment: .bottom, spacing: 2) {
                         ComposerTextView(
                             text: draft,
                             taskLinks: draftTaskLinks,
+                            emojis: draftEmojis,
                             selection: $selection,
                             editing: $editing,
                             composing: $composing,
                             focusRequest: focusRequest,
                             enabled: !voice.isRecording,
                             pastedImage: { image in addDraftImage(image) },
-                            onUpdateDraft: { text, links in store.setDraft(conversationID, text, taskLinks: links) },
+                            onUpdateRichDraft: { text, links, emojis in
+                                store.setDraft(conversationID, text, taskLinks: links, emojis: emojis)
+                            },
                             onOpenTaskLink: { url in openURL(url) }
                         )
                             .fixedSize(horizontal: false, vertical: true)
@@ -1039,6 +1076,7 @@ struct ConversationView: View {
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
         let previous = draft.wrappedValue
         let existingLinks = store.draftTaskLinks[conversationID] ?? []
+        let existingEmojis = store.draftEmojis[conversationID] ?? []
         let result = ChatText.replacing(previous, completion: completion, with: value)
         let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
         let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
@@ -1049,9 +1087,30 @@ struct ConversationView: View {
             with: replacement,
             nextText: result.text
         )
-        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks)
+        let shiftedEmojis = ComposerInlineEmoji.shift(
+            existingEmojis,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text,
+            nextTaskLinks: shiftedLinks
+        )
+        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
         selection = result.selection
         focusRequest = ComposerFocusRequest(selection: result.selection)
+    }
+    private func insertInlineEmoji(emojiID: String, token: String) {
+        let inserted = ComposerInlineEmoji.insert(
+            emojiID: emojiID,
+            token: token,
+            into: draft.wrappedValue,
+            replacing: selection,
+            taskLinks: store.draftTaskLinks[conversationID] ?? [],
+            emojis: store.draftEmojis[conversationID] ?? []
+        )
+        store.setDraft(conversationID, inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
+        selection = inserted.selection
+        focusRequest = ComposerFocusRequest(selection: inserted.selection)
     }
     private func completionPanel(_ completion: ChatText.Completion) -> some View {
         let members = ChatText.filterMentionParticipants(
@@ -1415,7 +1474,11 @@ struct ConversationView: View {
             Button(L("在话题中回复", "Reply in thread"), systemImage: "bubble.left.and.bubble.right") { threadRoot = message }
         }
         Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
-            UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: conversation?.participants ?? []))
+            if message.content.isEmpty, let sticker = message.sticker {
+                UIPasteboard.general.string = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+            } else {
+                UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: conversation?.participants ?? []))
+            }
             copied = true
         }
         if message.canShare {
@@ -1495,6 +1558,7 @@ struct ComposerFocusRequest {
 struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var taskLinks: [DraftTaskLink]
+    var emojis: Binding<[DraftEmoji]> = .constant([])
     @Binding var selection: NSRange
     @Binding var editing: Bool
     @Binding var composing: Bool
@@ -1503,6 +1567,7 @@ struct ComposerTextView: UIViewRepresentable {
     var accessibilityName = L("消息", "Message")
     var pastedImage: ((UIImage) -> Void)? = nil
     var onUpdateDraft: ((String, [DraftTaskLink]) -> Void)? = nil
+    var onUpdateRichDraft: ((String, [DraftTaskLink], [DraftEmoji]) -> Void)? = nil
     var onOpenTaskLink: ((URL) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -1518,7 +1583,11 @@ struct ComposerTextView: UIViewRepresentable {
         view.accessibilityLabel = accessibilityName
         view.imagePasted = pastedImage
         view.onOpenTaskLink = onOpenTaskLink
-        context.coordinator.syncFromSwiftUI(view, text: text, links: taskLinks, force: true)
+        view.onPasteHydratedText = { [weak coordinator = context.coordinator, weak view] pasted in
+            guard let coordinator, let view else { return false }
+            return coordinator.handleHydratedPaste(in: view, pastedText: pasted)
+        }
+        context.coordinator.syncFromSwiftUI(view, text: text, links: taskLinks, emojis: emojis.wrappedValue, force: true)
         return view
     }
 
@@ -1527,8 +1596,12 @@ struct ComposerTextView: UIViewRepresentable {
         view.isEditable = enabled
         view.imagePasted = pastedImage
         view.onOpenTaskLink = onOpenTaskLink
+        view.onPasteHydratedText = { [weak coordinator = context.coordinator, weak view] pasted in
+            guard let coordinator, let view else { return false }
+            return coordinator.handleHydratedPaste(in: view, pastedText: pasted)
+        }
         if view.markedTextRange == nil {
-            context.coordinator.syncFromSwiftUI(view, text: text, links: taskLinks, force: false)
+            context.coordinator.syncFromSwiftUI(view, text: text, links: taskLinks, emojis: emojis.wrappedValue, force: false)
         }
         if let request = focusRequest, context.coordinator.lastFocusRequest != request.id {
             context.coordinator.lastFocusRequest = request.id
@@ -1560,8 +1633,10 @@ struct ComposerTextView: UIViewRepresentable {
         var lastFocusRequest: UUID?
         var lastSettledText = ""
         var lastSettledLinks: [DraftTaskLink] = []
+        var lastSettledEmojis: [DraftEmoji] = []
         var lastRenderedText = ""
         var lastRenderedLinks: [DraftTaskLink] = []
+        var lastRenderedEmojis: [DraftEmoji] = []
 
         init(_ parent: ComposerTextView) { self.parent = parent }
 
@@ -1576,18 +1651,23 @@ struct ComposerTextView: UIViewRepresentable {
             ]
         }
 
-        private func commitDraft(_ nextText: String, _ nextLinks: [DraftTaskLink]) {
-            if let onUpdateDraft = parent.onUpdateDraft {
+        private func commitDraft(_ nextText: String, _ nextLinks: [DraftTaskLink], _ nextEmojis: [DraftEmoji]) {
+            if let onUpdateRichDraft = parent.onUpdateRichDraft {
+                onUpdateRichDraft(nextText, nextLinks, nextEmojis)
+            } else if let onUpdateDraft = parent.onUpdateDraft {
+                parent.emojis.wrappedValue = nextEmojis
                 onUpdateDraft(nextText, nextLinks)
             } else {
                 parent.taskLinks = nextLinks
+                parent.emojis.wrappedValue = nextEmojis
                 parent.text = nextText
             }
         }
 
-        func syncFromSwiftUI(_ view: PasteTextView, text: String, links: [DraftTaskLink], force: Bool) {
+        func syncFromSwiftUI(_ view: PasteTextView, text: String, links: [DraftTaskLink], emojis: [DraftEmoji] = [], force: Bool) {
             let resolved = ComposerTaskLink.resolve(text, links: links)
-            guard force || lastRenderedText != text || lastRenderedLinks != resolved || view.text != text else {
+            let resolvedEmojis = ComposerInlineEmoji.resolve(text, emojis: emojis, taskLinks: resolved)
+            guard force || lastRenderedText != text || lastRenderedLinks != resolved || lastRenderedEmojis != resolvedEmojis || view.text != text else {
                 return
             }
             let savedSelection = view.selectedRange
@@ -1601,28 +1681,38 @@ struct ComposerTextView: UIViewRepresentable {
             } else {
                 targetSelection = NSRange(location: nextLen, length: 0)
             }
-            applyStyledText(to: view, text: text, links: resolved, selection: targetSelection)
+            applyStyledText(to: view, text: text, links: resolved, emojis: resolvedEmojis, selection: targetSelection)
             lastSettledText = text
             lastSettledLinks = resolved
+            lastSettledEmojis = resolvedEmojis
         }
 
-        private func applyStyledText(to view: PasteTextView, text: String, links: [DraftTaskLink], selection: NSRange) {
+        private func applyStyledText(
+            to view: PasteTextView,
+            text: String,
+            links: [DraftTaskLink],
+            emojis: [DraftEmoji],
+            selection: NSRange
+        ) {
             updating = true
             let font = bodyFont()
             let ink = inkColor()
             let accent = accentColor()
-            if links.isEmpty {
+            if links.isEmpty && emojis.isEmpty {
                 view.text = text
                 view.font = font
                 view.textColor = ink
             } else {
-                view.attributedText = ComposerTaskLink.attributedString(
+                let base = ComposerTaskLink.attributedString(
                     for: text,
                     links: links,
                     font: font,
                     inkColor: ink,
                     linkColor: accent
                 )
+                let mutable = NSMutableAttributedString(attributedString: base)
+                ComposerInlineEmoji.applyAttachments(to: mutable, text: text, emojis: emojis, taskLinks: links, font: font)
+                view.attributedText = mutable
             }
             let totalLen = (text as NSString).length
             let clampedLoc = max(0, min(selection.location, totalLen))
@@ -1630,11 +1720,51 @@ struct ComposerTextView: UIViewRepresentable {
             view.selectedRange = NSRange(location: clampedLoc, length: clampedLen)
             resetTypingAttributes(view)
             view.currentTaskLinks = links
+            view.currentDraftEmojis = emojis
             view.refreshTaskAccessibilityActions()
             view.refreshTaskTagPillLayers()
             lastRenderedText = text
             lastRenderedLinks = links
+            lastRenderedEmojis = emojis
             updating = false
+        }
+
+        func handleHydratedPaste(in view: PasteTextView, pastedText: String) -> Bool {
+            let hydrated = ComposerInlineEmoji.hydrate(text: pastedText)
+            guard !hydrated.emojis.isEmpty else { return false }
+            let currentText = view.text ?? ""
+            let ns = currentText as NSString
+            let sel = view.selectedRange
+            let loc = max(0, min(sel.location, ns.length))
+            let len = max(0, min(sel.length, ns.length - loc))
+            let replaceRange = NSRange(location: loc, length: len)
+            let nextText = ns.replacingCharacters(in: replaceRange, with: hydrated.text)
+            let nextLinks = ComposerTaskLink.shift(
+                lastSettledLinks,
+                in: currentText,
+                replacing: replaceRange,
+                with: hydrated.text,
+                nextText: nextText
+            )
+            let shiftedExisting = ComposerInlineEmoji.shift(
+                lastSettledEmojis,
+                in: currentText,
+                replacing: replaceRange,
+                with: hydrated.text,
+                nextText: nextText,
+                nextTaskLinks: nextLinks
+            )
+            let insertedEmojis = hydrated.emojis.map { DraftEmoji(id: $0.id, token: $0.token, start: $0.start + loc) }
+            let nextEmojis = ComposerInlineEmoji.resolve(nextText, emojis: shiftedExisting + insertedEmojis, taskLinks: nextLinks)
+            let nextSel = NSRange(location: loc + (hydrated.text as NSString).length, length: 0)
+            lastSettledText = nextText
+            lastSettledLinks = nextLinks
+            lastSettledEmojis = nextEmojis
+            applyStyledText(to: view, text: nextText, links: nextLinks, emojis: nextEmojis, selection: nextSel)
+            commitDraft(nextText, nextLinks, nextEmojis)
+            parent.selection = nextSel
+            parent.composing = false
+            return true
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText replacement: String) -> Bool {
@@ -1642,26 +1772,76 @@ struct ComposerTextView: UIViewRepresentable {
                   textView.markedTextRange == nil,
                   replacement.isEmpty,
                   range.length > 0,
-                  !lastSettledLinks.isEmpty,
                   let pasteView = textView as? PasteTextView
             else {
                 return true
             }
             let currentText = textView.text ?? ""
-            guard let deleted = ComposerTaskLink.tryAtomicDelete(
-                in: currentText,
-                links: lastSettledLinks,
-                range: range
-            ) else {
-                return true
+            if !lastSettledLinks.isEmpty,
+               let deleted = ComposerTaskLink.tryAtomicDelete(
+                   in: currentText,
+                   links: lastSettledLinks,
+                   range: range
+               ) {
+                let removedLen = (currentText as NSString).length - (deleted.text as NSString).length
+                let removedRange = NSRange(location: deleted.selection.location, length: max(0, removedLen))
+                let nextEmojis = ComposerInlineEmoji.shift(
+                    lastSettledEmojis,
+                    in: currentText,
+                    replacing: removedRange,
+                    with: "",
+                    nextText: deleted.text,
+                    nextTaskLinks: deleted.links
+                )
+                lastSettledText = deleted.text
+                lastSettledLinks = deleted.links
+                lastSettledEmojis = nextEmojis
+                applyStyledText(to: pasteView, text: deleted.text, links: deleted.links, emojis: nextEmojis, selection: deleted.selection)
+                commitDraft(deleted.text, deleted.links, nextEmojis)
+                parent.selection = deleted.selection
+                parent.composing = false
+                return false
             }
-            lastSettledText = deleted.text
-            lastSettledLinks = deleted.links
-            applyStyledText(to: pasteView, text: deleted.text, links: deleted.links, selection: deleted.selection)
-            commitDraft(deleted.text, deleted.links)
-            parent.selection = deleted.selection
-            parent.composing = false
-            return false
+            if let emojiRange = DefaultEmojiCatalog.shared.findAtomicEmojiRangeBeforeCaret(in: currentText, deleteRange: range) {
+                let ns = currentText as NSString
+                let nextText = ns.replacingCharacters(in: emojiRange, with: "")
+                let nextLinks = ComposerTaskLink.shift(
+                    lastSettledLinks,
+                    in: currentText,
+                    replacing: emojiRange,
+                    with: "",
+                    nextText: nextText
+                )
+                let nextEmojis = ComposerInlineEmoji.shift(
+                    lastSettledEmojis,
+                    in: currentText,
+                    replacing: emojiRange,
+                    with: "",
+                    nextText: nextText,
+                    nextTaskLinks: nextLinks
+                )
+                let nextSelection = NSRange(location: emojiRange.location, length: 0)
+                lastSettledText = nextText
+                lastSettledLinks = nextLinks
+                lastSettledEmojis = nextEmojis
+                if !nextLinks.isEmpty || !lastRenderedLinks.isEmpty || !nextEmojis.isEmpty || !lastRenderedEmojis.isEmpty {
+                    applyStyledText(to: pasteView, text: nextText, links: nextLinks, emojis: nextEmojis, selection: nextSelection)
+                } else {
+                    updating = true
+                    pasteView.text = nextText
+                    pasteView.selectedRange = nextSelection
+                    updating = false
+                    lastRenderedText = nextText
+                    lastRenderedLinks = []
+                    lastRenderedEmojis = []
+                    resetTypingAttributes(pasteView)
+                }
+                commitDraft(nextText, nextLinks, nextEmojis)
+                parent.selection = nextSelection
+                parent.composing = false
+                return false
+            }
+            return true
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -1677,22 +1857,32 @@ struct ComposerTextView: UIViewRepresentable {
                 links: lastSettledLinks,
                 nextCursor: textView.selectedRange.location
             )
-            let hadLinks = !lastRenderedLinks.isEmpty || !nextLinks.isEmpty
+            let nextEmojis = ComposerInlineEmoji.reconcile(
+                previousText: lastSettledText,
+                nextText: nextText,
+                emojis: lastSettledEmojis,
+                nextCursor: textView.selectedRange.location,
+                nextTaskLinks: nextLinks
+            )
+            let hadRich = !lastRenderedLinks.isEmpty || !nextLinks.isEmpty || !lastRenderedEmojis.isEmpty || !nextEmojis.isEmpty
             lastSettledText = nextText
             lastSettledLinks = nextLinks
-            if hadLinks, let pasteView = textView as? PasteTextView {
-                applyStyledText(to: pasteView, text: nextText, links: nextLinks, selection: textView.selectedRange)
+            lastSettledEmojis = nextEmojis
+            if hadRich, let pasteView = textView as? PasteTextView {
+                applyStyledText(to: pasteView, text: nextText, links: nextLinks, emojis: nextEmojis, selection: textView.selectedRange)
             } else {
                 lastRenderedText = nextText
                 lastRenderedLinks = nextLinks
+                lastRenderedEmojis = nextEmojis
                 if let pasteView = textView as? PasteTextView {
                     pasteView.currentTaskLinks = nextLinks
+                    pasteView.currentDraftEmojis = nextEmojis
                     pasteView.refreshTaskAccessibilityActions()
                     pasteView.refreshTaskTagPillLayers()
                 }
                 resetTypingAttributes(textView)
             }
-            commitDraft(nextText, nextLinks)
+            commitDraft(nextText, nextLinks, nextEmojis)
             updateSelection(textView)
         }
 
@@ -1749,7 +1939,9 @@ struct ComposerTextView: UIViewRepresentable {
 
         var imagePasted: ((UIImage) -> Void)?
         var onOpenTaskLink: ((URL) -> Void)?
+        var onPasteHydratedText: ((String) -> Bool)?
         var currentTaskLinks: [DraftTaskLink] = []
+        var currentDraftEmojis: [DraftEmoji] = []
         private var taskTagPillLayers: [CAShapeLayer] = []
         private let tapGate = TaskLinkTapGate()
         private lazy var taskLinkTapGesture: UITapGestureRecognizer = {
@@ -1857,9 +2049,44 @@ struct ComposerTextView: UIViewRepresentable {
             return super.canPerformAction(action, withSender: sender)
         }
 
+        override func copy(_ sender: Any?) {
+            if let serialized = ComposerInlineEmoji.selectionClipboardText(
+                in: text ?? "",
+                range: selectedRange,
+                emojis: currentDraftEmojis,
+                taskLinks: currentTaskLinks
+            ) {
+                UIPasteboard.general.string = serialized
+                return
+            }
+            super.copy(sender)
+        }
+
+        override func cut(_ sender: Any?) {
+            if let serialized = ComposerInlineEmoji.selectionClipboardText(
+                in: text ?? "",
+                range: selectedRange,
+                emojis: currentDraftEmojis,
+                taskLinks: currentTaskLinks
+            ) {
+                UIPasteboard.general.string = serialized
+                if let textRange = selectedTextRange {
+                    replace(textRange, withText: "")
+                }
+                return
+            }
+            super.cut(sender)
+        }
+
         override func paste(_ sender: Any?) {
-            if isEditable, let imagePasted, let image = UIPasteboard.general.image { imagePasted(image) }
-            else { super.paste(sender) }
+            if isEditable, let imagePasted, let image = UIPasteboard.general.image {
+                imagePasted(image)
+            } else if isEditable, let pasted = UIPasteboard.general.string,
+                      onPasteHydratedText?(pasted) == true {
+                return
+            } else {
+                super.paste(sender)
+            }
         }
     }
 }

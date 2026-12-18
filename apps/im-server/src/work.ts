@@ -3,7 +3,7 @@ import { taskNotice } from './task-context-access.js';
 import { agentMessageSources, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
-import { isRasterImageMime } from '@nano/product-contracts';
+import { isRasterImageMime, projectStickerForAgent } from '@nano/product-contracts';
 import { lifecycle, requireLifecycle } from './agent-lifecycle.js';
 import { projectFailureNoticeForPeerAgent, projectAgentHealthForViewer, readAgentHealth } from './agent-health.js';
 import { readAgentStatusSignals } from './agent-status.js';
@@ -674,12 +674,14 @@ export class Work {
         continue;
       }
       const m = agentMessageSources(this.db, s.message(id));
-      if (!m.content && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
+      if (!m.content && !m.sticker && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
       const parts: Row[] = [];
       let snippetTruncated = false;
       if (taskNotice(m)) {
         // A Task is one immutable event. Its display text must not generate extra history fragments.
         if (JSON.stringify(m.system_notice).length > 24000) m.system_notice = {...taskNotice(m),task_refs:undefined};
+      } else if (m.sticker && !m.content) {
+        parts.push(projectStickerForAgent(m.sticker));
       } else if (p.action === 'search' && m.content.length > SEARCH_SNIPPET_LIMIT) {
         const snippet = extractSnippetWindow(m.content, terms, SEARCH_SNIPPET_LIMIT);
         parts.push({ type: "text", text: snippet.text });
@@ -714,7 +716,8 @@ export class Work {
     if (p.action === "read" && effectiveThreadRoot && !p.cursor && !p.before_message_id && !p.around_message_id && !p.message_id) {
       const rootMsg = agentMessageSources(this.db, s.message(effectiveThreadRoot));
       const rootParts: Row[] = [];
-      if (rootMsg.content) rootParts.push({ type: "text", text: rootMsg.content.slice(0, 24000) });
+      if (rootMsg.sticker && !rootMsg.content) rootParts.push(projectStickerForAgent(rootMsg.sticker));
+      else if (rootMsg.content) rootParts.push({ type: "text", text: rootMsg.content.slice(0, 24000) });
       rootParts.push(...rootMsg.attachments.map((a: Row) => ({ type: isRasterImageMime(a.content_type) ? "image" : "attachment", ...a })));
       const { part_key: _pk, total_parts: _tp, complete_message: _cm, ...rootProjected } = projectItem(rootMsg, rootParts[0], 0, 1);
       threadRootProjection = { ...rootProjected, content: rootParts };

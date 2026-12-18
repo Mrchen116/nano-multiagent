@@ -52,7 +52,7 @@ struct ChatListView: View {
         if !isSearching,
            let conversationID,
            let draft = Self.draftSummary(
-               text: store.drafts[conversationID],
+               text: store.draftPreviewText(conversationID),
                photoCount: store.draftPhotos[conversationID]?.count ?? 0,
                fileCount: readyAttachments.count + activeUploads.count,
                videoCount: videoCount
@@ -60,7 +60,7 @@ struct ChatListView: View {
             (Text(L("[草稿] ", "[Draft] "))
                 .foregroundStyle(NanoTheme.dangerText)
                 .fontWeight(.semibold)
-                + Text(draft).foregroundStyle(color))
+                + Text(DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(draft)).foregroundStyle(color))
                 .font(.subheadline)
                 .lineLimit(lineLimit)
         } else {
@@ -77,6 +77,8 @@ struct ChatListView: View {
         if let card = chat.last_message_card {
             let label = L("互动卡片", "Interactive card")
             content = card.title.map { "\(label) · \($0)" } ?? label
+        } else if let sticker = chat.last_message_sticker {
+            content = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
         } else if let raw = chat.last_message_preview {
             let cleaned = MessageReferenceParser.formatPreviewText(
                 ChatText.plainPreview(raw, participants: chat.participants),

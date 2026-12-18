@@ -1,4 +1,5 @@
 import type { ChatResult } from '@nano/product-contracts/im-chat-http';
+import { formatStickerPreview } from '@nano/product-contracts';
 import type { ImContext, Row } from './context.js';
 import { all } from './context.js';
 import { attachHumanAvatars } from './human-avatar-projection.js';
@@ -466,7 +467,8 @@ export function resolveMessagePreviews(
       const interactiveFallback = isInteractive
         ? (String(meta.interactive_title ?? '').trim() || String(meta.interactive_search_text ?? '').trim())
         : '';
-      const excerpt = clampExcerpt(sanitized || interactiveFallback);
+      const stickerFallback = msg.sticker ? formatStickerPreview(msg.sticker, 'zh') : '';
+      const excerpt = clampExcerpt(sanitized || stickerFallback || interactiveFallback);
 
       const attachments = (msg.attachments ?? [])
         .filter((att): att is typeof att & { url: string } => typeof att.url === 'string' && att.url.length > 0)
@@ -500,6 +502,7 @@ export function resolveMessagePreviews(
           ...(msg.sender.avatar_variant !== undefined ? { avatar_variant: msg.sender.avatar_variant } : {}),
         },
         content_excerpt: excerpt,
+        ...(msg.sticker ? { sticker: msg.sticker } : {}),
         created_at: msg.created_at,
         attachments,
         is_interactive: isInteractive,

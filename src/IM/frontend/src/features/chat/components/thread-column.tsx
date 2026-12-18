@@ -9,7 +9,7 @@ import { ArrowLeft, Bell, BellRing, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
-import type { Attachment, Conversation, Message, MentionCandidate, ReplyReference } from "../chat-types";
+import type { Attachment, Conversation, Message, MessageSticker, MentionCandidate, ReplyReference } from "../chat-types";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
@@ -171,7 +171,8 @@ function ThreadMessageRow({
   const isHuman = sender.type === "user";
   const isUser = isHuman && Boolean(selfUserId) && (sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = sender.type === "agent";
-  const hasCopyableBody = Boolean(message.content) && Boolean(onCopyRequest);
+  const hasCopyableBody = Boolean(message.content || message.sticker) && Boolean(onCopyRequest);
+  const isStickerBubble = Boolean(message.sticker) && !message.content && !message.attachments?.length && !message.interactive;
   const shareEligible = canShareMessage(message) && Boolean(onCopyLink || onForward);
   const replyAvailable = canWrite && Boolean(onReply) && canReplyMessage(message);
   const hasMessageActions = hasCopyableBody || shareEligible || replyAvailable || Boolean(workHref);
@@ -214,7 +215,7 @@ function ThreadMessageRow({
           {message.pa_agent_id && <span>{t("pa.sentOnBehalf")}</span>}
           {message.delegation && <span>{message.delegation.label}</span>}
       </>}>
-        <div ref={cardRef} className="chat-bubble-card" {...cardProps}>
+        <div ref={cardRef} className={isStickerBubble ? "chat-bubble-card chat-bubble-card--sticker" : "chat-bubble-card"} {...cardProps}>
           {quote}
           {renderBody({
             bodyRef,
@@ -371,7 +372,7 @@ export function ThreadColumn({
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
-  const { draft, draftMentions: mentions, draftTaskLinks = [], replyTo, slashDismissed = false } = snapshot;
+  const { draft, draftMentions: mentions, draftTaskLinks = [], draftEmojis = [], replyTo, slashDismissed = false } = snapshot;
   const pending = snapshot.pending ?? EMPTY_COMPOSER_SNAPSHOT.pending;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
@@ -653,8 +654,8 @@ export function ThreadColumn({
     if (files.some((file) => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) {
       return;
     }
-    const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? []);
-    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? [], submitted.draftEmojis ?? []);
+    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
     setError("");
@@ -669,6 +670,7 @@ export function ThreadColumn({
       displayDraft: trimmed.draft,
       draftMentions: trimmed.mentions,
       draftTaskLinks: trimmed.taskLinks,
+      draftEmojis: trimmed.emojis,
       attachments: submittedAttachments,
       replyTo: submitted.replyTo,
       draftSnapshot: submitted,
@@ -683,6 +685,7 @@ export function ThreadColumn({
         draft: "",
         draftMentions: [],
         draftTaskLinks: [],
+        draftEmojis: [],
         slashDismissed: false,
         revision: randomUuid(),
         pending: submitted.pending.filter((item) => !submittedUrls.has(item.url)),
@@ -690,6 +693,39 @@ export function ThreadColumn({
       },
       conversation.id,
     );
+  }
+
+  function sendSticker(sticker: MessageSticker) {
+    if (!canWrite) return;
+    const current = readDraft();
+    setError("");
+    stickRef.current = true;
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: conversation.id,
+      threadRootMessageId: rootId,
+      isDirectChat: conversation.type === "direct",
+      text: "",
+      sticker,
+      displayDraft: "",
+      draftMentions: [],
+      draftTaskLinks: [],
+      draftEmojis: [],
+      attachments: [],
+      replyTo: current.replyTo,
+      draftSnapshot: {
+        ...current,
+        draft: "",
+        draftMentions: [],
+        draftTaskLinks: [],
+        draftEmojis: [],
+        pending: [],
+        uploads: [],
+      },
+    });
+    if (current.replyTo) {
+      save({ replyTo: undefined });
+    }
   }
 
   const writeSnapshotFull = useCallback(
@@ -757,6 +793,7 @@ export function ThreadColumn({
           sender: message.sender,
           content: message.content,
           attachments: message.attachments,
+          ...(message.sticker ? { sticker: message.sticker } : {}),
         },
       });
       requestAnimationFrame(() => inputRef.current?.focus());
@@ -993,6 +1030,7 @@ export function ThreadColumn({
         {composerVisible && (
           <ChatComposer
             draftScopeKey={draftKey}
+            userId={selfUserId}
             isGroup={isGroup}
             isMobile={isMobile}
             visible={composerVisible}
@@ -1005,6 +1043,7 @@ export function ThreadColumn({
             draft={draft}
             draftMentions={mentions}
             draftTaskLinks={draftTaskLinks}
+            draftEmojis={draftEmojis}
             replyTo={replyTo}
             pending={pending}
             uploads={uploads}
@@ -1020,6 +1059,7 @@ export function ThreadColumn({
             onRemoveUpload={removeUpload}
             onRetryUpload={(item) => void upload(item)}
             onSubmit={send}
+            onSendSticker={sendSticker}
             onPickerOpenChange={onPickerOpenChange}
           />
         )}

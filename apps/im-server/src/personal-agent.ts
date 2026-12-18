@@ -5,7 +5,7 @@ import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
-import { CHAT_BACKGROUND_DELAY_MS, isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, formatStickerForAgent, isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
 import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
@@ -262,7 +262,7 @@ export class PersonalAgents {
     return {id:message.id,conversation_id:message.conversation_id,...facts,
       sender:this.inputActor(message, original.sender.display_name, facts.is_owner),
       ...(original.pa_agent_id?{pa_agent_id:original.pa_agent_id}:{}),
-      content:message.content,created_at:message.created_at,attachments:original.attachments,
+      content:message.content || (original.sticker ? formatStickerForAgent(original.sticker) : ''),created_at:message.created_at,attachments:original.attachments,
       ...(original.reply_to?{reply_to:original.reply_to}:{}),
       ...(original.interaction_reply?{interaction_reply:original.interaction_reply}:{}),
       ...(original.interactive?{interactive:original.interactive}:{})};
@@ -281,7 +281,7 @@ export class PersonalAgents {
       ...(facts.addressed_to_owner ? { addressed_to_owner: true } : {}),
       ...(facts.explicit_mentioned_agent_ids.length ? { explicit_mentioned_agent_ids: facts.explicit_mentioned_agent_ids } : {}),
       ...(risk ? { actor_risk: risk } : {}),
-      content: message.content,
+      content: message.content || (original.sticker ? formatStickerForAgent(original.sticker) : ''),
       created_at: message.created_at,
       ...(original.attachments.length ? { attachments: original.attachments.map((a: Row) => ({ content_type: a.content_type, file_name: a.file_name })) } : {}),
       ...(original.reply_to ? { reply_to: { message_id: original.reply_to.message_id } } : {}),

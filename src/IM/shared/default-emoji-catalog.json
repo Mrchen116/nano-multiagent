@@ -1,0 +1,1728 @@
+{
+  "version": 1,
+  "artwork_digest": "fdaa7f3cf3be9e95",
+  "sticker_pack": {
+    "id": "crewden-buddies",
+    "name_zh": "Crewden 团子",
+    "name_en": "Crewden Buddies"
+  },
+  "inline_emojis": [
+    {
+      "id": "smile",
+      "token_zh": "[微笑]",
+      "shortcode": ":smile:",
+      "label_zh": "微笑",
+      "label_en": "Smile",
+      "category": "emotion",
+      "keywords": [
+        "微笑",
+        "开心",
+        "笑",
+        "weixiao",
+        "smile",
+        "happy"
+      ],
+      "meaning_for_agent": "Warm, friendly smile",
+      "asset_name": "emoji_smile"
+    },
+    {
+      "id": "grin",
+      "token_zh": "[大笑]",
+      "shortcode": ":grin:",
+      "label_zh": "大笑",
+      "label_en": "Big Laugh",
+      "category": "emotion",
+      "keywords": [
+        "大笑",
+        "哈哈",
+        "开心",
+        "daxiao",
+        "haha",
+        "laugh",
+        "grin"
+      ],
+      "meaning_for_agent": "Laughing happily / amused",
+      "asset_name": "emoji_grin"
+    },
+    {
+      "id": "joy",
+      "token_zh": "[破涕为笑]",
+      "shortcode": ":joy:",
+      "label_zh": "破涕为笑",
+      "label_en": "Tears of Joy",
+      "category": "emotion",
+      "keywords": [
+        "破涕为笑",
+        "笑哭",
+        "哈哈",
+        "xiaoku",
+        "joy",
+        "lol",
+        "funny"
+      ],
+      "meaning_for_agent": "Laughing so hard with tears of joy / finding something hilarious",
+      "asset_name": "emoji_joy"
+    },
+    {
+      "id": "chuckle",
+      "token_zh": "[偷笑]",
+      "shortcode": ":chuckle:",
+      "label_zh": "偷笑",
+      "label_en": "Chuckle",
+      "category": "emotion",
+      "keywords": [
+        "偷笑",
+        "坏笑",
+        "嘻嘻",
+        "touxiao",
+        "chuckle",
+        "giggle",
+        "hehe"
+      ],
+      "meaning_for_agent": "Playful chuckle or cheeky amusement",
+      "asset_name": "emoji_chuckle"
+    },
+    {
+      "id": "doge",
+      "token_zh": "[狗头]",
+      "shortcode": ":doge:",
+      "label_zh": "狗头",
+      "label_en": "Doge",
+      "category": "emotion",
+      "keywords": [
+        "狗头",
+        "保命",
+        "开玩笑",
+        "反话",
+        "goutou",
+        "doge",
+        "joke",
+        "sarcasm"
+      ],
+      "meaning_for_agent": "Playful joking or light sarcasm (not meant literally or seriously)",
+      "asset_name": "emoji_doge"
+    },
+    {
+      "id": "facepalm",
+      "token_zh": "[捂脸]",
+      "shortcode": ":facepalm:",
+      "label_zh": "捂脸",
+      "label_en": "Facepalm",
+      "category": "emotion",
+      "keywords": [
+        "捂脸",
+        "无奈",
+        "尴尬",
+        "笑哭",
+        "wulian",
+        "facepalm",
+        "oops",
+        "embarrassed"
+      ],
+      "meaning_for_agent": "Helpless amusement, mild embarrassment, or facepalm",
+      "asset_name": "emoji_facepalm"
+    },
+    {
+      "id": "thinking",
+      "token_zh": "[思考]",
+      "shortcode": ":thinking:",
+      "label_zh": "思考",
+      "label_en": "Thinking",
+      "category": "emotion",
+      "keywords": [
+        "思考",
+        "想想",
+        "琢磨",
+        "sikao",
+        "thinking",
+        "hmm",
+        "ponder"
+      ],
+      "meaning_for_agent": "Thinking carefully or considering options",
+      "asset_name": "emoji_thinking"
+    },
+    {
+      "id": "confused",
+      "token_zh": "[疑惑]",
+      "shortcode": ":confused:",
+      "label_zh": "疑惑",
+      "label_en": "Confused",
+      "category": "emotion",
+      "keywords": [
+        "疑惑",
+        "问号",
+        "不懂",
+        "yihuo",
+        "confused",
+        "question",
+        "huh"
+      ],
+      "meaning_for_agent": "Puzzled, uncertain, or asking for clarification",
+      "asset_name": "emoji_confused"
+    },
+    {
+      "id": "surprised",
+      "token_zh": "[惊讶]",
+      "shortcode": ":surprised:",
+      "label_zh": "惊讶",
+      "label_en": "Surprised",
+      "category": "emotion",
+      "keywords": [
+        "惊讶",
+        "震惊",
+        "哇",
+        "jingya",
+        "surprised",
+        "wow",
+        "shocked"
+      ],
+      "meaning_for_agent": "Surprised or amazed",
+      "asset_name": "emoji_surprised"
+    },
+    {
+      "id": "sweat",
+      "token_zh": "[流汗]",
+      "shortcode": ":sweat:",
+      "label_zh": "流汗",
+      "label_en": "Awkward Sweat",
+      "category": "emotion",
+      "keywords": [
+        "流汗",
+        "汗",
+        "擦汗",
+        "尴尬",
+        "liuhan",
+        "sweat",
+        "awkward",
+        "nervous"
+      ],
+      "meaning_for_agent": "Slightly awkward, nervous, or relieved sweat",
+      "asset_name": "emoji_sweat"
+    },
+    {
+      "id": "cracked",
+      "token_zh": "[裂开]",
+      "shortcode": ":cracked:",
+      "label_zh": "裂开",
+      "label_en": "Mind Blown",
+      "category": "emotion",
+      "keywords": [
+        "裂开",
+        "崩溃",
+        "麻了",
+        "liekai",
+        "cracked",
+        "overwhelmed",
+        "stunned"
+      ],
+      "meaning_for_agent": "Playfully stunned, overwhelmed, or exasperated",
+      "asset_name": "emoji_cracked"
+    },
+    {
+      "id": "pout",
+      "token_zh": "[委屈]",
+      "shortcode": ":pout:",
+      "label_zh": "委屈",
+      "label_en": "Pout",
+      "category": "emotion",
+      "keywords": [
+        "委屈",
+        "可怜",
+        "哭",
+        "weiqu",
+        "pout",
+        "sad",
+        "teary"
+      ],
+      "meaning_for_agent": "Playfully pouting, feeling wronged, or asking for sympathy",
+      "asset_name": "emoji_pout"
+    },
+    {
+      "id": "blush",
+      "token_zh": "[害羞]",
+      "shortcode": ":blush:",
+      "label_zh": "害羞",
+      "label_en": "Blush",
+      "category": "emotion",
+      "keywords": [
+        "害羞",
+        "脸红",
+        "不好意思",
+        "haixiu",
+        "blush",
+        "shy"
+      ],
+      "meaning_for_agent": "Shy, flattered, or pleasantly bashful",
+      "asset_name": "emoji_blush"
+    },
+    {
+      "id": "cool",
+      "token_zh": "[酷]",
+      "shortcode": ":cool:",
+      "label_zh": "酷",
+      "label_en": "Cool",
+      "category": "emotion",
+      "keywords": [
+        "酷",
+        "墨镜",
+        "帅",
+        "ku",
+        "cool",
+        "sunglasses",
+        "smooth"
+      ],
+      "meaning_for_agent": "Confident, impressed, or cool",
+      "asset_name": "emoji_cool"
+    },
+    {
+      "id": "star_eyes",
+      "token_zh": "[星星眼]",
+      "shortcode": ":star_eyes:",
+      "label_zh": "星星眼",
+      "label_en": "Star-Struck",
+      "category": "emotion",
+      "keywords": [
+        "星星眼",
+        "崇拜",
+        "期待",
+        "xingxingyan",
+        "star",
+        "excited",
+        "amazed"
+      ],
+      "meaning_for_agent": "Excited, admiring, or eagerly looking forward to something",
+      "asset_name": "emoji_star_eyes"
+    },
+    {
+      "id": "sleepy",
+      "token_zh": "[困]",
+      "shortcode": ":sleepy:",
+      "label_zh": "困",
+      "label_en": "Sleepy",
+      "category": "emotion",
+      "keywords": [
+        "困",
+        "犯困",
+        "累",
+        "睡觉",
+        "kun",
+        "sleepy",
+        "tired",
+        "zzz"
+      ],
+      "meaning_for_agent": "Tired, sleepy, or ready to rest",
+      "asset_name": "emoji_sleepy"
+    },
+    {
+      "id": "sigh",
+      "token_zh": "[叹气]",
+      "shortcode": ":sigh:",
+      "label_zh": "叹气",
+      "label_en": "Sigh",
+      "category": "emotion",
+      "keywords": [
+        "叹气",
+        "唉",
+        "累了",
+        "tanqi",
+        "sigh",
+        "phew",
+        "exhale"
+      ],
+      "meaning_for_agent": "Sighing from tiredness, resignation, or relief",
+      "asset_name": "emoji_sigh"
+    },
+    {
+      "id": "peek",
+      "token_zh": "[暗中观察]",
+      "shortcode": ":peek:",
+      "label_zh": "暗中观察",
+      "label_en": "Peeking",
+      "category": "emotion",
+      "keywords": [
+        "暗中观察",
+        "偷看",
+        "盯",
+        "anzhongguancha",
+        "peek",
+        "watching",
+        "curious"
+      ],
+      "meaning_for_agent": "Quietly watching, peeking in, or checking progress curiously",
+      "asset_name": "emoji_peek"
+    },
+    {
+      "id": "cry",
+      "token_zh": "[大哭]",
+      "shortcode": ":cry:",
+      "label_zh": "大哭",
+      "label_en": "Cry",
+      "category": "emotion",
+      "keywords": [
+        "大哭",
+        "哭",
+        "泪流满面",
+        "呜呜",
+        "daku",
+        "cry",
+        "sob",
+        "tears"
+      ],
+      "meaning_for_agent": "Crying dramatically or expressing sadness / playful distress",
+      "asset_name": "emoji_cry"
+    },
+    {
+      "id": "happy_squint",
+      "token_zh": "[笑眯眯]",
+      "shortcode": ":happy_squint:",
+      "label_zh": "笑眯眯",
+      "label_en": "Beaming",
+      "category": "emotion",
+      "keywords": [
+        "笑眯眯",
+        "开心",
+        "眯眼笑",
+        "满足",
+        "xiaomimi",
+        "beaming",
+        "bliss",
+        "happy"
+      ],
+      "meaning_for_agent": "Warmly beaming with closed happy eyes, content and pleased",
+      "asset_name": "emoji_happy_squint"
+    },
+    {
+      "id": "wink",
+      "token_zh": "[调皮]",
+      "shortcode": ":wink:",
+      "label_zh": "调皮",
+      "label_en": "Playful Wink",
+      "category": "emotion",
+      "keywords": [
+        "调皮",
+        "眨眼",
+        "吐舌",
+        "俏皮",
+        "tiaopi",
+        "wink",
+        "playful",
+        "cheeky"
+      ],
+      "meaning_for_agent": "Playful wink with cheeky, lighthearted humor",
+      "asset_name": "emoji_wink"
+    },
+    {
+      "id": "smug",
+      "token_zh": "[得意]",
+      "shortcode": ":smug:",
+      "label_zh": "得意",
+      "label_en": "Smug",
+      "category": "emotion",
+      "keywords": [
+        "得意",
+        "傲娇",
+        "厉害吧",
+        "骄傲",
+        "deyi",
+        "smug",
+        "proud",
+        "smirk"
+      ],
+      "meaning_for_agent": "Playfully proud, smug, or satisfied with an accomplishment",
+      "asset_name": "emoji_smug"
+    },
+    {
+      "id": "eyeroll",
+      "token_zh": "[翻白眼]",
+      "shortcode": ":eyeroll:",
+      "label_zh": "翻白眼",
+      "label_en": "Eye Roll",
+      "category": "emotion",
+      "keywords": [
+        "翻白眼",
+        "白眼",
+        "无语",
+        "嫌弃",
+        "fanbaiyan",
+        "eyeroll",
+        "unimpressed",
+        "speechless"
+      ],
+      "meaning_for_agent": "Playfully unimpressed, exasperated, or rolling eyes",
+      "asset_name": "emoji_eyeroll"
+    },
+    {
+      "id": "blank",
+      "token_zh": "[发呆]",
+      "shortcode": ":blank:",
+      "label_zh": "发呆",
+      "label_en": "Blank Stare",
+      "category": "emotion",
+      "keywords": [
+        "发呆",
+        "呆滞",
+        "放空",
+        "懵",
+        "fadai",
+        "blank",
+        "zone out",
+        "stare"
+      ],
+      "meaning_for_agent": "Zoning out, momentarily blank, or silently processing",
+      "asset_name": "emoji_blank"
+    },
+    {
+      "id": "petrified",
+      "token_zh": "[石化]",
+      "shortcode": ":petrified:",
+      "label_zh": "石化",
+      "label_en": "Petrified",
+      "category": "emotion",
+      "keywords": [
+        "石化",
+        "呆住",
+        "震惊",
+        "僵住",
+        "shihua",
+        "petrified",
+        "frozen",
+        "stunned"
+      ],
+      "meaning_for_agent": "Frozen in comical disbelief or shock",
+      "asset_name": "emoji_petrified"
+    },
+    {
+      "id": "angry",
+      "token_zh": "[发怒]",
+      "shortcode": ":angry:",
+      "label_zh": "发怒",
+      "label_en": "Angry",
+      "category": "emotion",
+      "keywords": [
+        "发怒",
+        "生气",
+        "愤怒",
+        "气死",
+        "fanu",
+        "shengqi",
+        "angry",
+        "mad",
+        "grumpy"
+      ],
+      "meaning_for_agent": "Annoyed, frustrated, or expressing anger",
+      "asset_name": "emoji_angry"
+    },
+    {
+      "id": "shush",
+      "token_zh": "[闭嘴]",
+      "shortcode": ":shush:",
+      "label_zh": "闭嘴",
+      "label_en": "Hush",
+      "category": "emotion",
+      "keywords": [
+        "闭嘴",
+        "嘘",
+        "保密",
+        "静音",
+        "bizui",
+        "xu",
+        "shush",
+        "quiet",
+        "secret"
+      ],
+      "meaning_for_agent": "Signaling hush, keeping a secret, or staying quiet",
+      "asset_name": "emoji_shush"
+    },
+    {
+      "id": "watermelon",
+      "token_zh": "[吃瓜]",
+      "shortcode": ":watermelon:",
+      "label_zh": "吃瓜",
+      "label_en": "Eating Melon",
+      "category": "emotion",
+      "keywords": [
+        "吃瓜",
+        "围观",
+        "看戏",
+        "西瓜",
+        "chigua",
+        "watermelon",
+        "popcorn",
+        "spectator"
+      ],
+      "meaning_for_agent": "Playfully watching from the sidelines / enjoying an interesting development",
+      "asset_name": "emoji_watermelon"
+    },
+    {
+      "id": "giggle",
+      "token_zh": "[捂嘴笑]",
+      "shortcode": ":giggle:",
+      "label_zh": "捂嘴笑",
+      "label_en": "Giggle",
+      "category": "emotion",
+      "keywords": [
+        "捂嘴笑",
+        "窃笑",
+        "忍笑",
+        "哈哈",
+        "wuzuixiao",
+        "giggle",
+        "snicker",
+        "teehee"
+      ],
+      "meaning_for_agent": "Covering mouth while giggling or holding back laughter",
+      "asset_name": "emoji_giggle"
+    },
+    {
+      "id": "heart_eyes",
+      "token_zh": "[色]",
+      "shortcode": ":heart_eyes:",
+      "label_zh": "色",
+      "label_en": "Heart Eyes",
+      "category": "emotion",
+      "keywords": [
+        "色",
+        "花痴",
+        "喜欢",
+        "爱了",
+        "se",
+        "aile",
+        "heart eyes",
+        "adore",
+        "love"
+      ],
+      "meaning_for_agent": "Enthusiastically adoring or loving something",
+      "asset_name": "emoji_heart_eyes"
+    },
+    {
+      "id": "kiss",
+      "token_zh": "[飞吻]",
+      "shortcode": ":kiss:",
+      "label_zh": "飞吻",
+      "label_en": "Blowing Kiss",
+      "category": "emotion",
+      "keywords": [
+        "飞吻",
+        "亲亲",
+        "么么哒",
+        "比心",
+        "feiwen",
+        "kiss",
+        "muah",
+        "affection"
+      ],
+      "meaning_for_agent": "Sending a warm playful kiss or affectionate thanks",
+      "asset_name": "emoji_kiss"
+    },
+    {
+      "id": "dizzy",
+      "token_zh": "[晕]",
+      "shortcode": ":dizzy:",
+      "label_zh": "晕",
+      "label_en": "Dizzy",
+      "category": "emotion",
+      "keywords": [
+        "晕",
+        "头晕",
+        "晕倒",
+        "迷糊",
+        "yun",
+        "dizzy",
+        "woozy",
+        "overwhelmed"
+      ],
+      "meaning_for_agent": "Feeling dizzy, confused, or overwhelmed by complexity",
+      "asset_name": "emoji_dizzy"
+    },
+    {
+      "id": "scared",
+      "token_zh": "[害怕]",
+      "shortcode": ":scared:",
+      "label_zh": "害怕",
+      "label_en": "Scared",
+      "category": "emotion",
+      "keywords": [
+        "害怕",
+        "慌",
+        "吓人",
+        "瑟瑟发抖",
+        "haipa",
+        "scared",
+        "nervous",
+        "panic"
+      ],
+      "meaning_for_agent": "Playfully nervous, startled, or worried about something risky",
+      "asset_name": "emoji_scared"
+    },
+    {
+      "id": "pray",
+      "token_zh": "[祈祷]",
+      "shortcode": ":pray:",
+      "label_zh": "祈祷",
+      "label_en": "Please",
+      "category": "emotion",
+      "keywords": [
+        "祈祷",
+        "拜托",
+        "许愿",
+        "保佑",
+        "qidao",
+        "baituo",
+        "pray",
+        "please",
+        "hope"
+      ],
+      "meaning_for_agent": "Politely pleading, hoping for good luck, or saying please/thank you",
+      "asset_name": "emoji_pray"
+    },
+    {
+      "id": "worship",
+      "token_zh": "[膜拜]",
+      "shortcode": ":worship:",
+      "label_zh": "膜拜",
+      "label_en": "Respect",
+      "category": "emotion",
+      "keywords": [
+        "膜拜",
+        "大佬",
+        "佩服",
+        "跪了",
+        "mobai",
+        "worship",
+        "bow",
+        "impressed"
+      ],
+      "meaning_for_agent": "Playfully bowing in deep admiration for impressive work",
+      "asset_name": "emoji_worship"
+    },
+    {
+      "id": "bye",
+      "token_zh": "[再见]",
+      "shortcode": ":bye:",
+      "label_zh": "再见",
+      "label_en": "Wave Bye",
+      "category": "emotion",
+      "keywords": [
+        "再见",
+        "拜拜",
+        "挥手",
+        "回见",
+        "zaijian",
+        "baibai",
+        "bye",
+        "wave",
+        "goodbye"
+      ],
+      "meaning_for_agent": "Waving goodbye or signing off warmly",
+      "asset_name": "emoji_bye"
+    },
+    {
+      "id": "roger",
+      "token_zh": "[收到]",
+      "shortcode": ":roger:",
+      "label_zh": "收到",
+      "label_en": "Got It",
+      "category": "work",
+      "keywords": [
+        "收到",
+        "明白",
+        "了解",
+        "shoudao",
+        "roger",
+        "got it",
+        "ack",
+        "copy"
+      ],
+      "meaning_for_agent": "Acknowledging receipt and confirming understanding",
+      "asset_name": "emoji_roger"
+    },
+    {
+      "id": "ok_hand",
+      "token_zh": "[好的]",
+      "shortcode": ":ok_hand:",
+      "label_zh": "好的",
+      "label_en": "OK",
+      "category": "work",
+      "keywords": [
+        "好的",
+        "没问题",
+        "行",
+        "haode",
+        "ok",
+        "okay",
+        "sure",
+        "agreed"
+      ],
+      "meaning_for_agent": "Agreeing or confirming OK",
+      "asset_name": "emoji_ok_hand"
+    },
+    {
+      "id": "thumbs_up",
+      "token_zh": "[点赞]",
+      "shortcode": ":thumbs_up:",
+      "label_zh": "点赞",
+      "label_en": "Thumbs Up",
+      "category": "work",
+      "keywords": [
+        "点赞",
+        "赞",
+        "强",
+        "棒",
+        "dianzan",
+        "zan",
+        "thumbs",
+        "like",
+        "good",
+        "great"
+      ],
+      "meaning_for_agent": "Approving, praising, or giving a thumbs up",
+      "asset_name": "emoji_thumbs_up"
+    },
+    {
+      "id": "clap",
+      "token_zh": "[鼓掌]",
+      "shortcode": ":clap:",
+      "label_zh": "鼓掌",
+      "label_en": "Applause",
+      "category": "work",
+      "keywords": [
+        "鼓掌",
+        "掌声",
+        "厉害",
+        "guzhang",
+        "clap",
+        "applause",
+        "bravo"
+      ],
+      "meaning_for_agent": "Applauding or congratulating a job well done",
+      "asset_name": "emoji_clap"
+    },
+    {
+      "id": "celebrate",
+      "token_zh": "[撒花]",
+      "shortcode": ":celebrate:",
+      "label_zh": "撒花",
+      "label_en": "Celebrate",
+      "category": "work",
+      "keywords": [
+        "撒花",
+        "庆祝",
+        "恭喜",
+        "sahua",
+        "celebrate",
+        "party",
+        "tada",
+        "confetti"
+      ],
+      "meaning_for_agent": "Celebrating a milestone, success, or good news",
+      "asset_name": "emoji_celebrate"
+    },
+    {
+      "id": "thanks",
+      "token_zh": "[抱拳]",
+      "shortcode": ":thanks:",
+      "label_zh": "抱拳",
+      "label_en": "Thanks",
+      "category": "work",
+      "keywords": [
+        "抱拳",
+        "感谢",
+        "谢谢",
+        "辛苦了",
+        "baoquan",
+        "xiexie",
+        "thanks",
+        "thank you",
+        "respect"
+      ],
+      "meaning_for_agent": "Expressing polite gratitude, appreciation, or respect",
+      "asset_name": "emoji_thanks"
+    },
+    {
+      "id": "heart",
+      "token_zh": "[比心]",
+      "shortcode": ":heart:",
+      "label_zh": "比心",
+      "label_en": "Heart",
+      "category": "work",
+      "keywords": [
+        "比心",
+        "爱心",
+        "喜欢",
+        "谢谢",
+        "bixin",
+        "heart",
+        "love",
+        "appreciate"
+      ],
+      "meaning_for_agent": "Warm appreciation, fondness, or heartfelt thanks",
+      "asset_name": "emoji_heart"
+    },
+    {
+      "id": "hug",
+      "token_zh": "[抱抱]",
+      "shortcode": ":hug:",
+      "label_zh": "抱抱",
+      "label_en": "Hug",
+      "category": "work",
+      "keywords": [
+        "抱抱",
+        "安慰",
+        "辛苦",
+        "baobao",
+        "hug",
+        "comfort",
+        "warm"
+      ],
+      "meaning_for_agent": "Offering a warm hug, comfort, or encouragement",
+      "asset_name": "emoji_hug"
+    },
+    {
+      "id": "cheer",
+      "token_zh": "[加油]",
+      "shortcode": ":cheer:",
+      "label_zh": "加油",
+      "label_en": "Keep Going",
+      "category": "work",
+      "keywords": [
+        "加油",
+        "冲",
+        "鼓励",
+        "jiayou",
+        "cheer",
+        "fighting",
+        "go",
+        "encourage"
+      ],
+      "meaning_for_agent": "Cheering on and encouraging",
+      "asset_name": "emoji_cheer"
+    },
+    {
+      "id": "salute",
+      "token_zh": "[敬礼]",
+      "shortcode": ":salute:",
+      "label_zh": "敬礼",
+      "label_en": "Salute",
+      "category": "work",
+      "keywords": [
+        "敬礼",
+        "致敬",
+        "收到",
+        "jingli",
+        "salute",
+        "respect",
+        "sir"
+      ],
+      "meaning_for_agent": "Respectful salute, acknowledgment, or solidarity",
+      "asset_name": "emoji_salute"
+    },
+    {
+      "id": "plus_one",
+      "token_zh": "[赞同]",
+      "shortcode": ":plus_one:",
+      "label_zh": "赞同",
+      "label_en": "+1 Agree",
+      "category": "work",
+      "keywords": [
+        "赞同",
+        "同意",
+        "加一",
+        "zantong",
+        "plus one",
+        "agree",
+        "+1"
+      ],
+      "meaning_for_agent": "Strong agreement / +1 vote in favor",
+      "asset_name": "emoji_plus_one"
+    },
+    {
+      "id": "awesome",
+      "token_zh": "[666]",
+      "shortcode": ":awesome:",
+      "label_zh": "666",
+      "label_en": "Awesome",
+      "category": "work",
+      "keywords": [
+        "666",
+        "厉害",
+        "牛",
+        "绝了",
+        "awesome",
+        "amazing",
+        "pro",
+        "legend"
+      ],
+      "meaning_for_agent": "Praising impressive skill or an awesome result (\"666\")",
+      "asset_name": "emoji_awesome"
+    },
+    {
+      "id": "coffee",
+      "token_zh": "[喝咖啡]",
+      "shortcode": ":coffee:",
+      "label_zh": "喝咖啡",
+      "label_en": "Coffee",
+      "category": "work",
+      "keywords": [
+        "喝咖啡",
+        "咖啡",
+        "提神",
+        "休息",
+        "kafei",
+        "coffee",
+        "break",
+        "morning"
+      ],
+      "meaning_for_agent": "Having coffee, taking a brief break, or starting the workday",
+      "asset_name": "emoji_coffee"
+    },
+    {
+      "id": "slacking",
+      "token_zh": "[摸鱼]",
+      "shortcode": ":slacking:",
+      "label_zh": "摸鱼",
+      "label_en": "Slacking Off",
+      "category": "work",
+      "keywords": [
+        "摸鱼",
+        "划水",
+        "休息",
+        "moyu",
+        "fish",
+        "slacking",
+        "chill",
+        "break"
+      ],
+      "meaning_for_agent": "Playfully joking about taking a break or slacking off at work",
+      "asset_name": "emoji_slacking"
+    },
+    {
+      "id": "idea",
+      "token_zh": "[灵光一闪]",
+      "shortcode": ":idea:",
+      "label_zh": "灵光一闪",
+      "label_en": "Bright Idea",
+      "category": "work",
+      "keywords": [
+        "灵光一闪",
+        "灵感",
+        "点子",
+        "灯泡",
+        "linggan",
+        "idea",
+        "lightbulb",
+        "aha"
+      ],
+      "meaning_for_agent": "Having a sudden inspiration or bright idea",
+      "asset_name": "emoji_idea"
+    },
+    {
+      "id": "rocket",
+      "token_zh": "[冲鸭]",
+      "shortcode": ":rocket:",
+      "label_zh": "冲鸭",
+      "label_en": "Ship It",
+      "category": "work",
+      "keywords": [
+        "冲鸭",
+        "火箭",
+        "上线",
+        "出发",
+        "chongya",
+        "rocket",
+        "ship",
+        "launch",
+        "go"
+      ],
+      "meaning_for_agent": "Enthusiastic readiness to launch, ship, or push forward",
+      "asset_name": "emoji_rocket"
+    },
+    {
+      "id": "done",
+      "token_zh": "[搞定]",
+      "shortcode": ":done:",
+      "label_zh": "搞定",
+      "label_en": "Done",
+      "category": "work",
+      "keywords": [
+        "搞定",
+        "完成",
+        "解决",
+        "gaoding",
+        "done",
+        "finished",
+        "fixed",
+        "check"
+      ],
+      "meaning_for_agent": "Signaling a task is completed or resolved",
+      "asset_name": "emoji_done"
+    },
+    {
+      "id": "goodnight",
+      "token_zh": "[晚安]",
+      "shortcode": ":goodnight:",
+      "label_zh": "晚安",
+      "label_en": "Goodnight",
+      "category": "work",
+      "keywords": [
+        "晚安",
+        "睡觉",
+        "下班",
+        "月亮",
+        "wanan",
+        "goodnight",
+        "night",
+        "sleep"
+      ],
+      "meaning_for_agent": "Wishing goodnight or signing off to sleep",
+      "asset_name": "emoji_goodnight"
+    },
+    {
+      "id": "handshake",
+      "token_zh": "[握手]",
+      "shortcode": ":handshake:",
+      "label_zh": "握手",
+      "label_en": "Handshake",
+      "category": "work",
+      "keywords": [
+        "握手",
+        "合作",
+        "成交",
+        "达成一致",
+        "woshou",
+        "handshake",
+        "deal",
+        "partner"
+      ],
+      "meaning_for_agent": "Confirming agreement, deal, or warm collaboration",
+      "asset_name": "emoji_handshake"
+    },
+    {
+      "id": "high_five",
+      "token_zh": "[击掌]",
+      "shortcode": ":high_five:",
+      "label_zh": "击掌",
+      "label_en": "High Five",
+      "category": "work",
+      "keywords": [
+        "击掌",
+        "默契",
+        "漂亮",
+        "耶",
+        "jizhang",
+        "high five",
+        "teamwork",
+        "nice"
+      ],
+      "meaning_for_agent": "Sharing a celebratory high five for great teamwork",
+      "asset_name": "emoji_high_five"
+    },
+    {
+      "id": "peace",
+      "token_zh": "[胜利]",
+      "shortcode": ":peace:",
+      "label_zh": "胜利",
+      "label_en": "Victory",
+      "category": "work",
+      "keywords": [
+        "胜利",
+        "耶",
+        "比耶",
+        "成功",
+        "shengli",
+        "ye",
+        "peace",
+        "victory",
+        "win"
+      ],
+      "meaning_for_agent": "Flashing a cheerful victory / peace sign",
+      "asset_name": "emoji_peace"
+    },
+    {
+      "id": "thumbs_down",
+      "token_zh": "[弱]",
+      "shortcode": ":thumbs_down:",
+      "label_zh": "弱",
+      "label_en": "Thumbs Down",
+      "category": "work",
+      "keywords": [
+        "弱",
+        "踩",
+        "不行",
+        "反对",
+        "ruo",
+        "cai",
+        "thumbs down",
+        "dislike",
+        "no"
+      ],
+      "meaning_for_agent": "Disapproving, voting against, or playfully teasing",
+      "asset_name": "emoji_thumbs_down"
+    },
+    {
+      "id": "fire",
+      "token_zh": "[火]",
+      "shortcode": ":fire:",
+      "label_zh": "火",
+      "label_en": "Fire",
+      "category": "work",
+      "keywords": [
+        "火",
+        "燃",
+        "爆",
+        "热点",
+        "厉害",
+        "huo",
+        "ran",
+        "fire",
+        "lit",
+        "hot"
+      ],
+      "meaning_for_agent": "Calling something exciting, trending, or awesome (\"fire\")",
+      "asset_name": "emoji_fire"
+    },
+    {
+      "id": "rose",
+      "token_zh": "[玫瑰]",
+      "shortcode": ":rose:",
+      "label_zh": "玫瑰",
+      "label_en": "Rose",
+      "category": "work",
+      "keywords": [
+        "玫瑰",
+        "鲜花",
+        "送花",
+        "感谢",
+        "meigui",
+        "rose",
+        "flower",
+        "thanks"
+      ],
+      "meaning_for_agent": "Offering a polite rose as appreciation or warm greeting",
+      "asset_name": "emoji_rose"
+    },
+    {
+      "id": "cake",
+      "token_zh": "[蛋糕]",
+      "shortcode": ":cake:",
+      "label_zh": "蛋糕",
+      "label_en": "Cake",
+      "category": "work",
+      "keywords": [
+        "蛋糕",
+        "生日",
+        "庆祝",
+        "甜点",
+        "dangao",
+        "shengri",
+        "cake",
+        "birthday",
+        "party"
+      ],
+      "meaning_for_agent": "Wishing happy birthday or celebrating a special occasion with cake",
+      "asset_name": "emoji_cake"
+    },
+    {
+      "id": "cheers",
+      "token_zh": "[干杯]",
+      "shortcode": ":cheers:",
+      "label_zh": "干杯",
+      "label_en": "Cheers",
+      "category": "work",
+      "keywords": [
+        "干杯",
+        "碰杯",
+        "庆祝",
+        "啤酒",
+        "ganbei",
+        "cheers",
+        "toast",
+        "celebrate"
+      ],
+      "meaning_for_agent": "Raising a toast / saying cheers to celebrate together",
+      "asset_name": "emoji_cheers"
+    },
+    {
+      "id": "fortune",
+      "token_zh": "[发财]",
+      "shortcode": ":fortune:",
+      "label_zh": "发财",
+      "label_en": "Fortune",
+      "category": "work",
+      "keywords": [
+        "发财",
+        "红包",
+        "暴富",
+        "恭喜",
+        "facai",
+        "hongbao",
+        "fortune",
+        "lucky",
+        "money"
+      ],
+      "meaning_for_agent": "Playfully wishing good fortune, wealth, or thanking for a treat/bonus",
+      "asset_name": "emoji_fortune"
+    },
+    {
+      "id": "alert",
+      "token_zh": "[惊叹]",
+      "shortcode": ":alert:",
+      "label_zh": "惊叹",
+      "label_en": "Heads Up",
+      "category": "work",
+      "keywords": [
+        "惊叹",
+        "注意",
+        "提醒",
+        "重点",
+        "jingtian",
+        "zhuyi",
+        "alert",
+        "important",
+        "heads up"
+      ],
+      "meaning_for_agent": "Highlighting an important point or giving a friendly heads up",
+      "asset_name": "emoji_alert"
+    }
+  ],
+  "stickers": [
+    {
+      "pack_id": "crewden-buddies",
+      "id": "got_it",
+      "label_zh": "收到！",
+      "label_en": "Got it!",
+      "keywords": [
+        "收到",
+        "明白",
+        "好的",
+        "shoudao",
+        "got it",
+        "roger",
+        "ack",
+        "ok"
+      ],
+      "meaning_for_agent": "User is acknowledging receipt and confirming they got the message",
+      "asset_name": "sticker_crewden_got_it"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "thumbs_up",
+      "label_zh": "太棒了",
+      "label_en": "Awesome!",
+      "keywords": [
+        "太棒了",
+        "点赞",
+        "赞",
+        "强",
+        "taibangle",
+        "awesome",
+        "great",
+        "thumbs up"
+      ],
+      "meaning_for_agent": "User is giving enthusiastic praise and approval",
+      "asset_name": "sticker_crewden_thumbs_up"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "ship_it",
+      "label_zh": "冲鸭！",
+      "label_en": "Let's go!",
+      "keywords": [
+        "冲鸭",
+        "出发",
+        "加油",
+        "上线",
+        "chongya",
+        "lets go",
+        "ship it",
+        "rocket"
+      ],
+      "meaning_for_agent": "User is energized and ready to move forward or launch",
+      "asset_name": "sticker_crewden_ship_it"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "coffee_break",
+      "label_zh": "喝杯咖啡",
+      "label_en": "Coffee time",
+      "keywords": [
+        "喝杯咖啡",
+        "咖啡",
+        "休息",
+        "提神",
+        "kafei",
+        "coffee",
+        "break"
+      ],
+      "meaning_for_agent": "User is taking a coffee break or offering a friendly chill vibe",
+      "asset_name": "sticker_crewden_coffee_break"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "slacking",
+      "label_zh": "摸鱼中",
+      "label_en": "Taking five",
+      "keywords": [
+        "摸鱼",
+        "摸鱼中",
+        "划水",
+        "休息",
+        "moyu",
+        "slacking",
+        "break",
+        "chill"
+      ],
+      "meaning_for_agent": "User is playfully joking about taking a short break / slacking off",
+      "asset_name": "sticker_crewden_slacking"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "thinking",
+      "label_zh": "思考ing",
+      "label_en": "Thinking...",
+      "keywords": [
+        "思考",
+        "想想",
+        "琢磨",
+        "sikao",
+        "thinking",
+        "hmm",
+        "pondering"
+      ],
+      "meaning_for_agent": "User is pausing to think carefully about the topic",
+      "asset_name": "sticker_crewden_thinking"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "thank_you",
+      "label_zh": "谢谢你",
+      "label_en": "Thank you!",
+      "keywords": [
+        "谢谢",
+        "谢谢你",
+        "感谢",
+        "比心",
+        "xiexie",
+        "thanks",
+        "thank you",
+        "heart"
+      ],
+      "meaning_for_agent": "User is expressing warm gratitude and appreciation",
+      "asset_name": "sticker_crewden_thank_you"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "celebrate",
+      "label_zh": "搞定撒花",
+      "label_en": "Nailed it!",
+      "keywords": [
+        "搞定",
+        "撒花",
+        "庆祝",
+        "完成",
+        "gaoding",
+        "sahua",
+        "celebrate",
+        "nailed it"
+      ],
+      "meaning_for_agent": "User is celebrating completing a task or achieving a win",
+      "asset_name": "sticker_crewden_celebrate"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "sos",
+      "label_zh": "救命裂开",
+      "label_en": "Send help",
+      "keywords": [
+        "救命",
+        "裂开",
+        "崩溃",
+        "头大",
+        "jiuming",
+        "liekai",
+        "help",
+        "sos",
+        "overwhelmed"
+      ],
+      "meaning_for_agent": "User is humorously expressing feeling overwhelmed, stuck, or asking for help",
+      "asset_name": "sticker_crewden_sos"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "peeking",
+      "label_zh": "暗中观察",
+      "label_en": "Peeking...",
+      "keywords": [
+        "暗中观察",
+        "盯",
+        "看看",
+        "围观",
+        "anzhongguancha",
+        "peeking",
+        "watching"
+      ],
+      "meaning_for_agent": "User is playfully peeking in to check on status or observe",
+      "asset_name": "sticker_crewden_peeking"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "applause",
+      "label_zh": "鼓掌！",
+      "label_en": "Bravo!",
+      "keywords": [
+        "鼓掌",
+        "掌声",
+        "牛",
+        "棒",
+        "guzhang",
+        "applause",
+        "bravo",
+        "clap"
+      ],
+      "meaning_for_agent": "User is applauding and congratulating the work",
+      "asset_name": "sticker_crewden_applause"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "goodnight",
+      "label_zh": "晚安",
+      "label_en": "Goodnight",
+      "keywords": [
+        "晚安",
+        "睡觉",
+        "下班",
+        "明早见",
+        "wanan",
+        "goodnight",
+        "night",
+        "sleep"
+      ],
+      "meaning_for_agent": "User is saying goodnight and heading to sleep",
+      "asset_name": "sticker_crewden_goodnight"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "good_morning",
+      "label_zh": "早安",
+      "label_en": "Good morning!",
+      "keywords": [
+        "早安",
+        "早上好",
+        "早",
+        "元气",
+        "zaoan",
+        "morning",
+        "sunrise",
+        "hello"
+      ],
+      "meaning_for_agent": "User is cheerfully greeting good morning to start the day",
+      "asset_name": "sticker_crewden_good_morning"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "off_work",
+      "label_zh": "下班啦",
+      "label_en": "Clocking out!",
+      "keywords": [
+        "下班",
+        "下班啦",
+        "溜了",
+        "拜拜",
+        "xiaban",
+        "off work",
+        "clock out",
+        "bye"
+      ],
+      "meaning_for_agent": "User is happily signing off / clocking out for the day",
+      "asset_name": "sticker_crewden_off_work"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "on_the_way",
+      "label_zh": "在路上",
+      "label_en": "On my way!",
+      "keywords": [
+        "在路上",
+        "马上到",
+        "赶来",
+        "出发",
+        "zailushang",
+        "omw",
+        "on my way",
+        "coming"
+      ],
+      "meaning_for_agent": "User is letting others know they are on their way right now",
+      "asset_name": "sticker_crewden_on_the_way"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "hold_on",
+      "label_zh": "等一下",
+      "label_en": "One sec!",
+      "keywords": [
+        "等一下",
+        "稍等",
+        "马上",
+        "一会",
+        "dengyixia",
+        "shaodeng",
+        "wait",
+        "hold on",
+        "one sec"
+      ],
+      "meaning_for_agent": "User is asking for a brief moment before replying or continuing",
+      "asset_name": "sticker_crewden_hold_on"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "watching_drama",
+      "label_zh": "吃瓜",
+      "label_en": "Grabbing popcorn",
+      "keywords": [
+        "吃瓜",
+        "围观",
+        "看戏",
+        "西瓜",
+        "chigua",
+        "watermelon",
+        "popcorn",
+        "watching"
+      ],
+      "meaning_for_agent": "User is playfully spectating and enjoying the conversation",
+      "asset_name": "sticker_crewden_watching_drama"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "overtime",
+      "label_zh": "加班中",
+      "label_en": "Working late",
+      "keywords": [
+        "加班",
+        "加班中",
+        "搬砖",
+        "敲代码",
+        "jiaban",
+        "overtime",
+        "working late",
+        "coding"
+      ],
+      "meaning_for_agent": "User is humorously showing they are working late / grinding at the computer",
+      "asset_name": "sticker_crewden_overtime"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "lol",
+      "label_zh": "哈哈大笑",
+      "label_en": "LOL!",
+      "keywords": [
+        "哈哈",
+        "大笑",
+        "笑死",
+        "哈哈哈",
+        "haha",
+        "daxiao",
+        "lol",
+        "laugh",
+        "hilarious"
+      ],
+      "meaning_for_agent": "User is laughing hard because something is hilarious",
+      "asset_name": "sticker_crewden_lol"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "big_cry",
+      "label_zh": "大哭",
+      "label_en": "Waaah!",
+      "keywords": [
+        "大哭",
+        "呜呜",
+        "委屈",
+        "求安慰",
+        "daku",
+        "cry",
+        "sob",
+        "sad",
+        "hug"
+      ],
+      "meaning_for_agent": "User is playfully crying dramatically and looking for sympathy or comfort",
+      "asset_name": "sticker_crewden_big_cry"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "oops",
+      "label_zh": "不好意思",
+      "label_en": "My bad!",
+      "keywords": [
+        "不好意思",
+        "抱歉",
+        "尴尬",
+        "我的锅",
+        "buhaoyisi",
+        "baoqian",
+        "oops",
+        "sorry",
+        "my bad"
+      ],
+      "meaning_for_agent": "User is shyly apologizing or acknowledging a small mistake",
+      "asset_name": "sticker_crewden_oops"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "cheers",
+      "label_zh": "干杯",
+      "label_en": "Cheers!",
+      "keywords": [
+        "干杯",
+        "碰杯",
+        "庆祝",
+        "开心",
+        "ganbei",
+        "cheers",
+        "toast",
+        "party"
+      ],
+      "meaning_for_agent": "User is raising a glass to celebrate a win together",
+      "asset_name": "sticker_crewden_cheers"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "lunch_time",
+      "label_zh": "干饭啦",
+      "label_en": "Time to eat!",
+      "keywords": [
+        "干饭",
+        "干饭啦",
+        "吃饭",
+        "午饭",
+        "晚饭",
+        "ganfan",
+        "chifan",
+        "lunch",
+        "dinner",
+        "food",
+        "eat"
+      ],
+      "meaning_for_agent": "User is excitedly heading off for a meal / inviting others to eat",
+      "asset_name": "sticker_crewden_lunch_time"
+    },
+    {
+      "pack_id": "crewden-buddies",
+      "id": "pro_respect",
+      "label_zh": "大佬牛",
+      "label_en": "Total pro!",
+      "keywords": [
+        "大佬",
+        "大佬牛",
+        "太强了",
+        "膜拜",
+        "666",
+        "dalao",
+        "pro",
+        "legend",
+        "respect",
+        "crown"
+      ],
+      "meaning_for_agent": "User is admiringly praising someone as a total pro / expert",
+      "asset_name": "sticker_crewden_pro_respect"
+    }
+  ]
+}

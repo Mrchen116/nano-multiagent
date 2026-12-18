@@ -1,3 +1,4 @@
+import { formatStickerPreview, type MessageSticker } from "@nano/product-contracts/default-emojis";
 import { mentionNameMap, mentionPlainText } from "../components/mention-parser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -44,6 +45,7 @@ interface NotificationCandidate {
   messageKey: string;
   senderName: string;
   preview: string;
+  sticker?: MessageSticker | null;
   cardOnly?: true;
   createdAt?: string;
 }
@@ -95,10 +97,25 @@ function mentionsUserInContent(payload: Record<string, unknown>, userId: string 
   );
 }
 
+function extractSticker(payload: Record<string, unknown>): MessageSticker | null {
+  const raw = payload.sticker;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.pack_id === "string" && obj.pack_id && typeof obj.sticker_id === "string" && obj.sticker_id) {
+    return { pack_id: obj.pack_id, sticker_id: obj.sticker_id };
+  }
+  return null;
+}
+
 function extractPreview(payload: Record<string, unknown>): string | null {
   const content = normalizeText(payload.content);
   if (content) {
     return content;
+  }
+  const sticker = extractSticker(payload);
+  if (sticker) {
+    const lang: "zh" | "en" = i18n.language.startsWith("zh") ? "zh" : "en";
+    return formatStickerPreview(sticker, lang);
   }
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
   const fileName = normalizeText(payload.file_name) ?? normalizeText(attachments[0]?.file_name);
@@ -126,7 +143,7 @@ function extractSenderName(payload: Record<string, unknown>): string {
 function patchConversationPreview(
   items: Conversation[] | undefined,
   conversationId: string,
-  { preview, createdAt, cardOnly, senderName }: NotificationCandidate,
+  { preview, sticker, createdAt, cardOnly, senderName }: NotificationCandidate,
   markUnread = false,
   explicitUnread?: number
 ) {
@@ -171,6 +188,7 @@ function patchConversationPreview(
     return {
       ...item,
       last_message_preview: cardOnly ? "" : preview,
+      last_message_sticker: cardOnly ? null : (sticker ?? null),
       ...(item.type === "group" ? { last_message_sender_name: senderName } : {}),
       last_message_card: cardOnly
         ? (createdAt === item.last_message_at ? item.last_message_card : null) ?? { title: null }
@@ -230,6 +248,7 @@ export function buildNotificationCandidate(event: UserStreamEvent): Notification
     };
   }
 
+  const sticker = extractSticker(payload);
   const preview = extractPreview(payload);
   if (!preview && !hasInteractiveCard(payload)) {
     return null;
@@ -247,6 +266,7 @@ export function buildNotificationCandidate(event: UserStreamEvent): Notification
       messageKey: `message:${messageId}`,
       senderName: extractSenderName(payload),
       preview: preview ?? i18n.t("chat.toast.card"),
+      sticker: sticker ?? null,
       ...(!preview ? { cardOnly: true } : {}),
       createdAt: normalizeText(payload.created_at) ?? undefined
     };

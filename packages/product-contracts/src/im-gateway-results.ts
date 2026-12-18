@@ -83,10 +83,14 @@ const paResults = {
 const personSummary=z.object({id,name:text,kind:text});
 const roomSummary=z.object({target:id,name:text,kind:text,channel:text,participants:z.array(personSummary)});
 const thread=z.object({target:id,parent_target:id,parent_name:text,root_message_id:id,root_sender:text,root_represents:paPrincipal.optional(),root_excerpt:text,reply_count:integer,latest_at:text,followed_at:text});
+const queryContentPart=z.union([
+  z.object({type:z.literal('sticker'),pack_id:id,sticker_id:id,label:text,meaning:text}),
+  z.object({type:text}),
+]);
 const queryPart=z.object({reply_to:z.object({sender:z.object({represents:paPrincipal.optional()})}).optional(),
   message_id:id,sender:z.object({name:text,kind:text,represents:paPrincipal.optional()}),sender_type:text.optional(),system_notice:record.nullish(),source_time:text,
   source:z.object({channel:text,conversation_id:id,target:id,name:text,url:text}),part_key:text,total_parts:integer,
-  content:z.array(z.object({type:text})),complete_message:flag});
+  content:z.array(queryContentPart),complete_message:flag});
 const readMessages=z.object({...page,channel:text,messages:z.array(queryPart),
   thread_root:queryPart.omit({part_key:true,total_parts:true,complete_message:true}).optional(),history_scope:z.literal('im_history')});
 const queryResults={

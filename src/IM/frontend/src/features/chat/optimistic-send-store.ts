@@ -8,9 +8,10 @@ import {
   getConversation,
   lookupMessageAttempt,
 } from "./chat-api";
-import type { Attachment, Message, ReplyReference } from "./chat-types";
+import type { Attachment, Message, MessageSticker, ReplyReference } from "./chat-types";
 import {
   registerComposerCleanupHooks,
+  type ComposerDraftEmoji,
   type ComposerDraftMention,
   type ComposerDraftTaskLink,
   type ComposerSnapshot,
@@ -40,9 +41,11 @@ export interface OptimisticSendItem {
   conversationId: string;
   threadRootMessageId?: string;
   text: string;
+  sticker?: MessageSticker;
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
+  draftEmojis?: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
   replyToMessageId?: string;
@@ -71,15 +74,18 @@ export interface EnqueueOptimisticSendInput {
   threadRootMessageId?: string;
   isDirectChat: boolean;
   text: string;
+  sticker?: MessageSticker;
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
+  draftEmojis?: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
   draftSnapshot: ComposerSnapshot;
   /** Optional custom sender used by component tests that pass a mock onSend seam. */
   customSend?: (args: {
     text: string;
+    sticker?: MessageSticker;
     attachments: Attachment[];
     idempotencyKey: string;
     replyToMessageId?: string;
@@ -355,6 +361,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
             draft: item.displayDraft,
             draftMentions: item.draftMentions,
             draftTaskLinks: item.draftTaskLinks ?? [],
+            draftEmojis: item.draftEmojis ?? [],
             pending: item.attachments,
             uploads: [],
             replyTo: item.replyTo,
@@ -362,6 +369,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
           },
           {
             text: item.text,
+            ...(item.sticker ? { sticker: item.sticker } : {}),
             attachments: item.attachments,
             ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
             ...(item.threadRootMessageId ? { threadRootMessageId: item.threadRootMessageId } : {}),
@@ -421,6 +429,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
     if (customSend) {
       created = await customSend({
         text: item.text,
+        ...(item.sticker ? { sticker: item.sticker } : {}),
         attachments: item.attachments,
         idempotencyKey: item.key,
         replyToMessageId: item.replyToMessageId,
@@ -431,6 +440,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
       created = await createMessage({
         conversationId: item.conversationId,
         content: item.text,
+        ...(item.sticker ? { sticker: item.sticker } : {}),
         attachments: item.attachments,
         idempotencyKey: item.key,
         replyToMessageId: item.replyToMessageId,
@@ -607,9 +617,11 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
     conversationId: input.conversationId,
     ...(input.threadRootMessageId ? { threadRootMessageId: input.threadRootMessageId } : {}),
     text: input.text,
+    ...(input.sticker ? { sticker: input.sticker } : {}),
     displayDraft: input.displayDraft,
     draftMentions: [...input.draftMentions],
     draftTaskLinks: [...(input.draftTaskLinks ?? [])],
+    draftEmojis: [...(input.draftEmojis ?? [])],
     attachments: structuredClone(input.attachments),
     ...(input.replyTo ? { replyTo: input.replyTo, replyToMessageId: input.replyTo.message_id } : {}),
     createdAt,
@@ -672,6 +684,7 @@ export interface ReeditDraftPayload {
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks: ComposerDraftTaskLink[];
+  draftEmojis: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
   errorCode?: string;
@@ -686,6 +699,7 @@ export function consumeOptimisticForReedit(userId: string, key: string): ReeditD
     displayDraft: item.displayDraft,
     draftMentions: [...item.draftMentions],
     draftTaskLinks: [...(item.draftTaskLinks ?? [])],
+    draftEmojis: [...(item.draftEmojis ?? [])],
     attachments: item.errorCode === "resource_not_found" ? [] : structuredClone(item.attachments),
     replyTo: item.errorCode === "reply_target_not_found" ? undefined : item.replyTo,
     errorCode: item.errorCode,
@@ -749,9 +763,11 @@ export async function hydrateOptimisticSends(
         conversationId: attempt.conversationId,
         ...(attempt.threadRootMessageId ? { threadRootMessageId: attempt.threadRootMessageId } : {}),
         text: attempt.text,
+        ...(attempt.sticker ? { sticker: attempt.sticker } : {}),
         displayDraft: attempt.draft?.draft ?? attempt.text,
         draftMentions: attempt.draft?.draftMentions ?? [],
         draftTaskLinks: attempt.draft?.draftTaskLinks ?? [],
+        draftEmojis: attempt.draft?.draftEmojis ?? [],
         attachments: structuredClone(attempt.attachments ?? []),
         ...(attempt.replyTo ? { replyTo: attempt.replyTo } : attempt.draft?.replyTo ? { replyTo: attempt.draft.replyTo } : {}),
         ...(attempt.replyToMessageId ? { replyToMessageId: attempt.replyToMessageId } : {}),
