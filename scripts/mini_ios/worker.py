@@ -60,7 +60,7 @@ def cpu_busy():
     sample = subprocess.check_output(
         ["/usr/sbin/iostat", "-c", "2", "-w", "1", "-n", "0"], timeout=4
     )
-    fields = sample.splitlines()[-1].split()
+    fields = sample.rstrip().rpartition(b"\n")[2].split()
     if len(fields) < 3:
         raise ValueError("missing CPU sample")
     return int(fields[2]) < 10

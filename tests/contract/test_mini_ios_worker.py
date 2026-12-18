@@ -104,3 +104,9 @@ def test_sample_error_does_not_hide_completed_failure(monkeypatch, finished, exp
     proc = Mock(pid=123, returncode=finished)
     proc.poll.side_effect = [None, finished]
     assert worker.monitor(proc, {}) == expected
+
+
+def test_missing_cpu_sample(monkeypatch):
+    monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: b"")
+    with pytest.raises(ValueError, match="missing CPU sample"):
+        worker.cpu_busy()
