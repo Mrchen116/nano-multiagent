@@ -2,16 +2,24 @@
   container-type: inline-size;
 }
 
+.desktop-proxy-fields .local-field {
+  margin-bottom: 10px;
+}
+
+.desktop-proxy-fields .model-field {
+  margin: 10px 0;
+}
+
 .desktop-proxy-cred-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+  align-items: start;
 }
 
-.desktop-proxy-cred-grid > .model-field,
-.desktop-proxy-cred-grid > .local-field {
-  margin-top: 0;
-  margin-bottom: 0;
+.desktop-proxy-fields .desktop-proxy-cred-grid > .model-field,
+.desktop-proxy-fields .desktop-proxy-cred-grid > .local-field {
+  margin: 0;
   min-width: 0;
 }
 
@@ -64,38 +72,30 @@
   font-weight: 500;
 }
 
-.desktop-proxy-inline-btn {
+.desktop-proxy-fields .desktop-proxy-inline-btn,
+.model-services button.desktop-proxy-inline-btn {
   border: 0;
+  border-radius: 4px;
   background: transparent;
+  min-height: auto;
+  height: auto;
   padding: 2px 4px;
   font: inherit;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.4;
   color: var(--im-accent, #6b43d8);
   cursor: pointer;
   white-space: nowrap;
 }
 
-.desktop-proxy-inline-btn.danger {
+.desktop-proxy-fields .desktop-proxy-inline-btn.danger,
+.model-services button.desktop-proxy-inline-btn.danger {
   color: #b42318;
 }
 
-.desktop-proxy-inline-btn:hover {
+.desktop-proxy-fields .desktop-proxy-inline-btn:hover:not(:disabled),
+.model-services button.desktop-proxy-inline-btn:hover:not(:disabled) {
+  background: transparent;
   text-decoration: underline;
-}
-
-.desktop-proxy-fields .local-field {
-  margin-bottom: 10px;
-}
-
-.desktop-proxy-fields .model-field {
-  margin: 10px 0;
-}
-
-.onboarding-proxy .model-fields {
-  margin-top: 14px;
-}
-
-.onboarding-proxy .model-fields details {
-  margin-top: 12px;
 }

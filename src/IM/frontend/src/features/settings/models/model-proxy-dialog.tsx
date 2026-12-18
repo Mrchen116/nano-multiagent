@@ -175,7 +175,7 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
           restoreFocus();
         }}
       >
-        <div className={setup ? 'onboarding-card-body' : undefined}>
+        <div className={setup ? 'onboarding-card-body' : 'model-proxy-dialog-body'}>
           <Dialog.Title>{text('网络代理', 'Network proxy')}</Dialog.Title>
           <Dialog.Description className={setup ? 'onboarding-sub' : 'model-hint'}>{description}</Dialog.Description>
           {initial && proxy && <fieldset className="model-fields model-services" disabled={saving}>

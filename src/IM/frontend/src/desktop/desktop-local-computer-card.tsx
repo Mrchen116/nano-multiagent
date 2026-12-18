@@ -801,7 +801,7 @@ export function DesktopLocalComputerCard({
             <h3>{text("网络代理与安全审核模型", "Network proxy & safety review model")}</h3>
             <p className="hint">
               {text(
-                "为助手联网与本机命令行工具统一配置 HTTP/HTTPS 代理（保存后本机节点上的本地命令行工具也会继承该代理设置），或指定独立模型审核敏感操作。",
+                "统一配置 HTTP/HTTPS 代理（保存后本机节点上的助手与本地命令行工具均会继承该代理设置），或指定独立模型审核敏感操作。",
                 "Configure an HTTP/HTTPS proxy inherited by assistants and local command-line tools on this node, or pick a dedicated model to review sensitive actions.",
               )}
             </p>

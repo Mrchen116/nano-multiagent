@@ -339,7 +339,7 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(proxyPassInput).toHaveValue("");
     expect(proxyPassInput.type).toBe("password");
     expect(within(localCard).getByTestId("desktop-proxy-password-status")).toHaveTextContent("已保存密码（留空沿用）");
-    expect(within(localCard).getByText(/本地命令行工具也会继承该代理设置/)).toBeInTheDocument();
+    expect(within(localCard).getByText(/本地命令行工具.*继承该代理设置/)).toBeInTheDocument();
 
     // Invalid socks5:// scheme is consistently intercepted upfront while preserving user draft.
     await user.clear(proxyInput);

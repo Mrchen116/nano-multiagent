@@ -258,7 +258,8 @@
   margin: 12px 0;
 }
 .onboarding-card .model-services .model-grid > .model-field,
-.onboarding-card .model-services .model-grid > label {
+.onboarding-card .model-services .model-grid > label,
+.onboarding-card .model-services .desktop-proxy-cred-grid > .model-field {
   margin: 0 !important;
 }
 .onboarding-card .model-services .model-field > label,
@@ -948,8 +949,8 @@
 /* Keep the API form mounted while the proxy editor occupies the same step. */
 .onboarding-card:has(> .onboarding-proxy) > :is(.onboarding-card-body, .onboarding-footer) { display: none; }
 .onboarding-proxy { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.onboarding-proxy .model-fields { margin-top: 24px; }
-.onboarding-proxy .model-fields details { margin-top: 18px; }
+.onboarding-proxy .model-fields { margin-top: 14px; }
+.onboarding-proxy .model-fields details { margin-top: 12px; }
 .onboarding-proxy .model-fields details[open] summary { margin-bottom: 12px; }
 .onboarding-proxy .model-fields summary { width: fit-content; font-size: 13px; color: var(--im-text-muted); cursor: pointer; }
 .onboarding-cli-guide { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--im-text-muted); }
