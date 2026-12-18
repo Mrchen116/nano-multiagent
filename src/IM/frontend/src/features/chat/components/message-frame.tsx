@@ -12,31 +12,40 @@ type FrameProps = {
   children: ReactNode;
   selected?: boolean;
   repeatedTime?: boolean;
+  grouped?: boolean;
   self?: boolean;
   thread?: boolean;
 };
 
 /** Both live messages and read-only text use the same layout for their surface. */
-export function MessageFrame({message, avatar, sender, receipt, status, children, selected, repeatedTime, self, thread}: FrameProps) {
+export function MessageFrame({message, avatar, sender, receipt, status, children, selected, repeatedTime, grouped, self, thread}: FrameProps) {
   const time = <time className={repeatedTime ? "chat-time-repeated" : undefined}
     dateTime={message.created_at} data-testid={thread ? undefined : "message-timestamp-" + message.id}>{formatHM(message.created_at)}</time>;
   if (thread) return (
-    <div id={"thread-message-" + message.id} data-message-id={message.id} tabIndex={-1}
-      className={"chat-thread-message" + (selected ? " im-work-message-target" : "")}>
-      {avatar}
+    <div id={"thread-message-" + message.id} data-message-id={message.id} data-grouped={grouped ? "true" : undefined} tabIndex={-1}
+      className={"chat-thread-message" + (grouped ? " chat-thread-message--grouped" : "") + (selected ? " im-work-message-target" : "")}>
+      {grouped ? (
+        <span className="chat-thread-avatar-spacer" aria-hidden="true">
+          <time className="chat-thread-grouped-time" dateTime={message.created_at}>{formatHM(message.created_at)}</time>
+        </span>
+      ) : avatar}
       <div className="chat-thread-message-body">
-        <div className="chat-thread-byline">{sender}{time}{receipt}</div>
+        {!grouped ? (
+          <div className="chat-thread-byline">{sender}{time}{receipt}</div>
+        ) : receipt ? (
+          <div className="chat-thread-byline chat-thread-byline--receipt-only">{receipt}</div>
+        ) : null}
         {children}
         {status}
       </div>
     </div>
   );
   return (
-    <div id={"chat-message-" + message.id} data-message-id={message.id} data-thread-selected={selected || undefined}
-      className={"chat-bubble flex gap-2 items-end " + (self ? "chat-bubble--user flex-row-reverse" : "chat-bubble--agent flex-row")}>
-      {avatar}
+    <div id={"chat-message-" + message.id} data-message-id={message.id} data-grouped={grouped ? "true" : undefined} data-thread-selected={selected || undefined}
+      className={"chat-bubble flex gap-2 items-end " + (self ? "chat-bubble--user flex-row-reverse" : "chat-bubble--agent flex-row") + (grouped ? " chat-bubble--grouped" : "")}>
+      {grouped ? <span className="chat-bubble-avatar-spacer" aria-hidden="true" /> : avatar}
       <div className="chat-bubble-column flex flex-col min-w-0">
-        {sender}
+        {!grouped && sender}
         {children}
         <div className={"chat-bubble-status mt-[2px] flex items-center gap-2 text-[11px] text-[oklch(0.55_0.01_240)] " + (self ? "justify-end" : "justify-start")}>
           <span className="relative inline-flex items-center gap-1">{time}{receipt}</span>
@@ -54,7 +63,7 @@ export function ReadTextMessage({message, conversationId, selfUserId, showSender
   selfUserId?: string | null;
   showSender?: boolean;
   children?: ReactNode;
-} & Pick<FrameProps, "selected" | "thread" | "repeatedTime">) {
+} & Pick<FrameProps, "selected" | "thread" | "repeatedTime" | "grouped">) {
   const self = message.sender_type === "user" && !!selfUserId && message.sender_user_id === selfUserId;
   const sender = frame.thread ? <strong>{message.author}</strong>
     : !self && (showSender || !message.sender_user_id) &&

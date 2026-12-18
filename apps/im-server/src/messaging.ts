@@ -29,8 +29,10 @@ import { matchesExternalChannel } from './channels.js';
 import { conversationName } from './conversation-name.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import {
+  MAX_ANNOTATION_COMMENT_LENGTH,
   MAX_ANNOTATION_JSON_BYTES,
   MAX_ANNOTATION_QUOTE_LENGTH,
+  MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE,
   MAX_REPLY_QUOTED_TEXT_LENGTH,
   chatTaskCards,
   interactiveResponse,
@@ -38,6 +40,8 @@ import {
   normalizeAttachmentUrlPath,
   type AgentPublication,
   type AttachmentAnnotationAnchor,
+  type AttachmentAnnotationBatchItem,
+  type AttachmentAnnotationBatchItemInput,
   type AttachmentAnnotationInput,
   type AttachmentAnnotationRef,
   type ChatPublicationReceipt,
@@ -916,16 +920,46 @@ export class Messaging {
     return frozen;
   }
 
-  private attachmentAnnotationHostAgentId(message: Row): string | undefined {
-    const ann = message.attachment_annotation ?? (message.attachment_annotation_json ? JSON.parse(message.attachment_annotation_json) : null);
-    if (!ann || typeof ann.attachment_message_id !== 'string') return undefined;
-    const host = one(
-      this.db,
-      "SELECT u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=? AND m.conversation_id=?",
-      ann.attachment_message_id,
-      message.conversation_id,
-    );
-    return host?.username?.startsWith('agent:') ? host.username.slice(6) : undefined;
+  /** Validate and freeze a batched multi-annotation review array on one thread reply. */
+  attachmentAnnotationBatchReferences(
+    conversationId: string,
+    inputs: readonly AttachmentAnnotationBatchItemInput[] | undefined,
+    threadRoot: string | undefined,
+  ): AttachmentAnnotationBatchItem[] | undefined {
+    if (inputs === undefined) return undefined;
+    if (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE) {
+      fail(422, 'invalid attachment_annotations count');
+    }
+    const items: AttachmentAnnotationBatchItem[] = [];
+    for (const entry of inputs) {
+      const comment = typeof entry.comment === 'string' ? entry.comment.trim() : '';
+      if (!comment || comment.length > MAX_ANNOTATION_COMMENT_LENGTH) {
+        fail(422, 'invalid attachment annotation comment');
+      }
+      const ref = this.attachmentAnnotationReference(conversationId, entry, threadRoot)!;
+      items.push({ ...ref, comment });
+    }
+    return items;
+  }
+
+  private attachmentAnnotationHostAgentIds(message: Row): string[] {
+    const raw =
+      message.attachment_annotations ??
+      message.attachment_annotation ??
+      (message.attachment_annotation_json ? JSON.parse(message.attachment_annotation_json) : null);
+    const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const agentIds = new Set<string>();
+    for (const ann of items) {
+      if (!ann || typeof ann.attachment_message_id !== 'string') continue;
+      const host = one(
+        this.db,
+        "SELECT u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=? AND m.conversation_id=?",
+        ann.attachment_message_id,
+        message.conversation_id,
+      );
+      if (host?.username?.startsWith('agent:')) agentIds.add(host.username.slice(6));
+    }
+    return [...agentIds];
   }
 
   private publicationAttachments(principal: Row, id: string, attachments: AgentPublication['attachments'], agentId: string) {
@@ -1089,12 +1123,13 @@ export class Messaging {
     if (c.type === 'group' && b.interaction_reply && !b.interaction_reply.action_id && !b.interaction_reply.event)
       fail(422, 'Group interaction state requires an explicit card action');
     if (b.interaction_reply !== undefined && (b.reply_to_message_id !== undefined || Boolean(b.reply_quoted_text?.trim()))) fail(422, 'Send quoted replies separately from card actions');
-    if (b.interaction_reply !== undefined && b.attachment_annotation !== undefined) fail(422, 'Send attachment annotations separately from card actions');
+    if (b.interaction_reply !== undefined && (b.attachment_annotation !== undefined || b.attachment_annotations !== undefined)) fail(422, 'Send attachment annotations separately from card actions');
+    if (b.attachment_annotation !== undefined && b.attachment_annotations !== undefined) fail(422, 'Provide either attachment_annotation or attachment_annotations, not both');
     if (b.interaction_reply !== undefined) return this.sendInteraction(p, id, b, key);
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
     if (attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(400, "too many attachments");
-    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length)
+    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !b.attachment_annotations?.length)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
@@ -1104,6 +1139,7 @@ export class Messaging {
     const threadRoot=threadRootOrFail(this.db,id,b.thread_root_message_id ?? b.in_thread_of);
     const replyTo=this.replyReference(id,b.reply_to_message_id,b.reply_quoted_text);
     const attachmentAnnotation=this.attachmentAnnotationReference(id,b.attachment_annotation,threadRoot);
+    const attachmentAnnotations=this.attachmentAnnotationBatchReferences(id,b.attachment_annotations,threadRoot);
     assertThreadQuote(this.db,id,threadRoot,replyTo?.message_id);
     // Must stay after the attempt hit: a retry returns the original message, so a carried
     // background can never reappear as a second injection or vanish from a retried send.
@@ -1119,7 +1155,7 @@ export class Messaging {
     // Freeze private background with its message; publish only after both are durable.
     const {m} = transaction(this.db, () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
-        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
       const relays = this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
@@ -1292,8 +1328,8 @@ export class Messaging {
       if (one(this.db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", relayKey)) continue;
       const background = contexts.filter(context => context.agent_id === a.agent_id);
       const id = randomUUID().replaceAll("-","");
-      const annotationHostAgent = this.attachmentAnnotationHostAgentId(m);
-      const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : []), ...(annotationHostAgent ? [annotationHostAgent] : [])])];
+      const annotationHostAgents = this.attachmentAnnotationHostAgentIds(m);
+      const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : []), ...annotationHostAgents])];
       const agentReceipt = m.receipts_requested && this.db.prepare(`
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
@@ -1361,13 +1397,13 @@ export class Messaging {
     const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',message.conversation_id)!;
     const profile=one(this.db,'SELECT * FROM agent_profiles WHERE agent_id=?',agentId);
     const explicit=provider ? (provider.mentioned_bot?[agentId]:[]) : this.messageMentionedAgents(message);
-    const annotationHostAgent = this.attachmentAnnotationHostAgentId(message);
+    const annotationHostAgents = this.attachmentAnnotationHostAgentIds(message);
     return {owner_direct:ownerDirect(this.db,agentId,message.id),
       owner_internal:!!profile && isOwnerInternalConversation(this.db,message.conversation_id,profile.owner_id),
       ...(profile && !chat.external_source
         ? {project_allowed:canAgentAccessConversation(this.db,{...profile,collaboration_scope:'project'},chat)}
         : {}),
-      addressed_to_agent:chat.type==='direct'||explicit.includes(agentId)||provider?.replied_to_bot===true||message.reply_to?.sender.id===agentId||message.interaction_reply?.agent_id===agentId||annotationHostAgent===agentId,
+      addressed_to_agent:chat.type==='direct'||explicit.includes(agentId)||provider?.replied_to_bot===true||message.reply_to?.sender.id===agentId||message.interaction_reply?.agent_id===agentId||annotationHostAgents.includes(agentId),
       addressed_to_owner:false,explicit_mentioned_agent_ids:explicit,
       ...(provider||message.sender_source_id?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
@@ -2158,8 +2194,9 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const matchingIds: string[] = [];
     for (const row of rows) {
       try {
-        const ann = JSON.parse(row.attachment_annotation_json) as AttachmentAnnotationRef;
-        if (ann.attachment_message_id === host.id && normalizeAttachmentUrlPath(ann.attachment_url) === targetPath) {
+        const parsed = JSON.parse(row.attachment_annotation_json) as AttachmentAnnotationRef | AttachmentAnnotationBatchItem[];
+        const entries = Array.isArray(parsed) ? parsed : [parsed];
+        if (entries.some(ann => ann.attachment_message_id === host.id && normalizeAttachmentUrlPath(ann.attachment_url) === targetPath)) {
           matchingIds.push(row.id);
         }
       } catch {

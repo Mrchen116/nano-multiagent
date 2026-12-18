@@ -18,13 +18,14 @@ import { fail, one, params, type ImContext, type Row } from './context.js';
  * Returns:
  *   Canonical JSON used by the message creation transaction and retry comparison.
  */
-export function messageAttemptPayload(input: Pick<MessageInput,'content'|'attachments'|'task_cards'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'thread_root_message_id'|'in_thread_of'>): string {
+export function messageAttemptPayload(input: Pick<MessageInput,'content'|'attachments'|'task_cards'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'attachment_annotations'|'thread_root_message_id'|'in_thread_of'>): string {
   const thread = input.thread_root_message_id ?? input.in_thread_of;
   const quoted = typeof input.reply_quoted_text === 'string' && input.reply_quoted_text.trim() ? input.reply_quoted_text.trim() : undefined;
   return sortedJsonAscii({
     ...(input.reply_to_message_id !== undefined ? {reply_to_message_id:input.reply_to_message_id} : {}),
     ...(quoted !== undefined ? {reply_quoted_text:quoted} : {}),
     ...(input.attachment_annotation !== undefined ? {attachment_annotation:input.attachment_annotation} : {}),
+    ...(input.attachment_annotations !== undefined ? {attachment_annotations:input.attachment_annotations} : {}),
     ...(thread !== undefined ? {thread_root_message_id:thread} : {}),
     ...(input.task_cards?.length ? {task_cards:input.task_cards} : {}),
     content:input.content ?? '', attachments:input.attachments ?? [],
@@ -42,6 +43,7 @@ function contentFields(payload: string): string {
     ...(parsed.reply_to_message_id !== undefined ? {reply_to_message_id:parsed.reply_to_message_id} : {}),
     ...(parsed.reply_quoted_text !== undefined ? {reply_quoted_text:parsed.reply_quoted_text} : {}),
     ...(parsed.attachment_annotation !== undefined ? {attachment_annotation:parsed.attachment_annotation} : {}),
+    ...(parsed.attachment_annotations !== undefined ? {attachment_annotations:parsed.attachment_annotations} : {}),
     ...(parsed.thread_root_message_id !== undefined ? {thread_root_message_id:String(parsed.thread_root_message_id)} : {}),
     ...(parsed.task_cards?.length ? {task_cards:parsed.task_cards} : {}),
     content:parsed.content ?? '', attachments:parsed.attachments ?? [],

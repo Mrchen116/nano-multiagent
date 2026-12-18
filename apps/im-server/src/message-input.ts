@@ -8,10 +8,10 @@ export const MAX_MESSAGE_ATTACHMENTS = 5;
 export type SendPrincipal = {kind?:'user';id:string;username:string} | {kind:'gateway';node_id:string;owner_id:string;node_epoch:number};
 type WebMessage = ChatBody<'createMessage'>;
 const commonMessageFields = chatHttp.createMessage.body.pick({
-  content:true,reply_to_message_id:true,reply_quoted_text:true,attachment_annotation:true,thread_root_message_id:true,
+  content:true,reply_to_message_id:true,reply_quoted_text:true,attachment_annotation:true,attachment_annotations:true,thread_root_message_id:true,
 }).partial();
 
-export interface MessageInput extends Partial<Pick<WebMessage,'content'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'thread_root_message_id'>> {
+export interface MessageInput extends Partial<Pick<WebMessage,'content'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'attachment_annotations'|'thread_root_message_id'>> {
   in_thread_of?:string;
   attachments?:ChatAttachment[]|null;
   task_cards?:TaskCardRef[]|null;

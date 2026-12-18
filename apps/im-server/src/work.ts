@@ -650,6 +650,7 @@ export class Work {
         ...(m.task_cards?.length ? { task_cards: m.task_cards } : {}),
         ...(m.reply_to ? {reply_to:projectChatReplyContext(m.reply_to)} : {}),
         ...(m.attachment_annotation ? {attachment_annotation:m.attachment_annotation} : {}),
+        ...(m.attachment_annotations?.length ? {attachment_annotations:m.attachment_annotations} : {}),
         ...(!m.thread_root_message_id && m.thread && m.thread.reply_count > 0
           ? { thread: { target: `${m.conversation_id}:${m.id}`, reply_count: m.thread.reply_count, latest_at: m.thread.latest_at } }
           : {}),

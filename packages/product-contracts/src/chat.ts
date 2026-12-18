@@ -122,6 +122,8 @@ export interface PaPrincipal { id: string; name: string }
 
 export const MAX_REPLY_QUOTED_TEXT_LENGTH = 1200;
 export const MAX_ANNOTATION_QUOTE_LENGTH = 400;
+export const MAX_ANNOTATION_COMMENT_LENGTH = 4000;
+export const MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE = 50;
 export const MAX_ANNOTATION_JSON_BYTES = 4096;
 
 /** Closed 7-kind structured anchor location inside a chat attachment. */
@@ -161,6 +163,16 @@ export interface AttachmentAnnotationInput {
 export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
   file_name: string;
   content_type?: string;
+}
+
+/** One anchored comment entry inside a batched multi-annotation review message (request shape). */
+export interface AttachmentAnnotationBatchItemInput extends AttachmentAnnotationInput {
+  comment: string;
+}
+
+/** Server-validated and frozen entry inside a batched multi-annotation review message. */
+export interface AttachmentAnnotationBatchItem extends AttachmentAnnotationRef {
+  comment: string;
 }
 
 /** Format a non-negative playback timestamp in seconds as `mm:ss` or `h:mm:ss`. */
@@ -216,6 +228,55 @@ export function formatAttachmentAnnotationForAgent(
     .map(line => `> ${line}`)
     .join('\n');
   return `${header}\n${quotedLines}`;
+}
+
+/** Format a batched multi-annotation review message cleanly for Agent consumption. */
+export function formatAttachmentAnnotationsBatchForAgent(
+  items: readonly AttachmentAnnotationBatchItem[],
+  options?: {
+    attachmentIdForUrl?: (url: string) => string | undefined;
+    includeQuote?: boolean;
+  },
+): string {
+  if (items.length === 0) return '';
+  const distinctUrls = new Set(items.map(item => normalizeAttachmentUrlPath(item.attachment_url)));
+  const sameFile = distinctUrls.size === 1;
+  const first = items[0]!;
+  const singleAttId = sameFile ? options?.attachmentIdForUrl?.(first.attachment_url) : undefined;
+  const attPart = singleAttId ? `, attachment_id=${singleAttId}` : '';
+
+  if (options?.includeQuote === false) {
+    const labels = items
+      .map(item => {
+        const loc = item.anchor ? formatAttachmentAnnotationAnchorLabel(item.anchor) : '';
+        return sameFile ? (loc || item.file_name) : `${item.file_name}${loc ? ` · ${loc}` : ''}`;
+      })
+      .join(', ');
+    const header = sameFile
+      ? `[Attachment review on \`${first.file_name}\` (${items.length} annotations${attPart}): ${labels}]`
+      : `[Attachment review (${items.length} annotations): ${labels}]`;
+    return header;
+  }
+
+  const header = sameFile
+    ? `[Attachment review on \`${first.file_name}\` (${items.length} annotations${attPart})]`
+    : `[Attachment review (${items.length} annotations)]`;
+  const lines: string[] = [header];
+  items.forEach((item, idx) => {
+    const loc = item.anchor ? formatAttachmentAnnotationAnchorLabel(item.anchor) : '';
+    const itemAttId = !sameFile ? options?.attachmentIdForUrl?.(item.attachment_url) : undefined;
+    const filePrefix = sameFile ? '' : `\`${item.file_name}\`${loc ? ' · ' : ''}`;
+    const idSuffix = itemAttId ? ` (attachment_id=${itemAttId})` : '';
+    lines.push(`${idx + 1}. ${filePrefix}${loc || 'file'}${idSuffix}:`);
+    const quote = item.anchor && 'quote' in item.anchor ? item.anchor.quote?.trim() : '';
+    if (quote) {
+      for (const qLine of quote.split(/\r?\n/)) {
+        lines.push(`   > ${qLine}`);
+      }
+    }
+    lines.push(`   ${item.comment.trim()}`);
+  });
+  return lines.join('\n');
 }
 
 /** Normalize an attachment URL to its canonical pathname for stable equality checks. */
@@ -304,6 +365,7 @@ export interface ChatMessage {
   work_record_deleted?: true;
   reply_to?: ChatReplyReference;
   attachment_annotation?: AttachmentAnnotationRef;
+  attachment_annotations?: AttachmentAnnotationBatchItem[];
   thread_root_message_id?: string;
   thread?: {
     reply_count: number;

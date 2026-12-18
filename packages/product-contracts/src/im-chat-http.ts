@@ -137,11 +137,18 @@ const attachmentAnnotationRef = attachmentAnnotationInput.extend({
   file_name: string.min(1),
   content_type: string.optional(),
 });
+const attachmentAnnotationBatchItemInput = attachmentAnnotationInput.extend({
+  comment: string.trim().min(1).max(4000),
+});
+const attachmentAnnotationBatchItemRef = attachmentAnnotationRef.extend({
+  comment: string.min(1).max(4000),
+});
 const message = z.object({
   id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
   event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,quoted_text:string.optional(),attachments:z.array(attachment)}).optional(),
   attachment_annotation:attachmentAnnotationRef.optional(),
+  attachment_annotations:z.array(attachmentAnnotationBatchItemRef).min(1).max(50).optional(),
   thread_root_message_id:string.optional(),thread:z.object({
     reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
     latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
@@ -165,7 +172,7 @@ const relayActor = actor.extend({represents: paPrincipal.optional()});
 const relayQuote = message.shape.reply_to.unwrap().extend({sender: relayActor}).optional();
 export const observationMessage = message.extend({sender: relayActor, reply_to: relayQuote});
 const relayMessage = message.pick({
-  id:true,content:true,sender_user_id:true,sender_type:true,attachments:true,reply_to:true,attachment_annotation:true,interactive:true,interaction_reply:true,
+  id:true,content:true,sender_user_id:true,sender_type:true,attachments:true,reply_to:true,attachment_annotation:true,attachment_annotations:true,interactive:true,interaction_reply:true,
   task_cards:true,system_notice:true,pa_agent_id:true,
 }).extend({created_at:string.optional(),timezone:text,reply_to:relayQuote,sender:z.object({display_name:string.optional(),represents:paPrincipal.optional()}).optional()});
 const relayMetadata = z.looseObject({
@@ -306,6 +313,7 @@ export const chatHttp = {
     attachments:z.array(attachment).nullish(),timezone:string.nullish(),reply_to_message_id:string.optional(),
     reply_quoted_text:string.max(1200).optional(),
     attachment_annotation:attachmentAnnotationInput.optional(),
+    attachment_annotations:z.array(attachmentAnnotationBatchItemInput).min(1).max(50).optional(),
     thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
   }),none),
   lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),

@@ -45,6 +45,7 @@
 | U-UX1 | 用户体验验收反馈 | WARNING | 移动端 Web 不应强行做半屏抽屉或底部大栏；划词引用应在原生 iOS 上通过系统编辑菜单实现 | closed | Web 移动端彻底静默（移除底部抽屉与底部操作条，仅桌面精细指针保留浮窗）；原生 iOS（`src/IM/ios`）接入 `UITextViewDelegate.textView(_:editMenuForTextIn:suggestedActions:)` 将 `[ 引用 | 拷贝 | 话题 | > ]` 注入 Apple 系统编辑菜单，全链路打通 `reply_quoted_text` 与本地缓存，iOS 26.4 模拟器单测 84/84 通过。 |
 | U-UX2 | 用户体验验收反馈 | WARNING | 附件批注输入框固定钉在右侧面板底部抽屉内、顶栏文字按钮堆砌折行、缺少攒批提交与行内标记 | closed | 对照 `raft-source` 重构为跟随选中位置的就地悬浮输入卡（支持「加入待发」攒批与「立即发送」、有待发时顶栏出现「待发 (N)」批量提交）；顶栏收紧为单行极简图标（音视频时间点移至播放器下方、HTML 徽章改为「框选区域」、代码/CSV 行号增加已批注/待发圆点、修复 Thread 悬停栏压住 `re:` 徽章），隔离 E2E 实测 23/23 通过且零报错。 |
 | U-UX3 | 用户体验对比反馈 | WARNING | 对标 Raft 进一步补齐 HTML 框选自动摘词、原文常驻高亮/图钉与就地评论卡片、图片/PDF 批注、草稿持久化与原地编辑 | closed | 1) 双端 HTML 沙箱桥接新增 `describe-region` 安全文本摘取，框选后自动在浮窗与 Thread `re:` 徽章填充框内文本摘要；2) 扩展共享契约与 IM 服务端至 7 类封闭锚点（新增归一化 `image-region` 与 `pdf-page`）并同步 `NativeHTTPValidation.js`，图片支持打点/框选、PDF 支持选词与按页批注；3) 全格式补齐原文常驻标记（行号圆点与行淡底、Markdown/PDF `<mark>` 高亮、HTML/图片编号图钉、PDF 页角计数标、音视频时间戳胶囊），点击任意标记直接就地弹出评论查看卡片（支持查看已发、原地编辑/单条直发/删除待发、追加批注与跳转话题回复）；4) 待发队列持久化至 `localStorage` 防刷新丢失并支持原地编辑与单条发送。 |
+| U-UX4 | 用户体验验收反馈 | WARNING | 攒批提交发送多条消息导致重复头像刷屏且话题 `re:` 卡片偏重；同时需补齐同发送者连续消息折叠通用机制 | closed | 1) 全链路新增原子多批注载荷 `attachment_annotations[]`（契约 + IM 服务端复用 `attachment_annotation_json` 零迁移 + PA 格式化与 `ToolReferences`/`Inbox.read` 压缩 + 前端「全部发送 (N)」单请求提交），整批评论仅生成 1 条话题消息、1 次 Agent 唤醒，同时 Artifact 面板自动按锚点展开所有标记与计数；2) 通用消息分组 `shouldGroupWithPreviousMessage` 接入主聊天流与话题流（同一发送者/身份在 5 分钟同日内无分隔线连续发言折叠重复头像与署名、收紧间距，且不误合并外部影子发送者）；3) 话题内 `re:` 徽章重构为 Raft 风格紧凑行内胶囊 + 细左边框引文，批量消息在单气泡内以细分隔线紧凑排列。 |
 
 ## 自动化与实测验证清单
 

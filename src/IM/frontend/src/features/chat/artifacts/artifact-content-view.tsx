@@ -76,6 +76,7 @@ import {
 import {
   AttachmentAnnotationsPanel,
   type AnchorScreenRect,
+  type AnnotationEntry,
   type InspectAnchorTarget,
   type QueuedDraftAnnotation,
 } from "./attachment-annotations-panel";
@@ -83,7 +84,6 @@ import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
 import { HtmlRegionOverlay, type HtmlRegionPin } from "./html-region-overlay";
 import { ImageArtifactView, type ImagePin } from "./image-artifact-view";
 import type { PdfPageAnnotationStats } from "./pdf-artifact-view";
-import type { Message } from "../chat-types";
 import { JsonTreeView } from "./json-tree-view";
 import { MarkdownArtifactView } from "./markdown-artifact-view";
 
@@ -291,7 +291,7 @@ export function ArtifactContentView({
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [annotationCount, setAnnotationCount] = useState(0);
   const [postedAnchors, setPostedAnchors] = useState<AttachmentAnnotationAnchor[]>([]);
-  const [postedItems, setPostedItems] = useState<Message[]>([]);
+  const [postedEntries, setPostedEntries] = useState<AnnotationEntry[]>([]);
   const [queuedDraftsVersion, setQueuedDraftsVersion] = useState(0);
   const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
   const [draftAnchorRect, setDraftAnchorRect] = useState<AnchorScreenRect | null>(null);
@@ -375,7 +375,7 @@ export function ArtifactContentView({
     setDraftAnchor(null);
     setDraftAnchorRect(null);
     setInspectTarget(null);
-    setPostedItems([]);
+    setPostedEntries([]);
     setPostedAnchors([]);
     setHtmlSelectingRegion(false);
     setHighlightedHtmlRegion(null);
@@ -1272,31 +1272,30 @@ export function ArtifactContentView({
       pStats.set(page, cur);
     };
 
-    for (const item of postedItems) {
-      const anchor = item.attachment_annotation?.anchor;
-      if (!anchor) continue;
+    for (const entry of postedEntries) {
+      const anchor = entry.anchor;
       if (anchor.kind === "lines") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
       } else if (anchor.kind === "csv-rows") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
       } else if (anchor.kind === "html-region") {
-        hPins.push({ id: `posted-${item.id}`, anchor, variant: "posted", index: htmlIdx++, title: item.content });
+        hPins.push({ id: `posted-${entry.id}`, anchor, variant: "posted", index: htmlIdx++, title: entry.content });
       } else if (anchor.kind === "image-region") {
-        iPins.push({ id: `posted-${item.id}`, anchor, variant: "posted", index: imgIdx++, title: item.content });
+        iPins.push({ id: `posted-${entry.id}`, anchor, variant: "posted", index: imgIdx++, title: entry.content });
       } else if (anchor.kind === "pdf-page") {
         bumpPdfStat(anchor.page, "posted");
         if (anchor.quote?.trim()) {
           const list = pQuotes.get(anchor.page) ?? [];
-          list.push({ id: `posted-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+          list.push({ id: `posted-${entry.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
           pQuotes.set(anchor.page, list);
         }
       } else if (anchor.kind === "md-section") {
         if (anchor.quote?.trim()) {
-          mdQuotes.push({ id: `posted-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+          mdQuotes.push({ id: `posted-${entry.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
         }
       } else if (anchor.kind === "media-timestamp") {
         mediaChips.push({
-          id: `posted-${item.id}`,
+          id: `posted-${entry.id}`,
           anchor,
           variant: "posted",
           label: formatMediaTimestamp(anchor.time_sec),
@@ -1335,8 +1334,8 @@ export function ArtifactContentView({
       }
     }
 
-    // Fallback: if postedAnchors arrived before postedItems synced, preserve line/row dots.
-    if (postedItems.length === 0 && postedAnchors.length > 0) {
+    // Fallback: if postedAnchors arrived before postedEntries synced, preserve line/row dots.
+    if (postedEntries.length === 0 && postedAnchors.length > 0) {
       for (const anchor of postedAnchors) {
         if (anchor.kind === "lines") {
           for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
@@ -1358,7 +1357,7 @@ export function ArtifactContentView({
       markdownQuoteTargets: mdQuotes,
       mediaTimestampChips: mediaChips,
     };
-  }, [postedItems, postedAnchors, queuedDrafts]);
+  }, [postedEntries, postedAnchors, queuedDrafts]);
 
   const openDraftAnchor = useCallback(
     (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
@@ -2651,7 +2650,7 @@ export function ArtifactContentView({
           onClearQueuedDrafts={handleClearQueuedDrafts}
           onCountChange={setAnnotationCount}
           onPostedAnchorsChange={setPostedAnchors}
-          onPostedItemsChange={setPostedItems}
+          onPostedEntriesChange={setPostedEntries}
           onClearDraftAnchor={() => {
             setDraftAnchor(null);
             setDraftAnchorRect(null);

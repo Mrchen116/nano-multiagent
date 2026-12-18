@@ -528,6 +528,20 @@ export class ToolReferences {
       }
       out.attachment_annotation = ann;
     }
+    if (Array.isArray(out.attachment_annotations)) {
+      out.attachment_annotations = out.attachment_annotations.map(rawItem => {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) return rawItem;
+        const ann = { ...(rawItem as ObjectValue) };
+        if (typeof ann.attachment_message_id === 'string') {
+          ann.attachment_message_id = this.messageRef(agent, ann.attachment_message_id);
+        }
+        if (typeof ann.attachment_url === 'string') {
+          const ref = this.attachmentRef(agent, ann.attachment_url);
+          if (ref) ann.attachment_id = ref;
+        }
+        return ann;
+      });
+    }
     if (Array.isArray(out.content)) {
       out.content = out.content.map(part => {
         if (!part || typeof part !== 'object' || Array.isArray(part)) return part;

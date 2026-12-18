@@ -48,6 +48,7 @@ interface HistoryFacts extends MessageUser {
 export interface MessageMetadata {
   reply_to?:ChatMessage['reply_to'];
   attachment_annotation?:ChatMessage['attachment_annotation'];
+  attachment_annotations?:ChatMessage['attachment_annotations'];
   task_cards?:TaskCardRef[];
   thread_root_id?:string;
   skipThreadDelivery?: boolean;
@@ -385,15 +386,16 @@ export class MessageRecords {
     const count=this.db.prepare("SELECT count(*) AS count FROM messages WHERE thread_root_id=? AND coalesce(json_extract(system_notice_json,'$.kind'),'')!='thread_unfollowed'").get(id) as {count:number};
     if(!count.count)return {};
     const newest = this.db.prepare(`SELECT m.id, m.sender_user_id, coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS display_name,
-      m.content, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name
+      m.content, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name,
+      CASE WHEN json_type(m.attachment_annotation_json)='array' THEN json_extract(m.attachment_annotation_json, '$[0].comment') ELSE NULL END AS batch_comment
       FROM messages m LEFT JOIN users u ON u.id=m.sender_user_id
       WHERE m.thread_root_id=? AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed' ORDER BY m.rowid DESC LIMIT 2`).all(id) as {
-      id:string; sender_user_id:string; display_name:string; content:string; created_at:string; file_name:string|null;
+      id:string; sender_user_id:string; display_name:string; content:string; created_at:string; file_name:string|null; batch_comment:string|null;
     }[];
     const latest = newest[0]!;
     const recent_replies = newest.reverse().map(row => ({
       id:row.id, sender_user_id:row.sender_user_id, display_name:row.display_name,
-      preview:(row.content.trim() || row.file_name || '').replace(/\s+/g, ' ').slice(0, 160),
+      preview:(row.content.trim() || row.batch_comment?.trim() || row.file_name || '').replace(/\s+/g, ' ').slice(0, 160),
     }));
     const participants = this.db.prepare(`
       SELECT m.sender_user_id, m.sender_source_id, m.conversation_id, u.username, a.avatar_variant, b.binding_id,
@@ -408,7 +410,7 @@ export class MessageRecords {
       if (row.sender_source_id) actor.avatar_id = externalAvatarId(`external:${row.conversation_id}:${row.sender_source_id}`);
       return {id:actor.avatar_id ?? actor.user_id, display_name:actor.display_name, actor};
     });
-    return {thread:{reply_count:count.count, latest_preview:latest.content.trim().slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
+    return {thread:{reply_count:count.count, latest_preview:(latest.content.trim() || latest.batch_comment?.trim() || '').slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
   }
   private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>, loaded?:HistoryFacts):ChatMessage {
     const {id}=m;
@@ -429,7 +431,12 @@ export class MessageRecords {
       ...(updateWait!==undefined?{update_wait:updateWait}:{}),
       ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(this.db.prepare('SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
       ...(m.reply_to_json?{reply_to:JSON.parse(m.reply_to_json)}:{}),
-      ...(m.attachment_annotation_json?{attachment_annotation:JSON.parse(m.attachment_annotation_json)}:{}),
+      ...(m.attachment_annotation_json
+        ? (() => {
+            const parsed = JSON.parse(m.attachment_annotation_json);
+            return Array.isArray(parsed) ? { attachment_annotations: parsed } : { attachment_annotation: parsed };
+          })()
+        : {}),
       ...(m.thread_root_id?{thread_root_message_id:m.thread_root_id}:{}),
       ...(!m.thread_root_id && (!loaded || loaded.has_replies) ? this.threadSummary(m.id) : {}),
       attachments:JSON.parse(m.attachments_json??'[]'),
@@ -590,7 +597,11 @@ export class MessageRecords {
     }
     if (extra.interaction_reply) this.db.prepare('UPDATE messages SET interaction_reply_json=? WHERE id=?').run(JSON.stringify(extra.interaction_reply), id);
     if (extra.reply_to) this.db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(JSON.stringify(extra.reply_to),id);
-    if (extra.attachment_annotation) this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotation),id);
+    if (extra.attachment_annotations?.length) {
+      this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotations),id);
+    } else if (extra.attachment_annotation) {
+      this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotation),id);
+    }
     if (extra.thread_root_id) {
       this.db.prepare('UPDATE messages SET thread_root_id=? WHERE id=?').run(extra.thread_root_id,id);
       if (isInternalThread && !extra.skipThreadDelivery) recordThreadDelivery(this.db,id);

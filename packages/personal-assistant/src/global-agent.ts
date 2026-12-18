@@ -9,7 +9,7 @@ import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, classifyAgentFailure, formatAttachmentAnnotationForAgent, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, classifyAgentFailure, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -1227,6 +1227,7 @@ export class GlobalAgent {
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
                   attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender,
                   ...(message.attachment_annotation?{attachment_annotation:message.attachment_annotation}:{}),
+                  ...(message.attachment_annotations?.length?{attachment_annotations:message.attachment_annotations}:{}),
                   ...(message.pa_agent_id?{pa_agent_id:message.pa_agent_id}:{}),
                   ...(message.interactive?{interactive:message.interactive}:{}),
                   ...(message.task_cards?{task_cards:message.task_cards}:{}),
@@ -2758,7 +2759,9 @@ export class GlobalAgent {
           const contentParts = Array.isArray(msg.content) ? (msg.content as { url?: unknown }[]) : [];
           if (contentParts.some(part => part?.url === url)) return true;
           const ann = msg.attachment_annotation as { attachment_url?: unknown } | undefined;
-          return ann?.attachment_url === url;
+          if (ann?.attachment_url === url) return true;
+          const batch = Array.isArray(msg.attachment_annotations) ? (msg.attachment_annotations as { attachment_url?: unknown }[]) : [];
+          return batch.some(item => item?.attachment_url === url);
         });
         const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor ? page.next_cursor : undefined;
         if (!nextCursor || nextCursor === cursor) break;
@@ -3221,7 +3224,13 @@ export class GlobalAgent {
       if (replyCtx.sender.represents) lines.push('Quoted sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, replyCtx.sender.represents)));
       lines.push(`[${replyCtx.is_excerpt ? 'Quoted excerpt from' : 'Replying to'} ${replyId} (${replySender}): ${excerpt}]`);
     }
-    if (input.message.attachment_annotation) {
+    if (input.message.attachment_annotations?.length) {
+      lines.push(
+        formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+          attachmentIdForUrl: url => refs.attachmentRef(config.agentId, url),
+        }),
+      );
+    } else if (input.message.attachment_annotation) {
       const ann = input.message.attachment_annotation;
       const attId = refs.attachmentRef(config.agentId, ann.attachment_url);
       lines.push(formatAttachmentAnnotationForAgent(ann, { attachmentId: attId }));

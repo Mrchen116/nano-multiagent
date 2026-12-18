@@ -4,16 +4,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { createMessage, listAttachmentAnnotations } from "../chat-api";
-import type { AttachmentAnnotationAnchor, Message } from "../chat-types";
+import type { AttachmentAnnotationAnchor } from "../chat-types";
 import {
   anchorQuoteText,
   anchorsOverlapSpot,
+  expandAttachmentAnnotations,
   formatAnchorBadgeLabel,
-  sortAttachmentAnnotations,
+  sortAnnotationEntries,
+  type AnnotationEntry,
   type QueuedDraftAnnotation,
 } from "./attachment-annotations";
 
-export type { QueuedDraftAnnotation };
+export type { AnnotationEntry, QueuedDraftAnnotation };
 
 export interface AnchorScreenRect {
   left: number;
@@ -104,7 +106,7 @@ export function AttachmentAnnotationsPanel({
   onClearQueuedDrafts,
   onCountChange,
   onPostedAnchorsChange,
-  onPostedItemsChange,
+  onPostedEntriesChange,
   onClearDraftAnchor,
   onCloseInspect,
   onAddNoteAtAnchor,
@@ -130,7 +132,7 @@ export function AttachmentAnnotationsPanel({
   onClearQueuedDrafts?(): void;
   onCountChange?(count: number): void;
   onPostedAnchorsChange?(anchors: AttachmentAnnotationAnchor[]): void;
-  onPostedItemsChange?(items: Message[]): void;
+  onPostedEntriesChange?(entries: AnnotationEntry[]): void;
   onClearDraftAnchor(): void;
   onCloseInspect?(): void;
   onAddNoteAtAnchor?(anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect): void;
@@ -171,26 +173,24 @@ export function AttachmentAnnotationsPanel({
     staleTime: 10_000,
   });
 
-  const sortedItems = useMemo(
-    () => sortAttachmentAnnotations(annotationsQuery.data?.items ?? [], headingOrder),
-    [annotationsQuery.data?.items, headingOrder],
+  const sortedEntries = useMemo(
+    () =>
+      sortAnnotationEntries(
+        expandAttachmentAnnotations(annotationsQuery.data?.items ?? [], attachmentUrl),
+        headingOrder,
+      ),
+    [annotationsQuery.data?.items, attachmentUrl, headingOrder],
   );
 
   useEffect(() => {
-    onCountChange?.(sortedItems.length);
-  }, [sortedItems.length, onCountChange]);
+    onCountChange?.(sortedEntries.length);
+  }, [sortedEntries.length, onCountChange]);
 
   useEffect(() => {
-    onPostedItemsChange?.(sortedItems);
+    onPostedEntriesChange?.(sortedEntries);
     if (!onPostedAnchorsChange) return;
-    const anchors: AttachmentAnnotationAnchor[] = [];
-    for (const item of sortedItems) {
-      if (item.attachment_annotation?.anchor) {
-        anchors.push(item.attachment_annotation.anchor);
-      }
-    }
-    onPostedAnchorsChange(anchors);
-  }, [sortedItems, onPostedAnchorsChange, onPostedItemsChange]);
+    onPostedAnchorsChange(sortedEntries.map((entry) => entry.anchor));
+  }, [sortedEntries, onPostedAnchorsChange, onPostedEntriesChange]);
 
   useEffect(() => {
     if (draftAnchor && canWrite) {
@@ -221,11 +221,8 @@ export function AttachmentAnnotationsPanel({
 
   const inspectPosted = useMemo(() => {
     if (!inspectTarget) return [];
-    return sortedItems.filter(item => {
-      const a = item.attachment_annotation?.anchor;
-      return a ? anchorsOverlapSpot(a, inspectTarget.anchor) : false;
-    });
-  }, [inspectTarget, sortedItems]);
+    return sortedEntries.filter(entry => anchorsOverlapSpot(entry.anchor, inspectTarget.anchor));
+  }, [inspectTarget, sortedEntries]);
 
   const inspectDrafts = useMemo(() => {
     if (!inspectTarget) return [];
@@ -372,21 +369,35 @@ export function AttachmentAnnotationsPanel({
 
   const batchSubmitMutation = useMutation({
     mutationFn: async (items: readonly QueuedDraftAnnotation[]) => {
-      const submittedIds: string[] = [];
-      for (const item of items) {
+      if (items.length === 0) return [] as string[];
+      if (items.length === 1) {
+        const only = items[0]!;
         await createMessage({
           conversationId,
-          content: item.content,
+          content: only.content,
           threadRootMessageId: hostThreadRootId,
           attachmentAnnotation: {
             attachment_message_id: messageId,
             attachment_url: attachmentUrl,
-            anchor: item.anchor,
+            anchor: only.anchor,
           },
         });
-        submittedIds.push(item.id);
+        return [only.id];
       }
-      return submittedIds;
+      // Submit the full review batch as one atomic Thread message so it renders under
+      // a single avatar/bubble and triggers a single Agent turn.
+      await createMessage({
+        conversationId,
+        content: "",
+        threadRootMessageId: hostThreadRootId,
+        attachmentAnnotations: items.map((item) => ({
+          attachment_message_id: messageId,
+          attachment_url: attachmentUrl,
+          anchor: item.anchor,
+          comment: item.content,
+        })),
+      });
+      return items.map((item) => item.id);
     },
     onSuccess: (submittedIds) => {
       setSubmitError(null);
@@ -702,16 +713,14 @@ export function AttachmentAnnotationsPanel({
 
             <div className="artifact-inspector-list">
               {inspectDrafts.map(draft => renderDraftRow(draft, true))}
-              {inspectPosted.map(item => {
-                const author = item.sender.display_name ?? item.sender.id;
-                const itemQuote = item.attachment_annotation?.anchor
-                  ? anchorQuoteText(item.attachment_annotation.anchor)
-                  : undefined;
+              {inspectPosted.map(entry => {
+                const author = entry.sender.display_name ?? entry.sender.id;
+                const itemQuote = anchorQuoteText(entry.anchor);
                 return (
                   <div
-                    key={item.id}
+                    key={entry.id}
                     className="artifact-inspector-entry"
-                    data-testid={`artifact-inspector-entry-${item.id}`}
+                    data-testid={`artifact-inspector-entry-${entry.id}`}
                   >
                     <div className="artifact-inspector-entry-head">
                       <span className="artifact-annotation-author">{author}</span>
@@ -719,7 +728,7 @@ export function AttachmentAnnotationsPanel({
                     {itemQuote && itemQuote !== inspectQuote && (
                       <div className="artifact-annotation-quote">“{itemQuote.slice(0, 100)}”</div>
                     )}
-                    <div className="artifact-annotation-body">{item.content}</div>
+                    <div className="artifact-annotation-body">{entry.content}</div>
                   </div>
                 );
               })}
@@ -784,9 +793,9 @@ export function AttachmentAnnotationsPanel({
         >
           <div className="artifact-annotations-header">
             <span className="artifact-annotations-title">
-              {zh ? `批注 (${sortedItems.length})` : `Annotations (${sortedItems.length})`}
+              {zh ? `批注 (${sortedEntries.length})` : `Annotations (${sortedEntries.length})`}
             </span>
-            {onOpenHostThread && sortedItems.length > 0 && (
+            {onOpenHostThread && sortedEntries.length > 0 && (
               <button
                 type="button"
                 className="artifact-annotations-thread-link"
@@ -848,7 +857,7 @@ export function AttachmentAnnotationsPanel({
           <div className="artifact-annotations-list" data-testid="artifact-annotations-list">
             {annotationsQuery.isLoading ? (
               <p className="artifact-annotations-empty">{zh ? "正在加载批注…" : "Loading annotations…"}</p>
-            ) : sortedItems.length === 0 ? (
+            ) : sortedEntries.length === 0 ? (
               <p className="artifact-annotations-empty">
                 <MessageSquarePlus size={14} strokeWidth={1.8} aria-hidden="true" />
                 <span>
@@ -858,17 +867,16 @@ export function AttachmentAnnotationsPanel({
                 </span>
               </p>
             ) : (
-              sortedItems.map((item) => {
-                const anchor = item.attachment_annotation?.anchor;
-                if (!anchor) return null;
+              sortedEntries.map((entry) => {
+                const anchor = entry.anchor;
                 const quote = anchorQuoteText(anchor);
-                const author = item.sender.display_name ?? item.sender.id;
+                const author = entry.sender.display_name ?? entry.sender.id;
                 return (
                   <button
-                    key={item.id}
+                    key={entry.id}
                     type="button"
                     className="artifact-annotation-item"
-                    data-testid={`artifact-annotation-item-${item.id}`}
+                    data-testid={`artifact-annotation-item-${entry.id}`}
                     onClick={() => onJumpToAnchor(anchor)}
                   >
                     <div className="artifact-annotation-item-top">
@@ -876,7 +884,7 @@ export function AttachmentAnnotationsPanel({
                       <span className="artifact-annotation-author">{author}</span>
                     </div>
                     {quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}
-                    <div className="artifact-annotation-body">{item.content}</div>
+                    <div className="artifact-annotation-body">{entry.content}</div>
                   </button>
                 );
               })

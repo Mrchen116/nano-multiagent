@@ -214,6 +214,11 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
       : current?.attachment_annotation !== undefined
         ? { attachment_annotation: current.attachment_annotation }
         : {}),
+    ...(ev.attachment_annotations !== undefined
+      ? { attachment_annotations: ev.attachment_annotations }
+      : current?.attachment_annotations !== undefined
+        ? { attachment_annotations: current.attachment_annotations }
+        : {}),
     thread_root_message_id: ev.type === "message.created" ? ev.thread_root_message_id : ev.thread_root_message_id ?? current?.thread_root_message_id,
     pa_agent_id: ev.pa_agent_id,
     ...(ev.client_idempotency_key ? { client_idempotency_key: ev.client_idempotency_key } : current?.client_idempotency_key ? { client_idempotency_key: current.client_idempotency_key } : {}),

@@ -1,7 +1,69 @@
-import type { AttachmentAnnotationAnchor } from "@nano/product-contracts";
+import type { AttachmentAnnotationAnchor, AttachmentAnnotationRef } from "@nano/product-contracts";
 
 import type { Message } from "../chat-types";
 import type { ArtifactKind } from "./artifact-types";
+
+/** One individual posted annotation entry expanded from either a single-annotation or batched message. */
+export interface AnnotationEntry {
+  /** Stable UI key (`msg.id` for single-annotation messages, `${msg.id}#${idx}` for batch items). */
+  id: string;
+  messageId: string;
+  sender: Message["sender"];
+  created_at: string;
+  content: string;
+  anchor: AttachmentAnnotationAnchor;
+  annotation: AttachmentAnnotationRef;
+}
+
+function normalizeComparableAttachmentUrl(raw: string): string {
+  const trimmed = raw.trim();
+  try {
+    const parsed = new URL(trimmed, "http://placeholder.local");
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** Expand single and batched annotation messages into flat per-spot entries for the Artifact Panel. */
+export function expandAttachmentAnnotations(
+  messages: readonly Message[],
+  attachmentUrl?: string,
+): AnnotationEntry[] {
+  const targetNorm = attachmentUrl ? normalizeComparableAttachmentUrl(attachmentUrl) : null;
+  const matches = (url: string) =>
+    !targetNorm || url === attachmentUrl || normalizeComparableAttachmentUrl(url) === targetNorm;
+
+  const entries: AnnotationEntry[] = [];
+  for (const msg of messages) {
+    if (msg.attachment_annotation?.anchor && matches(msg.attachment_annotation.attachment_url)) {
+      entries.push({
+        id: msg.id,
+        messageId: msg.id,
+        sender: msg.sender,
+        created_at: msg.created_at,
+        content: msg.content,
+        anchor: msg.attachment_annotation.anchor,
+        annotation: msg.attachment_annotation,
+      });
+    }
+    if (msg.attachment_annotations?.length) {
+      msg.attachment_annotations.forEach((item, idx) => {
+        if (!item.anchor || !matches(item.attachment_url)) return;
+        entries.push({
+          id: `${msg.id}#${idx}`,
+          messageId: msg.id,
+          sender: msg.sender,
+          created_at: msg.created_at,
+          content: item.comment,
+          anchor: item.anchor,
+          annotation: item,
+        });
+      });
+    }
+  }
+  return entries;
+}
 
 export interface QueuedDraftAnnotation {
   id: string;
@@ -220,14 +282,30 @@ export function anchorSortKey(
   }
 }
 
+/** Sort expanded annotation entries by anchor location (falling back to creation timestamp). */
+export function sortAnnotationEntries(
+  entries: readonly AnnotationEntry[],
+  headingOrder?: ReadonlyMap<string, number>,
+): AnnotationEntry[] {
+  return [...entries].sort((a, b) => {
+    const keyA = anchorSortKey(a.anchor, headingOrder);
+    const keyB = anchorSortKey(b.anchor, headingOrder);
+    if (keyA !== keyB) return keyA - keyB;
+    const ta = Date.parse(a.created_at ?? "");
+    const tb = Date.parse(b.created_at ?? "");
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a.id.localeCompare(b.id);
+  });
+}
+
 /** Sort attachment annotations by anchor location (falling back to creation timestamp). */
 export function sortAttachmentAnnotations(
   items: readonly Message[],
   headingOrder?: ReadonlyMap<string, number>,
 ): Message[] {
   return [...items].sort((a, b) => {
-    const anchorA = a.attachment_annotation?.anchor;
-    const anchorB = b.attachment_annotation?.anchor;
+    const anchorA = a.attachment_annotation?.anchor ?? a.attachment_annotations?.[0]?.anchor;
+    const anchorB = b.attachment_annotation?.anchor ?? b.attachment_annotations?.[0]?.anchor;
     if (anchorA && anchorB) {
       const keyA = anchorSortKey(anchorA, headingOrder);
       const keyB = anchorSortKey(anchorB, headingOrder);

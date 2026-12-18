@@ -1709,6 +1709,7 @@ export function ChatWorkspacePage() {
             permission_requests: [],
             ...(chatEvent.reply_to ? { reply_to: chatEvent.reply_to } : {}),
             ...(chatEvent.attachment_annotation ? { attachment_annotation: chatEvent.attachment_annotation } : {}),
+            ...(chatEvent.attachment_annotations?.length ? { attachment_annotations: chatEvent.attachment_annotations } : {}),
             ...(chatEvent.thread_root_message_id ? { thread_root_message_id: chatEvent.thread_root_message_id } : {}),
             client_idempotency_key: chatEvent.client_idempotency_key,
           };

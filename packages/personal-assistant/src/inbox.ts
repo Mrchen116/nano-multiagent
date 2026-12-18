@@ -9,7 +9,7 @@ import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
 import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
-import { formatAttachmentAnnotationForAgent, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { joinThreadTarget, splitThreadTarget, type ToolReferences } from './tool-references.js';
 
 interface Entry { seq: number; agent_id: string; target: string; payload: string; attention: number; consumed: number }
@@ -1063,7 +1063,12 @@ export class InboxStore {
       const partBlocks = this.parts(input, fragment.seq)[fragment.part] ?? [];
       let chars = 0;
       let images = 0;
-      if (fragment.part === 0 && input.message.attachment_annotation) {
+      if (fragment.part === 0 && input.message.attachment_annotations?.length) {
+        chars += formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+          attachmentIdForUrl: url => this.toolReferences?.attachmentRef(agent, url),
+          includeQuote: false,
+        }).length;
+      } else if (fragment.part === 0 && input.message.attachment_annotation) {
         const attachmentId = this.toolReferences?.attachmentRef(agent, input.message.attachment_annotation.attachment_url);
         chars += formatAttachmentAnnotationForAgent(input.message.attachment_annotation, {
           ...(attachmentId ? { attachmentId } : {}),
@@ -1132,7 +1137,18 @@ export class InboxStore {
           ]
         : parts[fragment.part];
       const content =
-        fragment.part === 0 && input.message.attachment_annotation
+        fragment.part === 0 && input.message.attachment_annotations?.length
+          ? [
+              {
+                type: 'text',
+                text: formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+                  attachmentIdForUrl: url => this.toolReferences?.attachmentRef(agent, url),
+                  includeQuote: false,
+                }),
+              },
+              ...(baseContent ?? []),
+            ]
+          : fragment.part === 0 && input.message.attachment_annotation
           ? [
               {
                 type: 'text',
@@ -1158,6 +1174,7 @@ export class InboxStore {
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
         ...(input.message.attachment_annotation ? { attachment_annotation: input.message.attachment_annotation } : {}),
+        ...(input.message.attachment_annotations?.length ? { attachment_annotations: input.message.attachment_annotations } : {}),
         ...(failureNotice ? { system_notice: failureNotice } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });

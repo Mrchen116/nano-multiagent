@@ -7,6 +7,7 @@ import type { AttachmentAnnotationAnchor, Message } from "../chat-types";
 import {
   applyPersistentTextHighlights,
   capturePdfPageAnchor,
+  expandAttachmentAnnotations,
   loadQueuedDrafts,
   saveQueuedDrafts,
 } from "./attachment-annotations";
@@ -213,5 +214,89 @@ describe("attachment annotations persistent drafts, highlights, inspector & imag
       { kind: "image-region", x: 0.25, y: 0.25, w: 0.25, h: 0.25 },
       expect.any(Object),
     );
+  });
+
+  it("submits multiple queued drafts as ONE atomic batched message and expands batch items per anchor", async () => {
+    const batchMsg: Message = {
+      id: "batch-msg-1",
+      conversation_id: "conv-1",
+      thread_root_message_id: "msg-host",
+      sender: { type: "user", id: "u-1", display_name: "Alice" },
+      sender_user_id: "u-1",
+      sender_type: "user",
+      content: "",
+      attachments: [],
+      attachment_annotations: [
+        {
+          attachment_message_id: "msg-host",
+          attachment_url: "/im/v1/conversations/conv-1/resources/res-1",
+          file_name: "app.ts",
+          content_type: "text/typescript",
+          anchor: { kind: "lines", start: 3, end: 3, quote: "const capped = Math.min(attempt, 6);" },
+          comment: "Extract constant",
+        },
+        {
+          attachment_message_id: "msg-host",
+          attachment_url: "/im/v1/conversations/conv-1/resources/res-1",
+          file_name: "app.ts",
+          content_type: "text/typescript",
+          anchor: { kind: "lines", start: 2, end: 2, quote: "const baseMs = 250;" },
+          comment: "Make baseMs injectable",
+        },
+      ],
+      delivery_status: "sent",
+      created_at: "2026-01-01T00:00:00Z",
+      permission_requests: [],
+    };
+    const expanded = expandAttachmentAnnotations([batchMsg], "/im/v1/conversations/conv-1/resources/res-1");
+    expect(expanded).toHaveLength(2);
+    expect(expanded.map((e) => e.id)).toEqual(["batch-msg-1#0", "batch-msg-1#1"]);
+
+    vi.spyOn(chatApi, "listAttachmentAnnotations").mockResolvedValue({
+      thread_root_message_id: "msg-host",
+      items: [batchMsg],
+    });
+    const createSpy = vi.spyOn(chatApi, "createMessage").mockResolvedValue(batchMsg);
+    const onRemoveDraft = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <AttachmentAnnotationsPanel
+          conversationId="conv-1"
+          messageId="msg-host"
+          attachmentUrl="/im/v1/conversations/conv-1/resources/res-1"
+          canWrite
+          zh
+          expanded
+          draftAnchor={null}
+          queuedDrafts={[
+            { id: "q1", anchor: { kind: "lines", start: 3, end: 3 }, content: "Extract constant" },
+            { id: "q2", anchor: { kind: "lines", start: 2, end: 2 }, content: "Make baseMs injectable" },
+          ]}
+          onRemoveQueuedDraft={onRemoveDraft}
+          onClearDraftAnchor={vi.fn()}
+          onJumpToAnchor={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByTestId("artifact-annotation-item-batch-msg-1#0")).toBeTruthy();
+    expect(await screen.findByTestId("artifact-annotation-item-batch-msg-1#1")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("artifact-annotations-submit-all"));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: "conv-1",
+        content: "",
+        threadRootMessageId: "msg-host",
+        attachmentAnnotations: [
+          expect.objectContaining({ anchor: { kind: "lines", start: 3, end: 3 }, comment: "Extract constant" }),
+          expect.objectContaining({ anchor: { kind: "lines", start: 2, end: 2 }, comment: "Make baseMs injectable" }),
+        ],
+      }),
+    );
+    expect(onRemoveDraft).toHaveBeenCalledTimes(2);
   });
 });

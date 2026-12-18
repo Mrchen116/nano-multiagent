@@ -10,7 +10,7 @@ import { RelayDeliveryError } from '@nano/channels';
 import { chatDelivery, controlText, isOwnerDirectMessage, needsAttention } from './attention.js';
 import { SessionControls, sessionControl } from './session-controls.js';
 import { NodeStore } from './store.js';
-import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { argumentsObject, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
 
 interface RelayPort { readonly ready?:boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> }
@@ -594,7 +594,12 @@ export class SingleThread {
       // Some model adapters concatenate adjacent text parts without separators.
       content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${lines.join('\n')}\n\nCurrent message:\n` });
     }
-    if (input.message.attachment_annotation) {
+    if (input.message.attachment_annotations?.length) {
+      const scopeBlock = formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+        attachmentIdForUrl: url => refs.attachmentRef(binding.agentId, url),
+      });
+      content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${scopeBlock}\n` });
+    } else if (input.message.attachment_annotation) {
       const ann = input.message.attachment_annotation;
       const attId = refs.attachmentRef(binding.agentId, ann.attachment_url);
       const scopeBlock = formatAttachmentAnnotationForAgent(ann, { attachmentId: attId });

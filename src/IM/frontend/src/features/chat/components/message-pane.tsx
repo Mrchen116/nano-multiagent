@@ -3,6 +3,7 @@ import { randomUuid } from "../../../random-uuid";
 import { formatHM } from "../message-time";
 import { readingTimeline } from "../reading-timeline";
 import { MessageFrame, ReadTextMessage } from "./message-frame";
+import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
 import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
@@ -1866,6 +1867,17 @@ export function MessagePane({
                 const previous = rows[index - 1];
                 const repeatedTime = timeDividers.has(m.id) || (previous && previous.type !== "agent_config_changed"
                   && formatHM(previous.message.created_at) === formatHM(m.created_at));
+                const prevGroupable: GroupableMessage | null =
+                  previous && previous.type !== "agent_config_changed"
+                    ? previous.type === "text"
+                      ? { kind: "history", message: previous.message }
+                      : { kind: "live", message: previous.message }
+                    : null;
+                const currGroupable: GroupableMessage =
+                  item.type === "text"
+                    ? { kind: "history", message: item.message }
+                    : { kind: "live", message: item.message };
+                const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, timeDividers.has(m.id));
                 const thread = item.type === "message" ? item.message.thread : undefined;
                 const topic = topics.get(m.id);
                 const entry = (thread || topic) && <ThreadEntry rootId={m.id} thread={thread}
@@ -1882,7 +1894,7 @@ export function MessagePane({
                     )}
                     {item.type === "text" ? (
                       <ReadTextMessage message={item.message}
-                        conversationId={conversation.id} selfUserId={selfUserId} repeatedTime={repeatedTime}
+                        conversationId={conversation.id} selfUserId={selfUserId} repeatedTime={repeatedTime} grouped={grouped}
                         selected={openThreadId === m.id} showSender={isGroup || !!conversation.is_observer || !conversation.participants.length}>
                         {entry}
                       </ReadTextMessage>
@@ -1893,6 +1905,7 @@ export function MessagePane({
                         key={renderKey}
                         message={item.message}
                         repeatedTime={repeatedTime}
+                        grouped={grouped}
                         threadSelected={openThreadId === item.message.id}
                         historyProcess={historyProcess}
                         selfUserId={selfUserId}
@@ -2567,7 +2580,7 @@ function MessageReceipt({ receipts: cached, load }: {
 }
 
 function MessageBubble({
-  message, threadEntry, threadSelected, repeatedTime,
+  message, threadEntry, threadSelected, repeatedTime, grouped,
   historyProcess,
   selfUserId,
   workHref,
@@ -2595,6 +2608,7 @@ function MessageBubble({
   threadEntry?: React.ReactNode;
   threadSelected?: boolean;
   repeatedTime?: boolean;
+  grouped?: boolean;
   historyProcess?: MessagePaneProps["historyProcess"];
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
@@ -2694,7 +2708,7 @@ function MessageBubble({
   }
 
   return (
-    <MessageFrame message={message} self={isUser} avatar={avatar} selected={threadSelected} repeatedTime={repeatedTime}
+    <MessageFrame message={message} self={isUser} avatar={avatar} selected={threadSelected} repeatedTime={repeatedTime} grouped={grouped}
       receipt={isUser && !!message.receipts?.length && <MessageReceipt receipts={message.receipts}
         load={historyProcess && (signal => historyProcess.load(message.id, signal))} />}
       status={<MessageDeliveryStatus message={message} isUser={isUser} isAgent={isAgent} />}

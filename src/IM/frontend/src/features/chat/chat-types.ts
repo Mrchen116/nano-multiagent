@@ -11,6 +11,8 @@ import type {
   AgentFailureCategory,
   AgentHealthSummary,
   AttachmentAnnotationAnchor,
+  AttachmentAnnotationBatchItem,
+  AttachmentAnnotationBatchItemInput,
   AttachmentAnnotationInput,
   AttachmentAnnotationRef,
   ChatProcessSummary as WireProcessSummary,
@@ -21,6 +23,8 @@ export type {
   AgentFailureCategory,
   AgentHealthSummary,
   AttachmentAnnotationAnchor,
+  AttachmentAnnotationBatchItem,
+  AttachmentAnnotationBatchItemInput,
   AttachmentAnnotationInput,
   AttachmentAnnotationRef,
 };
@@ -243,8 +247,8 @@ export function classifyConversationKind(
 
 export type WsEvent =
   | { type: "agent.config.changed"; seq?: number; id: string; conversation_id: string; agent_id: string; before_message_id: string; applied_at: string }
-  | { type: "message.created"; client_idempotency_key?: string; reply_to?: ReplyReference; attachment_annotation?: AttachmentAnnotationRef; thread_root_message_id?: string; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments?: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking?: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: DeliveryStatus; created_at: string; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; credential_requests?: import("@nano/product-contracts").ChatCredentialRequest[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
-  | { type: "message.reconciled"; client_idempotency_key?: string; thread_root_message_id?: string; reply_to?: ReplyReference; attachment_annotation?: AttachmentAnnotationRef; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: Extract<DeliveryStatus, "completed" | "failed">; created_at: string; elapsed_ms: number | null; kernel_message_id: string | null; permission_requests?: PermissionRequest[]; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; credential_requests?: import("@nano/product-contracts").ChatCredentialRequest[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
+  | { type: "message.created"; client_idempotency_key?: string; reply_to?: ReplyReference; attachment_annotation?: AttachmentAnnotationRef; attachment_annotations?: AttachmentAnnotationBatchItem[]; thread_root_message_id?: string; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments?: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking?: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: DeliveryStatus; created_at: string; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; credential_requests?: import("@nano/product-contracts").ChatCredentialRequest[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
+  | { type: "message.reconciled"; client_idempotency_key?: string; thread_root_message_id?: string; reply_to?: ReplyReference; attachment_annotation?: AttachmentAnnotationRef; attachment_annotations?: AttachmentAnnotationBatchItem[]; interactive?: MessageInteractive; interaction_reply?: InteractionSnapshot; seq?: number; conversation_id: string; message_id: string; sender_user_id: string; sender_type: string; sender?: Actor | null; sender_display_name?: string | null; content: string; attachments: Attachment[]; task_cards?: TaskCardRef[]; tool_calls: ToolCall[]; thinking: ThinkingSegment[]; background_returns?: BackgroundReturn[]; reply_process?: ReplyProcessItem[]; token_usage: TokenUsage | null; delivery_status: Extract<DeliveryStatus, "completed" | "failed">; created_at: string; elapsed_ms: number | null; kernel_message_id: string | null; permission_requests?: PermissionRequest[]; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; credential_requests?: import("@nano/product-contracts").ChatCredentialRequest[]; system_notice?: SystemNotice | null; pa_agent_id?: string; delegation?: PersonalDelegation | null }
   | { type: "message.delta"; seq?: number; conversation_id: string; message_id: string; delta_text: string; offset?: number }
   | { type: "message.completed"; seq?: number; conversation_id: string; message_id: string; content: string; task_cards?: TaskCardRef[]; permission_requests?: PermissionRequest[]; event_source_proposals?: import("@nano/product-contracts").ChatEventSourceProposal[]; credential_requests?: import("@nano/product-contracts").ChatCredentialRequest[]; token_usage: TokenUsage | null; delivery_status?: Extract<DeliveryStatus, "completed" | "failed">; elapsed_ms?: number | null; kernel_message_id?: string | null }
   | { type: "message.discarded"; seq?: number; conversation_id: string; message_id: string; reason: string }
