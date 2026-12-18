@@ -91,7 +91,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     }, 40);
     return;
   }
-  if (mode === 'silent' || mode === 'late') return;
+  if (mode === 'silent' || mode === 'restore-silent' || mode === 'late') return;
   if (msg.type === 'user') {
     send({ type: 'result', subtype: 'success', result: text });
   } else if (method === 'turn/start') {

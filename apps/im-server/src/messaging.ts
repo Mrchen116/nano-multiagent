@@ -35,6 +35,8 @@ import {
   MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE,
   MAX_REPLY_QUOTED_TEXT_LENGTH,
   chatTaskCards,
+  findSticker,
+  formatStickerPreview,
   interactiveResponse,
   modelInteractiveContent,
   normalizeAttachmentUrlPath,
@@ -45,6 +47,7 @@ import {
   type AttachmentAnnotationInput,
   type AttachmentAnnotationRef,
   type ChatPublicationReceipt,
+  type MessageSticker,
   type TaskCardRef,
 } from '@nano/product-contracts';
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
@@ -386,7 +389,7 @@ export class Messaging {
     if (!visible.length) return [];
     const ids = JSON.stringify(visible.map(({c}) => c.id));
     const previews = new Map(all(this.db, `
-      SELECT c.id, m.content, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
+      SELECT c.id, m.content, m.sticker_json, m.system_notice_json, m.sender_type, m.sender_display_name, m.sender_source_id,
         u.display_name AS account_display_name, i.message_id AS card_id, i.preview_title,
         CASE WHEN i.message_id IS NOT NULL THEN json_extract(m.attachments_json, '$[0].file_name') END AS card_attachment_name,
         r.revision, ap.node_id,
@@ -419,7 +422,10 @@ export class Messaging {
     // before truncating so existing conversations also recover on refresh.
     const storedPreview = c.last_message_preview || lastMessage?.card_attachment_name || c.last_message_preview;
     const content = lastMessage?.content?.trim() ?? "";
-    const preview = content || storedPreview;
+    const lastSticker = lastMessage?.sticker_json
+      ? (() => { try { return JSON.parse(lastMessage.sticker_json) as MessageSticker; } catch { return null; } })()
+      : null;
+    const preview = content || (lastSticker ? formatStickerPreview(lastSticker, 'zh') : storedPreview);
     const senderName = c.type === "group" && !lastMessage?.system_notice_json
       && (lastMessage?.sender_type === "user" || lastMessage?.sender_type === "agent")
       ? lastMessage.sender_display_name?.trim() || lastMessage.sender_source_id || lastMessage.account_display_name?.trim() || null
@@ -467,11 +473,9 @@ export class Messaging {
       last_message_preview: preview,
       last_message_sender_name: senderName,
       last_message_card: !preview && lastMessage?.card_id ? {title: lastMessage.preview_title} : null,
-      last_message_system_notice: projectFailureNoticeForViewer(
-        this.db,
-        JSON.parse(lastMessage?.system_notice_json ?? "null"),
-        readerId,
-      ),
+      last_message_sticker: !content && lastSticker ? lastSticker : null,
+      // Conversation previews, including Personal Agent sources, only need the public summary.
+      last_message_system_notice: projectFailureNoticeForViewer(this.db, JSON.parse(lastMessage?.system_notice_json ?? "null")),
       run_state: lastMessage.running ? "running" : "idle",
       source_agent_id: c.config_agent_id ?? (agents.length === 1 ? agents[0]!.username.slice(6) : null),
       source_node_id: c.config_agent_id ? lastMessage.node_id : agents.length === 1 ? agents[0]!.node_id : null,
@@ -802,6 +806,7 @@ export class Messaging {
     return {message_id:source.id,sender:source.sender,content:source.content,
       ...(trimmedQuote ? {quoted_text:trimmedQuote} : {}),
       attachments:source.attachments,
+      ...(source.sticker ? {sticker:source.sticker} : {}),
       ...(source.interactive ? {interactive:modelInteractiveContent(source.interactive)} : {})};
   }
 
@@ -1129,7 +1134,22 @@ export class Messaging {
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
     if (attachments.length > MAX_MESSAGE_ATTACHMENTS) fail(400, "too many attachments");
-    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !b.attachment_annotations?.length)
+    const sticker = b.sticker ?? undefined;
+    if (sticker !== undefined) {
+      if (p.kind === 'gateway' || type !== 'user') fail(403, 'Only human messages may send stickers');
+      if (!findSticker(sticker.pack_id, sticker.sticker_id)) fail(422, 'invalid sticker');
+      if (
+        b.content?.trim() ||
+        attachments.length ||
+        b.interactive ||
+        b.task_cards?.length ||
+        b.attachment_annotation ||
+        b.attachment_annotations?.length
+      ) {
+        fail(422, 'sticker messages must not include text, attachments, or cards');
+      }
+    }
+    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !sticker && !b.attachment_annotations?.length)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
@@ -1155,7 +1175,7 @@ export class Messaging {
     // Freeze private background with its message; publish only after both are durable.
     const {m} = transaction(this.db, () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
-        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
       const relays = this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
@@ -1170,6 +1190,7 @@ export class Messaging {
   }
   private sendInteraction(p:SendPrincipal,id:string,b:MessageInput,rawKey:string|null):ChatMessage {
     if(p.kind==='gateway')fail(403,'Human viewer required');
+    if (b.sticker) fail(422, 'Sticker messages must not include text, attachments, or cards');
     if (b.attachments?.length) fail(422, 'Send attachments in a separate message');
     const key = rawKey ? `interaction:${p.id}:${String(rawKey)}` : null;
     const prepared = this.interactions.prepare(p, id, b, key);
@@ -1279,6 +1300,8 @@ export class Messaging {
       extra?: (agent: Row) => Row;
       deferDelivery?: boolean;
       requireAgentContent?: boolean;
+      failureBounceTargetAgentId?: string;
+      bounceSourceMessageId?: string;
     } = {},
   ): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
     const c = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id);
@@ -1299,12 +1322,19 @@ export class Messaging {
     const relays: Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] = [];
     const isTaskNotice = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'task_graph';
     const isFailureBounce = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'agent_processing_failed';
-    const failureBounceTarget = isFailureBounce && typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
-      ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+    const failureBounceTarget = isFailureBounce
+      ? (options.failureBounceTargetAgentId
+        ?? (typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
+          ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+          : null))
       : null;
     const failureBounceFailedAgent = isFailureBounce && typeof (m.system_notice as { agent_id?: unknown }).agent_id === 'string'
       ? String((m.system_notice as { agent_id: string }).agent_id)
       : null;
+    const bounceSourceId = isFailureBounce && options.bounceSourceMessageId ? options.bounceSourceMessageId : null;
+    const bounceSourceRow = bounceSourceId
+      ? one(this.db, 'SELECT id, thread_root_id FROM messages WHERE id=?', bounceSourceId)
+      : undefined;
     const members = this.members(c.id);
     const participants = members.map(u => this.actor(u));
     const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
@@ -1334,9 +1364,22 @@ export class Messaging {
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
-      const relayMessagePayload = isFailureBounce && m.system_notice && typeof m.system_notice === 'object'
-        ? { ...nodeMessage, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
-        : nodeMessage;
+      let relayMessagePayload = nodeMessage;
+      if (isFailureBounce && m.system_notice && typeof m.system_notice === 'object') {
+        const projectedNotice = projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>);
+        if (bounceSourceId) {
+          projectedNotice.source_message_id = bounceSourceId;
+          const { thread_root_message_id: _dropThreadRoot, ...baseNodeMessage } = nodeMessage;
+          relayMessagePayload = {
+            ...baseNodeMessage,
+            ...(bounceSourceRow?.thread_root_id ? { thread_root_message_id: String(bounceSourceRow.thread_root_id) } : {}),
+            system_notice: projectedNotice,
+          };
+        } else {
+          relayMessagePayload = { ...nodeMessage, system_notice: projectedNotice };
+        }
+      }
+      const threadMetadataSourceId = bounceSourceId ?? m.id;
       const payload = {lifecycle_revision:lifecycle(this.db,a.agent_id).revision,relay_task_id:id,idempotency_key:relayKey,conversation_id:c.id,agent_id:a.agent_id,
         message:relayMessagePayload,sender:m.sender,participants,metadata:{
           conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:participantAgentIds,
@@ -1344,7 +1387,7 @@ export class Messaging {
           ...(m.sender.type==='agent' ? {source_agent_id:m.sender.id,sender_display_name:m.sender.display_name} : {}),
           ...(m.reply_to?.sender.type==='agent' ? {reply_to_agent_id:m.reply_to.sender.id} : {}),
           ...this.deliveryFacts(a.agent_id,m),
-          ...threadRelayMetadata(this.db, m.id, a.agent_id),
+          ...threadRelayMetadata(this.db, threadMetadataSourceId, a.agent_id),
           ...(isFailureBounce ? { addressed_to_agent: true, failure_bounce: true } : {}),
           ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice && !isFailureBounce ? {addressed_to_agent:true} : {}),
           config_profile_version:a.profile_version,node_epoch:one(this.db,"SELECT node_epoch FROM node_binding_state WHERE node_id=?",a.node_id)?.node_epoch ?? 0,
@@ -1800,9 +1843,10 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const directory = mentionDirectory(db, user.id, hits);
     const messages = hits.map(({row, message, chat}) => {
       const readable = readableMentions(message.content, chat.participants, directory);
+      const stickerLabel = !readable && message.sticker ? formatStickerPreview(message.sticker, 'zh') : '';
       const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
         ? String(row.interactive_search_text)
-        : readable;
+        : (readable || stickerLabel);
       const hit = findSnippetMatch(content, highlightTerms);
       const position = hit ? hit.index : 0;
       const hitLength = hit ? hit.length : term.length;

@@ -64,3 +64,17 @@ it('detects missing, extra and wrong-method registrations from actual Rust sourc
     rmSync(temp, {recursive:true, force:true});
   }
 });
+
+it('checks preview bytes without consuming the body or treating JSON as a file', async () => {
+  const { response } = desktopRequest('attachmentPreview', {
+    context_epoch: 1, download_id: 'receipt', path: '/im/v1/conversations/c/attachments/a', kind: 'text',
+  });
+  const headers = {'content-type':'application/octet-stream', 'x-crewden-file-size':'4'};
+  const local = new Response('data', {headers});
+  expect(response.parse(local)).toBe(local);
+  expect(local.bodyUsed).toBe(false);
+  expect(await local.text()).toBe('data');
+  expect(response.safeParse(Response.json({ok:true})).success).toBe(false);
+  expect(response.safeParse(new Response('data', {headers:{...headers,'x-crewden-file-size':'NaN'}})).success).toBe(false);
+  expect(response.safeParse(new Response('data', {headers, status:206})).success).toBe(false);
+});

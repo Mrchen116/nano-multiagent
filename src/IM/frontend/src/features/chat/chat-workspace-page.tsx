@@ -20,7 +20,8 @@ import {
 import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
 import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
@@ -466,7 +467,7 @@ export function ChatWorkspacePage() {
   const [distillError, setDistillError] = useState<string | null>(null);
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillSubmitting, setDistillSubmitting] = useState(false);
-  const [draftSeed, setDraftSeed] = useState<{ id: string; conversationId: string; text: string; replace?: boolean; focusOnly?: boolean } | null>(null);
+  const [draftSeed, setDraftSeed] = useState<{ id: string; conversationId: string; text: string; focusOnly?: boolean } | null>(null);
   const [groupIdentityAnchor, setGroupIdentityAnchor] = useState<IdentityCardAnchor | null>(null);
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
@@ -751,12 +752,25 @@ export function ChatWorkspacePage() {
           p.type === "agent"
             ? publicAgents.find(a => a.agent_id === p.id)
             : visibleHumansById.get(uid);
+        const owned =
+          p.type === "agent" && !contact
+            ? agentsQuery.data?.find(a => a.agent_id === p.id)
+            : undefined;
         const username = p.type === "user" ? contact?.username ?? null : null;
+        const agentNodeStatus: "online" | "offline" | "degraded" =
+          contact?.status
+          ?? (owned?.node_status === "online" || owned?.node_status === "degraded" ? owned.node_status : "offline");
         const subtitle =
           p.type === "agent"
             ? contact
               ? formatAgentOwnershipSubtitle(contact, selfUserId, t)
-              : t("chat.identityCard.agentRole")
+              : owned
+                ? formatAgentOwnershipSubtitle(
+                    { role: p.role, owner_user_id: selfUserId ?? undefined },
+                    selfUserId,
+                    t,
+                  )
+                : t("chat.identityCard.agentRole")
             : username
               ? `@${username}`
               : t("chat.contacts.person");
@@ -769,12 +783,19 @@ export function ChatWorkspacePage() {
           username,
           subtitle,
           initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
-          status: p.type === "agent" ? contact?.status ?? "offline" : ("online" as const),
+          status: p.type === "agent" ? agentNodeStatus : ("online" as const),
           ...(p.type === "agent"
             ? {
                 displayStatus: contact
                   ? resolveContactStatus(contact, { is_deleted: p.is_deleted })
-                  : resolveAgentStatus({ node_status: null, health: null, is_deleted: p.is_deleted }),
+                  : resolveAgentStatus({
+                      node_status: owned?.node_status ?? null,
+                      health: owned?.health ?? null,
+                      lifecycle_disabled: owned?.lifecycle_disabled,
+                      lifecycle_stopping: owned?.lifecycle_stopping,
+                      runtime_unavailable: owned?.runtime_unavailable,
+                      is_deleted: p.is_deleted,
+                    }),
               }
             : {}),
         };
@@ -792,7 +813,7 @@ export function ChatWorkspacePage() {
       }
       return item;
     });
-  }, [displayConversation, publicAgents, visibleHumansById, selfUserId, t]);
+  }, [displayConversation, publicAgents, agentsQuery.data, visibleHumansById, selfUserId, t]);
 
   const slashCandidatesQuery = useQuery({
     enabled: Boolean(isOnlineAuth && activeConversation),
@@ -2189,17 +2210,43 @@ export function ChatWorkspacePage() {
     navigate(`/chat/${chat.id}`);
   }, [navigate, queryClient]);
 
+  const composeRequest = useRef(0);
+  const [replacement, setReplacement] = useState<{ title: string; resolve: (confirmed: boolean) => void } | null>(null);
+  // The action belongs to the account and screen where it was requested.
+  useLayoutEffect(() => {
+    setReplacement(null);
+    return () => { ++composeRequest.current; };
+  }, [selfUserId, location.key]);
+  useEffect(() => () => replacement?.resolve(false), [replacement]);
+
   async function handleComposeMessage(target: string, text: string) {
-    const account = selfUserId;
-    const destination = await getConversation(target);
-    if (useAuthStore.getState().user?.id !== account) return;
-    if (destination.can_write !== true || destination.dissolved_at || destination.external_source) throw new Error(t('pa.composeUnavailable'));
-    const existing = composerStoreFor(account).get(target);
-    const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
-    if (hasConflict && !window.confirm(t('pa.replaceDraft'))) return;
-    const focusOnly = existing?.draft === text && !hasConflict;
-    if (!focusOnly) writeComposerSnapshot(composerStoreFor(account), target, {...EMPTY_COMPOSER_SNAPSHOT,draft:text,revision:randomUuid()});
-    setDraftSeed({id:randomUuid(),conversationId:target,text,replace:true,focusOnly});
+    const request = ++composeRequest.current;
+    const current = () => request === composeRequest.current && useAuthStore.getState().user?.id === selfUserId
+      && composerStoreFor(selfUserId) === composerStore;
+    async function writableDestination() {
+      const destination = await getConversation(target);
+      if (destination.can_write !== true || destination.dissolved_at || destination.external_source) {
+        throw new Error(t('pa.composeUnavailable'));
+      }
+      return destination;
+    }
+    const destination = await writableDestination();
+    if (!current()) return;
+    const existing = composerStore.get(target);
+    const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.replyTo
+      || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
+    if (hasConflict) {
+      const confirmed = await new Promise<boolean>(resolve => setReplacement({ title: destination.title || target, resolve }));
+      if (!confirmed || !current()) return;
+      await writableDestination();
+      if (!current()) return;
+      if (composerStore.get(target) !== existing) throw new Error(t('pa.draftChanged'));
+    }
+    if (hasConflict || existing?.draft !== text) {
+      writeComposerSnapshot(composerStore, target, { ...EMPTY_COMPOSER_SNAPSHOT, draft: text, revision: randomUuid() });
+    }
+    // Write once. A delayed pane mount must not replay the replacement over a newer edit.
+    setDraftSeed({ id: randomUuid(), conversationId: target, text, focusOnly: true });
     navigate(`/chat/${encodeURIComponent(target)}`);
   }
 
@@ -2615,6 +2662,24 @@ export function ChatWorkspacePage() {
             onNewChat={() => setShowNewChat(true)} />
         ) : null;
       })()}
+      {replacement && (
+        <Dialog.Root open onOpenChange={open => { if (!open) setReplacement(null); }}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="pa-dialog-overlay" />
+            <Dialog.Content className="pa-dialog">
+              <Dialog.Title>{t('pa.replaceDraft')}</Dialog.Title>
+              <Dialog.Description>{t('pa.replaceDraftDetail', { title: replacement.title })}</Dialog.Description>
+              <footer>
+                <Dialog.Close type="button" className="pa-secondary">{t('common.cancel')}</Dialog.Close>
+                <button type="button" className="im-btn im-btn-primary" onClick={() => {
+                  replacement.resolve(true);
+                  setReplacement(null);
+                }}>{t('pa.replaceDraftAction')}</button>
+              </footer>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
       {!showFirstUseWelcome && showDetail && displayConversation && (
         <ArtifactPanel

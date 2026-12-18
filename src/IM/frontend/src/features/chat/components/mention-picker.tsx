@@ -186,7 +186,9 @@ export function MentionPicker({
           <Avatar id={c.user_id} size={26} status={c.agent_id && c.displayStatus ? avatarDotForStatus(c.displayStatus) : null} />
           <span className="chat-mention-picker-name">{c.display_name}</span>
           {c.agent_id && c.displayStatus && c.displayStatus !== "online" && (
-            <span className="im-agent-lifecycle-badge">{agentStatusLabel(c.displayStatus, zh)}</span>
+            <span className={`im-agent-lifecycle-badge${c.displayStatus === "degraded" ? " warning" : ""}`}>
+              {agentStatusLabel(c.displayStatus, zh)}
+            </span>
           )}
           <span className="chat-mention-picker-handle">
             {c.subtitle ?? (c.username ? `@${c.username}` : `@${c.user_id}`)}

@@ -164,4 +164,61 @@ struct ChatIdentityCardTests {
         #expect(nav.activityAction(for: msg, contact: enabled) != nil)
         #expect(nav.activityAction(for: msg, contact: disabled) == nil)
     }
+
+    @Test func mentionCandidateStatusBadgeShowsWarmPillForDegradedNeutralForNonOnlineAndTracksRealtimeRecovery() {
+        let previousLocale = UserDefaults.standard.string(forKey: "nano.locale")
+        UserDefaults.standard.set("zh", forKey: "nano.locale")
+        defer {
+            if let previousLocale {
+                UserDefaults.standard.set(previousLocale, forKey: "nano.locale")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "nano.locale")
+            }
+        }
+
+        let agentActor = ActorRef(type: "agent", id: "ops-bot", display_name: "Ops Bot", user_id: "u-ops")
+        let humanActor = ActorRef(type: "user", id: "u-lin", display_name: "Lin Xia", user_id: "u-lin")
+
+        let online = Contact(user_id: "u-ops", kind: "agent", display_name: "Ops Bot", agent_id: "ops-bot", status: "online", health: AgentHealthSummary(state: "healthy"))
+        #expect(ChatIdentityPresentation.mentionCandidateStatusBadge(actor: agentActor, contact: online) == nil)
+        #expect(ChatIdentityPresentation.mentionCandidateStatusBadge(actor: humanActor, contact: online) == nil)
+
+        // Realtime transition online -> degraded surfaces warm pill with orange dot and "异常" label
+        let degraded = online.applyingStatusEvent([
+            "agent_id": .string("ops-bot"),
+            "status": .string("online"),
+            "health": .object(["state": .string("degraded"), "failure_category": .string("model_unavailable")]),
+        ])
+        let degradedBadge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: agentActor, contact: degraded)
+        #expect(degradedBadge?.text == "异常")
+        #expect(degradedBadge?.tone == .warm)
+        #expect(degradedBadge?.dot != nil)
+
+        // Offline / stopping / disabled render neutral pills without extra pill dot
+        let offline = Contact(user_id: "u-ops", kind: "agent", display_name: "Ops Bot", agent_id: "ops-bot", status: "offline")
+        let offlineBadge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: agentActor, contact: offline)
+        #expect(offlineBadge?.text == "离线")
+        #expect(offlineBadge?.tone == .neutral)
+        #expect(offlineBadge?.dot == nil)
+
+        let stopping = Contact(user_id: "u-ops", kind: "agent", display_name: "Ops Bot", agent_id: "ops-bot", status: "online", lifecycle_stopping: true)
+        let stoppingBadge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: agentActor, contact: stopping)
+        #expect(stoppingBadge?.text == "正在停用")
+        #expect(stoppingBadge?.tone == .neutral)
+        #expect(stoppingBadge?.dot == nil)
+
+        let disabled = Contact(user_id: "u-ops", kind: "agent", display_name: "Ops Bot", agent_id: "ops-bot", status: "online", lifecycle_disabled: true)
+        let disabledBadge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: agentActor, contact: disabled)
+        #expect(disabledBadge?.text == "已停用")
+        #expect(disabledBadge?.tone == .neutral)
+        #expect(disabledBadge?.dot == nil)
+
+        // Realtime recovery degraded -> healthy clears the pill
+        let recovered = degraded.applyingStatusEvent([
+            "agent_id": .string("ops-bot"),
+            "status": .string("online"),
+            "health": .object(["state": .string("healthy")]),
+        ])
+        #expect(ChatIdentityPresentation.mentionCandidateStatusBadge(actor: agentActor, contact: recovered) == nil)
+    }
 }

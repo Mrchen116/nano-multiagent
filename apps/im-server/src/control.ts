@@ -5,7 +5,7 @@ import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
+import {canonicalAgentConfiguration, normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
 import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
@@ -20,6 +20,7 @@ import {storedConfigurationCandidate, type ConfigurationCandidate} from './confi
 export interface ConfigurationDependencies {
   db: DatabaseSync;
   request: ConfigurationRequest;
+  readLiveConfig?(nodeId: string, agentId: string): Promise<AgentConfigurationFields | null>;
   deliverLifecycle(agentId: string): void;
   observeCommitted?(agentId:string, created:boolean,at:string):void;
   captureContacts?(agentId: string): () => void;
@@ -273,6 +274,205 @@ export function fromProfile(p: AgentProfileRecord): Omit<AgentProfileView, 'node
   candidate.heartbeat_json = heartbeat(candidate.heartbeat_json);
   return candidate;
 }
+
+export interface NodeConvergenceResult {
+  changed: boolean;
+  profile: AgentProfileRecord;
+  scopeEffects?: ScopeTransitionEffects;
+}
+
+function syncMirroredIdentityAndTitleProjectionsInTx(
+  db: DatabaseSync,
+  params: {
+    agentId: string;
+    ownerId: string;
+    previousDisplayName?: string | null;
+    nextDisplayName: string;
+    collaborationScope: string;
+    syncDisplayName: boolean;
+    syncScope: boolean;
+  },
+): void {
+  const { agentId, ownerId, previousDisplayName, nextDisplayName, collaborationScope, syncDisplayName, syncScope } = params;
+  if (syncDisplayName) {
+    db.prepare('UPDATE users SET display_name=? WHERE username=?').run(nextDisplayName, `agent:${agentId}`);
+    db.prepare('UPDATE personal_agent_bindings SET display_name=? WHERE agent_id=? AND owner_id=?').run(nextDisplayName, agentId, ownerId);
+    db.prepare('UPDATE conversations SET title=? WHERE title_is_custom=0 AND id IN (SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?)').run(nextDisplayName, agentId, ownerId);
+    for (const prevName of new Set([agentId, previousDisplayName].filter((v): v is string => typeof v === 'string' && v.length > 0 && v !== nextDisplayName))) {
+      const oldLead = `${prevName} · `;
+      for (const row of db.prepare('SELECT id, title FROM conversations WHERE title_is_custom=0 AND external_source IS NOT NULL AND config_agent_id=? AND owner_id=?').all(agentId, ownerId) as { id: string; title: string }[]) {
+        if (typeof row.title === 'string' && row.title.startsWith(oldLead)) {
+          db.prepare('UPDATE conversations SET title=? WHERE id=?').run(`${nextDisplayName} · ${row.title.slice(oldLead.length)}`, row.id);
+        }
+      }
+    }
+  }
+  if (syncScope) {
+    const paScope = collaborationScope === 'owner_only' ? 'owner_only' : 'team';
+    db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) SELECT binding_id,? FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?').run(paScope, agentId, ownerId);
+  }
+}
+
+/** Converge IM's agent_profiles mirror toward the node's authoritative local configuration.
+ *
+ * Args:
+ *   db: Center business database.
+ *   profile: Existing durable agent profile row in IM.
+ *   incoming: Authoritative non-secret configuration fields reported by the owning node.
+ *   options: Transaction nesting and collaboration-scope notification hooks.
+ * Returns:
+ *   Convergence outcome carrying the latest durable profile and any collaboration-scope
+ *   transition effects when the canonical fingerprint actually changed.
+ * Notes:
+ *   Never overwrites an active config operation (`pending`, `gateway_applied`, `compensating`),
+ *   a `registration_seed` create in flight, a deleting agent, immutable `work_mode`, or
+ *   IM-owned authority fields (`owner_id`, `space_id`, `node_id`, `description`, `avatar_variant`,
+ *   `workspace_is_default`, `personal_agent_bindings`). Omitted keys in `incoming` retain
+ *   existing mirrored values.
+ */
+export function convergeAgentProfileFromNode(
+  db: DatabaseSync,
+  profile: AgentProfileRecord,
+  incoming: Record<string, unknown>,
+  options?: {
+    inTransaction?: boolean;
+    queueTaskNotice?: (message: ChatMessage) => void;
+  },
+): NodeConvergenceResult {
+  if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+    return { changed: false, profile };
+  }
+  if (typeof incoming.agent_id === 'string' && incoming.agent_id.trim() && incoming.agent_id.trim() !== profile.agent_id) {
+    return { changed: false, profile };
+  }
+  const hasBlockingState = (target: AgentProfileRecord): boolean => {
+    if (target.registration_seed || target.pending_create_operation_id != null) return true;
+    if (
+      db.prepare("SELECT 1 FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied','compensating') LIMIT 1").get(target.agent_id)
+    ) {
+      return true;
+    }
+    if (db.prepare('SELECT 1 FROM agent_deletions WHERE agent_id=? LIMIT 1').get(target.agent_id)) {
+      return true;
+    }
+    return false;
+  };
+  if (hasBlockingState(profile)) return { changed: false, profile };
+
+  const previous = fromProfile(profile);
+  const merged: Record<string, unknown> = { ...previous };
+  for (const key of gatewayKeys) {
+    if (key === 'agent_id' || key === 'work_mode') continue;
+    if (!(key in incoming) || incoming[key] === undefined) continue;
+    if (key === 'workspace_root') {
+      const ws = optionalText(incoming.workspace_root);
+      if (ws) merged.workspace_root = ws;
+      continue;
+    }
+    if (key === 'display_name') {
+      const name = optionalText(incoming.display_name);
+      if (name) merged.display_name = name;
+      continue;
+    }
+    if (key === 'execution_mode') {
+      if (profile.work_mode === 'global' && (incoming.execution_mode === 'native' || incoming.execution_mode === 'super')) {
+        merged.execution_mode = incoming.execution_mode;
+      }
+      continue;
+    }
+    if (key === 'worker_policy') {
+      if (profile.work_mode === 'global') merged.worker_policy = incoming.worker_policy;
+      continue;
+    }
+    if (key === 'collaboration_scope') {
+      if (isPersonalAgent(db, profile.agent_id) && incoming.collaboration_scope === 'project') continue;
+      merged.collaboration_scope = incoming.collaboration_scope;
+      continue;
+    }
+    merged[key] = incoming[key];
+  }
+
+  let converged: ReturnType<typeof canonicalAgentConfiguration>;
+  try {
+    converged = canonicalAgentConfiguration({
+      ...merged,
+      agent_id: profile.agent_id,
+      work_mode: profile.work_mode,
+    });
+  } catch {
+    return { changed: false, profile };
+  }
+
+  if (candidateFingerprint(previous) === candidateFingerprint(converged)) {
+    return { changed: false, profile };
+  }
+
+  let scopeEffects: ScopeTransitionEffects | undefined;
+  let updated = false;
+  const applyUpdate = () => {
+    const fresh = readAgentProfile(db, profile.agent_id);
+    if (!fresh || fresh.profile_version !== profile.profile_version || hasBlockingState(fresh)) return;
+    const scopeChanged = (fresh.collaboration_scope ?? 'team') !== converged.collaboration_scope;
+    const beforeTaskAccess = scopeChanged ? captureTaskContextAccess(db, { agentIds: [profile.agent_id] }) : undefined;
+    const result = db
+      .prepare(
+        'UPDATE agent_profiles SET display_name=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,collaboration_scope=?,default_model=?,model_fallbacks_json=?,reasoning_effort=?,approval_mode=?,workspace_root=?,features_json=?,heartbeat_json=?,worker_policy_json=?,main_runtime=?,execution_mode=?,profile_version=profile_version+1,updated_at=? WHERE agent_id=? AND profile_version=?',
+      )
+      .run(
+        converged.display_name || profile.agent_id,
+        JSON.stringify(converged.skills ?? []),
+        converged.skills_selection_mode ?? 'explicit_denylist',
+        JSON.stringify(converged.tool_allowlist),
+        converged.collaboration_scope,
+        converged.default_model,
+        JSON.stringify(converged.model_fallbacks),
+        converged.reasoning_effort,
+        converged.approval_mode,
+        converged.workspace_root,
+        JSON.stringify(converged.features),
+        converged.heartbeat_json,
+        converged.worker_policy ? JSON.stringify(converged.worker_policy) : null,
+        converged.main_runtime,
+        converged.execution_mode ?? 'super',
+        now(),
+        profile.agent_id,
+        fresh.profile_version,
+      );
+    if (!result.changes) return;
+    updated = true;
+    const nextDisplayName = converged.display_name || profile.agent_id;
+    syncMirroredIdentityAndTitleProjectionsInTx(db, {
+      agentId: profile.agent_id,
+      ownerId: fresh.owner_id,
+      previousDisplayName: fresh.display_name,
+      nextDisplayName,
+      collaborationScope: converged.collaboration_scope,
+      syncDisplayName: nextDisplayName !== fresh.display_name,
+      syncScope: scopeChanged,
+    });
+    if (scopeChanged) {
+      const actorUserId = ownerAccount(db, fresh.owner_id)?.id ?? fresh.owner_id;
+      scopeEffects = applyCollaborationScopeTransitionInTx(
+        db,
+        profile.agent_id,
+        fresh.collaboration_scope,
+        converged.collaboration_scope,
+        actorUserId,
+        beforeTaskAccess,
+        options?.queueTaskNotice,
+      );
+    }
+  };
+
+  if (options?.inTransaction) applyUpdate();
+  else transaction(db, applyUpdate);
+
+  return {
+    changed: updated,
+    profile: readAgentProfile(db, profile.agent_id) ?? profile,
+    ...(scopeEffects ? { scopeEffects } : {}),
+  };
+}
 function pending(): never {
   fail(503, {
     code: "config_apply_pending",
@@ -280,7 +480,9 @@ function pending(): never {
   });
 }
 const safeRejections = new Set([
-  'runtime_verification_failed', 'runtime_verification_expired', 'agent_busy',
+  'runtime_verification_failed', 'runtime_verification_expired', 'agent_busy', 'agent_disabled', 'recovery_failed',
+  'upstream_server_error', 'access_denied', 'endpoint_not_found', 'invalid_request',
+  'connection_failed', 'network_unreachable', 'auth_failed', 'quota_or_rate_limited', 'model_not_found', 'empty_response', 'verification_timeout',
   'role_conflict', 'role_unavailable', 'role_too_long',
   'unsupported_for_main_runtime', 'cli_runtime_unready',
   'capability_in_use', 'invalid_capability_dependencies', 'capability_unavailable', 'capability_usage_unavailable',
@@ -426,6 +628,28 @@ export class ConfigOperations {
           "UPDATE agent_config_operations SET status='rejected',gateway_result_json=?,error_code=?,error_message=?,updated_at=? WHERE operation_id=?",
         )
         .run(JSON.stringify(result), code, result.message ?? null, now(), op.operation_id);
+      if (code === 'operation_conflict' && op.operation_kind === 'apply' && this.dependencies.readLiveConfig) {
+        // Best-effort mirror refresh after a rejected conflict so refreshing Settings
+        // surfaces the node's authoritative config instead of repeating 409.
+        try {
+          const live = await this.dependencies.readLiveConfig(op.node_id, op.agent_id);
+          const currentProfile = live ? readAgentProfile(this.dependencies.db, op.agent_id, op.owner_id) : undefined;
+          if (live && currentProfile) {
+            const publishContacts = this.dependencies.captureContacts?.(op.agent_id);
+            const converged = convergeAgentProfileFromNode(this.dependencies.db, currentProfile, live as Record<string, unknown>, {
+              queueTaskNotice: this.dependencies.queueTaskNotice,
+            });
+            if (converged.changed) {
+              publishContacts?.();
+              if (converged.scopeEffects) {
+                this.dependencies.publishScopeTransition?.(op.agent_id, op.operation_id, converged.scopeEffects);
+              }
+            }
+          }
+        } catch {
+          // Never mask the authoritative 409 conflict rejection if live convergence fails.
+        }
+      }
       fail(
         code === 'catalog_timeout' ? 504
           : (code === 'catalog_busy' || code === 'capability_usage_unavailable') ? 503
@@ -632,27 +856,19 @@ export class ConfigOperations {
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",
       ).run(chatId("u_"), `agent:${op.agent_id}`, c.display_name || op.agent_id, op.owner_id, now());
-      db.prepare("UPDATE users SET display_name=? WHERE username=?").run(
-        c.display_name || op.agent_id,
-        `agent:${op.agent_id}`,
-      );
       if (op.operation_kind!=='restore') storeSignatureChoice(db,c,op.owner_id,op.operation_kind==='create');
       // Appearance is center-owned metadata, never sent to the execution runtime.
       if (c.avatar_variant !== undefined) db.prepare('UPDATE agent_profiles SET avatar_variant=? WHERE agent_id=?').run(c.avatar_variant, op.agent_id);
       // All configuration entry points and delayed recovery commit the same PA identity.
-      const nextDisplayName = c.display_name || op.agent_id;
-      db.prepare("UPDATE personal_agent_bindings SET display_name=? WHERE agent_id=? AND owner_id=?").run(nextDisplayName, op.agent_id, op.owner_id);
-      const paScope = c.collaboration_scope === "owner_only" ? "owner_only" : "team";
-      db.prepare("INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) SELECT binding_id,? FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?").run(paScope, op.agent_id, op.owner_id);
-      db.prepare("UPDATE conversations SET title=? WHERE title_is_custom=0 AND id IN (SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?)").run(nextDisplayName, op.agent_id, op.owner_id);
-      for (const prevName of new Set([op.agent_id, existing?.display_name].filter((v): v is string => typeof v === 'string' && v.length > 0 && v !== nextDisplayName))) {
-        const oldLead = `${prevName} · `;
-        for (const row of db.prepare("SELECT id, title FROM conversations WHERE title_is_custom=0 AND external_source IS NOT NULL AND config_agent_id=? AND owner_id=?").all(op.agent_id, op.owner_id) as { id: string; title: string }[]) {
-          if (typeof row.title === 'string' && row.title.startsWith(oldLead)) {
-            db.prepare("UPDATE conversations SET title=? WHERE id=?").run(`${nextDisplayName} · ${row.title.slice(oldLead.length)}`, row.id);
-          }
-        }
-      }
+      syncMirroredIdentityAndTitleProjectionsInTx(db, {
+        agentId: op.agent_id,
+        ownerId: op.owner_id,
+        previousDisplayName: existing?.display_name,
+        nextDisplayName: c.display_name || op.agent_id,
+        collaborationScope: c.collaboration_scope ?? "team",
+        syncDisplayName: true,
+        syncScope: true,
+      });
       markCommitted();
     });
     publishContacts?.();

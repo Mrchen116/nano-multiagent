@@ -49,6 +49,25 @@ enum ChatIdentityPresentation {
         }
     }
 
+    /// Visual pill descriptor for a non-online Agent candidate in `@` mention pickers.
+    struct MentionCandidateStatusBadge {
+        let text: String
+        let tone: CrewdenIconTone
+        let dot: Color?
+    }
+
+    /// Returns a status pill descriptor for any non-`.online` Agent candidate (including `.degraded`), or `nil` for humans / `.online` Agents.
+    static func mentionCandidateStatusBadge(actor: ActorRef, contact: Contact?) -> MentionCandidateStatusBadge? {
+        guard actor.type == "agent", let status = contact?.displayStatus, status != .online else {
+            return nil
+        }
+        return MentionCandidateStatusBadge(
+            text: agentDisplayStatusLabel(status),
+            tone: agentDisplayStatusTone(status),
+            dot: status == .degraded ? agentDisplayStatusDotColor(status) : nil
+        )
+    }
+
     /// Secondary subtitle for a group @ mention candidate row (human `@username` or Agent ownership/role).
     static func mentionCandidateSubtitle(actor: ActorRef, contact: Contact?, user: AuthUser) -> String {
         if actor.type == "agent" {

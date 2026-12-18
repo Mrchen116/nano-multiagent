@@ -116,6 +116,7 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var unread_thread_count: Int? = nil
     var last_message_preview: String?
     var last_message_sender_name: String?
+    var last_message_sticker: MessageSticker? = nil
     var last_message_card: ChatCardPreview?
     var last_message_system_notice: ChatPreviewNotice?
     var last_message_at: String?
@@ -298,12 +299,20 @@ struct ChatReply: Codable, Sendable, Equatable {
     let content: String
     let attachments: [ChatAttachment]
     var quoted_text: String? = nil
+    var sticker: MessageSticker? = nil
 
     func preview(participants: [ActorRef]) -> String {
         let excerpt = quoted_text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !excerpt.isEmpty { return ChatText.display(String(excerpt.prefix(180)), participants: participants) }
+        if let sticker {
+            return DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+        }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { return ChatText.display(String(text.prefix(180)), participants: participants) }
+        if !text.isEmpty {
+            return DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(
+                ChatText.display(String(text.prefix(180)), participants: participants)
+            )
+        }
         let names = attachments.map { file in
             file.file_name ?? (
                 file.isRenderableRasterImage
@@ -341,6 +350,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var sender_user_id: String
     var sender_type: String
     var content: String
+    var sticker: MessageSticker? = nil
     var attachments: [ChatAttachment]
     var delivery_status: String
     var created_at: String
@@ -363,7 +373,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
 
     var availableReply: ChatReply? {
         guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
-        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
+        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments, sticker: sticker)
     }
 
     func availableReply(quotedText: String?) -> ChatReply? {
@@ -509,6 +519,7 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
+    var sticker: MessageSticker? = nil
     /// Pre-computed single-pass wire content (preserving `@` inside task titles across deferred photo uploads).
     var wireContent: String? = nil
     var attachments: [ChatAttachment]
@@ -569,6 +580,7 @@ struct OptimisticMessage: Identifiable, Sendable {
             sender_user_id: selfUser.id,
             sender_type: "user",
             content: draft.content,
+            sticker: draft.sticker,
             attachments: draft.attachments,
             delivery_status: state.isFailed ? "failed" : "pending",
             created_at: draft.createdAt ?? ISO8601DateFormatter().string(from: startedAt),

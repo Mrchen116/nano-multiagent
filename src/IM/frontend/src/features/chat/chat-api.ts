@@ -220,6 +220,7 @@ export interface CreateMessageRequest {
   idempotencyKey?: string;
   conversationId: string;
   content: string;
+  sticker?: import("./chat-types").MessageSticker;
   attachments?: Attachment[];
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -248,6 +249,7 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
   const body = {
     sender: { type: "user" as const, id: self.id },
     content: req.content,
+    ...(req.sticker ? { sticker: req.sticker } : {}),
     ...(req.replyToMessageId ? {reply_to_message_id:req.replyToMessageId} : {}),
     ...(req.replyQuotedText ? {reply_quoted_text:req.replyQuotedText} : {}),
     ...(req.attachmentAnnotation ? {attachment_annotation:req.attachmentAnnotation} : {}),

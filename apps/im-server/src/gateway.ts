@@ -3,16 +3,20 @@ import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
-import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';
+import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, publishCollaborationScopeTransitionEffects, reconcileMessageDeliveryStatus, type ScopeTransitionEffects } from './collaboration.js';
+import { convergeAgentProfileFromNode } from './control.js';
+import { readAgentProfile } from './configuration-records.js';
 import {
   desensitizedFailureNoticeContent,
+  isRelayAddressedToAgent,
   isViewerAgentOwner,
   projectAgentHealthForViewer,
   projectFailureNoticeForViewer,
   recordBounceIfAllowed,
+  shouldAdvanceCoalescedAnchor,
   upsertAgentHealth,
 } from './agent-health.js';
-import { classifyAgentFailure, sanitizeFailureDetail, type AgentFailureCategory } from '@nano/product-contracts';
+import { classifyAgentFailure, type AgentFailureCategory } from '@nano/product-contracts';
 import {registerWorkRedactions} from './work-sync.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { NodeRpc } from './node-rpc.js';
@@ -601,6 +605,7 @@ export class Gateway {
     this.ctx.updates?.register(c, p.release);
     const publishContacts = captureContactChanges(this.ctx, {nodeId:c.node_id});
     let withdrawals:ChatMessage[]=[];
+    const scopeTransitions: Array<{ agentId: string; operationId: string; effects: ScopeTransitionEffects }> = [];
     transaction(db,()=>{
     const before=captureTaskContextAccess(db,{agentIds:all(db,'SELECT agent_id FROM agent_profiles WHERE node_id=?',c.node_id).map(profile=>profile.agent_id)});
     db.prepare(`UPDATE agent_profiles SET is_stale=1,staled_at=? WHERE node_id=? AND NOT EXISTS (
@@ -609,9 +614,12 @@ export class Gateway {
       c.node_id,
     );
     for (const id of p.agents) {
-      const existed = one(db, "SELECT 1 FROM agent_profiles WHERE agent_id=?", id);
+      const existed = readAgentProfile(db, id);
+      const hasConfigPayload = Boolean(p.agent_configurations?.[id]);
+      const workMode = p.agent_work_modes?.[id]
+        ?? (p.agent_configurations?.[id]?.work_mode === "global" ? "global" : "single_thread");
       db.prepare(
-        `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,skills_json,skills_selection_mode,tool_allowlist_json,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET is_stale=0,staled_at=NULL,workspace_root=COALESCE(excluded.workspace_root,workspace_root),updated_at=excluded.updated_at`,
+        `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,skills_json,skills_selection_mode,tool_allowlist_json,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET is_stale=0,staled_at=NULL,workspace_root=CASE WHEN ? THEN workspace_root ELSE COALESCE(excluded.workspace_root,workspace_root) END,updated_at=excluded.updated_at`,
       ).run(
         id,
         c.owner_id,
@@ -620,20 +628,15 @@ export class Gateway {
         p.agent_workspaces?.[id] ?? null,
         // Missing modes mean a node that predates global mode; it only runs
         // single_thread, so do not record its Agents as global.
-        p.agent_work_modes?.[id] ?? "single_thread",
+        workMode,
         JSON.stringify(p.agent_skills?.[id] ?? []),
         p.agent_skills_selection_modes?.[id] ?? "explicit_denylist",
         JSON.stringify(p.agent_tool_allowlist?.[id] ?? []),
         now(),
         now(),
         defaultSpace(ownerAccount(db, c.owner_id)!),
+        hasConfigPayload ? 1 : 0,
       );
-      // Only a first registration seeds local configuration. Reconnect must not
-      // replace an existing IM desired revision or a pending configuration operation.
-      if (!existed && p.agent_configurations?.[id]) {
-        const seed=canonicalAgentConfiguration({...p.agent_configurations[id],agent_id:id,workspace_root:p.agent_workspaces?.[id],work_mode:p.agent_work_modes?.[id]??'single_thread'});
-        db.prepare('UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=? WHERE agent_id=?').run(seed.display_name,seed.collaboration_scope,seed.default_model,seed.reasoning_effort,seed.approval_mode,seed.heartbeat_json,JSON.stringify(seed.features),JSON.stringify(seed.skills ?? []),seed.skills_selection_mode ?? 'explicit_denylist',JSON.stringify(seed.tool_allowlist),JSON.stringify(seed.model_fallbacks),id);
-      }
       const advertised = p.agent_create_operations?.[id];
       const operation = advertised
         ? one(
@@ -655,12 +658,72 @@ export class Gateway {
           id,
         );
       }
+      if (!existed && p.agent_configurations?.[id]) {
+        const seed = canonicalAgentConfiguration({
+          ...p.agent_configurations[id],
+          agent_id: id,
+          workspace_root: p.agent_workspaces?.[id] ?? p.agent_configurations[id].workspace_root,
+          work_mode: workMode,
+        });
+        db.prepare(
+          'UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=?,main_runtime=?,execution_mode=?,worker_policy_json=?,workspace_root=COALESCE(?,workspace_root) WHERE agent_id=?',
+        ).run(
+          seed.display_name,
+          seed.collaboration_scope,
+          seed.default_model,
+          seed.reasoning_effort,
+          seed.approval_mode,
+          seed.heartbeat_json,
+          JSON.stringify(seed.features),
+          JSON.stringify(seed.skills ?? []),
+          seed.skills_selection_mode ?? 'explicit_denylist',
+          JSON.stringify(seed.tool_allowlist),
+          JSON.stringify(seed.model_fallbacks),
+          seed.main_runtime,
+          seed.execution_mode ?? 'super',
+          seed.worker_policy ? JSON.stringify(seed.worker_policy) : null,
+          seed.workspace_root,
+          id,
+        );
+      } else if (existed && !operation && p.agent_configurations?.[id]) {
+        // Node local config.yaml is the authoritative source; converge IM's mirror on clean
+        // reconnect while respecting active config operations and IM-owned fields.
+        const currentProfile = readAgentProfile(db, id);
+        if (currentProfile) {
+          const incoming = {
+            ...p.agent_configurations[id],
+            ...(p.agent_workspaces?.[id] && !p.agent_configurations[id].workspace_root
+              ? { workspace_root: p.agent_workspaces[id] }
+              : {}),
+          };
+          const converged = convergeAgentProfileFromNode(db, currentProfile, incoming, {
+            inTransaction: true,
+            queueTaskNotice: message => this.ctx.messaging.queueTaskNotice(message),
+          });
+          if (converged.scopeEffects) {
+            scopeTransitions.push({
+              agentId: id,
+              operationId: `register:${c.node_epoch}:${converged.profile.profile_version}`,
+              effects: converged.scopeEffects,
+            });
+          }
+        }
+      }
       if(!c.agent_lifecycle_v1&&lifecycle(db,id).desired==='disabled')db.prepare("UPDATE agent_lifecycle SET observed='stop_unconfirmed',error_code='node_upgrade_required',error_detail='Update this node to confirm all managed execution has stopped' WHERE agent_id=?").run(id);
       this.ctx.messaging.agentUser(id);
     }
-    withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id,m=>this.ctx.messaging.queueTaskNotice(m));
+    const scopeHandled = new Set(scopeTransitions.map(transition => transition.agentId));
+    withdrawals = revokeLostTaskContextAccess(
+      db,
+      before.filter(source => !scopeHandled.has(source.agent_id)),
+      c.owner_id,
+      m => this.ctx.messaging.queueTaskNotice(m),
+    );
     });
     publishContacts();
+    for (const transition of scopeTransitions) {
+      publishCollaborationScopeTransitionEffects(this.ctx, transition.agentId, transition.operationId, transition.effects);
+    }
     this.ctx.messaging.publishMessages(withdrawals);
     this.publishNodeStatus(c, "online", { last_heartbeat_at: now(), last_error: null });
     return {
@@ -1032,6 +1095,10 @@ export class Gateway {
       if (relay.status === 'completed' || relay.status === 'failed' || relay.receipt_status === p.delivery_status || (relay.receipt_status==='sent' && p.delivery_status==='accepted')) return ack({relay_task_id:p.relay_task_id});
       if (relay.status === "cancelled") return ack({relay_task_id:p.relay_task_id});
       const occurredAt = typeof p.occurred_at === 'string' ? p.occurred_at : undefined;
+      // Receipt events are shared with the conversation. Only the viewer-specific notice carries the error.
+      const receiptEvent = { relay_task_id: p.relay_task_id };
+      const detail = typeof p.detail === 'string' && p.detail.trim() ? p.detail
+        : typeof p.error_code === 'string' && p.error_code.trim() ? p.error_code : null;
       const isInterruptedReceipt =
         p.delivery_status === 'failed'
         && (p.error_code === 'cancelled' || p.error_code === 'aborted' || p.error_code === 'interrupted');
@@ -1075,7 +1142,6 @@ export class Gateway {
             const category = (typeof p.failure_category === 'string' ? p.failure_category : classified.category) as AgentFailureCategory;
             const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
             const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
-            const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
             const hr = p.error_code === 'retry_not_read' ? undefined : upsertAgentHealth(db, {
               agent_id: String(targetAgent.agent_id),
               state: 'degraded',
@@ -1129,7 +1195,7 @@ export class Gateway {
             data: { ...msg, message_id: msg.id, event_id: reconciledEventId },
           });
         }
-        s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', p, p.delivery_status);
+        s.event(relay.conversation_id, relay.message_id, 'relay.delivery_receipt', receiptEvent, p.delivery_status);
         s.delivery.receipt(c.node_id, p.relay_task_id);
         return ack({ relay_task_id: p.relay_task_id });
       }
@@ -1143,11 +1209,14 @@ export class Gateway {
         const category = (typeof p.failure_category === 'string' ? p.failure_category : classified.category) as AgentFailureCategory;
         const failedModel = typeof p.failed_model === 'string' && p.failed_model.trim() ? p.failed_model.trim() : (classified.model ?? null);
         const turnId = typeof p.turn_id === 'string' && p.turn_id.trim() ? p.turn_id.trim() : null;
-        const detail = sanitizeFailureDetail(typeof p.detail === 'string' ? p.detail : classified.detail) ?? null;
 
         let healthRecord: AgentHealthSummary | null = null;
         let createdNotice: ChatMessage | null = null;
+        let reconciledNoticeMsg: ChatMessage | null = null;
+        let reconciledEventId: number | null = null;
         let bounceAgentProfile: Row | null = null;
+        let bounceNoticeMsg: ChatMessage | null = null;
+        let bounceSourceMessageId: string | undefined;
 
         transaction(db, () => {
           db.prepare(
@@ -1167,75 +1236,192 @@ export class Gateway {
           if (!existing) {
             const sourceMsg = one(
               db,
-              'SELECT id, conversation_id, sender_user_id, sender_type, thread_root_id FROM messages WHERE id=?',
+              'SELECT rowid, id, conversation_id, sender_user_id, sender_type, thread_root_id, created_at, system_notice_json FROM messages WHERE id=?',
               relay.message_id,
             );
-            const senderUsername = sourceMsg
-              ? one(db, 'SELECT username FROM users WHERE id=?', sourceMsg.sender_user_id)?.username
-              : undefined;
-            const senderAgentId = typeof senderUsername === 'string' && senderUsername.startsWith('agent:')
-              ? senderUsername.slice(6)
-              : null;
-            const notifyAgentId = senderAgentId && senderAgentId !== targetAgent.agent_id ? senderAgentId : null;
-            const displayName = String(targetAgent.display_name ?? targetAgent.agent_id);
-            const noticePayload = {
-              kind: 'agent_processing_failed' as const,
-              agent_id: String(targetAgent.agent_id),
-              agent_display_name: displayName,
-              source_message_id: String(relay.message_id),
-              relay_task_id: String(p.relay_task_id),
-              failure_category: category,
-              failed_model: failedModel,
-              turn_id: turnId,
-              failed_at: ts,
-              retry_state: 'failed' as const,
-              retry_count: 0,
-              detail,
-              notify_agent_id: notifyAgentId,
-            };
-            const safeContent = desensitizedFailureNoticeContent(displayName, category);
-            const systemUserId = s.agentUser(String(targetAgent.agent_id)).id;
-            createdNotice = s.insertMessage(
-              relay.conversation_id,
-              systemUserId,
-              'system',
-              safeContent,
-              [],
-              `agent-failure-notice:${p.relay_task_id}`,
-              'completed',
-              {
-                system_notice: noticePayload,
-                thread_root_id: sourceMsg?.thread_root_id ?? undefined,
-                publish: false,
-              },
-            );
-            db.prepare(
-              `INSERT INTO agent_failure_notices(relay_task_id,notice_message_id,conversation_id,source_message_id,failed_agent_id,retry_count,active_retry_relay_id,created_at,updated_at)
-               VALUES(?,?,?,?,?,0,NULL,?,?)`,
-            ).run(
-              p.relay_task_id,
-              createdNotice.id,
-              relay.conversation_id,
-              relay.message_id,
-              targetAgent.agent_id,
-              ts,
-              ts,
-            );
-            if (
-              notifyAgentId && hr.record.state === 'degraded'
-              && recordBounceIfAllowed(db, {
-                conversationId: String(relay.conversation_id),
-                failedAgentId: String(targetAgent.agent_id),
-                notifyAgentId,
-                healthEpoch: hr.record.health_epoch,
-                noticeMessageId: createdNotice.id,
-              })
-            ) {
-              bounceAgentProfile = one(
-                db,
-                'SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0',
-                notifyAgentId,
-              ) ?? null;
+            // Rule 1: silence unaddressed passive group messages, PA observer relays, context_only, and failure_bounce itself.
+            if (isRelayAddressedToAgent(input, sourceMsg)) {
+              const threadRootId = sourceMsg?.thread_root_id ? String(sourceMsg.thread_root_id) : '';
+              const isCurrentlyDegraded = hr.record.state === 'degraded';
+              // Healthy epochs are even (0, 2, 4...); degraded epochs are odd (1, 3, 5...).
+              // Mapping a post-recovery healthy epoch E back to max(0, E - 1) coalesces late receipts
+              // into the just-ended degraded epoch (or 0 before any degradation) without colliding with
+              // the next future degraded epoch (E + 1).
+              const noticeEpoch = isCurrentlyDegraded
+                ? hr.record.health_epoch
+                : Math.max(0, hr.record.health_epoch - 1);
+              const senderUsername = sourceMsg
+                ? one(db, 'SELECT username FROM users WHERE id=?', sourceMsg.sender_user_id)?.username
+                : undefined;
+              const senderAgentId = typeof senderUsername === 'string' && senderUsername.startsWith('agent:')
+                ? senderUsername.slice(6)
+                : null;
+              const isAgentAuthored = sourceMsg?.sender_type === 'agent';
+              const notifyAgentId = isAgentAuthored && senderAgentId && senderAgentId !== targetAgent.agent_id
+                ? senderAgentId
+                : null;
+              const displayName = String(targetAgent.display_name ?? targetAgent.agent_id);
+
+              const claimBounceForNotice = (noticeMessageId: string, noticeMsgForBounce: ChatMessage | null, overrideSourceId?: string) => {
+                if (
+                  notifyAgentId
+                  && isCurrentlyDegraded
+                  && recordBounceIfAllowed(db, {
+                    conversationId: String(relay.conversation_id),
+                    failedAgentId: String(targetAgent.agent_id),
+                    notifyAgentId,
+                    healthEpoch: hr.record.health_epoch,
+                    noticeMessageId,
+                  })
+                ) {
+                  bounceAgentProfile = one(
+                    db,
+                    'SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0',
+                    notifyAgentId,
+                  ) ?? null;
+                  bounceNoticeMsg = noticeMsgForBounce ?? s.message(noticeMessageId);
+                  bounceSourceMessageId = overrideSourceId;
+                }
+              };
+
+              // Rule 2: coalesce multiple addressed relays settled in the same failed turn within the same scope.
+              const existingTurnNotice = turnId
+                ? one(
+                    db,
+                    `SELECT * FROM agent_failure_notices
+                     WHERE conversation_id=? AND thread_root_id=? AND failed_agent_id=? AND health_epoch=? AND turn_id=?
+                     LIMIT 1`,
+                    relay.conversation_id,
+                    threadRootId,
+                    targetAgent.agent_id,
+                    noticeEpoch,
+                    turnId,
+                  )
+                : undefined;
+
+              if (existingTurnNotice) {
+                const existingNoticeMsg = s.records.conversationMessage(
+                  String(existingTurnNotice.conversation_id),
+                  String(existingTurnNotice.notice_message_id),
+                );
+                const existingNotice = (existingNoticeMsg.system_notice ?? {}) as Record<string, unknown>;
+                const existingSource = one(
+                  db,
+                  'SELECT rowid, id, sender_type, created_at FROM messages WHERE id=?',
+                  existingTurnNotice.source_message_id,
+                );
+                if (
+                  existingNotice.retry_state === 'failed'
+                  && existingTurnNotice.active_retry_relay_id === null
+                  && Number(existingTurnNotice.retry_count ?? 0) === 0
+                  && shouldAdvanceCoalescedAnchor(existingSource, sourceMsg)
+                ) {
+                  const safeContent = desensitizedFailureNoticeContent(displayName, category);
+                  const nextNotice = {
+                    ...existingNotice,
+                    source_message_id: String(relay.message_id),
+                    relay_task_id: String(p.relay_task_id),
+                    failure_category: category,
+                    failed_model: failedModel,
+                    detail,
+                    failed_at: ts,
+                    notify_agent_id: notifyAgentId ?? existingNotice.notify_agent_id ?? null,
+                  };
+                  db.prepare(
+                    'UPDATE agent_failure_notices SET relay_task_id=?, source_message_id=?, updated_at=? WHERE notice_message_id=?',
+                  ).run(p.relay_task_id, relay.message_id, ts, existingTurnNotice.notice_message_id);
+                  db.prepare('UPDATE messages SET content=?, system_notice_json=? WHERE id=?')
+                    .run(safeContent, JSON.stringify(nextNotice), existingTurnNotice.notice_message_id);
+                  reconciledNoticeMsg = s.message(String(existingTurnNotice.notice_message_id));
+                  const ev = s.records.event(
+                    String(existingTurnNotice.conversation_id),
+                    String(existingTurnNotice.notice_message_id),
+                    'message.reconciled',
+                    { ...reconciledNoticeMsg, message_id: existingTurnNotice.notice_message_id },
+                    'completed',
+                    false,
+                  );
+                  reconciledEventId = ev.event_id;
+                }
+                claimBounceForNotice(
+                  String(existingTurnNotice.notice_message_id),
+                  reconciledNoticeMsg,
+                  String(relay.message_id),
+                );
+              } else {
+                // Rule 3: cap Agent-authored public notices to at most 1 per (conversation_id, failed_agent_id, health_epoch).
+                const existingEpochNotice = isAgentAuthored
+                  ? one(
+                      db,
+                      `SELECT * FROM agent_failure_notices
+                       WHERE conversation_id=? AND failed_agent_id=? AND health_epoch=?
+                       LIMIT 1`,
+                      relay.conversation_id,
+                      targetAgent.agent_id,
+                      noticeEpoch,
+                    )
+                  : undefined;
+
+                if (existingEpochNotice) {
+                  claimBounceForNotice(
+                    String(existingEpochNotice.notice_message_id),
+                    null,
+                    String(relay.message_id),
+                  );
+                } else {
+                  // Rule 4 (human explicit addressing) or first Agent-authored notice in this health_epoch.
+                  const noticePayload = {
+                    kind: 'agent_processing_failed' as const,
+                    agent_id: String(targetAgent.agent_id),
+                    agent_display_name: displayName,
+                    source_message_id: String(relay.message_id),
+                    relay_task_id: String(p.relay_task_id),
+                    failure_category: category,
+                    failed_model: failedModel,
+                    turn_id: turnId,
+                    failed_at: ts,
+                    retry_state: 'failed' as const,
+                    retry_count: 0,
+                    detail,
+                    notify_agent_id: notifyAgentId,
+                  };
+                  const safeContent = desensitizedFailureNoticeContent(displayName, category);
+                  const systemUserId = s.agentUser(String(targetAgent.agent_id)).id;
+                  createdNotice = s.insertMessage(
+                    relay.conversation_id,
+                    systemUserId,
+                    'system',
+                    safeContent,
+                    [],
+                    `agent-failure-notice:${p.relay_task_id}`,
+                    'completed',
+                    {
+                      system_notice: noticePayload,
+                      thread_root_id: sourceMsg?.thread_root_id ?? undefined,
+                      publish: false,
+                    },
+                  );
+                  db.prepare(
+                    `INSERT INTO agent_failure_notices(
+                       relay_task_id,notice_message_id,conversation_id,source_message_id,failed_agent_id,
+                       thread_root_id,turn_id,health_epoch,retry_count,active_retry_relay_id,created_at,updated_at
+                     )
+                     VALUES(?,?,?,?,?,?,?,?,0,NULL,?,?)`,
+                  ).run(
+                    p.relay_task_id,
+                    createdNotice.id,
+                    relay.conversation_id,
+                    relay.message_id,
+                    targetAgent.agent_id,
+                    threadRootId,
+                    turnId,
+                    noticeEpoch,
+                    ts,
+                    ts,
+                  );
+                  claimBounceForNotice(createdNotice.id, createdNotice);
+                }
+              }
             }
           }
           reconcileMessageDeliveryStatus(db, relay.message_id);
@@ -1246,18 +1432,33 @@ export class Gateway {
         }
         if (createdNotice) {
           s.publishMessages([createdNotice], { deferDelivery: true });
-          if (bounceAgentProfile) {
-            s.dispatchMessageRelays(createdNotice, {
-              agents: [bounceAgentProfile],
-              keyPrefix: 'failure-bounce',
-            });
-          }
+        }
+        if (reconciledEventId !== null && reconciledNoticeMsg) {
+          const msg = reconciledNoticeMsg as ChatMessage;
+          this.broadcast('conversation-readers', {
+            op: 'event',
+            event_id: reconciledEventId,
+            conversation_id: msg.conversation_id,
+            message_id: msg.id,
+            event_type: 'message.reconciled',
+            delivery_status: msg.delivery_status,
+            created_at: msg.created_at,
+            data: { ...msg, message_id: msg.id, event_id: reconciledEventId },
+          });
+        }
+        if (bounceAgentProfile && bounceNoticeMsg) {
+          s.dispatchMessageRelays(bounceNoticeMsg, {
+            agents: [bounceAgentProfile],
+            keyPrefix: 'failure-bounce',
+            failureBounceTargetAgentId: String((bounceAgentProfile as Row).agent_id),
+            ...(bounceSourceMessageId ? { bounceSourceMessageId } : {}),
+          });
         }
         s.event(
           relay.conversation_id,
           relay.message_id,
           "relay.delivery_receipt",
-          p,
+          receiptEvent,
           p.delivery_status,
         );
         s.delivery.receipt(c.node_id, p.relay_task_id);
@@ -1271,7 +1472,7 @@ export class Gateway {
         relay.conversation_id,
         relay.message_id,
         "relay.delivery_receipt",
-        p,
+        receiptEvent,
         p.delivery_status,
       );
       s.delivery.receipt(c.node_id,p.relay_task_id);

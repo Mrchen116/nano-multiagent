@@ -1,5 +1,8 @@
 import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import {
+  Check,
+  FolderOpen,
+  RotateCcw,
   Download,
   File,
   FileArchive,
@@ -9,13 +12,18 @@ import {
   FileText,
   FileVideo,
 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { createPortal } from "react-dom";
+import { isDesktopClient } from "../../../desktop/desktop-context";
+import { useAuthStore } from "../../auth/auth-store";
+import { ContextMenu } from "../components/context-menu";
+import { CancelIcon, useDesktopDownload } from "./desktop-download";
 import { useTranslation } from "../../../i18n";
-import { MessageImage } from "../components/message-image";
+import { MessageImage, protectedResourceUrl } from "../components/message-image";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { classifyArtifactKind } from "../artifacts/artifact-types";
 import { AttachmentLink } from "./attachment-link";
-import { attachmentPreviewKind, parseProtectedAttachmentParams } from "./attachment-preview";
+import { attachmentPreviewKind, formatByteSize, parseProtectedAttachmentParams } from "./attachment-preview";
 import { AttachmentPreviewModal } from "./attachment-preview-modal";
 import { MessageVideo } from "./message-video";
 import type { Attachment } from "../chat-types";
@@ -141,6 +149,18 @@ export function AttachmentChip({ attachment, messageId, threadRootMessageId, onR
   const previewKind = !onRemove ? attachmentPreviewKind(name, attachment.content_type) : null;
   const canOpenInWorkspace = Boolean(artifactWorkspace && artifactKind !== "unsupported");
 
+  const desktopUrl = !onRemove && isDesktopClient() ? protectedResourceUrl(attachment.url) : null;
+  if (desktopUrl) {
+    return (
+      <DesktopFileCard
+        url={desktopUrl}
+        name={name}
+        attachment={attachment}
+        messageId={messageId}
+        threadRootMessageId={threadRootMessageId}
+      />
+    );
+  }
   if (canOpenInWorkspace || previewKind) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--doc chat-attachment-chip--previewable">
@@ -229,6 +249,110 @@ export function AttachmentChip({ attachment, messageId, threadRootMessageId, onR
           ×
         </button>
       )}
+    </div>
+  );
+}
+
+function DesktopFileCard({
+  url,
+  name,
+  attachment,
+  messageId,
+  threadRootMessageId,
+}: {
+  url: string;
+  name: string;
+  attachment: Attachment;
+  messageId?: string;
+  threadRootMessageId?: string;
+}) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const owner = useAuthStore(s => s.accessToken ? s.user?.id : undefined);
+  const artifactWorkspace = useOptionalArtifactWorkspace();
+  const d = useDesktopDownload(url, name, owner);
+  const [preview, setPreview] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const kind = attachmentPreviewKind(name, attachment.content_type);
+  const artifactKind = classifyArtifactKind(name, attachment.content_type);
+  const canPreview = Boolean(kind || (artifactWorkspace && artifactKind !== "unsupported"));
+  const ext = fileAttachmentMeta(name, attachment.content_type).ext;
+  const downloaded = zh ? "已下载" : "Downloaded";
+  const previewText = zh ? "预览" : "Preview";
+  const openText = zh ? "打开文件" : "Open file";
+  const retry = zh ? "重试" : "Retry";
+  const download = zh ? `下载 ${name}` : `Download ${name}`;
+  const primary = canPreview ? `${name} · ${previewText}` : d.file
+    ? (zh ? `${name} · 文件信息` : `${name} · File details`) : download;
+  const action = d.file ? d.reveal : d.busy ? d.label : d.failed ? retry : download;
+  const { received = 0, total } = d.progress ?? {};
+  const { percent } = d;
+  const progress = total ? `${d.progressText} · ${formatByteSize(received)} / ${formatByteSize(total)}`
+    : d.progressText || (zh ? "下载中…" : "Downloading…");
+
+  function openInPreview() {
+    if (artifactWorkspace) {
+      const params = parseProtectedAttachmentParams(attachment.url);
+      artifactWorkspace.openArtifact({
+        kind: "im_attachment",
+        href: attachment.url,
+        fileName: name,
+        contentType: attachment.content_type ?? null,
+        conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+        ...(messageId ? { messageId } : {}),
+        ...(threadRootMessageId ? { threadRootMessageId } : {}),
+      });
+    } else {
+      setPreview(true);
+    }
+  }
+
+  function select() {
+    if (canPreview || d.file) openInPreview();
+    else if (!d.busy) void d.start?.();
+  }
+
+  return (
+    <div className="chat-attachment-chip chat-attachment-chip--doc desktop-file-card"
+      onContextMenu={event => {
+        if (!d.file) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setMenu({ x: event.clientX, y: event.clientY });
+      }}>
+      <button type="button" className="chat-attachment-card-action chat-attachment-card-action--preview"
+        disabled={!owner || d.opening || (d.busy && !canPreview)} title={d.file?.path ?? name}
+        aria-label={primary}
+        onClick={select}>
+        <FileTypeBadge fileName={name} contentType={attachment.content_type} />
+        <span className="chat-attachment-file-meta">
+          <span className="chat-attachment-file-title">{d.file?.file_name ?? name}</span>
+          <span className="desktop-file-state" role="status">
+            {d.file ? <span className="desktop-download-done"><Check size={13} />{downloaded}</span>
+              : d.busy ? progress : d.failed ? (zh ? "下载失败" : "Download failed")
+              : d.cancelled ? (zh ? "已取消下载" : "Download cancelled")
+              : canPreview ? `${ext} · ${previewText}` : ext}
+          </span>
+        </span>
+      </button>
+      <button type="button" className="chat-attachment-card-dl-btn" disabled={!owner || d.cancelling || d.opening}
+        aria-label={action} title={d.file ? `${d.reveal}\n${d.file.path}` : action}
+        onClick={() => d.file ? void d.act("reveal") : d.cancel ? void d.cancel() : void d.start?.()}>
+        {d.file ? <FolderOpen size={16} /> : d.busy ? <CancelIcon /> : d.failed ? <RotateCcw size={15} /> : <Download size={15} />}
+      </button>
+      {d.problem && <span role="alert">{d.problem}</span>}
+      {percent !== null && <progress aria-label={download} max={100} value={percent} />}
+      {menu && d.file && createPortal(
+        <ContextMenu anchor={menu} onClose={closeMenu}>
+          {d.file.can_open && <button type="button" className="chat-message-action" role="menuitem" onClick={() => { closeMenu(); void d.act("open"); }}>{openText}</button>}
+          {canPreview && <button type="button" className="chat-message-action" role="menuitem" onClick={() => { closeMenu(); openInPreview(); }}>{previewText}</button>}
+          <button type="button" className="chat-message-action" role="menuitem" onClick={() => { closeMenu(); void d.act("reveal"); }}>{d.reveal}</button>
+          <button type="button" className="chat-message-action" role="menuitem" onClick={() => { closeMenu(); void d.start?.(); }}>{zh ? "重新下载" : "Download again"}</button>
+        </ContextMenu>, document.body,
+      )}
+      {!artifactWorkspace && preview && <AttachmentPreviewModal open onOpenChange={setPreview} href={attachment.url}
+        fileName={name} contentType={attachment.content_type} kind={kind ?? "details"} />}
     </div>
   );
 }

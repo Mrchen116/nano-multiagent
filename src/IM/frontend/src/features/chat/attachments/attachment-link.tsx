@@ -1,3 +1,4 @@
+import { CancelIcon, DownloadActions, useDesktopDownload } from "./desktop-download";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
@@ -29,7 +30,7 @@ export function AttachmentLink({
   title?: string;
   ariaLabel?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const artifactWorkspace = useOptionalArtifactWorkspace();
   const self = useAuthStore(s => s.accessToken ? s.user?.id : undefined);
   const [failed, setFailed] = useState(false);
@@ -42,6 +43,7 @@ export function AttachmentLink({
     Boolean(artifactWorkspace) &&
     Boolean(url) &&
     classifyArtifactKind(inferredName, null) !== "unsupported";
+  const desktop = useDesktopDownload(url, inferredName || "attachment", self);
   useEffect(() => {
     const cancel = () => request.current?.abort();
     window.addEventListener("im:conversation-invalidated", cancel);
@@ -52,6 +54,7 @@ export function AttachmentLink({
   }
   async function download() {
     if (!self || !url || busy) return;
+    if (desktop.start) return desktop.start();
     const controller = new AbortController(); request.current = controller;
     setBusy(true); setFailed(false);
     try {
@@ -67,14 +70,22 @@ export function AttachmentLink({
     } catch { if (!controller.signal.aborted) setFailed(true); }
     finally { setBusy(false); }
   }
+  if (!previewableInWorkspace && (desktop.file || desktop.failed)) {
+    return <span className={wrapperClassName}>
+      {!ariaLabel && children}
+      <DownloadActions download={desktop} />
+    </span>;
+  }
+  const cancelLabel = desktop.busy ? desktop.label : undefined;
+  const card = className === "chat-attachment-card-action";
   return (
-    <span className={wrapperClassName} data-busy={busy ? "true" : undefined}>
+    <span className={wrapperClassName} data-busy={busy || desktop.busy ? "true" : undefined}>
       <button
         type="button"
         className={className}
-        disabled={!self || busy}
-        title={title}
-        aria-label={ariaLabel}
+        disabled={!self || busy || (!previewableInWorkspace && desktop.cancelling)}
+        title={previewableInWorkspace ? title : (cancelLabel ?? title)}
+        aria-label={previewableInWorkspace ? ariaLabel : (cancelLabel ?? ariaLabel)}
         onClick={() => {
           if (previewableInWorkspace && artifactWorkspace) {
             const params = parseProtectedAttachmentParams(href);
@@ -88,11 +99,17 @@ export function AttachmentLink({
             });
             return;
           }
+          if (desktop.cancel) {
+            void desktop.cancel();
+            return;
+          }
           void download();
         }}
       >
-        {children}
+        {(previewableInWorkspace || !desktop.busy || card) && children}
+        {!previewableInWorkspace && desktop.busy && <><CancelIcon />{desktop.progressText}</>}
       </button>
+      {desktop.cancelled && className !== "chat-message-video-fallback-dl" && <span role="status">{i18n.language.startsWith("zh") ? "已取消" : "Cancelled"}</span>}
       {failed && <span className="chat-attachment-link-error" role="alert">{t("chat.messagePane.attachmentNetwork")}</span>}
     </span>
   );

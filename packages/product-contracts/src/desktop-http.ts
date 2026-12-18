@@ -157,6 +157,19 @@ export type DesktopHistoryWrite = {generation:string} & (
   | {action:'clear'|'forget_origin'}
 );
 
+// Preserve the response stream so the preview can cancel at its own byte limit.
+const previewBytes = z.custom<Response>(value => {
+  if (!(value instanceof Response) || value.status !== 200 ||
+      value.headers.get('content-type') !== 'application/octet-stream') return false;
+  const size = value.headers.get('x-crewden-file-size');
+  return size !== null && /^\d+$/.test(size) && Number.isSafeInteger(Number(size));
+});
+
+const savedAttachment = z.object({
+  download_id: z.string().min(1), file_name: z.string().min(1), path: z.string().min(1),
+  can_open: z.boolean(), remembered: z.boolean().optional(),
+});
+
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
   bootstrap: route('GET', '/desktop/bootstrap', 'none'),
@@ -204,6 +217,19 @@ export const desktopHttp = {
   soloDockerExport: jsonRoute('POST', '/desktop/v1/solo/docker-export', 'json', soloDockerExportResult),
   soloDockerExportReveal: jsonRoute('POST', '/desktop/v1/solo/docker-export/reveal', 'json', ok),
   openExternal: jsonRoute('POST', '/desktop/v1/open-external', 'json', ok),
+  openMail: jsonRoute('POST', '/desktop/v1/open-mail', 'json', ok),
+  attachmentSave: jsonRoute('POST', '/desktop/v1/attachment/save', 'json', savedAttachment),
+  attachmentStatus: jsonRoute('POST', '/desktop/v1/attachment/status', 'json', z.object({
+    items: z.array(z.object({
+      source: z.string(), file: savedAttachment.optional(), received: z.int().nonnegative().optional(), total: z.int().nonnegative().optional(),
+    })),
+  })),
+  // The response is the bounded original byte stream, not a JSON envelope.
+  attachmentPreview: {
+    method: 'POST', path: '/desktop/v1/attachment/preview', body: 'json', responseType: 'bytes', response: previewBytes,
+  } as const,
+  attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
+  attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
   localSoloAssets: jsonRoute('GET', '/desktop/v1/local-node/solo-assets', 'none', localAdminCommands['inspect-solo-assets'].output),
   localImportSoloModels: jsonRoute('POST', '/desktop/v1/local-node/import-solo-models', 'optional-json', localAdminCommands['import-solo-models'].output),
@@ -309,6 +335,12 @@ interface Bodies {
   soloDockerExport: DesktopSoloDockerExportInput;
   soloDockerExportReveal: DesktopSoloDockerExportRevealInput;
   openExternal: {url: string};
+  openMail: {context_epoch: number; url: string};
+  attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
+  attachmentStatus: {context_epoch: number; paths: string[]};
+  attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html'};
+  attachmentCancel: {context_epoch: number; request_id: string};
+  attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
   localImportSoloModels: DesktopImportSoloModelsInput;
   localCloneSoloAgent: DesktopCloneSoloAgentInput;
   localRefreshWorkers: EmptyAction;
@@ -339,12 +371,13 @@ type BodyArgs<K extends FixedOperation> = K extends JsonOperation
   ? Operations[K]['body'] extends 'optional-json' ? [body?: Bodies[K]] : [body: Bodies[K]]
   : [];
 
-export type DesktopJsonOperation = {[K in FixedOperation]: Operations[K] extends {response:z.ZodType} ? K : never}[FixedOperation];
+type DecodedOperation = {[K in FixedOperation]: Operations[K] extends {response:z.ZodType} ? K : never}[FixedOperation];
+export type DesktopJsonOperation = {[K in DecodedOperation]: Operations[K] extends {responseType:'bytes'} ? never : K}[DecodedOperation];
 export type DesktopReply<K extends DesktopJsonOperation> = z.output<Operations[K]['response']>;
 type RequestParts<K extends FixedOperation> = {path: Operations[K]['path']; init: RequestInit};
 
 /** Build the loopback request using its declared method and operation-specific JSON input. */
-export function desktopRequest<K extends DesktopJsonOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K> & {response:Operations[K]['response']};
+export function desktopRequest<K extends DecodedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K> & {response:Operations[K]['response']};
 export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K>;
 export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>) {
   const route = desktopHttp[operation];

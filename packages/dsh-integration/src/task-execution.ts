@@ -4,14 +4,14 @@ import type {Agent} from '@deepseek-ai/dsh-agent';
 import {freezeMessage,MessageId,type UserMessage} from '@deepseek-ai/dsh-llm';
 import type {TaskExecutionSnapshot,TaskWait} from '@nano/product-contracts';
 import type {AgentConfiguration,SessionBinding} from './index.js';
-import {isHumanSource} from './input-source.js';
+import {isHumanSource,isRestartContinuation} from './input-source.js';
 import type {RpcPeer} from './rpc.js';
 import {scheduleEvidence} from './schedule-evidence.js';
 import {subagentRecoveryChannel} from './subagent-recovery.js';
 
 const channel=(m:UserMessage)=>m.source.kind==='nano-system'?m.source.channel:undefined;
 const externalWake=(m:UserMessage)=>m.source.kind==='user'||m.source.kind==='schedule'||
-  m.source.kind==='nano-system'&&!['task-human-control','task-context','task-reminder','task-recovery','task-context-limitation','schedule-change','revalidation','personal-state','external_event',subagentRecoveryChannel].includes(m.source.channel);
+  m.source.kind==='nano-system'&&!isRestartContinuation(m.source)&&!['task-human-control','task-context','task-reminder','task-recovery','task-context-limitation','schedule-change','revalidation','personal-state','external_event',subagentRecoveryChannel].includes(m.source.channel);
 const freshWake=(message:UserMessage,stoppedAt:number|undefined)=>{const admittedAt=(message.source as {admittedAt?:number}).admittedAt;return externalWake(message)&&typeof admittedAt==='number'&&admittedAt>(stoppedAt??Infinity);};
 
 const WAITING_REFRESH_MESSAGE_GAP = 40;

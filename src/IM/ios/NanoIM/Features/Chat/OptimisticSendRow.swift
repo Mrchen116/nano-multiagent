@@ -21,14 +21,22 @@ struct OptimisticStatusIndicator: View {
                 .accessibilityLabel(L("重试", "Retry"))
                 .accessibilityIdentifier("optimistic.retry.\(item.key)")
             } else if item.state == .failedNonRetryable {
-                Button(action: onReedit) {
+                if item.draft.sticker != nil {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(.red)
+                        .accessibilityLabel(L("发送失败", "Failed to send"))
+                        .accessibilityIdentifier("optimistic.failed.\(item.key)")
+                } else {
+                    Button(action: onReedit) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L("重新编辑", "Re-edit"))
+                    .accessibilityIdentifier("optimistic.reedit.\(item.key)")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L("重新编辑", "Re-edit"))
-                .accessibilityIdentifier("optimistic.reedit.\(item.key)")
             } else if item.state.isInFlight && showSpinner && item.uploadingPhotoIDs.isEmpty {
                 ProgressView()
                     .controlSize(.small)
@@ -107,7 +115,9 @@ struct OptimisticBubbleView: View {
                 Button(L("重新发送", "Resend"), systemImage: "arrow.clockwise", action: onRetry)
                 Button(L("取消发送", "Cancel send"), systemImage: "xmark.circle", role: .destructive, action: onDelete)
             } else if item.state == .failedNonRetryable {
-                Button(L("重新编辑", "Re-edit"), systemImage: "pencil", action: onReedit)
+                if item.draft.sticker == nil {
+                    Button(L("重新编辑", "Re-edit"), systemImage: "pencil", action: onReedit)
+                }
                 Button(L("取消发送", "Cancel send"), systemImage: "xmark.circle", role: .destructive, action: onDelete)
             } else if !item.hasPosted && !item.pendingPhotos.isEmpty {
                 Button(L("取消发送", "Cancel send"), systemImage: "xmark.circle", role: .destructive, action: onDelete)

@@ -3,7 +3,7 @@ import { externalTaskCardText } from './external-task-cards.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import type { ExternalDelivery } from './external.js';
 import { randomUUID } from 'node:crypto';
-import { chatTaskCards, interactiveResponse, workObject, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
+import { chatTaskCards, formatStickerForAgent, interactiveResponse, workObject, type AgentConfiguration, type RelayInput, type RuntimePort, type SessionBinding } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import type { ProductCall } from './global-agent.js';
 import { prepareLocalAttachments, unknownScreenshotReceipt, type AttachmentUploader, type ScreenshotUploader } from './screenshot-delivery.js';
@@ -49,10 +49,11 @@ export function isTrustedPersonalInput(metadata: Record<string, unknown>): boole
     || metadata.personal_trusted_owner_only_agent === true;
 }
 
-/** Check whether an inbound message carries only attachments with no text, card, or system body to review. */
+/** Check whether an inbound message carries only attachments with no text, sticker, card, or system body to review. */
 export function isAttachmentOnlyInput(input: RelayInput): boolean {
   return input.message.attachments.length > 0
     && !input.message.content.trim()
+    && !input.message.sticker
     && !input.message.interactive
     && !input.message.interaction_reply
     && !input.message.system_notice
@@ -381,7 +382,7 @@ export class PersonalAssistant {
             needs_decision: true,
             sender: { id: entry.input.message.sender_user_id, type: entry.input.message.sender_type, is_owner: false, represents: entry.input.message.sender?.represents },
             ...(entry.input.metadata.personal_actor_risk ? { actor_risk: entry.input.metadata.personal_actor_risk } : {}),
-            content: entry.input.message.content,
+            content: entry.input.message.content || (entry.input.message.sticker ? formatStickerForAgent(entry.input.message.sticker) : ''),
             created_at: entry.input.message.created_at ?? null,
             ...(entry.input.message.attachments.length
               ? { attachments: entry.input.message.attachments.map(att => ({ content_type: att.content_type, file_name: att.file_name })) }

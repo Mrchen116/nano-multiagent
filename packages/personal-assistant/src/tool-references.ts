@@ -1,7 +1,7 @@
 import {taskNoticeFields} from './system-notice.js';
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { isRasterImageMime } from '@nano/product-contracts';
+import { isRasterImageMime, projectInlineEmojisForAgent } from '@nano/product-contracts';
 
 type ObjectValue = Record<string, unknown>;
 
@@ -543,10 +543,15 @@ export class ToolReferences {
       });
     }
     if (Array.isArray(out.content)) {
+      const textChunks: string[] = [];
       out.content = out.content.map(part => {
         if (!part || typeof part !== 'object' || Array.isArray(part)) return part;
         const entry = { ...part as ObjectValue };
-        if (typeof entry.text === 'string') entry.text = this.projectMentions(agent, entry.text);
+        if (typeof entry.text === 'string') {
+          const projectedText = this.projectMentions(agent, entry.text);
+          entry.text = projectedText;
+          textChunks.push(projectedText);
+        }
         if (typeof entry.url === 'string') {
           const ref = this.attachmentRef(agent, entry.url);
           if (ref) {
@@ -558,8 +563,19 @@ export class ToolReferences {
         }
         return entry;
       });
+      const senderKind = (out.sender as ObjectValue | undefined)?.kind ?? (out.sender as ObjectValue | undefined)?.type ?? out.sender_type;
+      if (senderKind === 'user' && !out.pa_agent_id && !out.emojis && textChunks.length) {
+        const inlineEmojis = projectInlineEmojisForAgent(textChunks.join('\n'));
+        if (inlineEmojis.length) out.emojis = inlineEmojis;
+      }
     } else if (typeof out.content === 'string') {
-      out.content = this.projectMentions(agent, out.content);
+      const projectedText = this.projectMentions(agent, out.content);
+      out.content = projectedText;
+      const senderKind = (out.sender as ObjectValue | undefined)?.kind ?? (out.sender as ObjectValue | undefined)?.type ?? out.sender_type;
+      if (senderKind === 'user' && !out.pa_agent_id && !out.emojis) {
+        const inlineEmojis = projectInlineEmojisForAgent(projectedText);
+        if (inlineEmojis.length) out.emojis = inlineEmojis;
+      }
     }
     if (Array.isArray(out.attachments)) {
       out.attachments = out.attachments.map(item => {

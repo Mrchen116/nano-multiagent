@@ -3,6 +3,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
 import type { ChatResult } from '@nano/product-contracts/im-chat-http';
+import { formatStickerPreview, type MessageSticker } from '@nano/product-contracts';
 
 type Item = ChatResult<'reconcileReadHistory'>['items'][number];
 type MarkdownNode = {
@@ -10,7 +11,7 @@ type MarkdownNode = {
   position?: {start: {offset?: number}; end: {offset?: number}};
 };
 type StoredText = {
-  id: string; root_id: string | null; author: string; content: string;
+  id: string; root_id: string | null; author: string; content: string; sticker_json: string | null;
   sender_user_id: string | null; sender_type: 'user' | 'agent'; created_at: string; position: number;
 };
 const mentionTag = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
@@ -92,7 +93,7 @@ function visibleText(row: StoredText, names: ReadonlyMap<string, string>): strin
 export function readHistoryItems(db: DatabaseSync, conversationId: string, ids: string[], includeAuthor: boolean): Item[] {
   if (!ids.length) return [];
   const rows = db.prepare(`
-    SELECT m.id, m.thread_root_id AS root_id, m.content, m.sender_type, m.created_at, m.rowid AS position,
+    SELECT m.id, m.thread_root_id AS root_id, m.content, m.sticker_json, m.sender_type, m.created_at, m.rowid AS position,
       CASE WHEN m.sender_source_id IS NULL THEN m.sender_user_id END AS sender_user_id,
       coalesce(m.sender_display_name, CASE WHEN m.sender_source_id IS NOT NULL THEN '?' ELSE u.display_name END) AS author
     FROM messages m JOIN users u ON u.id=m.sender_user_id
@@ -113,7 +114,10 @@ export function readHistoryItems(db: DatabaseSync, conversationId: string, ids: 
   }
   const messages = new Map<string, NonNullable<Item['message']>>();
   for (const row of rows) {
-    const text = visibleText(row, names);
+    let text = visibleText(row, names);
+    if (!text && row.sticker_json) {
+      try { text = formatStickerPreview(JSON.parse(row.sticker_json) as MessageSticker, 'zh'); } catch { text = '[贴纸]'; }
+    }
     if (!text) continue;
     messages.set(row.id, {
       id:row.id, root_id:row.root_id, author:row.author, created_at:row.created_at, position:row.position, text,

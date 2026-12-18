@@ -1,3 +1,4 @@
+import { localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
 import { Pin } from "lucide-react";
@@ -148,7 +149,7 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
     preview={draftPreview && !query ? (
       <>
         <span className="chat-sidebar-draft-tag">{zh ? "[草稿]" : "[Draft]"}</span>{" "}
-        {draftPreview}
+        {localizeInlineEmojiPreview(draftPreview, zh ? "zh" : "en")}
       </>
     ) : query ? highlightMatch(preview,query) : preview}
     badge={<ConversationUnreadBadge conversation={chat} />}

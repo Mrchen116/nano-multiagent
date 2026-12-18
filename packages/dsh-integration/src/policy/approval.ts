@@ -23,7 +23,7 @@ import { contextTools } from '../agent-context.js';
 import { normalizeMessageArguments, normalizeThreadReplyArguments } from '../message-arguments.js';
 import type { CliWorkerOptions } from '../local-workers/drivers.js';
 import type { WorkerRecord } from '../local-workers/manager.js';
-import { isHumanSource } from '../input-source.js';
+import { isHumanSource, isRestartContinuation } from '../input-source.js';
 import { globalWorkRole, isOrdinaryChild } from '../child-role.js';
 import type {} from '../computer/host.js';
 
@@ -88,7 +88,7 @@ export function classifyDispatchTurn(agent: Agent): {
   const inputs = events.slice(dispatch ? events.lastIndexOf(dispatch) + 1 : events.length)
     .flatMap(event => event.type === 'user/message' ? [event.data.source] : []);
   const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
-  const unattended = externalEvent || inputs.some(source => source.kind === 'schedule' || source.kind === 'nano-system'
+  const unattended = externalEvent || inputs.some(source => isRestartContinuation(source) || source.kind === 'schedule' || source.kind === 'nano-system'
     && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
   const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
     source.kind === 'nano-system' && ['inbox', 'task-notice'].includes(source.channel));
@@ -188,7 +188,7 @@ export class NanoApproval extends Service {
     if (agent.session.header.origin === 'subagent') return 'return_to_agent';
     const events = agent.session.snapshotEvents(); const start = events.findLast(event => event.type === 'turn/start')?.seq ?? -1;
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
-    if (inputs.some(input => input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
+    if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
     return inputs.some(input =>
       isHumanSource(input.source)

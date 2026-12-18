@@ -18,7 +18,7 @@ import { fail, one, params, type ImContext, type Row } from './context.js';
  * Returns:
  *   Canonical JSON used by the message creation transaction and retry comparison.
  */
-export function messageAttemptPayload(input: Pick<MessageInput,'content'|'attachments'|'task_cards'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'attachment_annotations'|'thread_root_message_id'|'in_thread_of'>): string {
+export function messageAttemptPayload(input: Pick<MessageInput,'content'|'sticker'|'attachments'|'task_cards'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'attachment_annotations'|'thread_root_message_id'|'in_thread_of'>): string {
   const thread = input.thread_root_message_id ?? input.in_thread_of;
   const quoted = typeof input.reply_quoted_text === 'string' && input.reply_quoted_text.trim() ? input.reply_quoted_text.trim() : undefined;
   return sortedJsonAscii({
@@ -27,6 +27,7 @@ export function messageAttemptPayload(input: Pick<MessageInput,'content'|'attach
     ...(input.attachment_annotation !== undefined ? {attachment_annotation:input.attachment_annotation} : {}),
     ...(input.attachment_annotations !== undefined ? {attachment_annotations:input.attachment_annotations} : {}),
     ...(thread !== undefined ? {thread_root_message_id:thread} : {}),
+    ...(input.sticker ? {sticker:{pack_id:input.sticker.pack_id,sticker_id:input.sticker.sticker_id}} : {}),
     ...(input.task_cards?.length ? {task_cards:input.task_cards} : {}),
     content:input.content ?? '', attachments:input.attachments ?? [],
   });
@@ -45,6 +46,7 @@ function contentFields(payload: string): string {
     ...(parsed.attachment_annotation !== undefined ? {attachment_annotation:parsed.attachment_annotation} : {}),
     ...(parsed.attachment_annotations !== undefined ? {attachment_annotations:parsed.attachment_annotations} : {}),
     ...(parsed.thread_root_message_id !== undefined ? {thread_root_message_id:String(parsed.thread_root_message_id)} : {}),
+    ...(parsed.sticker ? {sticker:parsed.sticker} : {}),
     ...(parsed.task_cards?.length ? {task_cards:parsed.task_cards} : {}),
     content:parsed.content ?? '', attachments:parsed.attachments ?? [],
   });
@@ -62,7 +64,7 @@ function contentFields(payload: string): string {
  */
 export function assertMessageAttempt(existing: MessageRecord, senderId: string, senderType: string, payload: string): void {
   const saved = existing.caller_payload_json ? contentFields(existing.caller_payload_json)
-    : messageAttemptPayload({content:existing.content,attachments:JSON.parse(existing.attachments_json ?? '[]'),...(existing.task_cards_json ? {task_cards:JSON.parse(existing.task_cards_json)} : {})});
+    : messageAttemptPayload({content:existing.content,attachments:JSON.parse(existing.attachments_json ?? '[]'),...(existing.sticker_json ? {sticker:JSON.parse(existing.sticker_json)} : {}),...(existing.task_cards_json ? {task_cards:JSON.parse(existing.task_cards_json)} : {})});
   if (existing.sender_user_id !== senderId || existing.sender_type !== senderType || saved !== payload) {
     fail(409, {code:'message_attempt_conflict', message:'This request key was already used with different message data'});
   }

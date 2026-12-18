@@ -1,6 +1,6 @@
 import { desktopScopedKey } from "../../../desktop/desktop-context";
 import { randomUuid } from "../../../random-uuid";
-import type { Attachment, ReplyReference } from '../chat-types';
+import type { Attachment, MessageSticker, ReplyReference } from '../chat-types';
 import type { ComposerSnapshot } from './composer-draft-store';
 import { openChatDatabase } from '../chat-local-db';
 
@@ -11,6 +11,7 @@ export interface SendAttemptPayload {
   replyQuotedText?: string;
   threadRootMessageId?: string;
   text: string;
+  sticker?: MessageSticker;
   attachments: Attachment[];
 }
 
@@ -212,6 +213,7 @@ export async function prepareSendAttempt(
           && (item.replyQuotedText ?? "") === (payload.replyQuotedText ?? "")
           && item.threadRootMessageId === payload.threadRootMessageId
           && item.text === payload.text
+          && JSON.stringify(item.sticker ?? null) === JSON.stringify(payload.sticker ?? null)
           && JSON.stringify(item.attachments) === JSON.stringify(payload.attachments))
         : undefined;
       if (existing) { result(existing); return; }

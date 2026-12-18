@@ -67,6 +67,7 @@ export interface RelayInput {
   message: {
     id: string;
     content: string;
+    sticker?: import('./default-emojis.js').MessageSticker | null;
     reply_to?: import('./chat.js').RelayReply;
     attachment_annotation?: import('./chat.js').AttachmentAnnotationRef;
     attachment_annotations?: import('./chat.js').AttachmentAnnotationBatchItem[];
@@ -209,6 +210,7 @@ export * from './work-events.js';
 export * from './work-progress.js';
 export {decodeWorkEvent, decodeWorkBatch, WorkEventError, workObject} from './work-event-codec.js';
 export * from './chat.js';
+export * from './default-emojis.js';
 export * from './attachment-media.js';
 export * from './chat-codec.js';
 export * from './client-parity.js';

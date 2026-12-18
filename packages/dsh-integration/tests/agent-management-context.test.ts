@@ -19,6 +19,8 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
   const calls: any[] = [];
   const server = createServer(async (req, res) => {
     let body = '';
+    // A TCP chunk can end inside a multibyte character in a tool description.
+    req.setEncoding('utf8');
     for await (const chunk of req) body += chunk;
     const attempt = requests.length;
     requests.push(JSON.parse(body));
@@ -147,7 +149,14 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
 
     expect(requests).toHaveLength(5);
     // Prompt cache stability: system & tools prefix stays byte-identical across all 5 requests
-    expect(requests.every(r => JSON.stringify(r.tools) === JSON.stringify(requests[0].tools))).toBe(true);
+    const firstTools = requests[0].tools;
+    for (const [index, request] of requests.entries()) {
+      expect(request.tools.map((tool: any) => tool.name), `request ${index + 1} tool order`)
+        .toEqual(firstTools.map((tool: any) => tool.name));
+      for (const [i, tool] of request.tools.entries()) {
+        expect(JSON.stringify(tool), `request ${index + 1} tool ${tool.name}`).toBe(JSON.stringify(firstTools[i]));
+      }
+    }
     expect(requests.every(r => JSON.stringify(r.system) === JSON.stringify(requests[0].system))).toBe(true);
     const mgmtTool = requests[0].tools.find((t: any) => t.name === 'agent_management');
     expect(mgmtTool).toBeDefined();

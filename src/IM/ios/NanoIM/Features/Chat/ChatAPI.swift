@@ -23,7 +23,7 @@ extension IMClient {
     }
     nonisolated func prepareMessage(_ draft: PendingSend, userID: String, participants: [ActorRef] = [], interaction: InteractionReplyInput? = nil) throws -> PendingSend {
         struct Body: Encodable, Sendable {
-            let sender: ActorRef; let content: String; let attachments: [ChatAttachment]?; let timezone: String
+            let sender: ActorRef; let content: String; let sticker: MessageSticker?; let attachments: [ChatAttachment]?; let timezone: String
             let interaction_reply: InteractionReplyInput?
             let reply_to_message_id: String?
             let reply_quoted_text: String?
@@ -42,6 +42,7 @@ extension IMClient {
             }()
             frozen.requestBody = try JSONEncoder().encode(Body(sender: ActorRef(type: "user", id: userID),
                 content: draft.wireContent ?? ChatText.wire(draft.content, participants: participants),
+                sticker: interaction == nil ? draft.sticker : nil,
                 attachments: isThreadWithoutAttachments ? nil : draft.attachments,
                 timezone: TimeZone.autoupdatingCurrent.identifier, interaction_reply: interaction,
                 reply_to_message_id: interaction == nil ? draft.reply?.message_id : nil,

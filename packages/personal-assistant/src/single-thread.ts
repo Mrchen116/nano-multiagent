@@ -10,7 +10,7 @@ import { RelayDeliveryError } from '@nano/channels';
 import { chatDelivery, controlText, isOwnerDirectMessage, needsAttention } from './attention.js';
 import { SessionControls, sessionControl } from './session-controls.js';
 import { NodeStore } from './store.js';
-import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { argumentsObject, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
 
 interface RelayPort { readonly ready?:boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> }
@@ -497,7 +497,9 @@ export class SingleThread {
           ...(input.message.pa_agent_id ? {pa_agent_id:input.message.pa_agent_id} : {}), contextEnvelope,
           ...(credentialResume ? {credentialResume} : {}),
           ...(computerRequest ? {computerOwnerRequest:store.toolReferences.messageRef(binding.agentId,input.message.id)} : {}),
-          ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id) ? {directHumanText:input.message.content} : {})};
+          ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id)
+            ? { directHumanText: input.message.content || (input.message.sticker ? formatStickerForAgent(input.message.sticker) : '') }
+            : {})};
       await runtime.request('session.submit', {sessionId:binding.sessionId, inputId,
         mode:chatBatch ? 'steer' : input.metadata.context_only ? 'inject' : 'followup', content,
         attachmentSources, source:{...source,...(taskSignals.length ? {taskSignals} : {}),...(teamChat ? {nanoTeamChat:true} : {})}});
@@ -521,10 +523,17 @@ export class SingleThread {
     const shortChat = refs.conversationRef(binding.agentId, input.conversation_id);
     const shortMsgId = refs.messageRef(binding.agentId, input.message.id);
     const system = input.message.sender_type === 'system' && input.message.system_notice;
-    const humanText = system && system.kind === 'task_graph' ? JSON.stringify(refs.projectMessageRecord(binding.agentId,{
+    const rawHumanBase = input.message.sticker && !input.message.content.trim()
+      ? formatStickerForAgent(input.message.sticker)
+      : input.message.content;
+    const baseHumanText = system && system.kind === 'task_graph' ? JSON.stringify(refs.projectMessageRecord(binding.agentId,{
       id:input.message.id, conversation_id:input.conversation_id, time:input.message.created_at,
       sender_type:'system',system_notice:system,
-    })) : withInteractionContext(input.message.content, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
+    })) : withInteractionContext(rawHumanBase, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
+    const emojiNote = input.message.sender_type === 'user' && !input.message.pa_agent_id && !input.message.sticker
+      ? formatInlineEmojiNoteForAgent(input.message.content)
+      : null;
+    const humanText = emojiNote ? `${baseHumanText}\n${emojiNote}` : baseHumanText;
     const attribution = (value: unknown) => {
       const principal = refs.principalRef(binding.agentId, value);
       return principal ? ' (PA represents ' + JSON.stringify(principal) + ')' : '';
@@ -584,11 +593,12 @@ export class SingleThread {
       const name = quote.sender.name.replace(/[\r\n]+/g, ' ');
       const lines = [`${quote.is_excerpt ? 'Quoted excerpt from' : 'Quoted earlier message from'} ${name} (${quote.sender.type})${attribution(quote.sender.represents)}, IM message ID ${shortQuoteId}:`];
       if (quote.text) lines.push(...quote.text.split(/\r\n?|\n/).map(line => `> ${line}`));
+      if (quote.sticker_text) lines.push(`> ${quote.sticker_text}`);
       if (quote.interactive) lines.push('[Interactive UI content from the quoted message]', JSON.stringify(quote.interactive));
       if (quote.attachment_names) lines.push(`> Attachments: ${quote.attachment_names.join(', ').replace(/[\r\n]+/g, ' ')}`);
       const textOmitted = (quote.text ?? '') !== original.content;
       const uiOmitted = quote.interactive?.source !== original.interactive?.source;
-      if (textOmitted || uiOmitted || quote.attachment_names || (!quote.text && !quote.interactive)) {
+      if (textOmitted || uiOmitted || quote.attachment_names || (!quote.text && !quote.sticker_text && !quote.interactive)) {
         lines.push(`Read the original with read_messages(message_id=${JSON.stringify(shortQuoteId)}).`);
       }
       // Some model adapters concatenate adjacent text parts without separators.

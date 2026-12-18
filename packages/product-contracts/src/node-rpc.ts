@@ -181,6 +181,8 @@ function inspection<const Name extends string,I extends z.ZodType,O extends type
 /** The wire names are intentionally explicit, including older irregular spellings. */
 export const nodeCommands = {
   'node.runtime.verify':command('node.runtime.verify.result',verifyInput,verifyResult,{status:'failed',code:'connection_failed'}),
+  'agent.runtime.restart':command('agent.runtime.restart.result',agent.extend({lifecycle_revision:z.int()}),
+    z.object({ok:z.boolean(),resumed:z.boolean().optional(),message:text.optional()}),{ok:false}),
   'agent.runtime.reconnect':command('agent.runtime.reconnect.result',agent.extend({runtime_verification:runtimeVerification,lifecycle_revision:z.int()}),z.object({ok:z.boolean(),message:text.optional()}),{ok:false}),
   'agent.create':{...command('agent.created',intent,writtenReceipt),read:receipt},
   'agent.config.apply':{...command('agent.config.apply.result',intent,writtenReceipt),read:receipt},

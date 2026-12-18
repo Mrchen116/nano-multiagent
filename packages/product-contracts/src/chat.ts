@@ -5,6 +5,7 @@ import type { TaskCardRef } from './task-graphs.js';
 import type { ChatEventSourceProposal } from './event-sources.js';
 import type { ChatCredentialRequest } from './credential-requests.js';
 import { isVideoAttachment } from './attachment-media.js';
+import { formatStickerForAgent, type MessageSticker } from './default-emojis.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
@@ -298,6 +299,7 @@ export interface ChatReplyReference {
   /** Optional user-selected partial excerpt from the original message. */
   quoted_text?: string;
   attachments: ChatAttachment[];
+  sticker?: MessageSticker | null;
   interactive?: Pick<MessageInteractive, 'source' | 'supersedes_message_id' | 'superseded_by'>;
 }
 
@@ -321,6 +323,7 @@ export function projectChatReplyContext(reply: RelayReply) {
   const explicitQuote = reply.quoted_text?.trim();
   const isExcerpt = Boolean(explicitQuote);
   const text = quoteExcerpt(explicitQuote || reply.content);
+  const stickerText = !isExcerpt && reply.sticker ? formatStickerForAgent(reply.sticker) : undefined;
   const attachmentNames = reply.attachments.map(attachment =>
     attachment.file_name || (
       isRasterImageMime(attachment.content_type)
@@ -335,6 +338,7 @@ export function projectChatReplyContext(reply: RelayReply) {
       ...(reply.sender.represents ? { represents: reply.sender.represents } : {}) },
     ...(text ? { text } : {}),
     ...(isExcerpt ? { is_excerpt: true as const } : {}),
+    ...(stickerText ? { sticker_text: stickerText } : {}),
     ...(reply.interactive ? { interactive: { ...reply.interactive, source: quoteExcerpt(reply.interactive.source) } } : {}),
     ...(attachmentNames.length ? { attachment_names: attachmentNames } : {}),
   };
@@ -361,6 +365,7 @@ export interface UnreadThreadSummary {
 export interface ChatMessage {
   id: string; conversation_id: string; sender_user_id: string; sender_type: string; lifecycle_revision: number | null;
   content: string; delivery_status: string; created_at: string; timezone: string | null; elapsed_ms: number | null; kernel_message_id: string | null;
+  sticker?: MessageSticker | null;
   sender: ChatActor;
   work_record_deleted?: true;
   reply_to?: ChatReplyReference;

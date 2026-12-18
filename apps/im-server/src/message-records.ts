@@ -1,7 +1,7 @@
 import { chatHttp } from '@nano/product-contracts/im-chat-http';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ChatActor, ChatAttachment, ChatEvent, ChatEventSourceProposal, ChatHistoryMessage, ChatMessage, ChatPermission, ChatProcessItem, ChatProcessSummary, ChatStreamFact, ChatThinking, ChatToolCall, InteractionSnapshot, MessageInteractive, TaskCardRef } from '@nano/product-contracts';
+import { formatStickerPreview, type ChatActor, type ChatAttachment, type ChatEvent, type ChatEventSourceProposal, type ChatHistoryMessage, type ChatMessage, type ChatPermission, type ChatProcessItem, type ChatProcessSummary, type ChatStreamFact, type ChatThinking, type ChatToolCall, type InteractionSnapshot, type MessageInteractive, type MessageSticker, type TaskCardRef } from '@nano/product-contracts';
 import { externalAvatarId } from './identity.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { lifecycle } from './agent-lifecycle.js';
@@ -25,7 +25,7 @@ function publicSnapshot(json: string | null): InteractionSnapshot | null {
 /** Fixed SQLite columns are distinct from the public JSON projection. */
 export interface MessageRecord {
   id:string; conversation_id:string; sender_user_id:string; sender_type:string; lifecycle_revision:number|null;
-  content:string; attachments_json:string; task_cards_json:string|null; delivery_status:string; created_at:string; caller_idempotency_key:string|null;
+  content:string; attachments_json:string; sticker_json:string|null; task_cards_json:string|null; delivery_status:string; created_at:string; caller_idempotency_key:string|null;
   caller_payload_json:string|null; sender_display_name:string|null; sender_source_id:string|null; timezone:string|null;
   tool_calls_json:string|null; thinking_json:string|null; background_returns_json:string|null; reply_process_json:string|null;
   permission_request_json:string|null; token_usage_json:string|null; system_notice_json:string|null; interaction_reply_json:string|null;
@@ -49,6 +49,7 @@ export interface MessageMetadata {
   reply_to?:ChatMessage['reply_to'];
   attachment_annotation?:ChatMessage['attachment_annotation'];
   attachment_annotations?:ChatMessage['attachment_annotations'];
+  sticker?:MessageSticker;
   task_cards?:TaskCardRef[];
   thread_root_id?:string;
   skipThreadDelivery?: boolean;
@@ -327,7 +328,7 @@ export class MessageRecords {
         SELECT m.*,m.sender_type='agent' AND m.delivery_status IN ('completed','failed') AS summarized
         ${pageSource} WHERE m.conversation_id=?
       )
-      SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,task_cards_json,
+      SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,sticker_json,task_cards_json,
         delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,
         token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,attachment_annotation_json,thread_root_id,elapsed_ms,kernel_message_id,
         awaiting_permission_at,
@@ -386,16 +387,26 @@ export class MessageRecords {
     const count=this.db.prepare("SELECT count(*) AS count FROM messages WHERE thread_root_id=? AND coalesce(json_extract(system_notice_json,'$.kind'),'')!='thread_unfollowed'").get(id) as {count:number};
     if(!count.count)return {};
     const newest = this.db.prepare(`SELECT m.id, m.sender_user_id, coalesce(nullif(m.sender_display_name,''),u.display_name,m.sender_user_id) AS display_name,
-      m.content, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name,
+      m.content, m.sticker_json, m.created_at, json_extract(m.attachments_json, '$[0].file_name') AS file_name,
       CASE WHEN json_type(m.attachment_annotation_json)='array' THEN json_extract(m.attachment_annotation_json, '$[0].comment') ELSE NULL END AS batch_comment
       FROM messages m LEFT JOIN users u ON u.id=m.sender_user_id
       WHERE m.thread_root_id=? AND coalesce(json_extract(m.system_notice_json,'$.kind'),'')!='thread_unfollowed' ORDER BY m.rowid DESC LIMIT 2`).all(id) as {
-      id:string; sender_user_id:string; display_name:string; content:string; created_at:string; file_name:string|null; batch_comment:string|null;
+      id:string; sender_user_id:string; display_name:string; content:string; sticker_json:string|null; created_at:string; file_name:string|null; batch_comment:string|null;
     }[];
+    const rowPreview = (row: { content: string; sticker_json: string | null; file_name: string | null; batch_comment: string | null }) => {
+      const trimmed = row.content.trim();
+      if (trimmed) return trimmed;
+      const batch = row.batch_comment?.trim();
+      if (batch) return batch;
+      if (row.sticker_json) {
+        try { return formatStickerPreview(JSON.parse(row.sticker_json) as MessageSticker, 'zh'); } catch { return '[贴纸]'; }
+      }
+      return row.file_name || '';
+    };
     const latest = newest[0]!;
     const recent_replies = newest.reverse().map(row => ({
       id:row.id, sender_user_id:row.sender_user_id, display_name:row.display_name,
-      preview:(row.content.trim() || row.batch_comment?.trim() || row.file_name || '').replace(/\s+/g, ' ').slice(0, 160),
+      preview:rowPreview(row).replace(/\s+/g, ' ').slice(0, 160),
     }));
     const participants = this.db.prepare(`
       SELECT m.sender_user_id, m.sender_source_id, m.conversation_id, u.username, a.avatar_variant, b.binding_id,
@@ -410,7 +421,7 @@ export class MessageRecords {
       if (row.sender_source_id) actor.avatar_id = externalAvatarId(`external:${row.conversation_id}:${row.sender_source_id}`);
       return {id:actor.avatar_id ?? actor.user_id, display_name:actor.display_name, actor};
     });
-    return {thread:{reply_count:count.count, latest_preview:(latest.content.trim() || latest.batch_comment?.trim() || '').slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
+    return {thread:{reply_count:count.count, latest_preview:rowPreview(latest).slice(0,80), latest_at:latest.created_at, recent_replies, participants}};
   }
   private projectMessage(m:Omit<MessageRecord,'caller_payload_json'>, loaded?:HistoryFacts):ChatMessage {
     const {id}=m;
@@ -440,6 +451,7 @@ export class MessageRecords {
       ...(m.thread_root_id?{thread_root_message_id:m.thread_root_id}:{}),
       ...(!m.thread_root_id && (!loaded || loaded.has_replies) ? this.threadSummary(m.id) : {}),
       attachments:JSON.parse(m.attachments_json??'[]'),
+      ...(m.sticker_json ? {sticker:JSON.parse(m.sticker_json) as MessageSticker} : {}),
       ...(m.task_cards_json ? {task_cards:JSON.parse(m.task_cards_json)} : {}),
       tool_calls:(JSON.parse(m.tool_calls_json??'[]') as ChatToolCall[]).map(call=>withHumanApproval(call,permissions)),
       thinking:JSON.parse(m.thinking_json??'[]'),background_returns:JSON.parse(m.background_returns_json??'[]'),
@@ -560,9 +572,13 @@ export class MessageRecords {
     const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
     if (!extra.thread_root_id) {
       const sanitizedPreview = this.ports.sanitizePreview ? this.ports.sanitizePreview(content) : content.trim();
+      const stickerPreview = extra.sticker ? formatStickerPreview(extra.sticker, 'zh') : '';
       this.db
         .prepare("UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?")
-        .run(sanitizedPreview.slice(0, 120) || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
+        .run(sanitizedPreview.slice(0, 120) || stickerPreview || attachments[0]?.file_name || (extra.task_cards?.length ? "[任务卡片]" : ""), at, cId);
+    }
+    if (extra.sticker) {
+      this.db.prepare("UPDATE messages SET sticker_json=? WHERE id=?").run(JSON.stringify(extra.sticker), id);
     }
     if (extra.task_cards?.length) {
       this.db.prepare("UPDATE messages SET task_cards_json=? WHERE id=?").run(JSON.stringify(extra.task_cards), id);
@@ -703,18 +719,21 @@ export function discardMessageProjectionInTx(
   db.prepare('DELETE FROM messages WHERE id=?').run(id);
   const latest = db
     .prepare(
-      'SELECT content,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1',
+      'SELECT content,sticker_json,attachments_json,created_at FROM messages WHERE conversation_id=? AND thread_root_id IS NULL ORDER BY rowid DESC LIMIT 1',
     )
     .get(row.conversation_id) as unknown as
-    | { content: string; attachments_json: string; created_at: string }
+    | { content: string; sticker_json: string | null; attachments_json: string; created_at: string }
     | undefined;
   const latestText = latest
     ? sanitizePreview
       ? sanitizePreview(latest.content)
       : latest.content.trim()
     : '';
+  const latestStickerPreview = latest?.sticker_json
+    ? (() => { try { return formatStickerPreview(JSON.parse(latest.sticker_json) as MessageSticker, 'zh'); } catch { return '[贴纸]'; } })()
+    : '';
   const preview = latest
-    ? latestText.slice(0, 120) || (JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name || ''
+    ? latestText.slice(0, 120) || latestStickerPreview || (JSON.parse(latest.attachments_json) as ChatAttachment[])[0]?.file_name || ''
     : null;
   db.prepare('UPDATE conversations SET last_message_preview=?,last_message_at=? WHERE id=?').run(
     preview,

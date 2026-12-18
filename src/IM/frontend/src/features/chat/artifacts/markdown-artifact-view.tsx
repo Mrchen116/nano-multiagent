@@ -4,7 +4,8 @@ import React, { useMemo } from "react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { getDesktopImOrigin } from "../../../desktop/desktop-context";
+import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
+import { DesktopMailLink } from "../components/desktop-mail-link";
 import { remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { classifyChatLink } from "../components/message-content-policy";
@@ -238,6 +239,13 @@ export const MarkdownArtifactView = React.memo(function MarkdownArtifactView({
           return <span className="im-md-link-unsupported">{children}</span>;
         }
         if (disposition === "system") {
+          if (href && isDesktopClient()) {
+            return (
+              <DesktopMailLink key={href} href={href} className="im-md-link-system" {...props}>
+                {children}
+              </DesktopMailLink>
+            );
+          }
           return (
             <a href={href} className="im-md-link-system" {...props}>
               {children}
