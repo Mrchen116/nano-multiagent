@@ -100,6 +100,7 @@ export interface WorkerModelProberDeps {
   authTimeoutMs?: number;
   authCacheTtlMs?: number;
   now?: () => Date;
+  onAuthChanged?: () => void;
 }
 
 export function workerModelsCachePath(ownerRoot: string): string {
@@ -1193,10 +1194,12 @@ export class WorkerModelCatalogManager {
   private readonly fresh = new Set<ExternalCliRuntime>();
   private readonly failed = new Set<ExternalCliRuntime>();
   private readonly authCache = new Map<ExternalCliRuntime, { outcome: CliAuthProbeOutcome; checkedAtMs: number; resolvedPath: string }>();
+  private readonly authGeneration = new Map<ExternalCliRuntime, number>();
   private readonly authInFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private readonly inFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private writeChain: Promise<void> = Promise.resolve();
   private lastProbes: DesktopWorkerProbeItem[] = [];
+  private onAuthChangedCallback?: () => void;
 
   constructor(
     private readonly ownerRoot: () => string,
@@ -1204,7 +1207,20 @@ export class WorkerModelCatalogManager {
     private readonly probeExecutables: () => Promise<DesktopWorkerProbeItem[]>,
     private readonly probeEnv: () => NodeJS.ProcessEnv,
     private readonly deps: WorkerModelProberDeps = {},
-  ) {}
+  ) {
+    this.onAuthChangedCallback = deps.onAuthChanged;
+  }
+
+  /** Register or replace the callback invoked when a background SWR auth probe observes a status change. */
+  setOnAuthChanged(callback: (() => void) | undefined): void {
+    this.onAuthChangedCallback = callback;
+  }
+
+  private bumpAuthGeneration(runtime: ExternalCliRuntime): number {
+    const next = (this.authGeneration.get(runtime) ?? 0) + 1;
+    this.authGeneration.set(runtime, next);
+    return next;
+  }
 
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
@@ -1237,6 +1253,7 @@ export class WorkerModelCatalogManager {
   private async ensureAuthProbed(
     probes: readonly DesktopWorkerProbeItem[],
     force: boolean,
+    options?: { allowStaleWhileRevalidate?: boolean },
   ): Promise<Map<ExternalCliRuntime, CliAuthProbeOutcome>> {
     const now = this.deps.now ?? (() => new Date());
     const nowMs = now().getTime();
@@ -1244,17 +1261,59 @@ export class WorkerModelCatalogManager {
     const authTimeoutMs = this.deps.authTimeoutMs ?? DEFAULT_CLI_AUTH_PROBE_TIMEOUT_MS;
     const probeAuthFn = this.deps.probeAuth ?? ((rt, exe, e, t) => probeCliAuthStatus(rt, exe, e, t, now, this.deps.signal));
     const env = this.probeEnv();
-    let cacheEvicted = false;
+    const allowSwr = !force && options?.allowStaleWhileRevalidate === true;
 
     await Promise.all(
       cliWorkerRuntimes.map(async runtime => {
         const probe = probes.find(item => item.runtime === runtime);
         if (!probe?.available || !probe.resolved_path) {
+          this.bumpAuthGeneration(runtime);
           this.authCache.delete(runtime);
           return;
         }
+        const targetPath = probe.resolved_path;
         const existing = this.authCache.get(runtime);
-        if (!force && existing && existing.resolvedPath === probe.resolved_path && nowMs - existing.checkedAtMs < ttlMs) {
+        if (!force && existing && existing.resolvedPath === targetPath && nowMs - existing.checkedAtMs < ttlMs) {
+          return;
+        }
+        if (allowSwr && existing && existing.resolvedPath === targetPath) {
+          if (!this.authInFlight.has(runtime)) {
+            const generation = this.authGeneration.get(runtime) ?? 0;
+            const previousStatus = existing.outcome.auth_status;
+            const bgRun = (async () => {
+              const checkedAtMs = now().getTime();
+              const outcome = await probeAuthFn(runtime, targetPath, env, authTimeoutMs).catch(
+                (): CliAuthProbeOutcome => ({
+                  auth_status: 'unknown',
+                  detail: `${runtime} auth probe failed`,
+                  checked_at: new Date(checkedAtMs).toISOString(),
+                }),
+              );
+              if (this.deps.signal?.aborted) return;
+              if ((this.authGeneration.get(runtime) ?? 0) !== generation) return;
+              const currentProbe = this.lastProbes.find(item => item.runtime === runtime);
+              if (currentProbe && (!currentProbe.available || currentProbe.resolved_path !== targetPath)) return;
+              this.authCache.set(runtime, { outcome, checkedAtMs, resolvedPath: targetPath });
+              let cacheEvicted = false;
+              if (outcome.auth_status === 'unauthenticated') {
+                this.fresh.delete(runtime);
+                this.failed.add(runtime);
+                if (this.cache.runtimes[runtime]) {
+                  delete this.cache.runtimes[runtime];
+                  cacheEvicted = true;
+                }
+              }
+              if (cacheEvicted) {
+                await this.persist();
+              }
+              if (outcome.auth_status !== previousStatus) {
+                this.onAuthChangedCallback?.();
+              }
+            })().finally(() => {
+              if (this.authInFlight.get(runtime) === bgRun) this.authInFlight.delete(runtime);
+            });
+            this.authInFlight.set(runtime, bgRun);
+          }
           return;
         }
         const pendingAuth = this.authInFlight.get(runtime);
@@ -1262,15 +1321,18 @@ export class WorkerModelCatalogManager {
           await pendingAuth;
           return;
         }
+        const generation = force ? this.bumpAuthGeneration(runtime) : (this.authGeneration.get(runtime) ?? 0);
         const run = (async () => {
-          const outcome = await probeAuthFn(runtime, probe.resolved_path!, env, authTimeoutMs).catch(
+          const outcome = await probeAuthFn(runtime, targetPath, env, authTimeoutMs).catch(
             (): CliAuthProbeOutcome => ({
               auth_status: 'unknown',
               detail: `${runtime} auth probe failed`,
               checked_at: new Date(nowMs).toISOString(),
             }),
           );
-          this.authCache.set(runtime, { outcome, checkedAtMs: nowMs, resolvedPath: probe.resolved_path! });
+          if ((this.authGeneration.get(runtime) ?? 0) !== generation) return;
+          this.authCache.set(runtime, { outcome, checkedAtMs: now().getTime(), resolvedPath: targetPath });
+          let cacheEvicted = false;
           if (outcome.auth_status === 'unauthenticated') {
             this.fresh.delete(runtime);
             this.failed.add(runtime);
@@ -1279,6 +1341,9 @@ export class WorkerModelCatalogManager {
               cacheEvicted = true;
             }
           }
+          if (cacheEvicted) {
+            await this.persist();
+          }
         })().finally(() => {
           if (this.authInFlight.get(runtime) === run) this.authInFlight.delete(runtime);
         });
@@ -1286,10 +1351,6 @@ export class WorkerModelCatalogManager {
         await run;
       }),
     );
-
-    if (cacheEvicted) {
-      await this.persist();
-    }
 
     return new Map([...this.authCache.entries()].map(([rt, entry]) => [rt, entry.outcome]));
   }
@@ -1302,7 +1363,7 @@ export class WorkerModelCatalogManager {
     return map.get(runtime)?.auth_status ?? 'unknown';
   }
 
-  /** Fast catalog snapshot using short-lived (<=60s) zero-token auth check + disk/memory model cache. */
+  /** Fast catalog snapshot using SWR (<=60s) zero-token auth check + disk/memory model cache. */
   async snapshot(probes?: DesktopWorkerProbeItem[]): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
     const [resolvedProbes, acpLaunches] = await Promise.all([
@@ -1310,13 +1371,14 @@ export class WorkerModelCatalogManager {
       this.loadAcpLaunches(),
     ]);
     this.lastProbes = resolvedProbes;
-    const authStates = await this.ensureAuthProbed(resolvedProbes, false);
+    const authStates = await this.ensureAuthProbed(resolvedProbes, false, { allowStaleWhileRevalidate: true });
     return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
   }
 
   /** Drop cached probe state when a custom ACP worker is removed from the node. */
   async removeRuntime(runtime: ExternalCliRuntime): Promise<void> {
     await this.ensureLoaded();
+    this.bumpAuthGeneration(runtime);
     this.fresh.delete(runtime);
     this.failed.delete(runtime);
     this.authCache.delete(runtime);

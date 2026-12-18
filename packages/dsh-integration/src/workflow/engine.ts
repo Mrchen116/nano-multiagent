@@ -752,7 +752,19 @@ export class NanoWorkflowEngine extends WorkflowEngine {
   catalog(parent: Agent) {
     const config = this.options.configuration(parent);
     const cwd = parent.session.header.cwd!;
-    const agentHome = resolveAgentHome(config, cwd) ?? cwd;
+    return this.catalogForConfig(config, cwd);
+  }
+  /** Build a workflow catalog directly from configuration without creating an Agent or Session.
+   *
+   * Args:
+   *   config: Target Agent configuration.
+   *   cwd: Effective workspace directory.
+   *   options: Set `isolatedPreviewHome` when previewing a fresh/new Agent home without inheriting workspace workflows.
+   * Returns:
+   *   WorkflowCatalog scoped to the target configuration.
+   */
+  catalogForConfig(config: AgentConfiguration, cwd: string, options?: { isolatedPreviewHome?: boolean }) {
+    const agentHome = options?.isolatedPreviewHome ? undefined : (resolveAgentHome(config, cwd) ?? cwd);
     return new WorkflowCatalog(
       agentHome,
       process.env.NANO_OWNER_CONFIG_ROOT,

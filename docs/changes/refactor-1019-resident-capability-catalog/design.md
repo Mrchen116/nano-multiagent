@@ -277,7 +277,7 @@ flowchart TD
 
 ## 契约层增量 (delta-spec)
 
-- **Gateway**：[docs/specs/gateway/agent-capabilities.md](../../../specs/gateway/agent-capabilities.md) — 详见 [specs/gateway/agent-capabilities.md](specs/gateway/agent-capabilities.md)：修订 `临时能力检查不污染或阻塞持久执行` Requirement，将原 `标准工作区安全复用预热检查进程` 替换为 `常规能力目录读取与保存校验在常驻运行时零子进程完成`，并补充 `按需隔离检查成功路径异步清理且不阻塞返回` 与 `外部 CLI 登录态探针后台异步刷新不阻塞目录读取` Scenario。
+- **Gateway**：[docs/specs/gateway/agent-capabilities.md](../../specs/gateway/agent-capabilities.md) — 详见 [specs/gateway/agent-capabilities.md](specs/gateway/agent-capabilities.md)：修订 `临时能力检查不污染或阻塞持久执行` Requirement，将原 `标准工作区安全复用预热检查进程` 替换为 `常规能力目录读取与保存校验在常驻运行时零子进程完成`，并补充 `按需隔离检查成功路径异步清理且不阻塞返回` 与 `外部 CLI 登录态探针后台异步刷新不阻塞目录读取` Scenario。
 
 ---
 

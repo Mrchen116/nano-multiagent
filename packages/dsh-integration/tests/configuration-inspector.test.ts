@@ -44,7 +44,7 @@ it('coalesces 30 native checks, lets one waiter cancel, and reclaims every tempo
   expect(results[0]).toMatchObject({tools:expect.any(Array)});
   expect(results.every(value=>value===results[0])).toBe(true);
   expect(inspector.metrics()).toMatchObject({preview_active:0,catalog_refresh_total:{current:1}});
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>readdir(root)).toEqual([]);
 },15000);
 
 it('kills an event-loop-blocked plugin at the deadline, then reads again without restarting the execution runtime',async()=>{
@@ -77,7 +77,7 @@ it('fences an in-flight generation and releases capacity after last-waiter cance
   await waitForFile(marker);inspector.invalidate();
   const next=inspector.inspect(input);
   await rejected;await expect(next).resolves.toMatchObject({tools:expect.any(Array)});
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>readdir(root)).toEqual([]);
   const controller=new AbortController();
   const cancelled=expect(inspector.inspect(input,controller.signal)).rejects.toMatchObject({code:'catalog_cancelled'});
   controller.abort();await cancelled;
@@ -110,7 +110,7 @@ it('waits for a cancelled same-key worker to release its slot and shares one fre
   expect(results[1]).toBe(results[0]);
   expect(new Set(started).size).toBe(2);
   expect(failures).toEqual(['catalog_cancelled']);
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>readdir(root)).toEqual([]);
 },15000);
 
 it.each(['responsive', 'blocked', 'during cleanup'] as const)('reclaims the inspection group after owner SIGKILL (%s)',async mode=>{
@@ -202,7 +202,7 @@ it('resumes inspections once a retained lease has no live owner',async()=>{
   await new Promise(resolve=>setTimeout(resolve,20)); // Let the per-candidate failure cache expire.
   await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
   expect(inspector.metrics().preview_orphan_total).toBe(1);
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>readdir(root)).toEqual([]);
 },15000);
 
 it('reclaims a plugin child after the inspection completes',async()=>{
@@ -214,8 +214,8 @@ it('reclaims a plugin child after the inspection completes',async()=>{
   expect(result).toMatchObject({tools:expect.any(Array)});
   const pid=Number(await readFile(marker,'utf8'));
   cleanups.push(async()=>{try{process.kill(pid,'SIGKILL');}catch{}});
-  expect(processAlive(pid)).toBe(false);
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>processAlive(pid),{timeout:5000}).toBe(false);
+  await expect.poll(()=>readdir(root)).toEqual([]);
   expect(inspector.metrics().preview_active).toBe(0);
 },15000);
 
@@ -260,7 +260,7 @@ it.skipIf(process.platform==='win32')('recovers a legacy Windows lease after PID
   }
   expect(restarted.metrics().preview_orphan_total).toBe(1);
   await expect(restarted.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
-  expect(await readdir(root)).toEqual([]);
+  await expect.poll(()=>readdir(root)).toEqual([]);
   expect(processAlive(unrelated.pid!)).toBe(true);
 },15000);
 
@@ -293,3 +293,17 @@ it('executes a configured chat turn while the shared inspector refuses catalog r
     .toMatchObject({accepted:true,terminal:{kind:'completed'}});
   await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
 },15000);
+
+it('waits cleanly for background success release on maxWorkers=1 without catalog_busy or leaks',async()=>{
+  const {root,input}=await fixture();
+  const inspector=new ConfigurationInspector({root,maxWorkers:1});
+  cleanups.push(()=>inspector.close());
+  const first=await inspector.inspect(input);
+  expect(first).toMatchObject({tools:expect.any(Array)});
+  // Immediately issue a same-key follow-up while the first success release may still be draining.
+  const second=await inspector.inspect(input);
+  expect(second).toMatchObject({tools:expect.any(Array)});
+  await inspector.close();
+  expect(await readdir(root)).toEqual([]);
+  expect(inspector.metrics().preview_active).toBe(0);
+},20000);

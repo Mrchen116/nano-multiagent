@@ -304,7 +304,7 @@ const inspector = new ConfigurationInspector({root:join(home,'.configuration-ins
 const hasAnyDshWorkAtStartup = config.llm.providers.length > 0 || config.agents.some(a => (a.main_runtime ?? 'dsh') === 'dsh');
 if (hasAnyDshWorkAtStartup) {
   // Failed inspection recovery must not prevent durable conversation runtimes from starting.
-  await inspector.initialize().then(() => inspector.prewarm()).catch(error => process.stderr.write(`${String(error)}\n`));
+  await inspector.initialize().catch(error => process.stderr.write(`${String(error)}\n`));
 }
 const machineBoot = await readMachineBootToken().catch(error => {
   process.stderr.write(`[node] boot token probe failed, falling back to process start epoch: ${String(error)}\n`);
@@ -976,6 +976,15 @@ const capabilityRequests = new CapabilityRequests({
   inspector,
   packageManager: installedPackageManager(release),
   workerCatalogSnapshot: () => workerModelCatalog.snapshot(),
+  residentCatalog: async params => {
+    const partition = runtime.partitions.get(RuntimePartitions.key(params.config));
+    if (!partition || !partition.runtime.available) return undefined;
+    return await partition.runtime.request('configuration.catalog', params) as Parameters<typeof import('./capabilities.js').projectCapabilities>[0];
+  },
+});
+workerModelCatalog.setOnAuthChanged(() => {
+  void fanOutWorkerCatalog().catch(reportError);
+  notifyImCapabilitiesChanged();
 });
 function handleConfiguration(kind:'create'|'apply',input:NodeParams<'agent.create'>) {
   return operations.handle(kind,input).catch(error=>{reportError(error);return operations.status(input.operation_id);});

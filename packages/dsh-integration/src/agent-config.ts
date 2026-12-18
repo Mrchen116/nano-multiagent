@@ -22,7 +22,7 @@ import * as MemoryCuration from './features/memory-curation.js';
 import * as SkillCreation from './features/skill-creation.js';
 import * as Cron from './features/cron.js';
 import type { AgentConfiguration } from './index.js';
-import { WorkspaceExtensions, type PluginCommand } from './workspace-tools.js';
+import { WorkspaceExtensions, type CatalogToolSchema, type PluginCommand, type WorkspaceToolMetadata } from './workspace-tools.js';
 import { registerCredentialAndMcpTools } from './credentials/tools.js';
 
 type Fiber = ReturnType<Context['plugin']>;
@@ -39,8 +39,12 @@ export class ConfigurationScopes extends Service {
   private readonly agents = new Map<Agent, AgentScope>();
   private readonly tools: ToolSelection;
   private readonly sharedExtensions = new Map<string, Promise<void>>();
+  private readonly mountedGlobalExtensions = new Set<string>();
   private readonly globalPluginTools = new Set<string>();
+  private readonly globalPluginToolSchemas = new Map<string, CatalogToolSchema>();
+  private readonly mountedAgentExtensions = new Map<string, Set<string>>();
   private readonly agentDeclarativeTools = new Map<string, Set<string>>();
+  private readonly agentDeclarativeToolSchemas = new Map<string, Map<string, CatalogToolSchema>>();
   private readonly host: Context;
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
@@ -88,6 +92,33 @@ export class ConfigurationScopes extends Service {
   /** Keep native worker tools outside a root-only selection withdrawal. */
   independentTool(agent: Agent, name: string): boolean {
     const config = this.forAgent(agent); return !!config && this.tools.independentTool(agent, config, name);
+  }
+  /** Return the resident host Cordis context for read-only resident catalog inspection. */
+  hostContext(): Context { return this.host; }
+  /** Suppress live Agent restriction refreshes while sampling a read-only catalog template scope. */
+  withToolChangeSuppressed<T>(fn: () => Promise<T>): Promise<T> { return this.tools.withToolChangeSuppressed(fn); }
+  /** Return whether the given global declarative manifest path has been mounted on this resident host. */
+  hasMountedGlobalExtension(path: string): boolean { return this.mountedGlobalExtensions.has(path); }
+  /** Return whether the given Agent has mounted the declarative manifest path in this resident host. */
+  hasMountedAgentExtension(agentId: string, path: string): boolean { return this.mountedAgentExtensions.get(agentId)?.has(path) === true; }
+  /** Return whether the given Agent has an active live workspace plugin mount for `canonicalAgentHome`. */
+  hasLiveWorkspaceMount(agentId: string, canonicalAgentHome: string): boolean { return this.extensions.hasLiveMount(agentId, canonicalAgentHome); }
+  /** Return live `dsh-agent-context` enabled state for an active mounted Agent, or undefined if unmounted. */
+  liveMountContextEnabled(agentId: string, canonicalAgentHome: string): boolean | undefined { return this.extensions.liveMountContextEnabled(agentId, canonicalAgentHome); }
+  /** Return globally mounted declarative plugin tool names (used to prevent cross-Agent leakage). */
+  globalPluginToolNames(): ReadonlySet<string> { return this.globalPluginTools; }
+  /** Return globally mounted declarative plugin tool schemas. */
+  globalPluginSchemas(): CatalogToolSchema[] { return [...this.globalPluginToolSchemas.values()]; }
+  /** Return active workspace tool names for `agentId`. */
+  workspaceTools(agentId: string): string[] { return this.extensions.tools(agentId); }
+  /** Return active workspace tool attribution metadata for `agentId`. */
+  workspaceToolMetadata(agentId: string): ReadonlyMap<string, WorkspaceToolMetadata> { return this.extensions.toolMetadata(agentId); }
+  /** Return `{ name, description }` schemas for active live workspace & declarative tools on `agentId`. */
+  liveMountedToolSchemas(agentId: string): CatalogToolSchema[] {
+    const merged = new Map<string, CatalogToolSchema>();
+    for (const schema of this.extensions.liveMountToolSchemas(agentId)) merged.set(schema.name, schema);
+    for (const [name, schema] of this.agentDeclarativeToolSchemas.get(agentId) ?? []) merged.set(name, schema);
+    return [...merged.values()];
   }
   /** Apply owner plugin changes only while this Agent's sessions are reserved idle. */
   managePlugins(config: AgentConfiguration, command: PluginCommand) {
@@ -177,8 +208,12 @@ export class ConfigurationScopes extends Service {
         const before = new Set(this.host.tools.schemas().map(tool => tool.name));
         const mounting = mountExtensions(this.host, path, this.beforeOwnerPlugin).then(() => {
           for (const tool of this.host.tools.schemas()) {
-            if (!before.has(tool.name)) this.globalPluginTools.add(tool.name);
+            if (!before.has(tool.name)) {
+              this.globalPluginTools.add(tool.name);
+              this.globalPluginToolSchemas.set(tool.name, { name: tool.name, description: tool.description ?? '' });
+            }
           }
+          this.mountedGlobalExtensions.add(path);
         });
         this.sharedExtensions.set(path, mounting);
       }
@@ -188,19 +223,39 @@ export class ConfigurationScopes extends Service {
     if (agentManifest) {
       const before = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
       await mountExtensions(ctx, agentManifest, this.beforeOwnerPlugin);
-      const added = new Set<string>();
+      const mountedPaths = this.mountedAgentExtensions.get(agentId) ?? new Set<string>();
+      mountedPaths.add(agentManifest);
+      this.mountedAgentExtensions.set(agentId, mountedPaths);
+      ctx.effect(() => () => {
+        const current = this.mountedAgentExtensions.get(agentId);
+        if (!current) return;
+        current.delete(agentManifest);
+        if (!current.size) this.mountedAgentExtensions.delete(agentId);
+      });
+      const added = new Map<string, CatalogToolSchema>();
       for (const tool of ctx.tools.schemas(scopeOf(ctx))) {
-        if (!before.has(tool.name)) added.add(tool.name);
+        if (!before.has(tool.name)) added.set(tool.name, { name: tool.name, description: tool.description ?? '' });
       }
       if (added.size) {
         const existing = this.agentDeclarativeTools.get(agentId) ?? new Set<string>();
-        for (const name of added) existing.add(name);
+        const existingSchemas = this.agentDeclarativeToolSchemas.get(agentId) ?? new Map<string, CatalogToolSchema>();
+        for (const [name, schema] of added) {
+          existing.add(name);
+          existingSchemas.set(name, schema);
+        }
         this.agentDeclarativeTools.set(agentId, existing);
+        this.agentDeclarativeToolSchemas.set(agentId, existingSchemas);
         ctx.effect(() => () => {
           const current = this.agentDeclarativeTools.get(agentId);
-          if (!current) return;
-          for (const name of added) current.delete(name);
-          if (!current.size) this.agentDeclarativeTools.delete(agentId);
+          const currentSchemas = this.agentDeclarativeToolSchemas.get(agentId);
+          if (current) {
+            for (const name of added.keys()) current.delete(name);
+            if (!current.size) this.agentDeclarativeTools.delete(agentId);
+          }
+          if (currentSchemas) {
+            for (const name of added.keys()) currentSchemas.delete(name);
+            if (!currentSchemas.size) this.agentDeclarativeToolSchemas.delete(agentId);
+          }
         });
       }
     }

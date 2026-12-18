@@ -21,7 +21,43 @@ const anchor = fileURLToPath(new URL('../package.json', import.meta.url));
 const inside = (root: string, path: string) => { const value = relative(root, path); return value !== '..' && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
 export type PluginText = string | Record<string, string>;
 export interface WorkspaceToolMetadata { plugin_bundle: string; plugin_title: PluginText }
-interface Mount { ctx: Context; config: AgentConfiguration; tree: EntryTree; namespace: string; baseline: Set<string>; tools: string[]; toolMetadata: Map<string, WorkspaceToolMetadata> }
+export interface CatalogToolSchema { name: string; description: string }
+interface Mount {
+  ctx: Context;
+  config: AgentConfiguration;
+  canonicalAgentHome: string;
+  tree: EntryTree;
+  namespace: string;
+  baseline: Set<string>;
+  tools: string[];
+  toolMetadata: Map<string, WorkspaceToolMetadata>;
+  toolSchemas: Map<string, CatalogToolSchema>;
+}
+
+/** Shared static declaration for `plugin_manager`, reused by live mounts and resident catalog templates. */
+export const PLUGIN_MANAGER_TOOL_SCHEMA = {
+  name: 'plugin_manager',
+  description: 'Create, install and manage standard DSH plugins private to this Agent (stored in this Agent Home plugins profile). For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent Agent-private bundles. Changes are private to this Agent and do not affect other Agents sharing the same workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Agent plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
+  parameters: {
+    type: 'object' as const,
+    properties: {
+      action: { enum: ['list_bundles', 'describe_api', 'install_bundle', 'set_bundle', 'remove_bundle'] },
+      topic: { enum: pluginApiTopics },
+      target: { type: 'string' as const },
+      enabled: { type: 'boolean' as const },
+      approvedBuilds: { type: 'array' as const, items: { type: 'string' as const } },
+      registry: { type: 'string' as const },
+    },
+    required: ['action'],
+    additionalProperties: false,
+  },
+  output: {
+    schema: { type: 'object' as const },
+    render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
+  },
+  timeoutMs: 600_000,
+  isConcurrencySafe: () => false,
+};
 export interface PluginCommand { action: 'list_bundles' | 'describe_api' | 'install_bundle' | 'set_bundle' | 'remove_bundle'; topic?: PluginApiTopic; target?: string; enabled?: boolean; approvedBuilds?: string[]; registry?: string }
 export interface PluginView {
   workspace: string;
@@ -53,7 +89,7 @@ export class WorkspaceExtensions {
   packageManager?: ProfilePnpmInvocation;
   private readonly owners = new Map<string, Promise<WorkspaceOwner>>();
   private creating: Promise<unknown> = Promise.resolve();
-  private readonly mounts = new Set<Pick<Mount, 'config' | 'tools' | 'toolMetadata'>>();
+  private readonly mounts = new Set<Pick<Mount, 'config' | 'canonicalAgentHome' | 'tools' | 'toolMetadata' | 'toolSchemas'>>();
   constructor(private readonly ctx: Context, private readonly changed: (agentId: string, catalogChanged: boolean) => void,
     private readonly beforeOwnerPlugin?: () => Promise<void>) {
     ctx.effect(() => async () => { for (const owner of [...this.owners.values()].reverse()) await (await owner).close(); });
@@ -84,27 +120,27 @@ export class WorkspaceExtensions {
     const workspace = await realpath(config.workspace);
     const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
     const owner = freshCatalog ? undefined : await this.owner(agentHome, workspace);
-    ctx.tools.register({ name: 'plugin_manager',
-      description: 'Create, install and manage standard DSH plugins private to this Agent (stored in this Agent Home plugins profile). For plugin development/configuration/debugging, load nano-plugin-development with the skill tool when available; respect disabled Skills. describe_api(topic: tool, prompt, service, events, compaction) returns current public API documentation paths and Nano support boundaries; read the relevant declarations before coding. list_bundles returns installed state and profileDir. install_bundle(target: local bundle directory or package spec), set_bundle(target: bundle name, enabled), remove_bundle(target: bundle name) manage persistent Agent-private bundles. Changes are private to this Agent and do not affect other Agents sharing the same workspace; new independent tool names become available without editing static allowlists. Package replacement retains native restart-required semantics; toggling a bundle is not an online code-upgrade guarantee. Verify application and actual business behavior; failed or restart-required is not live success. Never edit installed package files, runtime.json or the host profile. Agent plugins are trusted local code, not an OS sandbox. approvedBuilds only after explicit user approval for pending build scripts.',
-      parameters: { type: 'object', properties: { action: { enum: ['list_bundles', 'describe_api', 'install_bundle', 'set_bundle', 'remove_bundle'] }, topic: { enum: pluginApiTopics }, target: { type: 'string' }, enabled: { type: 'boolean' }, approvedBuilds: { type: 'array', items: { type: 'string' } }, registry: { type: 'string' } }, required: ['action'], additionalProperties: false },
-      output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
-      timeoutMs: 600_000,
-      isConcurrencySafe: () => false,
+    ctx.tools.register({
+      ...PLUGIN_MANAGER_TOOL_SCHEMA,
       execute: async (args, exec) => (owner ?? await this.owner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
     });
     const baseline = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
     if (!owner) {
       await mountContext();
-      const tools = ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name).filter(name => !baseline.has(name));
+      const addedSchemas = ctx.tools.schemas(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
+      const tools = addedSchemas.map(tool => tool.name);
+      const toolSchemas = new Map<string, CatalogToolSchema>(
+        addedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '' }]),
+      );
       const meta = {plugin_bundle: agentContextBundle, plugin_title: readPluginMeta(agentContextBundle, import.meta.url)?.title ?? agentContextBundle};
-      const mount = {config, tools, toolMetadata: new Map(tools.filter(name => contextTools.has(name)).map(name => [name, meta]))};
+      const mount = {config, canonicalAgentHome: agentHome, tools, toolMetadata: new Map(tools.filter(name => contextTools.has(name)).map(name => [name, meta])), toolSchemas};
       this.mounts.add(mount);
       ctx.effect(() => () => { this.mounts.delete(mount); });
       this.changed(config.agentId, false);
       return;
     }
     const tree = new WorkspaceTree(ctx);
-    const mount: Mount = { ctx, config, tree, namespace: randomUUID(), baseline, tools: [], toolMetadata: new Map() };
+    const mount: Mount = { ctx, config, canonicalAgentHome: agentHome, tree, namespace: randomUUID(), baseline, tools: [], toolMetadata: new Map(), toolSchemas: new Map() };
     this.mounts.add(mount); owner.mounts.add(mount);
     ctx.effect(() => () => { tree.root.stop(); this.mounts.delete(mount); owner.mounts.delete(mount); });
     // A broken persisted bundle must not prevent access to the management tool needed to repair it.
@@ -142,6 +178,32 @@ export class WorkspaceExtensions {
       }
     }
     return result;
+  }
+  /** Return whether the given Agent has an active live workspace mount for `canonicalAgentHome`. */
+  hasLiveMount(agentId: string, canonicalAgentHome: string): boolean {
+    for (const mount of this.mounts) {
+      if (mount.config.agentId === agentId && mount.canonicalAgentHome === canonicalAgentHome) return true;
+    }
+    return false;
+  }
+  /** Return live `dsh-agent-context` enabled state if this Agent has an active mount for `canonicalAgentHome`. */
+  liveMountContextEnabled(agentId: string, canonicalAgentHome: string): boolean | undefined {
+    let found = false;
+    for (const mount of this.mounts) {
+      if (mount.config.agentId !== agentId || mount.canonicalAgentHome !== canonicalAgentHome) continue;
+      found = true;
+      if (mount.tools.some(name => contextTools.has(name))) return true;
+    }
+    return found ? false : undefined;
+  }
+  /** Return `{ name, description }` schemas for active workspace plugin tools mounted on this Agent. */
+  liveMountToolSchemas(agentId: string): CatalogToolSchema[] {
+    const result = new Map<string, CatalogToolSchema>();
+    for (const mount of this.mounts) {
+      if (mount.config.agentId !== agentId) continue;
+      for (const [name, schema] of mount.toolSchemas) result.set(name, schema);
+    }
+    return [...result.values()];
   }
 }
 
@@ -263,7 +325,9 @@ class WorkspaceOwner {
       }
       const active = new Set([...mount.tree.entries()].filter(entry => !entry.disabled).map(entry => entry.fiber));
       await Promise.all([...retired].filter(fiber => !active.has(fiber)).map(fiber => fiber.inertia));
-      mount.tools = mount.ctx.tools.schemas(scopeOf(mount.ctx)).map(tool => tool.name).filter(name => !mount.baseline.has(name));
+      const mountedSchemas = mount.ctx.tools.schemas(scopeOf(mount.ctx)).filter(tool => !mount.baseline.has(tool.name));
+      mount.tools = mountedSchemas.map(tool => tool.name);
+      mount.toolSchemas = new Map(mountedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '' }]));
       await this.assignToolMetadata(mount);
       this.changed(mount.config.agentId, false);
     }

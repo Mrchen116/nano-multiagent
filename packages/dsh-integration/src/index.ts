@@ -51,7 +51,8 @@ import { assembleAgentPrompt } from './prompt-assembly.js';
 import { TaskExecutionDriver } from './task-execution.js';
 import { TaskContextDriver } from './task-context.js';
 import { ProductBridge } from './product-bridge.js';
-import { skillCatalog } from './capabilities.js';
+import { discoverSkillCatalog, skillCatalog } from './capabilities.js';
+import { assessResidentCatalogEligibility, buildResidentTools, ResidentToolTemplates } from './resident-catalog.js';
 import * as SelectedSkills from './capabilities.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { KnowledgeRuntime } from './knowledge/runtime.js';
@@ -700,12 +701,6 @@ export default class NanoRuntime {
           defaultModel,
         });
       };
-      if (inspection && config.inspectionCheckout) {
-        const {cwd,deadlineAt,requestId} = config.inspectionCheckout;
-        process.chdir(cwd);
-        if (requestId) process.env.NANO_CONFIGURATION_INSPECTION_REQUEST = requestId;
-        setInspectionDeadline(deadlineAt);
-      }
       if (config.ownerTimezone) this.ownerTimezone = config.ownerTimezone;
       await deletion?.restore();
       for (const binding of config.bindings) this.bindings.set(binding.sessionId, binding);
@@ -897,11 +892,113 @@ export default class NanoRuntime {
         if (errors.length) throw new AggregateError(errors,'Temporary preview cleanup failed');
       }
     };
+    const residentTemplates = new ResidentToolTemplates();
+    let residentModelReasoningCache: { key: string; map: Record<string, { default?: string; levels: string[] }> } | undefined;
+    const resolveModelReasoningMap = async (): Promise<Record<string, { default?: string; levels: string[] }>> => {
+      const configuredProviders = modelSetup.inspectionProviders;
+      if (!configuredProviders) return {};
+      const key = JSON.stringify(configuredProviders);
+      if (residentModelReasoningCache?.key === key) return residentModelReasoningCache.map;
+      const modelReasoning: Record<string, { default?: string; levels: string[] }> = {};
+      for (const [providerName, profile] of Object.entries(configuredProviders)) {
+        const declaredModels = (profile as { models?: { id?: string }[] } | undefined)?.models;
+        if (!Array.isArray(declaredModels)) continue;
+        for (const item of declaredModels) {
+          if (typeof item?.id !== 'string' || !item.id) continue;
+          const resolved = await resolveModelReasoningInfo(ctx, providerName, item.id);
+          if (resolved) modelReasoning[`${providerName}\u0000${item.id}`] = resolved;
+        }
+      }
+      residentModelReasoningCache = { key, map: modelReasoning };
+      return modelReasoning;
+    };
+    const resolveCatalog = async (
+      requested: AgentConfiguration,
+      cwd: string,
+      options: { freshDefaultWorkspace?: true; validationOnly?: boolean; residentOnly?: boolean } = {},
+    ): Promise<unknown> => {
+      assertPersonalConfiguration(requested);
+      if (inspection) {
+        return preview(requested, cwd, true, options.freshDefaultWorkspace, Boolean(options.validationOnly));
+      }
+      const started = Date.now();
+      const t0 = Date.now();
+      const scopes = await configuration;
+      const eligibility = await assessResidentCatalogEligibility(requested, cwd, scopes, options.freshDefaultWorkspace);
+      const eligibilityMs = Date.now() - t0;
+      if (!eligibility.eligible) {
+        process.stderr.write(`${JSON.stringify({
+          component: 'dsh.resident-catalog',
+          event: 'catalog.fallback',
+          agent_id: requested.agentId,
+          reason: eligibility.reason,
+          resident_only: Boolean(options.residentOnly),
+          validation_only: Boolean(options.validationOnly),
+          elapsed_ms: Date.now() - started,
+        })}\n`);
+        if (options.residentOnly) {
+          throw new RpcError(-32000, `Resident catalog ineligible: ${eligibility.reason}`, {
+            diagnostic_code: 'resident_catalog_ineligible',
+          });
+        }
+        return preview(requested, cwd, true, options.freshDefaultWorkspace, Boolean(options.validationOnly));
+      }
+      const timed = async <T>(fn: () => Promise<T>): Promise<{ value: T; ms: number }> => {
+        const start = Date.now();
+        return { value: await fn(), ms: Date.now() - start };
+      };
+      const [toolsRes, skillsRes, workflowsRes, reasoningRes] = await Promise.all([
+        timed(() => buildResidentTools(scopes, residentTemplates, requested, eligibility)),
+        timed(() => discoverSkillCatalog(ctx, requested, cwd)),
+        timed(() => options.validationOnly
+          ? Promise.resolve([])
+          : workflow.then(wf => wf
+              .catalogForConfig(requested, cwd, { isolatedPreviewHome: eligibility.isIsolatedPreviewHome })
+              .list()
+              .then(items => items.map(item => ({ name: item.name, description: item.meta.description }))))),
+        timed(() => options.validationOnly ? Promise.resolve({}) : resolveModelReasoningMap()),
+      ]);
+      const { tools, templateCacheHit } = toolsRes.value;
+      const skills = skillsRes.value;
+      const workflows = workflowsRes.value;
+      const modelReasoning = reasoningRes.value;
+      const catalog = {
+        tools,
+        skills,
+        workflows,
+        ...(Object.keys(modelReasoning).length > 0 ? { model_reasoning: modelReasoning } : {}),
+      };
+      process.stderr.write(`${JSON.stringify({
+        component: 'dsh.resident-catalog',
+        event: 'catalog.served',
+        mode: 'resident',
+        agent_id: requested.agentId,
+        tool_count: catalog.tools.length,
+        skill_count: catalog.skills.length,
+        workflow_count: catalog.workflows.length,
+        template_cache_hit: templateCacheHit,
+        validation_only: Boolean(options.validationOnly),
+        eligibility_ms: eligibilityMs,
+        tools_ms: toolsRes.ms,
+        skills_ms: skillsRes.ms,
+        workflows_ms: workflowsRes.ms,
+        reasoning_ms: reasoningRes.ms,
+        elapsed_ms: Date.now() - started,
+      })}\n`);
+      return catalog;
+    };
     handle('configuration.catalog', async value => {
-      const { agentId, cwd, config: candidate, freshDefaultWorkspace, validationOnly } = value as { agentId?: string; cwd: string; config?: AgentConfiguration; freshDefaultWorkspace?: true; validationOnly?: boolean };
+      const { agentId, cwd, config: candidate, freshDefaultWorkspace, validationOnly, residentOnly } = value as {
+        agentId?: string;
+        cwd: string;
+        config?: AgentConfiguration;
+        freshDefaultWorkspace?: true;
+        validationOnly?: boolean;
+        residentOnly?: boolean;
+      };
       const config = candidate ?? [...this.configurations.values()].find(config => config.agentId === agentId);
       if (!config) throw new RpcError(-32004, 'Unknown product Agent');
-      return preview(config, cwd, true, freshDefaultWorkspace, Boolean(validationOnly));
+      return resolveCatalog(config, cwd, { freshDefaultWorkspace, validationOnly, residentOnly });
     });
     handle('plugins.manage', async value => {
       const command = value as import('./workspace-tools.js').PluginCommand & {agentId: string};
@@ -1050,7 +1147,11 @@ export default class NanoRuntime {
       } else {
         let catalog: {tools: {name: string}[]; skills: {name: string}[]};
         try {
-          catalog = await preview(input.config, input.config.workspace ?? previous?.workspace ?? process.cwd(), true, previous ? undefined : input.freshDefaultWorkspace, true) as {tools: {name: string}[]; skills: {name: string}[]};
+          catalog = await resolveCatalog(
+            input.config,
+            input.config.workspace ?? previous?.workspace ?? process.cwd(),
+            { freshDefaultWorkspace: previous ? undefined : input.freshDefaultWorkspace, validationOnly: true, residentOnly: false },
+          ) as {tools: {name: string}[]; skills: {name: string}[]};
         } catch (error) {
           const diagnostic = error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data
             ? (error.data as { diagnostic_code?: unknown }).diagnostic_code

@@ -31,20 +31,20 @@ const exists = async (path: string) => {
 /** Discovers one JavaScript catalog, with Agent-home definitions taking precedence over personal/builtin definitions. */
 export class WorkflowCatalog {
   private readonly personal: string;
-  private readonly projectRoot: string;
+  private readonly projectRoot?: string;
   private readonly resolveBase: string;
   constructor(
-    agentHome: string,
+    agentHome: string | undefined,
     ownerRoot = join(homedir(), ".nanoassistant"),
     private readonly namespaces: { name: string; path: string }[] = [],
     cwd?: string,
   ) {
-    this.projectRoot = join(resolve(agentHome), "workflows");
+    this.projectRoot = agentHome ? join(resolve(agentHome), "workflows") : undefined;
     this.personal = join(ownerRoot, "workflows");
-    this.resolveBase = resolve(cwd ?? agentHome);
+    this.resolveBase = resolve(cwd ?? agentHome ?? ownerRoot);
   }
   private async roots() {
-    return [this.projectRoot];
+    return this.projectRoot ? [this.projectRoot] : [];
   }
   async read(path: string, scope = "path"): Promise<WorkflowDefinition> {
     const source = await readFile(path, "utf8");
