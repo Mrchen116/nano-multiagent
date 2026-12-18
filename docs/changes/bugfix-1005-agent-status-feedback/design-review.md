@@ -199,3 +199,35 @@ retained_from: Round 5。用户目标、双端设置入口、管理权限、验�
 ### Issues 与 Recommendations
 
 无。
+
+## Round 7
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2，比较 `5e97f43b7..bbe7e14bd`。
+- review_mode 为 delta。mode_reason 为用户澄清主动工作没有必需的原消息，定向复核 incident 末节、design 的主轮识别与模型输入、gateway/global-agent 的重启场景。仅依冻结提交核实产品入口，未审查工作区中的实施修改。
+- started_at = 2026-12-18T11:43:41+09:00
+- completed_at = 2026-12-18T11:45:18+09:00
+- duration = 97s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+retained_from: Round 6。三份文件以外无提交变更，沿用已核实的设置入口、人类与 PA 工具授权分离、双端旅程、单组 M1、持久受理及真实模型验收。以下覆盖主动工作的增量。
+
+- **任务来源**。冻结版 `apps/node/src/main.ts:389-408`、`packages/personal-assistant/src/heartbeat.ts:101-138`、`proactive-coordinator.ts:294-320` 均能在根会话提交带独立来源的系统输入，触发水位由原有机制维护。design.md 第 40–42 行明确本次被中断的主轮、上下文、计划与结果优先。已读短引用只有辅助作用，无聊天记录也可接续，缺乏依据则不推断。另发一次非交互恢复通知，无需重新触发定时器或修改水位。
+- **可行性与隔离**。`packages/dsh-integration/src/index.ts:1172-1207` 能分别判断独立工作流、子执行和主轮输入。`packages/cli-runtime/src/runtime/cli-main-runtime.ts:405-420,1344-1382,1640-1660` 有主轮编号、输入来源与批次记录。主动根工作不能沿用“所有非真人输入都忙”的旧判断，混入外部事件和无法隔离时仍拒绝。CLI 重建可从本轮事件取工作来源与工具活动，不依赖最近一次已读。`apps/node/src/runtime-partitions.ts:401` 也有恢复期间的提交门禁，锁内受理需落实到该入口，普通并发输入仍受限。
+- **契约与验证**。`specs/gateway/global-agent.md:40-44` 保留原有空闲、停止、失败、完成、独立后台保护和仅一次续做约束，新增无新消息也可继续及禁止把已读当授权。用不同方式恢复原生上下文均可满足。设计要求覆盖无聊天输入、无关消息、会话丢失及后台保护，保留真实模型对照与原始请求交接，未新增 UI 决策或部署迁移。本轮判断设计，尚未验证运行结果。
+
+### 历史问题闭环
+
+R5-C2 保持 closed。此前 Author Resolution 的短引用可回查能力仍适用，本轮明确其不能替代任务本身。R5-C1、R5-W1 沿用 Round 6 已核实的解决方案。
+
+### Issues
+
+无。
+
+### Recommendations
+
+R7-R1 建议在既定真实模型旅程中加入一条与当前计划无关的已读消息，核对恢复后模型实际执行的目标与授权来源。
