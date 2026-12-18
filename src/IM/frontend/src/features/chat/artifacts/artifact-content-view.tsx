@@ -1758,7 +1758,7 @@ export function ArtifactContentView({
                   setShowFind(prev => !prev);
                   if (showFind) setFindQuery("");
                 }}
-                title={zh ? "页内查找" : "Find in file"}
+                data-tooltip={zh ? "页内查找" : "Find in file"}
                 aria-label={zh ? "页内查找" : "Find in file"}
               >
                 <Search size={14} strokeWidth={1.9} />
@@ -1767,7 +1767,7 @@ export function ArtifactContentView({
                 type="button"
                 className={`artifact-icon-btn${wordWrap ? " is-active" : ""}`}
                 onClick={() => setWordWrap(prev => !prev)}
-                title={zh ? "自动换行" : "Toggle word wrap"}
+                data-tooltip={zh ? "自动换行" : "Toggle word wrap"}
                 aria-label={zh ? "自动换行" : "Toggle word wrap"}
                 aria-pressed={wordWrap}
               >
@@ -1782,7 +1782,7 @@ export function ArtifactContentView({
                 type="button"
                 className="artifact-icon-btn"
                 onClick={() => setImageZoom(z => Math.max(25, (z === "fit" ? 100 : z) - 25))}
-                title={zh ? "缩小" : "Zoom out"}
+                data-tooltip={zh ? "缩小" : "Zoom out"}
                 aria-label={zh ? "缩小" : "Zoom out"}
               >
                 <ZoomOut size={14} strokeWidth={1.9} />
@@ -1791,7 +1791,7 @@ export function ArtifactContentView({
                 type="button"
                 className="artifact-zoom-readout"
                 onClick={() => setImageZoom(z => (z === "fit" ? 100 : "fit"))}
-                title={zh ? "切换适应窗口 / 100%" : "Toggle fit / 100%"}
+                data-tooltip={zh ? "切换适应窗口 / 100%" : "Toggle fit / 100%"}
               >
                 {imageZoom === "fit" ? (zh ? "适应" : "Fit") : `${imageZoom}%`}
               </button>
@@ -1799,7 +1799,7 @@ export function ArtifactContentView({
                 type="button"
                 className="artifact-icon-btn"
                 onClick={() => setImageZoom(z => Math.min(400, (z === "fit" ? 100 : z) + 25))}
-                title={zh ? "放大" : "Zoom in"}
+                data-tooltip={zh ? "放大" : "Zoom in"}
                 aria-label={zh ? "放大" : "Zoom in"}
               >
                 <ZoomIn size={14} strokeWidth={1.9} />
@@ -1808,7 +1808,8 @@ export function ArtifactContentView({
                 type="button"
                 className={`artifact-icon-btn${checkerboard ? " is-active" : ""}`}
                 onClick={() => setCheckerboard(prev => !prev)}
-                title={zh ? "透明网格背景" : "Toggle checkerboard background"}
+                data-tooltip={zh ? "透明网格背景" : "Checkerboard background"}
+                data-tooltip-hint={zh ? "切换透明 PNG / SVG 的背景网格" : "Toggle transparency grid behind image"}
                 aria-label={zh ? "透明网格背景" : "Toggle checkerboard background"}
                 aria-pressed={checkerboard}
               >
@@ -1825,7 +1826,8 @@ export function ArtifactContentView({
               onClick={() => setHtmlSelectingRegion(prev => !prev)}
               aria-pressed={htmlSelectingRegion}
               aria-label={htmlSelectingRegion ? (zh ? "取消框选" : "Cancel region select") : (zh ? "框选批注" : "Annotate region")}
-              title={htmlSelectingRegion ? (zh ? "取消框选 (Esc)" : "Cancel region select (Esc)") : (zh ? "框选页面区域添加批注" : "Drag a region to annotate")}
+              data-tooltip={htmlSelectingRegion ? (zh ? "退出框选批注 (Esc)" : "Exit region select (Esc)") : (zh ? "框选页面区域批注" : "Annotate HTML region")}
+              data-tooltip-hint={htmlSelectingRegion ? undefined : (zh ? "开启后拖拽框选页面区域写评论" : "Drag a box on the page to comment")}
             >
               <Crosshair size={14} strokeWidth={1.9} />
             </button>
@@ -1839,7 +1841,8 @@ export function ArtifactContentView({
               onClick={() => setImageSelectingRegion(prev => !prev)}
               aria-pressed={imageSelectingRegion}
               aria-label={imageSelectingRegion ? (zh ? "取消图片标注" : "Cancel image annotate") : (zh ? "图片打点或框选批注" : "Pin or box image region")}
-              title={imageSelectingRegion ? (zh ? "取消图片标注 (Esc)" : "Cancel image annotate (Esc)") : (zh ? "在图片上打点或框选区域添加批注" : "Click to pin or drag a region on the image")}
+              data-tooltip={imageSelectingRegion ? (zh ? "退出图片标注 (Esc)" : "Exit image annotate (Esc)") : (zh ? "图片标点 / 框选批注" : "Pin or box image region")}
+              data-tooltip-hint={imageSelectingRegion ? undefined : (zh ? "点击打点或拖拽框选图片区域写评论" : "Click to pin or drag a region to comment")}
             >
               <Crosshair size={14} strokeWidth={1.9} />
             </button>
@@ -1861,14 +1864,23 @@ export function ArtifactContentView({
                     : "Annotations"
               }
               onClick={() => setAnnotationsOpen(prev => !prev)}
-              title={
+              data-tooltip={
                 annotationCount > 0
                   ? zh
-                    ? `查看 ${annotationCount} 条批注`
-                    : `View ${annotationCount} annotations`
+                    ? `批注列表（${annotationCount} 条）`
+                    : `Annotations (${annotationCount})`
                   : zh
-                    ? "查看附件批注"
-                    : "View attachment annotations"
+                    ? "批注列表"
+                    : "Annotations list"
+              }
+              data-tooltip-hint={
+                annotationsOpen
+                  ? zh
+                    ? "点击收起底部批注抽屉"
+                    : "Hide annotations drawer"
+                  : zh
+                    ? "查看当前文件的已发批注与待发草稿"
+                    : "View posted annotations and drafts"
               }
             >
               <MessageSquare size={14} strokeWidth={1.9} aria-hidden="true" />
@@ -1886,7 +1898,8 @@ export function ArtifactContentView({
               className="artifact-toolbar-batch-btn"
               data-testid="artifact-batch-review-btn"
               onClick={() => setAnnotationsOpen(true)}
-              title={zh ? "查看待发批注并一次性提交" : "Review pending annotations and submit all"}
+              data-tooltip={zh ? `待发批注（${queuedDrafts.length} 条）` : `Pending review (${queuedDrafts.length})`}
+              data-tooltip-hint={zh ? "查看待发草稿并合并为一条消息发送" : "Review drafts and submit together in one message"}
             >
               <span>{zh ? `待发 (${queuedDrafts.length})` : `Review (${queuedDrafts.length})`}</span>
             </button>
@@ -1898,14 +1911,19 @@ export function ArtifactContentView({
               className={`artifact-icon-btn${quoted ? " is-active" : ""}`}
               data-testid="artifact-quote-btn"
               onClick={handleQuote}
-              title={
+              data-tooltip={
                 composerTarget === "thread"
                   ? zh
-                    ? "引用当前文件或选中文本到当前话题"
-                    : "Quote file or selection into active thread"
+                    ? "引用到话题输入框"
+                    : "Quote into thread"
                   : zh
-                    ? "引用当前文件或选中文本到聊天"
-                    : "Quote file or selection into chat"
+                    ? "引用到聊天输入框"
+                    : "Quote into chat"
+              }
+              data-tooltip-hint={
+                zh
+                  ? "把当前文件名或选中片段带入输入框"
+                  : "Insert file reference or selected text into composer"
               }
               aria-label={
                 composerTarget === "thread"
@@ -1972,7 +1990,7 @@ export function ArtifactContentView({
               type="button"
               className="artifact-icon-btn"
               onClick={() => void handleCopy()}
-              title={copied ? (zh ? "已复制" : "Copied") : zh ? "复制内容" : "Copy content"}
+              data-tooltip={copied ? (zh ? "已复制内容" : "Copied") : zh ? "复制文件内容" : "Copy content"}
               aria-label={zh ? "复制内容" : "Copy content"}
             >
               {copied ? <Check size={14} strokeWidth={2} /> : <Copy size={14} strokeWidth={1.85} />}
@@ -1986,7 +2004,7 @@ export function ArtifactContentView({
                 className="artifact-icon-btn"
                 data-testid="artifact-local-refresh"
                 onClick={() => setReloadSeq(n => n + 1)}
-                title={zh ? "重新读取本机文件" : "Reload local file"}
+                data-tooltip={zh ? "重新读取本机文件" : "Reload local file"}
                 aria-label={zh ? "刷新" : "Reload"}
               >
                 <RefreshCw size={14} strokeWidth={1.9} />
@@ -1996,7 +2014,7 @@ export function ArtifactContentView({
                 className="artifact-icon-btn"
                 data-testid="artifact-local-reveal"
                 onClick={() => void handleDesktopAction("reveal")}
-                title={revealLabel}
+                data-tooltip={revealLabel}
                 aria-label={revealLabel}
               >
                 <FolderOpen size={14} strokeWidth={1.85} />
@@ -2007,7 +2025,7 @@ export function ArtifactContentView({
                   className="artifact-icon-btn"
                   data-testid="artifact-local-open-external"
                   onClick={() => void handleDesktopAction("open")}
-                  title={zh ? "用默认应用打开" : "Open with default app"}
+                  data-tooltip={zh ? "用系统默认应用打开" : "Open with default app"}
                   aria-label={zh ? "用默认应用打开" : "Open with default app"}
                 >
                   <ExternalLink size={14} strokeWidth={1.85} />
@@ -2022,7 +2040,8 @@ export function ArtifactContentView({
               className="artifact-icon-btn"
               onClick={() => void handleDownload()}
               disabled={downloading}
-              title={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
+              data-tooltip={zh ? "下载文件" : "Download file"}
+              data-tooltip-hint={effectiveFileName}
               aria-label={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
             >
               <Download size={14} strokeWidth={1.9} />

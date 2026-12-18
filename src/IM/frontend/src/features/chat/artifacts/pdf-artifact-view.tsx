@@ -261,7 +261,7 @@ export function PdfArtifactView({
             className="artifact-icon-btn"
             onClick={() => stepZoom(-ZOOM_STEP_PCT)}
             disabled={effectiveZoomPct <= MIN_ZOOM_PCT}
-            title={zh ? "缩小" : "Zoom out"}
+            data-tooltip={zh ? "缩小 PDF" : "Zoom out"}
             aria-label={zh ? "缩小 PDF" : "Zoom out PDF"}
           >
             <ZoomOut size={14} strokeWidth={1.9} />
@@ -292,7 +292,7 @@ export function PdfArtifactView({
             className="artifact-icon-btn"
             onClick={() => stepZoom(ZOOM_STEP_PCT)}
             disabled={effectiveZoomPct >= MAX_ZOOM_PCT}
-            title={zh ? "放大" : "Zoom in"}
+            data-tooltip={zh ? "放大 PDF" : "Zoom in"}
             aria-label={zh ? "放大 PDF" : "Zoom in PDF"}
           >
             <ZoomIn size={14} strokeWidth={1.9} />

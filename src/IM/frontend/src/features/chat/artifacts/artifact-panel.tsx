@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { FileTypeBadge } from "../attachments/attachment-chip";
 import { ArtifactContentView } from "./artifact-content-view";
+import { ArtifactHoverTooltip } from "./artifact-hover-tooltip";
 import { useArtifactWorkspace } from "./artifact-context";
 import "./artifact-panel.css";
 
@@ -54,6 +55,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [inventoryQuery, setInventoryQuery] = useState("");
   const [openedFromFiles, setOpenedFromFiles] = useState(false);
@@ -168,6 +170,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
 
   const panelBody = (
     <aside
+      ref={panelRef}
       className={panelClassName}
       style={inlineStyle}
       aria-label={zh ? "文件与产物工作台" : "Artifacts workspace"}
@@ -246,7 +249,8 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
             className={`artifact-tabstrip-btn artifact-tabstrip-files-btn${view === "files" ? " is-active" : ""}`}
             data-testid="artifact-files-view-btn"
             onClick={() => setView(view === "files" && activeTab ? "artifact" : "files")}
-            title={zh ? "本会话文件清单" : "Files in this conversation"}
+            data-tooltip={zh ? "本会话文件清单" : "Files in this conversation"}
+            data-tooltip-hint={zh ? "浏览或切换当前会话中的所有文件" : "Browse all files shared in this chat"}
             aria-label={zh ? "本会话文件清单" : "Files in this conversation"}
             aria-pressed={view === "files"}
           >
@@ -314,7 +318,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
               className="artifact-tabstrip-btn"
               data-testid="artifact-open-local-file-btn"
               onClick={() => fileInputRef.current?.click()}
-              title={zh ? "打开本机文件" : "Open local file"}
+              data-tooltip={zh ? "打开本机文件预览" : "Open local file"}
               aria-label={zh ? "打开本机文件" : "Open local file"}
             >
               <FolderUp size={14} strokeWidth={1.9} />
@@ -326,7 +330,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
                 className="artifact-tabstrip-btn"
                 data-testid="artifact-expand-btn"
                 onClick={toggleExpanded}
-                title={isExpanded ? (zh ? "恢复左右分栏" : "Restore split view") : zh ? "全宽展开" : "Expand panel"}
+                data-tooltip={isExpanded ? (zh ? "恢复左右分栏" : "Restore split view") : zh ? "全宽展开" : "Expand panel"}
                 aria-label={isExpanded ? (zh ? "恢复左右分栏" : "Restore split view") : zh ? "全宽展开" : "Expand panel"}
                 aria-pressed={isExpanded}
               >
@@ -339,7 +343,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
               className="artifact-tabstrip-btn"
               data-testid="artifact-close-panel-btn"
               onClick={closePanel}
-              title={zh ? "关闭面板" : "Close panel"}
+              data-tooltip={zh ? "关闭预览面板" : "Close panel"}
               aria-label={zh ? "关闭面板" : "Close panel"}
             >
               <X size={15} strokeWidth={2} />
@@ -467,6 +471,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
           onInAppNavigate={asDrawer ? closePanel : undefined}
         />
       )}
+      <ArtifactHoverTooltip containerRef={panelRef} disabled={isMobile} />
     </aside>
   );
 
