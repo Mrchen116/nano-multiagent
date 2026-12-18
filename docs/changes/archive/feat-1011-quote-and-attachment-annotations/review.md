@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - **Change Unit**: `feat-1011-quote-and-attachment-annotations`
-- **Branch**: `unit/feat-1011-quote-and-attachment-annotations` (stacked base: `origin/unit/feat-1010-artifact-viewer` `38bc7445c2679584a1c87197ea5312140d053641`)
+- **Branch**: `unit/feat-1011-quote-and-attachment-annotations` (base: `origin/develop`, merged with `08ae64f49` including PR #797, #795, #796, #801)
 - **Reviewed HEAD**: Final Code Review (`ba9d1f637..ef7afae28`) + closure patch on `HEAD`
 - **Overall Verdict**: `pass`
 
@@ -67,6 +67,21 @@
 - `npx vitest run apps/im-server/tests/quote-and-attachment-annotations.test.ts apps/im-server/tests/attachment-annotations-routing.test.ts apps/im-server/tests/attachment-annotations-batch.test.ts packages/personal-assistant/tests/quote-and-attachment-annotations.test.ts`: PASS（8/8）
 - `cd src/IM/frontend && npm run build && npx vitest run`: PASS（Artifact/批注/分组/悬浮提示/聊天/话题回归测试全部通过）
 - 隔离 E2E 真实 Chromium（`1360×860` 桌面与 `390×844` 移动）全场景验证与原速 H.264 MP4 录屏：37/37 PASS，0 页面错误；真实模型（Single-Thread + Global Inbox）端到端上下文验证 PASS。
+
+## 桌面原生验收记录
+
+> 说明：本 PR 在合入 `origin/develop`（含 PR #797 右侧 Artifact 工作台、PR #795 桌面下载与本地优先预览、PR #796 默认表情体系与 PR #801 群失败通知去重）后完成了全链路兼容验证。以下如实记录涉及的桌面系统操作在 macOS WKWebView 与 Windows WebView2 真机窗口的验收状态。
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+|---|---|---|---|---|---|---|
+| 剪贴板 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 划词浮窗「复制」动作与保留系统 `Cmd/Ctrl+C` 已通过 Chromium E2E 与 Vitest 校验，未在 macOS WKWebView 打包实测。 |
+| 剪贴板 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 快捷键 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 批注浮窗 `Cmd/Ctrl+Enter` 提交与 `Esc` 关闭、划词不拦截系统快捷键已通过 Vitest 与 Chromium E2E 校验，未在 macOS WKWebView 打包实测。 |
+| 快捷键 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 文件保存 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | `DesktopFileCard` 与 Artifact 工具栏完整保留 PR #795 `useDesktopDownload`/`readDownloadedPreview` 并传递宿主 `messageId` 支持批注，已通过 `desktop-download.test.tsx`（25/25）与 `artifact-desktop-download.test.tsx`（5/5）单测，未在 macOS WKWebView 打包实测。 |
+| 文件保存 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 视频播放 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 音视频时间戳批注按钮与 `MessageVideo` 透传 `messageId` 已通过 `message-video.test.tsx`（7/7）与 Chromium E2E 校验，未在 macOS WKWebView 打包实测。 |
+| 视频播放 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
 
 ## 流程收口
 
