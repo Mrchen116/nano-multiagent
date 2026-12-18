@@ -1,3 +1,4 @@
+import { localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { useState } from "react";
 import { useMentionDirectory } from "./mention-directory";
 import { Pin } from 'lucide-react';
@@ -83,7 +84,7 @@ export function PersonalAgentEntry({
             {showDraft ? (
               <>
                 <span className="chat-sidebar-draft-tag">{zh ? "[草稿]" : "[Draft]"}</span>{" "}
-                {draftPreview}
+                {localizeInlineEmojiPreview(draftPreview ?? "", zh ? "zh" : "en")}
               </>
             ) : (
               preview || t(name && !pending ? 'pa.role' : 'firstUse.continue')

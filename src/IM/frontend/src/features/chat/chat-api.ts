@@ -217,6 +217,7 @@ export interface CreateMessageRequest {
   idempotencyKey?: string;
   conversationId: string;
   content: string;
+  sticker?: import("./chat-types").MessageSticker;
   attachments?: Attachment[];
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -245,6 +246,7 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
   const body = {
     sender: { type: "user" as const, id: self.id },
     content: req.content,
+    ...(req.sticker ? { sticker: req.sticker } : {}),
     ...(req.replyToMessageId ? {reply_to_message_id:req.replyToMessageId} : {}),
     ...(req.threadRootMessageId ? {thread_root_message_id:req.threadRootMessageId} : {}),
     attachments: (req.attachments ?? []).map(item => ({...item,content_type:item.content_type ?? undefined,file_name:item.file_name ?? undefined})),

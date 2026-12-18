@@ -9,7 +9,7 @@ import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, classifyAgentFailure, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -1257,6 +1257,7 @@ export class GlobalAgent {
                   ...('provider_source_time' in event?{provider_source_time:event.provider_source_time}:{}),context_only:event.context_only,conversation_type:event.conversation_type,channel:event.channel,mentioned_agent_ids:event.mentioned_agent_ids,explicit_mentioned_agent_ids:event.explicit_mentioned_agent_ids,source_policy_revision:event.policy_revision},
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
                   attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender,
+                  ...(message.sticker?{sticker:message.sticker}:{}),
                   ...(message.pa_agent_id?{pa_agent_id:message.pa_agent_id}:{}),
                   ...(message.interactive?{interactive:message.interactive}:{}),
                   ...(message.task_cards?{task_cards:message.task_cards}:{}),
@@ -2850,6 +2851,10 @@ export class GlobalAgent {
           const item = block as Record<string, unknown>;
           if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
             parts.push(item.text);
+          } else if (item.type === 'sticker') {
+            const label = typeof item.label === 'string' && item.label ? item.label : String(item.sticker_id ?? 'sticker');
+            const meaning = typeof item.meaning === 'string' && item.meaning ? ` — ${item.meaning}` : '';
+            parts.push(`[Sticker: ${label}${meaning}]`);
           } else if (typeof item.text === 'string' && item.text.trim()) {
             parts.push(item.text);
           } else if (typeof item.file_name === 'string' && item.file_name) {
@@ -2911,7 +2916,7 @@ export class GlobalAgent {
           ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
-          text: String(item.message.content ?? '').slice(0, 1600),
+          text: String(item.message.content || (item.message.sticker ? formatStickerForAgent(item.message.sticker) : '')).slice(0, 1600),
         });
       }
     }
@@ -3243,18 +3248,25 @@ export class GlobalAgent {
     if (replyCtx) {
       const replyId = refs.messageRef(config.agentId, replyCtx.message_id);
       const replySender = replyCtx.sender.name || 'unknown';
-      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : '';
+      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : (replyCtx.sticker_text ?? '');
       if (replyCtx.sender.represents) lines.push('Quoted sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, replyCtx.sender.represents)));
       lines.push(`[Replying to ${replyId} (${replySender}): ${excerpt}]`);
     }
+    const baseContent = input.message.sticker && !input.message.content.trim()
+      ? formatStickerForAgent(input.message.sticker)
+      : input.message.content;
     const rawBody = withInteractionContext(
-      input.message.content,
+      baseContent,
       input.message.interaction_reply,
       input.metadata.interaction_contexts,
       input.message.interactive,
     );
     const projectedBody = refs.projectMentions(config.agentId, rawBody);
     lines.push(projectedBody);
+    if (input.message.sender_type === 'user' && !input.message.pa_agent_id && !input.message.sticker) {
+      const emojiNote = formatInlineEmojiNoteForAgent(input.message.content);
+      if (emojiNote) lines.push(emojiNote);
+    }
 
     const images: Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }> = [];
     const attachmentLines: string[] = [];

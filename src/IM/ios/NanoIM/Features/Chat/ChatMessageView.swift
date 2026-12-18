@@ -196,6 +196,9 @@ struct ChatMessageView: View {
         message.interactive?.catalog_version == "nano-iui-1"
             || cachedInteractiveSummary?.catalog_version == "nano-iui-1"
     }
+    private var isStandaloneSticker: Bool {
+        message.sticker != nil && message.content.isEmpty && message.attachments.isEmpty && message.interactive == nil
+    }
     private var senderName: String { message.sender.display_name ?? participants.first { ($0.user_id ?? $0.id) == message.sender.id }?.display_name ?? message.sender.id }
     var body: some View {
         if message.system_notice?["kind"].stringValue == "task_graph" {
@@ -355,7 +358,14 @@ struct ChatMessageView: View {
                     else { chat.messageLocation = ChatMessageLocation(conversationID: message.conversation_id, messageID: reply.message_id) }
                 } label: {
                     ChatReplyLabel(reply: reply, participants: participants)
+                        .padding(isStandaloneSticker ? 8 : 0)
+                        .background(isStandaloneSticker ? NanoTheme.canvas : Color.clear, in: RoundedRectangle(cornerRadius: 10))
                 }.buttonStyle(.plain).accessibilityHint(L("查看原文", "Show original message"))
+            }
+            if let sticker = message.sticker, message.content.isEmpty {
+                StickerMessageView(sticker: sticker)
+                    .equatable()
+                    .textSelection(.disabled)
             }
             if let notice = message.system_notice {
                 Label(notice["kind"].stringValue ?? L("系统通知", "System notice"), systemImage: "info.circle").font(.callout)
@@ -366,9 +376,18 @@ struct ChatMessageView: View {
                 let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
                 let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
                 if !visibleContent.isEmpty {
-                    // Scroll and receipt updates can leave the rendered message body identical.
-                    MarkdownView(text: ChatText.display(visibleContent, participants: participants), client: client, fillsWidth: intelligentUI)
-                        .equatable()
+                    let displayContent = ChatText.display(visibleContent, participants: participants)
+                    let isHumanPlain = message.sender_type == "user" && message.pa_agent_id == nil
+                    if isHumanPlain,
+                       message.attachments.isEmpty,
+                       DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent) {
+                        HumanInlineEmojiTextView(text: displayContent, enlarged: true)
+                            .equatable()
+                    } else {
+                        // Scroll and receipt updates can leave the rendered message body identical.
+                        MarkdownView(text: displayContent, client: client, fillsWidth: intelligentUI, enableInlineEmojis: isHumanPlain)
+                            .equatable()
+                    }
                 }
                 if !extractedRefs.references.isEmpty {
                     MessageReferenceCardsView(references: extractedRefs.references, chat: chat, client: client)
@@ -457,9 +476,9 @@ struct ChatMessageView: View {
                 )
                     .textSelection(.disabled)
             }
-            }.padding(intelligentUI ? 0 : 10)
+            }.padding((intelligentUI || isStandaloneSticker) ? 0 : 10)
                 .padding(.trailing, receipts.isEmpty ? 0 : 24)
-                .background(intelligentUI ? Color.clear : mine ? Color("OutgoingBubble") : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                .background((intelligentUI || isStandaloneSticker) ? Color.clear : mine ? Color("OutgoingBubble") : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
                 .foregroundStyle(NanoTheme.ink).textSelection(.enabled)
                 .overlay(alignment: .bottomTrailing) {
                     if !receipts.isEmpty {
