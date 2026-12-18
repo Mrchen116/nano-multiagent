@@ -60,7 +60,14 @@ def cpu_busy():
     sample = subprocess.check_output(
         ["/usr/sbin/iostat", "-c", "2", "-w", "1", "-n", "0"], timeout=4
     )
-    return int(sample.splitlines()[-1].split()[2]) < 10
+    fields = sample.splitlines()[-1].split()
+    if len(fields) < 3:
+        raise ValueError("missing CPU sample")
+    return int(fields[2]) < 10
+
+
+def verdict(code):
+    return {0: "pass", 75: "cloud"}.get(code, "fail")
 
 
 def monitor(proc, job):
@@ -68,15 +75,22 @@ def monitor(proc, job):
     deadline = time.monotonic() + 17 * 60
     try:
         while proc.poll() is None:
-            if request() != job or not healthy(active=True):
-                return "cloud"
             if time.monotonic() > deadline:
                 return "fail"
-            busy = busy + 1 if cpu_busy() else 0
+            try:
+                if request() != job or not healthy(active=True):
+                    return "cloud" if proc.poll() is None else verdict(proc.returncode)
+                busy = busy + 1 if cpu_busy() else 0
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                if proc.poll() is not None:
+                    break
+                publish("guard", "sample " + type(exc).__name__)
+                return "cloud"
             if busy >= 5 and proc.poll() is None:
+                publish("guard", "cpu")
                 return "cloud"
             time.sleep(1)
-        return {0: "pass", 75: "cloud"}.get(proc.returncode, "fail")
+        return verdict(proc.returncode)
     finally:
         with suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGTERM)
@@ -179,7 +193,7 @@ def main():
                     try:
                         result = execute(job)
                     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                        print("execution", type(exc).__name__, flush=True)
+                        publish("guard", "execution " + type(exc).__name__)
                         result = "fail"
                     if request() == job:
                         publish(nonce, result)

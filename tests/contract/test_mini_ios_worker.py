@@ -66,6 +66,7 @@ def test_monitor_stops_group_and_preserves_result(monkeypatch, code, result):
     "samples,expected", [([True] * 5, "cloud"), ([True] * 4 + [False, True], "pass")]
 )
 def test_sustained_cpu_pressure(monkeypatch, samples, expected):
+    monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker, "request", lambda: {})
     monkeypatch.setattr(worker, "healthy", lambda active: True)
     monkeypatch.setattr(worker, "cpu_busy", lambda: samples.pop(0))
@@ -90,3 +91,16 @@ def test_services_restart_without_privileged_worker():
             assert service["Nice"] == 12
         else:
             assert "UserName" not in service
+
+
+@pytest.mark.parametrize("finished,expected", [(None, "cloud"), (1, "fail")])
+def test_sample_error_does_not_hide_completed_failure(monkeypatch, finished, expected):
+    monkeypatch.setattr(worker, "request", lambda: {})
+    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "cpu_busy", Mock(side_effect=OSError()))
+    monkeypatch.setattr(worker, "publish", Mock())
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker.os, "killpg", Mock())
+    proc = Mock(pid=123, returncode=finished)
+    proc.poll.side_effect = [None, finished]
+    assert worker.monitor(proc, {}) == expected
