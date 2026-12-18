@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dump as dumpYaml } from 'js-yaml';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CliMainRuntime } from '@nano/cli-runtime';
-import { GlobalAgent, InboxStore, NodeStore } from '@nano/personal-assistant';
+import { CliDreamingRunner, CliMainRuntime } from '@nano/cli-runtime';
+import { GlobalAgent, InboxStore, KnowledgeUpdates, NodeStore } from '@nano/personal-assistant';
 import type { AgentConfiguration } from '@nano/product-contracts';
 import { NodeConfiguration } from '../src/configuration.js';
 import { ModelSetup } from '../src/model-setup.js';
@@ -346,6 +346,178 @@ describe('Zero-API Node bootstrap, dormant DSH, and auth cache eviction', () => 
       if (prevGate === undefined) delete process.env.TEST_TOOL_GATE_FILE;
       else process.env.TEST_TOOL_GATE_FILE = prevGate;
       await globalAgent.stop();
+      await cliRt.shutdown();
+      inbox.close();
+      store.close();
+    }
+  });
+
+  it('reconciles failed external CLI Dreaming traces end-to-end through RuntimePartitions and KnowledgeUpdates into Work journal', async () => {
+    const dir = makeTempDir('nano-cli-dreaming-e2e-');
+    const workspace = join(dir, 'workspace');
+    const agentHome = join(dir, 'agent-home');
+    const fakeCodex = join(dir, 'fake-codex-fail.mjs');
+    writeFileSync(
+      fakeCodex,
+      `#!/usr/bin/env node
+import { createInterface } from 'node:readline';
+const rl = createInterface({ input: process.stdin });
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+let turn = 0;
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') return send({ id: msg.id, result: { ok: true } });
+  if (msg.method === 'thread/start') return send({ id: msg.id, result: { thread: { id: 'dream-e2e-t' }, model: 'gpt-5-codex' } });
+  if (msg.method === 'turn/start') {
+    const turnId = 't-' + (++turn);
+    send({ id: msg.id, result: { turn: { id: turnId } } });
+    send({ method: 'turn/started', params: { threadId: 'dream-e2e-t', turn: { id: turnId } } });
+    send({
+      method: 'item/completed',
+      params: {
+        threadId: 'dream-e2e-t',
+        turnId,
+        item: { id: 'cmd-e2e', type: 'commandExecution', command: 'ls memory', cwd: process.cwd(), status: 'completed', aggregatedOutput: 'MEMORY.md', exitCode: 0, durationMs: 4 },
+      },
+    });
+    send({
+      method: 'turn/completed',
+      params: {
+        threadId: 'dream-e2e-t',
+        turn: { id: turnId, status: 'failed', items: [], error: { message: 'simulated CLI failure' } },
+      },
+    });
+  }
+});
+`,
+      'utf8',
+    );
+    chmodSync(fakeCodex, 0o755);
+
+    const cfg: AgentConfiguration = {
+      agentId: 'pa-dream-e2e',
+      agentHome,
+      workspace,
+      mainRuntime: 'codex',
+      provider: 'codex',
+      model: 'gpt-5',
+      mode: 'global',
+      revision: 'rev-1',
+      personal: { bindingId: 'pa-dream-e2e', ownerId: 'owner-1', conversationId: 'dm', epoch: 1 },
+    };
+
+    const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner-1');
+    const inbox = new InboxStore(join(dir, 'global.sqlite3'));
+    const binding = store.bind({
+      agentId: cfg.agentId,
+      conversationId: `global:${cfg.agentId}`,
+      sessionId: 'root-dream-e2e',
+      ownerId: 'owner-1',
+      cwd: workspace,
+      revision: 'rev-1',
+    });
+
+    const cliRt = new CliMainRuntime({ agents: [cfg] });
+    const partitions = new RuntimePartitions({
+      agents: [cfg],
+      bindings: () => store.bindings(),
+      lazyOrdinaryDsh: () => true,
+      create: partition => (partition.key === 'cli-main'
+        ? (cliRt as unknown as PartitionRuntime)
+        : ({ available: false, request: async () => ({}), onNotification: () => () => {}, handle: () => {}, start: async () => {}, resumeAfterDependency: async () => {}, shutdown: async () => {} })),
+      onError: err => { throw err; },
+    });
+
+    const cliPartition = partitions.partitions.get('cli-main')!;
+    let workSignals = 0;
+    const knowledge = new KnowledgeUpdates({
+      nodeId: 'node-cli-e2e',
+      agents: cliPartition.agents,
+      runtime: partitions.scoped(cliPartition),
+      partitionKey: 'cli-main',
+      store,
+      inbox,
+      relay: { request: async () => ({ type: 'ack', payload: { message_id: 'm1' } }) },
+      im: async () => ({}),
+      onError: err => { throw err; },
+      onWork: () => { workSignals++; },
+    });
+
+    const runner = new CliDreamingRunner({
+      getConfig: id => (id === cfg.agentId ? cfg : undefined),
+      getMemoryContext: id => cliRt.dreamingContext(id),
+      references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+      resolveRootSessionId: () => binding.sessionId,
+      executableOverrides: { codex: fakeCodex },
+      onDreamingProgress: (agentId, review) => cliRt.notifyDreamingProgress(agentId, review),
+      onMemoryUpdated: (agentId, facts, review) => cliRt.notifyMemoryUpdated(agentId, facts, review),
+    });
+
+    await partitions.start();
+    try {
+      const { ledger } = (await cliRt.dreamingContext(cfg.agentId))!;
+      await cliRt.request('knowledge.sources.sync', {
+        agentId: cfg.agentId,
+        snapshot: { revision: '1', allowed: ['dm'], excluded: [] },
+      });
+      ledger.ensureSession({
+        sessionId: binding.sessionId,
+        agentId: cfg.agentId,
+        conversationId: binding.conversationId,
+        mainRuntime: 'codex',
+        revision: 'rev-1',
+        cwd: workspace,
+        ownerId: 'owner-1',
+      });
+      ledger.appendEvent(binding.sessionId, 1, 'tool/call', {
+        turn: 1,
+        name: 'inbox',
+        callId: 'in-1',
+        arguments: JSON.stringify({ action: 'read', target: 'dm' }),
+      });
+      ledger.appendEvent(binding.sessionId, 1, 'tool/result', {
+        turn: 1,
+        message: {
+          toolCallId: 'in-1',
+          isError: false,
+          content: [{ type: 'text', text: JSON.stringify({ target: 'dm', delivery: 'participant', messages: [{ id: 'm1', sender: { type: 'user', is_owner: true }, content: 'Remember I like tea.' }] }) }],
+        },
+      });
+
+      const res = await runner.run(cfg.agentId);
+      expect(res.status).toBe('failed');
+      const childSessionId = `dreaming-${res.runId}`;
+
+      await expect.poll(() =>
+        inbox.journal(0).some(e => e.session_id === childSessionId && e.type === 'turn_end'),
+      { timeout: 5000 }).toBe(true);
+      await expect.poll(() => knowledge.busy, { timeout: 5000 }).toBe(false);
+
+      const journal = inbox.journal(0);
+      expect(workSignals).toBeGreaterThanOrEqual(1);
+      expect(journal.some(e =>
+        e.type === 'session_linked'
+        && e.session_id === binding.sessionId
+        && (e.payload as Record<string, unknown>).child_session_id === childSessionId
+        && (e.payload as Record<string, unknown>).maintenance_kind === 'dreaming',
+      )).toBe(true);
+
+      const childTurnEvents = journal.filter(e => e.session_id === childSessionId && e.turn_id === res.runId);
+      expect(childTurnEvents.some(e => e.type === 'turn_started' && (e.payload as Record<string, unknown>).origin === 'dreaming')).toBe(true);
+      expect(childTurnEvents.some(e => e.type === 'tool_start' && (e.payload as Record<string, unknown>).tool_name === 'commandExecution')).toBe(true);
+      expect(childTurnEvents.some(e => e.type === 'tool_end' && (e.payload as Record<string, unknown>).tool_name === 'commandExecution')).toBe(true);
+      expect(childTurnEvents.some(e => e.type === 'message' && String((e.payload as Record<string, unknown>).text ?? '').includes('simulated CLI failure'))).toBe(true);
+      expect(childTurnEvents.some(e => e.type === 'message' && (e.payload as Record<string, unknown>).source_kind === 'host_receipt')).toBe(true);
+      expect(childTurnEvents.find(e => e.type === 'turn_end')?.payload).toMatchObject({
+        status: 'failed',
+        completed: false,
+        tool_count: 1,
+        model_request_state: 'requested',
+        model: 'gpt-5-codex',
+      });
+    } finally {
+      await knowledge.stop();
       await cliRt.shutdown();
       inbox.close();
       store.close();

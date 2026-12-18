@@ -97,3 +97,124 @@ it('updates Dreaming Work titles and metrics without duplicating its host receip
     expect(events).toHaveLength(7);
   } finally {await updates.stop();inbox.close();store.close();await rm(home,{recursive:true,force:true});}
 });
+
+it('projects external CLI Dreaming child tool/message/error events into the Dreaming turn idempotently on knowledge.changed', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-cli-dreaming-work-'));
+  const store = new NodeStore(join(home, 'node.db'), 'owner');
+  const inbox = new InboxStore(join(home, 'inbox.db'));
+  store.bind({ sessionId: 'main-cli', agentId: 'pa-cli', conversationId: 'global:pa-cli', ownerId: 'owner', cwd: home, revision: '1' });
+  const agent: AgentConfiguration = {
+    agentId: 'pa-cli',
+    workspace: home,
+    revision: '1',
+    mode: 'global',
+    mainRuntime: 'codex',
+    provider: 'codex',
+    model: 'gpt-5',
+  };
+  let listener: ((method: string, params: Record<string, unknown>) => void) | undefined;
+  let signals = 0;
+  const childCalls: unknown[] = [];
+  const review = {
+    id: 'dream-fail-1',
+    kind: 'dreaming' as const,
+    stage: 'consolidate' as const,
+    title: 'Dreaming · 整合长期记忆',
+    status: 'failed',
+    agentId: 'pa-cli',
+    rootSessionId: 'main-cli',
+    childSessionId: 'dreaming-dream-fail-1',
+    at: 1000,
+    endedAt: 2500,
+    summary: 'Dreaming failed: extract_failed: upstream error',
+    workMetrics: { tool_count: 1, model_request_state: 'requested' as const, model: 'gpt-5-codex', usage: { total_tokens: 150 } },
+  };
+  const childEvents = [
+    { seq: 0, time: 1000, type: 'request/context', data: { turn: 1, model: 'gpt-5-codex' } },
+    { seq: 1, time: 1000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, time: 1100, type: 'tool/call', data: { turn: 1, callId: 'c1', name: 'commandExecution', arguments: JSON.stringify({ command: 'ls memory' }) } },
+    { seq: 3, time: 1200, type: 'tool/result', data: { turn: 1, message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: 'MEMORY.md' }] } } },
+    { seq: 4, time: 1300, type: 'system/notice', data: { turn: 1, kind: 'dreaming_notice', message: 'Codex declined escalated command.' } },
+    { seq: 5, time: 1400, type: 'assistant/message', data: { turn: 1, message: { id: 'm-1', content: [{ type: 'text', text: 'Partial analysis before error' }] } } },
+    { seq: 6, time: 2000, type: 'turn/end', data: { turn: 1, reason: { kind: 'error', message: 'upstream error' } } },
+  ];
+  const modelRuns = [{
+    id: 'dream-fail-1:turn:1',
+    sessionId: 'dreaming-dream-fail-1',
+    turn: 1,
+    state: 'completed' as const,
+    terminal: { kind: 'error' },
+    attempts: [{ turn: 1, route: { provider: 'codex', model: 'gpt-5-codex' }, error: { message: 'upstream error', code: 'failed' } }],
+  }];
+  const runtime: RuntimePort = {
+    onNotification: (cb => {
+      listener = cb as typeof listener;
+      return () => { listener = undefined; };
+    }) as RuntimePort['onNotification'],
+    request: (async (method: string, params: Record<string, unknown>) => {
+      if (method === 'knowledge.facts') return { facts: [], reviews: [review] };
+      if (method === 'session.work.child') {
+        childCalls.push(params);
+        const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
+        const slice = childEvents.filter(e => e.seq > afterSeq);
+        return {
+          durable: true,
+          events: slice,
+          modelRuns,
+          modelVersion: '1:2000',
+          throughSeq: slice.length ? slice.at(-1)!.seq : afterSeq,
+          more: false,
+        };
+      }
+      throw new Error(`Unexpected RPC ${method}`);
+    }) as RuntimePort['request'],
+  };
+  const updates = new KnowledgeUpdates({
+    nodeId: 'node-cli',
+    agents: [agent],
+    store,
+    inbox,
+    runtime,
+    onError: error => { throw error; },
+    onWork: () => { signals++; },
+    relay: { request: async () => { throw new Error('Failed dreaming must remain quiet'); } },
+    im: async () => ({}),
+  });
+  try {
+    listener?.('knowledge.changed', {});
+    await expect.poll(() => signals).toBe(1);
+    await expect.poll(() => updates.busy).toBe(false);
+    const journal = inbox.journal(0);
+    const dreamTurnEvents = journal.filter(e => e.session_id === 'dreaming-dream-fail-1' && e.turn_id === 'dream-fail-1');
+    expect(dreamTurnEvents.map(e => e.type)).toEqual([
+      'turn_started',
+      'tool_start',
+      'tool_end',
+      'message', // dreaming_notice
+      'message', // assistant/message
+      'message', // model-failure
+      'message', // host_receipt
+      'turn_end',
+    ]);
+    expect(dreamTurnEvents[1]!.payload).toMatchObject({ call_id: 'c1', tool_name: 'commandExecution' });
+    expect(dreamTurnEvents[2]!.payload).toMatchObject({ call_id: 'c1', tool_name: 'commandExecution', is_error: false });
+    expect(dreamTurnEvents[3]!.payload).toMatchObject({ role: 'system', text: 'Codex declined escalated command.' });
+    expect(dreamTurnEvents[4]!.payload).toMatchObject({ role: 'assistant', text: 'Partial analysis before error' });
+    expect(dreamTurnEvents[5]!.payload).toMatchObject({ role: 'system', text: expect.stringContaining('upstream error') });
+    expect(dreamTurnEvents[6]!.payload).toMatchObject({ role: 'assistant', source_kind: 'host_receipt', text: review.summary });
+    expect(dreamTurnEvents[7]!.payload).toMatchObject({ status: 'failed', completed: false, tool_count: 1, model_request_state: 'requested', model: 'gpt-5-codex' });
+    expect(signals).toBe(1);
+
+    // Second recover must be idempotent: no duplicate events, no spurious onWork signal!
+    await updates.recover();
+    expect(inbox.journal(0)).toHaveLength(journal.length);
+    expect(signals).toBe(1);
+    expect(childCalls).toHaveLength(2);
+    expect(childCalls[1]).toMatchObject({ afterSeq: 6 });
+  } finally {
+    await updates.stop();
+    inbox.close();
+    store.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

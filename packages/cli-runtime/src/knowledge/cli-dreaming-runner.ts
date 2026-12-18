@@ -16,6 +16,8 @@ import {
   type AgentConfiguration,
   type ExternalCliMainRuntime,
   type ResolvedAcpWorkerLaunchConfig,
+  type RuntimeWorkerDetail,
+  type WorkUsage,
 } from '@nano/product-contracts';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
@@ -49,7 +51,9 @@ export interface CliDreamingRunnerOptions {
   redact?: (text: string) => string;
   /** Maximum consolidation repair turns when `MemoryDocuments.consolidationIssues()` reports problems (default 2). */
   maxRepairTurns?: number;
-  /** Callback invoked after validated memory changes are atomically committed to formal memory. */
+  /** Callback invoked when a Dreaming run starts or updates progress before terminal completion. */
+  onDreamingProgress?: (agentId: string, review: Record<string, unknown>) => void;
+  /** Callback invoked after a Dreaming run finishes (succeeded, 0-change, conflict, or failed). */
   onMemoryUpdated?: (
     agentId: string,
     facts: Record<string, unknown>[],
@@ -122,6 +126,60 @@ function listStageMarkdownFiles(stageMemoryDir: string): Map<string, string> {
   return out;
 }
 
+function extractTotalTokens(raw: number | WorkUsage | null | undefined): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : null;
+  }
+  const candidate = raw.total_tokens ?? raw.total;
+  if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) {
+    return Math.trunc(candidate);
+  }
+  const input = raw.cache_total_input_tokens ?? raw.prompt_tokens ?? raw.context_used;
+  const output = raw.output ?? raw.completion_tokens;
+  if (typeof input === 'number' && Number.isFinite(input) && input >= 0 && typeof output === 'number' && Number.isFinite(output) && output >= 0) {
+    return Math.trunc(input + output);
+  }
+  return null;
+}
+
+function normalizeUsageRecord(raw: number | WorkUsage | null | undefined): Record<string, number> | undefined {
+  const totalTokens = extractTotalTokens(raw);
+  if (totalTokens === null || totalTokens <= 0) return undefined;
+  if (typeof raw === 'number') {
+    return { inputTokens: 0, outputTokens: 0, totalTokens };
+  }
+  const cacheRead = typeof raw?.cache_read_tokens === 'number' ? raw.cache_read_tokens : undefined;
+  const totalInput = typeof raw?.cache_total_input_tokens === 'number'
+    ? raw.cache_total_input_tokens
+    : (typeof raw?.prompt_tokens === 'number'
+        ? raw.prompt_tokens
+        : (typeof raw?.context_used === 'number' ? raw.context_used : undefined));
+  const inputTokens = totalInput !== undefined ? Math.max(0, totalInput - (cacheRead ?? 0)) : 0;
+  const outputTokens = typeof raw?.output === 'number'
+    ? raw.output
+    : (typeof raw?.completion_tokens === 'number' ? raw.completion_tokens : 0);
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+  };
+}
+
+interface DreamingTurnRecorder {
+  ledger: HostEventLedger;
+  childSessionId: string;
+  runId: string;
+  agentId: string;
+  turn: number;
+  stage: 'extract' | 'consolidate' | 'repair';
+  channel: string;
+  initialModel: string;
+  now: () => number;
+  onToolCall: () => void;
+}
+
 async function runStatelessCliTurn(options: {
   runtime: ExternalCliMainRuntime;
   acpLaunch?: ResolvedAcpWorkerLaunchConfig;
@@ -132,35 +190,236 @@ async function runStatelessCliTurn(options: {
   instructions: string;
   prompt: string;
   executableOverride?: string;
-}): Promise<{ state: CliEndState; text: string }> {
-  const done = Promise.withResolvers<{ state: CliEndState; text: string }>();
-  const worker = await openCliWorker({
-    runtime: options.runtime,
-    acpLaunch: options.acpLaunch,
-    redact: options.redact,
-    cwd: options.cwd,
-    model: options.model && options.model !== options.runtime ? options.model : undefined,
-    reasoningEffort: options.reasoningEffort,
-    instructions: options.instructions,
-    prohibitNativeSubagents: true,
-    disallowedTools: options.runtime === 'claude' ? ['Agent', 'Task'] : undefined,
-    executableOverride: options.executableOverride,
-    onPermission: async () => ({
-      allow: false,
-      reason: 'Sandbox Dreaming runs without escalated host permissions.',
-    }),
-    onReport: async () => {},
-    onDetail: async () => {},
-    onEnd: async (_id, state, text) => {
-      done.resolve({ state, text: options.redact ? options.redact(text) : text });
+  recorder: DreamingTurnRecorder;
+}): Promise<{ state: CliEndState; text: string; observedModel?: string; totalTokens: number | null }> {
+  const redact = (value: string) => (options.redact ? options.redact(value) : value);
+  const { ledger, childSessionId, runId, agentId, turn, stage, channel, initialModel, now, onToolCall } = options.recorder;
+  const modelRunId = `${runId}:turn:${turn}`;
+  let observedModel: string | undefined;
+  let lastAssistantText: string | undefined;
+  let detailUsage: WorkUsage | undefined;
+  const seenNotices = new Set<string>();
+  const startedAt = now();
+
+  ledger.appendEvent(childSessionId, turn, 'request/context', { turn, model: initialModel }, startedAt);
+  ledger.appendEvent(childSessionId, turn, 'turn/start', { turn, stage }, startedAt);
+  ledger.appendEvent(
+    childSessionId,
+    turn,
+    'user/message',
+    {
+      id: `${runId}:turn:${turn}:input`,
+      source: { kind: 'nano-system', actorId: agentId, channel },
+      content: [{ type: 'text', text: redact(options.prompt) }],
     },
+    startedAt,
+  );
+  ledger.upsertModelRun(childSessionId, {
+    id: modelRunId,
+    sessionId: childSessionId,
+    turn,
+    state: 'running',
+    attempts: [{ turn, route: { provider: options.runtime, model: initialModel } }],
   });
+
+  const recordNotice = (id: string, rawText: string) => {
+    const clean = redact(rawText).trim();
+    if (!clean) return;
+    const key = id || clean;
+    if (seenNotices.has(key)) return;
+    seenNotices.add(key);
+    ledger.appendEvent(
+      childSessionId,
+      turn,
+      'system/notice',
+      { turn, ...(id ? { id } : {}), kind: 'dreaming_notice', message: clean, text: clean },
+      now(),
+    );
+  };
+
+  const done = Promise.withResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>();
+  let worker: Awaited<ReturnType<typeof openCliWorker>> | undefined;
+  let outcome: { state: CliEndState; text: string; usage?: number | WorkUsage | null };
+
   try {
+    worker = await openCliWorker({
+      runtime: options.runtime,
+      acpLaunch: options.acpLaunch,
+      redact: options.redact,
+      cwd: options.cwd,
+      model: options.model && options.model !== options.runtime ? options.model : undefined,
+      reasoningEffort: options.reasoningEffort,
+      instructions: options.instructions,
+      prohibitNativeSubagents: true,
+      disallowedTools: options.runtime === 'claude' ? ['Agent', 'Task'] : undefined,
+      executableOverride: options.executableOverride,
+      onPermission: async () => ({
+        allow: false,
+        reason: 'Sandbox Dreaming runs without escalated host permissions.',
+      }),
+      onReport: async (reportId, text) => {
+        recordNotice(reportId, text);
+      },
+      onDetail: async (detailId, detail: RuntimeWorkerDetail) => {
+        const fact = detail.fact;
+        if (fact.type === 'turn_started') {
+          const model = (fact.payload as { model?: unknown }).model;
+          if (typeof model === 'string' && model.trim()) observedModel = model.trim();
+        } else if (fact.type === 'tool_start') {
+          const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
+          const callId = typeof p.call_id === 'string' && p.call_id ? p.call_id : randomUUID();
+          const toolName = typeof p.tool_name === 'string' && p.tool_name ? p.tool_name : 'tool';
+          const serializedArgs = typeof p.arguments === 'string'
+            ? p.arguments
+            : JSON.stringify(p.arguments ?? {});
+          onToolCall();
+          ledger.appendEvent(
+            childSessionId,
+            turn,
+            'tool/call',
+            { turn, callId, name: toolName, native: true, arguments: redact(serializedArgs) },
+            now(),
+          );
+        } else if (fact.type === 'tool_end') {
+          const p = fact.payload as {
+            call_id?: string;
+            is_error?: boolean;
+            presentation?: { detail?: { content?: unknown }; summary?: string };
+          };
+          const callId = typeof p.call_id === 'string' ? p.call_id : '';
+          if (!callId) return;
+          const rawOut = p.presentation?.detail?.content ?? p.presentation?.summary ?? '';
+          const outText = redact(typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut ?? ''));
+          ledger.appendEvent(
+            childSessionId,
+            turn,
+            'tool/result',
+            {
+              turn,
+              message: {
+                toolCallId: callId,
+                isError: Boolean(p.is_error),
+                content: [{ type: 'text', text: outText }],
+              },
+            },
+            now(),
+          );
+        } else if (fact.type === 'message') {
+          const p = fact.payload as {
+            message_id?: string;
+            role?: string;
+            text?: string;
+            reasoning_content?: string;
+          };
+          if (p.role === 'assistant') {
+            const blocks: Array<{ type: string; text: string }> = [];
+            if (typeof p.reasoning_content === 'string' && p.reasoning_content.trim()) {
+              blocks.push({ type: 'reasoning', text: redact(p.reasoning_content) });
+            }
+            if (typeof p.text === 'string' && p.text.trim()) {
+              const cleanText = redact(p.text);
+              lastAssistantText = cleanText;
+              blocks.push({ type: 'text', text: cleanText });
+            }
+            if (blocks.length > 0) {
+              ledger.appendEvent(
+                childSessionId,
+                turn,
+                'assistant/message',
+                {
+                  turn,
+                  message: {
+                    id: (typeof p.message_id === 'string' && p.message_id) ? p.message_id : randomUUID(),
+                    content: blocks,
+                  },
+                },
+                now(),
+              );
+            }
+          } else if (p.role === 'system' && typeof p.text === 'string') {
+            recordNotice(typeof p.message_id === 'string' ? p.message_id : detailId, p.text);
+          }
+        } else if (fact.type === 'turn_end') {
+          const p = fact.payload as { model?: unknown; usage?: WorkUsage };
+          if (typeof p.model === 'string' && p.model.trim()) observedModel = p.model.trim();
+          if (p.usage && typeof p.usage === 'object') detailUsage = p.usage;
+        }
+      },
+      onEnd: async (_id, state, text, usage) => {
+        done.resolve({ state, text: redact(text), usage });
+      },
+    });
     await worker.send(options.prompt);
-    return await done.promise;
+    outcome = await done.promise;
+  } catch (error) {
+    const errText = redact(error instanceof Error ? error.message : String(error));
+    outcome = { state: 'failed', text: errText, usage: null };
   } finally {
-    await worker.close().catch(() => {});
+    await worker?.close().catch(() => {});
   }
+
+  const effectiveModel = observedModel || initialModel;
+  const effectiveUsage = outcome.usage ?? detailUsage ?? null;
+  const normalizedUsage = normalizeUsageRecord(effectiveUsage);
+  const totalTokens = extractTotalTokens(effectiveUsage);
+  const endedAt = now();
+
+  if (outcome.state === 'completed') {
+    const cleanText = outcome.text;
+    if (cleanText.trim() && cleanText !== lastAssistantText) {
+      ledger.appendEvent(
+        childSessionId,
+        turn,
+        'assistant/message',
+        {
+          turn,
+          ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+          message: {
+            id: `${runId}:turn:${turn}:final`,
+            content: [{ type: 'text', text: cleanText }],
+            ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+          },
+        },
+        endedAt,
+      );
+    }
+    ledger.appendEvent(childSessionId, turn, 'turn/end', { turn, reason: { kind: 'completed' } }, endedAt);
+    ledger.upsertModelRun(childSessionId, {
+      id: modelRunId,
+      sessionId: childSessionId,
+      turn,
+      state: 'completed',
+      terminal: { kind: 'completed' },
+      attempts: [{
+        turn,
+        route: { provider: options.runtime, model: effectiveModel },
+        ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+      }],
+    });
+  } else {
+    const terminalKind = outcome.state === 'interrupted' ? 'cancelled' : 'error';
+    ledger.appendEvent(
+      childSessionId,
+      turn,
+      'turn/end',
+      { turn, reason: { kind: terminalKind, message: outcome.text } },
+      endedAt,
+    );
+    ledger.upsertModelRun(childSessionId, {
+      id: modelRunId,
+      sessionId: childSessionId,
+      turn,
+      state: 'completed',
+      terminal: { kind: terminalKind },
+      attempts: [{
+        turn,
+        route: { provider: options.runtime, model: effectiveModel },
+        error: { message: outcome.text, code: outcome.state },
+      }],
+    });
+  }
+
+  return { state: outcome.state, text: outcome.text, observedModel, totalTokens };
 }
 
 /**
@@ -251,27 +510,183 @@ export class CliDreamingRunner {
       return generation === undefined || (!status.sourcesPending && status.generation === generation);
     };
 
+    const redact = (value: string) => (this.options.redact ? this.options.redact(value) : value);
     const runtime = cfg.mainRuntime;
     const acpLaunch = isCustomAcpWorkerRuntime(runtime)
       ? this.options.resolveAcpLaunch?.(runtime)
       : undefined;
-    if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
-      return {
+    const childSessionId = `dreaming-${runId}`;
+    const resolvedRootSessionId = this.options.resolveRootSessionId?.(agentId)
+      || ledger.listSessionsForAgent(agentId)[0]?.sessionId
+      || `global:${agentId}`;
+    const startedAt = this.nowFn();
+    const initialModel = cfg.model || acpLaunch?.display_name || runtime;
+    let toolCount = 0;
+    let modelRequested = false;
+    let observedModel: string | undefined;
+    let totalTokens = 0;
+    let reportedUsage = false;
+    let completeTotals = true;
+    let currentTurn = 0;
+    let repairTurnsUsed = 0;
+
+    const buildWorkMetrics = () => ({
+      tool_count: toolCount,
+      model_request_state: (modelRequested ? 'requested' : 'none') as 'requested' | 'none',
+      ...(modelRequested ? { model: observedModel || initialModel } : {}),
+      ...(reportedUsage && completeTotals ? { usage: { total_tokens: totalTokens } } : {}),
+    });
+
+    const recordStageNotice = (message: string) => {
+      const clean = redact(message);
+      ledger.appendEvent(
+        childSessionId,
+        Math.max(1, currentTurn),
+        'system/notice',
+        { turn: Math.max(1, currentTurn), kind: 'dreaming_notice', message: clean, text: clean },
+        this.nowFn(),
+      );
+    };
+
+    const finalizeRun = (params: {
+      result: CliDreamingRunResult;
+      reviewStatus: 'completed' | 'failed' | 'partial' | 'cancelled';
+      summary: string;
+      facts?: Record<string, unknown>[];
+    }): CliDreamingRunResult => {
+      const endedAt = this.nowFn();
+      const safeSummary = redact(params.summary);
+      const facts = params.facts ?? [];
+      ledger.appendEvent(
+        childSessionId,
+        Math.max(1, currentTurn),
+        'user/message',
+        {
+          id: `${runId}:receipt`,
+          source: { kind: 'nano-system', actorId: agentId, channel: 'dreaming-receipt' },
+          content: [{ type: 'text', text: `Host memory/Git receipt (authoritative outcome): ${safeSummary}` }],
+        },
+        endedAt,
+      );
+      const review: Record<string, unknown> = {
+        id: runId,
+        agentId,
+        rootSessionId: resolvedRootSessionId,
+        childSessionId,
+        at: startedAt,
+        endedAt,
+        status: params.reviewStatus,
+        kind: 'dreaming',
+        title: 'Dreaming · 整合长期记忆',
+        stage: 'consolidate',
+        summary: safeSummary,
+        workMetrics: buildWorkMetrics(),
+      };
+      ledger.upsertDreamingRun({
         runId,
         agentId,
-        status: 'failed',
-        changedPaths: [],
-        repairTurnsUsed: 0,
-        reason: `custom_acp_unconfigured:${runtime}`,
-      };
+        rootSessionId: resolvedRootSessionId,
+        childSessionId,
+        status: params.reviewStatus,
+        review,
+        updatedAt: endedAt,
+      });
+      for (const fact of facts) {
+        ledger.putKnowledgeFact(fact, endedAt);
+      }
+      this.options.onMemoryUpdated?.(agentId, facts, review);
+      return params.result.reason
+        ? { ...params.result, reason: redact(params.result.reason) }
+        : params.result;
+    };
+
+    if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
+      const reason = `custom_acp_unconfigured:${runtime}`;
+      recordStageNotice(`Dreaming aborted before launch: ${reason}`);
+      return finalizeRun({
+        result: {
+          runId,
+          agentId,
+          status: 'failed',
+          changedPaths: [],
+          repairTurnsUsed: 0,
+          reason,
+        },
+        reviewStatus: 'failed',
+        summary: `Dreaming failed: ${reason}`,
+      });
     }
+
+    const runningReview: Record<string, unknown> = {
+      id: runId,
+      agentId,
+      rootSessionId: resolvedRootSessionId,
+      childSessionId,
+      at: startedAt,
+      status: 'running',
+      kind: 'dreaming',
+      title: 'Dreaming · 整合长期记忆',
+      stage: 'consolidate',
+    };
+    ledger.upsertDreamingRun({
+      runId,
+      agentId,
+      rootSessionId: resolvedRootSessionId,
+      childSessionId,
+      status: 'running',
+      review: runningReview,
+      updatedAt: startedAt,
+    });
+    this.options.onDreamingProgress?.(agentId, runningReview);
+
+    const runRecordedTurn = async (turnOpts: {
+      stage: 'extract' | 'consolidate' | 'repair';
+      channel: string;
+      cwd: string;
+      instructions: string;
+      prompt: string;
+    }) => {
+      currentTurn += 1;
+      modelRequested = true;
+      const outcome = await runStatelessCliTurn({
+        runtime,
+        acpLaunch,
+        redact: this.options.redact,
+        cwd: turnOpts.cwd,
+        model: cfg.model,
+        reasoningEffort: cfg.reasoningEffort,
+        instructions: turnOpts.instructions,
+        prompt: turnOpts.prompt,
+        executableOverride: this.options.executableOverrides?.[runtime],
+        recorder: {
+          ledger,
+          childSessionId,
+          runId,
+          agentId,
+          turn: currentTurn,
+          stage: turnOpts.stage,
+          channel: turnOpts.channel,
+          initialModel,
+          now: () => this.nowFn(),
+          onToolCall: () => { toolCount += 1; },
+        },
+      });
+      if (outcome.observedModel) observedModel = outcome.observedModel;
+      if (outcome.totalTokens !== null) {
+        reportedUsage = true;
+        totalTokens += outcome.totalTokens;
+      } else {
+        completeTotals = false;
+      }
+      return outcome;
+    };
+
     const role = roleForConfig(cfg);
     const agentHome = formalDocs.agentHome;
     const stageRoot = mkdtempSync(join(tmpdir(), 'nano-cli-dream-'));
     const stageMemoryDir = join(stageRoot, 'memory');
     const stageRolloutsDir = join(stageRoot, 'rollouts');
     const maxRepairTurns = this.options.maxRepairTurns ?? 2;
-    const startedAt = this.nowFn();
 
     try {
       const beforeBatch = await formalDocs.batchStart();
@@ -281,15 +696,18 @@ export class CliDreamingRunner {
       copyMemoryToStage(join(agentHome, 'memory'), stageMemoryDir);
       mkdirSync(stageRolloutsDir, { recursive: true });
 
-      if (!await canPublish()) return skip('sources_changed');
+      if (!await canPublish()) {
+        return finalizeRun({
+          result: skip('sources_changed'),
+          reviewStatus: 'cancelled',
+          summary: 'Dreaming cancelled: source eligibility changed before extraction.',
+        });
+      }
       // Stage 1: Extract rollout summary (stateless, zero business tools).
-      const extractOutcome = await runStatelessCliTurn({
-        runtime,
-        acpLaunch,
-        redact: this.options.redact,
+      const extractOutcome = await runRecordedTurn({
+        stage: 'extract',
+        channel: 'dreaming-extraction',
         cwd: stageRoot,
-        model: cfg.model,
-        reasoningEffort: cfg.reasoningEffort,
         instructions: extractionPromptForRole(role),
         prompt: [
           'Extract durable memory facts from the following recent conversation transcript.',
@@ -299,18 +717,22 @@ export class CliDreamingRunner {
           batch.transcript,
           '</recent-transcript>',
         ].join('\n'),
-        executableOverride: this.options.executableOverrides?.[runtime],
       });
 
       if (extractOutcome.state !== 'completed') {
-        return {
-          runId,
-          agentId,
-          status: 'failed',
-          changedPaths: [],
-          repairTurnsUsed: 0,
-          reason: `extract_failed: ${extractOutcome.text}`,
-        };
+        const reason = `extract_failed: ${extractOutcome.text}`;
+        return finalizeRun({
+          result: {
+            runId,
+            agentId,
+            status: 'failed',
+            changedPaths: [],
+            repairTurnsUsed: 0,
+            reason,
+          },
+          reviewStatus: extractOutcome.state === 'interrupted' ? 'cancelled' : 'failed',
+          summary: `Dreaming failed during extraction: ${reason}`,
+        });
       }
 
       let rolloutSummary = extractOutcome.text.trim();
@@ -326,9 +748,19 @@ export class CliDreamingRunner {
         // Accept raw markdown if model returned prose instead of strict JSON wrapper.
       }
       if (!rolloutSummary) {
-        if (!await canPublish()) return skip('sources_changed');
+        if (!await canPublish()) {
+          return finalizeRun({
+            result: skip('sources_changed'),
+            reviewStatus: 'cancelled',
+            summary: 'Dreaming cancelled: source eligibility changed after extraction.',
+          });
+        }
         ledger.confirmDreamingBatch(batch.keys);
-        return { ...skip('nothing_to_retain'), more: batch.more, requestPending: batch.requestPending };
+        return finalizeRun({
+          result: { ...skip('nothing_to_retain'), more: batch.more, requestPending: batch.requestPending },
+          reviewStatus: 'completed',
+          summary: 'Dreaming completed: no durable facts to retain.',
+        });
       }
 
       const rolloutPath = join(stageRolloutsDir, `${rolloutSlug}.md`);
@@ -344,13 +776,10 @@ export class CliDreamingRunner {
         '- Do NOT run git commands; the host validates and commits atomically after you finish.',
       ].join('\n');
 
-      const consolidateOutcome = await runStatelessCliTurn({
-        runtime,
-        acpLaunch,
-        redact: this.options.redact,
+      const consolidateOutcome = await runRecordedTurn({
+        stage: 'consolidate',
+        channel: 'dreaming-consolidation',
         cwd: stageMemoryDir,
-        model: cfg.model,
-        reasoningEffort: cfg.reasoningEffort,
         instructions: consolidateSystem,
         prompt: [
           `Consolidate the extracted rollout summary below into the staged memory repository at ${stageMemoryDir}.`,
@@ -359,18 +788,22 @@ export class CliDreamingRunner {
           rolloutSummary,
           '</rollout-summary>',
         ].join('\n'),
-        executableOverride: this.options.executableOverrides?.[runtime],
       });
 
       if (consolidateOutcome.state !== 'completed') {
-        return {
-          runId,
-          agentId,
-          status: 'failed',
-          changedPaths: [],
-          repairTurnsUsed: 0,
-          reason: `consolidate_failed: ${consolidateOutcome.text}`,
-        };
+        const reason = `consolidate_failed: ${consolidateOutcome.text}`;
+        return finalizeRun({
+          result: {
+            runId,
+            agentId,
+            status: 'failed',
+            changedPaths: [],
+            repairTurnsUsed: 0,
+            reason,
+          },
+          reviewStatus: consolidateOutcome.state === 'interrupted' ? 'cancelled' : 'failed',
+          summary: `Dreaming failed during consolidation: ${reason}`,
+        });
       }
 
       // Validate staged memory via MemoryDocuments.consolidationIssues() with up to `maxRepairTurns` repair turns.
@@ -399,66 +832,82 @@ export class CliDreamingRunner {
       };
 
       let issues = await validateStage();
-      let repairTurnsUsed = 0;
       while (issues.length > 0 && repairTurnsUsed < maxRepairTurns) {
         repairTurnsUsed++;
-        const repairOutcome = await runStatelessCliTurn({
-          runtime,
-          acpLaunch,
-          redact: this.options.redact,
+        const validationReport = [
+          `Validation found ${issues.length} issue(s) in the staged memory repository. Fix ALL of them in place:`,
+          ...issues.map(i => `- ${i.path}: ${i.reason}`),
+        ].join('\n');
+        recordStageNotice(validationReport);
+        const repairOutcome = await runRecordedTurn({
+          stage: 'repair',
+          channel: 'dreaming-repair',
           cwd: stageMemoryDir,
-          model: cfg.model,
-          reasoningEffort: cfg.reasoningEffort,
           instructions: consolidateSystem,
-          prompt: [
-            `Validation found ${issues.length} issue(s) in the staged memory repository. Fix ALL of them in place:`,
-            ...issues.map(i => `- ${i.path}: ${i.reason}`),
-          ].join('\n'),
-          executableOverride: this.options.executableOverrides?.[runtime],
+          prompt: validationReport,
         });
         if (repairOutcome.state !== 'completed') {
-          return {
+          const reason = `repair_failed: ${repairOutcome.text}`;
+          return finalizeRun({
+            result: {
+              runId,
+              agentId,
+              status: 'failed',
+              changedPaths: [],
+              repairTurnsUsed,
+              issues,
+              reason,
+            },
+            reviewStatus: repairOutcome.state === 'interrupted' ? 'cancelled' : 'failed',
+            summary: `Dreaming failed during repair #${repairTurnsUsed}: ${reason}`,
+          });
+        }
+        issues = await validateStage();
+      }
+
+      if (issues.length > 0) {
+        recordStageNotice(`Validation still failed after ${repairTurnsUsed} repair turn(s):\n${issues.map(i => `- ${i.path}: ${i.reason}`).join('\n')}`);
+        return finalizeRun({
+          result: {
             runId,
             agentId,
             status: 'failed',
             changedPaths: [],
             repairTurnsUsed,
             issues,
-            reason: `repair_failed: ${repairOutcome.text}`,
-          };
-        }
-        issues = await validateStage();
-      }
-
-      if (issues.length > 0) {
-        return {
-          runId,
-          agentId,
-          status: 'failed',
-          changedPaths: [],
-          repairTurnsUsed,
-          issues,
-          reason: 'validation_failed_after_repairs',
-        };
+            reason: 'validation_failed_after_repairs',
+          },
+          reviewStatus: 'failed',
+          summary: `Dreaming failed validation after ${repairTurnsUsed} repair turn(s): ${issues.map(i => `${i.path}: ${i.reason}`).join('; ')}`,
+        });
       }
 
       // Optimistic concurrency check against formal Git HEAD before writing back!
       const currentBatch = await formalDocs.batchStart();
       if (currentBatch.head !== beforeBatch.head) {
-        return {
-          runId,
-          agentId,
-          status: 'conflict',
-          changedPaths: [],
-          repairTurnsUsed,
-          reason: 'concurrent_memory_update',
-        };
+        return finalizeRun({
+          result: {
+            runId,
+            agentId,
+            status: 'conflict',
+            changedPaths: [],
+            repairTurnsUsed,
+            reason: 'concurrent_memory_update',
+          },
+          reviewStatus: 'failed',
+          summary: 'Dreaming skipped writeback due to concurrent memory update (optimistic concurrency conflict).',
+        });
       }
 
       // Atomically write back validated changed/added/deleted pages through formal MemoryDocuments.
-      const resolvedRootSessionId = this.options.resolveRootSessionId?.(agentId) || `global:${agentId}`;
       const stagedFiles = listStageMarkdownFiles(stageMemoryDir);
-      if (!await canPublish()) return skip('sources_changed');
+      if (!await canPublish()) {
+        return finalizeRun({
+          result: skip('sources_changed'),
+          reviewStatus: 'cancelled',
+          summary: 'Dreaming cancelled: source eligibility changed before writeback.',
+        });
+      }
       const facts: Record<string, unknown>[] = [];
       for (const [relPath, content] of stagedFiles) {
         if (FORBIDDEN_STAGE_FILES.has(relPath)) continue;
@@ -472,21 +921,27 @@ export class CliDreamingRunner {
           content,
         }, generation, request?.signal);
         if (!receipt.saved) {
-          return {
-            runId,
-            agentId,
-            status: 'failed',
-            changedPaths,
-            repairTurnsUsed,
-            reason: `apply_failed:${relPath}:${receipt.error ?? 'unknown'}`,
-          };
+          const reason = `apply_failed:${relPath}:${receipt.error ?? 'unknown'}`;
+          return finalizeRun({
+            result: {
+              runId,
+              agentId,
+              status: 'failed',
+              changedPaths,
+              repairTurnsUsed,
+              reason,
+            },
+            reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
+            summary: `Dreaming failed while saving ${relPath}: ${receipt.error ?? 'unknown'}`,
+            facts,
+          });
         }
         changedPaths.push(relPath);
         facts.push({
           id: `${runId}:${relPath}`,
           agentId,
           rootSessionId: resolvedRootSessionId,
-          sessionId: resolvedRootSessionId,
+          sessionId: childSessionId,
           turn: 1,
           kind: 'memory',
           action: beforeHash === null ? 'add' : 'update',
@@ -505,21 +960,27 @@ export class CliDreamingRunner {
           beforeHash,
         }, generation, request?.signal);
         if (!receipt.saved) {
-          return {
-            runId,
-            agentId,
-            status: 'failed',
-            changedPaths,
-            repairTurnsUsed,
-            reason: `delete_failed:${relPath}:${receipt.error ?? 'unknown'}`,
-          };
+          const reason = `delete_failed:${relPath}:${receipt.error ?? 'unknown'}`;
+          return finalizeRun({
+            result: {
+              runId,
+              agentId,
+              status: 'failed',
+              changedPaths,
+              repairTurnsUsed,
+              reason,
+            },
+            reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
+            summary: `Dreaming failed while removing ${relPath}: ${receipt.error ?? 'unknown'}`,
+            facts,
+          });
         }
         changedPaths.push(relPath);
         facts.push({
           id: `${runId}:delete:${relPath}`,
           agentId,
           rootSessionId: resolvedRootSessionId,
-          sessionId: resolvedRootSessionId,
+          sessionId: childSessionId,
           turn: 1,
           kind: 'memory',
           action: 'delete',
@@ -530,38 +991,49 @@ export class CliDreamingRunner {
 
       // Deterministically refresh host-managed `_index.md` without LLM tokens.
       await formalDocs.syncMemoryIndex();
-      if (!await canPublish()) return { ...skip('sources_changed'), status: 'conflict', repairTurnsUsed };
+      if (!await canPublish()) {
+        return finalizeRun({
+          result: { ...skip('sources_changed'), status: 'conflict', repairTurnsUsed },
+          reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
+          summary: 'Dreaming conflicted: source eligibility changed after writeback.',
+          facts,
+        });
+      }
       ledger.confirmDreamingBatch(batch.keys);
 
-      const review = {
-        id: runId,
-        agentId,
-        rootSessionId: resolvedRootSessionId,
-        at: startedAt,
-        endedAt: this.nowFn(),
-        status: 'completed',
-        kind: 'dreaming',
-        stage: 'consolidate',
-        summary: changedPaths.length
-          ? `Dreaming updated ${changedPaths.length} memory page(s): ${changedPaths.join(', ')}`
-          : 'Dreaming completed with no formal memory changes.',
-      };
-      if (changedPaths.length > 0) {
-        this.options.onMemoryUpdated?.(agentId, facts, review);
-      }
+      const summary = changedPaths.length
+        ? `Dreaming updated ${changedPaths.length} memory page(s): ${changedPaths.join(', ')}`
+        : 'Dreaming completed with no formal memory changes.';
 
-      return {
-        runId,
-        agentId,
-        status: 'completed',
-        changedPaths,
-        more: batch.more,
-        requestPending: batch.requestPending,
-        repairTurnsUsed,
-      };
+      return finalizeRun({
+        result: {
+          runId,
+          agentId,
+          status: 'completed',
+          changedPaths,
+          more: batch.more,
+          requestPending: batch.requestPending,
+          repairTurnsUsed,
+        },
+        reviewStatus: 'completed',
+        summary,
+        facts,
+      });
     } catch (error) {
-      return { runId, agentId, status: 'failed', changedPaths, repairTurnsUsed: 0,
-        reason: error instanceof Error ? error.message : String(error) };
+      const reason = error instanceof Error ? error.message : String(error);
+      recordStageNotice(`Dreaming crashed: ${reason}`);
+      return finalizeRun({
+        result: {
+          runId,
+          agentId,
+          status: 'failed',
+          changedPaths,
+          repairTurnsUsed,
+          reason,
+        },
+        reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
+        summary: `Dreaming failed: ${reason}`,
+      });
     } finally {
       rmSync(stageRoot, { recursive: true, force: true });
     }

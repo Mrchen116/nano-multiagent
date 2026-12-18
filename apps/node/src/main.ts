@@ -420,6 +420,9 @@ const cliDreamingRunner = new CliDreamingRunner({
   resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),
   redact: text => nodeRedaction.redactText(text),
   isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
+  onDreamingProgress: (agentId, review) => {
+    cliMainRuntime?.notifyDreamingProgress(agentId, review);
+  },
   onMemoryUpdated: (agentId, facts, review) => {
     cliMainRuntime?.notifyMemoryUpdated(agentId, facts, review);
   },
