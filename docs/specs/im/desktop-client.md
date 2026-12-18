@@ -437,3 +437,13 @@ Crewden Desktop SHALL 允许 Windows 用户首次安装时选择可写的本地�
 #### Scenario: 邮件与剪贴板
 - **WHEN** 用户点击聊天邮箱或复制远程访问、迁移命令等内容
 - **THEN** 合法邮箱可请求唤起系统邮件编辑器，失败可复制地址。仅在剪贴板写入成功后提示已复制，失败时可手动复制原值。
+
+### Requirement: Desktop 本机节点所属 Agent 的侧边栏 Work 经本机安全通道直连、不经 IM 中转
+
+Crewden Desktop 在聊天右侧边栏打开 Agent Work 时，若目标 Agent 运行在当前用户账号已绑定的在线本机 `apps/node` 上，SHALL 通过桌面宿主回环代理（`POST /desktop/v1/work/prepare` 签发 20s 一次性只读票据 + `GET /desktop/ws/work` 桥接本机 Unix Socket / Windows Named Pipe `LocalNodeBridge`）直接从本机节点读取投影快照（含超出尾部窗口的会话注册/链接元数据与按会话分页）并实时推送日志事件、50ms 批合并流式增量与阶段进度，全程不经 IM 中心中转；目标 Agent 不在本机节点、节点离线或本机直连握手失败时透明回退至既有 IM Work 通路；且本机通道在宿主与节点双端严格执行 `owner_id` 校验、只读动作白名单与切服/登出/切号/删除失权即时断连。
+
+#### Scenario: 本机 Agent 零 IM 中转实时直推，远端或离线自动回退 IM，失权或删除即时断连
+- **GIVEN** 用户在 Crewden Desktop 登录并绑定了在线本机节点，聊天中打开本机节点所属的个人助手或数字员工的右侧 Work 侧边栏
+- **WHEN** 侧边栏初始化并持续观察该 Agent 的实时执行（含工具调用、流式文本/思考增量、超 4 KiB 详情按需展开与历史分页），或随后打开同事/远端节点 Agent，或触发登出、切服、同源切号或删除该 Agent
+- **THEN** 本机所属 Agent 经 `/desktop/v1/work/prepare` 返回 `mode: "local"` 并通过 `/desktop/ws/work` 直接从本机 `apps/node` 获取快照与实时事件，界面标注「本机直连」，全程不向 IM 中心发起 Work 数据拉取；任何非只读动作（除 `turns` / `item` 外）在桌面宿主与本机桥接双端均被 `read_only` 拒绝
+- **AND** 远端节点、他人名下或本机节点离线时 `/desktop/v1/work/prepare` 返回 `mode: "remote"`，前端无感回退既有 IM Work 通路；发生切服、登出、同源切号或目标 Agent 进入删除（`plan`/`purge`/`finalize`）时立即清空票据、推送 `revoked` 帧并断开本机直连 WS，不再回退 IM 拉取旧数据
