@@ -7,6 +7,7 @@ export type ArtifactKind =
   | "svg"
   | "image"
   | "pdf"
+  | "excel"
   | "csv"
   | "json"
   | "diff"
@@ -69,12 +70,19 @@ export interface ConversationArtifactItem {
 export const AUDIO_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
 export const SVG_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
 export const IMAGE_PREVIEW_MAX_BYTES = 25 * 1024 * 1024;
+export const EXCEL_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 
 const DOWNLOAD_ONLY_ACTIVE_EXTS = new Set(["svgz", "xhtml", "mhtml", "mht"]);
 const DOWNLOAD_ONLY_ACTIVE_MIMES = new Set(["application/xhtml+xml", "multipart/related", "message/rfc822"]);
 
 const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
 const MARKDOWN_MIMES = new Set(["text/markdown", "text/x-markdown"]);
+
+const EXCEL_EXTS = new Set(["xlsx", "xls"]);
+const EXCEL_MIMES = new Set([
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel",
+]);
 
 const CSV_EXTS = new Set(["csv", "tsv"]);
 const CSV_MIMES = new Set(["text/csv", "text/tab-separated-values"]);
@@ -163,6 +171,7 @@ export function classifyArtifactKind(
   if (ext === "svg" || mime === "image/svg+xml" || lang === "svg") return "svg";
   if (isHtmlAttachment(fileName, contentType) || lang === "html" || lang === "htm") return "html";
   if (ext === "pdf" || mime === "application/pdf") return "pdf";
+  if (EXCEL_EXTS.has(ext) || EXCEL_MIMES.has(mime)) return "excel";
   if (isRasterImageMime(mime) || IMAGE_EXTS.has(ext)) return "image";
   if (isVideoAttachment(fileName, contentType)) return "video";
   if (mime.startsWith("audio/") || AUDIO_EXTS.has(ext)) return "audio";

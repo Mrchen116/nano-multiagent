@@ -685,6 +685,7 @@ export async function createServer(options: ServerOptions = {}) {
       options.frontendDevBaseUrl ?? process.env.IM_FRONTEND_DEV_BASE_URL ?? "http://127.0.0.1:4173";
   const mime: Row = {
     ".js": "text/javascript",
+    ".mjs": "text/javascript",
     ".css": "text/css",
     ".html": "text/html",
     ".svg": "image/svg+xml",

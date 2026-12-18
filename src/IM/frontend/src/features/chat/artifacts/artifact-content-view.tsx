@@ -16,7 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   DesktopApiError,
@@ -45,6 +45,7 @@ import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
 import { protectedResourceUrl } from "../components/message-image";
 import {
   AUDIO_PREVIEW_MAX_BYTES,
+  EXCEL_PREVIEW_MAX_BYTES,
   IMAGE_PREVIEW_MAX_BYTES,
   SVG_PREVIEW_MAX_BYTES,
   classifyArtifactKind,
@@ -53,8 +54,12 @@ import {
   type ArtifactTab,
 } from "./artifact-types";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
+import { ImageArtifactView } from "./image-artifact-view";
 import { JsonTreeView } from "./json-tree-view";
 import { MarkdownArtifactView } from "./markdown-artifact-view";
+
+const PdfArtifactView = lazy(() => import("./pdf-artifact-view"));
+const ExcelArtifactView = lazy(() => import("./excel-artifact-view"));
 
 const FRESHNESS_THROTTLE_MS = 1500;
 
@@ -92,7 +97,12 @@ type LoadedContent =
     }
   | {
       status: "pdf";
-      blobUrl: string;
+      data: Uint8Array;
+      byteLength: number;
+    }
+  | {
+      status: "excel";
+      data: Uint8Array;
       byteLength: number;
     }
   | {
@@ -423,8 +433,19 @@ export function ArtifactContentView({
               setState({ status: "too_large", totalBytes: file.size, limitBytes: PDF_PREVIEW_MAX_BYTES });
               return;
             }
-            const pdfBlob = file.type === "application/pdf" ? file : new Blob([file], { type: "application/pdf" });
-            setState({ status: "pdf", blobUrl: trackBlob(pdfBlob), byteLength: file.size });
+            const buf = await blobToArrayBuffer(file);
+            if (controller.signal.aborted) return;
+            setState({ status: "pdf", data: new Uint8Array(buf), byteLength: file.size });
+            return;
+          }
+          if (kind === "excel") {
+            if (file.size > EXCEL_PREVIEW_MAX_BYTES) {
+              setState({ status: "too_large", totalBytes: file.size, limitBytes: EXCEL_PREVIEW_MAX_BYTES });
+              return;
+            }
+            const buf = await blobToArrayBuffer(file);
+            if (controller.signal.aborted) return;
+            setState({ status: "excel", data: new Uint8Array(buf), byteLength: file.size });
             return;
           }
           if (kind === "audio") {
@@ -488,8 +509,15 @@ export function ArtifactContentView({
             setState({ status: "error", message: zh ? "无法生成本机 HTML 安全预览地址。" : "Unable to create local HTML sandbox preview." });
             return;
           }
-          if (kind === "pdf" || kind === "image" || kind === "audio" || kind === "video") {
-            const limit = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES : kind === "audio" ? AUDIO_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES;
+          if (kind === "pdf" || kind === "excel" || kind === "image" || kind === "audio" || kind === "video") {
+            const limit =
+              kind === "pdf"
+                ? PDF_PREVIEW_MAX_BYTES
+                : kind === "excel"
+                  ? EXCEL_PREVIEW_MAX_BYTES
+                  : kind === "audio"
+                    ? AUDIO_PREVIEW_MAX_BYTES
+                    : IMAGE_PREVIEW_MAX_BYTES;
             if (meta.byte_size > limit) {
               setState({ status: "too_large", totalBytes: meta.byte_size, limitBytes: limit });
               return;
@@ -502,9 +530,14 @@ export function ArtifactContentView({
             if (controller.signal.aborted) return;
             const typedBlob = meta.mime_type ? new Blob([rawBlob], { type: meta.mime_type }) : rawBlob;
             cachedBlobRef.current = typedBlob;
+            if (kind === "pdf" || kind === "excel") {
+              const buf = await blobToArrayBuffer(typedBlob);
+              if (controller.signal.aborted) return;
+              setState({ status: kind, data: new Uint8Array(buf), byteLength: typedBlob.size });
+              return;
+            }
             const blobUrl = trackBlob(typedBlob);
-            if (kind === "pdf") setState({ status: "pdf", blobUrl, byteLength: typedBlob.size });
-            else if (kind === "image") setState({ status: "image", blobUrl, byteLength: typedBlob.size });
+            if (kind === "image") setState({ status: "image", blobUrl, byteLength: typedBlob.size });
             else if (kind === "audio") setState({ status: "audio", blobUrl, byteLength: typedBlob.size });
             else setState({ status: "video", srcUrl: blobUrl, byteLength: typedBlob.size });
             return;
@@ -640,8 +673,15 @@ export function ArtifactContentView({
         const lenHeader = response.headers?.get("content-length");
         const parsedLen = lenHeader ? Number.parseInt(lenHeader, 10) : Number.NaN;
 
-        if (kind === "pdf" || kind === "image" || kind === "audio") {
-          const limit = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES : kind === "audio" ? AUDIO_PREVIEW_MAX_BYTES : IMAGE_PREVIEW_MAX_BYTES;
+        if (kind === "pdf" || kind === "excel" || kind === "image" || kind === "audio") {
+          const limit =
+            kind === "pdf"
+              ? PDF_PREVIEW_MAX_BYTES
+              : kind === "excel"
+                ? EXCEL_PREVIEW_MAX_BYTES
+                : kind === "audio"
+                  ? AUDIO_PREVIEW_MAX_BYTES
+                  : IMAGE_PREVIEW_MAX_BYTES;
           if (Number.isFinite(parsedLen) && parsedLen > limit) {
             setState({ status: "too_large", totalBytes: parsedLen, limitBytes: limit });
             return;
@@ -657,9 +697,14 @@ export function ArtifactContentView({
               ? new Blob([rawBlob], { type: "application/pdf" })
               : rawBlob;
           cachedBlobRef.current = typedBlob;
+          if (kind === "pdf" || kind === "excel") {
+            const buf = await blobToArrayBuffer(typedBlob);
+            if (controller.signal.aborted) return;
+            setState({ status: kind, data: new Uint8Array(buf), byteLength: typedBlob.size });
+            return;
+          }
           const blobUrl = trackBlob(typedBlob);
-          if (kind === "pdf") setState({ status: "pdf", blobUrl, byteLength: typedBlob.size });
-          else if (kind === "image") setState({ status: "image", blobUrl, byteLength: typedBlob.size });
+          if (kind === "image") setState({ status: "image", blobUrl, byteLength: typedBlob.size });
           else setState({ status: "audio", blobUrl, byteLength: typedBlob.size });
           return;
         }
@@ -901,7 +946,14 @@ export function ArtifactContentView({
       parts.push(formatByteSize(state.byteLength));
     } else if (state.status === "svg") {
       parts.push(formatByteSize(state.totalBytes ?? state.byteLength));
-    } else if (state.status === "html_url" || state.status === "html_srcdoc" || state.status === "pdf" || state.status === "audio" || state.status === "video") {
+    } else if (
+      state.status === "html_url" ||
+      state.status === "html_srcdoc" ||
+      state.status === "pdf" ||
+      state.status === "excel" ||
+      state.status === "audio" ||
+      state.status === "video"
+    ) {
       if (state.byteLength > 0) parts.push(formatByteSize(state.byteLength));
     }
     return parts.join(" · ");
@@ -1162,7 +1214,7 @@ export function ArtifactContentView({
               <button
                 type="button"
                 className="artifact-icon-btn"
-                onClick={() => setImageZoom(z => Math.min(300, (z === "fit" ? 100 : z) + 25))}
+                onClick={() => setImageZoom(z => Math.min(400, (z === "fit" ? 100 : z) + 25))}
                 title={zh ? "放大" : "Zoom in"}
                 aria-label={zh ? "放大" : "Zoom in"}
               >
@@ -1508,20 +1560,14 @@ export function ArtifactContentView({
           </>
         ) : state.status === "svg" ? (
           viewMode === "rich" ? (
-            <div className={`artifact-image-stage${checkerboard ? " artifact-image-stage--checker" : ""}`}>
-              <img
-                src={state.blobUrl}
-                alt={effectiveFileName}
-                className={`artifact-image-img${imageZoom === "fit" ? " artifact-image-img--fit" : ""}`}
-                style={imageZoom === "fit" ? undefined : { width: `${imageZoom}%`, maxWidth: "none", maxHeight: "none" }}
-                onLoad={e => {
-                  const img = e.currentTarget;
-                  if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                    setImageNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-                  }
-                }}
-              />
-            </div>
+            <ImageArtifactView
+              src={state.blobUrl}
+              alt={effectiveFileName}
+              zoom={imageZoom}
+              checkerboard={checkerboard}
+              onZoomChange={setImageZoom}
+              onNaturalSize={setImageNaturalSize}
+            />
           ) : (
             <CodeLinesTable
               lines={lines}
@@ -1532,22 +1578,36 @@ export function ArtifactContentView({
             />
           )
         ) : state.status === "image" ? (
-          <div className={`artifact-image-stage${checkerboard ? " artifact-image-stage--checker" : ""}`}>
-            <img
-              src={state.blobUrl}
-              alt={effectiveFileName}
-              className={`artifact-image-img${imageZoom === "fit" ? " artifact-image-img--fit" : ""}`}
-              style={imageZoom === "fit" ? undefined : { width: `${imageZoom}%`, maxWidth: "none", maxHeight: "none" }}
-              onLoad={e => {
-                const img = e.currentTarget;
-                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                  setImageNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-                }
-              }}
-            />
-          </div>
+          <ImageArtifactView
+            src={state.blobUrl}
+            alt={effectiveFileName}
+            zoom={imageZoom}
+            checkerboard={checkerboard}
+            onZoomChange={setImageZoom}
+            onNaturalSize={setImageNaturalSize}
+          />
         ) : state.status === "pdf" ? (
-          <iframe src={state.blobUrl} title={effectiveFileName} className="chat-file-preview-pdf" />
+          <Suspense
+            fallback={
+              <div className="chat-file-preview-state" role="status">
+                <span className="chat-composer-attachment-spinner" aria-hidden="true" />
+                <span>{zh ? "正在加载 PDF 查看器…" : "Loading PDF viewer…"}</span>
+              </div>
+            }
+          >
+            <PdfArtifactView data={state.data} fileName={effectiveFileName} zh={zh} />
+          </Suspense>
+        ) : state.status === "excel" ? (
+          <Suspense
+            fallback={
+              <div className="chat-file-preview-state" role="status">
+                <span className="chat-composer-attachment-spinner" aria-hidden="true" />
+                <span>{zh ? "正在解析工作簿…" : "Loading workbook…"}</span>
+              </div>
+            }
+          >
+            <ExcelArtifactView data={state.data} fileName={effectiveFileName} zh={zh} />
+          </Suspense>
         ) : state.status === "audio" ? (
           <div className="artifact-media-stage">
             <div className="artifact-audio-card">
