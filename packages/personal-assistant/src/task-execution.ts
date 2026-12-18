@@ -13,6 +13,7 @@ interface Options {
   relay:{request(type:string,payload:Record<string,unknown>):Promise<ProtocolFrame>};
   drain(sessionId:string):Promise<void>;
   context(binding:SessionBinding):Promise<{messages:{inputId:string;conversationId:string;content:{type:'text';text:string}[]}[];revoked:string[];unavailable?:boolean}>;
+  reconcileManagedSchedules?:(agentId:string)=>Promise<unknown>;
 }
 /** Resolve current responsibility, waiting deadlines and authenticated stops. */
 export class TaskExecution {
@@ -256,5 +257,8 @@ export class TaskExecution {
     this.nextEventCueExpiry.delete(agentId);
     if(!this.options.store.lifecycle.allowed(agentId))return;
     await this.options.store.lifecycle.run(agentId,undefined,()=>this.options.runtime.request('task.execution.changed',{agentId}));
+    if (this.options.reconcileManagedSchedules) {
+      await this.options.reconcileManagedSchedules(agentId).catch(() => {});
+    }
   }
 }

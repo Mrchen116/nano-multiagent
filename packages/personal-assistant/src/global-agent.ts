@@ -21,6 +21,7 @@ import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
 import { argumentsObject, logicalEvents } from './presentation.js';
 import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
+import { TaskManagedScheduleError, TaskManagedSchedules, type MaterializedTaskSchedules } from './task-managed-schedules.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
   runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
@@ -36,6 +37,7 @@ interface Options {
   clockNow?(): number;
   authorityEpoch?(): number | undefined;
   taskStop?:(binding:SessionBinding,input:RelayInput)=>Promise<{wasRunning:boolean;paused:number}>;
+  managedSchedules?: TaskManagedSchedules;
 }
 export interface ProductCall {
   method: import('@nano/product-contracts/runtime-rpc').ProductCallMethod; args: Record<string, unknown>; operationId: string; callId: string;
@@ -70,6 +72,7 @@ export class GlobalAgent {
   private eventSources?: ManagedEventSources;
   private readonly controls: SessionControls;
   private readonly personal: PersonalAssistant;
+  private readonly managedSchedules: TaskManagedSchedules;
   private observations?: Promise<void>;
   private backgroundTimer?: ReturnType<typeof setTimeout>;
   private backgroundDrain?: Promise<void>;
@@ -121,6 +124,15 @@ export class GlobalAgent {
       queryConversation: (binding, args) => this.requestConversation(binding, args),
       flushConversation: (config, binding, conversationId) => this.flushPendingReviews(config, binding, conversationId),
       clockNow: () => this.clockNow(),
+    });
+    this.managedSchedules = options.managedSchedules ?? new TaskManagedSchedules({
+      nodeId: options.nodeId,
+      agents: options.agents,
+      store: options.store,
+      runtime: options.runtime,
+      relay: options.relay,
+      clockNow: () => this.clockNow(),
+      onError: options.onError,
     });
     this.unsubscribe = options.runtime.onNotification((method, params) => {
       if (method === 'product.cancel') { this.calls.get((params as { operationId: string }).operationId)?.abort(); return; }
@@ -1515,6 +1527,12 @@ export class GlobalAgent {
     ) {
       throw new Error('Only the bound root Agent may manage external credentials');
     }
+    if (call.method === 'schedule.guard') {
+      if (call.sessionId !== call.rootSessionId) throw new Error('Only the bound root Agent may inspect schedule guards');
+      const scheduleId = typeof call.args.id === 'string' ? call.args.id.trim() : '';
+      if (!scheduleId) throw new Error('Invalid Schedule identity');
+      return this.managedSchedules.guardScheduleEdit(binding.agentId, scheduleId);
+    }
     if (call.method === 'computer.request' || call.method === 'computer.claim') {
       if (call.sessionId !== call.rootSessionId) throw new Error('Computer operations require the bound root');
       if (call.method === 'computer.claim') {
@@ -1855,15 +1873,87 @@ export class GlobalAgent {
         } };
         try {
           const commandArgs={...args, ...(conversationId === undefined ? {} : {conversation_id:conversationId}), ...(threadRoot ? {thread_root_id:threadRoot} : {})};
-          if(personalConfig && ['create','apply','delete'].includes(String(action))) {
-            const result=await this.personal.task(personalConfig,call,{action,arguments:commandArgs,source_message_id:human ?? null});
-            if(result !== undefined) return result;
+          const writeAction = ['create', 'apply', 'delete'].includes(String(action));
+          if (!writeAction) {
+            const response = await this.options.relay.request('task_graph.command', { node_id: this.options.nodeId, agent_id: binding.agentId,
+              request_id: call.operationId, action, source_message_id: human ?? null,
+              args: commandArgs });
+            return response.payload.ok ? { ok: true, result: response.payload.result } : { ok: false, error: response.payload.error };
           }
-          const response = await this.options.relay.request('task_graph.command', { node_id: this.options.nodeId, agent_id: binding.agentId,
-            request_id: call.operationId, action, source_message_id: human ?? null,
-            args: commandArgs });
-          return response.payload.ok ? { ok: true, result: response.payload.result } : { ok: false, error: response.payload.error };
+          const plan = this.managedSchedules.preparePlan({
+            agentId: binding.agentId,
+            sessionId: call.sessionId,
+            rootSessionId: call.rootSessionId ?? call.sessionId,
+            action: action as 'create' | 'apply' | 'delete',
+            args: commandArgs,
+            conversationId: conversationId ?? '',
+            config,
+          });
+          if (personalConfig) {
+            let paMaterialized: MaterializedTaskSchedules | undefined;
+            const result = await this.personal.task(
+              personalConfig,
+              call,
+              { action, arguments: plan.preparedArgs, source_message_id: human ?? null },
+              {
+                materialize: async () => {
+                  paMaterialized = await this.managedSchedules.materialize(plan);
+                  return {
+                    resolvedManagedSchedules: paMaterialized.resolvedManagedSchedules,
+                    forceWaitInspectNodeIds: paMaterialized.forceWaitInspectNodeIds,
+                  };
+                },
+                commit: async imResult => {
+                  const target = paMaterialized ?? this.managedSchedules.materializeForConfirmedReplay(plan);
+                  const summaries = await this.managedSchedules.commit(target, imResult);
+                  return summaries as unknown as Array<Record<string, unknown>>;
+                },
+                rollback: async () => {
+                  if (paMaterialized) await this.managedSchedules.rollback(paMaterialized);
+                },
+                unknown: () => {
+                  if (paMaterialized) this.managedSchedules.markOutcomeUnknown(paMaterialized);
+                },
+              },
+            );
+            if (result !== undefined) return result;
+          }
+          const materialized = await this.managedSchedules.materialize(plan);
+          try {
+            const response = await this.options.relay.request('task_graph.command', {
+              node_id: this.options.nodeId,
+              agent_id: binding.agentId,
+              request_id: call.operationId,
+              action,
+              source_message_id: human ?? null,
+              args: materialized.directArgs,
+              ...(materialized.forceWaitInspectNodeIds.length
+                ? { force_wait_inspect_node_ids: materialized.forceWaitInspectNodeIds }
+                : {}),
+            });
+            if (response.payload.ok) {
+              const imResult = response.payload.result && typeof response.payload.result === 'object'
+                ? (response.payload.result as Record<string, unknown>)
+                : undefined;
+              const summaries = await this.managedSchedules.commit(materialized, imResult);
+              return {
+                ok: true,
+                result: summaries.length && imResult ? { ...imResult, managed_schedules: summaries } : response.payload.result,
+              };
+            }
+            await this.managedSchedules.rollback(materialized);
+            return { ok: false, error: response.payload.error };
+          } catch (relayError) {
+            this.managedSchedules.markOutcomeUnknown(materialized);
+            throw relayError;
+          }
         } catch (error) {
+          if (error instanceof TaskManagedScheduleError) {
+            return { ok: false, error: { code: error.code, message: error.message } };
+          }
+          if (error && typeof error === 'object' && 'detail' in error && (error as { detail?: unknown }).detail) {
+            return { ok: false, error: (error as { detail: unknown }).detail };
+          }
           return { ok: false, error: { code: ['create', 'apply', 'delete'].includes(String(action)) ? 'write_outcome_unknown' : 'source_unavailable',
             message: String(error), request_key: args.request_key } };
         }

@@ -12,15 +12,25 @@ const request_key = id.describe(
 );
 const base_revision = z.int().positive().describe('Use revision from the latest get or confirmed write.');
 const change_note = z.string().max(8000).describe('Required for apply. May be empty except when reopening done work as doing.');
+const waitSchedule = z.strictObject({
+  at: z.string().max(128).regex(/\S/).optional().describe('ISO 8601 instant with explicit offset or Z (within 180 days) for a one-shot task-managed reminder; mutually exclusive with rrule.'),
+  rrule: z.string().max(512).regex(/\S/).optional().describe('RFC 5545 DTSTART+RRULE for a recurring task-managed reminder; mutually exclusive with at.'),
+  title: z.string().max(120).optional().describe('Optional short title for the managed reminder; defaults to the task title.'),
+  prompt: z.string().max(4000).optional().describe('Optional check instruction delivered when the reminder fires.'),
+}).refine(s => Boolean(s.at) !== Boolean(s.rrule), 'Specify exactly one of wait.schedule.at or wait.schedule.rrule');
+
 const wait = taskHttp.create.bodySchema.shape.wait.unwrap()
   .omit({ owner_agent_id: true, session_id: true, next_check_at: true })
   .extend({
     reason: z.string().max(8000).regex(/\S/),
     condition: z.string().max(300).nullish(),
     source_message_ids: z.array(id).max(10).nullish(),
+    schedule: waitSchedule.nullish().describe('Task-managed reminder ({at|rrule, title?, prompt?}) created or rescheduled in place by task_graph; pass null to cancel while staying waiting; omit on text edits to preserve. Never combine with schedule_id.'),
     asked_user_id: id.nullish().describe('Only a human member of the task chat. For a reply in another chat use event_cue with condition, omit asked_user_id.'),
-  }).strict().describe(
-    'For waiting: specify reason. human_reply for a member, event_cue for future signals, external_state for external changes, scheduled for timed follow-up. Use short source_message_ids and ISO expires_at. Assign yourself for follow-up. Optional schedule_id requires an agent assignee and a schedule within 180 days.',
+  }).strict()
+  .refine(w => !(w.schedule != null && w.schedule_id != null), 'Specify either wait.schedule or wait.schedule_id, not both')
+  .describe(
+    'For waiting: specify reason. human_reply for a member, event_cue for future signals, external_state for external changes, scheduled for timed follow-up. Use short source_message_ids and ISO expires_at. Assign yourself for follow-up. Use wait.schedule ({at|rrule}) for timed checks (up to 180 days, requires Agent assignee); task_graph auto-creates, reschedules, and cleans up the bound reminder (never call schedule_edit on task-managed schedules).',
   );
 
 // Reuse the IM operation union, tightening only the authoring boundary. IM owns membership,

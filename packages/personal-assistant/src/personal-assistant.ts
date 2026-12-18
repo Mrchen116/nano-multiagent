@@ -537,14 +537,98 @@ export class PersonalAssistant {
   }
 
   /** Private tasks continue through the ordinary command; shared writes review the complete command. */
-  async task(config:AgentConfiguration,call:ProductCall,task:Data):Promise<unknown> {
-    const proposal=await this.request(config,'pa.action.prepare',{request_key:call.operationId,task});
-    if(proposal.owner_private === true) return undefined;
-    const result=await this.executeReviewed(config,{},call.sessionId,proposal,call.callId);
-    return result.state==='confirmed'?{ok:true,result:result.result}:{ok:false,error:result};
+  async task(
+    config: AgentConfiguration,
+    call: ProductCall,
+    task: Data,
+    managedHook?: {
+      materialize(): Promise<{ resolvedManagedSchedules: Record<string, string>; forceWaitInspectNodeIds: string[] }>;
+      commit(imResult: Data | undefined): Promise<Array<Record<string, unknown>>>;
+      rollback(): Promise<void>;
+      unknown(): void;
+    },
+  ): Promise<unknown> {
+    const proposal = await this.request(config, 'pa.action.prepare', { request_key: call.operationId, task });
+    if (proposal.owner_private === true) return undefined;
+    if (proposal.state === 'confirmed') {
+      const summaries = managedHook ? await managedHook.commit(proposal.result as Data | undefined) : [];
+      const base = proposal.result && typeof proposal.result === 'object' ? (proposal.result as Data) : {};
+      return { ok: true, result: summaries.length ? { ...base, managed_schedules: summaries } : proposal.result };
+    }
+    const result = proposal.state === 'pure_owner_private_allowed'
+      ? await this.commitAllowedProposal(config, String(proposal.proposal_ref), String(proposal.verdict_ref), managedHook)
+      : await this.executeReviewed(config, {}, call.sessionId, proposal, call.callId, managedHook);
+    if (result.state === 'confirmed') {
+      const base = result.result && typeof result.result === 'object' ? (result.result as Data) : {};
+      const summaries = Array.isArray(result.managed_schedules) ? result.managed_schedules : [];
+      return { ok: true, result: summaries.length ? { ...base, managed_schedules: summaries } : result.result };
+    }
+    return { ok: false, error: result };
   }
 
-  private async executeReviewed(config:AgentConfiguration,args:Data,sessionId:string,prepared?:Data,callId?:string):Promise<Data> {
+  private async commitAllowedProposal(
+    config: AgentConfiguration,
+    proposalRef: string,
+    verdictRef: string,
+    managedHook?: {
+      materialize(): Promise<{ resolvedManagedSchedules: Record<string, string>; forceWaitInspectNodeIds: string[] }>;
+      commit(imResult: Data | undefined): Promise<Array<Record<string, unknown>>>;
+      rollback(): Promise<void>;
+      unknown(): void;
+    },
+  ): Promise<Data> {
+    let materialized: { resolvedManagedSchedules: Record<string, string>; forceWaitInspectNodeIds: string[] } | undefined;
+    if (managedHook) {
+      materialized = await managedHook.materialize();
+    }
+    try {
+      const committed = await this.request(config, 'pa.action.commit', {
+        proposal_ref: proposalRef,
+        verdict_ref: verdictRef,
+        ...(materialized && Object.keys(materialized.resolvedManagedSchedules).length
+          ? { resolved_managed_schedules: materialized.resolvedManagedSchedules }
+          : {}),
+        ...(materialized && materialized.forceWaitInspectNodeIds.length
+          ? { force_wait_inspect_node_ids: materialized.forceWaitInspectNodeIds }
+          : {}),
+      });
+      if (committed.state === 'confirmed') {
+        const summaries = managedHook ? await managedHook.commit(committed.result as Data | undefined) : [];
+        return {
+          ...committed,
+          proposal_ref: proposalRef,
+          ...(summaries.length ? { managed_schedules: summaries } : {}),
+        };
+      }
+      if (committed.state === 'unknown') {
+        managedHook?.unknown();
+      } else if (managedHook) {
+        await managedHook.rollback();
+      }
+      return { ...committed, proposal_ref: proposalRef };
+    } catch (error) {
+      if (error && typeof error === 'object' && 'detail' in error) {
+        if (managedHook) await managedHook.rollback();
+      } else {
+        managedHook?.unknown();
+      }
+      throw error;
+    }
+  }
+
+  private async executeReviewed(
+    config: AgentConfiguration,
+    args: Data,
+    sessionId: string,
+    prepared?: Data,
+    callId?: string,
+    managedHook?: {
+      materialize(): Promise<{ resolvedManagedSchedules: Record<string, string>; forceWaitInspectNodeIds: string[] }>;
+      commit(imResult: Data | undefined): Promise<Array<Record<string, unknown>>>;
+      rollback(): Promise<void>;
+      unknown(): void;
+    },
+  ): Promise<Data> {
     const proposal=prepared ?? await this.request(config,'pa.action.prepare',args);
     if(['confirmed','sending','unknown'].includes(String(proposal.state))) return proposal.state==='sending'?{state:'unknown'}:proposal;
     const selfGoverned = isExternalCliMainRuntime(config);
@@ -556,7 +640,7 @@ export class PersonalAssistant {
       ...(selfGoverned ? { review_mode: 'external_cli_self_governed' } : {}),
     });
     if(verdict.decision!=='allow'||!receipt.verdict_ref)return {...verdict,state:verdict.decision};
-    return {...await this.request(config,'pa.action.commit',{proposal_ref:proposal.proposal_ref,verdict_ref:receipt.verdict_ref}),proposal_ref:proposal.proposal_ref};
+    return this.commitAllowedProposal(config, String(proposal.proposal_ref), String(receipt.verdict_ref), managedHook);
   }
 
   /** Read the receipt from the authority that committed this screenshot message. */

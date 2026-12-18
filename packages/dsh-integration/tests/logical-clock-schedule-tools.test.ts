@@ -24,6 +24,9 @@ function wireProductScheduleCalls(client: RuntimeClient): void {
   client.rpc.handle('product.call', async (payload: {
     method: string; args: Record<string, unknown>; agentId: string; sessionId: string;
   }) => {
+    if (payload.method === 'schedule.guard') {
+      return { allowed: true };
+    }
     if (payload.method === 'schedule.delete') {
       const args: { id: string; expectedUpdatedAt?: string | null } = { id: String(payload.args.id) };
       if (payload.args.expectedUpdatedAt !== undefined) {

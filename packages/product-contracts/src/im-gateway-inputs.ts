@@ -68,7 +68,7 @@ export const personalGatewayInputs = {
   ]),
   'pa.action.review-result':personal.extend({...proposal,payload_digest:id,evidence_digest:id,
     verdict:z.object({decision:z.enum(['allow','deny','needs_owner','unavailable']),reason:text.optional()})}),
-  'pa.action.commit':personal.extend({...proposal,verdict_ref:id}),
+  'pa.action.commit':personal.extend({...proposal,verdict_ref:id,resolved_managed_schedules:z.record(id,id).optional(),force_wait_inspect_node_ids:z.array(id).optional()}),
   'pa.action.complete':z.discriminatedUnion('state',[personal.extend({...proposal,state:z.literal('confirmed'),provider_message_id:id}),
     personal.extend({...proposal,state:z.literal('unknown')})]),
 };
@@ -78,8 +78,8 @@ const taskCommand=z.discriminatedUnion('action',[
   agent.extend({action:z.enum(['list','focus','nodes']),args:record.optional()}),
   agent.extend({action:z.literal('activity'),args:z.object(conversation)}),
   agent.extend({action:z.literal('get'),args:graph}),
-  agent.extend({action:z.literal('create'),args:taskHttp.create.bodySchema.extend(conversation)}),
-  agent.extend({action:z.literal('apply'),args:taskHttp.apply.bodySchema.extend(graph.shape)}),
+  agent.extend({action:z.literal('create'),args:taskHttp.create.bodySchema.extend(conversation),force_wait_inspect_node_ids:z.array(id).optional()}),
+  agent.extend({action:z.literal('apply'),args:taskHttp.apply.bodySchema.extend(graph.shape),force_wait_inspect_node_ids:z.array(id).optional()}),
   agent.extend({action:z.literal('delete'),args:taskHttp.delete.bodySchema.extend(graph.shape)}),
 ]);
 

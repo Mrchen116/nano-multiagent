@@ -4,7 +4,7 @@ Nano 提供五类互补的持续推进与主动机制，各自职责分离、均
 
 | 机制 | 默认状态 | 适用场景 | 触发与上下文 | 对应专项 Skill |
 |---|---|---|---|---|
-| **Task Graph（任务图）** | 默认开启（联动 `cron_scheduling`） | 持续多轮承诺、多步骤目标拆解、四类结构化等待（定时/等人回复/条件线索/外部状态）与活卡片协作 | 任务变化通过所属聊天通知，进入 `doing` 时按普通 @ 提醒负责人，执行前核对最新状态、负责人和顶层目标。`waiting` 支持结构化 `kind`/`condition`/`expires_at`/`source_message_ids` 与原生 Schedule 正交组合，对话换窗后首步自动恢复活跃清单，过期纯条件等待自动静默收口 | `nano-ongoing-work` |
+| **Task Graph（任务图）** | 默认开启（联动 `cron_scheduling`） | 持续多轮承诺、多步骤目标拆解、四类结构化等待（定时/等人回复/条件线索/外部状态）与活卡片协作 | 任务变化通过所属聊天通知，进入 `doing` 或他人修改 `waiting` 实质内容时 @ 提醒负责人，执行前核对最新状态、负责人和顶层目标。`waiting` 支持结构化 `kind`/`condition`/`expires_at`/`source_message_ids` 并通过 `wait.schedule` 一步自动托管原生定时提醒的创建、原地改期与离态/删除清理（禁止用 `schedule_edit` 绕过修改任务托管提醒），对话换窗后首步自动恢复活跃清单，过期纯条件等待自动静默收口 | `nano-ongoing-work` |
 | **Proactive Planning（主动筹划）** | 仅 `global` 模式默认开启（`single_thread` 不暴露） | 平时对话静默记账 + 夜间只读备料与低打扰 `proposed` 提议卡 | 对话静默约 12 分钟触发轻量记账；凌晨 03:00–06:00（Dreaming 后）触发夜间筹划，全程不直接发消息，白天经既有早报/周期汇报或必要一次性日程触达 | `nano-proactive-care` |
 | **Dreaming（记忆整理）** | 默认开启（文档记忆模式） | 将近期对话与轨迹整理入正式 Markdown 记忆仓与 `MEMORY.md` 主动性偏好 | 凌晨自动增量整理并提交 Git；也可由用户显式要求执行 `memory_maintenance run` | `nano-memory` |
 | **Cron（原生定时）** | 单独默认关闭（随 `task_graph` 联动开启） | 在明确时间执行确定任务或跨天跟进（如每天 9:00 早报、明天 14:00 提醒、每月最后一个工作日提醒） | 回到创建它的主会话并沿用上下文（Global 显式选择有权目标）；通过 4 个 `schedule_*` 工具管理 | `nano-ongoing-work` |
@@ -14,7 +14,7 @@ Nano 提供五类互补的持续推进与主动机制，各自职责分离、均
 
 - **多步骤或跨轮交付**：直接建 `task_graph` 单卡，按需原地升级为 `dag` 或 `explore`；不要在 workspace 维护平行的 Markdown 任务台账。
 - **需要主动备料与低打扰建议（PA / 全局数字员工）**：保持 `proactive_planning` 开启，在 `ROLE.md` 与 `MEMORY.md` 的 `## 主动性与介入偏好`（及可选 `knowledge/proactivity-policy.md`）中校准积极盯紧、低打扰挂卡、免打扰禁区与触达时段。
-- **明确时间点的固定提醒或日报**：使用 Cron（`schedule_create` / `schedule_list` / `schedule_view` / `schedule_edit`，采用标准 RFC 5545 `rrule` 规则并支持暂停/恢复与删除）。
+- **明确时间点的固定独立提醒或日报（不关联任务卡）**：使用 Cron（`schedule_create` / `schedule_list` / `schedule_view` / `schedule_edit`，采用标准 RFC 5545 `rrule` 规则并支持暂停/恢复与删除）；凡归属 `task_graph` 托管的任务定时提醒，统一通过 `task_graph`（`wait.schedule`）创建、改期与取消，`schedule_edit` 会拒绝绕过修改。
 - **无固定时钟、需要按固定间隔扫描外部变化**：按需开启 `heartbeat` 并在 `~/.nanoassistant/agents/<agentId>/HEARTBEAT.md` 维护巡检清单。
 
 ## 关键运行规则

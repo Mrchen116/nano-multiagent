@@ -44,6 +44,15 @@ export { WorkSync } from './work-sync.js';
 
 export { TaskExecution } from './task-execution.js';
 export {
+  TaskManagedSchedules,
+  TaskManagedScheduleError,
+  convertAtToOneShotRRule,
+  taskCommandHasWaitSchedule,
+  type TaskManagedScheduleInput,
+  type ManagedScheduleSummary,
+  type ScheduleGuardResult,
+} from './task-managed-schedules.js';
+export {
   assemblePersonalAssistantRuntime,
   type PersonalAssistantLogicalTickOptions,
   type PersonalAssistantProactiveOptions,

@@ -69,7 +69,12 @@ const paResults = {
     sourceFacts.extend({...threadPrincipals,allowed:z.literal(true),policy_revision:integer,owner_recently_active:flag.optional()}),
   ]),
   'pa.action.status':z.discriminatedUnion('found',[z.object({found:z.literal(false)}),z.object({found:z.literal(true),message_id:id,conversation_id:id})]),
-  'pa.action.prepare':z.union([z.object({owner_private:z.literal(true),conversation_id:id}),proposal,confirmed]),
+  'pa.action.prepare':z.union([
+    z.object({owner_private:z.literal(true),conversation_id:id}),
+    z.object({state:z.literal('pure_owner_private_allowed'),proposal_ref:id,verdict_ref:id,conversation_id:id}),
+    proposal,
+    confirmed,
+  ]),
   'pa.action.review-result':z.object({state:z.enum(['confirmed','allowed','deny','needs_owner','unavailable']),verdict_ref:text.nullable()}),
   'pa.action.commit':z.union([confirmed,paResult.extend({state:z.literal('unknown')}),paResult.extend({state:z.literal('sending'),payload:record}),
     z.object({state:z.literal('not_sent'),changed_reason:text,proposal_ref:id})]),

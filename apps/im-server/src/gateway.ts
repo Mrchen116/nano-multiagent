@@ -837,9 +837,11 @@ export class Gateway {
       try { return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result:await this.ctx.personal!.handle(c,type,p)}}; }
       catch(error) {
         const e=error as any;
-        const structured = isRecord(e.detail) && typeof e.detail.code === 'string'
-          ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
-          : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
+        const structured = error instanceof TaskGraphError
+          ? error.asDict()
+          : isRecord(e.detail) && typeof e.detail.code === 'string'
+            ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+            : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
         return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:structured}};
       }
     }
@@ -973,6 +975,7 @@ export class Gateway {
               },
               p.action,
               p.args ?? {},
+              Array.isArray(p.force_wait_inspect_node_ids) ? p.force_wait_inspect_node_ids : undefined,
             ),
           },
         };

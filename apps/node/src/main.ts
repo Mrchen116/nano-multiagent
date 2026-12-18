@@ -1109,6 +1109,7 @@ const handlers:NodeHandlers = {
     const {agentId} = workspaceAgent(input);
     const job = (await scheduleJobs(agentId)).find(job=>job.id===input.job_id);
     const result = job && await scheduleDeletions.delete({agentId,scheduleId:job.id,operationId:input.operation_id,actor:{kind:'user',id:input.actor_user_id}});
+    if (job && result?.deleted === true) paRuntime.managedSchedules.handleHumanScheduleDeleted(agentId, job.id);
     return {deleted:result?.deleted===true};
   },
   'node.setup.request':input=>modelSetup.handle(input).catch(()=>({error_code:'setup_invalid',message:'Model setup is unavailable'})),
@@ -1894,7 +1895,10 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         hostScheduler.importLegacyDshSchedules(next.agentId);
       }
       const primary = rotated.find(r => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
-      if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+      if (primary) {
+        hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
+        store.rebindAgentManagedSchedules(next.agentId, primary.newBinding.sessionId);
+      }
     }
     const applied = await runtime.request('configuration.apply', {...next, operationId: intent.operation_id, fingerprint: intent.candidate_fingerprint}) as {effective: boolean; message?: string};
     if (!applied.effective) throw new Error(applied.message ?? 'Configuration was not applied');
@@ -1913,6 +1917,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         if (content.trim()) handoffStore.save({agentId:id,conversationId,fromRuntime:transition.fromRuntime,toRuntime:nextRuntime,content});
         globalProduct.recordRuntimeSwitch({...old,conversationId},current,nextRuntime,next.mainRuntimeDisplayName);
         hostScheduler.rebindAgentSessions(id,current.sessionId);
+        store.rebindAgentManagedSchedules(id,current.sessionId);
       }
     }
     if (previous) {
@@ -2018,7 +2023,11 @@ async function resumeChange(operationId: string) {
     } finally { updateHolding = undefined; }
     for(const recovery of readyRecovery.values())recovery.resume?.();
     if (runtime.available && !stopping) await admitted(async () => {
-      if (relay.ready) await tasks.recoverStops(agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId));
+      if (relay.ready) {
+        const availableIds = agents.filter(agent => runtime.availableFor(agent.agentId)).map(agent => agent.agentId);
+        await tasks.recoverStops(availableIds);
+        await paRuntime.reconcileManagedSchedules(availableIds);
+      }
       await external.recover(); await product.recover(!relay.ready); await globalProduct.recover();
       await knowledge.recover(); await workflows.recover();
       await managedEventSources.resumeAll();
