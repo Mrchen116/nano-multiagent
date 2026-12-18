@@ -61,8 +61,8 @@
    - 在 `HostEventLedger`（`cli-ledger.sqlite3`）新增独立的 `dreaming_runs` 与 `knowledge_facts` 表，不污染前台 `sessions` 表，保证 `dreamingBatch()` 与 `listSessionsForAgent()` 永不把 Dreaming 轨迹误当成对话输入或前台会话。
    - 新增 `upsertDreamingRun`、`getDreamingRunByChild`、`listDreamingRuns`、`putKnowledgeFact`、`listKnowledgeFacts`、`acknowledgeKnowledgeFact` 与 `workChildPage` 方法，支持跨重启保留 Dreaming review 与按 `afterSeq` 分页回放。
 2. **完整记录 CLI Dreaming 各阶段执行过程并脱敏**（`packages/cli-runtime/src/knowledge/cli-dreaming-runner.ts`）：
-   - 改造 `runStatelessCliTurn`，接入 `onDetail` / `onReport` / `onEnd`（含 usage）与异常兜底，按 turn 将 `extract`、`consolidate` 与 `repair` 阶段的 `request/context`、`turn/start`、`user/message`、`tool/call`、`tool/result`、`assistant/message`（含 reasoning）、`system/notice`（`kind: 'dreaming_notice'`，对权限拒答与主机校验问题去重留痕）、`turn/end`、`model_runs` 及最终 `dreaming-receipt` 全部经 `options.redact` 脱敏后写入 `HostEventLedger`（`session_id = dreaming-${runId}`）。
-   - 无论运行成功、0 变更完成（含 `nothing_to_retain`）、冲突（`conflict`）、取消还是失败（含 `custom_acp_unconfigured` / `extract_failed` / `consolidate_failed` / `repair_failed` / `validation_failed_after_repairs` / `apply_failed` / `delete_failed` / 未捕获异常），均生成带 `childSessionId = dreaming-${runId}`、`stage: 'consolidate'`、`title`、`summary`、`endedAt` 与 `workMetrics`（`tool_count`、`model_request_state`、`model`、`usage`）的 schema-valid review 并调用 `onMemoryUpdated`；新增可选 `onDreamingProgress` 在运行启动时上报 `running` 状态。
+   - 改造 `runStatelessCliTurn`，接入 `onDetail` / `onReport` / `onEnd`（含 usage）与异常兜底，按 turn 将 `extract`、`consolidate` 与 `repair` 阶段的 `request/context`、`turn/start`、`user/message`、`tool/call`、`tool/result`、`assistant/message`（含 reasoning）、`system/notice`（`kind: 'dreaming_notice'`，对权限拒答与主机校验问题去重留痕）、`turn/end`、`model_runs` 及最终 `dreaming-receipt` 全部经 `options.redact` 脱敏后写入 `HostEventLedger`（`session_id = dreaming-${runId}`）；同时为各无状态子进程的 `callId`、`message.id` 与非空通知 `id` 加上 `t${turn}:` 前缀隔离，防止跨阶段（`extract` / `consolidate` / `repair`）进程复用同类局部 ID 引发工具配对错位或 `agent_work_items` 覆盖。
+   - 无论运行成功、0 变更完成（含 `nothing_to_retain`）、冲突（`conflict`）、取消还是失败（含 `custom_acp_unconfigured` / `extract_failed` / `consolidate_failed` / `repair_failed` / `validation_failed_after_repairs` / `apply_failed` / `delete_failed` / 未捕获异常），均生成带 `childSessionId = dreaming-${runId}`、`stage: 'consolidate'`、`title`、`summary`、`endedAt` 与 `workMetrics`（`tool_count`、`model_request_state`、`model`、`usage`）的 schema-valid review 并调用 `onMemoryUpdated`；并将 `facts` 提升至 `execute` 顶层，使部分回写异常进入 `catch` 时仍能保留已提交页面的 `facts`；新增可选 `onDreamingProgress` 在运行启动时上报 `running` 状态。
    - 完整保留沙箱目录隔离、禁写宿主文件、`onPermission` 拒绝提权、禁用原生子 Agent 与 `finally` 清理临时目录，以及失败不推进 `confirmDreamingBatch`。
 3. **打通 `CliMainRuntime` 通知、持久查询与子会话回放**（`packages/cli-runtime/src/runtime/cli-main-runtime.ts`、`apps/node/src/main.ts`）：
    - 新增 `notifyDreamingProgress` 并更新 `notifyMemoryUpdated`：将 `facts` / `review` 持久化到 `HostEventLedger`，仅在 `facts.length > 0` 时设置主会话 `slot.memoryNotice`，并统一 `emit('knowledge.changed', {})`。
@@ -71,13 +71,13 @@
    - `apps/node/src/main.ts` 接入 `onDreamingProgress` 回调。
 4. **Work 投影支持外部 CLI Dreaming 执行步骤**（`packages/personal-assistant/src/work-projection.ts`、`packages/personal-assistant/src/knowledge.ts`）：
    - `work-projection.ts` 支持将 `system/notice`（`kind: 'dreaming_notice'`）投影为系统消息。
-   - `KnowledgeUpdates` 对外部 CLI 主引擎（`isExternalCliMainRuntime(agent.mainRuntime)`）的 `dreaming` review 拉取 `session.work.child`，将工具调用、结果、正文、系统提示与模型失败记录幂等投影到对应的 `(session_id: childSessionId, turn_id: review.id)` Dreaming turn 内（位于 `host_receipt` 与 `turn_end` 之前）；DSH 主引擎路径完全不变。
+   - `KnowledgeUpdates` 对外部 CLI 主引擎（`isExternalCliMainRuntime(agent.mainRuntime)`）的 `dreaming` review 拉取 `session.work.child`，将工具调用、结果、正文、系统提示与模型失败记录幂等投影到对应的 `(session_id: childSessionId, turn_id: review.id)` Dreaming turn 内（位于 `host_receipt` 与 `turn_end` 之前）；`projectCliDreamingEvents` 返回 `boolean`，仅在全部页可靠落盘（`!more`）时才输出 `modelRuns` 失败提示并允许追加 `host_receipt` 与 `turn_end`，瞬时失败时不会提前封口；DSH 主引擎路径完全不变。
 
 ## 验证
 
-- **TDD 红绿验证**：先新增 `packages/cli-runtime/tests/cli-dreaming-work-recording.test.ts` 与 `packages/personal-assistant/tests/knowledge.test.ts` 新用例确认修前失败（4 项断言红测），修复后全部转绿。
+- **TDD 红绿验证**：先新增 `packages/cli-runtime/tests/cli-dreaming-work-recording.test.ts` 与 `packages/personal-assistant/tests/knowledge.test.ts` 新用例确认修前失败（4 项断言红测），修复后全部转绿；并根据独立 Gate 4 审查意见补充跨阶段同原始 ID 隔离、瞬时 `session.work.child` 失败延迟封口恢复、以及多页分页 `modelRuns` 失败提示排序 3 项回归测试。
 - **全量相关测试通过**：
-  - `pnpm exec vitest run packages/cli-runtime/tests packages/personal-assistant/tests apps/node/tests/cli-main-node-bootstrap.test.ts apps/node/tests/runtime-partitions.test.ts apps/node/tests/custom-acp-main-agent.test.ts apps/node/tests/work-progress.test.ts`：**83 test files / 671 tests 全部通过**（含新增的失败/成功/无变更/重启恢复/脱敏回归测试，以及 `RuntimePartitions` + `KnowledgeUpdates` + `InboxStore` 端到端集成测试）。
+  - `pnpm exec vitest run packages/cli-runtime/tests packages/personal-assistant/tests apps/node/tests/cli-main-node-bootstrap.test.ts apps/node/tests/runtime-partitions.test.ts apps/node/tests/custom-acp-main-agent.test.ts apps/node/tests/work-progress.test.ts`：**83 test files / 674 tests 全部通过**（含失败/成功/无变更/重启恢复/脱敏/跨阶段 ID 隔离/瞬时失败恢复/多页分页回归测试，以及 `RuntimePartitions` + `KnowledgeUpdates` + `InboxStore` 端到端集成测试）。
   - `pnpm --filter @nano/cli-runtime --filter @nano/personal-assistant --filter @nano/node typecheck`：全部通过。
   - `python3 -m pytest tests/contract/test_runtime_dependency_contract.py`：**16 passed**（架构依赖边界零破坏）。
   - `git diff --check`：0 告警。

@@ -222,17 +222,19 @@ async function runStatelessCliTurn(options: {
     attempts: [{ turn, route: { provider: options.runtime, model: initialModel } }],
   });
 
+  const scopeId = (rawId: string) => `t${turn}:${rawId}`;
   const recordNotice = (id: string, rawText: string) => {
     const clean = redact(rawText).trim();
     if (!clean) return;
     const key = id || clean;
     if (seenNotices.has(key)) return;
     seenNotices.add(key);
+    const scopedId = id ? scopeId(id) : undefined;
     ledger.appendEvent(
       childSessionId,
       turn,
       'system/notice',
-      { turn, ...(id ? { id } : {}), kind: 'dreaming_notice', message: clean, text: clean },
+      { turn, ...(scopedId ? { id: scopedId } : {}), kind: 'dreaming_notice', message: clean, text: clean },
       now(),
     );
   };
@@ -267,7 +269,8 @@ async function runStatelessCliTurn(options: {
           if (typeof model === 'string' && model.trim()) observedModel = model.trim();
         } else if (fact.type === 'tool_start') {
           const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
-          const callId = typeof p.call_id === 'string' && p.call_id ? p.call_id : randomUUID();
+          const rawCallId = typeof p.call_id === 'string' && p.call_id ? p.call_id : randomUUID();
+          const callId = scopeId(rawCallId);
           const toolName = typeof p.tool_name === 'string' && p.tool_name ? p.tool_name : 'tool';
           const serializedArgs = typeof p.arguments === 'string'
             ? p.arguments
@@ -286,8 +289,9 @@ async function runStatelessCliTurn(options: {
             is_error?: boolean;
             presentation?: { detail?: { content?: unknown }; summary?: string };
           };
-          const callId = typeof p.call_id === 'string' ? p.call_id : '';
-          if (!callId) return;
+          const rawCallId = typeof p.call_id === 'string' ? p.call_id : '';
+          if (!rawCallId) return;
+          const callId = scopeId(rawCallId);
           const rawOut = p.presentation?.detail?.content ?? p.presentation?.summary ?? '';
           const outText = redact(typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut ?? ''));
           ledger.appendEvent(
@@ -322,6 +326,7 @@ async function runStatelessCliTurn(options: {
               blocks.push({ type: 'text', text: cleanText });
             }
             if (blocks.length > 0) {
+              const rawMsgId = typeof p.message_id === 'string' && p.message_id ? p.message_id : randomUUID();
               ledger.appendEvent(
                 childSessionId,
                 turn,
@@ -329,7 +334,7 @@ async function runStatelessCliTurn(options: {
                 {
                   turn,
                   message: {
-                    id: (typeof p.message_id === 'string' && p.message_id) ? p.message_id : randomUUID(),
+                    id: scopeId(rawMsgId),
                     content: blocks,
                   },
                 },
@@ -485,6 +490,7 @@ export class CliDreamingRunner {
 
   private async execute(agentId: string, runId: string, request?: DreamingRequest): Promise<CliDreamingRunResult> {
     const changedPaths: string[] = [];
+    const facts: Record<string, unknown>[] = [];
     const skip = (reason: string): CliDreamingRunResult =>
       ({ runId, agentId, status: 'skipped', changedPaths, repairTurnsUsed: 0, reason });
     const cfg = this.options.getConfig(agentId);
@@ -908,7 +914,6 @@ export class CliDreamingRunner {
           summary: 'Dreaming cancelled: source eligibility changed before writeback.',
         });
       }
-      const facts: Record<string, unknown>[] = [];
       for (const [relPath, content] of stagedFiles) {
         if (FORBIDDEN_STAGE_FILES.has(relPath)) continue;
         const beforeHash = beforeVersions[relPath] ?? null;
@@ -1033,6 +1038,7 @@ export class CliDreamingRunner {
         },
         reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
         summary: `Dreaming failed: ${reason}`,
+        facts,
       });
     } finally {
       rmSync(stageRoot, { recursive: true, force: true });

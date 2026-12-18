@@ -635,4 +635,171 @@ describe('CliDreamingRunner Work recording, ledger replay, and KnowledgeUpdates 
       await runtimeB.shutdown();
     }
   });
+
+  it('scopes per-process tool call, assistant message, and notice IDs by turn so extract and consolidate never collide', async () => {
+    const root = makeTempDir('nano-dream-id-scope-');
+    const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-id-scope', 'root-id-scope');
+    const scriptPath = join(root, 'fake-colliding-ids-codex.mjs');
+    writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+
+const rl = createInterface({ input: process.stdin });
+let cwd = process.cwd();
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+
+rl.on('line', line => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') return send({ id: msg.id, result: { ok: true } });
+  if (msg.method === 'thread/start') {
+    cwd = msg.params.cwd || cwd;
+    return send({ id: msg.id, result: { thread: { id: 'dream-collide-t' }, model: 'gpt-5-codex' } });
+  }
+  if (msg.method === 'turn/start') {
+    const turnId = 't-1';
+    const text = msg.params.input?.[0]?.text ?? '';
+    const isExtract = text.includes('<recent-transcript>');
+    send({ id: msg.id, result: { turn: { id: turnId } } });
+    send({ method: 'turn/started', params: { threadId: 'dream-collide-t', turn: { id: turnId } } });
+    // Emit identical raw error notice ID ('error:1'), tool item ID ('item_0'), and assistant message ID ('assistant_0') in BOTH processes!
+    send({
+      method: 'error',
+      params: { threadId: 'dream-collide-t', turnId, error: { message: isExtract ? 'extract warning' : 'consolidate warning' } },
+    });
+    if (isExtract) {
+      send({
+        method: 'item/completed',
+        params: {
+          threadId: 'dream-collide-t',
+          turnId,
+          item: {
+            id: 'item_0',
+            type: 'commandExecution',
+            command: 'echo extract-step',
+            cwd,
+            status: 'completed',
+            aggregatedOutput: 'extract-output',
+            exitCode: 0,
+            durationMs: 3,
+          },
+        },
+      });
+      send({
+        method: 'turn/completed',
+        params: {
+          threadId: 'dream-collide-t',
+          turn: {
+            id: turnId,
+            status: 'completed',
+            items: [{
+              id: 'assistant_0',
+              type: 'agentMessage',
+              phase: 'final_answer',
+              text: JSON.stringify({ rollout_summary: 'User likes green tea.', rollout_slug: 'tea' }),
+            }],
+          },
+        },
+      });
+    } else {
+      writeFileSync(
+        join(cwd, 'MEMORY.md'),
+        '# Memory\\n\\n## Preferences\\n\\n- User likes green tea.\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n',
+        'utf8',
+      );
+      send({
+        method: 'item/completed',
+        params: {
+          threadId: 'dream-collide-t',
+          turnId,
+          item: {
+            id: 'item_0',
+            type: 'fileChange',
+            changes: [{ path: 'MEMORY.md' }],
+            status: 'completed',
+            durationMs: 5,
+          },
+        },
+      });
+      send({
+        method: 'turn/completed',
+        params: {
+          threadId: 'dream-collide-t',
+          turn: {
+            id: turnId,
+            status: 'completed',
+            items: [{
+              id: 'assistant_0',
+              type: 'agentMessage',
+              phase: 'final_answer',
+              text: 'consolidate done',
+            }],
+          },
+        },
+      });
+    }
+  }
+});
+`,
+      'utf8',
+    );
+    chmodSync(scriptPath, 0o755);
+
+    const runtime = new CliMainRuntime({ agents: [cfg] });
+    await runtime.start();
+    try {
+      await addEligibleInboxEvent(runtime, cfg.agentId, 'root-id-scope', workspace);
+      const runner = new CliDreamingRunner({
+        getMemoryContext: id => runtime.dreamingContext(id),
+        references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+        getConfig: () => cfg,
+        resolveRootSessionId: () => 'root-id-scope',
+        executableOverrides: { codex: scriptPath },
+        onMemoryUpdated: (agentId, facts, review) => runtime.notifyMemoryUpdated(agentId, facts, review),
+      });
+
+      const res = await runner.run(cfg.agentId);
+      expect(res.status, JSON.stringify(res)).toBe('completed');
+      const childSessionId = `dreaming-${res.runId}`;
+      const page = decodeRuntimeResult('session.work.child', {
+        sessionId: 'root-id-scope',
+        childId: childSessionId,
+        afterSeq: -1,
+      }, await runtime.request('session.work.child', {
+        sessionId: 'root-id-scope',
+        childId: childSessionId,
+        afterSeq: -1,
+      }));
+
+      const calls = page.events.filter(e => e.type === 'tool/call');
+      const results = page.events.filter(e => e.type === 'tool/result');
+      const assistants = page.events.filter(e => e.type === 'assistant/message');
+      const notices = page.events.filter(e => e.type === 'system/notice' && e.data.kind === 'dreaming_notice');
+
+      expect(calls.map(e => ({ callId: e.data.callId, name: e.data.name }))).toEqual([
+        { callId: 't1:item_0', name: 'commandExecution' },
+        { callId: 't2:item_0', name: 'fileChange' },
+      ]);
+      expect(results.map(e => ({
+        toolCallId: (e.data.message as { toolCallId: string }).toolCallId,
+        text: JSON.stringify((e.data.message as { content: unknown }).content),
+      }))).toEqual([
+        { toolCallId: 't1:item_0', text: expect.stringContaining('extract-output') },
+        { toolCallId: 't2:item_0', text: expect.stringContaining('completed') },
+      ]);
+      expect(assistants.map(e => (e.data.message as { id: string }).id)).toEqual([
+        't1:assistant_0',
+        't2:assistant_0',
+      ]);
+      expect(notices.map(e => ({ id: e.data.id, message: e.data.message }))).toEqual([
+        { id: 't1:error:1', message: 'extract warning' },
+        { id: 't2:error:1', message: 'consolidate warning' },
+      ]);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
 });

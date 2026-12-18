@@ -218,3 +218,191 @@ it('projects external CLI Dreaming child tool/message/error events into the Drea
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it('defers Dreaming host_receipt and turn_end when session.work.child fails transiently and appends them after recovery', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-cli-dreaming-transient-'));
+  const store = new NodeStore(join(home, 'node.db'), 'owner');
+  const inbox = new InboxStore(join(home, 'inbox.db'));
+  store.bind({ sessionId: 'main-cli', agentId: 'pa-cli', conversationId: 'global:pa-cli', ownerId: 'owner', cwd: home, revision: '1' });
+  const agent: AgentConfiguration = {
+    agentId: 'pa-cli',
+    workspace: home,
+    revision: '1',
+    mode: 'global',
+    mainRuntime: 'codex',
+    provider: 'codex',
+    model: 'gpt-5',
+  };
+  let failChild = true;
+  const errors: unknown[] = [];
+  const review = {
+    id: 'dream-transient-1',
+    kind: 'dreaming' as const,
+    stage: 'consolidate' as const,
+    title: 'Dreaming · 整合长期记忆',
+    status: 'completed',
+    agentId: 'pa-cli',
+    rootSessionId: 'main-cli',
+    childSessionId: 'dreaming-dream-transient-1',
+    at: 1000,
+    endedAt: 2000,
+    summary: 'Dreaming updated 1 memory page(s): MEMORY.md',
+    workMetrics: { tool_count: 1, model_request_state: 'requested' as const, model: 'gpt-5-codex' },
+  };
+  const childEvents = [
+    { seq: 0, time: 1100, type: 'tool/call', data: { turn: 1, callId: 't1:c1', name: 'fileChange', arguments: JSON.stringify({ changes: [{ path: 'MEMORY.md' }] }) } },
+    { seq: 1, time: 1200, type: 'tool/result', data: { turn: 1, message: { toolCallId: 't1:c1', isError: false, content: [{ type: 'text', text: 'ok' }] } } },
+  ];
+  const runtime: RuntimePort = {
+    onNotification: (() => () => {}) as RuntimePort['onNotification'],
+    request: (async (method: string, params: Record<string, unknown>) => {
+      if (method === 'knowledge.facts') return { facts: [], reviews: [review] };
+      if (method === 'session.work.child') {
+        if (failChild) throw new Error('transient ledger busy');
+        const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
+        const slice = childEvents.filter(e => e.seq > afterSeq);
+        return {
+          durable: true,
+          events: slice,
+          modelRuns: [],
+          modelVersion: '0:0',
+          throughSeq: slice.length ? slice.at(-1)!.seq : afterSeq,
+          more: false,
+        };
+      }
+      throw new Error(`Unexpected RPC ${method}`);
+    }) as RuntimePort['request'],
+  };
+  const updates = new KnowledgeUpdates({
+    nodeId: 'node-cli',
+    agents: [agent],
+    store,
+    inbox,
+    runtime,
+    onError: error => { errors.push(error); },
+    relay: { request: async () => ({ type: 'ack', payload: { message_id: 'm' } }) },
+    im: async () => ({}),
+  });
+  try {
+    await updates.recover();
+    expect(errors).toHaveLength(1);
+    const afterFailure = inbox.journal(0).filter(e => e.session_id === review.childSessionId && e.turn_id === review.id);
+    expect(afterFailure.map(e => e.type)).toEqual(['turn_started']);
+
+    failChild = false;
+    await updates.recover();
+    const afterRecovery = inbox.journal(0).filter(e => e.session_id === review.childSessionId && e.turn_id === review.id);
+    expect(afterRecovery.map(e => e.type)).toEqual([
+      'turn_started',
+      'tool_start',
+      'tool_end',
+      'message',
+      'turn_end',
+    ]);
+    expect(afterRecovery[3]!.payload).toMatchObject({ source_kind: 'host_receipt', text: review.summary });
+    expect(afterRecovery[4]!.payload).toMatchObject({ status: 'completed', completed: true, tool_count: 1 });
+  } finally {
+    await updates.stop();
+    inbox.close();
+    store.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it('defers modelRuns failure notices until the final page during multi-page CLI Dreaming pagination', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-cli-dreaming-multipage-'));
+  const store = new NodeStore(join(home, 'node.db'), 'owner');
+  const inbox = new InboxStore(join(home, 'inbox.db'));
+  store.bind({ sessionId: 'main-cli', agentId: 'pa-cli', conversationId: 'global:pa-cli', ownerId: 'owner', cwd: home, revision: '1' });
+  const agent: AgentConfiguration = {
+    agentId: 'pa-cli',
+    workspace: home,
+    revision: '1',
+    mode: 'global',
+    mainRuntime: 'codex',
+    provider: 'codex',
+    model: 'gpt-5',
+  };
+  const review = {
+    id: 'dream-page-1',
+    kind: 'dreaming' as const,
+    stage: 'consolidate' as const,
+    title: 'Dreaming · 整合长期记忆',
+    status: 'failed',
+    agentId: 'pa-cli',
+    rootSessionId: 'main-cli',
+    childSessionId: 'dreaming-dream-page-1',
+    at: 1000,
+    endedAt: 3000,
+    summary: 'Dreaming failed after 2 pages',
+    workMetrics: { tool_count: 1, model_request_state: 'requested' as const, model: 'gpt-5-codex' },
+  };
+  const page1Events = [
+    { seq: 0, time: 1000, type: 'turn/start', data: { turn: 1 } },
+    { seq: 1, time: 1100, type: 'tool/call', data: { turn: 1, callId: 't1:c1', name: 'commandExecution', arguments: JSON.stringify({ command: 'ls' }) } },
+  ];
+  const page2Events = [
+    { seq: 2, time: 1200, type: 'tool/result', data: { turn: 1, message: { toolCallId: 't1:c1', isError: false, content: [{ type: 'text', text: 'MEMORY.md' }] } } },
+    { seq: 3, time: 1300, type: 'assistant/message', data: { turn: 1, message: { id: 't1:m1', content: [{ type: 'text', text: 'page 2 assistant output' }] } } },
+    { seq: 4, time: 2000, type: 'turn/end', data: { turn: 1, reason: { kind: 'error', message: 'late page failure' } } },
+  ];
+  const modelRuns = [{
+    id: 'dream-page-1:turn:1',
+    sessionId: 'dreaming-dream-page-1',
+    turn: 1,
+    state: 'completed' as const,
+    terminal: { kind: 'error' },
+    attempts: [{ turn: 1, route: { provider: 'codex', model: 'gpt-5-codex' }, error: { message: 'late page failure', code: 'failed' } }],
+  }];
+  const requestedAfterSeqs: number[] = [];
+  const runtime: RuntimePort = {
+    onNotification: (() => () => {}) as RuntimePort['onNotification'],
+    request: (async (method: string, params: Record<string, unknown>) => {
+      if (method === 'knowledge.facts') return { facts: [], reviews: [review] };
+      if (method === 'session.work.child') {
+        const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
+        requestedAfterSeqs.push(afterSeq);
+        if (afterSeq < 1) {
+          return { durable: true, events: page1Events, modelRuns, modelVersion: '1:2000', throughSeq: 1, more: true };
+        }
+        if (afterSeq < 4) {
+          return { durable: true, events: page2Events, modelRuns, modelVersion: '1:2000', throughSeq: 4, more: false };
+        }
+        return { durable: true, events: [], modelRuns, modelVersion: '1:2000', throughSeq: afterSeq, more: false };
+      }
+      throw new Error(`Unexpected RPC ${method}`);
+    }) as RuntimePort['request'],
+  };
+  const updates = new KnowledgeUpdates({
+    nodeId: 'node-cli',
+    agents: [agent],
+    store,
+    inbox,
+    runtime,
+    onError: error => { throw error; },
+    relay: { request: async () => { throw new Error('Failed dreaming must remain quiet'); } },
+    im: async () => ({}),
+  });
+  try {
+    await updates.recover();
+    expect(requestedAfterSeqs).toEqual([-1, 1]);
+    const events = inbox.journal(0).filter(e => e.session_id === review.childSessionId && e.turn_id === review.id);
+    expect(events.map(e => e.type)).toEqual([
+      'turn_started',
+      'tool_start',
+      'tool_end',
+      'message', // page 2 assistant output (MUST precede model-failure!)
+      'message', // model-failure (MUST only appear after final page!)
+      'message', // host_receipt
+      'turn_end',
+    ]);
+    expect(events[3]!.payload).toMatchObject({ role: 'assistant', text: 'page 2 assistant output' });
+    expect(events[4]!.payload).toMatchObject({ role: 'system', text: expect.stringContaining('late page failure') });
+    expect(events[5]!.payload).toMatchObject({ source_kind: 'host_receipt', text: review.summary });
+  } finally {
+    await updates.stop();
+    inbox.close();
+    store.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

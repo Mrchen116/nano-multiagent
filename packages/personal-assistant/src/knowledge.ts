@@ -60,14 +60,16 @@ export class KnowledgeUpdates {
         const identity = { root_agent_id: review.agentId, session_id: review.childSessionId, turn_id: review.id };
         this.options.inbox.append({ ...identity, event_id: `dreaming:${review.id}:start`, type: 'turn_started',
           observed_at: new Date(review.at).toISOString(), payload: { origin: 'dreaming', started_at: new Date(review.at).toISOString() } });
+        let childSynced = true;
         if (isExternalCliMainRuntime(agent.mainRuntime)) {
           try {
-            await this.projectCliDreamingEvents(runtime, { ...review, childSessionId: review.childSessionId }, identity);
+            childSynced = await this.projectCliDreamingEvents(runtime, { ...review, childSessionId: review.childSessionId }, identity);
           } catch (error) {
+            childSynced = false;
             this.options.onError(error);
           }
         }
-        if (review.endedAt && review.summary) {
+        if (childSynced && review.endedAt && review.summary) {
           const observed_at = new Date(review.endedAt).toISOString();
           this.options.inbox.append({ ...identity, event_id: `dreaming:${review.id}:${review.endedAt}:receipt`, type: 'message', observed_at,
             payload: { message_id: `dreaming:${review.id}:receipt`, role: 'assistant', text: review.summary, source_kind: 'host_receipt' } });
@@ -115,7 +117,7 @@ export class KnowledgeUpdates {
     runtime: RuntimePort,
     review: { id: string; agentId: string; rootSessionId: string; childSessionId: string; endedAt?: number },
     identity: { root_agent_id: string; session_id: string; turn_id: string },
-  ): Promise<void> {
+  ): Promise<boolean> {
     let prior = this.options.inbox.workCut(review.childSessionId);
     let more = false;
     do {
@@ -127,9 +129,9 @@ export class KnowledgeUpdates {
         replayFrom: prior?.replayFrom,
         modelVersion: prior?.modelVersion,
       });
-      if (!page.durable) return;
+      if (!page.durable) return false;
       more = page.more;
-      if (more && page.throughSeq <= afterSeq) return;
+      if (more && page.throughSeq <= afterSeq) return false;
       const raw = [...this.options.inbox.workOpenEvents(review.childSessionId), ...page.events];
       const events = workSuffix(raw, prior);
       const facts: Parameters<InboxStore['append']>[0][] = [];
@@ -147,21 +149,23 @@ export class KnowledgeUpdates {
           observed_at: new Date(event.time).toISOString(),
         });
       }
-      for (const run of page.modelRuns) {
-        for (const attempt of run.attempts) {
-          if (!attempt.error) continue;
-          facts.push({
-            ...identity,
-            event_id: `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`,
-            type: 'message',
-            observed_at: new Date(review.endedAt ?? Date.now()).toISOString(),
-            payload: {
-              message_id: `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`,
-              role: 'system',
-              text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`,
-              native_turn: attempt.turn,
-            },
-          });
+      if (!more) {
+        for (const run of page.modelRuns) {
+          for (const attempt of run.attempts) {
+            if (!attempt.error) continue;
+            facts.push({
+              ...identity,
+              event_id: `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`,
+              type: 'message',
+              observed_at: new Date(review.endedAt ?? Date.now()).toISOString(),
+              payload: {
+                message_id: `dreaming:${review.id}:model-failure:${run.id}:${attempt.turn}`,
+                role: 'system',
+                text: `${attempt.route.model} 暂时无法完成：${attempt.error.message}`,
+                native_turn: attempt.turn,
+              },
+            });
+          }
         }
       }
       prior = {
@@ -171,6 +175,7 @@ export class KnowledgeUpdates {
       };
       this.options.inbox.commitWork(review.childSessionId, prior, facts, page.events);
     } while (more);
+    return true;
   }
   async stop() { this.stopped = true; this.unsubscribe(); await this.running; }
 }
