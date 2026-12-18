@@ -60,6 +60,16 @@ export interface LedgerWorkerChange {
   turnUsage?: { id: string; totalTokens: number | null };
 }
 
+export interface LedgerDreamingRunRecord {
+  runId: string;
+  agentId: string;
+  rootSessionId: string;
+  childSessionId: string;
+  status: string;
+  review: Record<string, unknown>;
+  updatedAt: number;
+}
+
 /**
  * Durable per-Agent SQLite event ledger (`<agentHome>/cli-ledger.sqlite3`) backing
  * `session.observe`, `session.lookup`, `session.work.root`, `session.publication`,
@@ -128,6 +138,22 @@ export class HostEventLedger {
         payload_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, run_id)
+      );
+      CREATE TABLE IF NOT EXISTS dreaming_runs (
+        run_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        root_session_id TEXT NOT NULL,
+        child_session_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        review_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_dreaming_runs_child ON dreaming_runs (child_session_id);
+      CREATE TABLE IF NOT EXISTS knowledge_facts (
+        fact_id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
       );
     `);
   }
@@ -457,6 +483,108 @@ export class HostEventLedger {
       ...(workerChanges?.length ? { workerChanges: workerChanges as unknown as RuntimeWorkPage['workerChanges'] } : {}),
       ...(inboxDelivered.length ? { inboxDelivered } : {}),
     };
+  }
+
+  /** Build a contract-valid `RuntimeWorkPage` for `session.work.child` (e.g. Dreaming maintenance child sessions). */
+  workChildPage(childSessionId: string, afterSeq = -1): RuntimeWorkPage {
+    const normalizedAfter = Math.max(-1, afterSeq);
+    const { events, throughSeq, more } = this.readEvents(childSessionId, normalizedAfter);
+    return {
+      durable: true,
+      events,
+      modelRuns: this.listModelRuns(childSessionId),
+      modelVersion: this.modelVersion(childSessionId),
+      throughSeq: events.length > 0 ? throughSeq : normalizedAfter,
+      more,
+    };
+  }
+
+  /** Persist or update a durable Dreaming run header and review without adding it to foreground `sessions`. */
+  upsertDreamingRun(params: {
+    runId: string;
+    agentId: string;
+    rootSessionId: string;
+    childSessionId: string;
+    status: string;
+    review: Record<string, unknown>;
+    updatedAt?: number;
+  }): void {
+    const updatedAt = params.updatedAt ?? Date.now();
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO dreaming_runs (
+          run_id, agent_id, root_session_id, child_session_id, status, review_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        params.runId,
+        params.agentId,
+        params.rootSessionId,
+        params.childSessionId,
+        params.status,
+        JSON.stringify(params.review),
+        updatedAt,
+      );
+  }
+
+  /** Look up a persisted Dreaming run by its maintenance `childSessionId`. */
+  getDreamingRunByChild(childSessionId: string): LedgerDreamingRunRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM dreaming_runs WHERE child_session_id = ?')
+      .get(childSessionId) as Record<string, unknown> | undefined;
+    if (!row) return undefined;
+    return this.mapDreamingRunRow(row);
+  }
+
+  /** List persisted Dreaming runs for `agentId`, optionally narrowed to one `rootSessionId`. */
+  listDreamingRuns(agentId: string, rootSessionId?: string): LedgerDreamingRunRecord[] {
+    const rows = (rootSessionId
+      ? this.db
+          .prepare('SELECT * FROM dreaming_runs WHERE agent_id = ? AND root_session_id = ? ORDER BY updated_at ASC')
+          .all(agentId, rootSessionId)
+      : this.db
+          .prepare('SELECT * FROM dreaming_runs WHERE agent_id = ? ORDER BY updated_at ASC')
+          .all(agentId)) as Record<string, unknown>[];
+    return rows.map(row => this.mapDreamingRunRow(row));
+  }
+
+  private mapDreamingRunRow(row: Record<string, unknown>): LedgerDreamingRunRecord {
+    return {
+      runId: String(row.run_id),
+      agentId: String(row.agent_id),
+      rootSessionId: String(row.root_session_id),
+      childSessionId: String(row.child_session_id),
+      status: String(row.status),
+      review: JSON.parse(String(row.review_json)) as Record<string, unknown>,
+      updatedAt: Number(row.updated_at ?? 0),
+    };
+  }
+
+  /** Persist an unacknowledged knowledge fact for `knowledge.facts` recovery across restarts. */
+  putKnowledgeFact(fact: Record<string, unknown>, createdAt = Date.now()): void {
+    const factId = typeof fact.id === 'string' ? fact.id : '';
+    const agentId = typeof fact.agentId === 'string' ? fact.agentId : '';
+    if (!factId || !agentId) return;
+    this.db
+      .prepare(`
+        INSERT OR REPLACE INTO knowledge_facts (fact_id, agent_id, payload_json, created_at)
+        VALUES (?, ?, ?, ?)
+      `)
+      .run(factId, agentId, JSON.stringify(fact), createdAt);
+  }
+
+  /** List unacknowledged persisted knowledge facts for `agentId`. */
+  listKnowledgeFacts(agentId: string): Record<string, unknown>[] {
+    const rows = this.db
+      .prepare('SELECT payload_json FROM knowledge_facts WHERE agent_id = ? ORDER BY created_at ASC')
+      .all(agentId) as Array<{ payload_json: string }>;
+    return rows.map(row => JSON.parse(String(row.payload_json)) as Record<string, unknown>);
+  }
+
+  /** Remove an acknowledged knowledge fact (retaining Dreaming review history for Work idempotency). */
+  acknowledgeKnowledgeFact(factId: string): boolean {
+    const res = this.db.prepare('DELETE FROM knowledge_facts WHERE fact_id = ?').run(factId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   /** Build `RuntimePublicationEvidence` for `session.publication`. */
