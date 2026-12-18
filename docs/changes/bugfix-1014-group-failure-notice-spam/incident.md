@@ -88,10 +88,10 @@ Agent 解读：在多人/多 Agent 群聊中，当某位全局模式（`global`�
 - **AND** 群聊 G 不插入任何 `agent_processing_failed` 系统通知消息
 - **AND** 原发言人的群聊消息保持 `delivery_status = "completed"`，不被倒退标为 `failed`
 
-#### Scenario: PA 旁观未参与会话或 context_only 中继失败不污染目标会话
-- **GIVEN** PA 以旁观者身份（`delivery = "observer"`）或任意全局 Agent 以 `context_only = true` 接收某会话消息
+#### Scenario: PA 旁观未参与会话、context_only 或失败防环回流自身失败不污染目标会话
+- **GIVEN** PA 以旁观者身份（`delivery = "observer"`）、任意全局 Agent 以 `context_only = true` 接收某会话消息，或另一全局 Agent 在处理 `failure_bounce` 失败防环回流消息（`system_notice.kind = "agent_processing_failed"`）时遭遇同源模型故障
 - **WHEN** 该中继在节点侧以 `failed` 结算
-- **THEN** IM 更新该 Agent 的 `agent_health` 为 `degraded`，但绝不在目标会话中插入 `agent_processing_failed` 系统通知，原消息保持 `completed`
+- **THEN** IM 更新对应 Agent 的 `agent_health` 为 `degraded`，但绝不在目标会话中插入新的 `agent_processing_failed` 系统通知或反向回流，原消息保持 `completed`
 
 ### Requirement: 同一失败轮次内的多条寻址中继在同会话同话题收敛为至多一条通知
 
@@ -117,9 +117,9 @@ Agent 解读：在多人/多 Agent 群聊中，当某位全局模式（`global`�
 
 #### Scenario: 同一健康周期内另一名不同 Agent 发消息失败不新增公开卡片但可获防环回流
 - **GIVEN** 群聊 G 在 Agent B 的当前 `health_epoch = E` 内已存在 1 条 `agent_processing_failed` 系统通知
-- **WHEN** 尚未在周期 E 收到过回流的另一 Agent C 发出寻址到 B 的消息并在新轮次失败
+- **WHEN** 尚未在周期 E 收到过回流的另一 Agent C（位于群聊主时间线或不同话题）发出寻址到 B 的消息并在新轮次失败
 - **THEN** 群聊 G 不新增第二条公开 `agent_processing_failed` 系统通知
-- **AND** Agent C 仍在本周期获得至多 1 次脱敏防环回流（指向既有通知），避免 Agent C 无感知重复重试
+- **AND** Agent C 仍在本周期获得至多 1 次脱敏防环回流（路由与 `source_message_id` 对应 Agent C 本次失败消息所在主时间线或话题，不混入原通知所在其他话题历史），避免 Agent C 无感知重复重试
 
 #### Scenario: Agent 恢复健康后再次进入新的降级周期允许重新产生通知
 - **GIVEN** Agent B 在 `health_epoch = E` 产生过失败通知后恢复为 `healthy`（周期推进），随后再次故障进入新的 `degraded` 周期 `E'`
