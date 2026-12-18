@@ -174,7 +174,7 @@ describe('Partial text quotes & attachment anchored annotations', () => {
     }
   });
 
-  it('validates all 5 closed attachment anchor kinds, reuses host message thread, and filters annotations per attachment', async () => {
+  it('validates all 7 closed attachment anchor kinds, reuses host message thread, and filters annotations per attachment', async () => {
     const fx = await createChatFixture();
     try {
       const uploadFile = async (name: string, mime: string, content: string) => {
@@ -231,11 +231,14 @@ describe('Partial text quotes & attachment anchored annotations', () => {
         anchor: { kind: 'lines', start: 1, end: 2, quote: 'export const b = 2;' },
       });
 
-      // 2. Markdown section, CSV rows, HTML region & media timestamp anchors all validate cleanly
+      // 2. Markdown section, CSV rows, HTML region (with quote), image region, PDF page & media timestamp anchors all validate cleanly
       for (const [att, anchor] of [
         [mdAtt, { kind: 'md-section', heading_id: 'overview', heading_title: 'Overview', quote: 'Details here' }],
         [csvAtt, { kind: 'csv-rows', start: 1, end: 2, quote: 'APAC,10' }],
-        [htmlAtt, { kind: 'html-region', x: 12, y: 24, w: 120, h: 80, viewport_width: 480, viewport_height: 600 }],
+        [htmlAtt, { kind: 'html-region', x: 12, y: 24, w: 120, h: 80, viewport_width: 480, viewport_height: 600, quote: 'Activation D0 >= 35%' }],
+        [htmlAtt, { kind: 'image-region', x: 0.25, y: 0.4, w: 0.3, h: 0.2, quote: 'Hero banner' }],
+        [htmlAtt, { kind: 'image-region', x: 0.5, y: 0.5, w: 0, h: 0 }],
+        [codeAtt, { kind: 'pdf-page', page: 2, quote: 'Appendix formula' }],
         [codeAtt, { kind: 'media-timestamp', time_sec: 83.4567 }],
       ] as const) {
         const res = await fx.app.inject({
@@ -253,6 +256,12 @@ describe('Partial text quotes & attachment anchored annotations', () => {
         if (anchor.kind === 'media-timestamp') {
           expect(res.json().attachment_annotation.anchor.time_sec).toBe(83.457);
         }
+        if (anchor.kind === 'html-region') {
+          expect(res.json().attachment_annotation.anchor.quote).toBe('Activation D0 >= 35%');
+        }
+        if (anchor.kind === 'pdf-page') {
+          expect(res.json().attachment_annotation.anchor).toEqual({ kind: 'pdf-page', page: 2, quote: 'Appendix formula' });
+        }
       }
 
       // 3. Ordinary thread reply (not an annotation) must NOT appear in per-attachment annotations list
@@ -268,23 +277,26 @@ describe('Partial text quotes & attachment anchored annotations', () => {
       });
       expect(plainReply.statusCode).toBe(201);
 
-      // 4. Reject invalid line range (end < start), wrong attachment URL, and nested thread mismatch
-      const badRange = await fx.app.inject({
-        method: 'POST',
-        url: '/im/v1/conversations/grp-1/messages',
-        headers: fx.bobHeaders,
-        payload: {
-          sender: { type: 'user', id: fx.bob.user.id },
-          content: 'Bad range',
-          thread_root_message_id: hostId,
-          attachment_annotation: {
-            attachment_message_id: hostId,
-            attachment_url: codeAtt.url,
-            anchor: { kind: 'lines', start: 5, end: 2 },
+      // 4. Reject invalid anchors (reversed/huge range, out-of-bounds image/PDF) and spoofed attachment URL
+      for (const badAnchor of [
+        { kind: 'lines', start: 5, end: 2 },
+        { kind: 'lines', start: 1, end: 5_000_000 },
+        { kind: 'image-region', x: 1.5, y: 0.2, w: 0.1, h: 0.1 },
+        { kind: 'pdf-page', page: 0 },
+      ] as const) {
+        const res = await fx.app.inject({
+          method: 'POST',
+          url: '/im/v1/conversations/grp-1/messages',
+          headers: fx.bobHeaders,
+          payload: {
+            sender: { type: 'user', id: fx.bob.user.id },
+            content: 'Invalid anchor',
+            thread_root_message_id: hostId,
+            attachment_annotation: { attachment_message_id: hostId, attachment_url: codeAtt.url, anchor: badAnchor },
           },
-        },
-      });
-      expect(badRange.statusCode).toBe(422);
+        });
+        expect(res.statusCode).toBe(422);
+      }
 
       const wrongAtt = await fx.app.inject({
         method: 'POST',
@@ -302,25 +314,7 @@ describe('Partial text quotes & attachment anchored annotations', () => {
       });
       expect(wrongAtt.statusCode).toBe(422);
 
-      // Reject out-of-bounds line range (> 1,000,000) to prevent client jump DoS
-      const hugeRange = await fx.app.inject({
-        method: 'POST',
-        url: '/im/v1/conversations/grp-1/messages',
-        headers: fx.bobHeaders,
-        payload: {
-          sender: { type: 'user', id: fx.bob.user.id },
-          content: 'Huge range',
-          thread_root_message_id: hostId,
-          attachment_annotation: {
-            attachment_message_id: hostId,
-            attachment_url: codeAtt.url,
-            anchor: { kind: 'lines', start: 1, end: 5_000_000 },
-          },
-        },
-      });
-      expect(hugeRange.statusCode).toBe(422);
-
-      // 5. Filtered GET endpoint returns ONLY annotations for codeAtt (2 items), never mdAtt or general chatter
+      // 5. Filtered GET endpoint returns ONLY annotations for codeAtt (3 items), never mdAtt or general chatter
       const listRes = await fx.app.inject({
         method: 'GET',
         url: `/im/v1/conversations/grp-1/messages/${hostId}/attachment-annotations?attachment_url=${encodeURIComponent(codeAtt.url)}`,
@@ -328,8 +322,12 @@ describe('Partial text quotes & attachment anchored annotations', () => {
       });
       expect(listRes.statusCode, listRes.body).toBe(200);
       expect(listRes.json().thread_root_message_id).toBe(hostId);
-      expect(listRes.json().items).toHaveLength(2);
-      expect(listRes.json().items.map((m: any) => m.content)).toEqual(['Rename variable b', 'Note for media-timestamp']);
+      expect(listRes.json().items).toHaveLength(3);
+      expect(listRes.json().items.map((m: any) => m.content)).toEqual([
+        'Rename variable b',
+        'Note for pdf-page',
+        'Note for media-timestamp',
+      ]);
 
       // 6. Attachment inside a thread reply reuses the same host thread (never creates a nested thread)
       const threadReplyWithFile = await fx.app.inject({
@@ -372,7 +370,7 @@ describe('Partial text quotes & attachment anchored annotations', () => {
       });
       expect(threadRes.statusCode).toBe(200);
       const annotatedReplies = threadRes.json().items.filter((i: any) => i.message.attachment_annotation);
-      expect(annotatedReplies).toHaveLength(6);
+      expect(annotatedReplies).toHaveLength(9);
     } finally {
       await fx.cleanup();
     }

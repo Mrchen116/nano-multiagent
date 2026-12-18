@@ -12,12 +12,6 @@ interface DragState {
   height: number;
 }
 
-/**
- * Parent-owned transparent overlay over a sandboxed HTML preview iframe.
- *
- * Captures viewport-relative drag rectangles without loosening `sandbox="allow-scripts"`,
- * and renders scaled highlight boxes when jumping to an existing `html-region` annotation.
- */
 export interface OverlayScreenRect {
   left: number;
   top: number;
@@ -27,21 +21,41 @@ export interface OverlayScreenRect {
   height: number;
 }
 
+export interface HtmlRegionPin {
+  id: string;
+  anchor: HtmlRegionAnchor;
+  variant: "posted" | "draft";
+  index: number;
+  title?: string;
+}
+
+/**
+ * Parent-owned transparent overlay over a sandboxed HTML preview iframe.
+ *
+ * Captures viewport-relative drag rectangles without loosening `sandbox="allow-scripts"`,
+ * renders persistent clickable pins/outlines for existing annotations & pending drafts,
+ * and shows scaled highlight boxes when jumping to an `html-region` annotation.
+ */
 export function HtmlRegionOverlay({
   selecting,
   highlightedRegion,
+  pins = [],
   zh,
   onCancelSelect,
   onRegionSelected,
+  onPinClick,
 }: {
   selecting: boolean;
   highlightedRegion: HtmlRegionAnchor | null;
+  pins?: readonly HtmlRegionPin[];
   zh: boolean;
   onCancelSelect(): void;
   onRegionSelected(anchor: HtmlRegionAnchor, screenRect: OverlayScreenRect | null): void;
+  onPinClick?(anchor: HtmlRegionAnchor, screenRect: OverlayScreenRect): void;
 }) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!selecting) {
@@ -55,7 +69,7 @@ export function HtmlRegionOverlay({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selecting, onCancelSelect]);
 
-  if (!selecting && !highlightedRegion) return null;
+  if (!selecting && !highlightedRegion && pins.length === 0) return null;
 
   function relativeCoords(clientX: number, clientY: number) {
     const rect = overlayRef.current?.getBoundingClientRect();
@@ -167,6 +181,52 @@ export function HtmlRegionOverlay({
           </button>
         </div>
       )}
+      {!selecting &&
+        pins.map(pin => {
+          const leftPct = (pin.anchor.x / Math.max(1, pin.anchor.viewport_width)) * 100;
+          const topPct = (pin.anchor.y / Math.max(1, pin.anchor.viewport_height)) * 100;
+          const widthPct = (pin.anchor.w / Math.max(1, pin.anchor.viewport_width)) * 100;
+          const heightPct = (pin.anchor.h / Math.max(1, pin.anchor.viewport_height)) * 100;
+          const isHovered = hoveredPinId === pin.id;
+          return (
+            <div key={pin.id} className="artifact-region-pin-group">
+              <div
+                className={`artifact-region-pin-box artifact-region-pin-box--${pin.variant}${isHovered ? " is-hovered" : ""}`}
+                style={{
+                  left: `${leftPct}%`,
+                  top: `${topPct}%`,
+                  width: `${widthPct}%`,
+                  height: `${heightPct}%`,
+                }}
+              />
+              <button
+                type="button"
+                className={`artifact-region-pin artifact-region-pin--${pin.variant}`}
+                data-testid={`artifact-html-pin-${pin.variant}`}
+                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+                title={pin.title || (zh ? "查看此处批注" : "View annotation")}
+                aria-label={pin.title || (zh ? `查看第 ${pin.index} 处批注` : `View annotation ${pin.index}`)}
+                onMouseEnter={() => setHoveredPinId(pin.id)}
+                onMouseLeave={() => setHoveredPinId(prev => (prev === pin.id ? null : prev))}
+                onPointerDown={e => e.stopPropagation()}
+                onClick={e => {
+                  e.stopPropagation();
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onPinClick?.(pin.anchor, {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                    width: r.width,
+                    height: r.height,
+                  });
+                }}
+              >
+                {pin.index}
+              </button>
+            </div>
+          );
+        })}
       {dragBox && (
         <div
           className="artifact-html-overlay-dragbox"

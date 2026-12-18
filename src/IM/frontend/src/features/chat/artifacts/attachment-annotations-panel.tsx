@@ -1,15 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, ListPlus, MessageSquarePlus, Send, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Check, ListPlus, MessageSquarePlus, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { createMessage, listAttachmentAnnotations } from "../chat-api";
-import type { AttachmentAnnotationAnchor } from "../chat-types";
+import type { AttachmentAnnotationAnchor, Message } from "../chat-types";
 import {
   anchorQuoteText,
+  anchorsOverlapSpot,
   formatAnchorBadgeLabel,
   sortAttachmentAnnotations,
+  type QueuedDraftAnnotation,
 } from "./attachment-annotations";
+
+export type { QueuedDraftAnnotation };
 
 export interface AnchorScreenRect {
   left: number;
@@ -20,16 +24,15 @@ export interface AnchorScreenRect {
   height: number;
 }
 
-export interface QueuedDraftAnnotation {
-  id: string;
+export interface InspectAnchorTarget {
   anchor: AttachmentAnnotationAnchor;
-  content: string;
+  rect: AnchorScreenRect;
 }
 
 const POPOVER_GAP = 10;
 const BOUNDARY_MARGIN = 12;
-const DEFAULT_POPOVER_WIDTH = 336;
-const DEFAULT_POPOVER_HEIGHT = 158;
+const DEFAULT_POPOVER_WIDTH = 340;
+const DEFAULT_POPOVER_HEIGHT = 176;
 
 function computeAnchoredPopoverPosition(
   anchorRect: AnchorScreenRect | null,
@@ -75,11 +78,11 @@ function computeAnchoredPopoverPosition(
 
 /**
  * Per-attachment annotations controller (Raft-style):
- * 1. Anchored floating comment popover (`createPortal`) following the selected line,
- *    Markdown passage, CSV row, HTML drag rectangle, or media timestamp button, supporting
- *    both "Add to review" (batch queue) and "Post now" (immediate single submit).
- * 2. Collapsible review & annotations drawer (`expanded`) showing queued draft annotations
- *    (with one-click "Submit all (N)" & per-item delete) and posted per-attachment annotations.
+ * 1. Anchored floating compose popover (`createPortal`) with "Add to review" + "Post now".
+ * 2. Anchored floating in-place comment card (`inspectTarget`) when clicking persistent document
+ *    markers (gutter dots, Markdown/PDF highlights, HTML/Image pins, or media timestamp chips).
+ * 3. Collapsible review & annotations drawer (`expanded`) with inline draft editing,
+ *    single-draft send, batch "Submit all (N)", and posted annotations list.
  */
 export function AttachmentAnnotationsPanel({
   conversationId,
@@ -91,15 +94,20 @@ export function AttachmentAnnotationsPanel({
   expanded,
   draftAnchor,
   draftAnchorRect,
+  inspectTarget,
   boundaryRef,
   headingOrder,
   queuedDrafts = [],
   onQueueDraft,
+  onUpdateQueuedDraft,
   onRemoveQueuedDraft,
   onClearQueuedDrafts,
   onCountChange,
   onPostedAnchorsChange,
+  onPostedItemsChange,
   onClearDraftAnchor,
+  onCloseInspect,
+  onAddNoteAtAnchor,
   onJumpToAnchor,
   onOpenHostThread,
 }: {
@@ -112,24 +120,39 @@ export function AttachmentAnnotationsPanel({
   expanded: boolean;
   draftAnchor: AttachmentAnnotationAnchor | null;
   draftAnchorRect?: AnchorScreenRect | null;
+  inspectTarget?: InspectAnchorTarget | null;
   boundaryRef?: React.RefObject<HTMLElement | null>;
   headingOrder?: ReadonlyMap<string, number>;
   queuedDrafts?: readonly QueuedDraftAnnotation[];
   onQueueDraft?(anchor: AttachmentAnnotationAnchor, content: string): void;
+  onUpdateQueuedDraft?(draftId: string, content: string): void;
   onRemoveQueuedDraft?(draftId: string): void;
   onClearQueuedDrafts?(): void;
   onCountChange?(count: number): void;
   onPostedAnchorsChange?(anchors: AttachmentAnnotationAnchor[]): void;
+  onPostedItemsChange?(items: Message[]): void;
   onClearDraftAnchor(): void;
+  onCloseInspect?(): void;
+  onAddNoteAtAnchor?(anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect): void;
   onJumpToAnchor(anchor: AttachmentAnnotationAnchor): void;
   onOpenHostThread?(threadRootMessageId: string): void;
 }) {
   const queryClient = useQueryClient();
   const [comment, setComment] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
+  const [editingDraftText, setEditingDraftText] = useState("");
+  const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const popoverRef = useRef<HTMLFormElement | null>(null);
+  const inspectPopoverRef = useRef<HTMLDivElement | null>(null);
   const [popoverCoords, setPopoverCoords] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    placement: "below" | "above";
+  } | null>(null);
+  const [inspectCoords, setInspectCoords] = useState<{
     left: number;
     top: number;
     width: number;
@@ -158,6 +181,7 @@ export function AttachmentAnnotationsPanel({
   }, [sortedItems.length, onCountChange]);
 
   useEffect(() => {
+    onPostedItemsChange?.(sortedItems);
     if (!onPostedAnchorsChange) return;
     const anchors: AttachmentAnnotationAnchor[] = [];
     for (const item of sortedItems) {
@@ -166,7 +190,7 @@ export function AttachmentAnnotationsPanel({
       }
     }
     onPostedAnchorsChange(anchors);
-  }, [sortedItems, onPostedAnchorsChange]);
+  }, [sortedItems, onPostedAnchorsChange, onPostedItemsChange]);
 
   useEffect(() => {
     if (draftAnchor && canWrite) {
@@ -195,7 +219,41 @@ export function AttachmentAnnotationsPanel({
     return () => window.removeEventListener("resize", updatePosition);
   }, [draftAnchor, draftAnchorRect, canWrite, boundaryRef]);
 
-  // Esc closes the floating popover; clicking outside closes when empty (keeping typed words safe).
+  const inspectPosted = useMemo(() => {
+    if (!inspectTarget) return [];
+    return sortedItems.filter(item => {
+      const a = item.attachment_annotation?.anchor;
+      return a ? anchorsOverlapSpot(a, inspectTarget.anchor) : false;
+    });
+  }, [inspectTarget, sortedItems]);
+
+  const inspectDrafts = useMemo(() => {
+    if (!inspectTarget) return [];
+    return queuedDrafts.filter(d => anchorsOverlapSpot(d.anchor, inspectTarget.anchor));
+  }, [inspectTarget, queuedDrafts]);
+
+  useLayoutEffect(() => {
+    if (!inspectTarget || draftAnchor) {
+      setInspectCoords(null);
+      return;
+    }
+    const updatePosition = () => {
+      const measuredHeight = inspectPopoverRef.current?.offsetHeight || 200;
+      setInspectCoords(
+        computeAnchoredPopoverPosition(
+          inspectTarget.rect,
+          boundaryRef?.current ?? null,
+          DEFAULT_POPOVER_WIDTH,
+          measuredHeight,
+        ),
+      );
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [inspectTarget, draftAnchor, boundaryRef, inspectPosted.length, inspectDrafts.length, editingDraftId]);
+
+  // Esc closes the floating compose popover; clicking outside closes when empty.
   useEffect(() => {
     if (!draftAnchor || !canWrite) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -217,6 +275,33 @@ export function AttachmentAnnotationsPanel({
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [draftAnchor, canWrite, comment, onClearDraftAnchor]);
+
+  // Esc or click outside closes the in-place comment inspector card (unless actively editing a draft).
+  useEffect(() => {
+    if (!inspectTarget || draftAnchor) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        if (editingDraftId) {
+          setEditingDraftId(null);
+          return;
+        }
+        onCloseInspect?.();
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (inspectPopoverRef.current && target && inspectPopoverRef.current.contains(target)) return;
+      if (editingDraftId) return;
+      onCloseInspect?.();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [inspectTarget, draftAnchor, editingDraftId, onCloseInspect]);
 
   const hostThreadRootId = annotationsQuery.data?.thread_root_message_id ?? threadRootMessageId ?? messageId;
   const threadRootReady = Boolean(annotationsQuery.data?.thread_root_message_id || threadRootMessageId);
@@ -255,6 +340,36 @@ export function AttachmentAnnotationsPanel({
     },
   });
 
+  const singleDraftMutation = useMutation({
+    mutationFn: async (draft: QueuedDraftAnnotation) => {
+      setSendingDraftId(draft.id);
+      await createMessage({
+        conversationId,
+        content: draft.content,
+        threadRootMessageId: hostThreadRootId,
+        attachmentAnnotation: {
+          attachment_message_id: messageId,
+          attachment_url: attachmentUrl,
+          anchor: draft.anchor,
+        },
+      });
+      return draft.id;
+    },
+    onSuccess: (draftId) => {
+      setSendingDraftId(null);
+      setSubmitError(null);
+      if (editingDraftId === draftId) setEditingDraftId(null);
+      onRemoveQueuedDraft?.(draftId);
+      invalidateAfterPost();
+    },
+    onError: (err) => {
+      setSendingDraftId(null);
+      setSubmitError(
+        err instanceof Error ? err.message : zh ? "发送草稿失败，请重试" : "Failed to post pending draft.",
+      );
+    },
+  });
+
   const batchSubmitMutation = useMutation({
     mutationFn: async (items: readonly QueuedDraftAnnotation[]) => {
       const submittedIds: string[] = [];
@@ -275,6 +390,7 @@ export function AttachmentAnnotationsPanel({
     },
     onSuccess: (submittedIds) => {
       setSubmitError(null);
+      setEditingDraftId(null);
       for (const id of submittedIds) {
         onRemoveQueuedDraft?.(id);
       }
@@ -307,6 +423,137 @@ export function AttachmentAnnotationsPanel({
     onClearDraftAnchor();
   }
 
+  function startEditDraft(draft: QueuedDraftAnnotation) {
+    setEditingDraftId(draft.id);
+    setEditingDraftText(draft.content);
+  }
+
+  function commitEditDraft(draftId: string) {
+    const trimmed = editingDraftText.trim();
+    if (!trimmed) return;
+    onUpdateQueuedDraft?.(draftId, trimmed);
+    setEditingDraftId(null);
+  }
+
+  function renderDraftRow(item: QueuedDraftAnnotation, compact = false) {
+    const quote = anchorQuoteText(item.anchor);
+    const isEditing = editingDraftId === item.id;
+    const isBusy = batchSubmitMutation.isPending || sendingDraftId === item.id;
+
+    return (
+      <div
+        key={item.id}
+        className={`artifact-annotation-draft-item${compact ? " artifact-annotation-draft-item--compact" : ""}`}
+        data-testid={`artifact-draft-item-${item.id}`}
+      >
+        <div className="artifact-annotation-draft-item-top">
+          {compact ? (
+            <span className="artifact-annotation-badge artifact-annotation-badge--draft">
+              {zh ? "待发草稿" : "Pending draft"}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="artifact-annotation-draft-jump"
+              onClick={() => onJumpToAnchor(item.anchor)}
+            >
+              <span className="artifact-annotation-badge artifact-annotation-badge--draft">
+                {formatAnchorBadgeLabel(item.anchor, zh)}
+              </span>
+            </button>
+          )}
+          <div className="artifact-annotation-draft-item-actions">
+            {!isEditing && onUpdateQueuedDraft && (
+              <button
+                type="button"
+                className="artifact-annotations-clear-btn"
+                data-testid={`artifact-draft-edit-${item.id}`}
+                aria-label={zh ? "编辑待发批注" : "Edit pending annotation"}
+                title={zh ? "编辑" : "Edit"}
+                disabled={isBusy}
+                onClick={() => startEditDraft(item)}
+              >
+                <Pencil size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+            {!isEditing && canWrite && (
+              <button
+                type="button"
+                className="artifact-annotations-clear-btn"
+                data-testid={`artifact-draft-send-${item.id}`}
+                aria-label={zh ? "立即发送此条批注" : "Post this annotation now"}
+                title={zh ? "单条发送" : "Post now"}
+                disabled={isBusy || submitBlockedByLoad}
+                onClick={() => singleDraftMutation.mutate(item)}
+              >
+                <Send size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+            {onRemoveQueuedDraft && (
+              <button
+                type="button"
+                className="artifact-annotations-clear-btn"
+                data-testid={`artifact-draft-delete-${item.id}`}
+                aria-label={zh ? "移除待发批注" : "Remove pending annotation"}
+                title={zh ? "删除" : "Delete"}
+                disabled={isBusy}
+                onClick={() => {
+                  if (editingDraftId === item.id) setEditingDraftId(null);
+                  onRemoveQueuedDraft(item.id);
+                }}
+              >
+                <Trash2 size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+        {!compact && quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}
+        {isEditing ? (
+          <div className="artifact-draft-editor" data-testid="artifact-draft-inline-editor">
+            <textarea
+              className="artifact-annotations-textarea"
+              data-testid="artifact-draft-edit-input"
+              rows={2}
+              value={editingDraftText}
+              autoFocus
+              onChange={(e) => setEditingDraftText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  commitEditDraft(item.id);
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setEditingDraftId(null);
+                }
+              }}
+            />
+            <div className="artifact-draft-editor-actions">
+              <button
+                type="button"
+                className="artifact-annotations-secondary"
+                onClick={() => setEditingDraftId(null)}
+              >
+                {zh ? "取消" : "Cancel"}
+              </button>
+              <button
+                type="button"
+                className="artifact-annotations-submit"
+                data-testid="artifact-draft-edit-save"
+                disabled={!editingDraftText.trim()}
+                onClick={() => commitEditDraft(item.id)}
+              >
+                <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+                <span>{zh ? "保存" : "Save"}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="artifact-annotation-body">{item.content}</div>
+        )}
+      </div>
+    );
+  }
+
   const draftQuote = draftAnchor ? anchorQuoteText(draftAnchor) : undefined;
   const floatingPopover =
     canWrite && draftAnchor && typeof document !== "undefined"
@@ -333,7 +580,7 @@ export function AttachmentAnnotationsPanel({
                 {formatAnchorBadgeLabel(draftAnchor, zh)}
               </span>
               {draftQuote && (
-                <span className="artifact-annotation-draft-quote" title={draftQuote}>
+                <span className="artifact-annotation-draft-quote" data-testid="artifact-draft-anchor-quote" title={draftQuote}>
                   “{draftQuote.slice(0, 88)}”
                 </span>
               )}
@@ -411,9 +658,124 @@ export function AttachmentAnnotationsPanel({
         )
       : null;
 
+  const inspectQuote = inspectTarget ? anchorQuoteText(inspectTarget.anchor) : undefined;
+  const inspectPopover =
+    inspectTarget && !draftAnchor && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            ref={inspectPopoverRef}
+            className={`artifact-annotation-popover artifact-annotation-inspector artifact-annotation-popover--${inspectCoords?.placement ?? "below"}`}
+            data-testid="artifact-annotation-inspector"
+            role="dialog"
+            aria-label={zh ? "查看此处批注" : "Inspect annotations at this spot"}
+            style={
+              inspectCoords
+                ? {
+                    left: `${inspectCoords.left}px`,
+                    top: `${inspectCoords.top}px`,
+                    width: `${inspectCoords.width}px`,
+                  }
+                : { visibility: "hidden" }
+            }
+          >
+            <div className="artifact-annotations-draft-anchor">
+              <span className="artifact-annotation-badge" data-testid="artifact-inspect-anchor-badge">
+                {formatAnchorBadgeLabel(inspectTarget.anchor, zh)}
+              </span>
+              {inspectQuote && (
+                <span className="artifact-annotation-draft-quote" title={inspectQuote}>
+                  “{inspectQuote.slice(0, 88)}”
+                </span>
+              )}
+              <button
+                type="button"
+                className="artifact-annotations-clear-btn"
+                aria-label={zh ? "关闭批注卡片" : "Close annotation card"}
+                onClick={() => {
+                  setEditingDraftId(null);
+                  onCloseInspect?.();
+                }}
+              >
+                <X size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="artifact-inspector-list">
+              {inspectDrafts.map(draft => renderDraftRow(draft, true))}
+              {inspectPosted.map(item => {
+                const author = item.sender.display_name ?? item.sender.id;
+                const itemQuote = item.attachment_annotation?.anchor
+                  ? anchorQuoteText(item.attachment_annotation.anchor)
+                  : undefined;
+                return (
+                  <div
+                    key={item.id}
+                    className="artifact-inspector-entry"
+                    data-testid={`artifact-inspector-entry-${item.id}`}
+                  >
+                    <div className="artifact-inspector-entry-head">
+                      <span className="artifact-annotation-author">{author}</span>
+                    </div>
+                    {itemQuote && itemQuote !== inspectQuote && (
+                      <div className="artifact-annotation-quote">“{itemQuote.slice(0, 100)}”</div>
+                    )}
+                    <div className="artifact-annotation-body">{item.content}</div>
+                  </div>
+                );
+              })}
+              {inspectPosted.length === 0 && inspectDrafts.length === 0 && (
+                <p className="artifact-annotations-empty">
+                  {zh ? "该位置暂无批注。" : "No annotations at this spot yet."}
+                </p>
+              )}
+            </div>
+
+            {submitError && (
+              <p className="artifact-annotations-error" role="alert">
+                {submitError}
+              </p>
+            )}
+
+            <div className="artifact-inspector-footer">
+              {canWrite && onAddNoteAtAnchor && (
+                <button
+                  type="button"
+                  className="artifact-annotations-secondary"
+                  data-testid="artifact-inspector-add-btn"
+                  onClick={() => {
+                    const target = inspectTarget;
+                    onCloseInspect?.();
+                    onAddNoteAtAnchor(target.anchor, target.rect);
+                  }}
+                >
+                  <Plus size={12} strokeWidth={2.2} aria-hidden="true" />
+                  <span>{zh ? "在此批注" : "Add note"}</span>
+                </button>
+              )}
+              {onOpenHostThread && inspectPosted.length > 0 && (
+                <button
+                  type="button"
+                  className="artifact-annotations-thread-link"
+                  data-testid="artifact-inspector-open-thread"
+                  onClick={() => {
+                    onCloseInspect?.();
+                    onOpenHostThread(hostThreadRootId);
+                  }}
+                >
+                  <span>{zh ? "在话题中回复" : "Reply in Thread"}</span>
+                  <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )
+      : null;
+
   return (
     <>
       {floatingPopover}
+      {inspectPopover}
       {expanded && (
         <section
           className="artifact-annotations-panel"
@@ -479,40 +841,7 @@ export function AttachmentAnnotationsPanel({
                   {submitError}
                 </p>
               )}
-              {queuedDrafts.map((item) => {
-                const quote = anchorQuoteText(item.anchor);
-                return (
-                  <div
-                    key={item.id}
-                    className="artifact-annotation-draft-item"
-                    data-testid={`artifact-draft-item-${item.id}`}
-                  >
-                    <div className="artifact-annotation-draft-item-top">
-                      <button
-                        type="button"
-                        className="artifact-annotation-draft-jump"
-                        onClick={() => onJumpToAnchor(item.anchor)}
-                      >
-                        <span className="artifact-annotation-badge artifact-annotation-badge--draft">
-                          {formatAnchorBadgeLabel(item.anchor, zh)}
-                        </span>
-                      </button>
-                      {onRemoveQueuedDraft && (
-                        <button
-                          type="button"
-                          className="artifact-annotations-clear-btn"
-                          aria-label={zh ? "移除待发批注" : "Remove pending annotation"}
-                          onClick={() => onRemoveQueuedDraft(item.id)}
-                        >
-                          <Trash2 size={12} strokeWidth={2} aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                    {quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}
-                    <div className="artifact-annotation-body">{item.content}</div>
-                  </div>
-                );
-              })}
+              {queuedDrafts.map((item) => renderDraftRow(item, false))}
             </div>
           )}
 
@@ -524,8 +853,8 @@ export function AttachmentAnnotationsPanel({
                 <MessageSquarePlus size={14} strokeWidth={1.8} aria-hidden="true" />
                 <span>
                   {zh
-                    ? "暂无已发批注。点击代码/表格行号、划选正文、框选 HTML 区域或点击播放器下方时间点即可就地批注。"
-                    : "No posted annotations yet. Click a line/row number, select text, drag an HTML region, or click the timestamp button below the player."}
+                    ? "暂无已发批注。点击代码/表格行号、划选正文或 PDF 文字、框选 HTML/图片区域或点击播放器下方时间点即可就地批注。"
+                    : "No posted annotations yet. Click a line/row number, select document/PDF text, drag an HTML/image region, or click the timestamp button below the player."}
                 </span>
               </p>
             ) : (

@@ -6,6 +6,7 @@ import * as chatApi from "../chat-api";
 import type { AttachmentAnnotationAnchor, Message } from "../chat-types";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifact-context";
 import {
+  anchorQuoteText,
   captureCodeLineAnchor,
   captureCsvRowAnchor,
   captureMarkdownSectionAnchor,
@@ -64,26 +65,35 @@ afterEach(() => {
 });
 
 describe("attachment-annotations helpers", () => {
-  it("classifies annotatable kinds and formats all 5 anchor labels", () => {
+  it("classifies annotatable kinds and formats all 7 anchor labels", () => {
     expect(isAnnotatableArtifactKind("code", "rich")).toBe(true);
     expect(isAnnotatableArtifactKind("markdown", "rich")).toBe(true);
     expect(isAnnotatableArtifactKind("csv", "rich")).toBe(true);
     expect(isAnnotatableArtifactKind("html", "rich")).toBe(true);
     expect(isAnnotatableArtifactKind("video", "rich")).toBe(true);
     expect(isAnnotatableArtifactKind("audio", "rich")).toBe(true);
-    expect(isAnnotatableArtifactKind("pdf", "rich")).toBe(false);
+    expect(isAnnotatableArtifactKind("pdf", "rich")).toBe(true);
+    expect(isAnnotatableArtifactKind("image", "rich")).toBe(true);
+    expect(isAnnotatableArtifactKind("svg", "rich")).toBe(true);
     expect(isAnnotatableArtifactKind("excel", "rich")).toBe(false);
-    expect(isAnnotatableArtifactKind("image", "rich")).toBe(false);
 
     expect(formatAnchorBadgeLabel({ kind: "lines", start: 12, end: 18 }, true)).toBe("L12–18");
     expect(formatAnchorBadgeLabel({ kind: "md-section", heading_id: "s1", heading_title: "架构" }, true)).toBe("§ 架构");
     expect(formatAnchorBadgeLabel({ kind: "csv-rows", start: 3, end: 5 }, false)).toBe("Rows 3–5");
     expect(
-      formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600 }, true),
+      formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600, quote: "KPI Card" }, true),
     ).toBe("框选区域");
     expect(
-      formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600 }, false),
+      formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600, quote: "KPI Card" }, false),
     ).toBe("Selected region");
+    expect(
+      anchorQuoteText({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600, quote: "KPI Card" }),
+    ).toBe("KPI Card");
+    expect(formatAnchorBadgeLabel({ kind: "image-region", x: 0.2, y: 0.3, w: 0.4, h: 0.2 }, true)).toBe("图片区域");
+    expect(formatAnchorBadgeLabel({ kind: "image-region", x: 0.2, y: 0.3, w: 0, h: 0 }, false)).toBe("Image pin");
+    expect(formatAnchorBadgeLabel({ kind: "pdf-page", page: 3, quote: "Summary" }, true)).toBe("第 3 页");
+    expect(formatAnchorBadgeLabel({ kind: "pdf-page", page: 3, quote: "Summary" }, false)).toBe("p.3");
+    expect(anchorQuoteText({ kind: "pdf-page", page: 3, quote: "Summary" })).toBe("Summary");
     expect(formatAnchorBadgeLabel({ kind: "media-timestamp", time_sec: 85 }, true)).toBe("01:25");
     expect(slugifyMarkdownHeading("2. 核心架构 Architecture!")).toBe("2-核心架构-architecture");
   });

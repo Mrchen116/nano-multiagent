@@ -61,21 +61,29 @@ import {
   type ArtifactTab,
 } from "./artifact-types";
 import {
+  applyPersistentTextHighlights,
   captureCodeLineAnchor,
   captureCsvRowAnchor,
   captureMarkdownSectionAnchor,
+  capturePdfPageAnchor,
   flashAnchorElements,
   formatMediaTimestamp,
   isAnnotatableArtifactKind,
+  loadQueuedDrafts,
+  saveQueuedDrafts,
+  type PersistentQuoteTarget,
 } from "./attachment-annotations";
 import {
   AttachmentAnnotationsPanel,
   type AnchorScreenRect,
+  type InspectAnchorTarget,
   type QueuedDraftAnnotation,
 } from "./attachment-annotations-panel";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
-import { HtmlRegionOverlay } from "./html-region-overlay";
-import { ImageArtifactView } from "./image-artifact-view";
+import { HtmlRegionOverlay, type HtmlRegionPin } from "./html-region-overlay";
+import { ImageArtifactView, type ImagePin } from "./image-artifact-view";
+import type { PdfPageAnnotationStats } from "./pdf-artifact-view";
+import type { Message } from "../chat-types";
 import { JsonTreeView } from "./json-tree-view";
 import { MarkdownArtifactView } from "./markdown-artifact-view";
 
@@ -83,7 +91,6 @@ const PdfArtifactView = lazy(() => import("./pdf-artifact-view"));
 const ExcelArtifactView = lazy(() => import("./excel-artifact-view"));
 
 const FRESHNESS_THROTTLE_MS = 1500;
-const queuedDraftsByAttachment = new Map<string, QueuedDraftAnnotation[]>();
 
 type LoadedContent =
   | { status: "loading" }
@@ -284,9 +291,11 @@ export function ArtifactContentView({
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [annotationCount, setAnnotationCount] = useState(0);
   const [postedAnchors, setPostedAnchors] = useState<AttachmentAnnotationAnchor[]>([]);
+  const [postedItems, setPostedItems] = useState<Message[]>([]);
   const [queuedDraftsVersion, setQueuedDraftsVersion] = useState(0);
   const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
   const [draftAnchorRect, setDraftAnchorRect] = useState<AnchorScreenRect | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<InspectAnchorTarget | null>(null);
   const [selectionPill, setSelectionPill] = useState<{
     anchor: AttachmentAnnotationAnchor;
     rect: AnchorScreenRect;
@@ -296,6 +305,10 @@ export function ArtifactContentView({
   const [highlightedHtmlRegion, setHighlightedHtmlRegion] = useState<
     Extract<AttachmentAnnotationAnchor, { kind: "html-region" }> | null
   >(null);
+  const [imageSelectingRegion, setImageSelectingRegion] = useState(false);
+  const [highlightedImageRegion, setHighlightedImageRegion] = useState<
+    Extract<AttachmentAnnotationAnchor, { kind: "image-region" }> | null
+  >(null);
   const [mediaCurrentSec, setMediaCurrentSec] = useState(0);
   const [pendingLocalJump, setPendingLocalJump] = useState<{
     anchor: AttachmentAnnotationAnchor;
@@ -303,10 +316,14 @@ export function ArtifactContentView({
   } | null>(null);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const htmlDescribeRegionRef = useRef<
+    ((x: number, y: number, w: number, h: number) => Promise<string | undefined>) | null
+  >(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingMediaSeekRef = useRef<number | null>(null);
   const htmlHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const imageHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localJumpNonceRef = useRef(0);
   const cachedBlobRef = useRef<Blob | null>(null);
   const htmlSourceLoadedRef = useRef(false);
@@ -356,14 +373,24 @@ export function ArtifactContentView({
     setHtmlSourceState({ status: "idle" });
     setAnnotationsOpen(false);
     setDraftAnchor(null);
+    setDraftAnchorRect(null);
+    setInspectTarget(null);
+    setPostedItems([]);
+    setPostedAnchors([]);
     setHtmlSelectingRegion(false);
     setHighlightedHtmlRegion(null);
+    setImageSelectingRegion(false);
+    setHighlightedImageRegion(null);
     setMediaCurrentSec(0);
     setPendingLocalJump(null);
     pendingMediaSeekRef.current = null;
     if (htmlHighlightTimerRef.current) {
       clearTimeout(htmlHighlightTimerRef.current);
       htmlHighlightTimerRef.current = null;
+    }
+    if (imageHighlightTimerRef.current) {
+      clearTimeout(imageHighlightTimerRef.current);
+      imageHighlightTimerRef.current = null;
     }
   }, [tab.key, tab.artifactKind]);
 
@@ -1166,20 +1193,30 @@ export function ArtifactContentView({
 
   const queuedDrafts = useMemo<QueuedDraftAnnotation[]>(() => {
     void queuedDraftsVersion;
-    if (!annotationStorageKey) return [];
-    return queuedDraftsByAttachment.get(annotationStorageKey) ?? [];
+    return loadQueuedDrafts(annotationStorageKey);
   }, [annotationStorageKey, queuedDraftsVersion]);
 
   const handleQueueDraft = useCallback(
     (anchor: AttachmentAnnotationAnchor, content: string) => {
       if (!annotationStorageKey) return;
-      const existing = queuedDraftsByAttachment.get(annotationStorageKey) ?? [];
+      const existing = loadQueuedDrafts(annotationStorageKey);
       const next: QueuedDraftAnnotation = {
         id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         anchor,
         content,
       };
-      queuedDraftsByAttachment.set(annotationStorageKey, [...existing, next]);
+      saveQueuedDrafts(annotationStorageKey, [...existing, next]);
+      setQueuedDraftsVersion((v) => v + 1);
+    },
+    [annotationStorageKey],
+  );
+
+  const handleUpdateQueuedDraft = useCallback(
+    (draftId: string, content: string) => {
+      if (!annotationStorageKey) return;
+      const existing = loadQueuedDrafts(annotationStorageKey);
+      const next = existing.map((d) => (d.id === draftId ? { ...d, content } : d));
+      saveQueuedDrafts(annotationStorageKey, next);
       setQueuedDraftsVersion((v) => v + 1);
     },
     [annotationStorageKey],
@@ -1188,10 +1225,9 @@ export function ArtifactContentView({
   const handleRemoveQueuedDraft = useCallback(
     (draftId: string) => {
       if (!annotationStorageKey) return;
-      const existing = queuedDraftsByAttachment.get(annotationStorageKey) ?? [];
+      const existing = loadQueuedDrafts(annotationStorageKey);
       const next = existing.filter((d) => d.id !== draftId);
-      if (next.length === 0) queuedDraftsByAttachment.delete(annotationStorageKey);
-      else queuedDraftsByAttachment.set(annotationStorageKey, next);
+      saveQueuedDrafts(annotationStorageKey, next);
       setQueuedDraftsVersion((v) => v + 1);
     },
     [annotationStorageKey],
@@ -1199,42 +1235,171 @@ export function ArtifactContentView({
 
   const handleClearQueuedDrafts = useCallback(() => {
     if (!annotationStorageKey) return;
-    queuedDraftsByAttachment.delete(annotationStorageKey);
+    saveQueuedDrafts(annotationStorageKey, []);
     setQueuedDraftsVersion((v) => v + 1);
   }, [annotationStorageKey]);
 
-  const { annotatedLines, draftLines, annotatedRows, draftRows } = useMemo(() => {
+  const {
+    annotatedLines,
+    draftLines,
+    annotatedRows,
+    draftRows,
+    htmlPins,
+    imagePins,
+    pdfPageStats,
+    pdfQuoteTargetsByPage,
+    markdownQuoteTargets,
+    mediaTimestampChips,
+  } = useMemo(() => {
     const aLines = new Set<number>();
     const dLines = new Set<number>();
     const aRows = new Set<number>();
     const dRows = new Set<number>();
-    for (const anchor of postedAnchors) {
+    const hPins: HtmlRegionPin[] = [];
+    const iPins: ImagePin[] = [];
+    const pStats = new Map<number, PdfPageAnnotationStats>();
+    const pQuotes = new Map<number, PersistentQuoteTarget[]>();
+    const mdQuotes: PersistentQuoteTarget[] = [];
+    const mediaChips: Array<{ id: string; anchor: Extract<AttachmentAnnotationAnchor, { kind: "media-timestamp" }>; variant: "posted" | "draft"; label: string }> = [];
+
+    let htmlIdx = 1;
+    let imgIdx = 1;
+
+    const bumpPdfStat = (page: number, variant: "posted" | "draft") => {
+      const cur = pStats.get(page) ?? { posted: 0, draft: 0 };
+      if (variant === "posted") cur.posted += 1;
+      else cur.draft += 1;
+      pStats.set(page, cur);
+    };
+
+    for (const item of postedItems) {
+      const anchor = item.attachment_annotation?.anchor;
+      if (!anchor) continue;
       if (anchor.kind === "lines") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
       } else if (anchor.kind === "csv-rows") {
         for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
+      } else if (anchor.kind === "html-region") {
+        hPins.push({ id: `posted-${item.id}`, anchor, variant: "posted", index: htmlIdx++, title: item.content });
+      } else if (anchor.kind === "image-region") {
+        iPins.push({ id: `posted-${item.id}`, anchor, variant: "posted", index: imgIdx++, title: item.content });
+      } else if (anchor.kind === "pdf-page") {
+        bumpPdfStat(anchor.page, "posted");
+        if (anchor.quote?.trim()) {
+          const list = pQuotes.get(anchor.page) ?? [];
+          list.push({ id: `posted-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+          pQuotes.set(anchor.page, list);
+        }
+      } else if (anchor.kind === "md-section") {
+        if (anchor.quote?.trim()) {
+          mdQuotes.push({ id: `posted-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+        }
+      } else if (anchor.kind === "media-timestamp") {
+        mediaChips.push({
+          id: `posted-${item.id}`,
+          anchor,
+          variant: "posted",
+          label: formatMediaTimestamp(anchor.time_sec),
+        });
       }
     }
+
     for (const item of queuedDrafts) {
-      if (item.anchor.kind === "lines") {
-        for (let n = item.anchor.start; n <= Math.min(item.anchor.end, item.anchor.start + 200); n += 1) dLines.add(n);
-      } else if (item.anchor.kind === "csv-rows") {
-        for (let n = item.anchor.start; n <= Math.min(item.anchor.end, item.anchor.start + 200); n += 1) dRows.add(n);
+      const anchor = item.anchor;
+      if (anchor.kind === "lines") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) dLines.add(n);
+      } else if (anchor.kind === "csv-rows") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) dRows.add(n);
+      } else if (anchor.kind === "html-region") {
+        hPins.push({ id: `draft-${item.id}`, anchor, variant: "draft", index: htmlIdx++, title: item.content });
+      } else if (anchor.kind === "image-region") {
+        iPins.push({ id: `draft-${item.id}`, anchor, variant: "draft", index: imgIdx++, title: item.content });
+      } else if (anchor.kind === "pdf-page") {
+        bumpPdfStat(anchor.page, "draft");
+        if (anchor.quote?.trim()) {
+          const list = pQuotes.get(anchor.page) ?? [];
+          list.push({ id: `draft-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "draft" });
+          pQuotes.set(anchor.page, list);
+        }
+      } else if (anchor.kind === "md-section") {
+        if (anchor.quote?.trim()) {
+          mdQuotes.push({ id: `draft-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "draft" });
+        }
+      } else if (anchor.kind === "media-timestamp") {
+        mediaChips.push({
+          id: `draft-${item.id}`,
+          anchor,
+          variant: "draft",
+          label: formatMediaTimestamp(anchor.time_sec),
+        });
       }
     }
-    return { annotatedLines: aLines, draftLines: dLines, annotatedRows: aRows, draftRows: dRows };
-  }, [postedAnchors, queuedDrafts]);
+
+    // Fallback: if postedAnchors arrived before postedItems synced, preserve line/row dots.
+    if (postedItems.length === 0 && postedAnchors.length > 0) {
+      for (const anchor of postedAnchors) {
+        if (anchor.kind === "lines") {
+          for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
+        } else if (anchor.kind === "csv-rows") {
+          for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
+        }
+      }
+    }
+
+    return {
+      annotatedLines: aLines,
+      draftLines: dLines,
+      annotatedRows: aRows,
+      draftRows: dRows,
+      htmlPins: hPins,
+      imagePins: iPins,
+      pdfPageStats: pStats,
+      pdfQuoteTargetsByPage: pQuotes,
+      markdownQuoteTargets: mdQuotes,
+      mediaTimestampChips: mediaChips,
+    };
+  }, [postedItems, postedAnchors, queuedDrafts]);
 
   const openDraftAnchor = useCallback(
     (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
       setSelectionPill(null);
+      setInspectTarget(null);
       setDraftAnchor(anchor);
       setDraftAnchorRect(rect);
       setHtmlSelectingRegion(false);
+      setImageSelectingRegion(false);
       setActionError(null);
     },
     [],
   );
+
+  const openInspectSpot = useCallback(
+    (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect) => {
+      setSelectionPill(null);
+      setDraftAnchor(null);
+      setDraftAnchorRect(null);
+      setInspectTarget({ anchor, rect });
+    },
+    [],
+  );
+
+  // Persistent clickable highlights on quoted Markdown passages.
+  useEffect(() => {
+    if (effectiveKind !== "markdown" || viewMode !== "rich" || state.status !== "text") return;
+    if (markdownQuoteTargets.length === 0) return;
+    const mdRoot = bodyRef.current?.querySelector<HTMLElement>('[data-anchor-md-root="true"]') ?? null;
+    if (!mdRoot) return;
+    return applyPersistentTextHighlights(mdRoot, markdownQuoteTargets, (anchor, r) => {
+      openInspectSpot(anchor, {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      });
+    });
+  }, [effectiveKind, viewMode, state, markdownQuoteTargets, openInspectSpot]);
 
   const rectFromSelection = useCallback((sel: Selection | null): AnchorScreenRect | null => {
     if (!sel || sel.rangeCount === 0) return null;
@@ -1252,7 +1417,9 @@ export function ArtifactContentView({
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return null;
     let captured: AttachmentAnnotationAnchor | null = null;
-    if (effectiveKind === "csv" && viewMode === "rich") {
+    if (effectiveKind === "pdf") {
+      captured = capturePdfPageAnchor(bodyRef.current, sel);
+    } else if (effectiveKind === "csv" && viewMode === "rich") {
       captured = captureCsvRowAnchor(bodyRef.current, sel);
     } else if (effectiveKind === "markdown" && viewMode === "rich") {
       captured = captureMarkdownSectionAnchor(bodyRef.current, sel, effectiveFileName);
@@ -1263,9 +1430,18 @@ export function ArtifactContentView({
     return { anchor: captured, rect: rectFromSelection(sel) };
   }, [effectiveKind, viewMode, effectiveFileName, rectFromSelection]);
 
-  // Floating inline "Annotate" pill beside selected Markdown / Code / CSV text (Raft-style).
+  // Floating inline "Annotate" pill beside selected Markdown / Code / CSV / PDF text (Raft-style).
   useEffect(() => {
-    if (!canWrite || !annotationTarget || isMobile || effectiveKind === "html" || effectiveKind === "audio" || effectiveKind === "video") {
+    if (
+      !canWrite ||
+      !annotationTarget ||
+      isMobile ||
+      effectiveKind === "html" ||
+      effectiveKind === "image" ||
+      (effectiveKind === "svg" && viewMode === "rich") ||
+      effectiveKind === "audio" ||
+      effectiveKind === "video"
+    ) {
       setSelectionPill(null);
       return;
     }
@@ -1397,6 +1573,29 @@ export function ArtifactContentView({
         }, 3500);
         return;
       }
+      if (anchor.kind === "image-region") {
+        if (effectiveKind === "svg" && viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        setImageSelectingRegion(false);
+        setHighlightedImageRegion(anchor);
+        if (imageHighlightTimerRef.current) clearTimeout(imageHighlightTimerRef.current);
+        imageHighlightTimerRef.current = setTimeout(() => {
+          setHighlightedImageRegion(null);
+          imageHighlightTimerRef.current = null;
+        }, 3500);
+        return;
+      }
+      if (anchor.kind === "pdf-page") {
+        const root = bodyRef.current;
+        if (!root) return;
+        const pageEl = root.querySelector<HTMLElement>(`[data-pdf-page="${anchor.page}"]`);
+        if (pageEl) flashAnchorElements([pageEl]);
+        return;
+      }
       if (anchor.kind === "media-timestamp") {
         const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
         pendingMediaSeekRef.current = anchor.time_sec;
@@ -1465,6 +1664,11 @@ export function ArtifactContentView({
       effectiveKind === "html" &&
       viewMode === "rich" &&
       (state.status === "html_url" || state.status === "html_srcdoc"),
+  );
+  const showImageRegionAnnotateBtn = Boolean(
+    canWrite &&
+      annotationTarget &&
+      (state.status === "image" || (state.status === "svg" && viewMode === "rich")),
   );
   const showMediaAnnotateBtn = Boolean(
     canWrite && annotationTarget && (state.status === "audio" || state.status === "video"),
@@ -1623,6 +1827,20 @@ export function ArtifactContentView({
               aria-pressed={htmlSelectingRegion}
               aria-label={htmlSelectingRegion ? (zh ? "取消框选" : "Cancel region select") : (zh ? "框选批注" : "Annotate region")}
               title={htmlSelectingRegion ? (zh ? "取消框选 (Esc)" : "Cancel region select (Esc)") : (zh ? "框选页面区域添加批注" : "Drag a region to annotate")}
+            >
+              <Crosshair size={14} strokeWidth={1.9} />
+            </button>
+          )}
+
+          {showImageRegionAnnotateBtn && (
+            <button
+              type="button"
+              className={`artifact-icon-btn${imageSelectingRegion ? " is-active" : ""}`}
+              data-testid="artifact-image-annotate-btn"
+              onClick={() => setImageSelectingRegion(prev => !prev)}
+              aria-pressed={imageSelectingRegion}
+              aria-label={imageSelectingRegion ? (zh ? "取消图片标注" : "Cancel image annotate") : (zh ? "图片打点或框选批注" : "Pin or box image region")}
+              title={imageSelectingRegion ? (zh ? "取消图片标注 (Esc)" : "Cancel image annotate (Esc)") : (zh ? "在图片上打点或框选区域添加批注" : "Click to pin or drag a region on the image")}
             >
               <Crosshair size={14} strokeWidth={1.9} />
             </button>
@@ -1970,14 +2188,35 @@ export function ArtifactContentView({
                 fileName={effectiveFileName}
                 active={viewMode === "rich"}
                 zh={zh}
+                describeRegionRef={htmlDescribeRegionRef}
               />
               {viewMode === "rich" && annotationTarget && (
                 <HtmlRegionOverlay
                   selecting={htmlSelectingRegion}
                   highlightedRegion={draftAnchor?.kind === "html-region" ? draftAnchor : highlightedHtmlRegion}
+                  pins={htmlPins}
                   zh={zh}
                   onCancelSelect={() => setHtmlSelectingRegion(false)}
-                  onRegionSelected={(anchor, rect) => openDraftAnchor(anchor, rect)}
+                  onRegionSelected={(anchor, rect) => {
+                    openDraftAnchor(anchor, rect);
+                    const describe = htmlDescribeRegionRef.current;
+                    if (describe) {
+                      void describe(anchor.x, anchor.y, anchor.w, anchor.h).then(quote => {
+                        if (!quote) return;
+                        setDraftAnchor(prev =>
+                          prev &&
+                          prev.kind === "html-region" &&
+                          prev.x === anchor.x &&
+                          prev.y === anchor.y &&
+                          prev.w === anchor.w &&
+                          prev.h === anchor.h
+                            ? { ...prev, quote }
+                            : prev,
+                        );
+                      });
+                    }
+                  }}
+                  onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
                 />
               )}
             </div>
@@ -2032,8 +2271,15 @@ export function ArtifactContentView({
               alt={effectiveFileName}
               zoom={imageZoom}
               checkerboard={checkerboard}
+              zh={zh}
+              selectingRegion={Boolean(annotationTarget && imageSelectingRegion)}
+              highlightedRegion={draftAnchor?.kind === "image-region" ? draftAnchor : highlightedImageRegion}
+              pins={annotationTarget ? imagePins : []}
               onZoomChange={setImageZoom}
               onNaturalSize={setImageNaturalSize}
+              onCancelSelect={() => setImageSelectingRegion(false)}
+              onRegionSelected={(anchor, rect) => openDraftAnchor(anchor, rect)}
+              onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
             />
           ) : (
             <CodeLinesTable
@@ -2042,9 +2288,15 @@ export function ArtifactContentView({
               fileName={effectiveFileName}
               wordWrap={wordWrap}
               matchedLines={findMatches}
+              annotatedLines={annotatedLines}
+              draftLines={draftLines}
               onSelectLine={
                 canWrite && annotationTarget
-                  ? (lineNum, lineText, rect) =>
+                  ? (lineNum, lineText, rect) => {
+                      if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                        openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                        return;
+                      }
                       openDraftAnchor(
                         {
                           kind: "lines",
@@ -2053,7 +2305,8 @@ export function ArtifactContentView({
                           ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
                         },
                         rect,
-                      )
+                      );
+                    }
                   : undefined
               }
             />
@@ -2064,8 +2317,15 @@ export function ArtifactContentView({
             alt={effectiveFileName}
             zoom={imageZoom}
             checkerboard={checkerboard}
+            zh={zh}
+            selectingRegion={Boolean(annotationTarget && imageSelectingRegion)}
+            highlightedRegion={draftAnchor?.kind === "image-region" ? draftAnchor : highlightedImageRegion}
+            pins={annotationTarget ? imagePins : []}
             onZoomChange={setImageZoom}
             onNaturalSize={setImageNaturalSize}
+            onCancelSelect={() => setImageSelectingRegion(false)}
+            onRegionSelected={(anchor, rect) => openDraftAnchor(anchor, rect)}
+            onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
           />
         ) : state.status === "pdf" ? (
           <Suspense
@@ -2076,7 +2336,17 @@ export function ArtifactContentView({
               </div>
             }
           >
-            <PdfArtifactView data={state.data} fileName={effectiveFileName} zh={zh} />
+            <PdfArtifactView
+              data={state.data}
+              fileName={effectiveFileName}
+              zh={zh}
+              canAnnotate={Boolean(canWrite && annotationTarget)}
+              pageStats={annotationTarget ? pdfPageStats : undefined}
+              quoteTargetsByPage={annotationTarget ? pdfQuoteTargetsByPage : undefined}
+              onAnnotatePage={(page, rect) => openDraftAnchor({ kind: "pdf-page", page }, rect)}
+              onInspectPage={(page, rect) => openInspectSpot({ kind: "pdf-page", page }, rect)}
+              onInspectQuote={(anchor, rect) => openInspectSpot(anchor, rect)}
+            />
           </Suspense>
         ) : state.status === "excel" ? (
           <Suspense
@@ -2109,20 +2379,44 @@ export function ArtifactContentView({
                 onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
                 onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
               />
-              {showMediaAnnotateBtn && (
+              {(showMediaAnnotateBtn || mediaTimestampChips.length > 0) && (
                 <div className="artifact-media-annotate-bar">
-                  <button
-                    type="button"
-                    className="artifact-media-annotate-pill"
-                    data-testid="artifact-media-annotate-btn"
-                    onClick={handleAnnotateMediaTimestamp}
-                    title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
-                  >
-                    <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
-                    <span>
-                      {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
-                    </span>
-                  </button>
+                  {showMediaAnnotateBtn && (
+                    <button
+                      type="button"
+                      className="artifact-media-annotate-pill"
+                      data-testid="artifact-media-annotate-btn"
+                      onClick={handleAnnotateMediaTimestamp}
+                      title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+                    >
+                      <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
+                      <span>
+                        {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+                      </span>
+                    </button>
+                  )}
+                  {mediaTimestampChips.map(chip => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      className={`artifact-media-pin-chip artifact-media-pin-chip--${chip.variant}`}
+                      data-testid={`artifact-media-pin-${chip.variant}`}
+                      onClick={e => {
+                        executeAnchorJump(chip.anchor);
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openInspectSpot(chip.anchor, {
+                          left: r.left,
+                          top: r.top,
+                          right: r.right,
+                          bottom: r.bottom,
+                          width: r.width,
+                          height: r.height,
+                        });
+                      }}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -2145,20 +2439,44 @@ export function ArtifactContentView({
               onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
               onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
             />
-            {showMediaAnnotateBtn && (
+            {(showMediaAnnotateBtn || mediaTimestampChips.length > 0) && (
               <div className="artifact-media-annotate-bar">
-                <button
-                  type="button"
-                  className="artifact-media-annotate-pill"
-                  data-testid="artifact-media-annotate-btn"
-                  onClick={handleAnnotateMediaTimestamp}
-                  title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
-                >
-                  <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
-                  <span>
-                    {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
-                  </span>
-                </button>
+                {showMediaAnnotateBtn && (
+                  <button
+                    type="button"
+                    className="artifact-media-annotate-pill"
+                    data-testid="artifact-media-annotate-btn"
+                    onClick={handleAnnotateMediaTimestamp}
+                    title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+                  >
+                    <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
+                    <span>
+                      {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+                    </span>
+                  </button>
+                )}
+                {mediaTimestampChips.map(chip => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    className={`artifact-media-pin-chip artifact-media-pin-chip--${chip.variant}`}
+                    data-testid={`artifact-media-pin-${chip.variant}`}
+                    onClick={e => {
+                      executeAnchorJump(chip.anchor);
+                      const r = e.currentTarget.getBoundingClientRect();
+                      openInspectSpot(chip.anchor, {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                        width: r.width,
+                        height: r.height,
+                      });
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -2213,9 +2531,15 @@ export function ArtifactContentView({
                         .filter(Boolean)
                         .join(" ")}
                       onClick={
-                        canWrite && annotationTarget
+                        annotationTarget
                           ? (e) => {
                               const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                              const rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+                              if (annotatedRows.has(row.rowNum) || draftRows.has(row.rowNum)) {
+                                openInspectSpot({ kind: "csv-rows", start: row.rowNum, end: row.rowNum }, rect);
+                                return;
+                              }
+                              if (!canWrite) return;
                               openDraftAnchor(
                                 {
                                   kind: "csv-rows",
@@ -2225,7 +2549,7 @@ export function ArtifactContentView({
                                     ? { quote: row.cells.join(" | ").trim().slice(0, 200) }
                                     : {}),
                                 },
-                                { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+                                rect,
                               );
                             }
                           : undefined
@@ -2259,8 +2583,13 @@ export function ArtifactContentView({
             annotatedLines={annotatedLines}
             draftLines={draftLines}
             onSelectLine={
-              canWrite && annotationTarget
-                ? (lineNum, lineText, rect) =>
+              annotationTarget
+                ? (lineNum, lineText, rect) => {
+                    if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                      openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                      return;
+                    }
+                    if (!canWrite) return;
                     openDraftAnchor(
                       {
                         kind: "lines",
@@ -2269,7 +2598,8 @@ export function ArtifactContentView({
                         ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
                       },
                       rect,
-                    )
+                    );
+                  }
                 : undefined
             }
           />
@@ -2311,18 +2641,23 @@ export function ArtifactContentView({
           expanded={annotationsOpen}
           draftAnchor={draftAnchor}
           draftAnchorRect={draftAnchorRect}
+          inspectTarget={inspectTarget}
           boundaryRef={shellRef}
           headingOrder={markdownHeadingOrder}
           queuedDrafts={queuedDrafts}
           onQueueDraft={handleQueueDraft}
+          onUpdateQueuedDraft={handleUpdateQueuedDraft}
           onRemoveQueuedDraft={handleRemoveQueuedDraft}
           onClearQueuedDrafts={handleClearQueuedDrafts}
           onCountChange={setAnnotationCount}
           onPostedAnchorsChange={setPostedAnchors}
+          onPostedItemsChange={setPostedItems}
           onClearDraftAnchor={() => {
             setDraftAnchor(null);
             setDraftAnchorRect(null);
           }}
+          onCloseInspect={() => setInspectTarget(null)}
+          onAddNoteAtAnchor={(anchor, rect) => openDraftAnchor(anchor, rect)}
           onJumpToAnchor={executeAnchorJump}
           onOpenHostThread={artifactWorkspace ? artifactWorkspace.openHostThread : undefined}
         />

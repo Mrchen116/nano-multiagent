@@ -124,7 +124,7 @@ export const MAX_REPLY_QUOTED_TEXT_LENGTH = 1200;
 export const MAX_ANNOTATION_QUOTE_LENGTH = 400;
 export const MAX_ANNOTATION_JSON_BYTES = 4096;
 
-/** Closed 5-kind structured anchor location inside a chat attachment. */
+/** Closed 7-kind structured anchor location inside a chat attachment. */
 export type AttachmentAnnotationAnchor =
   | { kind: 'lines'; start: number; end: number; quote?: string }
   | { kind: 'md-section'; heading_id: string; heading_title: string; quote?: string }
@@ -139,6 +139,15 @@ export type AttachmentAnnotationAnchor =
       viewport_height: number;
       quote?: string;
     }
+  | {
+      kind: 'image-region';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      quote?: string;
+    }
+  | { kind: 'pdf-page'; page: number; quote?: string }
   | { kind: 'media-timestamp'; time_sec: number };
 
 /** Client payload referencing an attachment on a message in the current conversation. */
@@ -177,6 +186,16 @@ export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotati
       return anchor.start === anchor.end ? `Row ${anchor.start}` : `Rows ${anchor.start}–${anchor.end}`;
     case 'html-region':
       return `Region (${Math.round(anchor.x)}, ${Math.round(anchor.y)}, ${Math.round(anchor.w)}×${Math.round(anchor.h)})`;
+    case 'image-region': {
+      const px = Math.round(anchor.x * 100);
+      const py = Math.round(anchor.y * 100);
+      if (anchor.w > 0 && anchor.h > 0) {
+        return `Image region (${px}%, ${py}%, ${Math.round(anchor.w * 100)}%×${Math.round(anchor.h * 100)}%)`;
+      }
+      return `Image pin (${px}%, ${py}%)`;
+    }
+    case 'pdf-page':
+      return `p.${anchor.page}`;
     case 'media-timestamp':
       return formatMediaTimestamp(anchor.time_sec);
   }

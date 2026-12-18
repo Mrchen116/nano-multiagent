@@ -851,6 +851,26 @@ export class Messaging {
           ...(quote ? { quote } : {}),
         };
       }
+      case 'image-region': {
+        const nums = [raw.x, raw.y, raw.w, raw.h];
+        if (!nums.every(n => typeof n === 'number' && Number.isFinite(n)) || raw.x < 0 || raw.x > 1 || raw.y < 0 || raw.y > 1 || raw.w < 0 || raw.w > 1 || raw.h < 0 || raw.h > 1) {
+          fail(422, 'invalid image-region anchor');
+        }
+        const round4 = (n: number) => Math.max(0, Math.min(1, Math.round(n * 10_000) / 10_000));
+        const x = round4(raw.x);
+        const y = round4(raw.y);
+        const w = round4(Math.min(raw.w, 1 - x));
+        const h = round4(Math.min(raw.h, 1 - y));
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'image-region', x, y, w, h, ...(quote ? { quote } : {}) };
+      }
+      case 'pdf-page': {
+        if (!Number.isInteger(raw.page) || raw.page < 1 || raw.page > 100_000) {
+          fail(422, 'invalid pdf-page anchor');
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'pdf-page', page: raw.page, ...(quote ? { quote } : {}) };
+      }
       case 'media-timestamp': {
         if (typeof raw.time_sec !== 'number' || !Number.isFinite(raw.time_sec) || raw.time_sec < 0 || raw.time_sec > 864_000) {
           fail(422, 'invalid media-timestamp anchor');

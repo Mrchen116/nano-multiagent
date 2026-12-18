@@ -113,6 +113,19 @@ const attachmentAnnotationAnchor = z.discriminatedUnion('kind', [
     viewport_height: number.positive().max(100000),
     quote: string.max(400).optional(),
   }),
+  z.object({
+    kind: z.literal('image-region'),
+    x: number.min(0).max(1),
+    y: number.min(0).max(1),
+    w: number.min(0).max(1),
+    h: number.min(0).max(1),
+    quote: string.max(400).optional(),
+  }),
+  z.object({
+    kind: z.literal('pdf-page'),
+    page: z.int().min(1).max(100000),
+    quote: string.max(400).optional(),
+  }),
   z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
 ]);
 const attachmentAnnotationInput = z.object({
