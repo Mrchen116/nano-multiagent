@@ -66,12 +66,16 @@ function isInExcludedSelectionRegion(node: Node | null): boolean {
 }
 
 function selectionRect(range: Range): DOMRect | null {
-  const rect = range.getBoundingClientRect();
-  if (rect && (rect.width > 0 || rect.height > 0)) return rect;
-  const rects = range.getClientRects();
-  if (rects.length > 0) {
-    const first = rects[0];
-    if (first && (first.width > 0 || first.height > 0)) return first;
+  if (typeof range.getBoundingClientRect === "function") {
+    const rect = range.getBoundingClientRect();
+    if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+  }
+  if (typeof range.getClientRects === "function") {
+    const rects = range.getClientRects();
+    if (rects.length > 0) {
+      const first = rects[0];
+      if (first && (first.width > 0 || first.height > 0)) return first;
+    }
   }
   return null;
 }
@@ -109,7 +113,11 @@ export function resolveSingleMessageSelection(
     return null;
   }
 
-  const messageId = startBody.dataset.messageId?.trim();
+  const messageId = (
+    startBody.dataset.selectableMessageId
+    ?? startBody.dataset.messageId
+    ?? startBody.closest<HTMLElement>("[data-message-id]")?.dataset.messageId
+  )?.trim();
   if (!messageId) return null;
 
   const text = normalizeSelectedQuoteText(selection.toString());

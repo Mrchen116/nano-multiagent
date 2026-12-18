@@ -21,8 +21,8 @@
 
 | 场景/端 | 判断 | 测试 | 理由 |
 |---|---|---|---|
-| `people/Web` | `retained` | `src/IM/frontend/src/features/people/people-directory-page.test.tsx` | 本变更仅在 `packages/product-contracts/src/im-chat-http.ts` 为聊天消息与附件批注新增向后兼容字段及只读批注查询端点，不涉及联系人目录与个人主页接口或交互。 |
-| `people/iOS` | `retained` | `src/IM/ios/UITests/LocalFirstLaunchUITests.swift` | 已通过 `generate-client-contracts.ts` 自动同步 `GeneratedContracts.swift` 与 `NativeHTTPValidation.js`；新增字段均可选且向后兼容，不改变 iOS People/通讯录契约与既有行为。 |
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | 本变更仅在 `packages/product-contracts/src/im-chat-http.ts` 为聊天消息与附件批注新增向后兼容字段及只读批注查询端点，不涉及联系人目录与个人主页接口或交互。 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 已通过 `generate-client-contracts.ts` 自动同步 `GeneratedContracts.swift` 与 `NativeHTTPValidation.js`；新增字段均可选且向后兼容，不改变 iOS People/通讯录契约与既有行为。 |
 
 ## 审查发现与闭环记录
 

@@ -3495,7 +3495,7 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
         data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
           (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
         data-message-selectable={canReplyMessage(message) ? "true" : undefined}
-        data-message-id={message.id}
+        data-selectable-message-id={message.id}
         className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
       >
         {visibleText && (
