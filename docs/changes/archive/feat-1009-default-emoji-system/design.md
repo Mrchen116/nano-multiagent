@@ -30,10 +30,10 @@
   - `inbox.ts`：`parts()` 对纯贴纸仅产出单分片 `[[{ type: 'sticker', pack_id, sticker_id, label, meaning }]]`（**不产出空文本分片**，保证 `parts.length === 1` 不破坏 L1368 `recordQueryRead` 已读推进）；`architectureHandoff`（L1315）保留贴纸可读摘要；
   - `global-agent.ts`：`formatDelegatedThreadMessage`（L3188）与引用投影支持贴纸与内联小表情说明；
   - `tool-references.ts`：`projectMessageRecord` 保留 `content` 中的 sticker 结构化分片与消息内小表情语义列表，不在顶层重复第二份贴纸语义；
-  - `personal-assistant.ts`：明确封闭白名单 12 枚官方贴纸不视为无效空消息，在观察/审核中携带其规范名称与语义。
+  - `personal-assistant.ts`：明确封闭白名单 24 枚官方贴纸不视为无效空消息，在观察/审核中携带其规范名称与语义。
   - **严格禁发**：不修改 `send_message`、`thread_reply`、`send_user_message` schema，不新增任何 Agent 贴纸/表情发送能力。
 - **Web 前端（兼 macOS / Windows Desktop 共享主界面，`src/IM/frontend/src/`）**：
-  - 新增 `features/chat/emoji/`：`emoji-art.tsx`（36 枚 Crewden 风格矢量小表情 + 12 枚 Crewden 团子大贴纸 SVG 渲染与元数据绑定）、`emoji-picker.tsx`（含搜索、最近使用、双页签与窄屏自适应）、`emoji-recent-store.ts`（按账号持久化最近使用）、`inline-emoji-text.tsx`（真人消息内联渲染与 1–3 枚纯小表情放大）、`composer-emoji.ts`（光标插入与原子退格）；
+  - 新增 `features/chat/emoji/`：`emoji-art.tsx`（64 枚 Crewden 风格矢量小表情 + 24 枚 Crewden 团子大贴纸 SVG 渲染与元数据绑定）、`emoji-picker.tsx`（含搜索、最近使用、双页签与窄屏自适应）、`emoji-recent-store.ts`（按账号持久化最近使用）、`inline-emoji-text.tsx`（真人消息内联渲染与 1–3 枚纯小表情放大）、`composer-emoji.ts`（光标插入与原子退格）；
   - 更新 `features/chat/components/chat-composer.tsx`、`composer-controls.tsx`、`composer-draft-store.ts`、`message-pane.tsx`、`thread-column.tsx`、`optimistic-send-bubble.tsx`、`send-attempt-store.ts`、`conversation-preview.ts`、`message-content-policy.ts`，以及 `features/chat/optimistic-send-store.ts`、`chat-api.ts`、`chat-types.ts`、`styles/global.css`、`i18n/` 中英文资源。
 - **iOS 原生客户端（`src/IM/ios/NanoIM/`）**：
   - 新增 `Features/Chat/DefaultEmojiCatalog.swift`、`Features/Chat/EmojiPickerSheet.swift` 及 `Assets.xcassets/DefaultEmojis/`（同源 3x 高清 PNG + `default-emoji-catalog.dataset`）；
@@ -65,7 +65,7 @@
 
 ```mermaid
 flowchart LR
-  Catalog["@nano/product-contracts/default-emojis\n(36 内联小表情 + 12 Crewden 团子贴纸\n单一权威目录 & 解析/语义投影)"]
+  Catalog["@nano/product-contracts/default-emojis\n(64 内联小表情 + 24 Crewden 团子贴纸\n单一权威目录 & 解析/语义投影)"]
   Gen["scripts/generate-default-emoji-assets.mjs\n(SVG -> iOS 3x PNG + shared JSON + --check)"]
   Web["Web / Desktop 共享前端\n(EmojiPicker + 内联 SVG + 无框大贴纸\n+ 整条复制保真 + 最近使用)"]
   iOS["iOS 原生客户端\n(EmojiPickerSheet + Assets PNG\n+ SwiftUI Text/Image + v14 SQLite)"]
@@ -82,7 +82,7 @@ flowchart LR
 ```
 
 - **Before**：IM 缺少默认商业表情包体系；真人只能用各操作系统不一致的系统 Unicode Emoji；没有官方大贴纸与统一表情面板。
-- **After**：单一权威目录驱动 Web/Desktop、iOS、IM Server 与 PA 全栈；真人享受 36 枚内联小表情 + 12 枚 Crewden 团子大贴纸；服务端硬拦截非真人发贴纸；Agent 在全读取链路准确理解贴纸与小表情语义。
+- **After**：单一权威目录驱动 Web/Desktop、iOS、IM Server 与 PA 全栈；真人享受 64 枚内联小表情 + 24 枚 Crewden 团子大贴纸；服务端硬拦截非真人发贴纸；Agent 在全读取链路准确理解贴纸与小表情语义。
 
 ## 关键决策
 
@@ -91,7 +91,7 @@ flowchart LR
    - **拒绝备选**：把大贴纸伪装成普通图片上传（增加会话受保护媒体开销与离线失效）；或用魔术文本编码大贴纸（无法干净隔离 Agent 发送权限并污染引用/复制）。
 
 2. **中文 `[收到]` + 英文 `:roger:` 双通道解析并严格避开代码、链接与技术日志**
-   - **理由**：契合微信/飞书中文用户习惯与 Slack/Discord 英文用户习惯，同时彻底避开工程协作中常见的 `[OK]`、`[TODO]`、`[DONE]`、`[+1]` 等方括号日志标签。解析器跳过代码块、行内代码、Markdown 链接 `[label](url)`，且 `:shortcode:` 仅匹配封闭 36 枚白名单并校验边界避免误伤 URL 与时间格式。
+   - **理由**：契合微信/飞书中文用户习惯与 Slack/Discord 英文用户习惯，同时彻底避开工程协作中常见的 `[OK]`、`[TODO]`、`[DONE]`、`[+1]` 等方括号日志标签。解析器跳过代码块、行内代码、Markdown 链接 `[label](url)`，且 `:shortcode:` 仅匹配封闭 64 枚白名单并校验边界避免误伤 URL 与时间格式。
 
 3. **Web 纯矢量 SVG + 确定性脚本光栅化同源 3x PNG 至 iOS `Assets.xcassets`**
    - **理由**：由 `scripts/generate-default-emoji-assets.mjs` 从同一套 Crewden SVG 源渲染 72×72（小表情）与 384×384（大贴纸）高清 PNG 进 `src/IM/ios/NanoIM/Assets.xcassets/DefaultEmojis/`，并输出 `src/IM/shared/default-emoji-catalog.json` 及 `--check` 防漂移，实现像素级跨端一致、零第三方 SVG 运行时依赖与 100% 离线可用。
@@ -113,7 +113,7 @@ flowchart LR
 - 新增 `@nano/product-contracts/default-emojis`：
   - `DEFAULT_STICKER_PACK_ID = "crewden-buddies"`
   - `messageStickerSchema = z.object({ pack_id: z.string().min(1), sticker_id: z.string().min(1) })`
-  - 36 枚 `DefaultInlineEmoji`（`emotion` 18 枚 + `work` 18 枚）与 12 枚 `DefaultSticker`，均含 `id`、`label_zh`、`label_en`、`keywords`、`meaning_for_agent`（小表情另含 `token_zh`、`shortcode`、`category`）。
+  - 64 枚 `DefaultInlineEmoji`（`emotion` 36 枚 + `work` 28 枚）与 24 枚 `DefaultSticker`，均含 `id`、`label_zh`、`label_en`、`keywords`、`meaning_for_agent`（小表情另含 `token_zh`、`shortcode`、`category`）。
   - 纯函数：`findInlineEmojiById`、`findInlineEmojiByToken`、`findSticker`、`parseInlineEmojiSegments`、`isStandaloneInlineEmojiMessage`、`extractInlineEmojis`、`localizeInlineEmojiPreview`、`formatStickerPreview`、`formatStickerForAgent`、`formatInlineEmojiNoteForAgent`。
 - 更新 `packages/product-contracts/src/im-chat-http.ts`、`chat.ts`、`im-gateway-results.ts`、`index.ts`：
   - `message`、`reply_to`、`relayMessage`（`RelayInput['message']`）、`messagePreviewItem`（`available` 分支）新增 `sticker: messageStickerSchema.nullish()`；
@@ -181,7 +181,7 @@ sequenceDiagram
   2. `global` Agent 与 PA Inbox（`packages/personal-assistant/src/inbox.ts`：`parts()`、`recordQueryRead`、`architectureHandoff`）；
   3. 历史查询与检索（`apps/im-server/src/work.ts` + `packages/personal-assistant/src/tool-references.ts` `projectMessageRecord`）；
   4. 话题直交 Worker（`packages/personal-assistant/src/global-agent.ts`：`formatDelegatedThreadMessage` L3188 及引用投影）；
-  5. PA 入站快速判断与审核（`apps/im-server/src/personal-agent.ts` + `packages/personal-assistant/src/personal-assistant.ts`：封闭白名单 12 枚静态官方贴纸不含任意用户输入或注入载荷，不被误判为空消息，审核/观察上下文携带贴纸规范语义）。
+  5. PA 入站快速判断与审核（`apps/im-server/src/personal-agent.ts` + `packages/personal-assistant/src/personal-assistant.ts`：封闭白名单 24 枚静态官方贴纸不含任意用户输入或注入载荷，不被误判为空消息，审核/观察上下文携带贴纸规范语义）。
 - **Context Lifecycle**：
   - 不含贴纸与内置小表情的普通消息**零字节变更**，完全保持既有缓存前缀；
   - `inbox.ts:parts()` 对纯贴纸消息**抑制空文本分片**，只返回单分片 `[[{ type: 'sticker', pack_id, sticker_id, label, meaning }]]`，保证 `parts.length === 1`，使 `inbox.ts:1368` `recordQueryRead` 正常推进已读回执；
@@ -215,7 +215,7 @@ sequenceDiagram
 
 | 平台 | 处置方式 | 受影响范围与理由 | 下游验证投影 |
 |---|---|---|---|
-| `Web` | `native-sync` | `src/IM/frontend/src/**` 新增表情面板、36 枚内联小表情 SVG 与 12 枚 Crewden 团子大贴纸、整枚退格、无框贴纸气泡、乐观发送与刷新恢复、整条复制保真与本地化预览 | Vitest 组件/集成测试 + Vite 构建 + 隔离实栈 Chromium 端到端旅程、截图与录屏走查 |
+| `Web` | `native-sync` | `src/IM/frontend/src/**` 新增表情面板、64 枚内联小表情 SVG 与 24 枚 Crewden 团子大贴纸、整枚退格、无框贴纸气泡、乐观发送与刷新恢复、整条复制保真与本地化预览 | Vitest 组件/集成测试 + Vite 构建 + 隔离实栈 Chromium 端到端旅程、截图与录屏走查 |
 | `Desktop (macOS)` | `shared` | 主窗口 WebView 复用 `src/IM/frontend` 构建产物；`readHistoryText` 契约不变（服务端在 `read-history.ts` 投影贴纸可读文本），`apps/desktop` 无宿主原生代码改动 | 同 Web + `pnpm check:client-contracts` |
 | `Desktop (Windows)` | `shared` | 同上，主窗口 WebView 复用前端产物，`apps/desktop` 无宿主原生代码改动 | 同 Web + `pnpm check:client-contracts` |
 | `iOS` | `native-sync` | `src/IM/ios/NanoIM/**` 同步原生表情面板 `EmojiPickerSheet`、同源 3x PNG 资产集、轻量 SwiftUI 内联表情渲染/整枚退格、无框大贴纸、乐观发送、`v14` SQLite 本地持久与离线回看 | `./src/IM/ios/scripts/build.sh build` + iPhone 17 Pro 模拟器 `unit-test`（`NanoIMTests`）；若未做真机/模拟器交互操作走查则在 `review.md` 明确标注未验边界而不宣称 iOS 界面体验 pass |
@@ -240,7 +240,7 @@ sequenceDiagram
 
 ## 风险与回退
 
-- **风险 1：内联小表情分词误伤代码或技术括号标签**。缓解：封闭 36 枚白名单、英文仅认 `:shortcode:` 并验边界、跳过代码块/行内代码/Markdown 链接，单测覆盖日志、JSON、URL 与混合中英文边界。
+- **风险 1：内联小表情分词误伤代码或技术括号标签**。缓解：封闭 64 枚白名单、英文仅认 `:shortcode:` 并验边界、跳过代码块/行内代码/Markdown 链接，单测覆盖日志、JSON、URL 与混合中英文边界。
 - **风险 2：贴纸发送污染草稿或刷新恢复丢字段**。缓解：贴纸走独立发送入口不清空草稿、`optimistic-send-bubble.tsx` 对失败贴纸禁用 `onReedit`、`send-attempt-store.ts` 与 iOS `SendAttemptStore.swift` / `v14` 持久化 `sticker`。
 - **风险 3：跨端资产或契约漂移**。缓解：`scripts/generate-default-emoji-assets.mjs --check` + `pnpm check:client-contracts` + `pnpm inventory:contracts` + 前后端/iOS 目录一致性单测。
 - **回退**：`messages.sticker_json` 与 iOS `v14` 均为可空增量列，回滚本 PR 不破坏存量数据。

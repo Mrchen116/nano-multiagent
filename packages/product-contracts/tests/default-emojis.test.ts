@@ -22,17 +22,22 @@ import {
 } from '../src/index.js';
 
 describe('default-emojis catalog & parser', () => {
-  it('provides 36 unique inline emojis and 12 unique Crewden Buddy stickers', () => {
-    expect(DEFAULT_INLINE_EMOJIS).toHaveLength(36);
-    expect(DEFAULT_STICKERS).toHaveLength(12);
-    expect(new Set(DEFAULT_INLINE_EMOJIS.map(e => e.id)).size).toBe(36);
-    expect(new Set(DEFAULT_INLINE_EMOJIS.map(e => e.token_zh)).size).toBe(36);
-    expect(new Set(DEFAULT_INLINE_EMOJIS.map(e => e.shortcode)).size).toBe(36);
-    expect(new Set(DEFAULT_STICKERS.map(s => s.id)).size).toBe(12);
+  it('provides 64 unique inline emojis and 24 unique Crewden Buddy stickers', () => {
+    expect(DEFAULT_INLINE_EMOJIS).toHaveLength(64);
+    expect(DEFAULT_STICKERS).toHaveLength(24);
+    expect(new Set(DEFAULT_INLINE_EMOJIS.map(e => e.id)).size).toBe(64);
+    expect(new Set(DEFAULT_INLINE_EMOJIS.map(e => e.token_zh)).size).toBe(64);
+    expect(new Set(DEFAULT_INLINE_EMOJIS.map(e => e.shortcode)).size).toBe(64);
+    expect(new Set(DEFAULT_STICKERS.map(s => s.id)).size).toBe(24);
     for (const sticker of DEFAULT_STICKERS) {
       expect(sticker.pack_id).toBe(DEFAULT_STICKER_PACK_ID);
       expect(findSticker(sticker.pack_id, sticker.id)).toEqual(sticker);
     }
+    expect(findInlineEmojiByToken('[吃瓜]')?.id).toBe('watermelon');
+    expect(findInlineEmojiByToken(':cheers:')?.id).toBe('cheers');
+    expect(findInlineEmojiByToken('[发财]')?.id).toBe('fortune');
+    expect(findSticker(DEFAULT_STICKER_PACK_ID, 'overtime')?.label_zh).toBe('加班中');
+    expect(findSticker(DEFAULT_STICKER_PACK_ID, 'pro_respect')?.label_en).toBe('Total pro!');
   });
 
   it('parses Chinese bracket tokens and English shortcodes into identical canonical emojis', () => {

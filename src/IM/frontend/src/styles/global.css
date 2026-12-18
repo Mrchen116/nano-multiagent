@@ -7887,8 +7887,8 @@ a.chat-ref-card--available:hover {
   left: 0;
   bottom: calc(100% + 10px);
   z-index: 60;
-  width: min(368px, calc(100vw - 24px));
-  max-height: min(410px, 60vh);
+  width: min(404px, calc(100vw - 24px));
+  max-height: min(420px, 60vh);
   display: flex;
   flex-direction: column;
   border-radius: 16px;
@@ -7907,6 +7907,14 @@ a.chat-ref-card--available:hover {
   max-height: min(370px, 52vh);
   bottom: calc(100% + 8px);
   border-radius: 16px;
+}
+
+.chat-emoji-picker--mobile .chat-emoji-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.chat-emoji-picker--mobile .chat-sticker-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .chat-emoji-picker-search {
@@ -7993,7 +8001,7 @@ a.chat-ref-card--available:hover {
 
 .chat-emoji-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 4px;
 }
 
@@ -8024,7 +8032,7 @@ a.chat-ref-card--available:hover {
 
 .chat-sticker-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 

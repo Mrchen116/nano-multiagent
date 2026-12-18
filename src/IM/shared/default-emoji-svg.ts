@@ -1,6 +1,6 @@
 /**
- * Single visual source of truth for Crewden's 36 built-in inline emojis (viewBox 0 0 64 64)
- * and 12 Crewden Buddies official stickers (viewBox 0 0 160 160).
+ * Single visual source of truth for Crewden's 64 built-in inline emojis (viewBox 0 0 64 64)
+ * and 24 Crewden Buddies official stickers (viewBox 0 0 160 160).
  *
  * Visual language matches Crewden's "活泼亲和" brand (see `assistant-portrait.tsx`,
  * `portrait-palette.json`, and `showcase-illustrations.tsx`): soft pastel fills, warm
@@ -172,7 +172,156 @@ export const INLINE_EMOJI_SVG_INNER: Readonly<Record<string, string>> = {
     `<circle cx="41.5" cy="36" r="2.7" fill="#18171C"/>` +
     `<rect x="5" y="46" width="54" height="8" rx="4" fill="#FFF2C2" stroke="#18171C" stroke-width="2.4"/>`,
 
-  // ── Work & Collaboration (18) ─────────────────────────────────────────────
+  cry:
+    FACE_BASE() +
+    `<path d="M18 30v23c0 2 3 3 5 1V30Z" fill="#70C6FF" stroke="#18171C" stroke-width="1.8" stroke-linejoin="round"/>` +
+    `<path d="M41 30v23c0 2 3 3 5 1V30Z" fill="#70C6FF" stroke="#18171C" stroke-width="1.8" stroke-linejoin="round"/>` +
+    `<path d="M16 26l9 4-9 2" stroke="#18171C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+    `<path d="M48 26l-9 4 9 2" stroke="#18171C" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+    `<ellipse cx="32" cy="45" rx="6" ry="6.5" fill="#E85D75" stroke="#18171C" stroke-width="2.3"/>`,
+
+  happy_squint:
+    FACE_BASE('#FFE484') +
+    CHEEKS +
+    `<path d="M16 30c3-5.5 8-5.5 11 0" stroke="#18171C" stroke-width="3" stroke-linecap="round" fill="none"/>` +
+    `<path d="M37 30c3-5.5 8-5.5 11 0" stroke="#18171C" stroke-width="3" stroke-linecap="round" fill="none"/>` +
+    `<path d="M23 40c4 5.5 14 5.5 18 0" stroke="#18171C" stroke-width="2.8" stroke-linecap="round" fill="none"/>`,
+
+  wink:
+    FACE_BASE() +
+    CHEEKS +
+    `<circle cx="22.5" cy="28" r="3.2" fill="#18171C"/>` +
+    `<circle cx="23.5" cy="27" r="1.1" fill="#FFF"/>` +
+    `<path d="M37 28c2.5-4 7.5-4 10 0" stroke="#18171C" stroke-width="2.8" stroke-linecap="round" fill="none"/>` +
+    `<path d="M21 38c4 5.5 18 5.5 22 0" stroke="#18171C" stroke-width="2.6" stroke-linecap="round" fill="none"/>` +
+    `<path d="M33 41h9v5.5a4.5 4.5 0 0 1-9 0V41Z" fill="#F26A8D" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>`,
+
+  smug:
+    FACE_BASE() +
+    `<path d="M16 24l10 3" stroke="#18171C" stroke-width="2.4" stroke-linecap="round"/>` +
+    `<path d="M48 24l-10 3" stroke="#18171C" stroke-width="2.4" stroke-linecap="round"/>` +
+    `<ellipse cx="22" cy="31" rx="4.5" ry="3.2" fill="#FFFDF8" stroke="#18171C" stroke-width="2"/>` +
+    `<ellipse cx="42" cy="31" rx="4.5" ry="3.2" fill="#FFFDF8" stroke="#18171C" stroke-width="2"/>` +
+    `<circle cx="24" cy="31" r="2" fill="#18171C"/>` +
+    `<circle cx="44" cy="31" r="2" fill="#18171C"/>` +
+    `<path d="M24 43c6 3.5 14 2 18-3.5" stroke="#18171C" stroke-width="2.7" stroke-linecap="round" fill="none"/>`,
+
+  eyeroll:
+    FACE_BASE('#FFE599') +
+    `<circle cx="22.5" cy="29" r="5.5" fill="#FFFDF8" stroke="#18171C" stroke-width="2.2"/>` +
+    `<circle cx="41.5" cy="29" r="5.5" fill="#FFFDF8" stroke="#18171C" stroke-width="2.2"/>` +
+    `<circle cx="22.5" cy="25.5" r="2.2" fill="#18171C"/>` +
+    `<circle cx="41.5" cy="25.5" r="2.2" fill="#18171C"/>` +
+    `<path d="M24 44h16" stroke="#18171C" stroke-width="2.6" stroke-linecap="round"/>`,
+
+  blank:
+    FACE_BASE('#FCE7A2') +
+    `<circle cx="22.5" cy="29" r="3" fill="#18171C"/>` +
+    `<circle cx="41.5" cy="29" r="3" fill="#18171C"/>` +
+    `<path d="M24 43h16" stroke="#18171C" stroke-width="2.6" stroke-linecap="round"/>` +
+    `<circle cx="48" cy="14" r="2" fill="#9E9AB0"/>` +
+    `<circle cx="53" cy="14" r="2" fill="#9E9AB0"/>`,
+
+  petrified:
+    FACE_BASE('#D4D6DF') +
+    `<path d="M16 14v9M22 11v11M42 11v11M48 14v9" stroke="#6E7385" stroke-width="2.2" stroke-linecap="round"/>` +
+    `<circle cx="22.5" cy="32" r="4.8" fill="#F2F3F7" stroke="#18171C" stroke-width="2.1"/>` +
+    `<circle cx="41.5" cy="32" r="4.8" fill="#F2F3F7" stroke="#18171C" stroke-width="2.1"/>` +
+    `<circle cx="22.5" cy="32" r="1.5" fill="#18171C"/>` +
+    `<circle cx="41.5" cy="32" r="1.5" fill="#18171C"/>` +
+    `<path d="M25 46h14" stroke="#18171C" stroke-width="2.5" stroke-linecap="round"/>`,
+
+  angry:
+    FACE_BASE('#FF9A76') +
+    `<path d="M16 23l11 5" stroke="#18171C" stroke-width="2.8" stroke-linecap="round"/>` +
+    `<path d="M48 23l-11 5" stroke="#18171C" stroke-width="2.8" stroke-linecap="round"/>` +
+    `<circle cx="22.5" cy="32" r="3" fill="#18171C"/>` +
+    `<circle cx="41.5" cy="32" r="3" fill="#18171C"/>` +
+    `<path d="M22 46c4-5 16-5 20 0" stroke="#18171C" stroke-width="2.8" stroke-linecap="round" fill="none"/>` +
+    `<path d="M48 11l3 3-3 3M55 11l-3 3 3 3" stroke="#D93848" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+
+  shush:
+    FACE_BASE() +
+    CHEEKS +
+    `<circle cx="22.5" cy="27" r="3" fill="#18171C"/>` +
+    `<circle cx="41.5" cy="27" r="3" fill="#18171C"/>` +
+    `<circle cx="32" cy="40" r="2.8" fill="#E85D75" stroke="#18171C" stroke-width="2"/>` +
+    `<rect x="29" y="37" width="6" height="19" rx="3" fill="#FFD166" stroke="#18171C" stroke-width="2.3"/>`,
+
+  watermelon:
+    `<circle cx="32" cy="32" r="26" fill="#E8F8EE" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M11 35c3 13 13 19 21 19s18-6 21-19H11Z" fill="#52B788" stroke="#18171C" stroke-width="2.4" stroke-linejoin="round"/>` +
+    `<path d="M15 35c2.5 9.5 10 14 17 14s14.5-4.5 17-14H15Z" fill="#F26A8D" stroke="#18171C" stroke-width="2" stroke-linejoin="round"/>` +
+    `<circle cx="25" cy="40" r="1.7" fill="#18171C"/>` +
+    `<circle cx="32" cy="43" r="1.7" fill="#18171C"/>` +
+    `<circle cx="39" cy="40" r="1.7" fill="#18171C"/>` +
+    `<circle cx="24" cy="22" r="2.6" fill="#18171C"/>` +
+    `<circle cx="40" cy="22" r="2.6" fill="#18171C"/>`,
+
+  giggle:
+    FACE_BASE() +
+    CHEEKS +
+    `<path d="M17 27c2.5-4 7-4 9.5 0" stroke="#18171C" stroke-width="2.7" stroke-linecap="round" fill="none"/>` +
+    `<path d="M37.5 27c2.5-4 7-4 9.5 0" stroke="#18171C" stroke-width="2.7" stroke-linecap="round" fill="none"/>` +
+    `<path d="M22 40c0-4 4-6 10-6s10 2 10 6v6c0 4-4 7-10 7s-10-3-10-7v-6Z" fill="#FFD166" stroke="#18171C" stroke-width="2.3" stroke-linejoin="round"/>` +
+    `<path d="M27 36v7M32 35v8M37 36v7" stroke="#18171C" stroke-width="1.8" stroke-linecap="round"/>`,
+
+  heart_eyes:
+    FACE_BASE() +
+    CHEEKS +
+    `<path d="M22 33s-7-4.5-7-9c0-2.5 1.8-4 4-4 1.4 0 2.5.8 3 2 .5-1.2 1.6-2 3-2 2.2 0 4 1.5 4 4 0 4.5-7 9-7 9Z" fill="#F26A8D" stroke="#18171C" stroke-width="1.9" stroke-linejoin="round"/>` +
+    `<path d="M42 33s-7-4.5-7-9c0-2.5 1.8-4 4-4 1.4 0 2.5.8 3 2 .5-1.2 1.6-2 3-2 2.2 0 4 1.5 4 4 0 4.5-7 9-7 9Z" fill="#F26A8D" stroke="#18171C" stroke-width="1.9" stroke-linejoin="round"/>` +
+    `<path d="M23 41c4 6 14 6 18 0" stroke="#18171C" stroke-width="2.7" stroke-linecap="round" fill="none"/>`,
+
+  kiss:
+    FACE_BASE() +
+    CHEEKS +
+    `<circle cx="22" cy="28" r="3" fill="#18171C"/>` +
+    `<circle cx="23" cy="27" r="1" fill="#FFF"/>` +
+    `<path d="M37 28c2.5-3.5 7-3.5 9.5 0" stroke="#18171C" stroke-width="2.7" stroke-linecap="round" fill="none"/>` +
+    `<path d="M28 39c3 0 5 1.5 5 3s-2 2.5-4 2.5c2 0 4 1 4 2.8s-2 2.7-5 2.7" stroke="#18171C" stroke-width="2.4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M51 44s-7-4.2-7-8.5c0-2.3 1.7-3.8 3.8-3.8 1.4 0 2.5.8 3.2 2 .7-1.2 1.8-2 3.2-2 2.1 0 3.8 1.5 3.8 3.8 0 4.3-7 8.5-7 8.5Z" fill="#F26A8D" stroke="#18171C" stroke-width="1.9" stroke-linejoin="round"/>`,
+
+  dizzy:
+    FACE_BASE('#EDE6FF') +
+    `<path d="M22 29c0-2 2-3.5 3.8-2.2 1.8 1.3 1 4.5-1.5 5.2-3 .8-6-1.5-5.5-5 .5-3.5 4-5.5 7.2-4.2" stroke="#18171C" stroke-width="2.2" stroke-linecap="round" fill="none"/>` +
+    `<path d="M42 29c0-2 2-3.5 3.8-2.2 1.8 1.3 1 4.5-1.5 5.2-3 .8-6-1.5-5.5-5 .5-3.5 4-5.5 7.2-4.2" stroke="#18171C" stroke-width="2.2" stroke-linecap="round" fill="none"/>` +
+    `<path d="M24 44c2.5-3 5.5 3 8 0s5.5 3 8 0" stroke="#18171C" stroke-width="2.5" stroke-linecap="round" fill="none"/>`,
+
+  scared:
+    FACE_BASE('#CBE4FA') +
+    `<ellipse cx="22.5" cy="27.5" rx="4.8" ry="5.8" fill="#FFFDF8" stroke="#18171C" stroke-width="2.1"/>` +
+    `<ellipse cx="41.5" cy="27.5" rx="4.8" ry="5.8" fill="#FFFDF8" stroke="#18171C" stroke-width="2.1"/>` +
+    `<circle cx="22.5" cy="28.5" r="2" fill="#18171C"/>` +
+    `<circle cx="41.5" cy="28.5" r="2" fill="#18171C"/>` +
+    `<ellipse cx="32" cy="44" rx="5.5" ry="7.5" fill="#2A2648" stroke="#18171C" stroke-width="2.3"/>` +
+    `<path d="M12 40c2-3 5-2 6 2l1 9-5 2-3-8c-.5-1.8 0-3.5 1-5Z" fill="#FFD166" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>` +
+    `<path d="M52 40c-2-3-5-2-6 2l-1 9 5 2 3-8c.5-1.8 0-3.5-1-5Z" fill="#FFD166" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>`,
+
+  pray:
+    `<circle cx="32" cy="32" r="26" fill="#FFF1DB" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M31 15c-2.6 0-4.2 2-4.8 4.8L22 39h9V15Z" fill="#FFD166" stroke="#18171C" stroke-width="2.2" stroke-linejoin="round"/>` +
+    `<path d="M33 15c2.6 0 4.2 2 4.8 4.8L42 39h-9V15Z" fill="#FFE17D" stroke="#18171C" stroke-width="2.2" stroke-linejoin="round"/>` +
+    `<path d="M16 40l6-3 7 4-4 8-9-4v-5Z" fill="#8CBCE9" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>` +
+    `<path d="M48 40l-6-3-7 4 4 8 9-4v-5Z" fill="#8CBCE9" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>` +
+    `<path d="M32 8v3.5M18 14l2.5 2.5M46 14l-2.5 2.5" stroke="#FF9F1C" stroke-width="2.4" stroke-linecap="round"/>`,
+
+  worship:
+    `<circle cx="32" cy="32" r="26" fill="#EFEAFF" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M14 27l7-11 11 8 11-8 7 11-4 17H18l-4-17Z" fill="#FFE066" stroke="#18171C" stroke-width="2.4" stroke-linejoin="round"/>` +
+    `<circle cx="32" cy="34" r="3.5" fill="#F26A8D" stroke="#18171C" stroke-width="1.8"/>` +
+    `<path d="M18 48h28" stroke="#18171C" stroke-width="2.6" stroke-linecap="round"/>`,
+
+  bye:
+    FACE_BASE() +
+    CHEEKS +
+    `<circle cx="21" cy="28" r="2.8" fill="#18171C"/>` +
+    `<circle cx="36" cy="28" r="2.8" fill="#18171C"/>` +
+    `<path d="M21 39c3 4.2 11 4.2 14 0" stroke="#18171C" stroke-width="2.5" stroke-linecap="round" fill="none"/>` +
+    `<path d="M42 35l-2-10c-.4-2.2 2.4-3 3.2-.8l1.2 5.5 1-8.2c.4-2.2 3.2-2 3.2.2l-.2 7.5 2.2-6c.8-2 3.4-1.2 2.8 1l-2.8 11c-1 3.8-4.8 5.2-8.2 3.8-2.2-1-2.8-2.5-.4-4Z" fill="#FFD166" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>` +
+    `<path d="M49 12c3.2 1.2 5.4 3.6 6.2 6.8M52 17c1.8 1 3 2.4 3.4 4.2" stroke="#FF8C5A" stroke-width="2.1" stroke-linecap="round" fill="none"/>`,
+
+  // ── Work, Gestures & Life Symbols (28) ────────────────────────────────────
   roger:
     `<rect x="6" y="6" width="52" height="52" rx="16" fill="#8BCBB0" stroke="#18171C" stroke-width="2.6"/>` +
     `<path d="M19 33l9 9 18-19" stroke="#FFFDF8" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
@@ -286,10 +435,69 @@ export const INLINE_EMOJI_SVG_INNER: Readonly<Record<string, string>> = {
     `<path d="M37 15c-9 1-16 8.5-15 18 1 9 9.5 15.5 18.5 14-6.5-2-10.5-8-10-15 .5-6.8 4.8-12 10.5-14.5-1.3-1.5-2.6-2.5-4-2.5Z" fill="#FFE066" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>` +
     `<path d="M44 20l1.4 3 3 .5-2.2 2.2.5 3-2.7-1.4-2.7 1.4.5-3-2.2-2.2 3-.5 1.4-3Z" fill="#FFFDF8"/>` +
     `<circle cx="48" cy="34" r="2" fill="#B19AEF"/>`,
+
+  handshake:
+    `<circle cx="32" cy="32" r="26" fill="#E3F5EC" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M8 29l9-5 5 11-9 5-5-11Z" fill="#8CBCE9" stroke="#18171C" stroke-width="2.2" stroke-linejoin="round"/>` +
+    `<path d="M56 29l-9-5-5 11 9 5 5-11Z" fill="#8BCBB0" stroke="#18171C" stroke-width="2.2" stroke-linejoin="round"/>` +
+    `<path d="M19 25l8-3 10 5 6-2 4 9-8 10c-3 2.8-7.5 3.4-11.5 1.5L18 39l1-14Z" fill="#FFD166" stroke="#18171C" stroke-width="2.3" stroke-linejoin="round"/>` +
+    `<path d="M24 38l5 4M29 35l5 4M34 32l5 4" stroke="#18171C" stroke-width="2.1" stroke-linecap="round"/>`,
+
+  high_five:
+    `<circle cx="32" cy="32" r="26" fill="#FFF3D6" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M13 44l5-16c.8-2.2 3.8-1.6 3.8.8l-.2 7 3.6-10.8c.8-2.2 3.8-1.4 3.6 1l-2.4 16c-.8 4.4-5 6.8-9.2 6-3-.6-4.8-2-4.2-4Z" fill="#F0AB89" stroke="#18171C" stroke-width="2.2" stroke-linejoin="round"/>` +
+    `<path d="M51 44l-5-16c-.8-2.2-3.8-1.6-3.8.8l.2 7-3.6-10.8c-.8-2.2-3.8-1.4-3.6 1l2.4 16c.8 4.4 5 6.8 9.2 6 3-.6 4.8-2 4.2-4Z" fill="#FFD166" stroke="#18171C" stroke-width="2.2" stroke-linejoin="round"/>` +
+    `<path d="M32 9v6M21 13l3.5 4M43 13l-3.5 4" stroke="#FF6B4A" stroke-width="2.5" stroke-linecap="round"/>`,
+
+  peace:
+    `<circle cx="32" cy="32" r="26" fill="#E6F0FF" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M23 32l-4-16c-.6-2.4 2.8-3.6 4.2-1.4L30 28l6-14c1.2-2.4 4.6-1.2 4 1.4l-4 17h4c3 0 5 2.4 4.5 5.4l-1.5 7.6c-.8 4-4.4 6.6-8.5 6.6h-7c-4.5 0-8-3.4-8-7.8V36c0-2 1.5-4 3.5-4Z" fill="#FFD166" stroke="#18171C" stroke-width="2.3" stroke-linejoin="round"/>`,
+
+  thumbs_down:
+    `<circle cx="32" cy="32" r="26" fill="#FDE8EC" stroke="#18171C" stroke-width="2.6"/>` +
+    `<rect x="13" y="15" width="9" height="19" rx="3" fill="#B19AEF" stroke="#18171C" stroke-width="2.3"/>` +
+    `<path d="M22 33l7 14c1.2 2.2 4.8 1.8 5-.8l-.5-9.2h10.5c2.8 0 4.6-2.5 4-5.2l-2.4-11.5c-.6-2.9-3.1-5-6.1-5H22V33Z" fill="#FFD166" stroke="#18171C" stroke-width="2.4" stroke-linejoin="round"/>`,
+
+  fire:
+    `<circle cx="32" cy="32" r="26" fill="#FFF0E5" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M33 11c5 7 13 13 13 24 0 8.5-6.2 15-14 15s-14-6.5-14-15c0-6 3-11 6-14 0 4 2 6 4 7 0-7 2-12 5-17Z" fill="#FF7A45" stroke="#18171C" stroke-width="2.4" stroke-linejoin="round"/>` +
+    `<path d="M32 28c3.5 4 6 7.5 6 12a6 6 0 0 1-12 0c0-3.5 2-6.5 6-12Z" fill="#FFE066" stroke="#18171C" stroke-width="1.9" stroke-linejoin="round"/>`,
+
+  rose:
+    `<circle cx="32" cy="32" r="26" fill="#FFF0F5" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M32 34v18" stroke="#2F9E66" stroke-width="3.2" stroke-linecap="round"/>` +
+    `<path d="M32 44c-6 0-10-3-11-7 5-1 9 1 11 7ZM32 42c6 0 10-3 11-7-5-1-9 1-11 7Z" fill="#52B788" stroke="#18171C" stroke-width="2" stroke-linejoin="round"/>` +
+    `<path d="M20 22c0-5 5-9 12-9s12 4 12 9c0 8-5 14-12 14s-12-6-12-14Z" fill="#F25C78" stroke="#18171C" stroke-width="2.4" stroke-linejoin="round"/>` +
+    `<path d="M26 22c2-3 9-3 11 0-1 3.5-8 4.5-11 0Z" fill="#FFA6B8" stroke="#18171C" stroke-width="1.8"/>`,
+
+  cake:
+    `<circle cx="32" cy="32" r="26" fill="#FFF4E8" stroke="#18171C" stroke-width="2.6"/>` +
+    `<rect x="16" y="30" width="32" height="19" rx="5" fill="#FFD6E0" stroke="#18171C" stroke-width="2.4"/>` +
+    `<path d="M16 36c4 3 8-3 12 0s8-3 12 0 4 3 8 0v-6H16v6Z" fill="#FFFDF8" stroke="#18171C" stroke-width="2.1" stroke-linejoin="round"/>` +
+    `<rect x="29.5" y="19" width="5" height="11" rx="2" fill="#8CBCE9" stroke="#18171C" stroke-width="2"/>` +
+    `<path d="M32 10c2.5 3 3.5 5 3.5 6.8a3.5 3.5 0 0 1-7 0C28.5 15 29.5 13 32 10Z" fill="#FFB703" stroke="#18171C" stroke-width="1.8"/>`,
+
+  cheers:
+    `<circle cx="32" cy="32" r="26" fill="#FFF6D8" stroke="#18171C" stroke-width="2.6"/>` +
+    `<g transform="rotate(-14 24 36)"><rect x="16" y="24" width="14" height="22" rx="3" fill="#FFC845" stroke="#18171C" stroke-width="2.2"/><path d="M16 24h14v5H16Z" fill="#FFFDF8"/></g>` +
+    `<g transform="rotate(14 40 36)"><rect x="34" y="24" width="14" height="22" rx="3" fill="#FFC845" stroke="#18171C" stroke-width="2.2"/><path d="M34 24h14v5H34Z" fill="#FFFDF8"/></g>` +
+    `<path d="M32 11v5M24 14l2 4M40 14l-2 4" stroke="#FF7A45" stroke-width="2.4" stroke-linecap="round"/>`,
+
+  fortune:
+    `<rect x="11" y="8" width="42" height="48" rx="9" fill="#E84A5F" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M11 22c7 7 35 7 42 0" stroke="#FFE066" stroke-width="2.6" fill="none"/>` +
+    `<circle cx="32" cy="29" r="9.5" fill="#FFE066" stroke="#18171C" stroke-width="2.2"/>` +
+    `<text x="32" y="33.5" text-anchor="middle" font-family="ui-rounded, system-ui, sans-serif" font-weight="900" font-size="13" fill="#B52B3D">¥</text>`,
+
+  alert:
+    `<circle cx="32" cy="32" r="26" fill="#FFE8A3" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M32 14l19 33H13l19-33Z" fill="#FF7A59" stroke="#18171C" stroke-width="2.4" stroke-linejoin="round"/>` +
+    `<path d="M32 25v11" stroke="#FFFDF8" stroke-width="3.8" stroke-linecap="round"/>` +
+    `<circle cx="32" cy="41.5" r="2.2" fill="#FFFDF8"/>`,
 };
 
 /**
- * 12 bespoke Crewden Buddies official stickers (viewBox 0 0 160 160).
+ * 24 bespoke Crewden Buddies official stickers (viewBox 0 0 160 160).
  * Pure visual storytelling (language-agnostic) starring Crewden's pastel buddies.
  */
 export const STICKER_SVG_INNER: Readonly<Record<string, string>> = {
@@ -485,6 +693,195 @@ export const STICKER_SVG_INNER: Readonly<Record<string, string>> = {
     `<path d="M44 40h13l-13 13h13" stroke="#FFFDF8" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
     `<circle cx="68" cy="36" r="3" fill="#FFE066"/>` +
     `<circle cx="34" cy="70" r="2.6" fill="#FFFDF8"/>`,
+
+  good_morning:
+    // Butter Yellow Buddy stretching happily under a warm rising sun
+    `<circle cx="80" cy="84" r="62" fill="#FFF5D6" opacity="0.9"/>` +
+    // Rising sun in top-right corner clear of outstretched arms
+    `<circle cx="132" cy="28" r="13.5" fill="#FFB703" stroke="#18171C" stroke-width="3"/>` +
+    `<path d="M132 7v5M153 28h-5M116 13l3.5 3.5M148 13l-3.5 3.5M148 43l-3.5-3.5" stroke="#FF8C42" stroke-width="3" stroke-linecap="round"/>` +
+    // Stretching arms
+    `<path d="M36 78l-14-24c-3-5 3-11 9-7l18 14" fill="#EAC76A" stroke="#18171C" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<path d="M114 78l12-22c3-5-3-11-9-7l-16 13" fill="#EAC76A" stroke="#18171C" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>` +
+    // Buddy body
+    `<path d="M36 98C36 64 54 48 80 49c26 1 42 18 40 48-2 26-20 40-44 39-24-1-40-14-40-38Z" fill="#EAC76A" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<path d="M56 84c3.5-6 11-6 14.5 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M88 84c3.5-6 11-6 14.5 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<ellipse cx="52" cy="95" rx="7" ry="4" fill="#F59E8B" opacity="0.75"/>` +
+    `<ellipse cx="106" cy="95" rx="7" ry="4" fill="#F59E8B" opacity="0.75"/>` +
+    `<path d="M68 102c5 9 19 9 24 0" stroke="#18171C" stroke-width="3.8" stroke-linecap="round" fill="none"/>`,
+
+  off_work:
+    // Mint Buddy dashing off happily carrying a briefcase with speed lines & sparkles
+    `<circle cx="80" cy="84" r="62" fill="#FFF0E0" opacity="0.9"/>` +
+    // Motion streaks
+    `<path d="M12 72h22M8 90h20M16 108h18" stroke="#8BCBB0" stroke-width="4" stroke-linecap="round"/>` +
+    // Leaping Mint Buddy
+    `<path d="M36 90C36 56 54 40 80 41c26 1 42 18 40 48-2 27-20 42-44 41-24-1-40-15-40-40Z" fill="#8BCBB0" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<path d="M60 76c3.5-6.5 11-6.5 14.5 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M90 76c3.5-6.5 11-6.5 14.5 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<ellipse cx="56" cy="87" rx="6.5" ry="3.8" fill="#F59E8B" opacity="0.75"/>` +
+    `<ellipse cx="108" cy="87" rx="6.5" ry="3.8" fill="#F59E8B" opacity="0.75"/>` +
+    `<path d="M70 92h24c-1 11-7 16-12 16s-11-5-12-16Z" fill="#E85D75" stroke="#18171C" stroke-width="3.2" stroke-linejoin="round"/>` +
+    // Cute work bag / briefcase swinging happily on the right
+    `<path d="M118 96v-6c0-4 3-6 7-6h6c4 0 7 2 7 6v6" stroke="#18171C" stroke-width="3.4" fill="none"/>` +
+    `<rect x="108" y="96" width="40" height="30" rx="8" fill="#C68B59" stroke="#18171C" stroke-width="3.6"/>` +
+    `<path d="M108 108h40" stroke="#18171C" stroke-width="2.8"/>` +
+    `<rect x="124" y="104" width="8" height="8" rx="2" fill="#FFE066" stroke="#18171C" stroke-width="2.2"/>` +
+    // Joy sparkle
+    `<path d="M132 30l3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6Z" fill="#FFE066" stroke="#18171C" stroke-width="2"/>`,
+
+  on_the_way:
+    // Sky Blue Buddy zipping on a mini scooter with speed lines
+    `<circle cx="80" cy="84" r="62" fill="#E9F2FE" opacity="0.9"/>` +
+    `<path d="M12 88h20M18 104h16" stroke="#8CBCE9" stroke-width="4" stroke-linecap="round"/>` +
+    // Buddy leaning forward
+    `<path d="M38 78C38 48 56 34 80 35c24 1 38 15 36 42-2 24-18 36-40 35-22-1-38-13-38-34Z" fill="#8CBCE9" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<circle cx="70" cy="68" r="4.8" fill="#18171C"/>` +
+    `<circle cx="96" cy="68" r="4.8" fill="#18171C"/>` +
+    `<circle cx="71.5" cy="66.5" r="1.7" fill="#FFF"/>` +
+    `<circle cx="97.5" cy="66.5" r="1.7" fill="#FFF"/>` +
+    `<path d="M76 84c4 6 12 6 16 0" stroke="#18171C" stroke-width="3.5" stroke-linecap="round" fill="none"/>` +
+    // Scooter deck, handlebar & wheels
+    `<path d="M38 122h76l10-52h12" stroke="#18171C" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+    `<circle cx="48" cy="132" r="11" fill="#FFE066" stroke="#18171C" stroke-width="3.6"/>` +
+    `<circle cx="112" cy="132" r="11" fill="#FFE066" stroke="#18171C" stroke-width="3.6"/>`,
+
+  hold_on:
+    // Peach Buddy raising one finger with a crisp floating clock badge
+    `<circle cx="80" cy="84" r="62" fill="#FFF1E6" opacity="0.9"/>` +
+    `<path d="M32 94C32 58 52 42 80 43c28 1 44 18 42 48-2 28-22 44-46 43-24-1-44-15-44-40Z" fill="#F0AB89" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<circle cx="62" cy="80" r="5" fill="#18171C"/>` +
+    `<circle cx="92" cy="80" r="5" fill="#18171C"/>` +
+    `<circle cx="63.5" cy="78.5" r="1.8" fill="#FFF"/>` +
+    `<circle cx="93.5" cy="78.5" r="1.8" fill="#FFF"/>` +
+    `<ellipse cx="52" cy="91" rx="6.5" ry="3.8" fill="#E85D75" opacity="0.5"/>` +
+    `<ellipse cx="102" cy="91" rx="6.5" ry="3.8" fill="#E85D75" opacity="0.5"/>` +
+    `<circle cx="77" cy="98" r="5" fill="#E85D75" stroke="#18171C" stroke-width="2.8"/>` +
+    // Raised "1 sec" hand (index finger up + curled palm)
+    `<path d="M118 64c0-5 8-5 8 0v22h8c4 0 7 3 7 7v11c0 7-5 12-12 12h-11c-6 0-11-5-11-11V93c0-4 3-7 7-7h4V64Z" fill="#FFE17D" stroke="#18171C" stroke-width="3.4" stroke-linejoin="round"/>` +
+    `<path d="M126 94h8M126 102h8" stroke="#18171C" stroke-width="2.4" stroke-linecap="round"/>` +
+    // Floating mini clock badge
+    `<circle cx="128" cy="36" r="20" fill="#FFFDF8" stroke="#18171C" stroke-width="3.4"/>` +
+    `<path d="M128 24v12l8 5" stroke="#7A5AF8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`,
+
+  watching_drama:
+    // Mint Buddy munching a crisp red watermelon slice with wide curious eyes
+    `<circle cx="80" cy="84" r="62" fill="#E6F8EE" opacity="0.9"/>` +
+    `<path d="M32 90C32 54 52 38 80 39c28 1 46 18 44 50-2 28-22 45-48 44-26-1-44-16-44-43Z" fill="#8BCBB0" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<ellipse cx="62" cy="72" rx="9" ry="11" fill="#FFFDF8" stroke="#18171C" stroke-width="2.6"/>` +
+    `<ellipse cx="96" cy="72" rx="9" ry="11" fill="#FFFDF8" stroke="#18171C" stroke-width="2.6"/>` +
+    `<circle cx="65" cy="73" r="4.2" fill="#18171C"/>` +
+    `<circle cx="99" cy="73" r="4.2" fill="#18171C"/>` +
+    `<circle cx="66.5" cy="71" r="1.5" fill="#FFF"/>` +
+    `<circle cx="100.5" cy="71" r="1.5" fill="#FFF"/>` +
+    // Big watermelon slice held up to mouth
+    `<path d="M34 102c6 26 24 40 46 40s40-14 46-40H34Z" fill="#52B788" stroke="#18171C" stroke-width="3.8" stroke-linejoin="round"/>` +
+    `<path d="M44 102c5 18 18 28 36 28s31-10 36-28H44Z" fill="#F26A8D" stroke="#18171C" stroke-width="3" stroke-linejoin="round"/>` +
+    `<circle cx="64" cy="112" r="3" fill="#18171C"/>` +
+    `<circle cx="80" cy="118" r="3" fill="#18171C"/>` +
+    `<circle cx="96" cy="112" r="3" fill="#18171C"/>`,
+
+  overtime:
+    // Lavender Buddy furiously typing at a glowing laptop under a cozy desk lamp
+    `<circle cx="80" cy="84" r="62" fill="#ECE8FF" opacity="0.9"/>` +
+    `<path d="M34 86C34 52 54 38 80 39c26 1 44 16 42 46-2 25-20 38-44 37-24-1-44-13-44-36Z" fill="#B19AEF" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    // Focused slightly tired eyes + dark circles
+    `<circle cx="62" cy="72" r="5" fill="#18171C"/>` +
+    `<circle cx="96" cy="72" r="5" fill="#18171C"/>` +
+    `<path d="M55 81c4 3 10 3 14 0M89 81c4 3 10 3 14 0" stroke="#6B5B95" stroke-width="2.6" stroke-linecap="round" fill="none"/>` +
+    `<path d="M72 88h14" stroke="#18171C" stroke-width="3.4" stroke-linecap="round"/>` +
+    // Laptop in front
+    `<rect x="38" y="96" width="84" height="44" rx="10" fill="#FFFDF8" stroke="#18171C" stroke-width="3.8"/>` +
+    `<circle cx="80" cy="118" r="6" fill="#8CBCE9" stroke="#18171C" stroke-width="2.4"/>` +
+    // Sweat drop + sparks
+    `<path d="M128 36c0 0 9 11 9 17a9 9 0 0 1-18 0c0-6 9-17 9-17Z" fill="#70C6FF" stroke="#18171C" stroke-width="2.6"/>` +
+    `<path d="M26 44l6 8M18 58h10" stroke="#FF8C5A" stroke-width="3.4" stroke-linecap="round"/>`,
+
+  lol:
+    // Butter Yellow Buddy laughing hysterically with twin joy tears
+    `<circle cx="80" cy="84" r="62" fill="#FFF7D6" opacity="0.9"/>` +
+    `<g transform="rotate(-8 80 86)">` +
+    `<path d="M32 94C32 56 52 40 80 41c28 1 46 18 44 50-2 29-22 46-48 45-26-1-44-16-44-42Z" fill="#FFE17D" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<path d="M50 74c5-8 15-8 20 0" stroke="#18171C" stroke-width="4.4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M90 74c5-8 15-8 20 0" stroke="#18171C" stroke-width="4.4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M54 90h52c-2 20-14 28-26 28s-24-8-26-28Z" fill="#E85D75" stroke="#18171C" stroke-width="3.8" stroke-linejoin="round"/>` +
+    `<path d="M58 90h44v9H58Z" fill="#FFFDF8"/>` +
+    // Tears of joy
+    `<path d="M40 82c-9 6-14 15-10 21 4 4 12 0 14-8l2-10-6-3Z" fill="#70C6FF" stroke="#18171C" stroke-width="3" stroke-linejoin="round"/>` +
+    `<path d="M120 82c9 6 14 15 10 21-4 4-12 0-14-8l-2-10 6-3Z" fill="#70C6FF" stroke="#18171C" stroke-width="3" stroke-linejoin="round"/>` +
+    `</g>`,
+
+  big_cry:
+    // Sky Blue Buddy dramatically crying twin waterfalls
+    `<circle cx="80" cy="84" r="62" fill="#E5F3FF" opacity="0.9"/>` +
+    `<path d="M32 90C32 54 52 38 80 39c28 1 46 18 44 50-2 28-22 46-48 45-26-1-44-16-44-44Z" fill="#8CBCE9" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    // Twin waterfall tear streams
+    `<path d="M50 80v54c0 5 10 6 14 2V80Z" fill="#70C6FF" stroke="#18171C" stroke-width="3" stroke-linejoin="round"/>` +
+    `<path d="M96 80v54c0 5 10 6 14 2V80Z" fill="#70C6FF" stroke="#18171C" stroke-width="3" stroke-linejoin="round"/>` +
+    // Crying shut eyes & open wailing mouth
+    `<path d="M48 70l18 8-18 5" stroke="#18171C" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+    `<path d="M112 70l-18 8 18 5" stroke="#18171C" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>` +
+    `<ellipse cx="80" cy="108" rx="13" ry="15" fill="#E85D75" stroke="#18171C" stroke-width="3.6"/>`,
+
+  oops:
+    // Rose Buddy blushing shyly, scratching head with a cute sweat drop
+    `<circle cx="80" cy="84" r="62" fill="#FFF0F5" opacity="0.9"/>` +
+    `<path d="M34 94C34 58 54 42 80 43c26 1 44 18 42 48-2 28-20 44-44 43-24-1-44-15-44-40Z" fill="#EAA5C2" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<path d="M54 80c3-6 11-6 14 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M90 80c3-6 11-6 14 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<ellipse cx="48" cy="92" rx="9" ry="5" fill="#F26A8D" opacity="0.7"/>` +
+    `<ellipse cx="110" cy="92" rx="9" ry="5" fill="#F26A8D" opacity="0.7"/>` +
+    `<path d="M70 100c3 5 11 5 14 0" stroke="#18171C" stroke-width="3.6" stroke-linecap="round" fill="none"/>` +
+    // Distinct cute hand raised shyly scratching top of head
+    `<path d="M108 56l10-14c4-5 12-2 11 5l-3 14c-1 5-6 9-12 8-5-1-9-6-6-13Z" fill="#FFE17D" stroke="#18171C" stroke-width="3.5" stroke-linejoin="round"/>` +
+    `<path d="M114 48l4 5M119 45l3 6" stroke="#18171C" stroke-width="2.3" stroke-linecap="round"/>` +
+    // Sweat drop
+    `<path d="M36 42c0 0 9 11 9 17a9 9 0 0 1-18 0c0-6 9-17 9-17Z" fill="#70C6FF" stroke="#18171C" stroke-width="2.6"/>`,
+
+  cheers:
+    // Peach Buddy raising two frothy clinking glasses with celebratory burst
+    `<circle cx="80" cy="84" r="62" fill="#FFF5DA" opacity="0.9"/>` +
+    `<path d="M34 86C34 54 54 40 80 41c26 1 44 16 42 44-2 24-20 38-44 37-24-1-44-13-44-36Z" fill="#F0AB89" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<path d="M54 72c3.5-6 11-6 14.5 0" stroke="#18171C" stroke-width="3.8" stroke-linecap="round" fill="none"/>` +
+    `<path d="M90 72c3.5-6 11-6 14.5 0" stroke="#18171C" stroke-width="3.8" stroke-linecap="round" fill="none"/>` +
+    `<path d="M68 86q12 10 24 0" stroke="#18171C" stroke-width="3.6" stroke-linecap="round" fill="none"/>` +
+    // Two clinking mugs in foreground
+    `<g transform="rotate(-14 58 118)"><rect x="42" y="96" width="30" height="42" rx="7" fill="#FFC845" stroke="#18171C" stroke-width="3.4"/><path d="M42 96h30v10H42Z" fill="#FFFDF8"/></g>` +
+    `<g transform="rotate(14 102 118)"><rect x="88" y="96" width="30" height="42" rx="7" fill="#FFC845" stroke="#18171C" stroke-width="3.4"/><path d="M88 96h30v10H88Z" fill="#FFFDF8"/></g>` +
+    `<path d="M80 78v-10M66 82l-6-8M94 82l6-8" stroke="#FF6B4A" stroke-width="3.4" stroke-linecap="round"/>`,
+
+  lunch_time:
+    // Butter Yellow Buddy beaming with chopsticks & steaming rice bowl
+    `<circle cx="80" cy="84" r="62" fill="#FFF4DE" opacity="0.9"/>` +
+    `<path d="M32 88C32 54 52 38 80 39c28 1 46 18 44 48-2 26-22 42-48 41-26-1-44-15-44-40Z" fill="#EAC76A" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    `<path d="M52 70c4-6 12-6 16 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<path d="M88 70c4-6 12-6 16 0" stroke="#18171C" stroke-width="4" stroke-linecap="round" fill="none"/>` +
+    `<ellipse cx="48" cy="81" rx="7" ry="4" fill="#F59E8B" opacity="0.75"/>` +
+    `<ellipse cx="108" cy="81" rx="7" ry="4" fill="#F59E8B" opacity="0.75"/>` +
+    `<path d="M68 84q10 9 20 0" stroke="#18171C" stroke-width="3.6" stroke-linecap="round" fill="none"/>` +
+    // Rice mound & bowl
+    `<path d="M50 106c6-12 54-12 60 0Z" fill="#FFFDF8" stroke="#18171C" stroke-width="3.2" stroke-linejoin="round"/>` +
+    `<path d="M44 106h72c-4 22-18 32-36 32s-32-10-36-32Z" fill="#F26A8D" stroke="#18171C" stroke-width="3.8" stroke-linejoin="round"/>` +
+    // Chopsticks
+    `<path d="M98 98l32-24M104 104l30-16" stroke="#7D4E38" stroke-width="4.2" stroke-linecap="round"/>`,
+
+  pro_respect:
+    // Lavender Buddy wearing golden crown & shades giving star-studded respect
+    `<circle cx="80" cy="86" r="60" fill="#EFEAFF" opacity="0.9"/>` +
+    `<path d="M32 96C32 62 52 46 80 48c28 2 44 20 42 48-2 28-22 44-48 42-26-2-42-16-42-42Z" fill="#B19AEF" stroke="#18171C" stroke-width="4" stroke-linejoin="round"/>` +
+    // Golden crown on top
+    `<path d="M54 50l6-26 20 14 20-14 6 26H54Z" fill="#FFE066" stroke="#18171C" stroke-width="3.6" stroke-linejoin="round"/>` +
+    `<circle cx="80" cy="40" r="4" fill="#F26A8D"/>` +
+    // Cool shades
+    `<rect x="46" y="74" width="30" height="18" rx="7" fill="#23212E" stroke="#18171C" stroke-width="3"/>` +
+    `<rect x="84" y="74" width="30" height="18" rx="7" fill="#23212E" stroke="#18171C" stroke-width="3"/>` +
+    `<path d="M76 81h8" stroke="#18171C" stroke-width="3.6"/>` +
+    `<path d="M52 80l8-3M90 80l8-3" stroke="#8CE0FF" stroke-width="2.4" stroke-linecap="round"/>` +
+    `<path d="M66 106c8 7 20 6 28-3" stroke="#18171C" stroke-width="3.8" stroke-linecap="round" fill="none"/>` +
+    // Sparkles
+    `<path d="M26 42l3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6Z" fill="#FFE066" stroke="#18171C" stroke-width="2"/>` +
+    `<path d="M134 46l2.5 5 5 2.5-5 2.5-2.5 5-2.5-5-5-2.5 5-2.5 2.5-5Z" fill="#FF8C5A" stroke="#18171C" stroke-width="1.8"/>`,
 };
 
 /** Wrap an inline emoji inner markup into a standalone SVG document string. */

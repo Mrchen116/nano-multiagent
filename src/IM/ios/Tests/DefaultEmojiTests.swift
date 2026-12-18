@@ -3,16 +3,20 @@ import XCTest
 @testable import NanoIM
 
 final class DefaultEmojiTests: XCTestCase {
-    func testBundledCatalogHasCanonical36InlineEmojisAnd12CrewdenBuddiesStickers() {
+    func testBundledCatalogHasCanonical64InlineEmojisAnd24CrewdenBuddiesStickers() {
         let catalog = DefaultEmojiCatalog.shared
-        XCTAssertEqual(catalog.inlineEmojis.count, 36)
-        XCTAssertEqual(catalog.stickers.count, 12)
+        XCTAssertEqual(catalog.inlineEmojis.count, 64)
+        XCTAssertEqual(catalog.stickers.count, 24)
         XCTAssertEqual(catalog.inlineByID["smile"]?.token_zh, "[微笑]")
         XCTAssertEqual(catalog.inlineByID["smile"]?.shortcode, ":smile:")
         XCTAssertEqual(catalog.inlineByID["doge"]?.token_zh, "[狗头]")
+        XCTAssertEqual(catalog.inlineByID["watermelon"]?.token_zh, "[吃瓜]")
+        XCTAssertEqual(catalog.inlineByID["cheers"]?.shortcode, ":cheers:")
         XCTAssertEqual(catalog.stickerByID["slacking"]?.pack_id, DefaultEmojiCatalog.defaultStickerPackID)
         XCTAssertEqual(catalog.stickerByID["slacking"]?.label_zh, "摸鱼中")
         XCTAssertEqual(catalog.stickerByID["slacking"]?.label_en, "Taking five")
+        XCTAssertEqual(catalog.stickerByID["overtime"]?.label_zh, "加班中")
+        XCTAssertEqual(catalog.stickerByID["pro_respect"]?.label_en, "Total pro!")
     }
 
     func testParserCrossLanguageTokensAndEdgeExclusions() {

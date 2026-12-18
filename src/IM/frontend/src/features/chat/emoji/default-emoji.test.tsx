@@ -67,10 +67,12 @@ describe("Web default emoji & Crewden Buddies sticker system", () => {
       />,
     );
 
-    // Default inline tab has all 36 emojis (e.g. smile + doge + coffee)
+    // Default inline tab has all 64 emojis (e.g. smile, doge, coffee, watermelon, fortune)
     expect(screen.getByTestId("emoji-inline-smile")).toBeInTheDocument();
     expect(screen.getByTestId("emoji-inline-doge")).toBeInTheDocument();
     expect(screen.getByTestId("emoji-inline-coffee")).toBeInTheDocument();
+    expect(screen.getByTestId("emoji-inline-watermelon")).toBeInTheDocument();
+    expect(screen.getByTestId("emoji-inline-fortune")).toBeInTheDocument();
 
     // Picking an inline emoji records it and passes zh token
     fireEvent.click(screen.getByTestId("emoji-inline-doge"));
@@ -86,6 +88,8 @@ describe("Web default emoji & Crewden Buddies sticker system", () => {
     fireEvent.change(search, { target: { value: "" } });
     fireEvent.click(screen.getByTestId("emoji-tab-sticker"));
     expect(screen.getByTestId("emoji-sticker-got_it")).toBeInTheDocument();
+    expect(screen.getByTestId("emoji-sticker-overtime")).toBeInTheDocument();
+    expect(screen.getByTestId("emoji-sticker-pro_respect")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("emoji-sticker-got_it"));
     expect(pickedStickers).toEqual([{ pack_id: DEFAULT_STICKER_PACK_ID, sticker_id: "got_it" }]);
     expect(screen.queryByTestId("emoji-picker")).not.toBeInTheDocument();
