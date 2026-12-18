@@ -101,6 +101,7 @@ flowchart LR
   2. 用户只修改代理端口/主机或只修改非空 `username` 且密码框留空时，沿用原密码，符合用户明确确认的体验预期。
   3. 当原本有非空 `existingUsername`、而本次用户显式将 `username` 清空为 `""` 且未输入新 `password` 时（典型场景：从公司认证代理切回家里 `http://127.0.0.1:7890` 仅清空了账号），后端自动清除原密码而非生成 `http://:oldpass@127.0.0.1:7890`，避免将公司密码静默发往新代理；而若原先本身就是无账号的 token 代理（`existingUsername === ""` 且 `existingPassword !== ""`），无关保存仍继续沿用该 token 密码。
   4. 当 `proxy.enabled === false` 时删除全部 9 个托管代理环境变量，旧凭据从 `config.yaml` 彻底消失。
+  5. **历史尾斜杠一次性归一化说明**：旧版 `validateDesktopProxyUrl` 允许保存带尾斜杠的代理地址（如 `http://127.0.0.1:7890/`），新版 `extractDesktopProxySettings` 与 `composeDesktopProxyUrl` 统一归一化为不含尾斜杠的 canonical origin（`http://127.0.0.1:7890`）。因此存量带尾斜杠旧配置在升级后首次保存任意设置时，因环境变量字符串首次归一化会触发一次平滑重启，之后的所有无关保存均稳定命中 `sameEnvironment === true` 走免重启热更新。
 - **拒绝备选**：
   - 任何情况下留空都无条件沿用旧密码 — 在用户清空账号切到家庭代理时会静默泄露公司密码。
   - 修改 `url` 就强制清空旧密码 — 违背用户确认的“仅改 `url`/`username` 时留空沿用原密码”（如公司切换同域代理端口或香港/深圳同账号节点）。
@@ -112,7 +113,11 @@ flowchart LR
 
 - **理由**（已通过 Node.js 实测核验）：
   - Node.js `new URL(origin)` 的 `url.password = "P@ss:w#rd%20!"` 不会将 `%20` 中的 `%` 转义为 `%25`，后续 `decodeURIComponent` / `EnvHttpProxyAgent` 解码会变成空格而导致认证失败；改用 `encodeURIComponent` 可使 `%20`、`%25`、`@`、`:`、`#`、`?`、`/`、`\`、`+`、`&`、`=` 与空格 100% 无损往返。
-  - 企业密码常含未编码的 `@`、`:`、`#`、`?`、`/`、`\`，直接交给 `new URL(raw)` 会把 `#` 误判为 fragment 导致解析彻底错乱。`splitDesktopProxyUrl` 先匹配 `^(https?):\/\/(.*)$`（非 `http`/`https` 直接报 `socks://` 或无效协议错误），再在 `rest` 中定位**最后一个 `@`**，仅当 `@` 右侧本身可解析为合法干净的 `http(s)://host[:port][/]` origin（无路径、无查询、无锚点、无控制字符）时，将 `@` 左侧按**第一个 `:`** 拆分为 `rawUser` 与可选 `rawPass`（符合 RFC 3986 `username[:password]`，允许密码含多个 `:`）。
+  - 企业密码常含未编码的 `@`、`:`、`#`、`?`、`/`、`\`，直接交给 `new URL(raw)` 会把 `#` 误判为 fragment 导致解析彻底错乱。`splitDesktopProxyUrl` 执行以下确定性步骤：
+    1. 用大小写不敏感正则 `/^(https?):\/\/(.*)$/i` 匹配协议并归一化为小写 `http:` / `https:`（`socks://` 明确抛 `invalid_proxy_scheme`，其余非 HTTP/HTTPS 抛 `invalid_proxy_url`）；
+    2. **路径/查询/锚点含 `@` 防误拆前置守卫**：先尝试标准 `new URL(trimmed)`；若其解析成功且 `!std.username && !std.password`（无 userinfo）但存在非根路径、查询串或锚点（`std.pathname !== '/' || std.search || std.hash`），立即拒绝为 `invalid_proxy_url`（直接拦下 `http://proxy.corp/foo@bar`、`http://proxy.corp?email=a@b.com`、`http://proxy.corp#a@b` 与 `http://proxy.corp:8080/foo@bar`）；
+    3. 若 `rest` 不含 `@`，按干净 origin 校验；若含 `@`，定位**最后一个 `@`** 拆出 `userinfo` 与 `hostPart`：若 `userinfo === ''`（`http://@host:8080`）或 `userinfo === ':'`（`http://:@host:8080`），显式拒绝为 `invalid_proxy_credentials`；
+    4. 按 `userinfo` 中**第一个 `:`** 拆为 `rawUser` 与可选 `rawPass`（允许密码含多个 `:`），若 `rawUser` 含 `/`、`?`、`#` 则拒绝为 `invalid_proxy_url`；并校验 `${scheme}://${hostPart}` 本身可解析为合法干净 origin（非空 `hostname`、无 userinfo、`pathname === '/'`、无 `search`/`hash`、无控制字符）。
   - 对粘贴 URL 中的 `rawUser`/`rawPass` 使用 `safeDecodeUserinfoComponent`：对合法 `%XX` 序列解码一次（避免已编码链接如 `P%40ss%3A1` 保存时被双重编码成 `P%2540ss%253A1`），遇到非合法百分号字面量（如 `100%ok`）捕获 `URIError` 并原样保留；而在独立「代理账号」「代理密码」输入框中输入的值**绝不做解码**，原样 `encodeURIComponent` 编码（也不对密码做 `.trim()`，保留首尾空格密码）。
 - **拒绝备选**：依赖原生 `new URL(raw)` 直接解析粘贴文本 — 遇密码含 `#`、`?`、`\` 会错误截断主机名。
 - **风险**：极少数用户若在**粘贴的未编码完整 URL** 中恰好包含字面 `%20`（恰好也是合法 hex 转义），按 RFC 3986 无法与已编码空格区分；可在独立密码框直接粘贴或输入字面 `%20`（无损保留），在设计与单测中明确该语义边界。
@@ -124,15 +129,25 @@ flowchart LR
 - **理由**：
   - 消除两处此前校验分叉（`ModelProxyDialog` 拒绝凭据与路径，`DesktopLocalComputerCard` 无前端路径校验且无凭据字段），确保粘贴拆分、失焦/提交兜底拆分、错误码本地化、脏态/冲突检测与“已保存密码”清除/撤销交互完全一致。
   - 将「代理账号（可选）」与「代理密码（可选）」以紧凑两列并排排布在「代理地址」正下方（窄于 `420px` 自动单列折行），直接可见（不藏进折叠 `<details>`）且兼容 `840×680` 首次引导右栏的一屏高度约束。
-  - 在 `onPaste` 时立即拦截含凭据的链接并拆分填入对应字段（密码直入 `type="password"` 框，不在地址栏明文停留）并显示轻量提示「已自动拆分代理地址与认证凭据」；在 `onBlur` 与点击保存时兜底调用同一拆分函数，兼容手工键入、浏览器自动填充与自动化测试 `userEvent.type`。
+  - **前端自动拆分与冲突凭据拦截边界**（确保与 `spec.md` 完全一致、绝不静默覆盖用户已填独立凭据）：
+    - **`onPaste`（代理地址框粘贴）**：仅当独立凭据区无用户手工填写的冲突值——即（a）独立账号、密码均为空且未勾选清除，**或**（b）独立凭据仍等于初始 `inspect` 读取态且用户未手工改动过（`draft.username === (initial?.username ?? '') && draft.password === '' && !draft.clear_password`，允许重开已有代理后全选地址栏粘贴一条新完整代理链接）——才立即拆分写入干净地址、账号与掩码密码（密码直入 `type="password"` 框，不在地址栏明文停留）并显示轻量提示「已自动拆分代理地址与认证凭据」；若用户已手工填写独立账号/密码或已勾选「清除已保存密码」，`onPaste` 不静默覆盖独立凭据，保留原草稿并在提交时触发 `invalid_proxy_credentials` 冲突拦截。
+    - **`onBlur` 与提交保存（`buildProxyConfigPayload`）**：仅当独立凭据区完全为空且未勾选清除（`draft.username.trim() === '' && draft.password === '' && !draft.clear_password`）时，才对地址栏中手工键入或自动填充（含 `userEvent.type`）的完整认证链接执行兜底拆分；一旦独立账号非空、独立密码非空或已勾选「清除已保存密码」，`onBlur` 与保存绝不覆盖用户输入，而是保留全部草稿并在提交时以 `invalid_proxy_credentials` 明确阻断提示。
   - 统一补充简洁作用域提示：首次引导使用自然用户语言提示“这台电脑上的 Crewden 及本机命令行工具都会使用此代理，已填内容会保留”（并同步更新 `models-page.test.tsx:530` 中过时的文案断言）；日常模型设置与本机节点高级设置明确说明本节点上的助手与本地命令行工具会继承该代理环境变量。
 - **拒绝备选**：在两个组件里各自复制粘贴一套拆分与密码清除状态 — 容易再次漂移。
 
-### 5. 全链路凭据脱敏防泄漏
+### 5. 全链路凭据脱敏防泄漏与 `process.env` 隔离回滚清理
 
-**结论**：在 `packages/product-contracts/src/desktop-local.ts` 新增共享 `redactUrlCredentials(text: string): string`（将 `https?://[^/\s@'"`<>]+:[^/\s@'"`<>]*@` 替换为 `$1[redacted]@`），并统一接入 `agent-health.ts:sanitizeFailureDetail`、`local-admin.ts:readLogTail`、`local-admin.ts:updateLocalNodeConfig` 回滚错误以及 `lifecycle.ts:extractLogFailure`；同时 `extractDesktopProxySettings` 对手工改坏且含 `@` 的异常代理值实行 fail-closed 脱敏。
+**结论**：在 `packages/product-contracts/src/desktop-local.ts` 新增共享 `redactUrlCredentials(text: string): string`，采用带捕获组正则 `/(https?:\/\/[^\s/'"`<>:]*:)[^\s/'"`<>]*@/gi` 替换为 `$1[redacted]@`，并统一接入日志与错误出口（且 `readLogTail` 先逐行脱敏再过滤）；同时在 `apps/node/src/local-admin.ts` 的 `updateLocalNodeConfig` 中对 `process.env` 执行快照恢复与已移除托管键清理，杜绝失败回滚或关闭代理后向重启节点泄露残留代理凭据。
 
-- **理由**：引入认证代理后，`HTTP_PROXY` 环境变量本身带有 `user:pass@`，Node/undici 网络错误或子进程日志可能打印代理 URL。统一在契约层与日志/错误出口脱敏，保证无论在代理配置失败、重启回滚、模型探测失败还是本机日志查看/复制时均不泄露明文密码。
+- **理由**：
+  1. **脱敏正则与防旁路**：
+     - 捕获组 `($1)` 保留 `http(s)://username:`（允许空用户名如 `http://:tok@host:8080` → `http://:[redacted]@host:8080`），密码段 `[^\s/'"`<>]*` 贪婪匹配至 authority 末尾的最后一个 `@`（完整覆盖含未编码 `@`/`:`/`#`/`?` 的密码如 `http://u:P@ss:1@proxy:8080` → `http://u:[redacted]@proxy:8080`，且遇 `/` 或空白即停，不误伤 `http://proxy:8080/api?email=a@b.com`）。
+     - `readLogTail`（`apps/node/src/local-admin.ts:830`）必须**先对每行执行 `redactUrlCredentials` 与 `Basic`/`Bearer` 鉴权头脱敏，再执行 `query` 关键字过滤**，杜绝通过 `?log_query=<密码片段>` 进行日志搜索旁路探测。
+     - 同步接入 `agent-health.ts:sanitizeFailureDetail`、`lifecycle.ts:extractLogFailure`、`local-admin.ts:updateLocalNodeConfig` 的校验与 `restart_rolled_back` 错误出口，以及前端 `localizeConfigSaveError`（兜底分支不直接裸显未脱敏 `raw`，至少经 `redactUrlCredentials` 脱敏或返回固定本地化文案）；`extractDesktopProxySettings` 对手工改坏且含 `@` 的异常代理值实行 fail-closed 脱敏。
+  2. **重启失败回滚与停用代理的 `process.env` 清理**（修复既有 `applyGatewayEnvironment` 只写不删缺陷）：
+     - `apps/node/src/lifecycle.ts:546` 的 `applyGatewayEnvironment` 仅覆盖 `config.gateway.environment` 中存在的键而不删除缺省键，且 `manageGateway`（`lifecycle.ts:822`）以 `env: process.env` 拉起后台 Gateway。
+     - 为保持 `lifecycle.test.ts:268` 等既有调用兼容，`updateLocalNodeConfig` 在执行 `applyGatewayEnvironment(nextValue)` + `manageGateway(..., 'restart')` 前，先完整保存当前 `process.env` 快照（`previousEnv`），并显式 `delete process.env[key]` 清理两类键：① 当目标配置未启用代理（或去掉了 `NO_PROXY`）时，`DESKTOP_PROXY_MANAGED_KEYS` 中所有不在 `nextValue.gateway.environment` 里的键；② 原本在 `config.value.gateway.environment` 中存在、但在 `nextValue.gateway.environment` 中已被用户删除的环境变量键。
+     - 当重启失败进入 `catch (restartError)` 回滚路径时，除通过 `atomicPrivate` 还原 `config.yaml` 外，**先将 `process.env` 严格还原至 `previousEnv` 快照并清理不在 `restored.value.gateway.environment` 里的 `DESKTOP_PROXY_MANAGED_KEYS`**，再调用 `applyGatewayEnvironment(restored.value)` 与 `manageGateway(restored.path, restored.value, 'start')`，确保原节点绝不继承被回滚的失败认证代理或明文密码。
 
 ## 接口与数据流
 
@@ -173,11 +188,13 @@ const proxyInput = z.object({
 | 显式清除密码 | `enabled: true, url: origin, username: "u", clear_password: true` | `u:p@origin` | 清除密码 → `u@origin`（若 `u === ""` 则无认证） | 重启生效 |
 | 清空原非空账号切无认证代理 | `enabled: true, url: origin2, username: ""`（无新 `password`） | `u:p@origin` | 自动清除旧密码 → 无认证 `origin2` | 重启生效 |
 | 已有无账号 token 代理做无关修改 | `enabled: true, url: origin, username: ""`（无新 `password`） | `:tok@origin` | 沿用 `:tok`（`sameEnvironment === true`） | **免重启热更新** |
-| 兼容直传含凭据完整 URL（未填独立字段） | `enabled: true, url: "http://u:p@host:8080"`（`username`/`password`/`clear_password` 均未提供） | 任意 | 经 `splitDesktopProxyUrl` 拆分后编码写入 | 重启生效 |
-| 地址含凭据且与独立字段同时提交 | `url` 含 `user:pass@` 且提供了 `username`/`password`/`clear_password` | 任意 | 422 `invalid_proxy_credentials` 拒绝 | 拒绝，保留原配置 |
-| 关闭代理 | `enabled: false` | `u:p@origin` | 删除全部 9 个托管代理环境变量，彻底清除凭据 | 重启生效（若原已启用） |
+| 兼容直传含凭据完整 URL（未填独立字段） | `enabled: true, url: "http://u:p@host:8080"` 且 `hasSeparateCredentialIntent === false`（即 `!(Boolean(proxy.username?.trim()) || Boolean(proxy.password) || Boolean(proxy.clear_password))`） | 任意 | 经 `splitDesktopProxyUrl` 拆分后编码写入 | 重启生效 |
+| 地址含凭据且与独立字段同时提交 | `url` 含内嵌凭据且 `hasSeparateCredentialIntent === true`（`Boolean(proxy.username?.trim()) || Boolean(proxy.password) || Boolean(proxy.clear_password)`） | 任意 | 422 `invalid_proxy_credentials` 拒绝 | 拒绝，保留原配置 |
+| 地址含空凭据（`http://@host:8080` 或 `http://:@host:8080`） | `enabled: true, url: "http://@host:8080"` 或 `"http://:@host:8080"` | 任意 | 422 `invalid_proxy_credentials` 拒绝 | 拒绝，保留原配置 |
+| 关闭代理 | `enabled: false` | `u:p@origin` | 删除全部 9 个托管代理环境变量（并同步清理 `local-admin` 重启前 `process.env` 中对应键），彻底清除凭据 | 重启生效（若原已启用） |
 
-> 注：旧调用方若省略 `username`（`username === undefined`）且 `!clear_password` 且 `url` 不含凭据，视为兼容旧客户端的未修改账号意图，沿用 `existingUsername` 与 `existingPassword`。
+> 注 1（旧客户端兼容）：旧调用方若省略 `username`（`username === undefined`）且 `!proxy.clear_password` 且 `url` 不含凭据，视为兼容旧客户端的未修改账号意图，沿用 `existingUsername` 与 `existingPassword`；显式传入 `username: ""`、`password: ""` 或 `clear_password: false` 时，`hasSeparateCredentialIntent` 均为 `false`。
+> 注 2（单侧凭据运行时边界）：经实测核验，标准双侧凭据 `http://user:pass@host:port` 在 Node 内置 `fetch`（`EnvHttpProxyAgent`）、DSH `undici` `ProxyAgent`、`node:https` 与外部 CLI 均正确发送 `Proxy-Authorization: Basic base64(user:pass)`；仅账号 `http://user@host:port` 在 DSH `ProxyAgent`/`node:https` 发送 `Basic base64("user:")`，Node 内置 `fetch` 不发；仅密码 `http://:tok@host:port` 仅在 `node:https` 与外部 CLI 发送认证头，`undici`（`fetch`/`ProxyAgent`）不发。后端保留对单侧凭据配置的兼容，企业认证代理推荐使用标准账号+密码组合。
 
 ### 3. 核心交互与状态校验
 
@@ -189,7 +206,7 @@ const proxyInput = z.object({
 - **错误码分类**（`apps/node/src/local-admin.ts:classifyConfigValidationCode` + 前端共享本地化）：
   - `invalid_proxy_scheme`（`socks://`）
   - `invalid_proxy_url`（非 `http(s)`、无主机名、含路径/查询/锚点或无效字符）
-  - `invalid_proxy_credentials`（凭据含控制字符 `\0`/`\r`/`\n` 或地址与独立字段凭据冲突）
+  - `invalid_proxy_credentials`（凭据含控制字符 `\0`/`\r`/`\n`、空 userinfo `http://@host` / `http://:@host`、或地址与独立字段凭据冲突）
 
 ### 4. 主流程时序
 
@@ -248,7 +265,8 @@ sequenceDiagram
 
 - **风险 1：特殊字符密码在“已编码粘贴链接”与“原始密码输入”之间出现双重编码或误解码**。缓解：共享单测全覆盖 `@`、`:`、`#`、`?`、`/`、`\`、`+`、`&`、`=`、`%20`、`%25`、`100%ok`、空格与中文密码，并在 `lifecycle.test.ts` 用真实 HTTP CONNECT Basic 鉴权代理验证实际发出的 `Proxy-Authorization` 解码值与原密码逐字节一致。
 - **风险 2：桌面热更新过渡期旧宿主与新前端/新节点混跑**。缓解：所有新增 JSON 字段均为可选，且 `apps/desktop` 同步重新生成校验器，并保留既有 `additionalProperties` 宽松兼容。
-- **风险 3：编辑其他设置或切换无认证代理时误清或误留旧密码**。缓解：真值表全分支写入 `packages/product-contracts/tests/desktop-local.test.ts` 与 `apps/node/tests/desktop-local-admin.test.ts`，并在前端同步更新 `isProxyDraftChanged` 与 `sameInspectProxy`。
+- **风险 3：编辑其他设置、切换无认证代理或重启失败回滚时误清/残留旧密码与环境变量**。缓解：真值表全分支写入 `packages/product-contracts/tests/desktop-local.test.ts` 与 `apps/node/tests/desktop-local-admin.test.ts`（含无代理节点提交坏认证代理失败回滚与停用代理的 `process.env` 清理回归测试），并在前端同步更新 `isProxyDraftChanged` 与 `sameInspectProxy`。
+- **风险 4：单侧凭据代理在不同 HTTP 客户端运行时的认证头差异，以及存量尾斜杠代理 URL 升级后首次归一化重启**。缓解：已在接口 §2 明确 `undici` / `node:https` / CLI 对 `user@` 与 `:tok@` 的运行时边界，并在决策 2 注明存量尾斜杠仅在升级后首次保存时一次性规范化。
 - **回退**：全部字段为增量可选，底层仍写入标准 `gateway.environment` 代理键；回退本 PR 仅恢复旧界面校验与旧三字段协议，不影响既有 `config.yaml` 启动或非代理功能。
 
 ## 一次性部署迁移
@@ -270,4 +288,4 @@ sequenceDiagram
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-authenticated-proxy | 认证模型代理全链路支持 | 无 | 单组 | `packages/product-contracts`（wire/parser/merge/extract/redaction）、`apps/desktop` 生成校验文件、`apps/node`（`local-admin.ts`/`lifecycle.ts` 与测试）、`src/IM/frontend`（共享代理表单组件、`ModelProxyDialog`、`DesktopLocalComputerCard` 与测试）及 `docs/specs` 归并 | **[reviewer]** 覆盖 `spec.md` 全部 Requirement/Scenario：1) 首次引导、日常模型设置与本机节点高级设置三处均支持直接粘贴 `http(s)://user:pass@host:port` 自动拆分与独立填写（含特殊字符密码）；2) 二次打开绝不回显明文密码，无关修改沿用密码且不破坏免重启热更新，仅改地址/账号沿用密码，显式清除/清空原认证账号/关闭代理彻底销毁旧密码；3) 界面清晰提示本地命令行工具继承代理，在 `1344×900` 与 `840×680` 下无挤压错位；4) 日志与错误诊断不泄露明文密码，真实带 Basic 鉴权本地回环代理端到端验证模型连通成立。<br>**[worker]** 1) `packages/product-contracts`、`apps/node`（含 `lifecycle.test.ts` Basic 鉴权代理实测）、`src/IM/frontend` 窄测与全量相关 Vitest 通过；2) `pnpm exec tsx scripts/generate-desktop-http.ts --check` 与 `cargo test --manifest-path apps/desktop/Cargo.toml` 通过；3) `pnpm build` 与前端构建通过；4) 完成隔离栈端到端实测、`1344×900` 录屏与 `840×680` 截图留证；5) 归并 delta-spec 至 `docs/specs/im/agents-nodes.md` 与 `docs/specs/im/desktop-client.md` 并通过 `./scripts/docs-check` 与 `check_platform_parity.py`。 |
+| M1-authenticated-proxy | 认证模型代理全链路支持 | 无 | 单组 | `packages/product-contracts`（wire/parser/merge/extract/redaction）、`apps/desktop` 生成校验文件、`apps/node`（`local-admin.ts`/`lifecycle.ts` 与测试）、`src/IM/frontend`（共享代理表单组件、`ModelProxyDialog`、`DesktopLocalComputerCard` 与测试）及 `docs/specs` 归并 | **[reviewer]** 覆盖 `spec.md` 全部 Requirement/Scenario：1) 首次引导、日常模型设置与本机节点高级设置三处均支持直接粘贴 `http(s)://user:pass@host:port` 自动拆分与独立填写（含特殊字符密码），且独立凭据与地址内嵌凭据冲突时明确拦截、保留草稿不静默覆盖；2) 二次打开绝不回显明文密码，无关修改沿用密码且不破坏免重启热更新，仅改地址/账号沿用密码，显式清除/清空原认证账号/关闭代理彻底销毁旧密码；3) 界面清晰提示本地命令行工具继承代理，在 `1344×900` 与 `840×680` 下无挤压错位；4) 日志（含先脱敏再过滤防 `log_query` 旁路）与错误诊断不泄露明文密码，重启失败回滚后不向恢复节点残留失败代理凭据，真实带 Basic 鉴权本地回环代理端到端验证模型连通成立。<br>**[worker]** 1) `packages/product-contracts`、`apps/node`（含 `lifecycle.test.ts` Basic 鉴权代理实测与 `desktop-local-admin.test.ts` 坏认证代理失败回滚 / 停用代理 `process.env` 清理及 `readLogTail` 先脱敏再过滤回归测试）、`src/IM/frontend` 窄测与全量相关 Vitest 通过；2) `pnpm exec tsx scripts/generate-desktop-http.ts --check` 与 `cargo test --manifest-path apps/desktop/Cargo.toml` 通过；3) `pnpm build` 与前端构建通过；4) 完成隔离栈端到端实测、`1344×900` 录屏与 `840×680` 截图留证；5) 归并 delta-spec 至 `docs/specs/im/agents-nodes.md` 与 `docs/specs/im/desktop-client.md` 并通过 `./scripts/docs-check` 与 `check_platform_parity.py`。 |
