@@ -72,7 +72,8 @@ def verdict(code):
 
 def monitor(proc, job):
     busy = 0
-    deadline = time.monotonic() + 17 * 60
+    deadline = time.monotonic() + (120 if job is None else 17 * 60)
+    busy_since = None
     try:
         while proc.poll() is None:
             if time.monotonic() > deadline:
@@ -86,17 +87,48 @@ def monitor(proc, job):
                     break
                 publish("guard", "sample " + type(exc).__name__)
                 return "cloud"
-            if busy >= 5 and proc.poll() is None:
+            busy_since = (busy_since or time.monotonic()) if busy else None
+            too_busy = (
+                (busy_since is not None and time.monotonic() - busy_since >= 40)
+                if job is None
+                else busy >= 5
+            )
+            if too_busy and proc.poll() is None:
                 publish("guard", "cpu")
                 return "cloud"
             time.sleep(1)
         return verdict(proc.returncode)
     finally:
-        with suppress(ProcessLookupError):
+        # Darwin can deny the second signal once only system helpers remain.
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGTERM)
-            time.sleep(2)
+        time.sleep(2)
+        with suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        proc.wait()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+
+
+def prepare():
+    marker = BASE / "template-attempt"
+    if marker.exists():
+        return
+    marker.touch()
+    publish("guard", "preparing")
+    proc = subprocess.Popen(
+        ["/bin/bash", str(ROOT / "prepare.sh")], start_new_session=True
+    )
+    try:
+        result = monitor(proc, None)
+        publish("guard", "template " + result)
+    finally:
+        pending = BASE / "preparing"
+        if pending.exists():
+            device = pending.read_text().strip()
+            if re.fullmatch("[0-9A-Fa-f-]{36}", device):
+                subprocess.run(["xcrun", "simctl", "delete", device], timeout=45)
+            pending.unlink()
 
 
 def cleanup(work):
@@ -198,7 +230,11 @@ def main():
                     if request() == job:
                         publish(nonce, result)
             elif healthy():
-                publish("ready", str(int(time.time())))
+                if (BASE / "template-26.4").is_file():
+                    publish("ready", str(int(time.time())))
+                else:
+                    ready.unlink(missing_ok=True)
+                    prepare()
             else:
                 ready.unlink(missing_ok=True)
             time.sleep(4)

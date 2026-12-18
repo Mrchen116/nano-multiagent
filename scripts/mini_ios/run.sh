@@ -28,8 +28,7 @@ npm --prefix src/IM/frontend ci || exit 75
 xcodebuild -project src/IM/ios/NanoIM.xcodeproj -scheme NanoIMJourney \
   -derivedDataPath "$NANO_IOS_BUILD_ROOT" -onlyUsePackageVersionsFromResolvedFile \
   -skipPackageUpdates -resolvePackageDependencies || exit 75
-device=$(xcrun simctl create 'NanoIM CI' com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro \
-  com.apple.CoreSimulator.SimRuntime.iOS-26-4) || exit 75
+device=$(xcrun simctl clone "$(cat "$HOME/mini-ios/template-26.4")" 'NanoIM CI') || exit 75
 echo "NANO_IOS_SIMULATOR_ID=$device" >>"$GITHUB_ENV"
 export NANO_IOS_SIMULATOR_ID="$device"
 ./src/IM/ios/scripts/build.sh ci-build || exit 1

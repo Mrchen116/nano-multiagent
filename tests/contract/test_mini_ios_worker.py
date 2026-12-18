@@ -102,7 +102,7 @@ def test_sample_error_does_not_hide_completed_failure(monkeypatch, finished, exp
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
     monkeypatch.setattr(worker.os, "killpg", Mock())
     proc = Mock(pid=123, returncode=finished)
-    proc.poll.side_effect = [None, finished]
+    proc.poll.side_effect = [None, finished, finished]
     assert worker.monitor(proc, {}) == expected
 
 
@@ -110,3 +110,14 @@ def test_missing_cpu_sample(monkeypatch):
     monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: b"")
     with pytest.raises(ValueError, match="missing CPU sample"):
         worker.cpu_busy()
+
+
+def test_guard_survives_denied_group_signal(monkeypatch):
+    monkeypatch.setattr(worker, "request", lambda: None)
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker.os, "killpg", Mock(side_effect=PermissionError))
+    proc = Mock(pid=123)
+    proc.poll.side_effect = [None, None, None]
+    assert worker.monitor(proc, {}) == "cloud"
+    proc.kill.assert_called_once()
+    proc.wait.assert_called_once_with(timeout=10)
