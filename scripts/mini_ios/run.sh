@@ -33,7 +33,11 @@ echo "NANO_IOS_SIMULATOR_ID=$device" >>"$GITHUB_ENV"
 export NANO_IOS_SIMULATOR_ID="$device"
 ./src/IM/ios/scripts/build.sh ci-build || exit 1
 # Avoid overlapping first-boot migrations with another compiler and test host.
+touch ../booting
 xcrun simctl bootstatus "$device" -b || exit 75
+# SpringBoard reports ready before the launch services burst has finished.
+sleep 15
+unlink ../booting
 ./src/IM/ios/scripts/ci-test.sh regular || exit 1
 if [[ "$NANO_IOS_JOURNEY" == true ]]; then
   NANO_IOS_SIMULATOR_ID=$(sed -n 's/^NANO_IOS_SIMULATOR_ID=//p' "$GITHUB_ENV" | tail -1)

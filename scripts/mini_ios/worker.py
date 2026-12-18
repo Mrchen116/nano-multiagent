@@ -88,11 +88,12 @@ def monitor(proc, job):
                 publish("guard", "sample " + type(exc).__name__)
                 return "cloud"
             busy_since = (busy_since or time.monotonic()) if busy else None
-            too_busy = (
-                (busy_since is not None and time.monotonic() - busy_since >= 40)
-                if job is None
-                else busy >= 5
-            )
+            too_busy = busy >= 5
+            if job is None or (BASE / "work" / "booting").exists():
+                limit = 40 if job is None else 25
+                too_busy = (
+                    busy_since is not None and time.monotonic() - busy_since >= limit
+                )
             if too_busy and proc.poll() is None:
                 publish("guard", "cpu")
                 return "cloud"

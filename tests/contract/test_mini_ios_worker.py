@@ -121,3 +121,20 @@ def test_guard_survives_denied_group_signal(monkeypatch):
     assert worker.monitor(proc, {}) == "cloud"
     proc.kill.assert_called_once()
     proc.wait.assert_called_once_with(timeout=10)
+
+
+def test_boot_burst_is_bounded(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "BASE", tmp_path)
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "booting").touch()
+    monkeypatch.setattr(worker, "request", lambda: {})
+    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "cpu_busy", lambda: True)
+    monkeypatch.setattr(worker, "publish", Mock())
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker.time, "monotonic", Mock(side_effect=range(1, 100)))
+    monkeypatch.setattr(worker.os, "killpg", Mock())
+    proc = Mock(pid=123)
+    proc.poll.return_value = None
+    assert worker.monitor(proc, {}) == "cloud"
+    assert 5 < proc.poll.call_count < 32
