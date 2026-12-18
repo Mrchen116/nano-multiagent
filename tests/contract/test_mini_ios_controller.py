@@ -95,3 +95,13 @@ def test_no_links(monkeypatch, tmp_path):
     (tmp_path / "other").write_text("pass")
     (tmp_path / "out/result").symlink_to(tmp_path / "other")
     assert not c.read_signal("result")
+
+
+def test_base_moves_after_claim(fixture):
+    run, pr, job = fixture
+    sha = pr["merge_commit_sha"]
+    pr["merge_commit_sha"] = "c" * 40
+    assert not c.matches(run, pr, job)
+    assert c.matches(run, pr, job, sha)
+    pr["head"]["sha"] = "d" * 40
+    assert not c.matches(run, pr, job, sha)

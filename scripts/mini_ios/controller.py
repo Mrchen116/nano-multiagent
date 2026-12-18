@@ -39,7 +39,10 @@ def trusted(run):
     )
 
 
-def matches(run, pr, job):
+def matches(run, pr, job, claimed_sha=None):
+    # develop can advance while testing. A result belongs to the originally
+    # verified merge tree, never to a replacement run or a new head.
+    sha = claimed_sha or pr["merge_commit_sha"]
     return (
         trusted(run)
         and pr["number"] == run["pull_requests"][0]["number"]
@@ -51,12 +54,9 @@ def matches(run, pr, job):
         and job["run_id"] == run["id"]
         and job["run_attempt"] == run["run_attempt"]
         and job["status"] == "in_progress"
-        and re.fullmatch(r"[0-9a-f]{40}", pr["merge_commit_sha"] or "")
+        and re.fullmatch(r"[0-9a-f]{40}", sha or "")
         and job["name"]
-        in [
-            f"Mini iOS #{pr['number']} {pr['merge_commit_sha']} {flag}"
-            for flag in ("true", "false")
-        ]
+        in [f"Mini iOS #{pr['number']} {sha} {flag}" for flag in ("true", "false")]
     )
 
 
@@ -78,7 +78,7 @@ def ready():
     return stamp.isdigit() and 0 <= time.time() - int(stamp) <= 15
 
 
-def current(run, job):
+def current(run, job, claimed_sha=None):
     live = api(f"actions/runs/{run['id']}")
     return (
         live["run_attempt"] == run["run_attempt"]
@@ -88,6 +88,7 @@ def current(run, job):
             live,
             api(f"pulls/{run['pull_requests'][0]['number']}"),
             api(f"actions/jobs/{job['id']}"),
+            claimed_sha,
         )
     )
 
@@ -117,7 +118,7 @@ def execute(run, job):
             time.sleep(10)
             result = read_signal(nonce)
             if result in ("pass", "fail", "cloud"):
-                if current(run, job):
+                if current(run, job, sha):
                     notify(result)
                 return
             if api(f"actions/jobs/{job['id']}")["status"] != "in_progress":
