@@ -215,7 +215,7 @@ export class ConfigurationScopes extends Service {
           for (const tool of this.host.tools.schemas()) {
             if (!before.has(tool.name)) {
               this.globalPluginTools.add(tool.name);
-              this.globalPluginToolSchemas.set(tool.name, { name: tool.name, description: tool.description ?? '' });
+              this.globalPluginToolSchemas.set(tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) });
             }
           }
           this.mountedGlobalExtensions.add(path);
@@ -239,7 +239,7 @@ export class ConfigurationScopes extends Service {
       });
       const added = new Map<string, CatalogToolSchema>();
       for (const tool of ctx.tools.schemas(scopeOf(ctx))) {
-        if (!before.has(tool.name)) added.set(tool.name, { name: tool.name, description: tool.description ?? '' });
+        if (!before.has(tool.name)) added.set(tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) });
       }
       if (added.size) {
         const existing = this.agentDeclarativeTools.get(agentId) ?? new Set<string>();

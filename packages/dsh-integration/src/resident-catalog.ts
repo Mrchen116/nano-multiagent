@@ -411,7 +411,11 @@ export class ResidentToolTemplates {
         return probeCtx.tools
           .schemas(scopeOf(probeCtx))
           .filter(tool => !globalPlugins.has(tool.name) && !tool.name.startsWith('mcp__'))
-          .map(tool => Object.freeze({ name: tool.name, description: tool.description ?? '' }));
+          .map(tool => Object.freeze({
+            name: tool.name,
+            description: tool.description ?? '',
+            ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}),
+          }));
       } finally {
         await probe.dispose();
       }
@@ -502,13 +506,17 @@ export async function buildResidentTools(
   const selected = new Set(scopes.selection(selectionConfig, visibleSchemas.map(tool => tool.name)));
 
   const tools: ResidentCatalogTool[] = visibleSchemas.map(tool => {
+    const base: CatalogToolSchema = {
+      name: tool.name,
+      description: tool.description,
+      ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}),
+    };
     if (!workspaceToolNames.has(tool.name)) {
-      return { name: tool.name, description: tool.description };
+      return base;
     }
     const owner = metadata.get(tool.name);
     return {
-      name: tool.name,
-      description: tool.description,
+      ...base,
       source_group: 'workspace' as const,
       enabled: selected.has(tool.name),
       ...(owner ? { plugin_bundle: owner.plugin_bundle, plugin_title: owner.plugin_title } : {}),

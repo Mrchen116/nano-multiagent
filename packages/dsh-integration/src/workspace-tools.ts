@@ -21,7 +21,7 @@ const anchor = fileURLToPath(new URL('../package.json', import.meta.url));
 const inside = (root: string, path: string) => { const value = relative(root, path); return value !== '..' && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
 export type PluginText = string | Record<string, string>;
 export interface WorkspaceToolMetadata { plugin_bundle: string; plugin_title: PluginText }
-export interface CatalogToolSchema { name: string; description: string }
+export interface CatalogToolSchema { name: string; description: string; parameters?: unknown }
 interface Mount {
   ctx: Context;
   config: AgentConfiguration;
@@ -130,7 +130,7 @@ export class WorkspaceExtensions {
       const addedSchemas = ctx.tools.schemas(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
       const tools = addedSchemas.map(tool => tool.name);
       const toolSchemas = new Map<string, CatalogToolSchema>(
-        addedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '' }]),
+        addedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) }]),
       );
       const meta = {plugin_bundle: agentContextBundle, plugin_title: readPluginMeta(agentContextBundle, import.meta.url)?.title ?? agentContextBundle};
       const mount = {config, canonicalAgentHome: agentHome, tools, toolMetadata: new Map(tools.filter(name => contextTools.has(name)).map(name => [name, meta])), toolSchemas};
@@ -342,7 +342,7 @@ class WorkspaceOwner {
       await Promise.all([...retired].filter(fiber => !active.has(fiber)).map(fiber => fiber.inertia));
       const mountedSchemas = mount.ctx.tools.schemas(scopeOf(mount.ctx)).filter(tool => !mount.baseline.has(tool.name));
       mount.tools = mountedSchemas.map(tool => tool.name);
-      mount.toolSchemas = new Map(mountedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '' }]));
+      mount.toolSchemas = new Map(mountedSchemas.map(tool => [tool.name, { name: tool.name, description: tool.description ?? '', ...(tool.parameters !== undefined ? { parameters: tool.parameters } : {}) }]));
       await this.assignToolMetadata(mount);
       this.changed(mount.config.agentId, false);
     }
