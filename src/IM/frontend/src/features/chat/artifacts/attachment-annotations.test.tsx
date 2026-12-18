@@ -80,7 +80,10 @@ describe("attachment-annotations helpers", () => {
     expect(formatAnchorBadgeLabel({ kind: "csv-rows", start: 3, end: 5 }, false)).toBe("Rows 3–5");
     expect(
       formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600 }, true),
-    ).toBe("区域 (120, 80)");
+    ).toBe("框选区域");
+    expect(
+      formatAnchorBadgeLabel({ kind: "html-region", x: 120, y: 80, w: 200, h: 90, viewport_width: 800, viewport_height: 600 }, false),
+    ).toBe("Selected region");
     expect(formatAnchorBadgeLabel({ kind: "media-timestamp", time_sec: 85 }, true)).toBe("01:25");
     expect(slugifyMarkdownHeading("2. 核心架构 Architecture!")).toBe("2-核心架构-architecture");
   });

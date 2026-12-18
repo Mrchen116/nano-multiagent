@@ -43,7 +43,7 @@
 | G2-W4 | `frontend-experience-review` | WARNING | 移动端划词框默认橙色聚焦框且缺少 `selectionchange` 同步 | closed | `ba9d1f637`：统一 Crewden 紫色聚焦环、绑定 `selectionchange` 并基于最终提交重录全量视觉证据。 |
 | G2-I5 | `frontend-experience-review` | INFO | HTML 框选提示条遮挡页面顶部标题 | closed | `ba9d1f637`：将提示条移至覆盖层底部居中。 |
 | U-UX1 | 用户体验验收反馈 | WARNING | 移动端 Web 不应强行做半屏抽屉或底部大栏；划词引用应在原生 iOS 上通过系统编辑菜单实现 | closed | Web 移动端彻底静默（移除底部抽屉与底部操作条，仅桌面精细指针保留浮窗）；原生 iOS（`src/IM/ios`）接入 `UITextViewDelegate.textView(_:editMenuForTextIn:suggestedActions:)` 将 `[ 引用 | 拷贝 | 话题 | > ]` 注入 Apple 系统编辑菜单，全链路打通 `reply_quoted_text` 与本地缓存，iOS 26.4 模拟器单测 84/84 通过。 |
-| U-UX2 | 用户体验验收反馈 | WARNING | 附件批注输入框固定钉在右侧面板底部抽屉内，未跟随选中行/选区/框选区域就地弹出 | closed | 对照 `raft-source`（`ArtifactCommentBubble.tsx`）重构为跟随选中行/Markdown 选区（附选区旁「批注」小胶囊）/CSV 行/HTML 框选紫框/音视频时间点按钮就地弹出的悬浮输入卡（约束在 Artifact 面板内，新建批注不再拉起底部列表抽屉），隔离 E2E 实测 22/22 通过并重录无报错视频。 |
+| U-UX2 | 用户体验验收反馈 | WARNING | 附件批注输入框固定钉在右侧面板底部抽屉内、顶栏文字按钮堆砌折行、缺少攒批提交与行内标记 | closed | 对照 `raft-source` 重构为跟随选中位置的就地悬浮输入卡（支持「加入待发」攒批与「立即发送」、有待发时顶栏出现「待发 (N)」批量提交）；顶栏收紧为单行极简图标（音视频时间点移至播放器下方、HTML 徽章改为「框选区域」、代码/CSV 行号增加已批注/待发圆点、修复 Thread 悬停栏压住 `re:` 徽章），隔离 E2E 实测 23/23 通过且零报错。 |
 
 ## 自动化与实测验证清单
 

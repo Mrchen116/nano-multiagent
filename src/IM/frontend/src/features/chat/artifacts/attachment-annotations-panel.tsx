@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, MessageSquarePlus, Send, X } from "lucide-react";
+import { ArrowUpRight, ListPlus, MessageSquarePlus, Send, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -20,10 +20,16 @@ export interface AnchorScreenRect {
   height: number;
 }
 
+export interface QueuedDraftAnnotation {
+  id: string;
+  anchor: AttachmentAnnotationAnchor;
+  content: string;
+}
+
 const POPOVER_GAP = 10;
 const BOUNDARY_MARGIN = 12;
-const DEFAULT_POPOVER_WIDTH = 328;
-const DEFAULT_POPOVER_HEIGHT = 156;
+const DEFAULT_POPOVER_WIDTH = 336;
+const DEFAULT_POPOVER_HEIGHT = 158;
 
 function computeAnchoredPopoverPosition(
   anchorRect: AnchorScreenRect | null,
@@ -68,12 +74,12 @@ function computeAnchoredPopoverPosition(
 }
 
 /**
- * Per-attachment annotations controller:
- * 1. Anchored floating comment popover (`createPortal`) that follows the selected line,
- *    Markdown passage, CSV row, HTML drag rectangle, or media timestamp button, clamped
- *    cleanly inside the Artifact panel boundary.
- * 2. Collapsible read/jump list drawer (`expanded`) showing strictly annotations anchored
- *    to this `(attachment_message_id, attachment_url)` inside the host message's Thread.
+ * Per-attachment annotations controller (Raft-style):
+ * 1. Anchored floating comment popover (`createPortal`) following the selected line,
+ *    Markdown passage, CSV row, HTML drag rectangle, or media timestamp button, supporting
+ *    both "Add to review" (batch queue) and "Post now" (immediate single submit).
+ * 2. Collapsible review & annotations drawer (`expanded`) showing queued draft annotations
+ *    (with one-click "Submit all (N)" & per-item delete) and posted per-attachment annotations.
  */
 export function AttachmentAnnotationsPanel({
   conversationId,
@@ -87,7 +93,12 @@ export function AttachmentAnnotationsPanel({
   draftAnchorRect,
   boundaryRef,
   headingOrder,
+  queuedDrafts = [],
+  onQueueDraft,
+  onRemoveQueuedDraft,
+  onClearQueuedDrafts,
   onCountChange,
+  onPostedAnchorsChange,
   onClearDraftAnchor,
   onJumpToAnchor,
   onOpenHostThread,
@@ -103,7 +114,12 @@ export function AttachmentAnnotationsPanel({
   draftAnchorRect?: AnchorScreenRect | null;
   boundaryRef?: React.RefObject<HTMLElement | null>;
   headingOrder?: ReadonlyMap<string, number>;
+  queuedDrafts?: readonly QueuedDraftAnnotation[];
+  onQueueDraft?(anchor: AttachmentAnnotationAnchor, content: string): void;
+  onRemoveQueuedDraft?(draftId: string): void;
+  onClearQueuedDrafts?(): void;
   onCountChange?(count: number): void;
+  onPostedAnchorsChange?(anchors: AttachmentAnnotationAnchor[]): void;
   onClearDraftAnchor(): void;
   onJumpToAnchor(anchor: AttachmentAnnotationAnchor): void;
   onOpenHostThread?(threadRootMessageId: string): void;
@@ -140,6 +156,17 @@ export function AttachmentAnnotationsPanel({
   useEffect(() => {
     onCountChange?.(sortedItems.length);
   }, [sortedItems.length, onCountChange]);
+
+  useEffect(() => {
+    if (!onPostedAnchorsChange) return;
+    const anchors: AttachmentAnnotationAnchor[] = [];
+    for (const item of sortedItems) {
+      if (item.attachment_annotation?.anchor) {
+        anchors.push(item.attachment_annotation.anchor);
+      }
+    }
+    onPostedAnchorsChange(anchors);
+  }, [sortedItems, onPostedAnchorsChange]);
 
   useEffect(() => {
     if (draftAnchor && canWrite) {
@@ -195,6 +222,13 @@ export function AttachmentAnnotationsPanel({
   const threadRootReady = Boolean(annotationsQuery.data?.thread_root_message_id || threadRootMessageId);
   const submitBlockedByLoad = !threadRootReady && (annotationsQuery.isLoading || annotationsQuery.isError);
 
+  const invalidateAfterPost = () => {
+    void queryClient.invalidateQueries({ queryKey });
+    void queryClient.invalidateQueries({ queryKey: ["chat", "messages", conversationId] });
+    void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationId] });
+    void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+  };
+
   const postMutation = useMutation({
     mutationFn: async (payload: { content: string; anchor: AttachmentAnnotationAnchor }) => {
       return createMessage({
@@ -212,10 +246,7 @@ export function AttachmentAnnotationsPanel({
       setComment("");
       setSubmitError(null);
       onClearDraftAnchor();
-      void queryClient.invalidateQueries({ queryKey });
-      void queryClient.invalidateQueries({ queryKey: ["chat", "messages", conversationId] });
-      void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationId] });
-      void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+      invalidateAfterPost();
     },
     onError: (err) => {
       setSubmitError(
@@ -224,13 +255,56 @@ export function AttachmentAnnotationsPanel({
     },
   });
 
-  function handleSubmit(event?: React.FormEvent) {
+  const batchSubmitMutation = useMutation({
+    mutationFn: async (items: readonly QueuedDraftAnnotation[]) => {
+      const submittedIds: string[] = [];
+      for (const item of items) {
+        await createMessage({
+          conversationId,
+          content: item.content,
+          threadRootMessageId: hostThreadRootId,
+          attachmentAnnotation: {
+            attachment_message_id: messageId,
+            attachment_url: attachmentUrl,
+            anchor: item.anchor,
+          },
+        });
+        submittedIds.push(item.id);
+      }
+      return submittedIds;
+    },
+    onSuccess: (submittedIds) => {
+      setSubmitError(null);
+      for (const id of submittedIds) {
+        onRemoveQueuedDraft?.(id);
+      }
+      invalidateAfterPost();
+    },
+    onError: (err) => {
+      setSubmitError(
+        err instanceof Error ? err.message : zh ? "批量提交失败，请重试" : "Failed to submit batch annotations.",
+      );
+      invalidateAfterPost();
+    },
+  });
+
+  function handleSubmitNow(event?: React.FormEvent) {
     event?.preventDefault();
     if (!canWrite || !draftAnchor || postMutation.isPending || submitBlockedByLoad) return;
     const trimmed = comment.trim();
     if (!trimmed) return;
     setSubmitError(null);
     postMutation.mutate({ content: trimmed, anchor: draftAnchor });
+  }
+
+  function handleAddToQueue() {
+    if (!canWrite || !draftAnchor || !onQueueDraft) return;
+    const trimmed = comment.trim();
+    if (!trimmed) return;
+    onQueueDraft(draftAnchor, trimmed);
+    setComment("");
+    setSubmitError(null);
+    onClearDraftAnchor();
   }
 
   const draftQuote = draftAnchor ? anchorQuoteText(draftAnchor) : undefined;
@@ -252,7 +326,7 @@ export function AttachmentAnnotationsPanel({
                   }
                 : { visibility: "hidden" }
             }
-            onSubmit={handleSubmit}
+            onSubmit={handleSubmitNow}
           >
             <div className="artifact-annotations-draft-anchor">
               <span className="artifact-annotation-badge" data-testid="artifact-draft-anchor-badge">
@@ -282,10 +356,10 @@ export function AttachmentAnnotationsPanel({
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
-                  handleSubmit();
+                  handleSubmitNow();
                 }
               }}
-              placeholder={zh ? "写下对这个位置的意见…（⌘/Ctrl+Enter 发送）" : "Comment on this selection… (Cmd/Ctrl+Enter)"}
+              placeholder={zh ? "写下对这个位置的意见…（⌘/Ctrl+Enter 立即发送）" : "Add feedback for this spot… (Cmd/Ctrl+Enter)"}
               disabled={postMutation.isPending}
             />
             {annotationsQuery.isError && !threadRootReady && (
@@ -306,19 +380,31 @@ export function AttachmentAnnotationsPanel({
               </p>
             )}
             <div className="artifact-annotation-popover-footer">
-              <span className="artifact-annotation-popover-hint">
-                {zh ? "将写入原消息话题" : "Posts to host thread"}
-              </span>
-              <button
-                type="submit"
-                className="artifact-annotations-submit"
-                data-testid="artifact-annotation-submit"
-                disabled={postMutation.isPending || submitBlockedByLoad || !comment.trim()}
-                aria-label={zh ? "发送批注" : "Post annotation"}
-              >
-                <Send size={13} strokeWidth={2} aria-hidden="true" />
-                <span>{postMutation.isPending ? (zh ? "发送中" : "Sending") : zh ? "发送" : "Post"}</span>
-              </button>
+              <div className="artifact-annotation-popover-actions">
+                {onQueueDraft && (
+                  <button
+                    type="button"
+                    className="artifact-annotations-secondary"
+                    data-testid="artifact-annotation-queue-btn"
+                    disabled={postMutation.isPending || !comment.trim()}
+                    onClick={handleAddToQueue}
+                    title={zh ? "先暂存，评完多处后一次性提交" : "Save to review batch and submit all at once"}
+                  >
+                    <ListPlus size={13} strokeWidth={2} aria-hidden="true" />
+                    <span>{zh ? "加入待发" : "Add to review"}</span>
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="artifact-annotations-submit"
+                  data-testid="artifact-annotation-submit"
+                  disabled={postMutation.isPending || submitBlockedByLoad || !comment.trim()}
+                  aria-label={zh ? "立即发送批注" : "Post annotation now"}
+                >
+                  <Send size={13} strokeWidth={2} aria-hidden="true" />
+                  <span>{postMutation.isPending ? (zh ? "发送中" : "Sending") : zh ? "发送" : "Post"}</span>
+                </button>
+              </div>
             </div>
           </form>,
           document.body,
@@ -351,6 +437,85 @@ export function AttachmentAnnotationsPanel({
             )}
           </div>
 
+          {canWrite && queuedDrafts.length > 0 && (
+            <div className="artifact-annotations-drafts-block" data-testid="artifact-annotations-drafts-block">
+              <div className="artifact-annotations-drafts-bar">
+                <span className="artifact-annotations-drafts-heading">
+                  {zh ? `待发批注 (${queuedDrafts.length})` : `Pending review (${queuedDrafts.length})`}
+                </span>
+                <div className="artifact-annotations-drafts-actions">
+                  {onClearQueuedDrafts && (
+                    <button
+                      type="button"
+                      className="artifact-annotations-secondary"
+                      disabled={batchSubmitMutation.isPending}
+                      onClick={onClearQueuedDrafts}
+                    >
+                      {zh ? "清空" : "Clear"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="artifact-annotations-submit"
+                    data-testid="artifact-annotations-submit-all"
+                    disabled={batchSubmitMutation.isPending || submitBlockedByLoad}
+                    onClick={() => batchSubmitMutation.mutate(queuedDrafts)}
+                  >
+                    <Send size={12} strokeWidth={2} aria-hidden="true" />
+                    <span>
+                      {batchSubmitMutation.isPending
+                        ? zh
+                          ? "提交中…"
+                          : "Submitting…"
+                        : zh
+                          ? `全部发送 (${queuedDrafts.length})`
+                          : `Submit all (${queuedDrafts.length})`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+              {submitError && (
+                <p className="artifact-annotations-error" role="alert">
+                  {submitError}
+                </p>
+              )}
+              {queuedDrafts.map((item) => {
+                const quote = anchorQuoteText(item.anchor);
+                return (
+                  <div
+                    key={item.id}
+                    className="artifact-annotation-draft-item"
+                    data-testid={`artifact-draft-item-${item.id}`}
+                  >
+                    <div className="artifact-annotation-draft-item-top">
+                      <button
+                        type="button"
+                        className="artifact-annotation-draft-jump"
+                        onClick={() => onJumpToAnchor(item.anchor)}
+                      >
+                        <span className="artifact-annotation-badge artifact-annotation-badge--draft">
+                          {formatAnchorBadgeLabel(item.anchor, zh)}
+                        </span>
+                      </button>
+                      {onRemoveQueuedDraft && (
+                        <button
+                          type="button"
+                          className="artifact-annotations-clear-btn"
+                          aria-label={zh ? "移除待发批注" : "Remove pending annotation"}
+                          onClick={() => onRemoveQueuedDraft(item.id)}
+                        >
+                          <Trash2 size={12} strokeWidth={2} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                    {quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}
+                    <div className="artifact-annotation-body">{item.content}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           <div className="artifact-annotations-list" data-testid="artifact-annotations-list">
             {annotationsQuery.isLoading ? (
               <p className="artifact-annotations-empty">{zh ? "正在加载批注…" : "Loading annotations…"}</p>
@@ -359,8 +524,8 @@ export function AttachmentAnnotationsPanel({
                 <MessageSquarePlus size={14} strokeWidth={1.8} aria-hidden="true" />
                 <span>
                   {zh
-                    ? "暂无批注。点击代码/表格行号、划选正文、框选 HTML 区域或点击音视频时间点即可就地批注。"
-                    : "No annotations yet. Click a line/row number, select text, drag an HTML region, or click a media timestamp to annotate in place."}
+                    ? "暂无已发批注。点击代码/表格行号、划选正文、框选 HTML 区域或点击播放器下方时间点即可就地批注。"
+                    : "No posted annotations yet. Click a line/row number, select text, drag an HTML region, or click the timestamp button below the player."}
                 </span>
               </p>
             ) : (

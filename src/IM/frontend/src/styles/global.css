@@ -7266,7 +7266,8 @@ html[data-im-selection-pill-open="true"] .chat-message-toolbar {
   opacity: 0 !important;
   pointer-events: none !important;
 }
-.chat-bubble-card:has(> .chat-message-quote) > .chat-message-toolbar {
+.chat-bubble-card:has(> .chat-message-quote) > .chat-message-toolbar,
+.chat-bubble-card:has(.chat-thread-annotation-badge) > .chat-message-toolbar {
   top: -28px;
 }
 .chat-selection-pill {

@@ -60,9 +60,7 @@ export function formatAnchorBadgeLabel(anchor: AttachmentAnnotationAnchor, zh: b
         ? `Row ${anchor.start}`
         : `Rows ${anchor.start}–${anchor.end}`;
     case "html-region":
-      return zh
-        ? `区域 (${Math.round(anchor.x)}, ${Math.round(anchor.y)})`
-        : `Region (${Math.round(anchor.x)}, ${Math.round(anchor.y)})`;
+      return zh ? "框选区域" : "Selected region";
     case "media-timestamp":
       return formatMediaTimestamp(anchor.time_sec);
   }

@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FolderOpen,
   Grid,
+  MessageSquare,
   MessageSquarePlus,
   MessageSquareQuote,
   Paperclip,
@@ -67,7 +68,11 @@ import {
   formatMediaTimestamp,
   isAnnotatableArtifactKind,
 } from "./attachment-annotations";
-import { AttachmentAnnotationsPanel, type AnchorScreenRect } from "./attachment-annotations-panel";
+import {
+  AttachmentAnnotationsPanel,
+  type AnchorScreenRect,
+  type QueuedDraftAnnotation,
+} from "./attachment-annotations-panel";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
 import { HtmlRegionOverlay } from "./html-region-overlay";
 import { ImageArtifactView } from "./image-artifact-view";
@@ -78,6 +83,7 @@ const PdfArtifactView = lazy(() => import("./pdf-artifact-view"));
 const ExcelArtifactView = lazy(() => import("./excel-artifact-view"));
 
 const FRESHNESS_THROTTLE_MS = 1500;
+const queuedDraftsByAttachment = new Map<string, QueuedDraftAnnotation[]>();
 
 type LoadedContent =
   | { status: "loading" }
@@ -277,6 +283,8 @@ export function ArtifactContentView({
   const artifactWorkspace = useOptionalArtifactWorkspace();
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [annotationCount, setAnnotationCount] = useState(0);
+  const [postedAnchors, setPostedAnchors] = useState<AttachmentAnnotationAnchor[]>([]);
+  const [queuedDraftsVersion, setQueuedDraftsVersion] = useState(0);
   const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
   const [draftAnchorRect, setDraftAnchorRect] = useState<AnchorScreenRect | null>(null);
   const [selectionPill, setSelectionPill] = useState<{
@@ -1152,6 +1160,71 @@ export function ArtifactContentView({
     };
   }, [artifactWorkspace?.conversationSupportsAnnotations, tab.source, effectiveKind, viewMode]);
 
+  const annotationStorageKey = annotationTarget
+    ? `${annotationTarget.conversationId}:${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`
+    : null;
+
+  const queuedDrafts = useMemo<QueuedDraftAnnotation[]>(() => {
+    void queuedDraftsVersion;
+    if (!annotationStorageKey) return [];
+    return queuedDraftsByAttachment.get(annotationStorageKey) ?? [];
+  }, [annotationStorageKey, queuedDraftsVersion]);
+
+  const handleQueueDraft = useCallback(
+    (anchor: AttachmentAnnotationAnchor, content: string) => {
+      if (!annotationStorageKey) return;
+      const existing = queuedDraftsByAttachment.get(annotationStorageKey) ?? [];
+      const next: QueuedDraftAnnotation = {
+        id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        anchor,
+        content,
+      };
+      queuedDraftsByAttachment.set(annotationStorageKey, [...existing, next]);
+      setQueuedDraftsVersion((v) => v + 1);
+    },
+    [annotationStorageKey],
+  );
+
+  const handleRemoveQueuedDraft = useCallback(
+    (draftId: string) => {
+      if (!annotationStorageKey) return;
+      const existing = queuedDraftsByAttachment.get(annotationStorageKey) ?? [];
+      const next = existing.filter((d) => d.id !== draftId);
+      if (next.length === 0) queuedDraftsByAttachment.delete(annotationStorageKey);
+      else queuedDraftsByAttachment.set(annotationStorageKey, next);
+      setQueuedDraftsVersion((v) => v + 1);
+    },
+    [annotationStorageKey],
+  );
+
+  const handleClearQueuedDrafts = useCallback(() => {
+    if (!annotationStorageKey) return;
+    queuedDraftsByAttachment.delete(annotationStorageKey);
+    setQueuedDraftsVersion((v) => v + 1);
+  }, [annotationStorageKey]);
+
+  const { annotatedLines, draftLines, annotatedRows, draftRows } = useMemo(() => {
+    const aLines = new Set<number>();
+    const dLines = new Set<number>();
+    const aRows = new Set<number>();
+    const dRows = new Set<number>();
+    for (const anchor of postedAnchors) {
+      if (anchor.kind === "lines") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
+      } else if (anchor.kind === "csv-rows") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
+      }
+    }
+    for (const item of queuedDrafts) {
+      if (item.anchor.kind === "lines") {
+        for (let n = item.anchor.start; n <= Math.min(item.anchor.end, item.anchor.start + 200); n += 1) dLines.add(n);
+      } else if (item.anchor.kind === "csv-rows") {
+        for (let n = item.anchor.start; n <= Math.min(item.anchor.end, item.anchor.start + 200); n += 1) dRows.add(n);
+      }
+    }
+    return { annotatedLines: aLines, draftLines: dLines, annotatedRows: aRows, draftRows: dRows };
+  }, [postedAnchors, queuedDrafts]);
+
   const openDraftAnchor = useCallback(
     (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
       setSelectionPill(null);
@@ -1189,45 +1262,6 @@ export function ArtifactContentView({
     if (!captured) return null;
     return { anchor: captured, rect: rectFromSelection(sel) };
   }, [effectiveKind, viewMode, effectiveFileName, rectFromSelection]);
-
-  const handleAnnotateSelection = useCallback(
-    (event?: React.MouseEvent<HTMLButtonElement>) => {
-      if (!canWrite || !annotationTarget) return;
-      const result = captureCurrentSelectionAnchor();
-      if (result) {
-        const fallbackRect = event?.currentTarget.getBoundingClientRect();
-        const anchorRect =
-          result.rect ??
-          (fallbackRect
-            ? {
-                left: fallbackRect.left,
-                top: fallbackRect.top,
-                right: fallbackRect.right,
-                bottom: fallbackRect.bottom,
-                width: fallbackRect.width,
-                height: fallbackRect.height,
-              }
-            : null);
-        window.getSelection()?.removeAllRanges();
-        openDraftAnchor(result.anchor, anchorRect);
-        return;
-      }
-      setActionError(
-        effectiveKind === "csv" && viewMode === "rich"
-          ? zh
-            ? "请先在表格中选中行，或直接点击左侧行号添加批注。"
-            : "Select table cells or click a row number to annotate."
-          : effectiveKind === "markdown" && viewMode === "rich"
-            ? zh
-              ? "请先在文档中划选一段文字，再点击批注。"
-              : "Select a passage in the Markdown document to annotate."
-            : zh
-              ? "请先选中代码行，或直接点击左侧行号添加批注。"
-              : "Select code lines or click a line number to annotate.",
-      );
-    },
-    [canWrite, annotationTarget, captureCurrentSelectionAnchor, effectiveKind, viewMode, openDraftAnchor, zh],
-  );
 
   // Floating inline "Annotate" pill beside selected Markdown / Code / CSV text (Raft-style).
   useEffect(() => {
@@ -1425,15 +1459,6 @@ export function ArtifactContentView({
     return map;
   }, [effectiveKind, state]);
 
-  const showSelectionAnnotateBtn = Boolean(
-    canWrite &&
-      annotationTarget &&
-      state.status !== "loading" &&
-      ((effectiveKind === "markdown" && viewMode === "rich" && state.status === "text") ||
-        (effectiveKind === "csv" && viewMode === "rich" && state.status === "text") ||
-        isCodeViewActive ||
-        (effectiveKind === "diff" && state.status === "text")),
-  );
   const showHtmlRegionAnnotateBtn = Boolean(
     canWrite &&
       annotationTarget &&
@@ -1589,78 +1614,81 @@ export function ArtifactContentView({
             </div>
           )}
 
-          {showSelectionAnnotateBtn && (
-            <button
-              type="button"
-              className="artifact-action-btn"
-              data-testid="artifact-annotate-selection-btn"
-              onMouseDown={e => e.preventDefault()}
-              onClick={handleAnnotateSelection}
-              title={zh ? "为当前选中内容添加批注" : "Annotate current selection"}
-            >
-              <MessageSquarePlus size={14} strokeWidth={1.85} />
-              <span>{zh ? "批注" : "Annotate"}</span>
-            </button>
-          )}
-
           {showHtmlRegionAnnotateBtn && (
             <button
               type="button"
-              className={`artifact-action-btn${htmlSelectingRegion ? " artifact-action-btn--accent" : ""}`}
+              className={`artifact-icon-btn${htmlSelectingRegion ? " is-active" : ""}`}
               data-testid="artifact-html-annotate-btn"
               onClick={() => setHtmlSelectingRegion(prev => !prev)}
               aria-pressed={htmlSelectingRegion}
-              title={zh ? "在页面上框选区域进行批注" : "Select a region on the page to annotate"}
+              aria-label={htmlSelectingRegion ? (zh ? "取消框选" : "Cancel region select") : (zh ? "框选批注" : "Annotate region")}
+              title={htmlSelectingRegion ? (zh ? "取消框选 (Esc)" : "Cancel region select (Esc)") : (zh ? "框选页面区域添加批注" : "Drag a region to annotate")}
             >
-              <Crosshair size={14} strokeWidth={1.85} />
-              <span>{htmlSelectingRegion ? (zh ? "取消框选" : "Cancel") : (zh ? "框选批注" : "Annotate region")}</span>
-            </button>
-          )}
-
-          {showMediaAnnotateBtn && (
-            <button
-              type="button"
-              className="artifact-action-btn"
-              data-testid="artifact-media-annotate-btn"
-              onClick={handleAnnotateMediaTimestamp}
-              title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
-            >
-              <Clock size={14} strokeWidth={1.85} />
-              <span>
-                {zh ? `批注 @ ${formatMediaTimestamp(mediaCurrentSec)}` : `Annotate @ ${formatMediaTimestamp(mediaCurrentSec)}`}
-              </span>
+              <Crosshair size={14} strokeWidth={1.9} />
             </button>
           )}
 
           {annotationTarget && (
             <button
               type="button"
-              className={`artifact-action-btn${annotationsOpen ? " artifact-action-btn--accent" : ""}`}
+              className={`artifact-icon-btn artifact-toolbar-icon-badge-btn${annotationsOpen ? " is-active" : ""}`}
               data-testid="artifact-annotations-toggle"
               aria-expanded={annotationsOpen}
+              aria-label={
+                annotationCount > 0
+                  ? zh
+                    ? `批注 (${annotationCount})`
+                    : `Annotations (${annotationCount})`
+                  : zh
+                    ? "批注"
+                    : "Annotations"
+              }
               onClick={() => setAnnotationsOpen(prev => !prev)}
-              title={zh ? "查看或管理此附件的批注" : "View annotations for this attachment"}
+              title={
+                annotationCount > 0
+                  ? zh
+                    ? `查看 ${annotationCount} 条批注`
+                    : `View ${annotationCount} annotations`
+                  : zh
+                    ? "查看附件批注"
+                    : "View attachment annotations"
+              }
             >
-              <span>
-                {zh ? `批注 (${annotationCount})` : `Annotations (${annotationCount})`}
-              </span>
+              <MessageSquare size={14} strokeWidth={1.9} aria-hidden="true" />
+              {annotationCount > 0 && (
+                <span className="artifact-toolbar-count-badge" data-testid="artifact-annotations-count">
+                  {annotationCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {canWrite && annotationTarget && queuedDrafts.length > 0 && (
+            <button
+              type="button"
+              className="artifact-toolbar-batch-btn"
+              data-testid="artifact-batch-review-btn"
+              onClick={() => setAnnotationsOpen(true)}
+              title={zh ? "查看待发批注并一次性提交" : "Review pending annotations and submit all"}
+            >
+              <span>{zh ? `待发 (${queuedDrafts.length})` : `Review (${queuedDrafts.length})`}</span>
             </button>
           )}
 
           {canWrite && (
             <button
               type="button"
-              className="artifact-action-btn"
+              className={`artifact-icon-btn${quoted ? " is-active" : ""}`}
               data-testid="artifact-quote-btn"
               onClick={handleQuote}
               title={
                 composerTarget === "thread"
                   ? zh
-                    ? "引用当前文件或选中文本到当前话题输入框"
-                    : "Quote file or selected text into active thread"
+                    ? "引用当前文件或选中文本到当前话题"
+                    : "Quote file or selection into active thread"
                   : zh
-                    ? "引用当前文件或选中文本到聊天输入框"
-                    : "Quote file or selected text into chat"
+                    ? "引用当前文件或选中文本到聊天"
+                    : "Quote file or selection into chat"
               }
               aria-label={
                 composerTarget === "thread"
@@ -1672,8 +1700,8 @@ export function ArtifactContentView({
                     : "Quote to chat"
               }
             >
-              {quoted ? <Check size={14} strokeWidth={2} /> : <MessageSquareQuote size={14} strokeWidth={1.85} />}
-              <span>
+              {quoted ? <Check size={14} strokeWidth={2} aria-hidden="true" /> : <MessageSquareQuote size={14} strokeWidth={1.9} aria-hidden="true" />}
+              <span className="sr-only">
                 {quoted
                   ? zh
                     ? "已带入"
@@ -2081,6 +2109,22 @@ export function ArtifactContentView({
                 onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
                 onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
               />
+              {showMediaAnnotateBtn && (
+                <div className="artifact-media-annotate-bar">
+                  <button
+                    type="button"
+                    className="artifact-media-annotate-pill"
+                    data-testid="artifact-media-annotate-btn"
+                    onClick={handleAnnotateMediaTimestamp}
+                    title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+                  >
+                    <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
+                    <span>
+                      {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ) : state.status === "video" ? (
@@ -2101,6 +2145,22 @@ export function ArtifactContentView({
               onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
               onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
             />
+            {showMediaAnnotateBtn && (
+              <div className="artifact-media-annotate-bar">
+                <button
+                  type="button"
+                  className="artifact-media-annotate-pill"
+                  data-testid="artifact-media-annotate-btn"
+                  onClick={handleAnnotateMediaTimestamp}
+                  title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+                >
+                  <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
+                  <span>
+                    {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         ) : state.status === "text" && effectiveKind === "markdown" && viewMode === "rich" ? (
           <MarkdownArtifactView text={state.text} onInAppNavigate={isDrawer ? onInAppNavigate : undefined} />
@@ -2141,7 +2201,17 @@ export function ArtifactContentView({
                 {filteredCsvRows.map(row => (
                   <tr key={row.rowNum} data-anchor-row={row.rowNum}>
                     <td
-                      className={`chat-file-preview-table-rownum${canWrite && annotationTarget ? " artifact-anchor-gutter-clickable" : ""}`}
+                      className={[
+                        "chat-file-preview-table-rownum",
+                        canWrite && annotationTarget ? "artifact-anchor-gutter-clickable" : "",
+                        draftRows.has(row.rowNum)
+                          ? "artifact-anchor-gutter--draft"
+                          : annotatedRows.has(row.rowNum)
+                            ? "artifact-anchor-gutter--annotated"
+                            : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                       onClick={
                         canWrite && annotationTarget
                           ? (e) => {
@@ -2186,6 +2256,8 @@ export function ArtifactContentView({
             fileName={effectiveFileName}
             wordWrap={wordWrap}
             matchedLines={findMatches}
+            annotatedLines={annotatedLines}
+            draftLines={draftLines}
             onSelectLine={
               canWrite && annotationTarget
                 ? (lineNum, lineText, rect) =>
@@ -2228,7 +2300,7 @@ export function ArtifactContentView({
           document.body,
         )}
       {annotationTarget && (
-        <AttachmentAnnotationsPanel
+          <AttachmentAnnotationsPanel
           key={`${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`}
           conversationId={annotationTarget.conversationId}
           messageId={annotationTarget.messageId}
@@ -2241,7 +2313,12 @@ export function ArtifactContentView({
           draftAnchorRect={draftAnchorRect}
           boundaryRef={shellRef}
           headingOrder={markdownHeadingOrder}
+          queuedDrafts={queuedDrafts}
+          onQueueDraft={handleQueueDraft}
+          onRemoveQueuedDraft={handleRemoveQueuedDraft}
+          onClearQueuedDrafts={handleClearQueuedDrafts}
           onCountChange={setAnnotationCount}
+          onPostedAnchorsChange={setPostedAnchors}
           onClearDraftAnchor={() => {
             setDraftAnchor(null);
             setDraftAnchorRect(null);
@@ -2260,6 +2337,8 @@ function CodeLinesTable({
   fileName,
   wordWrap,
   matchedLines,
+  annotatedLines,
+  draftLines,
   onSelectLine,
 }: {
   lines: string[];
@@ -2267,6 +2346,8 @@ function CodeLinesTable({
   fileName: string;
   wordWrap: boolean;
   matchedLines: ReadonlySet<number>;
+  annotatedLines?: ReadonlySet<number>;
+  draftLines?: ReadonlySet<number>;
   onSelectLine?(lineNum: number, lineText: string, rect: AnchorScreenRect | null): void;
 }) {
   return (
@@ -2283,7 +2364,17 @@ function CodeLinesTable({
             return (
               <tr key={idx} data-anchor-line={lineNum} className={isMatch ? "artifact-code-row--match" : undefined}>
                 <td
-                  className={`chat-file-preview-code-ln${onSelectLine ? " artifact-anchor-gutter-clickable" : ""}`}
+                  className={[
+                    "chat-file-preview-code-ln",
+                    onSelectLine ? "artifact-anchor-gutter-clickable" : "",
+                    draftLines?.has(lineNum)
+                      ? "artifact-anchor-gutter--draft"
+                      : annotatedLines?.has(lineNum)
+                        ? "artifact-anchor-gutter--annotated"
+                        : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                   aria-hidden={!onSelectLine}
                   onClick={
                     onSelectLine
