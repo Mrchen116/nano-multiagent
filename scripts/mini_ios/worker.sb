@@ -6,3 +6,5 @@
   (subpath "/Users/Shared/nano-ios-live/out")
   (literal "/Users/Shared/nano-ios-live/request.json"))
 (deny network-outbound (remote tcp "*:8011") (remote tcp "*:4000"))
+; Node checks the inherited stdout/stderr descriptor at startup.
+(allow file-read-metadata (literal "/Users/Shared/nano-ios-live/out/last.log"))
