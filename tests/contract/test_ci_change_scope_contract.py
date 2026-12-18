@@ -472,7 +472,16 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "5",
         "6",
     ]
-    assert jobs["ios-test"]["if"] == "needs.changes.outputs.ios_test == 'true'"
+    hosted = jobs["ios-test"]["if"]
+    assert "needs.changes.outputs.ios_test == 'true'" in hosted
+    assert "needs.ios-mini.result == 'skipped'" in hosted
+    assert "needs.ios-mini.outputs.route == 'hosted'" in hosted
+    mini = jobs["ios-mini"]
+    assert mini["permissions"] == {"statuses": "read"}
+    assert mini["runs-on"] == "ubuntu-latest"
+    assert "github.event.pull_request.user.id == 45305047" in mini["if"]
+    assert "github.event.pull_request.head.repo.id == 1157761512" in mini["if"]
+    assert "actions/checkout" not in str(mini)
     journey_step = next(
         step
         for step in jobs["ios-test"]["steps"]
