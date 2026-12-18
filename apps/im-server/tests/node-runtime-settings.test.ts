@@ -297,7 +297,7 @@ describe('PATCH /im/v1/nodes/:node_id/runtime-settings & capabilities tool_appro
   });
 });
 
-it('authorizes real model verification on the owned node and restricts reconnect to known Global agents', async () => {
+it('authorizes real model verification on the owned node and restricts restart to known Global agents', async () => {
   const {app,ctx}=setup();
   const payload={action:'verify',verification_id:'check',main_runtime:'acp:lab'};
   const request=vi.fn(async()=>({status:'verified',ticket:'proof'}));
@@ -308,18 +308,34 @@ it('authorizes real model verification on the owned node and restricts reconnect
     const reply=await app.inject({method:'POST',url:'/im/v1/nodes/n/runtime-verification',payload});
     expect(reply.json()).toEqual({status:'verified',ticket:'proof'});
     expect(request).toHaveBeenCalledWith('n','node.runtime.verify',payload);
-    expect((await app.inject({method:'POST',url:'/im/v1/agents/unknown/reconnect',payload:{runtime_verification:{ticket:'proof'}}})).statusCode).toBe(404);
+    expect((await app.inject({method:'POST',url:'/im/v1/agents/unknown/restart',payload:{}})).statusCode).toBe(404);
   } finally {await app.close();}
 });
 
-it('reports disabled before reconnecting an owned assistant', async () => {
+it('reports disabled before restarting an owned assistant', async () => {
   const {app,db,ctx}=setup();
   db.exec("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='a'; UPDATE agent_lifecycle SET desired='disabled' WHERE agent_id='a'");
   ctx.gateway.request=vi.fn();
   try {
-    const res=await app.inject({method:'POST',url:'/im/v1/agents/a/reconnect',payload:{runtime_verification:{ticket:'proof'}}});
+    const res=await app.inject({method:'POST',url:'/im/v1/agents/a/restart',payload:{}});
     expect(res.statusCode).toBe(409);
     expect(res.json().detail.code).toBe('agent_disabled');
     expect(ctx.gateway.request).not.toHaveBeenCalled();
+  } finally {await app.close();}
+});
+
+it('restarts only an owned Global without testing the model or accepting a draft', async () => {
+  const {app,db,ctx}=setup();
+  const request=vi.fn(async()=>({ok:true,resumed:true}));
+  ctx.gateway.request=request as any;
+  const url='/im/v1/agents/a/restart';
+  db.exec("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='a'");
+  try {
+    expect((await app.inject({method:'POST',url,headers:{'x-user':'u2'},payload:{}})).statusCode).toBe(404);
+    expect((await app.inject({method:'POST',url,payload:{default_model:'override'}})).statusCode).toBe(422);
+    expect(request).not.toHaveBeenCalled();
+    const reply=await app.inject({method:'POST',url,payload:{}});
+    expect(reply.json()).toEqual({ok:true,resumed:true});
+    expect(request).toHaveBeenCalledExactlyOnceWith('n','agent.runtime.restart',{agent_id:'a',lifecycle_revision:expect.any(Number)});
   } finally {await app.close();}
 });

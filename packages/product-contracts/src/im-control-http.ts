@@ -45,7 +45,7 @@ const empty = z.object({});
 const refreshedWorkers = z.object({node_id:text,worker_runtimes:z.array(workerRuntimeCatalogItemSchema)});
 export const controlHttp = {
   verifyRuntime:imJsonOperation(`${node}/runtime-verification`,'POST',rpc['node.runtime.verify'].result,rpc['node.runtime.verify'].input),
-  reconnect:imJsonOperation(`${agent}/reconnect`,'POST',rpc['agent.runtime.reconnect'].result,rpc['agent.runtime.reconnect'].input.pick({runtime_verification:true})),
+  restart:imJsonOperation(`${agent}/restart`,'POST',rpc['agent.runtime.restart'].result,z.strictObject({})),
   creationNodes:{...creationNodes, request() {
     return creationNodes.request({query:{include:'creation_capabilities'}});
   }},

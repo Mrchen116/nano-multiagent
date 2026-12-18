@@ -68,27 +68,32 @@ it('configures a real empty DSH through settings and credentials, probes native 
     await client!.rpc.request('configuration.apply', { agentId: 'test-agent', revision: '1', provider: 'nano-fixture', model: 'test', workspace: home, features: { intelligent_ui: false, task_graph: false, memory_curation: false, skill_creation: false } });
     const binding = { sessionId: 'setup-persisted', agentId: 'test-agent', revision: '1', ownerId: 'owner', cwd: home };
     await client!.rpc.request('session.ensure', binding);
-    await submitOwnerText(client!, binding.sessionId, 'message', 'Reply READY');
-    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: 'message' }) as { terminal?: unknown }).terminal).toBeTruthy();
-    expect(calls.at(-1)?.authorization).toBe('Bearer local-fixture-secret');
     hang = true;
     const started = calls.length;
-    await submitOwnerText(client!, binding.sessionId, 'stalled', 'Reply when available');
+    // First turn also contains runtime context and a skill catalog. Neither is another task.
+    await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'stalled',mode:'steer',
+      source:{kind:'system',channel:'inbox',actorId:binding.agentId,messageId:'stalled'},
+      content:[{type:'text',text:'Reply when available'}]});
     await expect.poll(() => calls.length).toBeGreaterThan(started);
-    const handoff = {...binding,recover:true,deadlineAt:Date.now()+4000};
+    const handoff = {...binding,recover:true,restart:true,deadlineAt:Date.now()+4000};
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,idleOnly:true})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()-1})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
-    expect(await client!.rpc.request('session.handoff.snapshot',handoff)).toMatchObject({busy:false});
+    expect(await client!.rpc.request('session.handoff.snapshot',handoff)).toMatchObject({busy:false,interruptedTurn:{turn:1,channel:'inbox'}});
+    expect(await client!.rpc.request('session.handoff.snapshot',handoff)).not.toHaveProperty('interruptedTurn');
     expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'idle'});
     await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:'background',mode:'followup',
       source:{kind:'system',channel:'schedule',actorId:binding.agentId,messageId:'background'},
       content:[{type:'text',text:'A long scheduled operation'}]});
     await expect.poll(() => calls.length).toBeGreaterThan(started+1);
-    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,deadlineAt:Date.now()+5000})).toMatchObject({busy:true});
+    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,restart:false,deadlineAt:Date.now()+5000})).toMatchObject({busy:true});
     expect(await client!.rpc.request('session.status',{sessionId:binding.sessionId})).toMatchObject({status:'running'});
-    await client!.rpc.request('session.cancel',{sessionId:binding.sessionId});
+    expect(await client!.rpc.request('session.handoff.snapshot',{...handoff,restart:true,deadlineAt:Date.now()+5000}))
+      .toMatchObject({busy:false,interruptedTurn:{turn:2,channel:'schedule'}});
     hang = false;
+    await submitOwnerText(client!, binding.sessionId, 'message', 'Reply READY');
+    await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: 'message' }) as { terminal?: unknown }).terminal).toBeTruthy();
+    expect(calls.at(-1)?.authorization).toBe('Bearer local-fixture-secret');
     await client!.rpc.request('model.setup.stage', {id: 'edit-commit', providers, provider: 'nano-fixture', api_key: 'rotated-fixture-secret'});
     await client!.rpc.request('model.setup.finish', {commit: true});
     await submitOwnerText(client!, binding.sessionId, 'after-edit', 'Reply READY again');

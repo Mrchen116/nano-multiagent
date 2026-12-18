@@ -46,6 +46,33 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: nu
   return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
 
+it.each(['ok', 'restore-resume'])('resumes only the interrupted foreground turn under the restart hold (%s)', async mode => {
+  const f = fixture();
+  f.mode('restore-silent');
+  await f.start();
+  await f.submit('token-1');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+  expect(await f.rt.recoverAgent('a', false, false, 's')).toEqual({turn:1,channel:'inbox'});
+  expect(await f.submit('blocked')).toMatchObject({accepted:false, busy:true});
+  f.mode(mode);
+  const resume = {sessionId:'s', inputId:'restart:s:1', mode:'followup',
+    source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:'restart:s:1'},
+    content:[{type:'text',text:'Continue your unfinished task. Look up c1 / m1.'}]};
+  expect(await f.rt.request('session.submit',resume)).toMatchObject({accepted:true,durable:true});
+  f.rt.releaseRecovery('a');
+  await f.rt.drainAgent('a');
+  expect(await f.rt.request('session.submit',resume)).toMatchObject({accepted:true,durable:true});
+  const prompts=f.wire().filter(m=>m.method==='session/prompt');
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1].params.prompt[0].text).toContain('Look up c1 / m1');
+  expect(prompts[1].params.prompt[0].text).toContain('runtime-recovery');
+  expect(prompts[1].params.prompt[0].text.includes('reconstructed')).toBe(mode==='ok');
+  expect(await f.rt.recoverAgent('a', false, false, 's')).toBeUndefined();
+  f.rt.releaseRecovery('a');
+  if (mode==='restore-resume') expect(JSON.stringify(await f.observe())).toContain('previous tokens: token-1');
+  expect((await f.observe()).filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind)).toEqual(['cancelled','completed']);
+});
+
 it.each(['resume', 'load'])('retains native ACP history across hibernations without a session/%s ID echo', async method => {
   const f = fixture('acp:lab', 40);
   f.mode('restore-' + method);
@@ -81,6 +108,27 @@ it.each(['restore-resume-conflict', 'restore-load-conflict', 'restore-resume-mal
     expect(f.wire().filter(m => m.method === 'session/prompt')).toHaveLength(restoring ? 1 : 0);
   },
 );
+
+it('continues autonomous work without a human message when ACP has lost the session', async () => {
+  const f=fixture();
+  f.mode('silent');
+  await f.start();
+  await f.rt.request('session.submit',{sessionId:'s',inputId:'review',mode:'followup',
+    source:{kind:'system',channel:'proactive_review',actorId:'a',messageId:'review'},
+    content:[{type:'text',text:'Review unfinished task plan ALPHA.'}]});
+  await waitFor(() => expect(f.wire().some(m=>m.method==='session/prompt')).toBe(true));
+  expect(await f.rt.recoverAgent('a',false,false,'s')).toEqual({turn:1,channel:'proactive_review'});
+  f.mode('ok');
+  await f.rt.request('session.submit',{sessionId:'s',inputId:'resume',mode:'followup',
+    source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:'resume'},
+    content:[{type:'text',text:'Continue unfinished work from turn 1.'}]});
+  f.rt.releaseRecovery('a');
+  await f.rt.drainAgent('a');
+  const resumed=f.wire().filter(m=>m.method==='session/prompt').at(-1).params.prompt[0].text;
+  expect(resumed).toContain('interactive="false"');
+  expect(resumed).toContain('[system:proactive_review] Review unfinished task plan ALPHA.');
+  expect(resumed).not.toContain('[user]');
+});
 
 it('leaves the root running when recovery would interrupt scheduled work', async () => {
   const f=fixture();
