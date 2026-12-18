@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {expect, it} from 'vitest';
 import {load} from 'js-yaml';
-import {canonicalAgentConfiguration} from '@nano/product-contracts';
+import {agentConfigurationFingerprint, canonicalAgentConfiguration} from '@nano/product-contracts';
 import {builtinSkillsRoot} from '@nano/personal-assistant';
 import {NodeConfiguration, type NodeConfigurationFile} from '../src/configuration.js';
 import {projectCapabilities} from '../src/capabilities.js';
@@ -43,12 +43,17 @@ it('defaults document and Dreaming independently of retired false settings', asy
     const path=join(home,'node.json');
     await writeFile(path,JSON.stringify({node:{},agents:[{agent_id:'a',workspace_root:home,skills:[],skills_selection_mode:'explicit_denylist',knowledge:{memoryInterval:23},features:{memory_curation:false,skill_creation:false}}],llm:{default_model:'test',providers:[{name:'test',models:[{name:'test'}]}]}}));
     const config=await NodeConfiguration.read(path);
-    expect(config.runtime(config.current('a')!)).toMatchObject({features:{dreaming:true},knowledge:{memoryMode:'document',legacyMemory:{enabled:false,interval:23}}});
-    await config.persist(config.current('a')!);
+    const current=config.current('a')!;
+    expect(current.features).toEqual({});
+    expect(agentConfigurationFingerprint(current)).toBe(agentConfigurationFingerprint({agent_id:'a',workspace_root:home,skills:[],skills_selection_mode:'explicit_denylist',features:{}}));
+    expect(config.runtime(current)).toMatchObject({features:{dreaming:true},knowledge:{memoryMode:'document',legacyMemory:{enabled:false,interval:23}}});
+    await config.persist(current);
     const saved=(load(await readFile(path,'utf8')) as NodeConfigurationFile).agents[0];
-    expect(saved.features).toEqual({dreaming:true});
+    expect(saved.features).toEqual({});
     expect(saved.knowledge).toMatchObject({memoryMode:'document',legacyMemory:{enabled:false,interval:23}});
     expect(saved.knowledge).not.toHaveProperty('memoryInterval');
+    const reloaded=await NodeConfiguration.read(path);
+    expect(reloaded.runtime(reloaded.current('a')!)).toMatchObject({features:{dreaming:true}});
   }finally{await rm(home,{recursive:true,force:true});}
 });
 

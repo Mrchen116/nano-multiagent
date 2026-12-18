@@ -1,4 +1,4 @@
-import { Play, Power, RotateCw } from 'lucide-react';
+import { ChevronDown, Play, Power, RotateCw } from 'lucide-react';
 import { randomUuid } from "../../../random-uuid";
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts/agent-lifecycle';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -11,6 +11,8 @@ import { sendImJson } from '../../auth/auth-fetch';
 import { useAuthStore } from '../../auth/auth-store';
 import { bindAnchoredPopover } from '../../chat/components/bind-anchored-popover';
 import { lifecycleFlagsFromSnapshot } from '../../chat/agent-presence';
+import { restartRuntime, AgentConfigRequestError } from './im-agent-config-api';
+import { runtimeRecoveryReason } from './runtime-verification';
 import { AgentRow, type AgentRowProps } from './agent-row';
 
 const read = (id: string, signal?: AbortSignal) => sendImJson(settingsHttp.lifecycle.request({params:{agent_id:id}}),signal,'Agent lifecycle');
@@ -76,7 +78,27 @@ export function useAgentLifecycle(agentId: string) {
     },
     onError: () => { void client.invalidateQueries({queryKey: key}); }
   });
-  return {query, mutation};
+  const restart = useMutation({
+    mutationKey: ['agent-restart', self, agentId, query.data?.revision],
+    mutationFn: () => restartRuntime(agentId),
+    retry: false,
+  });
+  const l = useLabels();
+  const result = restart.data;
+  const failure = restart.error;
+  const rejected = (code?: string | null) => l('未能重启助手。', 'Could not restart the assistant. ') + runtimeRecoveryReason(code);
+  let restartMessage = '';
+  if (restart.isPending) restartMessage = l('正在重启助手…', 'Restarting assistant…');
+  else if (failure) restartMessage = failure instanceof AgentConfigRequestError && failure.status < 500
+    ? rejected(failure.code)
+    : l('尚未确认重启结果，请先查看工作记录，避免重复重启。', 'Restart not confirmed. Check work records before trying again.');
+  else if (result?.ok) restartMessage = result.resumed
+    ? l('助手已重启，已提交继续处理未完成工作的请求。', 'Assistant restarted. Requested continuation of unfinished work.')
+    : l('助手已重启，没有需要继续处理的工作。', 'Assistant restarted. No work to resume.');
+  else if (result) restartMessage = result.message === 'resume_failed'
+    ? l('工作已中断，尚未确认能否继续。请先查看工作记录，避免重复操作。', 'Work interrupted. Continuation not confirmed. Check work records before retrying.')
+    : rejected(result.message);
+  return {query, mutation, restart, restartMessage};
 }
 type Lifecycle = ReturnType<typeof useAgentLifecycle>;
 /** Explain retained chat messages without offering lifecycle changes in chat. */
@@ -98,9 +120,9 @@ function useLabels() {
 export function confirmedDisabled(state: {desired?:unknown; observed?:unknown; revision?:unknown; applied_revision?:unknown} | null | undefined) {
   return lifecycleFlagsFromSnapshot(state).lifecycle_disabled;
 }
-export function AgentLifecycleAction({lifecycle, canManage, online, name}: {lifecycle:Lifecycle; canManage:boolean; online:boolean; name?:string}) {
+export function AgentLifecycleAction({lifecycle, canManage, online, name, supportsRestart = false}: {lifecycle:Lifecycle; canManage:boolean; online:boolean; name?:string; supportsRestart?:boolean}) {
   const l = useLabels();
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [panel, setPanel] = useState<'manage' | 'disable' | 'restart' | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
@@ -110,54 +132,57 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name}: {life
   const action = state?.desired === 'enabled' ? 'disable' : state && confirmedDisabled(state) ? 'enable'
     : online && state?.observed === 'stop_unconfirmed' && state.error_code !== 'node_upgrade_required' ? 'retry' : null;
   const agentKey = state?.agent_id ?? '';
+  const manage = supportsRestart && action === 'disable' && !lifecycle.mutation.isPending;
+  const restartAllowed = manage && online && state?.observed === 'enabled' && !lifecycle.restart.isPending;
 
   useEffect(() => {
-    setConfirmOpen(false);
-  }, [agentKey]);
+    setPanel(null);
+  }, [agentKey, state?.revision]);
 
   useEffect(() => {
-    if (!canManage || action !== 'disable' || lifecycle.mutation.isPending || lifecycle.query.isError) {
-      setConfirmOpen(false);
+    if (!canManage || action !== 'disable' || lifecycle.mutation.isPending || lifecycle.query.isError ||
+        (panel === 'restart' && !restartAllowed) || (panel === 'manage' && !manage)) {
+      setPanel(null);
     }
-  }, [canManage, action, lifecycle.mutation.isPending, lifecycle.query.isError]);
+  }, [canManage, action, lifecycle.mutation.isPending, lifecycle.query.isError, panel, manage, restartAllowed]);
 
   useLayoutEffect(() => {
-    if (!confirmOpen || !triggerRef.current) return;
+    if (!panel || !triggerRef.current) return;
     return bindAnchoredPopover(
       panelRef,
       triggerRef.current,
       (event) => {
-        setConfirmOpen(false);
+        setPanel(null);
         if (event.type === 'keydown') triggerRef.current?.focus({ preventScroll: true });
       },
       undefined,
       undefined,
       'below',
     );
-  }, [confirmOpen]);
+  }, [panel]);
 
   if (!canManage) return null;
   const disabling = l('正在停用…','Disabling…');
-  const accessibleBase = lifecycle.mutation.isPending
+  const accessibleBase = manage ? l('管理', 'Manage') : lifecycle.mutation.isPending
     ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
     : action === 'disable' ? l('停用 Agent','Disable Agent') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用 Agent','Enable Agent')
       : state ? disabling : l('读取状态…','Loading state…');
-  const visibleLabel = lifecycle.mutation.isPending
+  const visibleLabel = manage ? accessibleBase : lifecycle.mutation.isPending
     ? lifecycle.mutation.variables === 'enable' ? l('正在启用…','Enabling…') : disabling
     : action === 'disable' ? l('停用','Disable') : action === 'retry' ? l('重试停用','Retry disabling') : action === 'enable' ? l('启用','Enable')
       : state ? disabling : l('读取中…','Loading…');
-  const icon = lifecycle.mutation.isPending ? null
+  const icon = manage || lifecycle.mutation.isPending ? null
     : action === 'disable' ? <Power size={14} aria-hidden="true" />
       : action === 'enable' ? <Play size={14} aria-hidden="true" />
         : action === 'retry' ? <RotateCw size={13} aria-hidden="true" /> : null;
-  const toneClass = lifecycle.mutation.isPending ? 'is-pending'
+  const toneClass = manage ? 'is-manage' : lifecycle.mutation.isPending ? 'is-pending'
     : action === 'retry' ? 'danger'
       : action === 'disable' ? 'is-disable'
         : action === 'enable' ? 'is-enable'
           : state ? 'is-pending' : 'is-loading';
   const disabled = !action || lifecycle.mutation.isPending || lifecycle.query.isError;
   const closeAndReturnFocus = () => {
-    setConfirmOpen(false);
+    setPanel(null);
     triggerRef.current?.focus({ preventScroll: true });
   };
 
@@ -169,53 +194,68 @@ export function AgentLifecycleAction({lifecycle, canManage, online, name}: {life
       disabled={disabled}
       aria-label={name ? `${accessibleBase} ${name}` : accessibleBase}
       aria-haspopup={action === 'disable' ? 'dialog' : undefined}
-      aria-expanded={action === 'disable' ? confirmOpen : undefined}
-      aria-controls={action === 'disable' && confirmOpen ? popoverId : undefined}
+      aria-expanded={action === 'disable' ? !!panel : undefined}
+      aria-controls={action === 'disable' && panel ? popoverId : undefined}
       onClick={() => {
         if (!action || disabled) return;
-        if (action === 'disable') setConfirmOpen(open => !open);
+        if (action === 'disable') setPanel(panel ? null : manage ? 'manage' : 'disable');
         else lifecycle.mutation.mutate(action);
       }}
     >
       {icon}
       <span>{visibleLabel}</span>
+      {manage && <ChevronDown size={14} aria-hidden="true" />}
     </button>
-    {confirmOpen && action === 'disable' && createPortal(
+    {panel && action === 'disable' && createPortal(
       <div
         ref={panelRef}
         id={popoverId}
         role="dialog"
         aria-modal="false"
-        aria-labelledby={titleId}
-        aria-describedby={descId}
+        aria-label={panel === 'manage' ? accessibleBase : undefined}
+        aria-labelledby={panel !== 'manage' ? titleId : undefined}
+        aria-describedby={panel !== 'manage' ? descId : undefined}
         tabIndex={-1}
-        className="im-agent-lifecycle-popover"
+        className={panel === 'manage' ? 'im-agent-lifecycle-popover is-menu' : 'im-agent-lifecycle-popover'}
       >
-        <h3 id={titleId} className="im-agent-lifecycle-popover-title">
-          {name ? l(`停用 ${name}？`, `Disable ${name}?`) : l('停用该 Agent？', 'Disable this Agent?')}
-        </h3>
-        <p id={descId} className="im-agent-lifecycle-popover-body">
-          {l(
-            '停用后将立即停止处理新消息与任务，不影响未保存草稿，稍后可随时重新启用。',
-            'This Agent will immediately stop processing new messages and tasks. Unsaved drafts are kept, and you can re-enable it anytime.',
-          )}
-        </p>
-        <div className="im-agent-lifecycle-popover-actions">
-          <button type="button" className="im-agent-lifecycle-popover-cancel" onClick={closeAndReturnFocus}>
-            {l('取消', 'Cancel')}
+        {panel === 'manage' ? <>
+          <button type="button" disabled={!restartAllowed} onClick={() => setPanel('restart')}>
+            <RotateCw size={16} aria-hidden="true" />{l('重启助手', 'Restart assistant')}
           </button>
-          <button
-            type="button"
-            className="im-agent-lifecycle-popover-confirm"
-            disabled={lifecycle.mutation.isPending}
-            onClick={() => {
-              setConfirmOpen(false);
-              if (!lifecycle.mutation.isPending) lifecycle.mutation.mutate('disable');
-            }}
-          >
-            {l('确认停用', 'Confirm disable')}
+          <button type="button" onClick={() => setPanel('disable')}>
+            <Power size={16} aria-hidden="true" />{l('停用助手', 'Disable assistant')}
           </button>
-        </div>
+        </> : <>
+          <h3 id={titleId} className="im-agent-lifecycle-popover-title">
+            {panel === 'restart' ? l('重启助手？', 'Restart assistant?') : name ? l(`停用 ${name}？`, `Disable ${name}?`) : l('停用该 Agent？', 'Disable this Agent?')}
+          </h3>
+          <p id={descId} className="im-agent-lifecycle-popover-body">
+            {panel === 'restart' ? l(
+              '当前处理会中断。助手将重新启动，并尝试继续未完成的工作。聊天记录、记忆和工作文件都会保留。',
+              'This will interrupt current work. The assistant will restart and try to resume unfinished work. Chat history, memories and work files will be kept.',
+            ) : l(
+              '停用后将立即停止处理新消息与任务，不影响未保存草稿，稍后可随时重新启用。',
+              'This Agent will immediately stop processing new messages and tasks. Unsaved drafts are kept, and you can re-enable it anytime.',
+            )}
+          </p>
+          <div className="im-agent-lifecycle-popover-actions">
+            <button type="button" className="im-agent-lifecycle-popover-cancel" onClick={closeAndReturnFocus}>
+              {l('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              className="im-agent-lifecycle-popover-confirm"
+              disabled={disabled || (panel === 'restart' && !restartAllowed)}
+              onClick={() => {
+                closeAndReturnFocus();
+                if (panel === 'restart') lifecycle.restart.mutate();
+                else lifecycle.mutation.mutate('disable');
+              }}
+            >
+              {panel === 'restart' ? l('确认重启', 'Confirm restart') : l('确认停用', 'Confirm disable')}
+            </button>
+          </div>
+        </>}
       </div>,
       document.body,
     )}
@@ -241,10 +281,11 @@ export function AgentLifecycleStatus({lifecycle, online, compact = false}: {life
     ? l('节点离线，联网后会继续停用。','The node is offline. Disabling will continue when it reconnects.')
     : state.error_code === 'node_upgrade_required' ? l('请更新节点上的 Nano 后再停用。','Update Nano on the node to finish disabling.')
       : failed && !lifecycle.mutation.isPending ? l('停用还没完成。','Disabling did not finish.') : '';
-  if (!disabled && !detail && !error) return null;
+  if (!disabled && !detail && !error && !lifecycle.restartMessage) return null;
   return <div className={`im-agent-lifecycle-status ${stopping ? 'im-agent-lifecycle-feedback warning' : ''}`} aria-live="polite">
     {disabled && !error && <ConfirmedDisabledStatus />}
     {detail && <span>{detail}</span>}
+    {lifecycle.restartMessage && <span>{lifecycle.restartMessage}</span>}
     {error && <span role="alert">{lifecycle.query.isError
       ? l('无法读取 Agent 状态，请刷新后重试。','Could not read the Agent status. Refresh and try again.')
       : l('操作未完成，请重试。','The action did not finish. Try again.')}</span>}

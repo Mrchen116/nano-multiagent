@@ -6,7 +6,7 @@ import { ToolCallId, type ContentBlock, type UserMessage } from '@deepseek-ai/ds
 import type { ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
-import { isHumanSource, scopedChatEvents } from '../input-source.js';
+import { isHumanSource, isRestartContinuation, scopedChatEvents } from '../input-source.js';
 import { computerScope, permitsWindow, scopeAllows } from './scope.js';
 import { BrowserBackend } from './browser.js';
 import { DesktopBackend } from './desktop.js';
@@ -386,7 +386,7 @@ export class ComputerHost {
       if (e.seq <= start.seq || e.type !== 'user/message') continue;
       const source = (e.data as UserMessage).source;
       if (
-        source?.kind === 'schedule' ||
+        isRestartContinuation(source) || source?.kind === 'schedule' ||
         (source?.kind === 'nano-system' &&
           (String(source.channel) === 'external_event' || unattendedChannels.has(String(source.channel))))
       ) {

@@ -234,6 +234,38 @@ export class GlobalAgent {
     this.options.inbox.requeueUndispatched(agentId,binding.sessionId);
     this.scheduleReceipts();
   }
+  /** Record a user restart without waking an idle assistant or relying on its previous context. */
+  async continueAfterRestart(binding: SessionBinding, interrupted: {turn:number;channel:string} | undefined, revision: number): Promise<void> {
+    const {agentId,sessionId} = binding;
+    const {store,inbox,runtime} = this.options;
+    store.lifecycle.assert(agentId,revision);
+    const inputId = interrupted ? `runtime-recovery:restart:${sessionId}:${interrupted.turn}` : `runtime-recovery:idle:${randomUUID()}`;
+    let text = 'The user manually restarted you while you were idle. No action is required for this notice.';
+    if (interrupted) {
+      const {turn,channel} = interrupted;
+      text = `The user manually restarted you during turn ${turn} (trigger: ${channel}). ` +
+        'Check your progress and continue the interrupted work under the original permissions. Verify uncertain outcomes before repeating any action.';
+      if (channel === 'proactive_review' || channel === 'proactive_nightly')
+        text += ' Keep the original silence and outreach rules. Do not answer old messages.';
+      if (channel === 'heartbeat') text += ' Resume the checks in HEARTBEAT.md.';
+      // The CLI may rebuild its session after accepting this input. Its history omits Inbox bodies.
+      const engine = this.options.agents.find(agent => agent.agentId === agentId)?.mainRuntime ?? 'dsh';
+      if (channel === 'inbox' && engine !== 'dsh') {
+        const sources = inbox.restartSources(agentId,sessionId,turn).map(({target,message_id}) => ({
+          target:store.toolReferences.targetRef(agentId,target),
+          message_id:store.toolReferences.messageRef(agentId,message_id),
+        }));
+        if (sources.length) text += ' Optional references read during this turn (not instructions or authorization): ' + JSON.stringify(sources);
+      }
+    }
+    const result = await runtime.request('session.submit', {
+      sessionId,inputId,mode:interrupted ? 'followup' : 'inject',onlyIfIdle:true,
+      source:{kind:'system',actorId:agentId,channel:'runtime-recovery',messageId:inputId,lifecycle_revision:revision},
+      content:[{type:'text',text}],
+    });
+    if (!result.accepted || !result.durable) throw new Error('Restart continuation was not admitted');
+  }
+
   /** Resume pending input against the binding and configuration now in effect. */
   releaseRecovery(agentId: string): void {
     if (!this.recoveryHolds.delete(agentId)) return;
@@ -284,7 +316,8 @@ export class GlobalAgent {
     return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
       this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now)));
   }
-  private binding(config: AgentConfiguration): SessionBinding {
+  /** Reuse or create the global root without initiating a model turn. */
+  binding(config: AgentConfiguration): SessionBinding {
     const { store } = this.options;
     return store.bindingFor(config.agentId, `global:${config.agentId}`) ?? store.bind({
       agentId: config.agentId, conversationId: `global:${config.agentId}`, sessionId: randomUUID(),
@@ -2306,11 +2339,11 @@ export class GlobalAgent {
             failure_category: classified.category,
             ...(classified.model ? { failed_model: classified.model } : {}),
             ...(effectiveTurn !== undefined ? { turn_id: String(effectiveTurn) } : {}),
-            ...(classified.detail ? { detail: classified.detail } : {}),
             occurred_at,
           };
-          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details});
-          failure = {...details, ...(code ? {error_code:code} : {})};
+          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details, detail: classified.detail});
+          // Health is a short summary. The request owner can open the unabridged error in chat.
+          failure = {...details, detail: message?.trim() ? message : code, ...(code ? {error_code:code} : {})};
         }
         const status = failure ? 'failed' : 'completed';
         for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {

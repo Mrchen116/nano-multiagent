@@ -1,4 +1,5 @@
 import {capabilityBlock, type CapabilityBlock} from '@nano/product-contracts/capabilities';
+import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import { DatabaseSync } from 'node:sqlite';
 import { agentConfigurationFingerprint, canonicalAgentConfiguration, type CanonicalAgentConfiguration, type ConfigurationIntent } from '@nano/product-contracts';
 
@@ -11,6 +12,15 @@ interface ArchitectureTransition {
   fromMode: 'native'|'super';
 }
 export interface ConfigurationPreparation { transition?: ArchitectureTransition; ready: boolean; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
+/** Safe non-secret diagnostic payload emitted when a configuration apply hits operation_conflict. */
+export interface ConfigurationConflictDiagnostic {
+  operation_id: string;
+  agent_id: string;
+  current_fingerprint: string | null;
+  expected_previous_fingerprint: string | null;
+  candidate_fingerprint: string;
+  differing_fields: string[];
+}
 interface Receipt { transition?: ArchitectureTransition; kind: string; intent: Intent; candidate: CanonicalAgentConfiguration; status: 'pending' | 'applied' | 'rejected'; error_code?: string; message?: string; blocks?: CapabilityBlock[] }
 interface Options {
   current(agentId: string): Record<string, unknown> | undefined;
@@ -20,6 +30,55 @@ interface Options {
   prepare?(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<ConfigurationPreparation>;
   release?(candidate: CanonicalAgentConfiguration, intent: Intent): Promise<void>;
   apply(candidate: CanonicalAgentConfiguration, intent: Intent, transition?: ArchitectureTransition): Promise<void>;
+  onConflict?(diagnostic: ConfigurationConflictDiagnostic): void;
+}
+
+function fingerprintComparableProjection(payload: Record<string, unknown>): Record<string, unknown> {
+  const canonical = canonicalAgentConfiguration(payload);
+  if (canonical.heartbeat_json === '{}') canonical.heartbeat_json = null;
+  const projected: Record<string, unknown> = { ...canonical };
+  if (canonical.main_runtime === 'dsh') delete projected.main_runtime;
+  if (canonical.approval_mode === null) delete projected.approval_mode;
+  if (canonical.execution_mode !== 'native') delete projected.execution_mode;
+  if (canonical.worker_policy === null) delete projected.worker_policy;
+  return projected;
+}
+
+/** Return sorted, safe non-secret canonical field names differing between current and candidate configs.
+ *
+ * Args:
+ *   current: Current local agent configuration on the node, or undefined when absent.
+ *   candidate: Resolved canonical candidate configuration being applied.
+ * Returns:
+ *   Sorted array of differing field names (never values or secrets), expanding boolean feature keys
+ *   as `features.<key>` for actionable drift diagnostics.
+ */
+export function diffCanonicalConfigurationFields(
+  current: Record<string, unknown> | undefined,
+  candidate: CanonicalAgentConfiguration,
+): string[] {
+  if (!current) return ['agent_missing'];
+  const left = fingerprintComparableProjection(current);
+  const right = fingerprintComparableProjection(candidate);
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  const differing: string[] = [];
+  for (const key of keys) {
+    if (key === 'features') {
+      const leftFeatures = (left.features ?? {}) as Record<string, boolean>;
+      const rightFeatures = (right.features ?? {}) as Record<string, boolean>;
+      const featureKeys = new Set([...Object.keys(leftFeatures), ...Object.keys(rightFeatures)]);
+      for (const featureKey of featureKeys) {
+        if (leftFeatures[featureKey] !== rightFeatures[featureKey]) {
+          differing.push(`features.${featureKey}`);
+        }
+      }
+      continue;
+    }
+    if (sortedJsonAscii(left[key] ?? null) !== sortedJsonAscii(right[key] ?? null)) {
+      differing.push(key);
+    }
+  }
+  return differing.sort();
 }
 /** Write-ahead operation receipts reconcile durable node configuration with runtime scopes. */
 export class ConfigurationOperations {
@@ -82,7 +141,26 @@ export class ConfigurationOperations {
     const fingerprint = current ? agentConfigurationFingerprint(current) : null;
     const desired = agentConfigurationFingerprint(receipt.candidate);
     if (fingerprint !== desired && fingerprint !== receipt.intent.expected_previous_fingerprint) {
-      receipt.status = 'rejected'; receipt.error_code = 'operation_conflict'; receipt.message = 'Node configuration no longer matches the expected previous state'; this.save(receipt); return this.result(receipt);
+      const differingFields = diffCanonicalConfigurationFields(current, receipt.candidate);
+      receipt.status = 'rejected';
+      receipt.error_code = 'operation_conflict';
+      receipt.message = differingFields.length
+        ? `Node configuration no longer matches the expected previous state (differing fields: ${differingFields.join(', ')})`
+        : 'Node configuration no longer matches the expected previous state';
+      this.save(receipt);
+      try {
+        this.options.onConflict?.({
+          operation_id: receipt.intent.operation_id,
+          agent_id: receipt.candidate.agent_id,
+          current_fingerprint: fingerprint,
+          expected_previous_fingerprint: receipt.intent.expected_previous_fingerprint ?? null,
+          candidate_fingerprint: desired,
+          differing_fields: differingFields,
+        });
+      } catch {
+        // Diagnostic hooks are best-effort and must never interfere with conflict persistence.
+      }
+      return this.result(receipt);
     }
     const preparation = await this.options.prepare?.(receipt.candidate, receipt.intent, fingerprint === desired ? receipt.transition : undefined);
     if (preparation && !preparation.ready) {

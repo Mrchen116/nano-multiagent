@@ -1361,6 +1361,15 @@ export class InboxStore {
     return JSON.stringify({recent_messages:messages.reverse(),confirmed_replies:replies.reverse()});
   }
 
+  /** Locate the interrupted turn's committed messages without replaying text or granting fresh authority. */
+  restartSources(agentId: string, session: string, turn: number): {target: string; message_id: string}[] {
+    return this.db.prepare(`SELECT i.target,i.message_id FROM ingestions g JOIN inbox i ON i.seq=g.seq
+      WHERE g.session_id=? AND g.turn=? AND i.agent_id=? AND i.consumed=1
+        AND NOT coalesce(json_extract(i.payload,'$.metadata.pa_observation'),0)
+        AND NOT EXISTS (SELECT 1 FROM scope_cancelled c WHERE c.agent_id=i.agent_id AND c.message_id=i.message_id)
+      ORDER BY i.seq`).all(session,turn,agentId) as {target:string;message_id:string}[];
+  }
+
   reviewTargets(session: string, turn: number): string[] {
     return (this.db.prepare('SELECT DISTINCT i.target FROM inbox i JOIN ingestions g ON g.seq=i.seq WHERE g.session_id=? AND g.turn=? AND i.consumed=1').all(session, turn) as { target: string }[]).map(row => row.target);
   }

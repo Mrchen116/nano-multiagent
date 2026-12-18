@@ -1669,7 +1669,10 @@
         "retryDone": "已重新处理",
         "interrupted": "重试已中断，请先查看工作记录，避免重复操作。",
         "retryFailed": "重试请求失败，请稍后再试",
-        "detailsToggle": "查看技术详情",
+        "detailsToggle": "查看错误详情",
+        "detailsTitle": "错误详情",
+        "copy": "复制错误",
+        "noDetails": "本次处理没有返回具体错误信息。",
         "modelLabel": "模型",
         "turnLabel": "回合",
         "more": "更多操作"

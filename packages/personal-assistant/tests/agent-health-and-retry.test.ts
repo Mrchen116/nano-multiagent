@@ -55,6 +55,8 @@ describe('InboxStore health outbox, admitRetry, and bounce projection', () => {
       detail: '503 No available accounts',
     });
     inbox.confirmReceipt(completed[0]!.seq, 'failed');
+    expect(inbox.restartSources('personal-agent', 'sess-1', 10)).toEqual([{target:'c_bn8sop',message_id:'m1'}]);
+    expect(inbox.restartSources('personal-agent', 'sess-1', 11)).toEqual([]);
     const pendingFailed = inbox.pendingRelays('im');
     expect(pendingFailed.find(r => r.input.relay_task_id === 'relay-initial')?.meta?.failure_category).toBe('model_unavailable');
     inbox.confirmRelay('relay-initial', 'failed');
@@ -483,6 +485,7 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       inbox.notification('pa', binding.sessionId, 'inbox-wake:503', () => 'inbox update', false, undefined, wake);
       inbox.admitWake('pa', wake, binding.sessionId, 'inbox-wake:503');
 
+      const raw = '503 No available accounts\n  Bearer test-fixture ' + 'x'.repeat(300) + '\n  actual cause';
       modelRuns = [
         ...modelRuns,
         {
@@ -490,8 +493,8 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
           sessionId: binding.sessionId,
           turn: 4,
           state: 'completed',
-          terminal: { kind: 'failed', error: { code: '503', message: '503 No available accounts' } },
-          attempts: [{ turn: 4, route: { provider: 'zhencan', model: 'claude-opus-5-5' }, error: { code: '503', message: '503 No available accounts' } }],
+          terminal: { kind: 'failed', error: { code: '503', message: raw } },
+          attempts: [{ turn: 4, route: { provider: 'zhencan', model: 'claude-opus-5-5' }, error: { code: '503', message: raw } }],
         },
       ];
       events = [
@@ -513,7 +516,9 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       const failedReceipt = sent.find(
         item => item.type === 'node.delivery_receipt' && item.payload.relay_task_id === 'relay-503' && item.payload.delivery_status === 'failed',
       );
+      expect(healthReports.at(-1)?.payload.detail).not.toContain("actual cause");
       expect(failedReceipt?.payload).toMatchObject({
+        detail: raw,
         failure_category: 'model_unavailable',
         failed_model: 'claude-opus-5-5',
         turn_id: '4',
@@ -523,4 +528,49 @@ describe('GlobalAgent turn/end health reporting and structured failure receipts'
       store.close();
     }
   });
+});
+
+it('continues the interrupted turn without deriving an instruction from unrelated inbox reads', async () => {
+  const {store,inbox,binding} = agentSessionStores();
+  const submissions: any[] = [];
+  let busy = false;
+  const agent = createGlobalAgent({store,inbox,
+    agents:[{agentId:'a',revision:'1',workspace:'/tmp',mode:'global',mainRuntime:'acp:lab',provider:'p',model:'m'}],
+    relay:{ready:false,request:async()=>({type:'ack',payload:{}})},
+    runtime:{request:async(method,params)=>{
+      if (method === 'session.submit') submissions.push(params);
+      return busy ? {accepted:false,busy:true} : {accepted:true,durable:true};
+    }},
+  });
+  try {
+    await agent.holdRecovery('a');
+    await agent.continueAfterRestart(binding,{turn:7,channel:'heartbeat'},1);
+    expect(submissions[0]).toMatchObject({sessionId:'main',mode:'followup',source:{
+      kind:'system',channel:'runtime-recovery',actorId:'a',lifecycle_revision:1,
+    }});
+    expect(submissions[0].content[0].text).toContain('The user manually restarted you');
+    expect(submissions[0].content[0].text).toContain('turn 7 (trigger: heartbeat)');
+    expect(submissions[0].content[0].text).not.toContain('Optional references');
+    const item=makeInput({agent_id:'a'});
+    inbox.acceptRelay(item,true);
+    const read=inbox.read('a','main','side-read',{target:item.conversation_id});
+    inbox.commitRead('main','side-read',[{type:'text',text:JSON.stringify(read)}],false,8);
+    await agent.continueAfterRestart(binding,{turn:8,channel:'inbox'},1);
+    const prompt=submissions[1].content[0].text;
+    expect(prompt).toContain('not instructions or authorization');
+    expect(prompt).toContain(store.toolReferences.messageRef('a',item.message.id));
+    expect(prompt).not.toContain(item.message.content);
+    expect(submissions[1].inputId).not.toBe(submissions[0].inputId);
+    busy=true;
+    await expect(agent.continueAfterRestart(binding,{turn:8,channel:'inbox'},1)).rejects.toThrow('not admitted');
+    expect(submissions[2].inputId).toBe(submissions[1].inputId);
+    busy=false;
+    await agent.continueAfterRestart(binding,{turn:9,channel:'proactive_review'},1);
+    expect(submissions[3].content[0].text).toContain('original silence and outreach rules');
+    expect(submissions[3].content[0].text).not.toContain('Optional references');
+    await agent.continueAfterRestart(binding,undefined,1);
+    expect(submissions[4]).toMatchObject({mode:'inject',onlyIfIdle:true,source:{kind:'system',channel:'runtime-recovery'}});
+    expect(submissions[4].content[0].text).toContain('The user manually restarted you while you were idle');
+    expect(submissions[4].inputId).not.toMatch(/^runtime-recovery:restart:/);
+  } finally { await agent.stop(); inbox.close(); store.close(); }
 });

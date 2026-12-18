@@ -64,12 +64,22 @@ final class AgentStatusUnificationUITests: XCTestCase {
         if enableButton.waitForExistence(timeout: 3) {
             enableButton.tap()
         }
-        let disableButton = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "停用 Agent")).firstMatch
-        XCTAssertTrue(disableButton.waitForExistence(timeout: 15), "Disable brake should appear on online Agent overview")
+        let manage = app.buttons["agent-manage"]
+        XCTAssertTrue(manage.waitForExistence(timeout: 15))
         saveShot("ios-02-agent-overview-online")
 
-        // 2. Disable agent via top stop brake -> verify confirmed disabled pill + independent 设备在线.
-        disableButton.tap()
+        // 2. Cancel restart, then disable through the same management menu.
+        manage.tap()
+        let restart = app.buttons["重启助手"]
+        XCTAssertTrue(restart.waitForExistence(timeout: 5))
+        restart.tap()
+        XCTAssertTrue(app.buttons["确认重启"].waitForExistence(timeout: 5))
+        saveShot("ios-02-restart-confirmation")
+        app.buttons["取消"].tap()
+        manage.tap()
+        let disable = app.buttons["停用助手"]
+        XCTAssertTrue(disable.waitForExistence(timeout: 5))
+        disable.tap()
         let confirmDisable = app.buttons["确认停用"].firstMatch
         XCTAssertTrue(confirmDisable.waitForExistence(timeout: 5), "Disable confirmation dialog should appear")
         confirmDisable.tap()
@@ -105,7 +115,7 @@ final class AgentStatusUnificationUITests: XCTestCase {
         agentRow.tap()
         XCTAssertTrue(enableButton.waitForExistence(timeout: 10), "Enable button should be visible for disabled agent")
         enableButton.tap()
-        XCTAssertTrue(disableButton.waitForExistence(timeout: 15), "Disable button should return after re-enable")
+        XCTAssertTrue(manage.waitForExistence(timeout: 15), "Management menu should return after re-enable")
         saveShot("ios-07-agent-overview-reenabled")
     }
 }

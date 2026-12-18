@@ -39,7 +39,7 @@ import {
 } from "./model-reasoning-field";
 import { AgentSignatureField, supportsSignatureGeneration, invalidSignature, type SignatureIntent } from "./agent-signature-field";
 import { normalizedAgentFields, patchForMainRuntimeChange } from "./agent-draft-fields";
-import { useRuntimeVerification, RuntimeFeedback, runtimeLabel } from "./runtime-verification";
+import { useRuntimeVerification, RuntimeFeedback, runtimeLabel, runtimeRecoveryReason } from "./runtime-verification";
 import { AgentModelField } from "./agent-model-field";
 import { AgentPluginsPanel } from "./agent-plugins-panel";
 import { BrowserPairingSection } from "../nodes/browser-pairing-section";
@@ -72,7 +72,7 @@ import {
   promptPreview,
   isConfigApplyPendingError,
   refreshNodeWorkers,
-  reconnectRuntime, type RuntimeVerification, updateAgentConfig
+  type RuntimeVerification, updateAgentConfig
 } from "./im-agent-config-api";
 
 type AgentConfigFormState = AgentConfig & {signatureIntent?: SignatureIntent};
@@ -1188,7 +1188,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const lifecycleState = lifecycle.query.data;
   const closed = lifecycleState?.desired === "disabled" && lifecycleState.observed === "disabled"
     && lifecycleState.applied_revision === lifecycleState.revision;
-  const showLifecycleNotice = lifecycle.query.isError || lifecycle.mutation.isError || (
+  const showLifecycleNotice = lifecycle.restartMessage || lifecycle.query.isError || lifecycle.mutation.isError || (
     lifecycleState?.desired === "disabled" && !closed
   );
   const selfOwner = useAuthStore(s => ownerIdForUser(s.user));
@@ -1204,7 +1204,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const basicReadOnly = settings.basicReadOnly || confirmationPending || deleting || roleEditor.saving;
   const capabilitiesReadOnly = settings.capabilitiesReadOnly || confirmationPending || deleting || roleEditor.saving;
   const readOnly = basicReadOnly || (!detailQuery.data?.ready && !settings.liveModelsReady && settings.readOnly);
-  const reconnectDisabled = !canManageRole || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
+  const testDisabled = !canManageRole || lifecycleState?.desired === "disabled" || settings.connectionReadOnly || confirmationPending || deleting || roleEditor.saving;
   const settingsReason = confirmationPending && !settings.reason ? 'pending' : settings.reason;
 
   const capabilities = detailQuery.data?.capabilities;
@@ -1300,8 +1300,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     [draft?.execution_mode, draft?.worker_policy, capabilities?.worker_runtimes, draft?.work_mode, zh, detailQuery.data?.display.data?.revoked_runtimes, draft?.default_model, platformDefaultModel, draft?.main_runtime],
   );
   const activeNodeIdForRefresh = draft?.node_id ?? capabilities?.node_id ?? "";
-  const [reconnecting, setReconnecting] = useState(false);
-  const [resetResult, setResetResult] = useState<string | null>(null);
+  const [testingModel, setTestingModel] = useState(false);
+  const modelTest = useRuntimeVerification(activeNodeIdForRefresh, JSON.stringify([agentId, activeSection, detailQuery.data?.config.profile_version, deleting, closed]));
   const [switched, setSwitched] = useState<string | null>(null);
   const check = useRuntimeVerification(activeNodeIdForRefresh, JSON.stringify([activeSection, draft, roleEditor.content, detailQuery.data?.config.profile_version, deleting, closed]));
   const refreshWorkersMutation = useMutation({
@@ -1332,15 +1332,6 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     ? (capabilitiesReadOnly || detailQuery.isError || !detailQuery.data?.ready || detailQuery.isFetching)
     : !lightweightSaveAllowed)
     || versionConflict || catalogInvalid || hasStaleReasoning || Boolean(workerPolicyError);
-  function recoveryError(code?: string | null) {
-    switch (code) {
-      case "agent_busy": return zh ? "助手还有工作在进行，请等它完成后重试。" : "The assistant is still working. Wait for it to finish and retry.";
-      case "runtime_verification_expired": return zh ? "验证已过期，请重新验证。" : "Verification expired. Verify again.";
-      case "runtime_verification_failed": return zh ? "未能验证回复，请检查模型设置后重试。" : "Could not verify a reply. Check the model settings and retry.";
-      case "agent_unavailable": return zh ? "请确认助手已启用且电脑在线，再重试。" : "Check that the assistant is enabled and the computer is online, then retry.";
-      default: return zh ? "请检查工作记录后重试。" : "Check the work record and retry.";
-    }
-  }
   const mutation = useMutation({
     mutationFn: (next: AgentConfigFormState & { confirm_scope_widen?: boolean; runtime_verification?: RuntimeVerification }) => {
       const nextHasCapabilityChanges = hasCapabilityOrEnvironmentDiff(next, baseConfig.current, capabilities, personal);
@@ -1448,7 +1439,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       }
       if (next.runtime_verification) {
         const current = runtimeLabel(detailQuery.data!.config, mainRuntimes, platformDefaultModel);
-        const reason = recoveryError(code);
+        const reason = runtimeRecoveryReason(code);
         setErrorMessage(status && status < 500
           ? (zh ? `切换未生效，仍使用 ${current}。` : `Switch declined. Still using ${current}. `) + reason
           : (zh ? "尚未确认切换结果，请刷新设置核实。" : "Switch not confirmed. Refresh settings to check."));
@@ -1700,26 +1691,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const switchEngine = globalEngine && (switchingMainRuntime || (savedConfig.default_model ?? null) !== normalizedDraft.default_model);
   const current = runtimeLabel(savedConfig, mainRuntimes, platformDefaultModel);
   const target = runtimeLabel(normalizedDraft, mainRuntimes, platformDefaultModel);
-  function reconnect() {
-    setResetResult(null);
-    void check.start(savedConfig, async receipt => {
-      try {
-        const result = await reconnectRuntime(agentId, receipt);
-        setResetResult(result.ok
-          ? (zh ? "连接已重置，下次收到消息时将重新连接。" : "Connection reset. The next message will reconnect.")
-          : (zh ? "未能重置连接。" : "Could not reset the connection. ") + recoveryError(result.message));
-      } catch (error) {
-        setResetResult(error instanceof AgentConfigRequestError && error.status < 500
-          ? (zh ? "未能重置连接。" : "Could not reset the connection. ") + recoveryError(error.code)
-          : (zh ? "尚未确认重连结果，请刷新设置并检查连接。" : "Reset not confirmed. Refresh settings and check the connection."));
-      } finally {
-        check.cancel();
-        setReconnecting(false);
-      }
-    });
-  }
   const showSaveBar = editing && protectedEdit;
-  const saveBlocked = check.busy || saving || applyPending || !isDirty
+  const saveBlocked = modelTest.busy || check.busy || saving || applyPending || !isDirty
     || (draft.signatureIntent?.mode === "manual" && invalidSignature(draft.signatureIntent.text))
     || (configDirty && configSaveBlocked)
     || (roleEditor.dirty && (!roleEditor.available || roleEditor.tooLong));
@@ -1742,8 +1715,8 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       return;
     }
     setConfirmingScopeWiden(false);
-    setResetResult(null);
-    setReconnecting(false);
+    modelTest.cancel();
+    setTestingModel(false);
     const apply = async (receipt?: RuntimeVerification) => {
       if (roleEditor.dirty) {
         try { await roleEditor.save(); }
@@ -1858,7 +1831,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         {chatError && <p data-testid="open-chat-error" role="alert" className="im-agent-footer-status error">{chatError}</p>}
         <AgentNavigation owner work={draft.work_mode==="global"} plugins={!isExternalCli}
           active={activeSection} select={section=>{if(section!=="profile")setActiveSection(section);}}
-          trailing={<AgentLifecycleAction lifecycle={lifecycle} canManage={!deleting && canManageOwner} online={displayedNodeStatus === "online"} name={savedName} />} />
+          trailing={<AgentLifecycleAction lifecycle={lifecycle} supportsRestart={personal || savedConfig.work_mode === "global"} canManage={!deleting && canManageOwner} online={displayedNodeStatus === "online"} name={savedName} />} />
       </header>
 
       {!settings.streamReady ? <>
@@ -1929,17 +1902,20 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
           {globalEngine && <>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
               <span className="[overflow-wrap:anywhere]">{zh ? "当前配置" : "Current"} · {current}</span>
-              {!closed && !deleting && !switchEngine && !reconnecting &&
-                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={reconnectDisabled || mutation.isPending} onClick={() => { setReconnecting(true); setResetResult(null); }}>
-                  {zh ? "重新连接" : "Reconnect"}
+              {!closed && !deleting && !testingModel &&
+                <button type="button" className="text-[var(--im-accent)] hover:underline" disabled={testDisabled || mutation.isPending || check.busy} onClick={() => setTestingModel(true)}>
+                  {zh ? "测试模型" : "Test model"}
                 </button>}
             </div>
-            {resetResult && <p role="status" className="im-agent-field-help">{resetResult}</p>}
-            {reconnecting && !switchEngine && <div className="space-y-2">
-              <RuntimeFeedback check={check} intent="reconnect" target={current}/>
-              {!check.busy && <div className="flex items-center gap-3">
-                <button type="button" disabled={reconnectDisabled} className="im-btn im-btn-muted" onClick={reconnect}>{zh ? "验证并重新连接" : "Verify and reconnect"}</button>
-                <button type="button" className="text-sm" onClick={() => { check.cancel(); setReconnecting(false); }}>{t("common.cancel")}</button>
+            {testingModel && !closed && !deleting && <div className="space-y-2">
+              <RuntimeFeedback check={modelTest} intent="test" target={current}/>
+              {!modelTest.busy && <div className="flex items-center gap-3">
+                <button type="button" disabled={testDisabled || mutation.isPending || check.busy} className="im-btn im-btn-muted" onClick={() => void modelTest.start(savedConfig)}>
+                  {zh ? "开始测试" : "Start test"}
+                </button>
+                <button type="button" className="text-sm" onClick={() => { modelTest.cancel(); setTestingModel(false); }}>
+                  {modelTest.status ? (zh ? "关闭" : "Close") : t("common.cancel")}
+                </button>
               </div>}
             </div>}
           </>}
