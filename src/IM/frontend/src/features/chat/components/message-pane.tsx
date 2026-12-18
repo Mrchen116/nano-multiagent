@@ -1,3 +1,9 @@
+import {
+  formatStickerPreview,
+  localizeInlineEmojiPreview,
+  type MessageSticker,
+} from "@nano/product-contracts/default-emojis";
+import { ContextMenu } from "./context-menu";
 import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
 import { randomUuid } from "../../../random-uuid";
 import { formatHM } from "../message-time";
@@ -6,7 +12,14 @@ import { MessageFrame, ReadTextMessage } from "./message-frame";
 import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
+import { DesktopMailLink } from "./desktop-mail-link";
 import { ChatComposer } from "./chat-composer";
+import { CrewdenStickerArt } from "../emoji/emoji-art";
+import {
+  renderInlineEmojiTextSlice,
+  shouldEnlargeInlineEmojis,
+  StickerMessageBody,
+} from "../emoji/inline-emoji-text";
 import { canReplyMessage, canShareMessage, isSystemMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
 import { ForwardMessageModal } from "./forward-message-modal";
 import { MessageReferenceCards } from "./message-reference-cards";
@@ -174,7 +187,7 @@ export interface MessagePaneProps {
   mentionCandidates: MentionCandidate[];
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
-  draftSeed?: { id: string; conversationId?: string; text: string; replace?: boolean; focusOnly?: boolean } | null;
+  draftSeed?: { id: string; conversationId?: string; text: string; focusOnly?: boolean } | null;
   contacts?: Contact[];
   teamDiscoveryEnabled?: boolean;
   onStartDirectChat?(contact: Contact): Promise<void> | void;
@@ -198,6 +211,7 @@ export interface MessagePaneProps {
   /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
   isOffline?: boolean;
   onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
+  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
   /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
   useDirectOutbox?: boolean;
   /** Merge a previously committed send through the same message-id projection as HTTP success. */
@@ -316,6 +330,7 @@ export function MessagePane({
   allowSavedHistory = true,
   isOffline = false,
   onSend,
+  onSendSticker,
   useDirectOutbox = false,
   onRecovered,
   onSendFailure,
@@ -382,7 +397,7 @@ export function MessagePane({
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, draftTaskLinks = [], replyTo, pending, slashDismissed } = snapshot;
+  const { draft, draftMentions, draftTaskLinks = [], draftEmojis = [], replyTo, pending, slashDismissed } = snapshot;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
@@ -488,12 +503,13 @@ export function MessagePane({
     const nextDraft = `${prefix}${label} `;
     const existingMentions = resolveMentionSpans(base.draft, base.draftMentions);
     const existingTaskLinks = resolveTaskLinkSpans(base.draft, base.draftTaskLinks ?? []);
+    const existingEmojis = base.draftEmojis ?? [];
     const nextMentions = [
       ...existingMentions,
       { label, type: "user" as const, target_id: target.userId, start, end: start + label.length },
     ];
-    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, revision: randomUuid() }, conversation.id);
-    else editDraft({ draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, slashDismissed: false });
+    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, draftEmojis: existingEmojis, revision: randomUuid() }, conversation.id);
+    else editDraft({ draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, draftEmojis: existingEmojis, slashDismissed: false });
     requestAnimationFrame(() => {
       const el = rootId ? threadInputRef.current : composerRef.current;
       el?.focus();
@@ -505,7 +521,7 @@ export function MessagePane({
     if (!draftSeed) return;
     if (draftSeed.conversationId && draftSeed.conversationId !== conversation.id) return;
     if (!draftSeed.focusOnly) {
-      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
+      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], draftEmojis: [], slashDismissed: false });
     }
     const el = composerRef.current;
     if (el) {
@@ -766,7 +782,15 @@ export function MessagePane({
   function replyToMessage(message:Message) {
     if (composerBusy || conversation.can_write === false) return;
     closeActionSurface("branch");
-    editDraft({ replyTo: {message_id:message.id,sender:message.sender,content:message.content,attachments:message.attachments} });
+    editDraft({
+      replyTo: {
+        message_id: message.id,
+        sender: message.sender,
+        content: message.content,
+        attachments: message.attachments,
+        ...(message.sticker ? { sticker: message.sticker } : {}),
+      },
+    });
     requestAnimationFrame(()=>composerRef.current?.focus());
   }
 
@@ -783,8 +807,8 @@ export function MessagePane({
     const submittedDraft = readDraft();
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
-    const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? []);
-    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? [], submittedDraft.draftEmojis ?? []);
+    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
@@ -797,6 +821,7 @@ export function MessagePane({
       displayDraft: trimmed.draft,
       draftMentions: trimmed.mentions,
       draftTaskLinks: trimmed.taskLinks,
+      draftEmojis: trimmed.emojis,
       attachments: submittedAttachments,
       replyTo: submittedDraft.replyTo,
       draftSnapshot: submittedDraft,
@@ -818,11 +843,53 @@ export function MessagePane({
       draft: "",
       draftMentions: [],
       draftTaskLinks: [],
+      draftEmojis: [],
       slashDismissed: false,
       revision: randomUuid(),
       pending: submittedDraft.pending.filter(item => !submittedUrls.has(item.url)),
       uploads: submittedDraft.uploads?.filter(item => !item.attachment || !submittedUrls.has(item.attachment.url)),
     });
+  }
+
+  function sendSticker(sticker: MessageSticker) {
+    if (conversation.can_write === false || conversation.dissolved_at) return;
+    const sourceConversationId = conversation.id;
+    const currentDraft = readDraft();
+    forceScrollToBottomRef.current = true;
+    enqueueOptimisticSend({
+      userId: optimisticOwner,
+      conversationId: sourceConversationId,
+      isDirectChat: conversation.type === "direct",
+      text: "",
+      sticker,
+      displayDraft: "",
+      draftMentions: [],
+      draftTaskLinks: [],
+      draftEmojis: [],
+      attachments: [],
+      replyTo: currentDraft.replyTo,
+      draftSnapshot: {
+        ...currentDraft,
+        draft: "",
+        draftMentions: [],
+        draftTaskLinks: [],
+        draftEmojis: [],
+        pending: [],
+        uploads: [],
+      },
+      ...(!useDirectOutbox && onSendSticker
+        ? {
+            customSend: async args => {
+              const result = await onSendSticker(sticker, args.idempotencyKey, args.replyToMessageId);
+              return result ?? undefined;
+            },
+          }
+        : {}),
+    });
+    // One-click sticker send preserves unsent text/mentions/attachments and consumes only replyTo.
+    if (currentDraft.replyTo) {
+      editDraft({ replyTo: undefined });
+    }
   }
 
   const writeMainDraftSnapshot = useCallback(
@@ -1980,6 +2047,7 @@ export function MessagePane({
       {conversation.can_write !== false && (
         <ChatComposer
           draftScopeKey={conversation.id}
+          userId={selfUserId}
           isGroup={isGroup}
           isMobile={isMobile}
           visible={!(isMobile && openThreadId)}
@@ -1993,6 +2061,7 @@ export function MessagePane({
           draft={draft}
           draftMentions={draftMentions}
           draftTaskLinks={draftTaskLinks}
+          draftEmojis={draftEmojis}
           replyTo={replyTo}
           pending={pending}
           uploads={uploads}
@@ -2008,6 +2077,7 @@ export function MessagePane({
           onRemoveUpload={removeUpload}
           onRetryUpload={retryUpload}
           onSubmit={onlyText => void commit(onlyText)}
+          onSendSticker={sendSticker}
           onPickerOpenChange={setMainPickerOpen}
         />
       )}
@@ -2271,7 +2341,16 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
 }
 
 function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
-  const text=plainQuoteText(reply.content,participants,zh,directory);
+  const lang: "zh" | "en" = zh ? "zh" : "en";
+  if (reply.sticker) {
+    return (
+      <span className="chat-quote-sticker-preview">
+        <CrewdenStickerArt sticker={reply.sticker} lang={lang} size="mini" decorative />
+        <span>{formatStickerPreview(reply.sticker, lang)}</span>
+      </span>
+    );
+  }
+  const text=localizeInlineEmojiPreview(plainQuoteText(reply.content,participants,zh,directory), lang);
   return text ? text.slice(0,180)
     : reply.attachments.map(attachment=>attachment.file_name || (
       isRasterImageMime(attachment.content_type)
@@ -2318,109 +2397,6 @@ function getReactNodeText(node: React.ReactNode): string {
     return getReactNodeText(node.props.children);
   }
   return "";
-}
-
-/**
- * feat-484-M2: pane-level mouse context menu with focus management.
- *
- * - Positions itself from the right-click anchor and clamps to viewport.
- * - Closes on outside mousedown or window resize.
- * - Auto-focuses the first enabled menuitem and supports ArrowUp/ArrowDown/Home/End roving.
- */
-function ContextMenu({
-  anchor,
-  onClose,
-  children,
-}: {
-  anchor: { x: number; y: number };
-  onClose: () => void;
-  children: React.ReactNode;
-}) {
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return;
-
-    function handleMouseDown(e: globalThis.MouseEvent) {
-      if (!menu!.contains(e.target as Node)) {
-        // Prevent the default action of the outside click (e.g. text selection)
-        // from interfering with the dismiss intent.
-        e.preventDefault();
-        onClose();
-      }
-    }
-
-    function handleResize() {
-      onClose();
-    }
-
-    function handleKeyDown(e: globalThis.KeyboardEvent) {
-      const items = Array.from(
-        menu!.querySelectorAll<HTMLElement>('[role="menuitem"]')
-      );
-      if (items.length === 0) return;
-      const active = document.activeElement as HTMLElement | null;
-      const idx = active ? items.indexOf(active) : -1;
-      let nextIdx = idx;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        nextIdx = (idx + 1) % items.length;
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        nextIdx = idx <= 0 ? items.length - 1 : idx - 1;
-      } else if (e.key === "Home") {
-        e.preventDefault();
-        nextIdx = 0;
-      } else if (e.key === "End") {
-        e.preventDefault();
-        nextIdx = items.length - 1;
-      }
-      if (nextIdx !== idx && items[nextIdx]) {
-        items[nextIdx].focus();
-      }
-    }
-
-    const items = Array.from(
-      menu.querySelectorAll<HTMLElement>('[role="menuitem"]')
-    );
-    items[0]?.focus();
-
-    document.addEventListener("mousedown", handleMouseDown);
-    window.addEventListener("resize", handleResize);
-    menu.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", handleMouseDown);
-      window.removeEventListener("resize", handleResize);
-      menu.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [onClose]);
-
-  return (
-    <div
-      ref={(el) => {
-        menuRef.current = el;
-        if (el) {
-          const { x, y } = anchor;
-          const menuWidth = el.offsetWidth || 160;
-          const menuHeight = el.offsetHeight || 80;
-          el.style.left = `${Math.min(Math.max(8, x), Math.max(8, window.innerWidth - menuWidth))}px`;
-          el.style.top = `${Math.min(Math.max(8, y), Math.max(8, window.innerHeight - menuHeight))}px`;
-        }
-      }}
-      role="menu"
-      tabIndex={-1}
-      className="chat-message-menu"
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          onClose();
-        }
-      }}
-    >
-      {children}
-    </div>
-  );
 }
 
 function MessageReceipt({ receipts: cached, load }: {
@@ -2594,7 +2570,8 @@ function MessageBubble({
     isDirectChat &&
     Boolean(message.kernel_message_id);
   const forkAvailable = forkEligible && agentOnline && !forkPending;
-  const hasCopyableBody = Boolean(message.content);
+  const hasCopyableBody = Boolean(message.content || message.sticker);
+  const isStickerBubble = Boolean(message.sticker) && !message.content && !message.attachments?.length && !message.interactive;
   const shareEligible = canShareMessage(message);
   const replyAvailable = !readOnly && Boolean(onReply) && canReplyMessage(message);
   const hasMessageActions = hasCopyableBody || shareEligible || forkEligible || replyAvailable || Boolean(workHref);
@@ -2666,7 +2643,7 @@ function MessageBubble({
         <div
           ref={cardRef}
           data-testid={`message-bubble-${message.id}`}
-          className="chat-bubble-card"
+          className={isStickerBubble ? "chat-bubble-card chat-bubble-card--sticker" : "chat-bubble-card"}
           {...cardProps}
         >
           {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
@@ -2723,7 +2700,7 @@ function MessageBubble({
 function ThreadEntry({rootId, thread, preview, participants, expanded, onOpen}: {
   rootId: string; thread?: Message["thread"]; preview?: string; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;
 }) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
   const pressAt = useRef<{x:number; y:number} | null>(null);
   const directory = useMentionDirectory();
   const names = mentionNameMap(participants);
@@ -2751,7 +2728,7 @@ function ThreadEntry({rootId, thread, preview, participants, expanded, onOpen}: 
       {!thread && preview && <span className="chat-thread-preview"><span>{preview}</span></span>}
       {thread?.recent_replies?.map(reply => <span className="chat-thread-preview" key={reply.id}>
         <strong>{reply.display_name}</strong>
-        <span>{plainPreviewText(reply.preview, names, directory) || t("chat.messagePane.threadMessage")}</span>
+        <span>{localizeInlineEmojiPreview(plainPreviewText(reply.preview, names, directory), i18n.language.startsWith("zh") ? "zh" : "en") || t("chat.messagePane.threadMessage")}</span>
       </span>)}
       <span className="chat-thread-entry-label">
         {expanded && <PanelRight size={13} aria-hidden="true" />}
@@ -3041,6 +3018,9 @@ const MarkdownContent = React.memo(function MarkdownContent({
         return <span className="im-md-link-unsupported">{children}</span>;
       }
       if (disposition === "system") {
+        if (isDesktopClient()) {
+          return <DesktopMailLink key={href} {...rest} href={href} className="im-md-link-system">{children}</DesktopMailLink>;
+        }
         return <a {...rest} href={href} className="im-md-link-system">{children}</a>;
       }
       const isExternal = disposition === "external";
@@ -3096,13 +3076,15 @@ function renderInlineContent(
   participants: Actor[] | undefined,
   onMentionClick: ((targetId: string, displayName: string, element: HTMLElement) => void) | undefined,
   linkOpensInNewTab: (url: string) => string,
+  lang: "zh" | "en",
+  enlargeEmoji = false,
 ): React.ReactNode {
   const participantMap = mentionNameMap(participants);
 
   const segments = parseMentions(text);
   // Fast path: no mention segments — fall back to markdown-only rendering.
   if (segments.every((s) => s.kind === "text")) {
-    return renderInlineMarkdown(text, linkOpensInNewTab);
+    return renderInlineMarkdown(text, linkOpensInNewTab, lang, enlargeEmoji);
   }
 
   return segments.map((seg, idx) => {
@@ -3111,7 +3093,7 @@ function renderInlineContent(
         participants={participants} onMentionClick={onMentionClick} />;
     }
     // Text segment: apply inline markdown within it
-    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab)}</React.Fragment>;
+    return <React.Fragment key={idx}>{renderInlineMarkdown(seg.text, linkOpensInNewTab, lang, false)}</React.Fragment>;
   });
 }
 
@@ -3221,27 +3203,34 @@ function renderInlineBareUrls(
   keyPrefix: string,
   linkOpensInNewTab: (url: string) => string,
   desktopImOrigin: string | null,
+  lang: "zh" | "en",
+  enlargeEmoji = false,
 ) {
   if (!text.includes("://")) {
-    return <span key={keyPrefix}>{text}</span>;
+    return <span key={keyPrefix}>{renderInlineEmojiTextSlice(text, keyPrefix, lang, enlargeEmoji)}</span>;
   }
   const segments = splitBareUrls(text);
   if (segments.length === 1 && segments[0]?.kind === "text") {
-    return <span key={keyPrefix}>{text}</span>;
+    return <span key={keyPrefix}>{renderInlineEmojiTextSlice(text, keyPrefix, lang, enlargeEmoji)}</span>;
   }
   return segments.map((seg, i) => {
     const key = `${keyPrefix}-${i}`;
     if (seg.kind === "text") {
-      return <React.Fragment key={key}>{seg.text}</React.Fragment>;
+      return <React.Fragment key={key}>{renderInlineEmojiTextSlice(seg.text, key, lang, false)}</React.Fragment>;
     }
     return renderInlineLinkElement(seg.url, seg.url, key, linkOpensInNewTab, desktopImOrigin);
   });
 }
 
-function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInNewTab: (url: string) => string) {
+function renderInlineTextWithLinks(
+  text: string,
+  keyPrefix: string,
+  linkOpensInNewTab: (url: string) => string,
+  lang: "zh" | "en",
+) {
   const desktopImOrigin = getDesktopImOrigin();
   if (!text.includes("](")) {
-    return renderInlineBareUrls(text, keyPrefix, linkOpensInNewTab, desktopImOrigin);
+    return renderInlineBareUrls(text, keyPrefix, linkOpensInNewTab, desktopImOrigin, lang, false);
   }
   const nodes: React.ReactNode[] = [];
   let plainStart = 0;
@@ -3253,7 +3242,7 @@ function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInN
     const chunk = text.slice(plainStart, end);
     nodes.push(
       <React.Fragment key={`${keyPrefix}-p-${partIdx++}`}>
-        {renderInlineBareUrls(chunk, `${keyPrefix}-u-${partIdx}`, linkOpensInNewTab, desktopImOrigin)}
+        {renderInlineBareUrls(chunk, `${keyPrefix}-u-${partIdx}`, linkOpensInNewTab, desktopImOrigin, lang, false)}
       </React.Fragment>,
     );
   };
@@ -3283,7 +3272,12 @@ function renderInlineTextWithLinks(text: string, keyPrefix: string, linkOpensInN
   return nodes;
 }
 
-function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => string) {
+function renderInlineMarkdown(
+  text: string,
+  linkOpensInNewTab: (url: string) => string,
+  lang: "zh" | "en",
+  enlargeEmoji = false,
+) {
   const desktopImOrigin = getDesktopImOrigin();
   const nodes: React.ReactNode[] = [];
   let plainStart = 0;
@@ -3293,9 +3287,10 @@ function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => 
   const flushPlain = (end: number) => {
     if (end <= plainStart) return;
     const chunk = text.slice(plainStart, end);
+    const useLarge = enlargeEmoji && plainStart === 0 && end === text.length;
     nodes.push(
       <React.Fragment key={`t-${partIdx++}`}>
-        {renderInlineBareUrls(chunk, `u-${partIdx}`, linkOpensInNewTab, desktopImOrigin)}
+        {renderInlineBareUrls(chunk, `u-${partIdx}`, linkOpensInNewTab, desktopImOrigin, lang, useLarge)}
       </React.Fragment>,
     );
   };
@@ -3317,7 +3312,7 @@ function renderInlineMarkdown(text: string, linkOpensInNewTab: (url: string) => 
         flushPlain(i);
         nodes.push(
           <strong key={`b-${partIdx++}`}>
-            {renderInlineTextWithLinks(text.slice(i + 2, close), `bi-${partIdx}`, linkOpensInNewTab)}
+            {renderInlineTextWithLinks(text.slice(i + 2, close), `bi-${partIdx}`, linkOpensInNewTab, lang)}
           </strong>,
         );
         i = close + 2;
@@ -3368,7 +3363,8 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
   onNavigateMessage(id:string):void;
   onMentionClick?(targetId:string,displayName:string,element:HTMLElement):void;
 }) {
-  const {t} = useTranslation();
+  const {t, i18n} = useTranslation();
+  const lang: "zh" | "en" = i18n.language.startsWith("zh") ? "zh" : "en";
   const isHuman = message.sender.type === "user";
   const isAgent = message.sender.type === "agent";
   const [shownAttachments, setShownAttachments] = useState<ReadonlyMap<string, number>>(() => new Map());
@@ -3395,14 +3391,26 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
   );
   const foldedOnly = Boolean(message.content) && !visibleText && foldedUrls.length > 0;
 
+  const historyMessageId = !message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
+    (isHuman && message.delivery_status === "pending")) ? message.id : undefined;
+  const enlargeHumanInlineEmoji = Boolean(visibleText) && isHuman && !message.pa_agent_id && !message.attachments?.length && shouldEnlargeInlineEmojis(visibleText);
+
   return <WorkspaceAgentContext.Provider value={workspaceOwnerAgentId}>
+    {message.sticker && !message.content && (
+      <StickerMessageBody
+        sticker={message.sticker}
+        lang={lang}
+        bodyRef={bodyRef}
+        conversationId={message.conversation_id}
+        historyMessageId={historyMessageId}
+      />
+    )}
     {message.content && (
       <div
         ref={bodyRef}
         data-history-chat={message.conversation_id}
-        data-history-message={!message.system_notice && (message.delivery_status === "completed" || message.delivery_status === "sent" ||
-          (isHuman && message.delivery_status === "pending")) ? message.id : undefined}
-        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
+        data-history-message={historyMessageId}
+        className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${enlargeHumanInlineEmoji ? " chat-message-body--emoji-large" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
       >
         {visibleText && (
           isHuman && !message.pa_agent_id
@@ -3411,6 +3419,8 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
                 participants,
                 onMentionClick,
                 (url) => t("chat.messagePane.linkOpensInNewTab", { label: url }),
+                lang,
+                enlargeHumanInlineEmoji,
               )
             : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} />
         )}

@@ -37,7 +37,7 @@ export function settingsConnection(ctx: ImContext, profile: Row): Connection | u
  *   Recovery of already accepted operations must not call this gate.
  */
 export function requireSettingsNodeOnline(ctx: ImContext, profile: Row): void {
-  if (ctx.updates?.gate(profile.node_id)) fail(409, 'Computer is updating; try again when it reconnects');
+  if (ctx.updates?.gate(profile.node_id)) fail(409, {code:'node_updating', message:'Computer is updating; try again when it reconnects'});
   if (!settingsConnection(ctx, profile)) fail(409, {code:'agent_node_offline', message:'The Agent computer is offline. Reconnect it before making changes.'});
 }
 

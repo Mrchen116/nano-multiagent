@@ -1,3 +1,4 @@
+import { formatStickerPreview, localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Check, Lock, Search, Send, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -35,7 +36,8 @@ export function ForwardMessageModal({
   onClose,
   onForwarded,
 }: ForwardMessageModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lang: "zh" | "en" = i18n.language.startsWith("zh") ? "zh" : "en";
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -83,9 +85,15 @@ export function ForwardMessageModal({
 
   const sourcePreviewText = useMemo(() => {
     if (!sourceMessage) return "";
-    const readable = plainPreviewText(
-      sourceMessage.content ?? "",
-      mentionNameMap(sourceConversation.participants),
+    if (sourceMessage.sticker) {
+      return formatStickerPreview(sourceMessage.sticker, lang);
+    }
+    const readable = localizeInlineEmojiPreview(
+      plainPreviewText(
+        sourceMessage.content ?? "",
+        mentionNameMap(sourceConversation.participants),
+      ),
+      lang,
     );
     const formatted = formatMessagePreviewText(
       readable,
@@ -97,7 +105,7 @@ export function ForwardMessageModal({
       return t("chat.messageReference.attachmentCount", { count: sourceMessage.attachments.length });
     }
     return "";
-  }, [sourceConversation.participants, sourceMessage, t]);
+  }, [lang, sourceConversation.participants, sourceMessage, t]);
 
   async function handleSubmit() {
     if (!sourceMessage || !selectedConversation || submitting) return;

@@ -4,7 +4,7 @@ import { NanoApproval, classifyDispatchTurn } from '../src/policy/approval.js';
 import { reviewInput } from '../src/policy/codex-context.js';
 import { CodexApproval } from '../src/policy/codex.js';
 
-function fakeRootAgent(latestTurnChannel: 'heartbeat' | 'external_event' | 'inbox') {
+function fakeRootAgent(latestTurnChannel: 'heartbeat' | 'external_event' | 'inbox' | 'runtime-recovery') {
   const events = [
     { seq: 0, type: 'turn/start', data: { turn: 1 } },
     { seq: 1, type: 'user/message', data: { source: { kind: 'user', actorId: 'owner', channel: 'web', messageId: 'm1' }, content: [{ type: 'text', text: 'delegate this thread' }] } },
@@ -13,7 +13,7 @@ function fakeRootAgent(latestTurnChannel: 'heartbeat' | 'external_event' | 'inbo
       seq: 3,
       type: 'user/message',
       data: {
-        source: { kind: 'nano-system', channel: latestTurnChannel, actorId: 'system', messageId: 'bg-1' },
+        source: { kind: 'nano-system', channel: latestTurnChannel, actorId: 'system', messageId: latestTurnChannel === 'runtime-recovery' ? 'runtime-recovery:restart:root:1' : 'bg-1' },
         content: [{ type: 'text', text: 'background tick' }],
       },
     },
@@ -239,6 +239,7 @@ describe('thread-delegated worker approval invariants', () => {
   it('classifies external_event and heartbeat dispatch turns fail-closed without fabricating interactive=true', () => {
     const ext = classifyDispatchTurn(fakeRootAgent('external_event'));
     expect(ext).toMatchObject({ interactive: false, externalEvent: true, unattended: true });
+    expect(classifyDispatchTurn(fakeRootAgent('runtime-recovery'))).toMatchObject({interactive:false,unattended:true});
     const hb = classifyDispatchTurn(fakeRootAgent('heartbeat'));
     expect(hb).toMatchObject({ interactive: false, externalEvent: false, unattended: true });
     const inbox = classifyDispatchTurn(fakeRootAgent('inbox'));

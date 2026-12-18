@@ -77,7 +77,7 @@ struct AgentWorkView: View {
     private var base: String { agentPath(agentID) + "/work" }
     private var path: String { sessionID.map { base + "/sessions/" + agentSegment($0) + "/turns" } ?? base }
     private var online: Bool { root?.node_connection_state == "online" }
-    private var lifecycleOnline: Bool { root.map { $0.node_connection_state == "online" } ?? true }
+    private var lifecycleOnline: Bool { root?.node_connection_state == "online" }
     var body: some View {
         VStack(spacing: 0) {
             if sessionID == nil {
@@ -132,7 +132,7 @@ struct AgentWorkView: View {
         .navigationTitle(sessionID == nil ? displayName ?? L("工作", "Work") : selectedSession?.label ?? L("工作记录", "Work records"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .agentLifecycleSync(store: lifecycle, client: client, agentID: agentID, enabled: sessionID == nil && canManage)
-        .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? agentID)
+        .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: canManage, displayName: displayName ?? agentID, online: lifecycleOnline)
         .toolbar {
             if sessionID == nil && canManage {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -143,7 +143,8 @@ struct AgentWorkView: View {
                         canManage: true,
                         online: lifecycleOnline,
                         displayName: displayName ?? agentID,
-                        style: .toolbar
+                        style: .toolbar,
+                        supportsRestart: true
                     )
                 }
             }

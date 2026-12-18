@@ -45,6 +45,29 @@
 - `cd apps/desktop && cargo test --lib`: PASS (82/82)
 - 真实 Chromium E2E 旅程校验（`1440×900`、`1360×860`、`1280×840`、`1080×768`、`1024×768`、`1520×900`、`820×800`、`390×844`）: 原核心旅程 24/24 PASS + Thread/移动端旅程 13/13 PASS + Excel/PDF.js/图片平移旅程 12/12 PASS（0 console/CSP 报错），H.264 MP4 录屏与关键帧截图存档于 `~/.cache/nano-evidence/journeys/feat-1010/`
 
+## 桌面原生验收记录
+
+> 说明：本 PR 主体在合并 `origin/develop`（含 PR #795 桌面下载与系统动作体系）后完成了三项桌面体验融合（已下载文档在右侧 Artifact 优先本地预览、工具栏复用 `useDesktopDownload`、不支持格式在右侧展示 `DownloadActions`）。以下如实记录 macOS WKWebView 与 Windows WebView2 原生真机交互状态，未在原生桌面窗口实测的项均按契约标为 `缺口`。
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+|---|---|---|---|---|---|---|
+| 剪贴板 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 已通过 Vitest 与 Chromium E2E 验证复制内容/失败提示，未在 macOS WKWebView 打包实测。 |
+| 剪贴板 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 外链与协议 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 已通过 Rust `cargo test`（外链桥注入与 HTTP-CSP）与 Chromium E2E 校验，未在 macOS WKWebView 打包实测。 |
+| 外链与协议 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 快捷键 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 已通过 Vitest 与 Chromium E2E 验证 `Esc`/面板缩放，未在 macOS WKWebView 打包实测。 |
+| 快捷键 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 拖放 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 本单仅涉及 Artifact 分隔线/图片平移交互，未改动原生文件拖放通道，未在 macOS WKWebView 打包实测。 |
+| 拖放 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 文件保存 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 已通过 `desktop-download.test.tsx`（25/25）与 `artifact-desktop-download.test.tsx` 验证与 PR #795 `useDesktopDownload`/`readDownloadedPreview` 融合，未在 macOS WKWebView 打包实测。 |
+| 文件保存 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 文件选择 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 已通过 Chromium E2E 实测本地文件选择器预览与添加到聊天，未在 macOS WKWebView 打包实测。 |
+| 文件选择 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 视频播放 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | 已在右侧 Artifact 复用 `<video>` 流式播放与桌面代理分支，未在 macOS WKWebView 打包实测。 |
+| 视频播放 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+| 右键 | macOS WKWebView | 缺口 | — | 未在原生 WKWebView 触发 | 未在原生窗口观察 | `DesktopFileCard` 右键菜单「预览」已统一指向右侧 Artifact 工作台并通过组件单测，未在 macOS WKWebView 打包实测。 |
+| 右键 | Windows WebView2 | 缺口 | — | 未在原生 WebView2 触发 | 未在原生窗口观察 | 无本机 Windows WebView2 宿主环境，未在 Windows 真机窗口实测。 |
+
 ## 流程收口
 
 - **归档状态**: 已归档至 `docs/changes/archive/feat-1010-artifact-viewer/`

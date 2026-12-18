@@ -18,6 +18,12 @@ const sameRelease = (a: NodeRelease | null, b: Row) => a?.kind === 'managed' && 
   && a.source_commit === (b.source_commit ?? b.version) && a.version === b.version
   && (b.shell_protocol === undefined || a.shell_protocol === b.shell_protocol);
 
+// A busy node repeatedly gates delivery for readiness checks before it commits to switching.
+function waitNotice(op: NodeUpdateOperation) {
+  if (!op.relay_gated || op.state === 'waiting') return null;
+  return nodeUpdateTerminal(op.state) ? 'recovery_required' : 'updating';
+}
+
 /** Owns authorization and relay handoff facts; the user's computer owns installation. */
 export class NodeUpdates {
   constructor(private readonly ctx: ImContext, private readonly directory: string) {}
@@ -116,8 +122,10 @@ export class NodeUpdates {
     const current = this.identity(id.node_id);
     if (id.owner_id !== current.owner_id || id.node_epoch !== current.node_epoch) fail(403, 'Computer identity changed');
     let replay = false;
+    let previousWait: ReturnType<typeof waitNotice> = null;
     const operation = transaction(this.ctx.db, () => {
       const op = this.operation(id, input.operation_id);
+      previousWait = waitNotice(op);
       let state = op.state, gated = op.relay_gated;
       const action = input.action;
       if (action === 'prepare') {
@@ -159,7 +167,7 @@ export class NodeUpdates {
         .run(state, +gated, error, now(), op.id);
       return this.operation(id, op.id);
     });
-    if (input.action !== 'poll') this.publish(operation);
+    if (input.action !== 'poll') this.publish(operation, previousWait !== waitNotice(operation));
     if (replay) this.replay(id.node_id);
     return { operation, registered: { online: this.ctx.gateway.isOnline(id.node_id), release: this.installation(id) } };
   }
@@ -173,7 +181,10 @@ export class NodeUpdates {
     let state: 'updating' | 'recovery_required' | null = null;
     for (const task of all(this.ctx.db, "SELECT target_node_id FROM relay_tasks WHERE message_id=? AND status IN ('queued','sent','accepted')", messageId)) {
       const gate = this.gate(task.target_node_id);
-      if (gate) state = nodeUpdateTerminal(gate.state) ? 'recovery_required' : state ?? 'updating';
+      if (!gate) continue;
+      const notice = waitNotice(gate);
+      if (notice === 'recovery_required') return notice;
+      state ??= notice;
     }
     return state;
   }
@@ -192,8 +203,9 @@ export class NodeUpdates {
   private replay(nodeId: string) {
     this.ctx.messaging.deliverRelays(all(this.ctx.db, "SELECT * FROM relay_tasks WHERE target_node_id=? AND status IN ('queued','sent','accepted')", nodeId));
   }
-  private publish(op: NodeUpdateOperation) {
+  private publish(op: NodeUpdateOperation, waitChanged = true) {
     this.ctx.gateway.broadcast([op.owner_id], {op: 'event', event_type: 'node.update_changed', data: {node_id: op.node_id}});
+    if (!waitChanged) return;
     const messages = all(this.ctx.db, "SELECT DISTINCT message_id,conversation_id FROM relay_tasks WHERE target_node_id=? AND status IN ('queued','sent','accepted')", op.node_id);
     for (const message of messages) this.ctx.messaging.event(message.conversation_id, message.message_id, 'node.update_wait_changed', {update_wait: this.messageWait(message.message_id)}, 'pending');
   }

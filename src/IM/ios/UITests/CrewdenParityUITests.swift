@@ -258,7 +258,7 @@ final class CrewdenParityUITests: XCTestCase {
         capture("create-result")
     }
 
-    func testReconnectPersonalAssistant() throws {
+    func testPersonalAssistantSavedModel() throws {
         try launch()
         let agents = app.tabBars.buttons["智能体"]
         XCTAssertTrue(agents.waitForExistence(timeout: 20))
@@ -269,19 +269,20 @@ final class CrewdenParityUITests: XCTestCase {
         let runtime = app.buttons["pa-proactive-planning-row"]
         XCTAssertTrue(runtime.waitForExistence(timeout: 15))
         runtime.tap()
-        let reconnect = app.buttons["重新连接"]
-        XCTAssertTrue(reconnect.waitForExistence(timeout: 40))
-        for _ in 0..<5 where !reconnect.isHittable { app.swipeUp() }
-        reconnect.tap()
-        let verify = app.buttons["验证并重新连接"]
+        let test = app.buttons["agent-test-model"]
+        XCTAssertTrue(test.waitForExistence(timeout: 40))
+        for _ in 0..<5 where !test.isHittable { app.swipeUp() }
+        test.tap()
+        let verify = app.buttons["agent-start-model-test"]
         XCTAssertTrue(verify.waitForExistence(timeout: 6))
-        capture("reconnect-confirm")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "少量额度")).firstMatch.exists)
+        capture("model-test-confirm")
         verify.tap()
         let cancel = app.buttons["取消验证"]
-        if cancel.waitForExistence(timeout: 3) { capture("reconnect-verifying") }
-        let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "连接已重置")).firstMatch
+        if cancel.waitForExistence(timeout: 3) { capture("model-test-verifying") }
+        let result = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "模型测试通过")).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 45))
-        capture("reconnect-result")
+        capture("model-test-result")
     }
 
     func testManagePersonalAssistantExclusions() throws {

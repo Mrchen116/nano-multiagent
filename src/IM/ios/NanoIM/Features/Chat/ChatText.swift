@@ -104,7 +104,9 @@ enum ChatText {
         while let last = result.last, last.isWhitespace {
             result.removeLast()
         }
-        return MessageReferenceParser.formatPreviewText(result)
+        return DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(
+            MessageReferenceParser.formatPreviewText(result)
+        )
     }
 
     struct Completion: Equatable {

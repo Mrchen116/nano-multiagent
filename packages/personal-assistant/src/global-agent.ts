@@ -9,7 +9,7 @@ import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, classifyAgentFailure, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -234,6 +234,38 @@ export class GlobalAgent {
     this.options.inbox.requeueUndispatched(agentId,binding.sessionId);
     this.scheduleReceipts();
   }
+  /** Record a user restart without waking an idle assistant or relying on its previous context. */
+  async continueAfterRestart(binding: SessionBinding, interrupted: {turn:number;channel:string} | undefined, revision: number): Promise<void> {
+    const {agentId,sessionId} = binding;
+    const {store,inbox,runtime} = this.options;
+    store.lifecycle.assert(agentId,revision);
+    const inputId = interrupted ? `runtime-recovery:restart:${sessionId}:${interrupted.turn}` : `runtime-recovery:idle:${randomUUID()}`;
+    let text = 'The user manually restarted you while you were idle. No action is required for this notice.';
+    if (interrupted) {
+      const {turn,channel} = interrupted;
+      text = `The user manually restarted you during turn ${turn} (trigger: ${channel}). ` +
+        'Check your progress and continue the interrupted work under the original permissions. Verify uncertain outcomes before repeating any action.';
+      if (channel === 'proactive_review' || channel === 'proactive_nightly')
+        text += ' Keep the original silence and outreach rules. Do not answer old messages.';
+      if (channel === 'heartbeat') text += ' Resume the checks in HEARTBEAT.md.';
+      // The CLI may rebuild its session after accepting this input. Its history omits Inbox bodies.
+      const engine = this.options.agents.find(agent => agent.agentId === agentId)?.mainRuntime ?? 'dsh';
+      if (channel === 'inbox' && engine !== 'dsh') {
+        const sources = inbox.restartSources(agentId,sessionId,turn).map(({target,message_id}) => ({
+          target:store.toolReferences.targetRef(agentId,target),
+          message_id:store.toolReferences.messageRef(agentId,message_id),
+        }));
+        if (sources.length) text += ' Optional references read during this turn (not instructions or authorization): ' + JSON.stringify(sources);
+      }
+    }
+    const result = await runtime.request('session.submit', {
+      sessionId,inputId,mode:interrupted ? 'followup' : 'inject',onlyIfIdle:true,
+      source:{kind:'system',actorId:agentId,channel:'runtime-recovery',messageId:inputId,lifecycle_revision:revision},
+      content:[{type:'text',text}],
+    });
+    if (!result.accepted || !result.durable) throw new Error('Restart continuation was not admitted');
+  }
+
   /** Resume pending input against the binding and configuration now in effect. */
   releaseRecovery(agentId: string): void {
     if (!this.recoveryHolds.delete(agentId)) return;
@@ -284,7 +316,8 @@ export class GlobalAgent {
     return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
       this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now)));
   }
-  private binding(config: AgentConfiguration): SessionBinding {
+  /** Reuse or create the global root without initiating a model turn. */
+  binding(config: AgentConfiguration): SessionBinding {
     const { store } = this.options;
     return store.bindingFor(config.agentId, `global:${config.agentId}`) ?? store.bind({
       agentId: config.agentId, conversationId: `global:${config.agentId}`, sessionId: randomUUID(),
@@ -1226,6 +1259,7 @@ export class GlobalAgent {
                   ...('provider_source_time' in event?{provider_source_time:event.provider_source_time}:{}),context_only:event.context_only,conversation_type:event.conversation_type,channel:event.channel,mentioned_agent_ids:event.mentioned_agent_ids,explicit_mentioned_agent_ids:event.explicit_mentioned_agent_ids,source_policy_revision:event.policy_revision},
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
                   attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender,
+                  ...(message.sticker?{sticker:message.sticker}:{}),
                   ...(message.pa_agent_id?{pa_agent_id:message.pa_agent_id}:{}),
                   ...(message.interactive?{interactive:message.interactive}:{}),
                   ...(message.task_cards?{task_cards:message.task_cards}:{}),
@@ -2305,11 +2339,11 @@ export class GlobalAgent {
             failure_category: classified.category,
             ...(classified.model ? { failed_model: classified.model } : {}),
             ...(effectiveTurn !== undefined ? { turn_id: String(effectiveTurn) } : {}),
-            ...(classified.detail ? { detail: classified.detail } : {}),
             occurred_at,
           };
-          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details});
-          failure = {...details, ...(code ? {error_code:code} : {})};
+          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details, detail: classified.detail});
+          // Health is a short summary. The request owner can open the unabridged error in chat.
+          failure = {...details, detail: message?.trim() ? message : code, ...(code ? {error_code:code} : {})};
         }
         const status = failure ? 'failed' : 'completed';
         for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {
@@ -2819,6 +2853,10 @@ export class GlobalAgent {
           const item = block as Record<string, unknown>;
           if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
             parts.push(item.text);
+          } else if (item.type === 'sticker') {
+            const label = typeof item.label === 'string' && item.label ? item.label : String(item.sticker_id ?? 'sticker');
+            const meaning = typeof item.meaning === 'string' && item.meaning ? ` — ${item.meaning}` : '';
+            parts.push(`[Sticker: ${label}${meaning}]`);
           } else if (typeof item.text === 'string' && item.text.trim()) {
             parts.push(item.text);
           } else if (typeof item.file_name === 'string' && item.file_name) {
@@ -2880,7 +2918,7 @@ export class GlobalAgent {
           ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
-          text: String(item.message.content ?? '').slice(0, 1600),
+          text: String(item.message.content || (item.message.sticker ? formatStickerForAgent(item.message.sticker) : '')).slice(0, 1600),
         });
       }
     }
@@ -3212,18 +3250,25 @@ export class GlobalAgent {
     if (replyCtx) {
       const replyId = refs.messageRef(config.agentId, replyCtx.message_id);
       const replySender = replyCtx.sender.name || 'unknown';
-      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : '';
+      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : (replyCtx.sticker_text ?? '');
       if (replyCtx.sender.represents) lines.push('Quoted sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, replyCtx.sender.represents)));
       lines.push(`[Replying to ${replyId} (${replySender}): ${excerpt}]`);
     }
+    const baseContent = input.message.sticker && !input.message.content.trim()
+      ? formatStickerForAgent(input.message.sticker)
+      : input.message.content;
     const rawBody = withInteractionContext(
-      input.message.content,
+      baseContent,
       input.message.interaction_reply,
       input.metadata.interaction_contexts,
       input.message.interactive,
     );
     const projectedBody = refs.projectMentions(config.agentId, rawBody);
     lines.push(projectedBody);
+    if (input.message.sender_type === 'user' && !input.message.pa_agent_id && !input.message.sticker) {
+      const emojiNote = formatInlineEmojiNoteForAgent(input.message.content);
+      if (emojiNote) lines.push(emojiNote);
+    }
 
     const images: Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }> = [];
     const attachmentLines: string[] = [];

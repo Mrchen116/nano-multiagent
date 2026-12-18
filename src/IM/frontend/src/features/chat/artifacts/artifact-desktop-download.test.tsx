@@ -1,0 +1,182 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLanguage } from "../../../i18n";
+import { useAuthStore } from "../../auth/auth-store";
+import { AttachmentChip } from "../attachments/attachment-chip";
+import { DesktopDownloadSession } from "../attachments/desktop-download";
+import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifact-context";
+import { ArtifactPanel } from "./artifact-panel";
+
+const desktopMocks = vi.hoisted(() => ({
+  isDesktop: false,
+  status: vi.fn(),
+  save: vi.fn(),
+  cancel: vi.fn(),
+  act: vi.fn(),
+  preview: vi.fn(),
+}));
+
+const authFetchMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../desktop/desktop-context", async original => ({
+  ...(await original<typeof import("../../../desktop/desktop-context")>()),
+  isDesktopClient: () => desktopMocks.isDesktop,
+  getDesktopBootContext: () =>
+    desktopMocks.isDesktop ? { platform: "darwin-arm64", contextEpoch: "epoch-1" } : null,
+  getDesktopPlatform: () => (desktopMocks.isDesktop ? "darwin-arm64" : null),
+}));
+
+vi.mock("../../../desktop/desktop-api", async () => {
+  const actual = await vi.importActual<typeof import("../../../desktop/desktop-api")>("../../../desktop/desktop-api");
+  return {
+    ...actual,
+    desktopAttachmentStatus: desktopMocks.status,
+    saveDesktopAttachment: desktopMocks.save,
+    cancelDesktopAttachment: desktopMocks.cancel,
+    actOnDesktopAttachment: desktopMocks.act,
+    previewDesktopAttachment: desktopMocks.preview,
+  };
+});
+
+vi.mock("../../auth/auth-fetch", () => ({
+  authFetch: authFetchMock,
+}));
+
+function WorkspaceHarness({
+  href,
+  fileName,
+  contentType,
+}: {
+  href: string;
+  fileName: string;
+  contentType: string;
+}) {
+  const ws = useArtifactWorkspace();
+  return (
+    <div>
+      <DesktopDownloadSession />
+      <AttachmentChip attachment={{ url: href, file_name: fileName, content_type: contentType }} />
+      {ws.isOpen && <ArtifactPanel asDrawer={false} availableRowWidth={1280} />}
+    </div>
+  );
+}
+
+describe("Desktop downloaded attachment integration in Artifact Panel", () => {
+  beforeEach(async () => {
+    desktopMocks.isDesktop = true;
+    desktopMocks.status.mockReset();
+    desktopMocks.save.mockReset();
+    desktopMocks.cancel.mockReset();
+    desktopMocks.act.mockReset();
+    desktopMocks.preview.mockReset();
+    authFetchMock.mockReset();
+    setLanguage("en");
+    useAuthStore.setState({
+      accessToken: "tok-desktop",
+      user: {
+        id: "user-1",
+        username: "tester",
+        display_name: "Tester",
+        role: "owner",
+        membership_status: "active",
+      } as never,
+    });
+  });
+
+  afterEach(() => {
+    desktopMocks.isDesktop = false;
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("opens downloaded document in right-side Artifact Panel using local-first preview and toolbar reveal/open actions", async () => {
+    const href = "/im/v1/conversations/conv-1/attachments/att-local";
+    const saved = {
+      download_id: "dl-1",
+      file_name: "notes.md",
+      path: "/Users/tester/Downloads/notes.md",
+      byte_size: 24,
+      can_open: true,
+    };
+    desktopMocks.status.mockResolvedValue({ items: [{ source: href, file: saved }] });
+    desktopMocks.preview.mockResolvedValue(
+      new Response("# Local Copy\nSaved locally.", {
+        status: 200,
+        headers: { "content-type": "text/markdown; charset=utf-8" },
+      }),
+    );
+    desktopMocks.act.mockResolvedValue({});
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <WorkspaceHarness href={href} fileName="notes.md" contentType="text/markdown" />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    await screen.findByText("Downloaded");
+    fireEvent.click(screen.getByRole("button", { name: "notes.md · Preview" }));
+
+    expect(await screen.findByTestId("artifact-content-view")).toBeTruthy();
+    expect(await screen.findByText("Local Copy")).toBeTruthy();
+    expect(desktopMocks.preview).toHaveBeenCalledWith(href, "dl-1", "text", expect.any(AbortSignal));
+    expect(authFetchMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("artifact-downloaded-reveal"));
+    await waitFor(() => expect(desktopMocks.act).toHaveBeenCalledWith("dl-1", "reveal"));
+
+    fireEvent.click(screen.getByTestId("artifact-downloaded-open"));
+    await waitFor(() => expect(desktopMocks.act).toHaveBeenCalledWith("dl-1", "open"));
+  });
+
+  it("falls back to online authFetch when local copy returns 409", async () => {
+    const href = "/im/v1/conversations/conv-1/attachments/att-stale";
+    const saved = {
+      download_id: "dl-stale",
+      file_name: "stale.txt",
+      path: "/Users/tester/Downloads/stale.txt",
+      byte_size: 16,
+      can_open: true,
+    };
+    desktopMocks.status.mockResolvedValue({ items: [{ source: href, file: saved }] });
+    desktopMocks.preview.mockResolvedValue(new Response(null, { status: 409 }));
+    authFetchMock.mockResolvedValue(new Response("Online fallback text", { status: 200 }));
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <WorkspaceHarness href={href} fileName="stale.txt" contentType="text/plain" />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    await screen.findByText("Downloaded");
+    fireEvent.click(screen.getByRole("button", { name: "stale.txt · Preview" }));
+
+    expect(await screen.findByText("Online fallback text")).toBeTruthy();
+    expect(authFetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows DownloadActions inside Artifact Panel for downloaded unsupported files", async () => {
+    const href = "/im/v1/conversations/conv-1/attachments/att-archive";
+    const saved = {
+      download_id: "dl-zip",
+      file_name: "bundle.zip",
+      path: "/Users/tester/Downloads/bundle.zip",
+      byte_size: 1024,
+      can_open: true,
+    };
+    desktopMocks.status.mockResolvedValue({ items: [{ source: href, file: saved }] });
+
+    render(
+      <ArtifactWorkspaceProvider conversationId="conv-1" inventory={[]}>
+        <WorkspaceHarness href={href} fileName="bundle.zip" contentType="application/zip" />
+      </ArtifactWorkspaceProvider>,
+    );
+
+    await screen.findByText("Downloaded");
+    fireEvent.click(screen.getByRole("button", { name: "bundle.zip · File details" }));
+
+    expect(await screen.findByTestId("artifact-content-view")).toBeTruthy();
+    expect(screen.getByText(/Inline preview is not available/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    await waitFor(() => expect(desktopMocks.act).toHaveBeenCalledWith("dl-zip", "open"));
+  });
+});

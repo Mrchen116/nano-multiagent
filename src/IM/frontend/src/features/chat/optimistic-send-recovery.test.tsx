@@ -98,6 +98,7 @@ describe("optimistic-send-store recovery & error classification", () => {
         displayDraft: "@Bob check this",
         draftMentions: [{ label: "@Bob", type: "user", target_id: "u2" }],
         draftTaskLinks: [{ label: "check this", url: "/tasks/tg_1?scope=n1&node=n1", start: 5, end: 15 }],
+        draftEmojis: [],
         attachments: [{ url: "/im/uploads/a.png", file_name: "a.png" }],
         replyTo: { message_id: "deleted-msg", sender: { type: "user", id: "u2" }, content: "old", attachments: [] },
       });
@@ -109,6 +110,7 @@ describe("optimistic-send-store recovery & error classification", () => {
         displayDraft: "@Bob check this",
         draftMentions: [{ label: "@Bob", type: "user", target_id: "u2" }],
         draftTaskLinks: [{ label: "check this", url: "/tasks/tg_1?scope=n1&node=n1", start: 5, end: 15 }],
+        draftEmojis: [],
         attachments: [{ url: "/im/uploads/a.png", file_name: "a.png" }],
         replyTo: undefined,
         errorCode: "reply_target_not_found",

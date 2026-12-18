@@ -1,3 +1,4 @@
+import { buildHtmlPreviewCsp, htmlPreviewBridgeScript } from "@nano/product-contracts/window-bridge";
 import { Check, Copy, X } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openDesktopExternal } from "../../../desktop/desktop-api";
@@ -12,6 +13,7 @@ import {
 export interface HtmlPreviewFrameProps {
   previewUrl?: string;
   srcDocHtml?: string;
+  localBytes?: ArrayBuffer;
   fileName: string;
   active: boolean;
   zh: boolean;
@@ -21,6 +23,7 @@ export interface HtmlPreviewFrameProps {
 export function HtmlPreviewFrame({
   previewUrl,
   srcDocHtml,
+  localBytes,
   fileName,
   active,
   zh,
@@ -42,8 +45,9 @@ export function HtmlPreviewFrame({
     };
   }, []);
 
-  const isLocalSandboxMode = !previewUrl && typeof srcDocHtml === "string";
+  const isLocalSandboxMode = !previewUrl && localBytes === undefined && typeof srcDocHtml === "string";
   const {
+    nonce,
     iframeRef,
     externalLinks,
     ready,
@@ -60,6 +64,14 @@ export function HtmlPreviewFrame({
     if (isLocalSandboxMode) return buildFramedSrc("/artifact-sandbox.html");
     return undefined;
   }, [buildFramedSrc, isLocalSandboxMode, previewUrl]);
+  const srcDoc = useMemo(() => {
+    if (localBytes === undefined) return undefined;
+    // srcDoc has no response headers or query string. Install our restrictions and
+    // geometry reporter before any attachment markup, inside the same opaque sandbox.
+    const policy = `<meta http-equiv="Content-Security-Policy" content="${buildHtmlPreviewCsp(true)}">`;
+    const bridge = htmlPreviewBridgeScript({ nonce, parentOrigin: window.location.origin });
+    return "<!doctype html>" + policy + bridge + new TextDecoder().decode(localBytes);
+  }, [localBytes, nonce]);
 
   const handleLoad = useCallback(() => {
     if (!isLocalSandboxMode) {
@@ -120,6 +132,7 @@ export function HtmlPreviewFrame({
       <iframe
         ref={iframeRef}
         src={framedSrc}
+        srcDoc={srcDoc}
         title={zh ? `HTML 预览：${fileName}` : `HTML preview: ${fileName}`}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"

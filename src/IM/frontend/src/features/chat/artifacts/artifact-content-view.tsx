@@ -41,6 +41,12 @@ import {
   parseProtectedAttachmentParams,
   readBoundedTextPreview,
 } from "../attachments/attachment-preview";
+import {
+  CancelIcon,
+  DownloadActions,
+  readDownloadedPreview,
+  useDesktopDownload,
+} from "../attachments/desktop-download";
 import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
 import { protectedResourceUrl } from "../components/message-image";
 import {
@@ -79,6 +85,12 @@ type LoadedContent =
     }
   | {
       status: "html_srcdoc";
+      html: string;
+      byteLength: number;
+    }
+  | {
+      status: "html_local";
+      localBytes: ArrayBuffer;
       html: string;
       byteLength: number;
     }
@@ -257,6 +269,13 @@ export function ArtifactContentView({
   const [quoted, setQuoted] = useState(false);
   const [attachedNotice, setAttachedNotice] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const imAttachmentUrl = tab.source.kind === "im_attachment" ? protectedResourceUrl(tab.source.href) : null;
+  const desktopDownload = useDesktopDownload(
+    imAttachmentUrl,
+    tab.source.kind === "im_attachment" ? tab.source.fileName : tab.title,
+    self,
+  );
+  const effectiveDownloading = downloading || desktopDownload.busy;
   const [actionError, setActionError] = useState<string | null>(null);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -618,6 +637,26 @@ export function ArtifactContentView({
         }
 
         if (kind === "html") {
+          if (isDesktopClient()) {
+            const local = await readDownloadedPreview(privateUrl, "html", controller.signal).catch(() => null);
+            if (controller.signal.aborted) return;
+            if (local?.status === 413) {
+              setState({ status: "too_large", totalBytes: null, limitBytes: HTML_PREVIEW_MAX_BYTES });
+              return;
+            }
+            if (local?.ok) {
+              const localBytes = await local.arrayBuffer();
+              if (controller.signal.aborted) return;
+              cachedBlobRef.current = new Blob([localBytes], { type: "text/html;charset=utf-8" });
+              setState({
+                status: "html_local",
+                localBytes,
+                html: new TextDecoder("utf-8").decode(localBytes),
+                byteLength: localBytes.byteLength,
+              });
+              return;
+            }
+          }
           if (!attachmentParams) {
             setState({ status: "error" });
             return;
@@ -662,11 +701,34 @@ export function ArtifactContentView({
           return;
         }
 
-        const response = await authFetch(privateUrl, {
-          signal: controller.signal,
-          cache: "no-store",
-          redirect: "error",
-        });
+        // Desktop local-first preview: reuse verified local downloaded copy when present,
+        // transparently falling back to protected online fetch when absent or unavailable.
+        let localResponse: Response | null = null;
+        if (
+          isDesktopClient() &&
+          (kind === "pdf" || kind === "markdown" || kind === "csv" || kind === "json" || kind === "diff" || kind === "code")
+        ) {
+          const candidate = await readDownloadedPreview(
+            privateUrl,
+            kind === "pdf" ? "pdf" : "text",
+            controller.signal,
+          ).catch(() => null);
+          if (controller.signal.aborted) return;
+          if (candidate?.status === 413) {
+            const limitBytes = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES;
+            setState({ status: "too_large", totalBytes: null, limitBytes });
+            return;
+          }
+          if (candidate?.ok) localResponse = candidate;
+        }
+
+        const response =
+          localResponse ??
+          (await authFetch(privateUrl, {
+            signal: controller.signal,
+            cache: "no-store",
+            redirect: "error",
+          }));
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         if (controller.signal.aborted) return;
 
@@ -877,7 +939,7 @@ export function ArtifactContentView({
         totalBytes: state.totalBytes,
       };
     }
-    if (state.status === "html_srcdoc") {
+    if (state.status === "html_srcdoc" || state.status === "html_local") {
       return {
         text: state.html,
         truncated: false,
@@ -949,6 +1011,7 @@ export function ArtifactContentView({
     } else if (
       state.status === "html_url" ||
       state.status === "html_srcdoc" ||
+      state.status === "html_local" ||
       state.status === "pdf" ||
       state.status === "excel" ||
       state.status === "audio" ||
@@ -963,12 +1026,13 @@ export function ArtifactContentView({
     (state.status === "text" && (effectiveKind === "markdown" || effectiveKind === "csv" || effectiveKind === "json" || effectiveKind === "diff")) ||
     state.status === "html_url" ||
     state.status === "html_srcdoc" ||
+    state.status === "html_local" ||
     state.status === "svg";
 
   const isCodeViewActive =
     (state.status === "text" && (effectiveKind === "code" || viewMode === "raw")) ||
     (state.status === "svg" && viewMode === "raw") ||
-    ((state.status === "html_url" || state.status === "html_srcdoc") && viewMode === "raw");
+    ((state.status === "html_url" || state.status === "html_srcdoc" || state.status === "html_local") && viewMode === "raw");
 
   const handleCopy = useCallback(async () => {
     if (!activeText) return;
@@ -982,8 +1046,12 @@ export function ArtifactContentView({
   }, [activeText, zh]);
 
   const handleDownload = useCallback(async () => {
-    if (downloading) return;
+    if (effectiveDownloading) return;
     setActionError(null);
+    if (tab.source.kind === "im_attachment" && desktopDownload.start) {
+      await desktopDownload.start();
+      return;
+    }
     if (cachedBlobRef.current) {
       triggerBlobDownload(cachedBlobRef.current, effectiveFileName);
       return;
@@ -1029,7 +1097,7 @@ export function ArtifactContentView({
         setDownloading(false);
       }
     }
-  }, [downloading, effectiveFileName, tab.source, zh]);
+  }, [effectiveDownloading, desktopDownload, effectiveFileName, tab.source, zh]);
 
   const handleDesktopAction = useCallback(
     async (action: "open" | "reveal") => {
@@ -1358,16 +1426,56 @@ export function ArtifactContentView({
           )}
 
           {tab.source.kind === "im_attachment" && (
-            <button
-              type="button"
-              className="artifact-icon-btn"
-              onClick={() => void handleDownload()}
-              disabled={downloading}
-              title={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
-              aria-label={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
-            >
-              <Download size={14} strokeWidth={1.9} />
-            </button>
+            desktopDownload.file ? (
+              <>
+                <button
+                  type="button"
+                  className="artifact-icon-btn"
+                  data-testid="artifact-downloaded-reveal"
+                  onClick={() => void desktopDownload.act("reveal")}
+                  disabled={desktopDownload.opening}
+                  title={`${desktopDownload.reveal}\n${desktopDownload.file.path}`}
+                  aria-label={desktopDownload.reveal}
+                >
+                  <FolderOpen size={14} strokeWidth={1.85} />
+                </button>
+                {desktopDownload.file.can_open && (
+                  <button
+                    type="button"
+                    className="artifact-icon-btn"
+                    data-testid="artifact-downloaded-open"
+                    onClick={() => void desktopDownload.act("open")}
+                    disabled={desktopDownload.opening}
+                    title={zh ? "用默认应用打开" : "Open with default app"}
+                    aria-label={zh ? "用默认应用打开" : "Open with default app"}
+                  >
+                    <ExternalLink size={14} strokeWidth={1.85} />
+                  </button>
+                )}
+              </>
+            ) : desktopDownload.busy && desktopDownload.cancel ? (
+              <button
+                type="button"
+                className="artifact-icon-btn"
+                onClick={() => void desktopDownload.cancel?.()}
+                disabled={desktopDownload.cancelling}
+                title={desktopDownload.label}
+                aria-label={desktopDownload.label}
+              >
+                <CancelIcon />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="artifact-icon-btn"
+                onClick={() => void handleDownload()}
+                disabled={effectiveDownloading}
+                title={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
+                aria-label={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
+              >
+                <Download size={14} strokeWidth={1.9} />
+              </button>
+            )
           )}
         </div>
       </div>
@@ -1397,10 +1505,15 @@ export function ArtifactContentView({
         </div>
       )}
 
-      {actionError && (
+      {(actionError ||
+        (desktopDownload.problem &&
+          state.status !== "error" &&
+          state.status !== "binary" &&
+          state.status !== "unsupported" &&
+          state.status !== "too_large")) && (
         <div className="chat-file-preview-banner chat-file-preview-banner--error" role="alert">
           <AlertCircle size={15} strokeWidth={1.9} />
-          <span>{actionError}</span>
+          <span>{actionError ?? desktopDownload.problem}</span>
         </div>
       )}
 
@@ -1497,15 +1610,19 @@ export function ArtifactContentView({
                 </button>
               )}
               {tab.source.kind === "im_attachment" && (
-                <button
-                  type="button"
-                  className="chat-file-preview-btn chat-file-preview-btn--primary"
-                  onClick={() => void handleDownload()}
-                  disabled={downloading}
-                >
-                  <Download size={15} strokeWidth={1.85} />
-                  <span>{zh ? "下载原文件" : "Download file"}</span>
-                </button>
+                isDesktopClient() && imAttachmentUrl && (desktopDownload.file || desktopDownload.busy || desktopDownload.failed) ? (
+                  <DownloadActions download={desktopDownload} />
+                ) : (
+                  <button
+                    type="button"
+                    className="chat-file-preview-btn chat-file-preview-btn--primary"
+                    onClick={() => void handleDownload()}
+                    disabled={effectiveDownloading}
+                  >
+                    <Download size={15} strokeWidth={1.85} />
+                    <span>{zh ? "下载原文件" : "Download file"}</span>
+                  </button>
+                )
               )}
               {tab.source.kind === "desktop_workspace" && (
                 <button
@@ -1519,11 +1636,12 @@ export function ArtifactContentView({
               )}
             </div>
           </div>
-        ) : state.status === "html_url" || state.status === "html_srcdoc" ? (
+        ) : state.status === "html_url" || state.status === "html_srcdoc" || state.status === "html_local" ? (
           <>
             <HtmlPreviewFrame
               previewUrl={state.status === "html_url" ? state.previewUrl : undefined}
               srcDocHtml={state.status === "html_srcdoc" ? state.html : undefined}
+              localBytes={state.status === "html_local" ? state.localBytes : undefined}
               fileName={effectiveFileName}
               active={viewMode === "rich"}
               zh={zh}

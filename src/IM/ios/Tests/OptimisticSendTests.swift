@@ -58,7 +58,7 @@ final class OptimisticSendTests: XCTestCase {
                     PRIMARY KEY(conversation_id, source_message_id, attempt_key));
                 INSERT INTO pending_sends(conversation_id, source_message_id, attempt_key, content, attachments_json, request_body, created_at, updated_at)
                 VALUES('chat', '', 'k-older', 'first legacy', '[]', X'7B7D', '2026-05-01T00:00:01Z', '2026-05-01T00:00:01Z');
-                DELETE FROM grdb_migrations WHERE identifier='v12_pending_sends_outbox';
+                DELETE FROM grdb_migrations WHERE identifier IN ('v12_pending_sends_outbox', 'v14_default_emoji_stickers');
                 INSERT OR REPLACE INTO cache_meta(key, value) VALUES('schema.version', '11');
                 """)
         }

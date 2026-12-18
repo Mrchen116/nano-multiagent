@@ -34,7 +34,7 @@ import { MainProgress } from './main-progress.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { nodeShutdown } from './input-evidence.js';
-import { isHumanSource } from './input-source.js';
+import { isHumanSource, isIdleRestartNotice } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks, requiresCapabilityPreparation } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type {
@@ -1170,8 +1170,8 @@ export default class NanoRuntime {
       throw new RpcError(-32602, 'Use configuration.prepare and configuration.apply with a complete candidate');
     });
     handle('session.handoff.snapshot', async value => {
-      const {agentId, sessionId, maxBytes = 7_500, recover, idleOnly, deadlineAt} = value as {
-        agentId:string; sessionId:string; maxBytes?:number; recover?:boolean; idleOnly?:boolean; deadlineAt?:number;
+      const {agentId, sessionId, maxBytes = 7_500, recover, restart, idleOnly, deadlineAt} = value as {
+        agentId:string; sessionId:string; maxBytes?:number; recover?:boolean; restart?:boolean; idleOnly?:boolean; deadlineAt?:number;
       };
       const busy = {busy:true,busyReason:'active_session',summary:''};
       const live = ctx.agents.get(SessionId(sessionId));
@@ -1190,21 +1190,30 @@ export default class NanoRuntime {
         };
       }
       if (idleOnly && live && (live.status !== 'idle' || live.inbox.nextTurn.length || live.inbox.nextStep.length)) return busy;
+      let interruptedTurn: {turn:number;channel:string} | undefined;
       if (live && recover && !idleOnly && deadlineAt) {
         const policy = await models;
         // A scheduled or proactive root can be running even when all child sessions are idle.
         const history = live.session.snapshotEvents();
         const lastEnd = history.findLast(event => event.type === 'turn/end')?.seq ?? -1;
-        const inputs = history.filter(event => event.type === 'user/message').filter(event => event.seq > lastEnd);
+        // Native first-turn context and catalogs are recorded as messages, not independent work.
+        const inputs = history.filter(event => event.type === 'user/message')
+          .filter(event => event.seq > lastEnd && !isIdleRestartNotice(event.data.source) && !(restart && ['runtime-context','skill-catalog'].includes(event.data.source.kind)));
+        // A manual restart continues the same autonomous work. A configuration change must leave it alone.
+        const resumable = ['proactive_review','proactive_nightly','heartbeat','schedule','task-reminder',
+          'task-recovery','task-context','task-notice','runtime-recovery'];
         if (live.status === 'running' && (!inputs.length || inputs.some(({data: {source}}) =>
-          !isHumanSource(source) && !(source.kind === 'nano-system' && source.channel === 'inbox')))) return busy;
+          !isHumanSource(source) && !(restart && source.kind === 'schedule') &&
+          !(source.kind === 'nano-system' && (source.channel === 'inbox' || restart && resumable.includes(source.channel)))))) return busy;
         const queued = [...live.inbox.nextTurn,...live.inbox.nextStep];
         if (queued.some(item => item.source.kind !== 'nano-system' || item.source.channel !== 'inbox') ||
             disabled(sessionId) || Date.now() >= deadlineAt) return busy;
         // Hold only the requested root. The host re-notifies the unconsumed Inbox batch.
         for (const message of queued) live.inbox.remove(message.id);
         policy.fallback.interrupt(live);
-        if (live.status === 'running') live.cancel({kind:'user'},{keepInbox:true});
+        // Distinguish this interruption from a concurrent stop or a natural completion.
+        const cancelling = live.status === 'running';
+        if (cancelling) live.cancel(restart ? {kind:'hook', reason:'nano-agent-restart'} : {kind:'user'}, {keepInbox:true});
         let timer:NodeJS.Timeout|undefined;
         try {
           const idle = await Promise.race([live.whenIdle().then(()=>true),new Promise<boolean>(resolve=>{
@@ -1217,6 +1226,14 @@ export default class NanoRuntime {
             return busy;
           }
           await this.flush(live);
+          if (restart && cancelling) {
+            const end = live.session.snapshotEvents().findLast(event => event.type === 'turn/end');
+            if (end?.type === 'turn/end' && end.seq > lastEnd && end.data.reason.kind === 'aborted'
+              && end.data.reason.reason.kind === 'hook' && end.data.reason.reason.reason === 'nano-agent-restart') {
+              const trigger = inputs[0].data.source;
+              interruptedTurn = {turn:end.data.turn,channel:trigger.kind === 'nano-system' ? trigger.channel : trigger.kind};
+            }
+          }
         } finally { clearTimeout(timer); }
       } else if (live && live.status === 'running') {
         if ((await configuration).forAgent(live)?.mode === 'global') return busy;
@@ -1261,7 +1278,7 @@ export default class NanoRuntime {
       const joined = lines.slice(-30).join('\n');
       const limit = Math.max(512, Math.min(8_192, maxBytes));
       const summary = joined.length <= limit ? joined : joined.slice(-limit);
-      return { busy: false, summary };
+      return { busy: false, summary, ...(interruptedTurn !== undefined && {interruptedTurn}) };
     });
     handle('schedule.deleted.notify',async value=>{
       const {agentId,sessionId,inputId,content}=value as {agentId:string;sessionId:string;inputId:string;content:Submit['content']};
@@ -2151,7 +2168,10 @@ export default class NanoRuntime {
         source: input.source.kind === 'human' ? { ...source, kind: 'user' as const } : { ...source, kind: 'nano-system' as const } });
       const [message] = this.chatScope.queued(input.sessionId,original);
       if (!message || config?.collaborationScope === 'owner_only' && input.source.nanoTeamChat) return {accepted:false, withdrawn:true, durable:true};
-      if (input.mode === 'followup') agent.followup(message);
+      if (input.mode === 'inject' && isIdleRestartNotice(message.source)) {
+        // Passive Inbox entries block idle-only wakes and updates. Persist this fact directly in history.
+        agent.session.append('user/message',message,{surfaceOp:'append'});
+      } else if (input.mode === 'followup') agent.followup(message);
       else if (input.mode === 'steer') {
         if (message.source.kind === 'nano-system' && message.source.channel === 'inbox') {
           // Keep one summary for the model, but transfer every replaced wake's receipt ownership.

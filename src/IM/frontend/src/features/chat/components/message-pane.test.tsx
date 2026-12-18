@@ -64,6 +64,45 @@ const MENTION_CANDIDATES: MentionCandidate[] = [
 ];
 
 describe("MessagePane", () => {
+  it("keeps browser mail links native and human message filtering unchanged", () => {
+    render(pane(DIRECT_CONV, {messages: SAMPLE_MESSAGES.map(message => ({
+      ...message, content: "[Email](mailto:team@example.org)",
+    }))}));
+    const link = screen.getByRole("link", { name: "Email" });
+    expect(link).toHaveAttribute("href", "mailto:team@example.org");
+    expect(screen.getAllByRole("link", {name:"Email"})).toHaveLength(1);
+  });
+
+  it("offers a selectable recipient and copy after desktop mail handoff fails", async () => {
+    const user = userEvent.setup();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied")).mockResolvedValue();
+    setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "darwin-arm64" });
+    const open = vi.spyOn(desktopApi, "openDesktopMail").mockRejectedValue(new Error("No handler"));
+    const url = "mailto:team+docs@example.org?subject=Draft%20review";
+    try {
+      render(pane(DIRECT_CONV, {messages: [{...SAMPLE_MESSAGES[1], content: `[Email us](${url})`}]}));
+      const link = screen.getByRole("link", {name: "Email us"});
+      expect(fireEvent.click(link)).toBe(false);
+      expect(open).toHaveBeenCalledWith(url);
+      const fallback = within(await screen.findByRole("alert"));
+      expect(fallback.getByRole("textbox")).toHaveValue("team+docs@example.org");
+      await user.click(fallback.getByRole("button", {name:"Copy address"}));
+      expect(write).toHaveBeenCalledWith("team+docs@example.org");
+      expect(fallback.getByText(/copy it manually/)).toBeVisible();
+      expect(fallback.queryByText("Copied")).toBeNull();
+      await user.click(fallback.getByRole("button", {name:"Copy address"}));
+      expect(fallback.getByText("Copied")).toBeVisible();
+      open.mockRejectedValueOnce(new desktopApi.DesktopApiError(400, "Invalid mail", "mail_invalid"));
+      await user.click(link);
+      expect(await screen.findByText(/email link is invalid/)).toBeVisible();
+      expect(screen.queryByRole("button", {name:"Copy address"})).toBeNull();
+    } finally {
+      setDesktopBootContextForTest(undefined);
+      open.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it("opens and reveals the original UNC file URL from a Windows Desktop chat message", async () => {
     setDesktopBootContextForTest({ imOrigin: "https://im.example", contextEpoch: 1, platform: "win32-x64" });
     const localAgents = vi.spyOn(desktopAgents, "useDesktopLocalAgentMap").mockReturnValue(

@@ -206,6 +206,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     sender_user_id: ev.sender_user_id,
     sender_type: ev.sender_type,
     content: ev.content,
+    ...(ev.sticker !== undefined ? { sticker: ev.sticker } : current?.sticker ? { sticker: current.sticker } : {}),
     interactive: ev.interactive,
     interaction_reply: ev.interaction_reply,
     reply_to: ev.reply_to,

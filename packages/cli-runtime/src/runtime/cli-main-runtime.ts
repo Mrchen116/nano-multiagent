@@ -165,6 +165,9 @@ function classifyInputSource(source: Record<string, unknown> | undefined): {
   if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
     return { inputSource: 'external_event', interactive: false, isExternalEvent: true };
   }
+  if (kind === 'system' && channel === 'runtime-recovery') {
+    return { inputSource: 'runtime-recovery', interactive: false, isExternalEvent: false };
+  }
   if (channel === 'inbox') {
     // Global/PA human chat wakes arrive via channel='inbox'; verified owner message IDs are harvested on inbox(action="read").
     return { inputSource: 'user', interactive: true, isExternalEvent: false };
@@ -347,17 +350,75 @@ export class CliMainRuntime {
       this.memoryDocs.delete(agentId);
     }
     this.agents.delete(agentId);
+    for (let i = this.knowledgeFactsQueue.length - 1; i >= 0; i--) {
+      if (this.knowledgeFactsQueue[i]?.agentId === agentId) this.knowledgeFactsQueue.splice(i, 1);
+    }
+    for (let i = this.knowledgeReviewsQueue.length - 1; i >= 0; i--) {
+      if (this.knowledgeReviewsQueue[i]?.agentId === agentId) this.knowledgeReviewsQueue.splice(i, 1);
+    }
   }
 
-  /** Queue a memory update notice for an agent's active sessions (called by CliDreamingRunner). */
+  /** Publish an in-progress Dreaming review update so Work UI observes running maintenance. */
+  notifyDreamingProgress(agentId: string, review: Record<string, unknown>): void {
+    this.upsertReview(agentId, review);
+    this.emit('knowledge.changed', {});
+  }
+
+  /** Queue a memory update notice and Dreaming review for an agent's active sessions (called by CliDreamingRunner). */
   notifyMemoryUpdated(agentId: string, facts: Record<string, unknown>[], review?: Record<string, unknown>): void {
-    for (const f of facts) this.knowledgeFactsQueue.push(f);
-    if (review) this.knowledgeReviewsQueue.push(review);
-    for (const slot of this.sessions.values()) {
-      if (slot.agentId === agentId) {
-        slot.memoryNotice = 'MEMORY.md was updated by background Dreaming; re-read before relying on stale facts.';
+    const ledger = this.agents.has(agentId) ? this.ledgerFor(agentId) : undefined;
+    for (const f of facts) {
+      if (ledger) ledger.putKnowledgeFact(f, this.nowMs());
+      else this.knowledgeFactsQueue.push(f);
+    }
+    if (review) {
+      this.upsertReview(agentId, review);
+    }
+    if (facts.length > 0) {
+      for (const slot of this.sessions.values()) {
+        if (slot.agentId === agentId) {
+          slot.memoryNotice = 'MEMORY.md was updated by background Dreaming; re-read before relying on stale facts.';
+        }
       }
     }
+    this.emit('knowledge.changed', {});
+  }
+
+  private upsertReview(agentId: string, review: Record<string, unknown>): void {
+    const reviewId = typeof review.id === 'string' ? review.id : undefined;
+    const ledger = this.agents.has(agentId) ? this.ledgerFor(agentId) : undefined;
+    if (
+      ledger
+      && reviewId
+      && typeof review.rootSessionId === 'string'
+      && typeof review.childSessionId === 'string'
+    ) {
+      ledger.upsertDreamingRun({
+        runId: reviewId,
+        agentId,
+        rootSessionId: review.rootSessionId,
+        childSessionId: review.childSessionId,
+        status: String(review.status ?? 'completed'),
+        review,
+        updatedAt: this.nowMs(),
+      });
+      return;
+    }
+    const existingIdx = reviewId ? this.knowledgeReviewsQueue.findIndex(item => item.id === reviewId) : -1;
+    if (existingIdx >= 0) this.knowledgeReviewsQueue[existingIdx] = review;
+    else this.knowledgeReviewsQueue.push(review);
+  }
+
+  private resolveLedgerForRootSession(rootSessionId: string): { agentId: string; ledger: HostEventLedger } | undefined {
+    const slot = this.sessions.get(rootSessionId);
+    if (slot) return { agentId: slot.agentId, ledger: this.ledgerFor(slot.agentId) };
+    for (const agentId of this.agents.keys()) {
+      const ledger = this.ledgerFor(agentId);
+      if (ledger.getSession(rootSessionId) || ledger.listDreamingRuns(agentId, rootSessionId).length > 0) {
+        return { agentId, ledger };
+      }
+    }
+    return undefined;
   }
 
   /** Inspect current lifecycle state of one session (useful for hibernation/health tests). */
@@ -397,12 +458,19 @@ export class CliMainRuntime {
    *   agentId: Global or personal Agent already held by the Inbox coordinator.
    *   idleOnly: Refuse an architecture change before interrupting any active turn.
    *   switching: True when leaving this engine and its worker/session bindings.
+   *   restartRoot: Restrict a manual restart to this foreground session.
+   * Returns:
+   *   The turn interrupted by this restart, if any.
    * Raises:
    *   Error: Background work cannot migrate, or teardown was not confirmed.
    */
-  async recoverAgent(agentId: string, switching: boolean, idleOnly = false): Promise<void> {
-    const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId);
-    if (slots.some(slot => slot.activeTurn?.hasBackgroundInput ||
+  async recoverAgent(agentId: string, switching: boolean, idleOnly = false, restartRoot?: string): Promise<{turn:number;channel:string} | undefined> {
+    const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId && (!restartRoot || slot.sessionId === restartRoot));
+    const restartChannel = restartRoot && slots[0]?.activeTurn
+      ? this.ledgerFor(agentId).restartChannel(restartRoot, slots[0].activeTurnNumber) : undefined;
+    let interruptedTurn: {turn:number;channel:string} | undefined;
+    if (slots.some(slot => (slot.activeTurn?.hasBackgroundInput &&
+        !restartChannel) ||
         (idleOnly && (slot.activeTurn || slot.state === 'running' || slot.queuedInputs.length || slot.workers?.hasActiveWorkers())) ||
         (switching && (slot.workers?.hasActiveWorkers() ||
           slot.queuedInputs.some(item => item.source.channel !== 'inbox'))))) {
@@ -413,11 +481,16 @@ export class CliMainRuntime {
       if (slot.activeTurnPromise) {
         await acknowledged(slot.activeTurnPromise, 'current turn to finish', 150).catch(() => {});
       }
+      const turn = restartRoot && slot.activeTurn && !slot.interrupting ? slot.activeTurnNumber : undefined;
       await this.interruptMain(slot);
+      if (turn !== undefined && this.ledgerFor(agentId).turnCancelled(slot.sessionId, turn)) {
+        interruptedTurn = {turn, channel:restartChannel ?? 'user'};
+      }
       // Only the host knows which of the queued notifications have since been consumed.
       this.ledgerFor(agentId).withdrawQueuedInbox(slot.sessionId);
       slot.queuedInputs = slot.queuedInputs.filter(item => item.source.channel !== 'inbox');
     }));
+    return interruptedTurn;
   }
 
   /** Resume this Agent's local queue after the host has settled the old attempt and applied or rejected the change. */
@@ -633,21 +706,65 @@ export class CliMainRuntime {
         return this.ledgerFor(slot.agentId).workRootPage(slot.sessionId, afterSeq, stoppedRevision);
       }
 
-      case 'session.work.children':
-      case 'session.work.targets': {
+      case 'session.work.children': {
         const slot = this.sessions.get(String(params.sessionId));
         return slot?.workers?.listWorkChildren() ?? { children: [] };
       }
 
+      case 'session.work.targets': {
+        const rootSessionId = String(params.sessionId);
+        const childId = typeof params.childId === 'string' ? params.childId : undefined;
+        const slot = this.sessions.get(rootSessionId);
+        const workerChildren = slot?.workers?.listWorkChildren().children ?? [];
+        if (childId) {
+          const workerMatch = workerChildren.filter(child => child.id === childId);
+          if (workerMatch.length > 0) return { children: workerMatch };
+          const resolved = this.resolveLedgerForRootSession(rootSessionId);
+          const run = resolved?.ledger.getDreamingRunByChild(childId);
+          if (resolved && run && run.rootSessionId === rootSessionId) {
+            return {
+              children: [{
+                kind: 'child',
+                id: run.childSessionId,
+                parentId: run.rootSessionId,
+                label: typeof run.review.title === 'string' ? run.review.title : 'Dreaming · 整合长期记忆',
+                mode: 'one-shot',
+                depth: 1,
+                activity: run.status === 'running' ? 'running' : 'inactive',
+                throughSeq: resolved.ledger.headSeq(run.childSessionId),
+                modelVersion: resolved.ledger.modelVersion(run.childSessionId),
+              }],
+            };
+          }
+          return { children: [] };
+        }
+        return { children: workerChildren };
+      }
+
       case 'session.work.child': {
-        const slot = this.sessionSlotFor(String(params.sessionId));
+        const rootSessionId = String(params.sessionId);
+        const childId = String(params.childId);
         const afterSeq = typeof params.afterSeq === 'number' ? params.afterSeq : -1;
-        return slot.workers?.workChildPage(String(params.childId), afterSeq) ?? {
+        const resolved = this.resolveLedgerForRootSession(rootSessionId);
+        if (resolved) {
+          const dreamingRun = resolved.ledger.getDreamingRunByChild(childId);
+          if (dreamingRun && dreamingRun.rootSessionId === rootSessionId) {
+            return resolved.ledger.workChildPage(childId, afterSeq);
+          }
+        }
+        const slot = this.sessions.get(rootSessionId);
+        if (slot?.workers) {
+          return slot.workers.workChildPage(childId, afterSeq);
+        }
+        if (!resolved) {
+          throw new Error(`Unknown CLI session: ${rootSessionId}`);
+        }
+        return {
           durable: true,
           events: [],
           modelRuns: [],
           modelVersion: '0:0',
-          throughSeq: afterSeq,
+          throughSeq: Math.max(-1, afterSeq),
           more: false,
         };
       }
@@ -887,18 +1004,36 @@ export class CliMainRuntime {
       }
 
       case 'knowledge.facts': {
-        return {
-          facts: [...this.knowledgeFactsQueue],
-          reviews: [...this.knowledgeReviewsQueue],
-        };
+        const facts: Array<Record<string, unknown>> = [...this.knowledgeFactsQueue];
+        const reviews: Array<Record<string, unknown>> = [...this.knowledgeReviewsQueue];
+        const seenFacts = new Set(facts.map(f => String(f.id ?? '')));
+        const seenReviews = new Set(reviews.map(r => String(r.id ?? '')));
+        for (const agentId of this.agents.keys()) {
+          const ledger = this.ledgerFor(agentId);
+          for (const fact of ledger.listKnowledgeFacts(agentId)) {
+            const fid = String(fact.id ?? '');
+            if (fid && !seenFacts.has(fid)) {
+              seenFacts.add(fid);
+              facts.push(fact);
+            }
+          }
+          for (const run of ledger.listDreamingRuns(agentId)) {
+            if (!seenReviews.has(run.runId)) {
+              seenReviews.add(run.runId);
+              reviews.push(run.review);
+            }
+          }
+        }
+        return { facts, reviews };
       }
 
       case 'knowledge.acknowledge': {
         const ackId = String(params.id);
         const fIdx = this.knowledgeFactsQueue.findIndex(item => item.id === ackId);
         if (fIdx >= 0) this.knowledgeFactsQueue.splice(fIdx, 1);
-        const rIdx = this.knowledgeReviewsQueue.findIndex(item => item.id === ackId);
-        if (rIdx >= 0) this.knowledgeReviewsQueue.splice(rIdx, 1);
+        for (const agentId of this.agents.keys()) {
+          this.ledgerFor(agentId).acknowledgeKnowledgeFact(ackId);
+        }
         return { acknowledged: true };
       }
 
@@ -974,7 +1109,9 @@ export class CliMainRuntime {
         const revision = Number(params.revision ?? 1);
         const known = new Set<string>(Array.isArray(params.knownSessionIds) ? (params.knownSessionIds as string[]) : []);
         if (this.agents.has(agentId)) {
-          for (const rec of this.ledgerFor(agentId).listSessionsForAgent(agentId)) known.add(rec.sessionId);
+          const ledger = this.ledgerFor(agentId);
+          for (const rec of ledger.listSessionsForAgent(agentId)) known.add(rec.sessionId);
+          for (const run of ledger.listDreamingRuns(agentId)) known.add(run.childSessionId);
         }
         return {
           version: 1,
@@ -990,7 +1127,9 @@ export class CliMainRuntime {
         const known = new Set<string>(Array.isArray(params.knownSessionIds) ? (params.knownSessionIds as string[]) : []);
         const agentHome = this.agents.has(agentId) ? this.agentHomeFor(agentId) : undefined;
         if (this.agents.has(agentId)) {
-          for (const rec of this.ledgerFor(agentId).listSessionsForAgent(agentId)) known.add(rec.sessionId);
+          const ledger = this.ledgerFor(agentId);
+          for (const rec of ledger.listSessionsForAgent(agentId)) known.add(rec.sessionId);
+          for (const run of ledger.listDreamingRuns(agentId)) known.add(run.childSessionId);
         }
         await this.options.dynamicMcp?.closeAgent(agentId).catch(() => {});
         this.options.credentials?.purgeAgent(agentId);
@@ -1162,8 +1301,17 @@ export class CliMainRuntime {
       return { ...existing, durable: true };
     }
 
-    if (this.recovering.has(slot.agentId) || slot.interrupting || (onlyIfIdle && slot.state === 'running')) {
+    // The host submits the continuation before releasing the ordinary queue.
+    const continuation = source.kind === 'system' && source.channel === 'runtime-recovery';
+    if ((this.recovering.has(slot.agentId) && !continuation) || slot.interrupting || (onlyIfIdle && slot.state === 'running')) {
       return { accepted: false, busy: true };
+    }
+
+    if (continuation && mode === 'inject') {
+      // This survives loss of the provider session and is removed after the next driver send.
+      ledger.enqueuePendingContext({inputId,sessionId,kind:'manual_restart',conversationId:null,
+        payload:{text:content[0].text},createdAt:this.nowMs()});
+      return {accepted:true,pending:true,durable:true};
     }
 
     // Stage inbound images locally under `<agentHome>/downloads/inbox/` with bounded LRU GC.

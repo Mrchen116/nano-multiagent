@@ -143,6 +143,7 @@ CREATE TABLE IF NOT EXISTS messages (
     lifecycle_revision INTEGER,
     content TEXT NOT NULL,
     attachments_json TEXT NOT NULL DEFAULT '[]',
+    sticker_json TEXT,
     task_cards_json TEXT,
     delivery_status TEXT NOT NULL,
     created_at TEXT NOT NULL,
