@@ -9,6 +9,7 @@ import { randomUuid } from "../../../random-uuid";
 import { formatHM } from "../message-time";
 import { readingTimeline } from "../reading-timeline";
 import { MessageFrame, ReadTextMessage } from "./message-frame";
+import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
 import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { ThreadColumn } from "./thread-column";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
@@ -111,6 +112,7 @@ import { remarkMention } from "./remark-mention";
 import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
+import { MessageSelectionShortcut } from "./message-selection-shortcut";
 import {
   editComposerDraft,
   useComposerDraft,
@@ -210,8 +212,8 @@ export interface MessagePaneProps {
   allowSavedHistory?: boolean;
   /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
   isOffline?: boolean;
-  onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
-  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string): void | Promise<void | Message>;
+  onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string, replyQuotedText?: string): void | Promise<void | Message>;
+  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string, replyQuotedText?: string): void | Promise<void | Message>;
   /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
   useDirectOutbox?: boolean;
   /** Merge a previously committed send through the same message-id projection as HTTP success. */
@@ -397,7 +399,7 @@ export function MessagePane({
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, draftTaskLinks = [], draftEmojis = [], replyTo, pending, slashDismissed } = snapshot;
+  const { draft, draftMentions, draftTaskLinks = [], draftEmojis = [], replyTo, artifactQuote, pending, slashDismissed } = snapshot;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
@@ -408,10 +410,15 @@ export function MessagePane({
     return () => onThreadOpenChange?.(false);
   }, [openThreadId, onThreadOpenChange]);
   const artifactWorkspace = useOptionalArtifactWorkspace();
-  function openThread(id: string) {
+  const openThread = useCallback((id: string) => {
     setOpenThreadId(id);
     onOpenThread?.(id);
-  }
+  }, [onOpenThread]);
+  useEffect(() => {
+    if (!artifactWorkspace) return;
+    artifactWorkspace.registerThreadOpener(openThread);
+    return () => artifactWorkspace.registerThreadOpener(null);
+  }, [artifactWorkspace, openThread]);
   const failed = uploads.filter(item => item.status === "failed");
   const uploading = uploads.filter(item => item.status === "queued" || item.status === "uploading").length;
   const retryClock = useUploadRetryClock(uploads);
@@ -473,7 +480,7 @@ export function MessagePane({
     bodyElement: HTMLElement | null;
     anchor: { x: number; y: number };
     trigger: HTMLElement | null;
-    onReply?: (message: Message) => void;
+    onReply?: (message: Message, quotedText?: string) => void;
   };
 
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction | null>(null);
@@ -754,10 +761,28 @@ export function MessagePane({
       .catch(() => publishCopyResult(attemptToken, "error", payload.surfaceToken ?? null));
   }, [conversation.id, publishCopyResult]);
 
+  const requestCopyPlainText = useCallback((text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const currentGeneration = conversationGenerationRef.current;
+    const writeText = navigator.clipboard?.writeText;
+    attemptTokenRef.current += 1;
+    const attemptToken = attemptTokenRef.current;
+    latestCopyAttemptRef.current = { attemptToken, conversationGeneration: currentGeneration, surfaceToken: null };
+    if (!writeText) {
+      publishCopyResult(attemptToken, "error", null);
+      return;
+    }
+    writeText
+      .call(navigator.clipboard, trimmed)
+      .then(() => publishCopyResult(attemptToken, "success", null))
+      .catch(() => publishCopyResult(attemptToken, "error", null));
+  }, [publishCopyResult]);
+
   function requestMessageMenu(payload: MessageMenuRequestPayload & {
     message?: Message;
     source?: "timeline" | "thread";
-    onReply?: (message: Message) => void;
+    onReply?: (message: Message, quotedText?: string) => void;
   }) {
     if (payload.trigger?.isConnected !== true) return;
     if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
@@ -779,20 +804,29 @@ export function MessagePane({
     setActiveMessageAction(next);
   }
 
-  function replyToMessage(message:Message) {
+  function replyToMessage(message: Message, quotedText?: string) {
     if (composerBusy || conversation.can_write === false) return;
     closeActionSurface("branch");
+    const trimmedQuote = quotedText?.trim();
     editDraft({
+      artifactQuote: undefined,
       replyTo: {
         message_id: message.id,
         sender: message.sender,
         content: message.content,
+        ...(trimmedQuote ? { quoted_text: trimmedQuote } : {}),
         attachments: message.attachments,
         ...(message.sticker ? { sticker: message.sticker } : {}),
       },
     });
-    requestAnimationFrame(()=>composerRef.current?.focus());
+    requestAnimationFrame(() => composerRef.current?.focus());
   }
+
+  const mainMessagesById = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const msg of messages) map.set(msg.id, msg);
+    return map;
+  }, [messages]);
 
   const kind = classifyConversationKind(conversation);
   const isGroup = conversation.type === "group";
@@ -808,9 +842,38 @@ export function MessagePane({
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
     const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? [], submittedDraft.draftEmojis ?? []);
-    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
+    let wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
+    let effectiveReplyTo = submittedDraft.replyTo;
+    if (submittedDraft.artifactQuote) {
+      const aq = submittedDraft.artifactQuote;
+      const canUseReplyTarget =
+        !effectiveReplyTo &&
+        Boolean(aq.messageId) &&
+        (!aq.sourceConversationId || aq.sourceConversationId === sourceConversationId);
+      if (canUseReplyTarget && aq.messageId) {
+        const hostMsg = mainMessagesById.get(aq.messageId);
+        const quotedText = aq.excerpt ? `${aq.label} · ${aq.excerpt}` : aq.label;
+        effectiveReplyTo = {
+          message_id: aq.messageId,
+          sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
+          content: hostMsg?.content ?? aq.label,
+          quoted_text: quotedText.slice(0, 1200),
+          attachments: hostMsg?.attachments ?? [],
+        };
+      } else {
+        const prefix = aq.excerpt
+          ? `${zh ? `关于 \`${aq.label}\`：` : `Regarding \`${aq.label}\`:`}\n${aq.excerpt
+              .split(/\r?\n/)
+              .map(line => `> ${line}`)
+              .join("\n")}`
+          : zh
+            ? `关于 \`${aq.label}\``
+            : `Regarding \`${aq.label}\``;
+        wireContent = wireContent ? `${prefix}\n\n${wireContent}` : prefix;
+      }
+    }
     forceScrollToBottomRef.current = true;
     const submittedUrls = new Set(submittedAttachments.map(item => item.url));
     enqueueOptimisticSend({
@@ -823,14 +886,15 @@ export function MessagePane({
       draftTaskLinks: trimmed.taskLinks,
       draftEmojis: trimmed.emojis,
       attachments: submittedAttachments,
-      replyTo: submittedDraft.replyTo,
+      replyTo: effectiveReplyTo,
       draftSnapshot: submittedDraft,
       ...(useDirectOutbox
         ? {}
         : {
             customSend: async args => {
               const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
-              if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+              if (args.replyToMessageId || args.replyQuotedText) sendArgs.push(args.replyToMessageId);
+              if (args.replyQuotedText) sendArgs.push(args.replyQuotedText);
               const result = await onSendRef.current(...sendArgs);
               return result ?? undefined;
             },
@@ -840,6 +904,7 @@ export function MessagePane({
     writeComposerSnapshot(composerSnapshots, sourceConversationId, {
       ...submittedDraft,
       replyTo: undefined,
+      artifactQuote: undefined,
       draft: "",
       draftMentions: [],
       draftTaskLinks: [],
@@ -874,13 +939,14 @@ export function MessagePane({
         draftMentions: [],
         draftTaskLinks: [],
         draftEmojis: [],
+        artifactQuote: undefined,
         pending: [],
         uploads: [],
       },
       ...(!useDirectOutbox && onSendSticker
         ? {
             customSend: async args => {
-              const result = await onSendSticker(sticker, args.idempotencyKey, args.replyToMessageId);
+              const result = await onSendSticker(sticker, args.idempotencyKey, args.replyToMessageId, args.replyQuotedText);
               return result ?? undefined;
             },
           }
@@ -957,6 +1023,12 @@ export function MessagePane({
     registerComposerBridge({
       conversationId: conversation.id,
       canWrite: canWriteConversation,
+      setArtifactQuote(quote) {
+        if (!canWriteConversation) return;
+        // Structured banner above the composer; preserves draft, mentions, replyTo, and attachments non-destructively.
+        editDraftRef.current({ artifactQuote: quote });
+        window.requestAnimationFrame(() => composerRef.current?.focus());
+      },
       appendQuote(quoteText: string) {
         if (!canWriteConversation || !quoteText) return;
         const current = readDraftRef.current();
@@ -1893,6 +1965,17 @@ export function MessagePane({
                 const previous = rows[index - 1];
                 const repeatedTime = timeDividers.has(m.id) || (previous && previous.type !== "agent_config_changed"
                   && formatHM(previous.message.created_at) === formatHM(m.created_at));
+                const prevGroupable: GroupableMessage | null =
+                  previous && previous.type !== "agent_config_changed"
+                    ? previous.type === "text"
+                      ? { kind: "history", message: previous.message }
+                      : { kind: "live", message: previous.message }
+                    : null;
+                const currGroupable: GroupableMessage =
+                  item.type === "text"
+                    ? { kind: "history", message: item.message }
+                    : { kind: "live", message: item.message };
+                const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, timeDividers.has(m.id));
                 const thread = item.type === "message" ? item.message.thread : undefined;
                 const topic = topics.get(m.id);
                 const entry = (thread || topic) && <ThreadEntry rootId={m.id} thread={thread}
@@ -1909,7 +1992,7 @@ export function MessagePane({
                     )}
                     {item.type === "text" ? (
                       <ReadTextMessage message={item.message}
-                        conversationId={conversation.id} selfUserId={selfUserId} repeatedTime={repeatedTime}
+                        conversationId={conversation.id} selfUserId={selfUserId} repeatedTime={repeatedTime} grouped={grouped}
                         selected={openThreadId === m.id} showSender={isGroup || !!conversation.is_observer || !conversation.participants.length}>
                         {entry}
                       </ReadTextMessage>
@@ -1920,6 +2003,7 @@ export function MessagePane({
                         key={renderKey}
                         message={item.message}
                         repeatedTime={repeatedTime}
+                        grouped={grouped}
                         threadSelected={openThreadId === item.message.id}
                         historyProcess={historyProcess}
                         selfUserId={selfUserId}
@@ -1967,7 +2051,8 @@ export function MessagePane({
                     ? undefined
                     : async args => {
                       const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
-                      if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                      if (args.replyToMessageId || args.replyQuotedText) sendArgs.push(args.replyToMessageId);
+                      if (args.replyQuotedText) sendArgs.push(args.replyQuotedText);
                       const result = await onSendRef.current(...sendArgs);
                       return result ?? undefined;
                     },
@@ -1980,7 +2065,7 @@ export function MessagePane({
                     projected={projected}
                     avatar={renderMessageAvatar(projected, "timeline")}
                     quote={projected.reply_to ? (
-                      <div className="chat-message-quote">
+                      <div className="chat-message-quote" data-quote-reply-preview="true">
                         <strong>{projected.reply_to.sender.display_name ?? projected.reply_to.sender.id}</strong>
                         <span>{replyPreview(projected.reply_to, conversation.participants, zh, directory)}</span>
                       </div>
@@ -2044,6 +2129,14 @@ export function MessagePane({
       })()}
 
       {readOnlyBanner}
+      <MessageSelectionShortcut
+        surface="chat"
+        containerRef={messagesContainerRef}
+        messagesById={mainMessagesById}
+        canQuote={conversation.can_write !== false && !composerBusy}
+        onQuote={replyToMessage}
+        onCopy={requestCopyPlainText}
+      />
       {conversation.can_write !== false && (
         <ChatComposer
           draftScopeKey={conversation.id}
@@ -2063,6 +2156,7 @@ export function MessagePane({
           draftTaskLinks={draftTaskLinks}
           draftEmojis={draftEmojis}
           replyTo={replyTo}
+          artifactQuote={artifactQuote}
           pending={pending}
           uploads={uploads}
           retryClock={retryClock}
@@ -2122,6 +2216,7 @@ export function MessagePane({
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
           onCopyRequest={requestCopy}
+          onCopyPlainText={requestCopyPlainText}
           onCopyLink={requestCopyLink}
           onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
@@ -2168,7 +2263,8 @@ export function MessagePane({
                 ? undefined
                 : async args => {
                   const sendArgs: Parameters<typeof onSend> = [args.text, args.attachments, undefined, args.idempotencyKey];
-                  if (args.replyToMessageId) sendArgs.push(args.replyToMessageId);
+                  if (args.replyToMessageId || args.replyQuotedText) sendArgs.push(args.replyToMessageId);
+                  if (args.replyQuotedText) sendArgs.push(args.replyQuotedText);
                   const result = await onSendRef.current(...sendArgs);
                   return result ?? undefined;
                 },
@@ -2342,6 +2438,10 @@ function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean
 
 function replyPreview(reply:ReplyReference,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):React.ReactNode {
   const lang: "zh" | "en" = zh ? "zh" : "en";
+  const excerpt = reply.quoted_text?.trim();
+  if (excerpt) {
+    return localizeInlineEmojiPreview(excerpt.replace(/\s+/g, " "), lang).slice(0, 180);
+  }
   if (reply.sticker) {
     return (
       <span className="chat-quote-sticker-preview">
@@ -2488,7 +2588,7 @@ function MessageReceipt({ receipts: cached, load }: {
 }
 
 function MessageBubble({
-  message, threadEntry, threadSelected, repeatedTime,
+  message, threadEntry, threadSelected, repeatedTime, grouped,
   historyProcess,
   selfUserId,
   workHref,
@@ -2516,6 +2616,7 @@ function MessageBubble({
   threadEntry?: React.ReactNode;
   threadSelected?: boolean;
   repeatedTime?: boolean;
+  grouped?: boolean;
   historyProcess?: MessagePaneProps["historyProcess"];
   onComposeMessage?(target: string, text: string): Promise<void>;
   onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
@@ -2616,7 +2717,7 @@ function MessageBubble({
   }
 
   return (
-    <MessageFrame message={message} self={isUser} avatar={avatar} selected={threadSelected} repeatedTime={repeatedTime}
+    <MessageFrame message={message} self={isUser} avatar={avatar} selected={threadSelected} repeatedTime={repeatedTime} grouped={grouped}
       receipt={isUser && !!message.receipts?.length && <MessageReceipt receipts={message.receipts}
         load={historyProcess && (signal => historyProcess.load(message.id, signal))} />}
       status={<MessageDeliveryStatus message={message} isUser={isUser} isAgent={isAgent} />}
@@ -2646,7 +2747,7 @@ function MessageBubble({
           className={isStickerBubble ? "chat-bubble-card chat-bubble-card--sticker" : "chat-bubble-card"}
           {...cardProps}
         >
-          {message.reply_to && <Link className="chat-message-quote" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
+          {message.reply_to && <Link className="chat-message-quote" data-quote-reply-preview="true" to={`/chat/${encodeURIComponent(conversationId)}?message_id=${encodeURIComponent(message.reply_to.message_id)}`}
             aria-label={t('chat.messagePane.viewOriginal','查看原消息')} onClick={event=>{
               const original=document.getElementById(`chat-message-${message.reply_to!.message_id}`);
               if (!original) return;
@@ -3410,6 +3511,8 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
         ref={bodyRef}
         data-history-chat={message.conversation_id}
         data-history-message={historyMessageId}
+        data-message-selectable={canReplyMessage(message) ? "true" : undefined}
+        data-selectable-message-id={message.id}
         className={`chat-message-body${isHuman && !message.pa_agent_id ? " chat-bubble-content" : ""}${enlargeHumanInlineEmoji ? " chat-message-body--emoji-large" : ""}${foldedOnly ? " chat-message-body--folded-only" : ""}`}
       >
         {visibleText && (
@@ -3466,21 +3569,21 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
           {imageItems.length > 0 && (
             <div className="chat-bubble-attachment-images">
               {imageItems.map(({ attachment, index }) => (
-                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} threadRootMessageId={message.thread_root_message_id ?? undefined} />
               ))}
             </div>
           )}
           {videoItems.length > 0 && (
             <div className="chat-bubble-attachment-videos">
               {videoItems.map(({ attachment, index }) => (
-                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} threadRootMessageId={message.thread_root_message_id ?? undefined} />
               ))}
             </div>
           )}
           {fileItems.length > 0 && (
             <div className={`chat-bubble-attachment-files${fileItems.length === 1 ? " chat-bubble-attachment-files--single" : ""}`}>
               {fileItems.map(({ attachment, index }) => (
-                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} />
+                <AttachmentChip key={`${attachment.url}:${index}`} attachment={attachment} messageId={message.id} threadRootMessageId={message.thread_root_message_id ?? undefined} />
               ))}
             </div>
           )}

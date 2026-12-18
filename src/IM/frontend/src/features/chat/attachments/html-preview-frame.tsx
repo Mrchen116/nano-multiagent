@@ -17,6 +17,9 @@ export interface HtmlPreviewFrameProps {
   fileName: string;
   active: boolean;
   zh: boolean;
+  describeRegionRef?: React.MutableRefObject<
+    ((x: number, y: number, w: number, h: number) => Promise<string | undefined>) | null
+  >;
 }
 
 /** Sandboxed HTML preview iframe with parent-owned native external-link hotspots. */
@@ -27,6 +30,7 @@ export function HtmlPreviewFrame({
   fileName,
   active,
   zh,
+  describeRegionRef,
 }: HtmlPreviewFrameProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [failedExternalLink, setFailedExternalLink] = useState<ValidatedExternalLink | null>(null);
@@ -53,11 +57,22 @@ export function HtmlPreviewFrame({
     ready,
     activateDocument,
     buildFramedSrc,
+    describeRegion,
   } = useHtmlPreviewBridge({
     active,
     viewportRef: stageRef,
     sandboxHtml: isLocalSandboxMode ? srcDocHtml : undefined,
   });
+
+  useEffect(() => {
+    if (!describeRegionRef) return;
+    describeRegionRef.current = describeRegion;
+    return () => {
+      if (describeRegionRef.current === describeRegion) {
+        describeRegionRef.current = null;
+      }
+    };
+  }, [describeRegion, describeRegionRef]);
 
   const framedSrc = useMemo(() => {
     if (previewUrl) return buildFramedSrc(previewUrl);

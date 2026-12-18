@@ -48,6 +48,7 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   addColumn("messages", "caller_payload_json", "TEXT");
   addColumn("messages", "lifecycle_revision", "INTEGER");
   addColumn("messages", "reply_to_json", "TEXT");
+  addColumn("messages", "attachment_annotation_json", "TEXT");
   addColumn("messages", "sticker_json", "TEXT");
   addColumn("messages", "task_cards_json", "TEXT");
   addColumn("messages", "thread_root_id", "TEXT REFERENCES messages(id)");

@@ -1,11 +1,12 @@
 import { readingTimeline } from "../reading-timeline";
 import { MessageFrame, ReadTextMessage } from "./message-frame";
+import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
 import { useDesktopHistoryPage, useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
 import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
 import { randomUuid } from "../../../random-uuid";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, BellRing, PanelRight, X } from "lucide-react";
+import { ArrowLeft, Bell, BellRing, FileText, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
@@ -14,6 +15,7 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../../desktop/use-desktop-local-agents";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { extractConversationArtifacts } from "../artifacts/artifact-inventory";
+import { anchorQuoteText, formatAnchorBadgeLabel } from "../artifacts/attachment-annotations";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
@@ -55,6 +57,7 @@ import {
   useMessageActionTriggers,
   type MessageMenuRequestPayload,
 } from "./message-actions";
+import { MessageSelectionShortcut } from "./message-selection-shortcut";
 import {
   buildReplacedInteractiveIds,
   MessageDeliveryStatus,
@@ -112,9 +115,10 @@ interface ThreadColumnProps {
     bodyElement?: HTMLElement;
     codeElement?: HTMLElement;
   }): void;
+  onCopyPlainText?(text: string): void;
   onCopyLink?(message: Message): void;
   onForward?(message: Message): void;
-  onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message) => void }): void;
+  onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message, quotedText?: string) => void }): void;
   quickMentionFor?(message: Message): (() => void) | undefined;
   renderAvatar(message: Message): ReactNode;
   renderBody(
@@ -135,10 +139,12 @@ function ThreadMessageRow({
   selfUserId,
   canWrite,
   highlighted,
+  grouped,
   workHref,
   avatar,
   receipt,
   quote,
+  annotationBadge,
   availableMessageIds,
   replacedIds,
   onReply,
@@ -154,10 +160,12 @@ function ThreadMessageRow({
   selfUserId?: string | null;
   canWrite: boolean;
   highlighted: boolean;
+  grouped?: boolean;
   workHref?: string;
   avatar: ReactNode;
   receipt: ReactNode;
   quote: ReactNode;
+  annotationBadge?: ReactNode;
   availableMessageIds: ReadonlySet<string>;
   replacedIds: ReadonlySet<string>;
   onReply?: () => void;
@@ -201,7 +209,7 @@ function ThreadMessageRow({
   );
 
   return (
-    <MessageFrame thread message={message} avatar={avatar} selected={highlighted} receipt={receipt}
+    <MessageFrame thread message={message} avatar={avatar} selected={highlighted} grouped={grouped} receipt={receipt}
       sender={<>
           {onQuickMention ? (
             <button
@@ -220,13 +228,20 @@ function ThreadMessageRow({
           {message.delegation && <span>{message.delegation.label}</span>}
       </>}>
         <div ref={cardRef} className={isStickerBubble ? "chat-bubble-card chat-bubble-card--sticker" : "chat-bubble-card"} {...cardProps}>
+          {annotationBadge}
           {quote}
-          {renderBody({
-            bodyRef,
-            onCopyCode: onCopyRequest ? handleCopyCode : undefined,
-            availableMessageIds,
-            replacedIds,
-          })}
+          {(Boolean(message.content.trim()) ||
+            message.attachments.length > 0 ||
+            Boolean(message.interactive) ||
+            Boolean(message.interaction_reply) ||
+            Boolean(message.task_cards?.length) ||
+            !message.attachment_annotations?.length) &&
+            renderBody({
+              bodyRef,
+              onCopyCode: onCopyRequest ? handleCopyCode : undefined,
+              availableMessageIds,
+              replacedIds,
+            })}
           {hasMessageActions && (
             <div
               className="chat-message-toolbar"
@@ -288,6 +303,7 @@ export function ThreadColumn({
   onPickerOpenChange,
   workHrefFor,
   onCopyRequest,
+  onCopyPlainText,
   onCopyLink,
   onForward,
   onMenuRequest,
@@ -376,7 +392,7 @@ export function ThreadColumn({
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
-  const { draft, draftMentions: mentions, draftTaskLinks = [], draftEmojis = [], replyTo, slashDismissed = false } = snapshot;
+  const { draft, draftMentions: mentions, draftTaskLinks = [], draftEmojis = [], replyTo, artifactQuote, slashDismissed = false } = snapshot;
   const pending = snapshot.pending ?? EMPTY_COMPOSER_SNAPSHOT.pending;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
@@ -628,6 +644,12 @@ export function ThreadColumn({
     registerThreadComposerBridge({
       conversationId: conversation.id,
       canWrite,
+      setArtifactQuote(quote) {
+        if (!canWrite) return;
+        // Structured banner above the thread composer; preserves draft, mentions, replyTo, and attachments non-destructively.
+        saveRef.current({ artifactQuote: quote });
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      },
       appendQuote(quoteText: string) {
         if (!canWrite || !quoteText) return;
         const current = readDraftRef.current();
@@ -723,9 +745,37 @@ export function ThreadColumn({
       return;
     }
     const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? [], submitted.draftEmojis ?? []);
-    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
+    let text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
+    let effectiveReplyTo = submitted.replyTo;
+    if (submitted.artifactQuote) {
+      const aq = submitted.artifactQuote;
+      const zh = i18n.language.startsWith("zh");
+      const sameConversation = !aq.sourceConversationId || aq.sourceConversationId === conversation.id;
+      const inCurrentThread = Boolean(aq.messageId && (aq.messageId === rootId || threadMessagesById.has(aq.messageId)));
+      if (!effectiveReplyTo && sameConversation && inCurrentThread && aq.messageId) {
+        const hostMsg = threadMessagesById.get(aq.messageId);
+        const quotedText = aq.excerpt ? `${aq.label} · ${aq.excerpt}` : aq.label;
+        effectiveReplyTo = {
+          message_id: aq.messageId,
+          sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
+          content: hostMsg?.content ?? aq.label,
+          quoted_text: quotedText.slice(0, 1200),
+          attachments: hostMsg?.attachments ?? [],
+        };
+      } else {
+        const prefix = aq.excerpt
+          ? `${zh ? `关于 \`${aq.label}\`：` : `Regarding \`${aq.label}\`:`}\n${aq.excerpt
+              .split(/\r?\n/)
+              .map((line) => `> ${line}`)
+              .join("\n")}`
+          : zh
+            ? `关于 \`${aq.label}\``
+            : `Regarding \`${aq.label}\``;
+        text = text ? `${prefix}\n\n${text}` : prefix;
+      }
+    }
     setError("");
     stickRef.current = true;
     const submittedUrls = new Set(submittedAttachments.map((item) => item.url));
@@ -740,7 +790,7 @@ export function ThreadColumn({
       draftTaskLinks: trimmed.taskLinks,
       draftEmojis: trimmed.emojis,
       attachments: submittedAttachments,
-      replyTo: submitted.replyTo,
+      replyTo: effectiveReplyTo,
       draftSnapshot: submitted,
     });
     // Preserve unsubmitted failed uploads when explicitly sending text only (web-chat-ux.md).
@@ -750,6 +800,7 @@ export function ThreadColumn({
       {
         ...submitted,
         replyTo: undefined,
+        artifactQuote: undefined,
         draft: "",
         draftMentions: [],
         draftTaskLinks: [],
@@ -787,6 +838,7 @@ export function ThreadColumn({
         draftMentions: [],
         draftTaskLinks: [],
         draftEmojis: [],
+        artifactQuote: undefined,
         pending: [],
         uploads: [],
       },
@@ -853,13 +905,16 @@ export function ThreadColumn({
   useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
 
   const replyToThreadMessage = useCallback(
-    (message: Message) => {
+    (message: Message, quotedText?: string) => {
       if (!canWrite || !canReplyMessage(message)) return;
+      const trimmedQuote = quotedText?.trim();
       save({
+        artifactQuote: undefined,
         replyTo: {
           message_id: message.id,
           sender: message.sender,
           content: message.content,
+          ...(trimmedQuote ? { quoted_text: trimmedQuote } : {}),
           attachments: message.attachments,
           ...(message.sticker ? { sticker: message.sticker } : {}),
         },
@@ -869,7 +924,16 @@ export function ThreadColumn({
     [canWrite, inputRef, save],
   );
 
-  function bubble(message: Message) {
+  const threadMessagesById = useMemo(() => {
+    const map = new Map<string, Message>();
+    if (data?.root) map.set(data.root.id, data.root);
+    for (const item of data?.items ?? []) {
+      map.set(item.message.id, item.message);
+    }
+    return map;
+  }, [data]);
+
+  function bubble(message: Message, grouped = false) {
     const renderKey = visualMessageKey(optimisticOwner, message);
     if (isSystemMessage(message)) {
       return (
@@ -884,10 +948,88 @@ export function ThreadColumn({
         </div>
       );
     }
+    const zh = i18n.language.startsWith("zh");
+    const ann = message.attachment_annotation;
+    const annAnchor = ann?.anchor;
+    const annQuote = annAnchor ? anchorQuoteText(annAnchor) : undefined;
+    const annBatch = message.attachment_annotations;
+
+    const openAnnotationRef = (ref: {
+      attachment_message_id: string;
+      attachment_url: string;
+      file_name: string;
+      content_type?: string | null;
+      anchor: NonNullable<typeof annAnchor>;
+    }) => {
+      artifactWorkspace?.openAttachmentAtAnchor(
+        {
+          kind: "im_attachment",
+          href: ref.attachment_url,
+          fileName: ref.file_name,
+          contentType: ref.content_type ?? null,
+          conversationId: conversation.id,
+          messageId: ref.attachment_message_id,
+        },
+        ref.anchor,
+      );
+    };
+
+    const annotationBadge = annBatch && annBatch.length > 0 ? (
+      <div
+        className="chat-thread-annotation-batch"
+        data-testid={`thread-annotation-batch-${message.id}`}
+        data-quote-reply-preview="true"
+      >
+        {annBatch.map((entry, idx) => {
+          const entryAnchor = entry.anchor;
+          const entryQuote = entryAnchor ? anchorQuoteText(entryAnchor) : undefined;
+          return (
+            <div key={`${message.id}-${idx}`} className="chat-thread-annotation-batch-item">
+              {entryAnchor && (
+                <button
+                  type="button"
+                  className="chat-thread-annotation-chip"
+                  data-testid={`thread-annotation-badge-${message.id}-${idx}`}
+                  onClick={() => openAnnotationRef({ ...entry, anchor: entryAnchor })}
+                >
+                  <FileText size={11} strokeWidth={2} aria-hidden="true" />
+                  <span>
+                    re: {entry.file_name} · {formatAnchorBadgeLabel(entryAnchor, zh)}
+                  </span>
+                </button>
+              )}
+              {entryQuote && (
+                <div className="chat-thread-annotation-quote">“{entryQuote.slice(0, 120)}”</div>
+              )}
+              <div className="chat-thread-annotation-batch-comment">{entry.comment}</div>
+            </div>
+          );
+        })}
+      </div>
+    ) : ann && annAnchor ? (
+      <div className="chat-thread-annotation-single" data-quote-reply-preview="true">
+        <button
+          type="button"
+          className="chat-thread-annotation-chip"
+          data-testid={`thread-annotation-badge-${message.id}`}
+          onClick={() => openAnnotationRef({ ...ann, anchor: annAnchor })}
+        >
+          <FileText size={11} strokeWidth={2} aria-hidden="true" />
+          <span>
+            re: {ann.file_name} · {formatAnchorBadgeLabel(annAnchor, zh)}
+          </span>
+        </button>
+        {annQuote && (
+          <div className="chat-thread-annotation-quote">“{annQuote.slice(0, 120)}”</div>
+        )}
+      </div>
+    ) : null;
+
     const quote = message.reply_to ? (
       <button
         type="button"
         className="chat-message-quote"
+        data-quote-reply-preview="true"
         onClick={() => {
           const id = message.reply_to!.message_id;
           if (!locate(id)) {
@@ -909,10 +1051,12 @@ export function ThreadColumn({
         selfUserId={selfUserId}
         canWrite={canWrite}
         highlighted={highlight === message.id}
+        grouped={grouped}
         workHref={workHrefFor?.(message)}
         avatar={renderAvatar(message)}
         receipt={renderReceipt?.(message)}
         quote={quote}
+        annotationBadge={annotationBadge}
         availableMessageIds={availableMessageIds}
         replacedIds={replacedIds}
         onReply={canWrite ? () => replyToThreadMessage(message) : undefined}
@@ -952,6 +1096,7 @@ export function ThreadColumn({
             <button
               type="button"
               className="chat-message-quote"
+              data-quote-reply-preview="true"
               onClick={() => {
                 const id = projected.reply_to!.message_id;
                 if (!locate(id)) {
@@ -1060,9 +1205,21 @@ export function ThreadColumn({
             ) : (
               remoteEnabled && !latest.isError && <p role="status">{t("common.loading")}</p>
             ))}
-            {replies.map(item => {
+            {replies.map((item, index) => {
               if (item.type === "agent_config_changed") return null;
               const divider = replyTimeDividers.get(item.message.id);
+              const prevItem = index > 0 ? replies[index - 1] : undefined;
+              const prevGroupable: GroupableMessage | null =
+                prevItem && prevItem.type !== "agent_config_changed"
+                  ? prevItem.type === "text"
+                    ? { kind: "history", message: prevItem.message }
+                    : { kind: "live", message: prevItem.message }
+                  : null;
+              const currGroupable: GroupableMessage =
+                item.type === "text"
+                  ? { kind: "history", message: item.message }
+                  : { kind: "live", message: item.message };
+              const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, Boolean(divider));
               return (
                 <React.Fragment key={visualMessageKey(optimisticOwner, item.message)}>
                   {divider && (
@@ -1072,8 +1229,8 @@ export function ThreadColumn({
                     </time>
                   )}
                   {item.type === "text"
-                    ? <ReadTextMessage thread conversationId={conversation.id} message={item.message} selfUserId={selfUserId} />
-                    : bubble(item.message)}
+                    ? <ReadTextMessage thread grouped={grouped} conversationId={conversation.id} message={item.message} selfUserId={selfUserId} />
+                    : bubble(item.message, grouped)}
                 </React.Fragment>
               );
             })}
@@ -1095,6 +1252,20 @@ export function ThreadColumn({
           </p>
         )}
         {!canWrite && Boolean(data) && !denied && readOnlyNotice}
+        <MessageSelectionShortcut
+          surface="thread"
+          containerRef={scrollerRef}
+          messagesById={threadMessagesById}
+          canQuote={canWrite}
+          onQuote={replyToThreadMessage}
+          onCopy={(text) => {
+            if (onCopyPlainText) {
+              onCopyPlainText(text);
+            } else {
+              void navigator.clipboard?.writeText?.(text).catch(() => {});
+            }
+          }}
+        />
         {composerVisible && (
           <ChatComposer
             draftScopeKey={draftKey}
@@ -1113,6 +1284,7 @@ export function ThreadColumn({
             draftTaskLinks={draftTaskLinks}
             draftEmojis={draftEmojis}
             replyTo={replyTo}
+            artifactQuote={artifactQuote}
             pending={pending}
             uploads={uploads}
             retryClock={retryClock}

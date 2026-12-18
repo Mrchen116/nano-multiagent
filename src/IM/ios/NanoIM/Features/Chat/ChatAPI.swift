@@ -26,17 +26,27 @@ extension IMClient {
             let sender: ActorRef; let content: String; let sticker: MessageSticker?; let attachments: [ChatAttachment]?; let timezone: String
             let interaction_reply: InteractionReplyInput?
             let reply_to_message_id: String?
+            let reply_quoted_text: String?
             let thread_root_message_id: String?
         }
         var frozen = draft
         if frozen.requestBody == nil {
             let isThreadWithoutAttachments = interaction == nil && draft.threadRootMessageID != nil && draft.attachments.isEmpty
+            let replyQuotedText: String? = {
+                guard interaction == nil,
+                      draft.reply?.message_id != nil,
+                      let raw = draft.reply?.quoted_text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty
+                else { return nil }
+                return String(raw.prefix(1200))
+            }()
             frozen.requestBody = try JSONEncoder().encode(Body(sender: ActorRef(type: "user", id: userID),
                 content: draft.wireContent ?? ChatText.wire(draft.content, participants: participants),
                 sticker: interaction == nil ? draft.sticker : nil,
                 attachments: isThreadWithoutAttachments ? nil : draft.attachments,
                 timezone: TimeZone.autoupdatingCurrent.identifier, interaction_reply: interaction,
                 reply_to_message_id: interaction == nil ? draft.reply?.message_id : nil,
+                reply_quoted_text: replyQuotedText,
                 thread_root_message_id: interaction == nil ? draft.threadRootMessageID : nil))
         }
         return frozen

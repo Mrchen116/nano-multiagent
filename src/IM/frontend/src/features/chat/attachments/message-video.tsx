@@ -54,10 +54,12 @@ type VideoLoadState =
 export interface MessageVideoProps {
   attachment: Attachment;
   name: string;
+  messageId?: string;
+  threadRootMessageId?: string;
 }
 
 /** Render a protected IM video attachment with lazy metadata poster, inline playback, and theater modal. */
-export function MessageVideo({ attachment, name }: MessageVideoProps) {
+export function MessageVideo({ attachment, name, messageId, threadRootMessageId }: MessageVideoProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const userId = useAuthStore((state) => (state.accessToken ? state.user?.id : undefined));
@@ -71,6 +73,7 @@ export function MessageVideo({ attachment, name }: MessageVideoProps) {
         <AttachmentLink
           href={attachment.url}
           fileName={name}
+          messageId={messageId}
           title={name}
           className="chat-attachment-card-action"
           wrapperClassName="chat-attachment-card-wrap"
@@ -98,6 +101,8 @@ export function MessageVideo({ attachment, name }: MessageVideoProps) {
       privateUrl={privateUrl}
       signedIn={Boolean(userId)}
       name={name}
+      messageId={messageId}
+      threadRootMessageId={threadRootMessageId}
     />
   );
 }
@@ -108,12 +113,16 @@ function PrivateMessageVideo({
   privateUrl,
   signedIn,
   name,
+  messageId,
+  threadRootMessageId,
 }: {
   conversationId: string;
   resourceId: string;
   privateUrl: string;
   signedIn: boolean;
   name: string;
+  messageId?: string;
+  threadRootMessageId?: string;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -444,6 +453,8 @@ function PrivateMessageVideo({
                   fileName: name,
                   contentType: state.status === "ready" ? state.meta.contentType : "video/mp4",
                   conversationId,
+                  ...(messageId ? { messageId } : {}),
+                  ...(threadRootMessageId ? { threadRootMessageId } : {}),
                 });
               }}
               title={zh ? "在右侧面板打开" : "Open in side panel"}

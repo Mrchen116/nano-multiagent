@@ -24,6 +24,7 @@ export type ArtifactSource =
       contentType?: string | null;
       conversationId: string;
       messageId?: string;
+      threadRootMessageId?: string;
     }
   | {
       kind: "desktop_workspace";

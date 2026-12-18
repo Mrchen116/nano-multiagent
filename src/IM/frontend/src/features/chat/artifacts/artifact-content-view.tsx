@@ -1,12 +1,16 @@
+import type { AttachmentAnnotationAnchor } from "@nano/product-contracts";
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import {
   AlertCircle,
   Check,
-  Copy,
+  Clock,
+  Crosshair,
   Download,
   ExternalLink,
   FolderOpen,
   Grid,
+  MessageSquare,
+  MessageSquarePlus,
   MessageSquareQuote,
   Paperclip,
   RefreshCw,
@@ -17,6 +21,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import {
   DesktopApiError,
@@ -49,6 +54,7 @@ import {
 } from "../attachments/desktop-download";
 import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
 import { protectedResourceUrl } from "../components/message-image";
+import { useOptionalArtifactWorkspace, type ArtifactQuotePayload } from "./artifact-context";
 import {
   AUDIO_PREVIEW_MAX_BYTES,
   EXCEL_PREVIEW_MAX_BYTES,
@@ -59,8 +65,30 @@ import {
   type ArtifactKind,
   type ArtifactTab,
 } from "./artifact-types";
+import {
+  applyPersistentTextHighlights,
+  captureCodeLineAnchor,
+  captureCsvRowAnchor,
+  captureMarkdownSectionAnchor,
+  capturePdfPageAnchor,
+  flashAnchorElements,
+  formatMediaTimestamp,
+  isAnnotatableArtifactKind,
+  loadQueuedDrafts,
+  saveQueuedDrafts,
+  type PersistentQuoteTarget,
+} from "./attachment-annotations";
+import {
+  AttachmentAnnotationsPanel,
+  type AnchorScreenRect,
+  type AnnotationEntry,
+  type InspectAnchorTarget,
+  type QueuedDraftAnnotation,
+} from "./attachment-annotations-panel";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
-import { ImageArtifactView } from "./image-artifact-view";
+import { HtmlRegionOverlay, type HtmlRegionPin } from "./html-region-overlay";
+import { ImageArtifactView, type ImagePin } from "./image-artifact-view";
+import type { PdfPageAnnotationStats } from "./pdf-artifact-view";
 import { JsonTreeView } from "./json-tree-view";
 import { MarkdownArtifactView } from "./markdown-artifact-view";
 
@@ -250,7 +278,7 @@ export interface ArtifactContentViewProps {
   isMobile?: boolean;
   canWrite: boolean;
   composerTarget?: "chat" | "thread";
-  onQuoteToChat(text: string): boolean;
+  onQuoteToChat(text: string, quote?: ArtifactQuotePayload): boolean;
   onAttachFileToChat(file: File): boolean;
   onInAppNavigate?(): void;
 }
@@ -292,7 +320,6 @@ export function ArtifactContentView({
   const [imageZoom, setImageZoom] = useState<number | "fit">("fit");
   const [imageNaturalSize, setImageNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [checkerboard, setCheckerboard] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [quoted, setQuoted] = useState(false);
   const [attachedNotice, setAttachedNotice] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -304,8 +331,44 @@ export function ArtifactContentView({
   );
   const effectiveDownloading = downloading || desktopDownload.busy;
   const [actionError, setActionError] = useState<string | null>(null);
+  const artifactWorkspace = useOptionalArtifactWorkspace();
+  const [annotationsOpen, setAnnotationsOpen] = useState(false);
+  const [annotationCount, setAnnotationCount] = useState(0);
+  const [postedAnchors, setPostedAnchors] = useState<AttachmentAnnotationAnchor[]>([]);
+  const [postedEntries, setPostedEntries] = useState<AnnotationEntry[]>([]);
+  const [queuedDraftsVersion, setQueuedDraftsVersion] = useState(0);
+  const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
+  const [draftAnchorRect, setDraftAnchorRect] = useState<AnchorScreenRect | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<InspectAnchorTarget | null>(null);
+  const [selectionPill, setSelectionPill] = useState<{
+    anchor: AttachmentAnnotationAnchor;
+    rect: AnchorScreenRect;
+  } | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const [htmlSelectingRegion, setHtmlSelectingRegion] = useState(false);
+  const [highlightedHtmlRegion, setHighlightedHtmlRegion] = useState<
+    Extract<AttachmentAnnotationAnchor, { kind: "html-region" }> | null
+  >(null);
+  const [imageSelectingRegion, setImageSelectingRegion] = useState(false);
+  const [highlightedImageRegion, setHighlightedImageRegion] = useState<
+    Extract<AttachmentAnnotationAnchor, { kind: "image-region" }> | null
+  >(null);
+  const [mediaCurrentSec, setMediaCurrentSec] = useState(0);
+  const [pendingLocalJump, setPendingLocalJump] = useState<{
+    anchor: AttachmentAnnotationAnchor;
+    nonce: number;
+  } | null>(null);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const htmlDescribeRegionRef = useRef<
+    ((x: number, y: number, w: number, h: number) => Promise<string | undefined>) | null
+  >(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingMediaSeekRef = useRef<number | null>(null);
+  const htmlHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const imageHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localJumpNonceRef = useRef(0);
   const cachedBlobRef = useRef<Blob | null>(null);
   const htmlSourceLoadedRef = useRef(false);
   const htmlSourceAbortRef = useRef<AbortController | null>(null);
@@ -341,7 +404,6 @@ export function ArtifactContentView({
     setImageZoom("fit");
     setImageNaturalSize(null);
     setCheckerboard(tab.artifactKind === "svg");
-    setCopied(false);
     setQuoted(false);
     setAttachedNotice(false);
     setActionError(null);
@@ -352,6 +414,27 @@ export function ArtifactContentView({
     htmlSourceAbortRef.current = null;
     htmlSourceLoadedRef.current = false;
     setHtmlSourceState({ status: "idle" });
+    setAnnotationsOpen(false);
+    setDraftAnchor(null);
+    setDraftAnchorRect(null);
+    setInspectTarget(null);
+    setPostedEntries([]);
+    setPostedAnchors([]);
+    setHtmlSelectingRegion(false);
+    setHighlightedHtmlRegion(null);
+    setImageSelectingRegion(false);
+    setHighlightedImageRegion(null);
+    setMediaCurrentSec(0);
+    setPendingLocalJump(null);
+    pendingMediaSeekRef.current = null;
+    if (htmlHighlightTimerRef.current) {
+      clearTimeout(htmlHighlightTimerRef.current);
+      htmlHighlightTimerRef.current = null;
+    }
+    if (imageHighlightTimerRef.current) {
+      clearTimeout(imageHighlightTimerRef.current);
+      imageHighlightTimerRef.current = null;
+    }
   }, [tab.key, tab.artifactKind]);
 
   // Default to checkerboard backdrop when an extensionless local file resolves to SVG.
@@ -1067,17 +1150,6 @@ export function ArtifactContentView({
     (state.status === "svg" && viewMode === "raw") ||
     ((state.status === "html_url" || state.status === "html_srcdoc" || state.status === "html_local") && viewMode === "raw");
 
-  const handleCopy = useCallback(async () => {
-    if (!activeText) return;
-    try {
-      await navigator.clipboard.writeText(activeText.text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setActionError(zh ? "无法写入剪贴板" : "Unable to copy to clipboard");
-    }
-  }, [activeText, zh]);
-
   const handleDownload = useCallback(async () => {
     if (effectiveDownloading) return;
     setActionError(null);
@@ -1159,9 +1231,9 @@ export function ArtifactContentView({
     if (sel && !sel.isCollapsed && bodyRef.current && sel.anchorNode && bodyRef.current.contains(sel.anchorNode)) {
       selected = sel.toString().trim();
     }
+    const clipped = selected ? (selected.length > 600 ? `${selected.slice(0, 600)}…` : selected) : undefined;
     let snippet: string;
-    if (selected) {
-      const clipped = selected.length > 600 ? `${selected.slice(0, 600)}…` : selected;
+    if (clipped) {
       const quotedLines = clipped
         .split(/\r?\n/)
         .map(l => `> ${l}`)
@@ -1172,7 +1244,18 @@ export function ArtifactContentView({
     } else {
       snippet = zh ? `关于 \`${label}\`：` : `Regarding \`${label}\`: `;
     }
-    if (onQuoteToChat(snippet)) {
+    const payload: ArtifactQuotePayload = {
+      label,
+      ...(clipped ? { excerpt: clipped } : {}),
+      ...(tab.source.kind === "im_attachment" && tab.source.messageId
+        ? {
+            messageId: tab.source.messageId,
+            sourceConversationId: tab.source.conversationId,
+            attachmentUrl: tab.source.href,
+          }
+        : {}),
+    };
+    if (onQuoteToChat(snippet, payload)) {
       if (isMobile && onInAppNavigate) {
         onInAppNavigate();
         return;
@@ -1189,6 +1272,504 @@ export function ArtifactContentView({
       window.setTimeout(() => setAttachedNotice(false), 1800);
     }
   }, [tab.source, onAttachFileToChat]);
+
+  const annotationTarget = useMemo(() => {
+    if (!artifactWorkspace?.conversationSupportsAnnotations) return null;
+    if (tab.source.kind !== "im_attachment" || !tab.source.messageId) return null;
+    if (!isAnnotatableArtifactKind(effectiveKind, viewMode)) return null;
+    return {
+      conversationId: tab.source.conversationId,
+      messageId: tab.source.messageId,
+      threadRootMessageId: tab.source.threadRootMessageId,
+      attachmentUrl: tab.source.href,
+    };
+  }, [artifactWorkspace?.conversationSupportsAnnotations, tab.source, effectiveKind, viewMode]);
+
+  const annotationStorageKey = annotationTarget
+    ? `${annotationTarget.conversationId}:${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`
+    : null;
+
+  const queuedDrafts = useMemo<QueuedDraftAnnotation[]>(() => {
+    void queuedDraftsVersion;
+    return loadQueuedDrafts(annotationStorageKey, self);
+  }, [annotationStorageKey, queuedDraftsVersion, self]);
+
+  const handleQueueDraft = useCallback(
+    (anchor: AttachmentAnnotationAnchor, content: string) => {
+      if (!annotationStorageKey || !self) return;
+      const existing = loadQueuedDrafts(annotationStorageKey, self);
+      const next: QueuedDraftAnnotation = {
+        id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        anchor,
+        content,
+      };
+      saveQueuedDrafts(annotationStorageKey, [...existing, next], self);
+      setQueuedDraftsVersion((v) => v + 1);
+    },
+    [annotationStorageKey, self],
+  );
+
+  const handleUpdateQueuedDraft = useCallback(
+    (draftId: string, content: string) => {
+      if (!annotationStorageKey || !self) return;
+      const existing = loadQueuedDrafts(annotationStorageKey, self);
+      const next = existing.map((d) => (d.id === draftId ? { ...d, content } : d));
+      saveQueuedDrafts(annotationStorageKey, next, self);
+      setQueuedDraftsVersion((v) => v + 1);
+    },
+    [annotationStorageKey, self],
+  );
+
+  const handleRemoveQueuedDraft = useCallback(
+    (draftId: string) => {
+      if (!annotationStorageKey || !self) return;
+      const existing = loadQueuedDrafts(annotationStorageKey, self);
+      const next = existing.filter((d) => d.id !== draftId);
+      saveQueuedDrafts(annotationStorageKey, next, self);
+      setQueuedDraftsVersion((v) => v + 1);
+    },
+    [annotationStorageKey, self],
+  );
+
+  const handleClearQueuedDrafts = useCallback(() => {
+    if (!annotationStorageKey || !self) return;
+    saveQueuedDrafts(annotationStorageKey, [], self);
+    setQueuedDraftsVersion((v) => v + 1);
+  }, [annotationStorageKey, self]);
+
+  const {
+    annotatedLines,
+    draftLines,
+    annotatedRows,
+    draftRows,
+    htmlPins,
+    imagePins,
+    pdfPageStats,
+    pdfQuoteTargetsByPage,
+    markdownQuoteTargets,
+    mediaTimestampChips,
+  } = useMemo(() => {
+    const aLines = new Set<number>();
+    const dLines = new Set<number>();
+    const aRows = new Set<number>();
+    const dRows = new Set<number>();
+    const hPins: HtmlRegionPin[] = [];
+    const iPins: ImagePin[] = [];
+    const pStats = new Map<number, PdfPageAnnotationStats>();
+    const pQuotes = new Map<number, PersistentQuoteTarget[]>();
+    const mdQuotes: PersistentQuoteTarget[] = [];
+    const mediaChips: Array<{ id: string; anchor: Extract<AttachmentAnnotationAnchor, { kind: "media-timestamp" }>; variant: "posted" | "draft"; label: string }> = [];
+
+    let htmlIdx = 1;
+    let imgIdx = 1;
+
+    const bumpPdfStat = (page: number, variant: "posted" | "draft") => {
+      const cur = pStats.get(page) ?? { posted: 0, draft: 0 };
+      if (variant === "posted") cur.posted += 1;
+      else cur.draft += 1;
+      pStats.set(page, cur);
+    };
+
+    for (const entry of postedEntries) {
+      const anchor = entry.anchor;
+      if (anchor.kind === "lines") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
+      } else if (anchor.kind === "csv-rows") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
+      } else if (anchor.kind === "html-region") {
+        hPins.push({ id: `posted-${entry.id}`, anchor, variant: "posted", index: htmlIdx++, title: entry.content });
+      } else if (anchor.kind === "image-region") {
+        iPins.push({ id: `posted-${entry.id}`, anchor, variant: "posted", index: imgIdx++, title: entry.content });
+      } else if (anchor.kind === "pdf-page") {
+        bumpPdfStat(anchor.page, "posted");
+        if (anchor.quote?.trim()) {
+          const list = pQuotes.get(anchor.page) ?? [];
+          list.push({ id: `posted-${entry.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+          pQuotes.set(anchor.page, list);
+        }
+      } else if (anchor.kind === "md-section") {
+        if (anchor.quote?.trim()) {
+          mdQuotes.push({ id: `posted-${entry.id}`, anchor, quote: anchor.quote.trim(), variant: "posted" });
+        }
+      } else if (anchor.kind === "media-timestamp") {
+        mediaChips.push({
+          id: `posted-${entry.id}`,
+          anchor,
+          variant: "posted",
+          label: formatMediaTimestamp(anchor.time_sec),
+        });
+      }
+    }
+
+    for (const item of queuedDrafts) {
+      const anchor = item.anchor;
+      if (anchor.kind === "lines") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) dLines.add(n);
+      } else if (anchor.kind === "csv-rows") {
+        for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) dRows.add(n);
+      } else if (anchor.kind === "html-region") {
+        hPins.push({ id: `draft-${item.id}`, anchor, variant: "draft", index: htmlIdx++, title: item.content });
+      } else if (anchor.kind === "image-region") {
+        iPins.push({ id: `draft-${item.id}`, anchor, variant: "draft", index: imgIdx++, title: item.content });
+      } else if (anchor.kind === "pdf-page") {
+        bumpPdfStat(anchor.page, "draft");
+        if (anchor.quote?.trim()) {
+          const list = pQuotes.get(anchor.page) ?? [];
+          list.push({ id: `draft-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "draft" });
+          pQuotes.set(anchor.page, list);
+        }
+      } else if (anchor.kind === "md-section") {
+        if (anchor.quote?.trim()) {
+          mdQuotes.push({ id: `draft-${item.id}`, anchor, quote: anchor.quote.trim(), variant: "draft" });
+        }
+      } else if (anchor.kind === "media-timestamp") {
+        mediaChips.push({
+          id: `draft-${item.id}`,
+          anchor,
+          variant: "draft",
+          label: formatMediaTimestamp(anchor.time_sec),
+        });
+      }
+    }
+
+    // Fallback: if postedAnchors arrived before postedEntries synced, preserve line/row dots.
+    if (postedEntries.length === 0 && postedAnchors.length > 0) {
+      for (const anchor of postedAnchors) {
+        if (anchor.kind === "lines") {
+          for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aLines.add(n);
+        } else if (anchor.kind === "csv-rows") {
+          for (let n = anchor.start; n <= Math.min(anchor.end, anchor.start + 200); n += 1) aRows.add(n);
+        }
+      }
+    }
+
+    return {
+      annotatedLines: aLines,
+      draftLines: dLines,
+      annotatedRows: aRows,
+      draftRows: dRows,
+      htmlPins: hPins,
+      imagePins: iPins,
+      pdfPageStats: pStats,
+      pdfQuoteTargetsByPage: pQuotes,
+      markdownQuoteTargets: mdQuotes,
+      mediaTimestampChips: mediaChips,
+    };
+  }, [postedEntries, postedAnchors, queuedDrafts]);
+
+  const openDraftAnchor = useCallback(
+    (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
+      setSelectionPill(null);
+      setInspectTarget(null);
+      setDraftAnchor(anchor);
+      setDraftAnchorRect(rect);
+      setHtmlSelectingRegion(false);
+      setImageSelectingRegion(false);
+      setActionError(null);
+    },
+    [],
+  );
+
+  const openInspectSpot = useCallback(
+    (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect) => {
+      setSelectionPill(null);
+      setDraftAnchor(null);
+      setDraftAnchorRect(null);
+      setInspectTarget({ anchor, rect });
+    },
+    [],
+  );
+
+  // Persistent clickable highlights on quoted Markdown passages.
+  useEffect(() => {
+    if (effectiveKind !== "markdown" || viewMode !== "rich" || state.status !== "text") return;
+    if (markdownQuoteTargets.length === 0) return;
+    const mdRoot = bodyRef.current?.querySelector<HTMLElement>('[data-anchor-md-root="true"]') ?? null;
+    if (!mdRoot) return;
+    return applyPersistentTextHighlights(mdRoot, markdownQuoteTargets, (anchor, r) => {
+      openInspectSpot(anchor, {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      });
+    });
+  }, [effectiveKind, viewMode, state, markdownQuoteTargets, openInspectSpot]);
+
+  const rectFromSelection = useCallback((sel: Selection | null): AnchorScreenRect | null => {
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (typeof range.getBoundingClientRect !== "function") return null;
+    const r = range.getBoundingClientRect();
+    if (!r || (r.width === 0 && r.height === 0)) return null;
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+  }, []);
+
+  const captureCurrentSelectionAnchor = useCallback((): {
+    anchor: AttachmentAnnotationAnchor;
+    rect: AnchorScreenRect | null;
+  } | null => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return null;
+    let captured: AttachmentAnnotationAnchor | null = null;
+    if (effectiveKind === "pdf") {
+      captured = capturePdfPageAnchor(bodyRef.current, sel);
+    } else if (effectiveKind === "csv" && viewMode === "rich") {
+      captured = captureCsvRowAnchor(bodyRef.current, sel);
+    } else if (effectiveKind === "markdown" && viewMode === "rich") {
+      captured = captureMarkdownSectionAnchor(bodyRef.current, sel, effectiveFileName);
+    } else {
+      captured = captureCodeLineAnchor(bodyRef.current, sel);
+    }
+    if (!captured) return null;
+    return { anchor: captured, rect: rectFromSelection(sel) };
+  }, [effectiveKind, viewMode, effectiveFileName, rectFromSelection]);
+
+  // Floating inline "Annotate" pill beside selected Markdown / Code / CSV / PDF text (Raft-style).
+  useEffect(() => {
+    if (
+      !canWrite ||
+      !annotationTarget ||
+      isMobile ||
+      effectiveKind === "html" ||
+      effectiveKind === "image" ||
+      (effectiveKind === "svg" && viewMode === "rich") ||
+      effectiveKind === "audio" ||
+      effectiveKind === "video"
+    ) {
+      setSelectionPill(null);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const evaluate = () => {
+      const res = captureCurrentSelectionAnchor();
+      if (res && res.rect) {
+        setSelectionPill({ anchor: res.anchor, rect: res.rect });
+      } else {
+        setSelectionPill(null);
+      }
+    };
+    const isInsideSelectionPill = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-testid="artifact-selection-annotate-pill"]'));
+    const onMouseUp = (event: MouseEvent) => {
+      if (isInsideSelectionPill(event.target)) return;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      evaluate();
+    };
+    const onSelectionChange = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        evaluate();
+      }, 80);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (isInsideSelectionPill(event.target)) return;
+      setSelectionPill(null);
+    };
+    const onScroll = () => setSelectionPill(null);
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [canWrite, annotationTarget, isMobile, effectiveKind, captureCurrentSelectionAnchor]);
+
+  const handleAnnotateMediaTimestamp = useCallback(
+    (event?: React.MouseEvent<HTMLButtonElement>) => {
+      if (!canWrite || !annotationTarget) return;
+      const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
+      mediaEl?.pause();
+      const sec = Math.max(0, Math.round((mediaEl?.currentTime ?? mediaCurrentSec) * 10) / 10);
+      setMediaCurrentSec(sec);
+      const r = event?.currentTarget.getBoundingClientRect();
+      const rect: AnchorScreenRect | null = r
+        ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
+        : null;
+      openDraftAnchor({ kind: "media-timestamp", time_sec: sec }, rect);
+    },
+    [canWrite, annotationTarget, state.status, mediaCurrentSec, openDraftAnchor],
+  );
+
+  const executeAnchorJump = useCallback(
+    (anchor: AttachmentAnnotationAnchor) => {
+      if (anchor.kind === "lines") {
+        if ((effectiveKind === "html" || effectiveKind === "svg" || effectiveKind === "markdown" || effectiveKind === "csv" || effectiveKind === "json") && viewMode !== "raw") {
+          setViewMode("raw");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        const root = bodyRef.current;
+        if (!root) return;
+        const rows = Array.from(root.querySelectorAll<HTMLElement>("tr[data-anchor-line]")).filter(row => {
+          const n = Number.parseInt(row.dataset.anchorLine ?? "", 10);
+          return Number.isFinite(n) && n >= anchor.start && n <= anchor.end;
+        });
+        flashAnchorElements(rows);
+        return;
+      }
+      if (anchor.kind === "csv-rows") {
+        if (viewMode !== "rich" || csvFilter.trim()) {
+          if (viewMode !== "rich") setViewMode("rich");
+          if (csvFilter.trim()) setCsvFilter("");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        const root = bodyRef.current;
+        if (!root) return;
+        const rows = Array.from(root.querySelectorAll<HTMLElement>("tr[data-anchor-row]")).filter(row => {
+          const n = Number.parseInt(row.dataset.anchorRow ?? "", 10);
+          return Number.isFinite(n) && n >= anchor.start && n <= anchor.end;
+        });
+        flashAnchorElements(rows);
+        return;
+      }
+      if (anchor.kind === "md-section") {
+        if (viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        const root = bodyRef.current;
+        if (!root) return;
+        const headings = Array.from(root.querySelectorAll<HTMLElement>("[data-anchor-heading-id]"));
+        const target =
+          headings.find(h => h.dataset.anchorHeadingId === anchor.heading_id) ??
+          headings.find(h => h.dataset.anchorHeadingTitle === anchor.heading_title) ??
+          root.querySelector<HTMLElement>('[data-anchor-md-root="true"]');
+        if (target) flashAnchorElements([target]);
+        return;
+      }
+      if (anchor.kind === "html-region") {
+        if (viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        setHtmlSelectingRegion(false);
+        setHighlightedHtmlRegion(anchor);
+        if (htmlHighlightTimerRef.current) clearTimeout(htmlHighlightTimerRef.current);
+        htmlHighlightTimerRef.current = setTimeout(() => {
+          setHighlightedHtmlRegion(null);
+          htmlHighlightTimerRef.current = null;
+        }, 3500);
+        return;
+      }
+      if (anchor.kind === "image-region") {
+        if (effectiveKind === "svg" && viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        setImageSelectingRegion(false);
+        setHighlightedImageRegion(anchor);
+        if (imageHighlightTimerRef.current) clearTimeout(imageHighlightTimerRef.current);
+        imageHighlightTimerRef.current = setTimeout(() => {
+          setHighlightedImageRegion(null);
+          imageHighlightTimerRef.current = null;
+        }, 3500);
+        return;
+      }
+      if (anchor.kind === "pdf-page") {
+        const root = bodyRef.current;
+        if (!root) return;
+        const pageEl = root.querySelector<HTMLElement>(`[data-pdf-page="${anchor.page}"]`);
+        if (pageEl) flashAnchorElements([pageEl]);
+        return;
+      }
+      if (anchor.kind === "media-timestamp") {
+        const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
+        pendingMediaSeekRef.current = anchor.time_sec;
+        if (mediaEl) {
+          try {
+            if (mediaEl.readyState >= 1) {
+              mediaEl.currentTime = anchor.time_sec;
+              pendingMediaSeekRef.current = null;
+            }
+          } catch {
+            // Will apply on loadedmetadata.
+          }
+          flashAnchorElements([mediaEl]);
+        }
+        setMediaCurrentSec(anchor.time_sec);
+      }
+    },
+    [effectiveKind, viewMode, csvFilter, state.status],
+  );
+
+  // Execute deferred local jump after viewMode/filter switch settles.
+  useEffect(() => {
+    if (!pendingLocalJump || state.status === "loading") return;
+    const { anchor } = pendingLocalJump;
+    if (anchor.kind === "lines" && state.status === "html_url" && (htmlSourceState.status === "idle" || htmlSourceState.status === "loading")) {
+      return;
+    }
+    setPendingLocalJump(null);
+    requestAnimationFrame(() => executeAnchorJump(anchor));
+  }, [pendingLocalJump, state.status, htmlSourceState.status, executeAnchorJump]);
+
+  // Execute cross-pane jump triggered from Thread `re:` annotation badge.
+  useEffect(() => {
+    const jump = artifactWorkspace?.pendingJump;
+    if (!jump || jump.tabKey !== tab.key || state.status === "loading") return;
+    artifactWorkspace.clearPendingJump();
+    setAnnotationsOpen(true);
+    requestAnimationFrame(() => executeAnchorJump(jump.anchor));
+  }, [artifactWorkspace, tab.key, state.status, executeAnchorJump]);
+
+  const markdownHeadingOrder = useMemo(() => {
+    if (effectiveKind !== "markdown" || state.status !== "text") return undefined;
+    const map = new Map<string, number>();
+    const counts = new Map<string, number>();
+    let idx = 0;
+    for (const line of state.text.split(/\r?\n/)) {
+      const m = /^#{1,4}\s+(.+?)\s*#*$/.exec(line.trim());
+      if (!m) continue;
+      const base = m[1]!
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]+/gu, "")
+        .replace(/\s+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "") || "section";
+      const seen = counts.get(base) ?? 0;
+      counts.set(base, seen + 1);
+      map.set(seen === 0 ? base : `${base}-${seen + 1}`, idx++);
+    }
+    return map;
+  }, [effectiveKind, state]);
+
+  const showHtmlRegionAnnotateBtn = Boolean(
+    canWrite &&
+      annotationTarget &&
+      effectiveKind === "html" &&
+      viewMode === "rich" &&
+      (state.status === "html_url" || state.status === "html_srcdoc" || state.status === "html_local"),
+  );
+  const showImageRegionAnnotateBtn = Boolean(
+    canWrite &&
+      annotationTarget &&
+      (state.status === "image" || (state.status === "svg" && viewMode === "rich")),
+  );
+  const showMediaAnnotateBtn = Boolean(
+    canWrite && annotationTarget && (state.status === "audio" || state.status === "video"),
+  );
 
   const richModeLabel =
     effectiveKind === "csv"
@@ -1214,7 +1795,7 @@ export function ArtifactContentView({
         : "Source";
 
   return (
-    <div className="artifact-content-shell" data-testid="artifact-content-view" data-artifact-kind={effectiveKind}>
+    <div ref={shellRef} className="artifact-content-shell" data-testid="artifact-content-view" data-artifact-kind={effectiveKind}>
       <div className={`artifact-toolbar${isMobile ? " artifact-toolbar--mobile" : ""}`}>
         {!isMobile && (
           <div className="artifact-toolbar-heading">
@@ -1275,7 +1856,7 @@ export function ArtifactContentView({
                   setShowFind(prev => !prev);
                   if (showFind) setFindQuery("");
                 }}
-                title={zh ? "页内查找" : "Find in file"}
+                data-tooltip={zh ? "页内查找" : "Find in file"}
                 aria-label={zh ? "页内查找" : "Find in file"}
               >
                 <Search size={14} strokeWidth={1.9} />
@@ -1284,7 +1865,7 @@ export function ArtifactContentView({
                 type="button"
                 className={`artifact-icon-btn${wordWrap ? " is-active" : ""}`}
                 onClick={() => setWordWrap(prev => !prev)}
-                title={zh ? "自动换行" : "Toggle word wrap"}
+                data-tooltip={zh ? "自动换行" : "Toggle word wrap"}
                 aria-label={zh ? "自动换行" : "Toggle word wrap"}
                 aria-pressed={wordWrap}
               >
@@ -1299,7 +1880,7 @@ export function ArtifactContentView({
                 type="button"
                 className="artifact-icon-btn"
                 onClick={() => setImageZoom(z => Math.max(25, (z === "fit" ? 100 : z) - 25))}
-                title={zh ? "缩小" : "Zoom out"}
+                data-tooltip={zh ? "缩小" : "Zoom out"}
                 aria-label={zh ? "缩小" : "Zoom out"}
               >
                 <ZoomOut size={14} strokeWidth={1.9} />
@@ -1308,7 +1889,7 @@ export function ArtifactContentView({
                 type="button"
                 className="artifact-zoom-readout"
                 onClick={() => setImageZoom(z => (z === "fit" ? 100 : "fit"))}
-                title={zh ? "切换适应窗口 / 100%" : "Toggle fit / 100%"}
+                data-tooltip={zh ? "切换适应窗口 / 100%" : "Toggle fit / 100%"}
               >
                 {imageZoom === "fit" ? (zh ? "适应" : "Fit") : `${imageZoom}%`}
               </button>
@@ -1316,7 +1897,7 @@ export function ArtifactContentView({
                 type="button"
                 className="artifact-icon-btn"
                 onClick={() => setImageZoom(z => Math.min(400, (z === "fit" ? 100 : z) + 25))}
-                title={zh ? "放大" : "Zoom in"}
+                data-tooltip={zh ? "放大" : "Zoom in"}
                 aria-label={zh ? "放大" : "Zoom in"}
               >
                 <ZoomIn size={14} strokeWidth={1.9} />
@@ -1325,7 +1906,8 @@ export function ArtifactContentView({
                 type="button"
                 className={`artifact-icon-btn${checkerboard ? " is-active" : ""}`}
                 onClick={() => setCheckerboard(prev => !prev)}
-                title={zh ? "透明网格背景" : "Toggle checkerboard background"}
+                data-tooltip={zh ? "透明网格背景" : "Checkerboard background"}
+                data-tooltip-hint={zh ? "切换透明 PNG / SVG 的背景网格" : "Toggle transparency grid behind image"}
                 aria-label={zh ? "透明网格背景" : "Toggle checkerboard background"}
                 aria-pressed={checkerboard}
               >
@@ -1334,20 +1916,112 @@ export function ArtifactContentView({
             </div>
           )}
 
+          {showHtmlRegionAnnotateBtn && (
+            <button
+              type="button"
+              className={`artifact-icon-btn${htmlSelectingRegion ? " is-active" : ""}`}
+              data-testid="artifact-html-annotate-btn"
+              onClick={() => setHtmlSelectingRegion(prev => !prev)}
+              aria-pressed={htmlSelectingRegion}
+              aria-label={htmlSelectingRegion ? (zh ? "取消框选" : "Cancel region select") : (zh ? "框选批注" : "Annotate region")}
+              data-tooltip={htmlSelectingRegion ? (zh ? "退出框选批注 (Esc)" : "Exit region select (Esc)") : (zh ? "框选页面区域批注" : "Annotate HTML region")}
+              data-tooltip-hint={htmlSelectingRegion ? undefined : (zh ? "开启后拖拽框选页面区域写评论" : "Drag a box on the page to comment")}
+            >
+              <Crosshair size={14} strokeWidth={1.9} />
+            </button>
+          )}
+
+          {showImageRegionAnnotateBtn && (
+            <button
+              type="button"
+              className={`artifact-icon-btn${imageSelectingRegion ? " is-active" : ""}`}
+              data-testid="artifact-image-annotate-btn"
+              onClick={() => setImageSelectingRegion(prev => !prev)}
+              aria-pressed={imageSelectingRegion}
+              aria-label={imageSelectingRegion ? (zh ? "取消图片标注" : "Cancel image annotate") : (zh ? "图片打点或框选批注" : "Pin or box image region")}
+              data-tooltip={imageSelectingRegion ? (zh ? "退出图片标注 (Esc)" : "Exit image annotate (Esc)") : (zh ? "图片标点 / 框选批注" : "Pin or box image region")}
+              data-tooltip-hint={imageSelectingRegion ? undefined : (zh ? "点击打点或拖拽框选图片区域写评论" : "Click to pin or drag a region to comment")}
+            >
+              <Crosshair size={14} strokeWidth={1.9} />
+            </button>
+          )}
+
+          {annotationTarget && (
+            <button
+              type="button"
+              className={`artifact-icon-btn artifact-toolbar-icon-badge-btn${annotationsOpen ? " is-active" : ""}`}
+              data-testid="artifact-annotations-toggle"
+              aria-expanded={annotationsOpen}
+              aria-label={
+                annotationCount > 0
+                  ? zh
+                    ? `批注 (${annotationCount})`
+                    : `Annotations (${annotationCount})`
+                  : zh
+                    ? "批注"
+                    : "Annotations"
+              }
+              onClick={() => setAnnotationsOpen(prev => !prev)}
+              data-tooltip={
+                annotationCount > 0
+                  ? zh
+                    ? `批注列表（${annotationCount} 条）`
+                    : `Annotations (${annotationCount})`
+                  : zh
+                    ? "批注列表"
+                    : "Annotations list"
+              }
+              data-tooltip-hint={
+                annotationsOpen
+                  ? zh
+                    ? "点击收起底部批注抽屉"
+                    : "Hide annotations drawer"
+                  : zh
+                    ? "查看当前文件的已发批注与待发草稿"
+                    : "View posted annotations and drafts"
+              }
+            >
+              <MessageSquare size={14} strokeWidth={1.9} aria-hidden="true" />
+              {annotationCount > 0 && (
+                <span className="artifact-toolbar-count-badge" data-testid="artifact-annotations-count">
+                  {annotationCount}
+                </span>
+              )}
+            </button>
+          )}
+
+          {canWrite && annotationTarget && queuedDrafts.length > 0 && (
+            <button
+              type="button"
+              className="artifact-toolbar-batch-btn"
+              data-testid="artifact-batch-review-btn"
+              onClick={() => setAnnotationsOpen(true)}
+              data-tooltip={zh ? `待发批注（${queuedDrafts.length} 条）` : `Pending review (${queuedDrafts.length})`}
+              data-tooltip-hint={zh ? "查看待发草稿并合并为一条消息发送" : "Review drafts and submit together in one message"}
+            >
+              <span>{zh ? `待发 (${queuedDrafts.length})` : `Review (${queuedDrafts.length})`}</span>
+            </button>
+          )}
+
           {canWrite && (
             <button
               type="button"
-              className="artifact-action-btn"
+              className={`artifact-icon-btn${quoted ? " is-active" : ""}`}
               data-testid="artifact-quote-btn"
               onClick={handleQuote}
-              title={
+              data-tooltip={
                 composerTarget === "thread"
                   ? zh
-                    ? "引用当前文件或选中文本到当前话题输入框"
-                    : "Quote file or selected text into active thread"
+                    ? "引用到话题输入框"
+                    : "Quote into thread"
                   : zh
-                    ? "引用当前文件或选中文本到聊天输入框"
-                    : "Quote file or selected text into chat"
+                    ? "引用到聊天输入框"
+                    : "Quote into chat"
+              }
+              data-tooltip-hint={
+                zh
+                  ? "把当前文件名或选中片段带入输入框"
+                  : "Insert file reference or selected text into composer"
               }
               aria-label={
                 composerTarget === "thread"
@@ -1359,8 +2033,8 @@ export function ArtifactContentView({
                     : "Quote to chat"
               }
             >
-              {quoted ? <Check size={14} strokeWidth={2} /> : <MessageSquareQuote size={14} strokeWidth={1.85} />}
-              <span>
+              {quoted ? <Check size={14} strokeWidth={2} aria-hidden="true" /> : <MessageSquareQuote size={14} strokeWidth={1.9} aria-hidden="true" />}
+              <span className="sr-only">
                 {quoted
                   ? zh
                     ? "已带入"
@@ -1409,18 +2083,6 @@ export function ArtifactContentView({
             </button>
           )}
 
-          {activeText && (
-            <button
-              type="button"
-              className="artifact-icon-btn"
-              onClick={() => void handleCopy()}
-              title={copied ? (zh ? "已复制" : "Copied") : zh ? "复制内容" : "Copy content"}
-              aria-label={zh ? "复制内容" : "Copy content"}
-            >
-              {copied ? <Check size={14} strokeWidth={2} /> : <Copy size={14} strokeWidth={1.85} />}
-            </button>
-          )}
-
           {tab.source.kind === "desktop_workspace" && (
             <>
               <button
@@ -1428,7 +2090,7 @@ export function ArtifactContentView({
                 className="artifact-icon-btn"
                 data-testid="artifact-local-refresh"
                 onClick={() => setReloadSeq(n => n + 1)}
-                title={zh ? "重新读取本机文件" : "Reload local file"}
+                data-tooltip={zh ? "重新读取本机文件" : "Reload local file"}
                 aria-label={zh ? "刷新" : "Reload"}
               >
                 <RefreshCw size={14} strokeWidth={1.9} />
@@ -1438,7 +2100,7 @@ export function ArtifactContentView({
                 className="artifact-icon-btn"
                 data-testid="artifact-local-reveal"
                 onClick={() => void handleDesktopAction("reveal")}
-                title={revealLabel}
+                data-tooltip={revealLabel}
                 aria-label={revealLabel}
               >
                 <FolderOpen size={14} strokeWidth={1.85} />
@@ -1449,7 +2111,7 @@ export function ArtifactContentView({
                   className="artifact-icon-btn"
                   data-testid="artifact-local-open-external"
                   onClick={() => void handleDesktopAction("open")}
-                  title={zh ? "用默认应用打开" : "Open with default app"}
+                  data-tooltip={zh ? "用系统默认应用打开" : "Open with default app"}
                   aria-label={zh ? "用默认应用打开" : "Open with default app"}
                 >
                   <ExternalLink size={14} strokeWidth={1.85} />
@@ -1475,7 +2137,8 @@ export function ArtifactContentView({
                   data-testid="artifact-downloaded-reveal"
                   onClick={() => void desktopDownload.act("reveal")}
                   disabled={desktopDownload.opening}
-                  title={`${desktopDownload.reveal}\n${desktopDownload.file.path}`}
+                  data-tooltip={desktopDownload.reveal}
+                  data-tooltip-hint={desktopDownload.file.path}
                   aria-label={desktopDownload.reveal}
                 >
                   <FolderOpen size={14} strokeWidth={1.85} />
@@ -1487,7 +2150,7 @@ export function ArtifactContentView({
                     data-testid="artifact-downloaded-open"
                     onClick={() => void desktopDownload.act("open")}
                     disabled={desktopDownload.opening}
-                    title={zh ? "用默认应用打开" : "Open with default app"}
+                    data-tooltip={zh ? "用默认应用打开" : "Open with default app"}
                     aria-label={zh ? "用默认应用打开" : "Open with default app"}
                   >
                     <ExternalLink size={14} strokeWidth={1.85} />
@@ -1501,7 +2164,7 @@ export function ArtifactContentView({
                 data-testid="artifact-download-cancel"
                 onClick={() => void desktopDownload.cancel?.()}
                 disabled={desktopDownload.cancelling}
-                title={desktopDownload.label}
+                data-tooltip={desktopDownload.label}
                 aria-label={desktopDownload.label}
               >
                 <CancelIcon />
@@ -1517,7 +2180,8 @@ export function ArtifactContentView({
                 className="artifact-icon-btn"
                 onClick={() => void handleDownload()}
                 disabled={effectiveDownloading}
-                title={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
+                data-tooltip={zh ? "下载文件" : "Download file"}
+                data-tooltip-hint={effectiveFileName}
                 aria-label={zh ? `下载 ${effectiveFileName}` : `Download ${effectiveFileName}`}
               >
                 <Download size={14} strokeWidth={1.9} />
@@ -1701,14 +2365,46 @@ export function ArtifactContentView({
           </div>
         ) : state.status === "html_url" || state.status === "html_srcdoc" || state.status === "html_local" ? (
           <>
-            <HtmlPreviewFrame
-              previewUrl={state.status === "html_url" ? state.previewUrl : undefined}
-              srcDocHtml={state.status === "html_srcdoc" ? state.html : undefined}
-              localBytes={state.status === "html_local" ? state.localBytes : undefined}
-              fileName={effectiveFileName}
-              active={viewMode === "rich"}
-              zh={zh}
-            />
+            <div className={`artifact-html-stage${viewMode === "rich" ? "" : " artifact-html-stage--hidden"}`}>
+              <HtmlPreviewFrame
+                previewUrl={state.status === "html_url" ? state.previewUrl : undefined}
+                srcDocHtml={state.status === "html_srcdoc" ? state.html : undefined}
+                localBytes={state.status === "html_local" ? state.localBytes : undefined}
+                fileName={effectiveFileName}
+                active={viewMode === "rich"}
+                zh={zh}
+                describeRegionRef={htmlDescribeRegionRef}
+              />
+              {viewMode === "rich" && annotationTarget && (
+                <HtmlRegionOverlay
+                  selecting={htmlSelectingRegion}
+                  highlightedRegion={draftAnchor?.kind === "html-region" ? draftAnchor : highlightedHtmlRegion}
+                  pins={htmlPins}
+                  zh={zh}
+                  onCancelSelect={() => setHtmlSelectingRegion(false)}
+                  onRegionSelected={(anchor, rect) => {
+                    openDraftAnchor(anchor, rect);
+                    const describe = htmlDescribeRegionRef.current;
+                    if (describe) {
+                      void describe(anchor.x, anchor.y, anchor.w, anchor.h).then(quote => {
+                        if (!quote) return;
+                        setDraftAnchor(prev =>
+                          prev &&
+                          prev.kind === "html-region" &&
+                          prev.x === anchor.x &&
+                          prev.y === anchor.y &&
+                          prev.w === anchor.w &&
+                          prev.h === anchor.h
+                            ? { ...prev, quote }
+                            : prev,
+                        );
+                      });
+                    }
+                  }}
+                  onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
+                />
+              )}
+            </div>
             {viewMode === "raw" && (
               state.status === "html_url" && (htmlSourceState.status === "loading" || htmlSourceState.status === "idle") ? (
                 <div className="chat-file-preview-state" role="status">
@@ -1737,6 +2433,28 @@ export function ArtifactContentView({
                   fileName={effectiveFileName}
                   wordWrap={wordWrap}
                   matchedLines={findMatches}
+                  annotatedLines={annotatedLines}
+                  draftLines={draftLines}
+                  onSelectLine={
+                    annotationTarget
+                      ? (lineNum, lineText, rect) => {
+                          if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                            openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                            return;
+                          }
+                          if (!canWrite) return;
+                          openDraftAnchor(
+                            {
+                              kind: "lines",
+                              start: lineNum,
+                              end: lineNum,
+                              ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                            },
+                            rect,
+                          );
+                        }
+                      : undefined
+                  }
                 />
               )
             )}
@@ -1748,8 +2466,15 @@ export function ArtifactContentView({
               alt={effectiveFileName}
               zoom={imageZoom}
               checkerboard={checkerboard}
+              zh={zh}
+              selectingRegion={Boolean(annotationTarget && imageSelectingRegion)}
+              highlightedRegion={draftAnchor?.kind === "image-region" ? draftAnchor : highlightedImageRegion}
+              pins={annotationTarget ? imagePins : []}
               onZoomChange={setImageZoom}
               onNaturalSize={setImageNaturalSize}
+              onCancelSelect={() => setImageSelectingRegion(false)}
+              onRegionSelected={(anchor, rect) => openDraftAnchor(anchor, rect)}
+              onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
             />
           ) : (
             <CodeLinesTable
@@ -1758,6 +2483,27 @@ export function ArtifactContentView({
               fileName={effectiveFileName}
               wordWrap={wordWrap}
               matchedLines={findMatches}
+              annotatedLines={annotatedLines}
+              draftLines={draftLines}
+              onSelectLine={
+                canWrite && annotationTarget
+                  ? (lineNum, lineText, rect) => {
+                      if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                        openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                        return;
+                      }
+                      openDraftAnchor(
+                        {
+                          kind: "lines",
+                          start: lineNum,
+                          end: lineNum,
+                          ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                        },
+                        rect,
+                      );
+                    }
+                  : undefined
+              }
             />
           )
         ) : state.status === "image" ? (
@@ -1766,8 +2512,15 @@ export function ArtifactContentView({
             alt={effectiveFileName}
             zoom={imageZoom}
             checkerboard={checkerboard}
+            zh={zh}
+            selectingRegion={Boolean(annotationTarget && imageSelectingRegion)}
+            highlightedRegion={draftAnchor?.kind === "image-region" ? draftAnchor : highlightedImageRegion}
+            pins={annotationTarget ? imagePins : []}
             onZoomChange={setImageZoom}
             onNaturalSize={setImageNaturalSize}
+            onCancelSelect={() => setImageSelectingRegion(false)}
+            onRegionSelected={(anchor, rect) => openDraftAnchor(anchor, rect)}
+            onPinClick={(anchor, rect) => openInspectSpot(anchor, rect)}
           />
         ) : state.status === "pdf" ? (
           <Suspense
@@ -1778,7 +2531,17 @@ export function ArtifactContentView({
               </div>
             }
           >
-            <PdfArtifactView data={state.data} fileName={effectiveFileName} zh={zh} />
+            <PdfArtifactView
+              data={state.data}
+              fileName={effectiveFileName}
+              zh={zh}
+              canAnnotate={Boolean(canWrite && annotationTarget)}
+              pageStats={annotationTarget ? pdfPageStats : undefined}
+              quoteTargetsByPage={annotationTarget ? pdfQuoteTargetsByPage : undefined}
+              onAnnotatePage={(page, rect) => openDraftAnchor({ kind: "pdf-page", page }, rect)}
+              onInspectPage={(page, rect) => openInspectSpot({ kind: "pdf-page", page }, rect)}
+              onInspectQuote={(anchor, rect) => openInspectSpot(anchor, rect)}
+            />
           </Suspense>
         ) : state.status === "excel" ? (
           <Suspense
@@ -1796,25 +2559,154 @@ export function ArtifactContentView({
             <div className="artifact-audio-card">
               <FileTypeBadge fileName={effectiveFileName} contentType={effectiveContentType} />
               <div className="artifact-audio-name">{effectiveFileName}</div>
-              <audio controls src={state.blobUrl} className="artifact-audio-player" aria-label={effectiveFileName} />
+              <audio
+                ref={audioRef}
+                controls
+                src={state.blobUrl}
+                className="artifact-audio-player"
+                aria-label={effectiveFileName}
+                onLoadedMetadata={e => {
+                  if (pendingMediaSeekRef.current !== null) {
+                    e.currentTarget.currentTime = pendingMediaSeekRef.current;
+                    pendingMediaSeekRef.current = null;
+                  }
+                }}
+                onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
+                onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
+              />
+              {(showMediaAnnotateBtn || mediaTimestampChips.length > 0) && (
+                <div className="artifact-media-annotate-bar">
+                  {showMediaAnnotateBtn && (
+                    <button
+                      type="button"
+                      className="artifact-media-annotate-pill"
+                      data-testid="artifact-media-annotate-btn"
+                      onClick={handleAnnotateMediaTimestamp}
+                      title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+                    >
+                      <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
+                      <span>
+                        {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+                      </span>
+                    </button>
+                  )}
+                  {mediaTimestampChips.map(chip => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      className={`artifact-media-pin-chip artifact-media-pin-chip--${chip.variant}`}
+                      data-testid={`artifact-media-pin-${chip.variant}`}
+                      onClick={e => {
+                        executeAnchorJump(chip.anchor);
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openInspectSpot(chip.anchor, {
+                          left: r.left,
+                          top: r.top,
+                          right: r.right,
+                          bottom: r.bottom,
+                          width: r.width,
+                          height: r.height,
+                        });
+                      }}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         ) : state.status === "video" ? (
           <div className="artifact-media-stage artifact-media-stage--video">
             <video
+              ref={videoRef}
               controls
               playsInline
               src={state.srcUrl}
               className="artifact-video-player"
               aria-label={effectiveFileName}
+              onLoadedMetadata={e => {
+                if (pendingMediaSeekRef.current !== null) {
+                  e.currentTarget.currentTime = pendingMediaSeekRef.current;
+                  pendingMediaSeekRef.current = null;
+                }
+              }}
+              onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
+              onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
             />
+            {(showMediaAnnotateBtn || mediaTimestampChips.length > 0) && (
+              <div className="artifact-media-annotate-bar">
+                {showMediaAnnotateBtn && (
+                  <button
+                    type="button"
+                    className="artifact-media-annotate-pill"
+                    data-testid="artifact-media-annotate-btn"
+                    onClick={handleAnnotateMediaTimestamp}
+                    title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+                  >
+                    <Clock size={13} strokeWidth={1.9} aria-hidden="true" />
+                    <span>
+                      {zh ? `批注 ${formatMediaTimestamp(mediaCurrentSec)}` : `Comment @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+                    </span>
+                  </button>
+                )}
+                {mediaTimestampChips.map(chip => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    className={`artifact-media-pin-chip artifact-media-pin-chip--${chip.variant}`}
+                    data-testid={`artifact-media-pin-${chip.variant}`}
+                    onClick={e => {
+                      executeAnchorJump(chip.anchor);
+                      const r = e.currentTarget.getBoundingClientRect();
+                      openInspectSpot(chip.anchor, {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                        width: r.width,
+                        height: r.height,
+                      });
+                    }}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : state.status === "text" && effectiveKind === "markdown" && viewMode === "rich" ? (
           <MarkdownArtifactView text={state.text} onInAppNavigate={isDrawer ? onInAppNavigate : undefined} />
         ) : state.status === "text" && effectiveKind === "json" && viewMode === "rich" ? (
           <JsonTreeView text={state.text} zh={zh} />
         ) : state.status === "text" && effectiveKind === "diff" && viewMode === "rich" ? (
-          <DiffLinesTable lines={lines} fileName={effectiveFileName} wordWrap={wordWrap} />
+          <DiffLinesTable
+            lines={lines}
+            fileName={effectiveFileName}
+            wordWrap={wordWrap}
+            annotatedLines={annotatedLines}
+            draftLines={draftLines}
+            onSelectLine={
+              annotationTarget
+                ? (lineNum, lineText, rect) => {
+                    if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                      openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                      return;
+                    }
+                    if (!canWrite) return;
+                    openDraftAnchor(
+                      {
+                        kind: "lines",
+                        start: lineNum,
+                        end: lineNum,
+                        ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                      },
+                      rect,
+                    );
+                  }
+                : undefined
+            }
+          />
         ) : state.status === "text" && effectiveKind === "csv" && viewMode === "rich" && parsedCsv && parsedCsv.headers.length > 0 ? (
           <div className="chat-file-preview-table-wrap">
             <table className="chat-file-preview-table">
@@ -1828,8 +2720,47 @@ export function ArtifactContentView({
               </thead>
               <tbody>
                 {filteredCsvRows.map(row => (
-                  <tr key={row.rowNum}>
-                    <td className="chat-file-preview-table-rownum">{row.rowNum}</td>
+                  <tr key={row.rowNum} data-anchor-row={row.rowNum}>
+                    <td
+                      className={[
+                        "chat-file-preview-table-rownum",
+                        canWrite && annotationTarget ? "artifact-anchor-gutter-clickable" : "",
+                        draftRows.has(row.rowNum)
+                          ? "artifact-anchor-gutter--draft"
+                          : annotatedRows.has(row.rowNum)
+                            ? "artifact-anchor-gutter--annotated"
+                            : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={
+                        annotationTarget
+                          ? (e) => {
+                              const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                              const rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+                              if (annotatedRows.has(row.rowNum) || draftRows.has(row.rowNum)) {
+                                openInspectSpot({ kind: "csv-rows", start: row.rowNum, end: row.rowNum }, rect);
+                                return;
+                              }
+                              if (!canWrite) return;
+                              openDraftAnchor(
+                                {
+                                  kind: "csv-rows",
+                                  start: row.rowNum,
+                                  end: row.rowNum,
+                                  ...(row.cells.join(" | ").trim()
+                                    ? { quote: row.cells.join(" | ").trim().slice(0, 200) }
+                                    : {}),
+                                },
+                                rect,
+                              );
+                            }
+                          : undefined
+                      }
+                      title={canWrite && annotationTarget ? (zh ? `点击批注第 ${row.rowNum} 行` : `Annotate row ${row.rowNum}`) : undefined}
+                    >
+                      {row.rowNum}
+                    </td>
                     {row.cells.map((cell, colIdx) => (
                       <td key={colIdx}>{cell}</td>
                     ))}
@@ -1852,9 +2783,88 @@ export function ArtifactContentView({
             fileName={effectiveFileName}
             wordWrap={wordWrap}
             matchedLines={findMatches}
+            annotatedLines={annotatedLines}
+            draftLines={draftLines}
+            onSelectLine={
+              annotationTarget
+                ? (lineNum, lineText, rect) => {
+                    if (rect && (annotatedLines.has(lineNum) || draftLines.has(lineNum))) {
+                      openInspectSpot({ kind: "lines", start: lineNum, end: lineNum }, rect);
+                      return;
+                    }
+                    if (!canWrite) return;
+                    openDraftAnchor(
+                      {
+                        kind: "lines",
+                        start: lineNum,
+                        end: lineNum,
+                        ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                      },
+                      rect,
+                    );
+                  }
+                : undefined
+            }
           />
         )}
       </div>
+      {selectionPill &&
+        !draftAnchor &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <button
+            type="button"
+            className="artifact-selection-annotate-pill"
+            data-testid="artifact-selection-annotate-pill"
+            style={{
+              left: `${Math.max(12, Math.min(window.innerWidth - 110, selectionPill.rect.left + selectionPill.rect.width / 2 - 44))}px`,
+              top: `${Math.max(12, selectionPill.rect.top >= 48 ? selectionPill.rect.top - 38 : selectionPill.rect.bottom + 8)}px`,
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const target = selectionPill;
+              window.getSelection()?.removeAllRanges();
+              openDraftAnchor(target.anchor, target.rect);
+            }}
+          >
+            <MessageSquarePlus size={13} strokeWidth={2} aria-hidden="true" />
+            <span>{zh ? "批注" : "Annotate"}</span>
+          </button>,
+          document.body,
+        )}
+      {annotationTarget && (
+          <AttachmentAnnotationsPanel
+          key={`${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`}
+          conversationId={annotationTarget.conversationId}
+          messageId={annotationTarget.messageId}
+          threadRootMessageId={annotationTarget.threadRootMessageId}
+          attachmentUrl={annotationTarget.attachmentUrl}
+          canWrite={canWrite}
+          zh={zh}
+          expanded={annotationsOpen}
+          draftAnchor={draftAnchor}
+          draftAnchorRect={draftAnchorRect}
+          inspectTarget={inspectTarget}
+          boundaryRef={shellRef}
+          headingOrder={markdownHeadingOrder}
+          queuedDrafts={queuedDrafts}
+          onQueueDraft={handleQueueDraft}
+          onUpdateQueuedDraft={handleUpdateQueuedDraft}
+          onRemoveQueuedDraft={handleRemoveQueuedDraft}
+          onClearQueuedDrafts={handleClearQueuedDrafts}
+          onCountChange={setAnnotationCount}
+          onPostedAnchorsChange={setPostedAnchors}
+          onPostedEntriesChange={setPostedEntries}
+          onClearDraftAnchor={() => {
+            setDraftAnchor(null);
+            setDraftAnchorRect(null);
+          }}
+          onCloseInspect={() => setInspectTarget(null)}
+          onAddNoteAtAnchor={(anchor, rect) => openDraftAnchor(anchor, rect)}
+          onJumpToAnchor={executeAnchorJump}
+          onOpenHostThread={artifactWorkspace ? artifactWorkspace.openHostThread : undefined}
+        />
+      )}
     </div>
   );
 }
@@ -1865,12 +2875,18 @@ function CodeLinesTable({
   fileName,
   wordWrap,
   matchedLines,
+  annotatedLines,
+  draftLines,
+  onSelectLine,
 }: {
   lines: string[];
   lang: string;
   fileName: string;
   wordWrap: boolean;
   matchedLines: ReadonlySet<number>;
+  annotatedLines?: ReadonlySet<number>;
+  draftLines?: ReadonlySet<number>;
+  onSelectLine?(lineNum: number, lineText: string, rect: AnchorScreenRect | null): void;
 }) {
   return (
     <div className="chat-file-preview-code-wrap">
@@ -1880,12 +2896,42 @@ function CodeLinesTable({
       >
         <tbody>
           {lines.map((line, idx) => {
+            const lineNum = idx + 1;
             const isMatch = matchedLines.has(idx);
             const tokens = highlightCodeLine(line, lang);
             return (
-              <tr key={idx} className={isMatch ? "artifact-code-row--match" : undefined}>
-                <td className="chat-file-preview-code-ln" aria-hidden="true">
-                  {idx + 1}
+              <tr key={idx} data-anchor-line={lineNum} className={isMatch ? "artifact-code-row--match" : undefined}>
+                <td
+                  className={[
+                    "chat-file-preview-code-ln",
+                    onSelectLine ? "artifact-anchor-gutter-clickable" : "",
+                    draftLines?.has(lineNum)
+                      ? "artifact-anchor-gutter--draft"
+                      : annotatedLines?.has(lineNum)
+                        ? "artifact-anchor-gutter--annotated"
+                        : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  aria-hidden={!onSelectLine}
+                  onClick={
+                    onSelectLine
+                      ? (e) => {
+                          const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                          onSelectLine(lineNum, line, {
+                            left: r.left,
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                            width: r.width,
+                            height: r.height,
+                          });
+                        }
+                      : undefined
+                  }
+                  title={onSelectLine ? `L${lineNum}` : undefined}
+                >
+                  {lineNum}
                 </td>
                 <td className="chat-file-preview-code-line">
                   <code>
@@ -1913,10 +2959,16 @@ function DiffLinesTable({
   lines,
   fileName,
   wordWrap,
+  annotatedLines,
+  draftLines,
+  onSelectLine,
 }: {
   lines: string[];
   fileName: string;
   wordWrap: boolean;
+  annotatedLines?: ReadonlySet<number>;
+  draftLines?: ReadonlySet<number>;
+  onSelectLine?(lineNum: number, lineText: string, rect: AnchorScreenRect | null): void;
 }) {
   return (
     <div className="chat-file-preview-code-wrap">
@@ -1926,11 +2978,49 @@ function DiffLinesTable({
       >
         <tbody>
           {lines.map((line, idx) => {
+            const lineNum = idx + 1;
             const kind = classifyDiffLine(line);
+            const hasDraft = Boolean(draftLines?.has(lineNum));
+            const hasPosted = Boolean(annotatedLines?.has(lineNum));
             return (
-              <tr key={idx} className={`artifact-diff-row artifact-diff-row--${kind}`}>
-                <td className="chat-file-preview-code-ln" aria-hidden="true">
-                  {idx + 1}
+              <tr
+                key={idx}
+                data-anchor-line={lineNum}
+                className={[
+                  "artifact-diff-row",
+                  `artifact-diff-row--${kind}`,
+                  hasDraft ? "artifact-code-row--draft" : hasPosted ? "artifact-code-row--annotated" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                <td
+                  className={[
+                    "chat-file-preview-code-ln",
+                    onSelectLine ? "artifact-anchor-gutter-clickable" : "",
+                    hasDraft ? "artifact-anchor-gutter--draft" : hasPosted ? "artifact-anchor-gutter--annotated" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  aria-hidden={!onSelectLine}
+                  onClick={
+                    onSelectLine
+                      ? (e) => {
+                          const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                          onSelectLine(lineNum, line, {
+                            left: r.left,
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                            width: r.width,
+                            height: r.height,
+                          });
+                        }
+                      : undefined
+                  }
+                  title={onSelectLine ? `L${lineNum}` : undefined}
+                >
+                  {lineNum}
                 </td>
                 <td className="chat-file-preview-code-line">
                   <code>{line || " "}</code>

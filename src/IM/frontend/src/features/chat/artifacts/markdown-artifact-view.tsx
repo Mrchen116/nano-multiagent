@@ -9,7 +9,17 @@ import { DesktopMailLink } from "../components/desktop-mail-link";
 import { remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { classifyChatLink } from "../components/message-content-policy";
+import { slugifyMarkdownHeading } from "./attachment-annotations";
 import { highlightCodeLine } from "./code-highlight";
+
+function plainNodeText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainNodeText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return plainNodeText(node.props.children);
+  }
+  return "";
+}
 
 interface MathSegment {
   kind: "md" | "display-math";
@@ -161,8 +171,26 @@ function HighlightedMarkdownCode({
   );
 }
 
+function buildHeadingIdsByTitle(markdown: string): Map<string, string[]> {
+  const counts = new Map<string, number>();
+  const byTitle = new Map<string, string[]>();
+  for (const line of markdown.split(/\r?\n/)) {
+    const m = /^#{1,4}\s+(.+?)\s*#*$/.exec(line.trim());
+    if (!m) continue;
+    const title = m[1]!.trim();
+    const base = slugifyMarkdownHeading(title);
+    const seen = counts.get(base) ?? 0;
+    counts.set(base, seen + 1);
+    const id = seen === 0 ? base : `${base}-${seen + 1}`;
+    const list = byTitle.get(title) ?? [];
+    list.push(id);
+    byTitle.set(title, list);
+  }
+  return byTitle;
+}
+
 /** Rich Markdown renderer for the Artifact Panel with GFM tables, syntax-highlighted code, and safe KaTeX math. */
-export function MarkdownArtifactView({
+export const MarkdownArtifactView = React.memo(function MarkdownArtifactView({
   text,
   onInAppNavigate,
 }: {
@@ -170,9 +198,41 @@ export function MarkdownArtifactView({
   onInAppNavigate?(): void;
 }) {
   const segments = useMemo(() => splitDisplayMath(text), [text]);
+  const headingIdsByTitle = useMemo(() => buildHeadingIdsByTitle(text), [text]);
 
-  const components = useMemo<Components>(
-    () => ({
+  const components = useMemo<Components>(() => {
+    const usedPerTitle = new Map<string, number>();
+    function makeHeadingProps(children: React.ReactNode) {
+      const title = plainNodeText(children).trim();
+      const candidates = headingIdsByTitle.get(title);
+      let id: string;
+      if (candidates && candidates.length > 0) {
+        const idx = usedPerTitle.get(title) ?? 0;
+        id = candidates[Math.min(idx, candidates.length - 1)]!;
+        usedPerTitle.set(title, idx + 1);
+      } else {
+        id = slugifyMarkdownHeading(title);
+      }
+      return {
+        id,
+        "data-anchor-heading-id": id,
+        "data-anchor-heading-title": title || id,
+      };
+    }
+
+    return {
+      h1({ children, ...props }) {
+        return <h1 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h1>;
+      },
+      h2({ children, ...props }) {
+        return <h2 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h2>;
+      },
+      h3({ children, ...props }) {
+        return <h3 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h3>;
+      },
+      h4({ children, ...props }) {
+        return <h4 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h4>;
+      },
       a({ href, children, ...props }) {
         const disposition = classifyChatLink(href ?? "", window.location.href, getDesktopImOrigin());
         if (disposition === "unsupported") {
@@ -247,13 +307,12 @@ export function MarkdownArtifactView({
         }
         return <HighlightedMarkdownCode className={className}>{children}</HighlightedMarkdownCode>;
       },
-    }),
-    [onInAppNavigate],
-  );
+    };
+  }, [headingIdsByTitle, onInAppNavigate]);
 
   return (
     <div className="chat-file-preview-prose-scroll">
-      <article className="im-md chat-file-preview-prose artifact-md-prose">
+      <article className="im-md chat-file-preview-prose artifact-md-prose" data-anchor-md-root="true">
         {segments.map((seg, idx) =>
           seg.kind === "display-math" ? (
             (() => {
@@ -285,4 +344,4 @@ export function MarkdownArtifactView({
       </article>
     </div>
   );
-}
+});

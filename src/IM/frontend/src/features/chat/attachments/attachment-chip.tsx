@@ -30,6 +30,10 @@ import type { Attachment } from "../chat-types";
 
 export interface AttachmentChipProps {
   attachment: Attachment;
+  /** Host IM message id, enabling attachment-anchored Thread annotations inside the Artifact Panel. */
+  messageId?: string;
+  /** Optional Thread root id when the attachment lives on a Thread reply. */
+  threadRootMessageId?: string;
   /** When provided, renders a remove (×) button — used in the composer.
    *  Omitted in MessageBubble where the chip is read-only. */
   onRemove?(): void;
@@ -109,7 +113,7 @@ export function FileTypeBadge({ fileName, contentType }: { fileName: string; con
   );
 }
 
-export function AttachmentChip({ attachment, onRemove, removeDisabled = false }: AttachmentChipProps) {
+export function AttachmentChip({ attachment, messageId, threadRootMessageId, onRemove, removeDisabled = false }: AttachmentChipProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const artifactWorkspace = useOptionalArtifactWorkspace();
@@ -118,7 +122,7 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
   if (isRasterImageMime(attachment.content_type)) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--image">
-        <MessageImage src={attachment.url} alt={name} />
+        <MessageImage src={attachment.url} alt={name} messageId={messageId} />
         {onRemove && (
           <button
             type="button"
@@ -136,7 +140,7 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
   if (!onRemove && isVideoAttachment(name, attachment.content_type)) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--video">
-        <MessageVideo attachment={attachment} name={name} />
+        <MessageVideo attachment={attachment} name={name} messageId={messageId} threadRootMessageId={threadRootMessageId} />
       </div>
     );
   }
@@ -147,7 +151,15 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
 
   const desktopUrl = !onRemove && isDesktopClient() ? protectedResourceUrl(attachment.url) : null;
   if (desktopUrl) {
-    return <DesktopFileCard url={desktopUrl} name={name} attachment={attachment} />;
+    return (
+      <DesktopFileCard
+        url={desktopUrl}
+        name={name}
+        attachment={attachment}
+        messageId={messageId}
+        threadRootMessageId={threadRootMessageId}
+      />
+    );
   }
   if (canOpenInWorkspace || previewKind) {
     return (
@@ -165,6 +177,8 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
                 fileName: name,
                 contentType: attachment.content_type ?? null,
                 conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+                ...(messageId ? { messageId } : {}),
+                ...(threadRootMessageId ? { threadRootMessageId } : {}),
               });
             } else {
               setPreviewOpen(true);
@@ -239,7 +253,19 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
   );
 }
 
-function DesktopFileCard({ url, name, attachment }: { url: string; name: string; attachment: Attachment }) {
+function DesktopFileCard({
+  url,
+  name,
+  attachment,
+  messageId,
+  threadRootMessageId,
+}: {
+  url: string;
+  name: string;
+  attachment: Attachment;
+  messageId?: string;
+  threadRootMessageId?: string;
+}) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const owner = useAuthStore(s => s.accessToken ? s.user?.id : undefined);
@@ -274,6 +300,8 @@ function DesktopFileCard({ url, name, attachment }: { url: string; name: string;
         fileName: name,
         contentType: attachment.content_type ?? null,
         conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+        ...(messageId ? { messageId } : {}),
+        ...(threadRootMessageId ? { threadRootMessageId } : {}),
       });
     } else {
       setPreview(true);

@@ -69,6 +69,8 @@ export interface RelayInput {
     content: string;
     sticker?: import('./default-emojis.js').MessageSticker | null;
     reply_to?: import('./chat.js').RelayReply;
+    attachment_annotation?: import('./chat.js').AttachmentAnnotationRef;
+    attachment_annotations?: import('./chat.js').AttachmentAnnotationBatchItem[];
     interactive?: import('./interactive.js').MessageInteractive;
     interaction_reply?: import('./interactive.js').InteractionSnapshot | null;
     sender_user_id: string;

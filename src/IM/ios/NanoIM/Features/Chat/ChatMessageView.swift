@@ -176,6 +176,8 @@ struct ChatMessageView: View {
     var openActivity: (() -> Void)?
     var openCard: (() -> Void)?
     var onLongPressMention: (() -> Void)?
+    var onQuoteSelection: ((String) -> Void)?
+    var onOpenThreadFromSelection: (() -> Void)?
     var contextMenuActions: (() -> AnyView)?
     var optimisticLeadingStatus: AnyView?
     var optimisticPhotos: OptimisticPhotoPresentation?
@@ -225,7 +227,7 @@ struct ChatMessageView: View {
                     senderAvatar
                     senderIdentity
                 }
-                if let contextMenuActions {
+                if let contextMenuActions, !usesNativeTextSelectionMenu {
                     messageContent.contextMenu { contextMenuActions() }
                 } else {
                     messageContent
@@ -343,8 +345,24 @@ struct ChatMessageView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(message.pa_agent_id != nil ? senderName + L("，由 PA 代发", ", sent by PA") : senderName + (message.delegation?["label"].stringValue.map { ", " + $0 } ?? ""))
     }
+    private var usesNativeTextSelectionMenu: Bool {
+        guard onQuoteSelection != nil else { return false }
+        let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let isHumanPlain = message.sender_type == "user" && message.pa_agent_id == nil
+        if isHumanPlain, message.attachments.isEmpty {
+            let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
+            let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
+            let displayContent = ChatText.display(visibleContent, participants: participants)
+            if visibleContent.isEmpty || DefaultEmojiCatalog.shared.isStandaloneInlineEmojiMessage(displayContent) {
+                return false
+            }
+        }
+        return true
+    }
+
     @ViewBuilder private var bubbleMessageContent: some View {
-        if let contextMenuActions {
+        if let contextMenuActions, !usesNativeTextSelectionMenu {
             messageContent.contextMenu { contextMenuActions() }
         } else {
             messageContent
@@ -372,6 +390,29 @@ struct ChatMessageView: View {
                 if let name = notice["source_agent_display_name"].stringValue { Text(name).font(.caption).foregroundStyle(.secondary) }
                 if let targets = notice["updated_targets"].arrayValue { Text(targets.compactMap(\.stringValue).joined(separator: ", ")).font(.caption) }
             }
+            if let batchAnnotations = message.attachment_annotations, !batchAnnotations.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(batchAnnotations.enumerated()), id: \.offset) { idx, item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("re: \(item.file_name)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tint)
+                            if let quote = item.anchor?["quote"].stringValue, !quote.isEmpty {
+                                Text("“\(quote)”")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Text(item.comment)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                        }
+                        if idx < batchAnnotations.count - 1 {
+                            Divider()
+                        }
+                    }
+                }
+            }
             if !message.content.isEmpty {
                 let extractedRefs = MessageReferenceParser.extract(from: message.content, origin: client.baseURL)
                 let visibleContent = MessageReferenceParser.splitFoldedContent(message.content, foldedLines: extractedRefs.foldedLines)
@@ -385,8 +426,16 @@ struct ChatMessageView: View {
                             .equatable()
                     } else {
                         // Scroll and receipt updates can leave the rendered message body identical.
-                        MarkdownView(text: displayContent, client: client, fillsWidth: intelligentUI, enableInlineEmojis: isHumanPlain)
+                        MarkdownView(
+                            text: displayContent,
+                            client: client,
+                            fillsWidth: intelligentUI,
+                            enablesNativeSelectionMenu: onQuoteSelection != nil,
+                            enableInlineEmojis: isHumanPlain
+                        )
                             .equatable()
+                            .environment(\.markdownQuoteSelection, onQuoteSelection)
+                            .environment(\.markdownOpenThread, onOpenThreadFromSelection)
                     }
                 }
                 if !extractedRefs.references.isEmpty {
@@ -494,11 +543,13 @@ struct ChatMessageView: View {
     }
     private var hasMetadata: Bool {
         if suppressDeliveryMetadata { return false }
-        return message.delivery_status == "running" || (message.delivery_status == "failed" && receipts.isEmpty)
+        return (usesNativeTextSelectionMenu && contextMenuActions != nil)
+            || message.delivery_status == "running"
+            || (message.delivery_status == "failed" && receipts.isEmpty)
             || (message.sender_type == "agent" && (message.token_usage != nil || message.elapsed_ms != nil))
     }
     private var metadata: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
             if mine { Spacer(minLength: 0) }
             if message.delivery_status == "failed" { Label(mine ? L("发送失败", "Send failed") : L("失败", "Failed"), systemImage: "exclamationmark.circle").foregroundStyle(.red) }
             else if message.delivery_status == "running" { Text(L("进行中", "Running")) }
@@ -509,6 +560,19 @@ struct ChatMessageView: View {
                 else if message.delivery_status == "running", let start = nanoDate(message.created_at) {
                     Text(start, style: .timer).monospacedDigit().accessibilityLabel(L("本轮耗时", "Turn duration"))
                 }
+            }
+            if usesNativeTextSelectionMenu, let contextMenuActions {
+                Menu {
+                    contextMenuActions()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(NanoTheme.muted)
+                        .frame(minWidth: 28, minHeight: 22)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(L("更多操作", "More actions"))
+                .accessibilityIdentifier("chat.message.more.\(message.id)")
             }
         }.font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 4)
     }

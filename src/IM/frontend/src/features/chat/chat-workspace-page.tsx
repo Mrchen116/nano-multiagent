@@ -1729,6 +1729,8 @@ export function ChatWorkspacePage() {
             created_at: chatEvent.created_at,
             permission_requests: [],
             ...(chatEvent.reply_to ? { reply_to: chatEvent.reply_to } : {}),
+            ...(chatEvent.attachment_annotation ? { attachment_annotation: chatEvent.attachment_annotation } : {}),
+            ...(chatEvent.attachment_annotations?.length ? { attachment_annotations: chatEvent.attachment_annotations } : {}),
             ...(chatEvent.thread_root_message_id ? { thread_root_message_id: chatEvent.thread_root_message_id } : {}),
             client_idempotency_key: chatEvent.client_idempotency_key,
           };
@@ -1772,8 +1774,12 @@ export function ChatWorkspacePage() {
           if (payload.conversation_id === conversationIdRef.current) {
             const messages = { queryKey: ["chat", "messages", conversationIdRef.current] };
             // A main-timeline message.sent can carry only an ID. It must preempt a slow prior page.
-            if (typeof threadRoot === "string") refreshChatQueries(queryClient, messages);
-            else void queryClient.invalidateQueries(messages);
+            if (typeof threadRoot === "string") {
+              refreshChatQueries(queryClient, messages);
+              void queryClient.invalidateQueries({ queryKey: ["chat", "attachment-annotations", conversationIdRef.current] });
+            } else {
+              void queryClient.invalidateQueries(messages);
+            }
           }
           scheduleChatList(queryClient, typeof threadRoot === "string");
         }
@@ -1863,14 +1869,15 @@ export function ChatWorkspacePage() {
   }, [selfUserId, messagesQuery.data]);
 
   const sendMutation = useMutation({
-    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
+    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; replyQuotedText?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
       createMessage({
         conversationId: payload.conversationId,
         content: payload.text,
         attachments: payload.attachments,
         interactionReply: payload.interactionReply,
         idempotencyKey: payload.idempotencyKey,
-        replyToMessageId: payload.replyToMessageId
+        replyToMessageId: payload.replyToMessageId,
+        replyQuotedText: payload.replyQuotedText,
       }),
     onSuccess: acceptCreatedMessage,
     onError: (err, payload) => {
@@ -2339,6 +2346,7 @@ export function ChatWorkspacePage() {
     <AvatarIdentities actors={workspaceActors} source="members">
     <ArtifactWorkspaceProvider
       conversationId={displayConversation?.id ?? null}
+      conversationSupportsAnnotations={Boolean(displayConversation && !displayConversation.external_source)}
       inventory={conversationArtifacts}
       onPanelOpen={handleArtifactPanelOpen}
     >
@@ -2593,10 +2601,10 @@ export function ChatWorkspacePage() {
             } : undefined}
             nodeId={headerAgentContext.nodeId}
             nodeUpdate={headerAgentContext.nodeUpdate}
-            onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId) => sendMutation.mutateAsync({
+            onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId, replyQuotedText) => sendMutation.mutateAsync({
               conversationId: displayConversation.id,
               text,
-              attachments, interactionReply, idempotencyKey, replyToMessageId
+              attachments, interactionReply, idempotencyKey, replyToMessageId, replyQuotedText
             })}
             useDirectOutbox
             onRecovered={acceptCreatedMessage}

@@ -89,6 +89,7 @@ export function extractConversationArtifacts(
             contentType: att.content_type ?? null,
             conversationId: options.conversationId,
             messageId: msg.id,
+            ...(msg.thread_root_message_id ? { threadRootMessageId: msg.thread_root_message_id } : {}),
           },
           name,
           att.content_type,

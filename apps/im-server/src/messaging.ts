@@ -28,8 +28,28 @@ import {
 import { matchesExternalChannel } from './channels.js';
 import { conversationName } from './conversation-name.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
-import { findSticker, formatStickerPreview, type MessageSticker } from '@nano/product-contracts';
-import { chatTaskCards, interactiveResponse, modelInteractiveContent, type AgentPublication, type ChatPublicationReceipt, type TaskCardRef } from '@nano/product-contracts';
+import {
+  MAX_ANNOTATION_COMMENT_LENGTH,
+  MAX_ANNOTATION_JSON_BYTES,
+  MAX_ANNOTATION_QUOTE_LENGTH,
+  MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE,
+  MAX_REPLY_QUOTED_TEXT_LENGTH,
+  chatTaskCards,
+  findSticker,
+  formatStickerPreview,
+  interactiveResponse,
+  modelInteractiveContent,
+  normalizeAttachmentUrlPath,
+  type AgentPublication,
+  type AttachmentAnnotationAnchor,
+  type AttachmentAnnotationBatchItem,
+  type AttachmentAnnotationBatchItemInput,
+  type AttachmentAnnotationInput,
+  type AttachmentAnnotationRef,
+  type ChatPublicationReceipt,
+  type MessageSticker,
+  type TaskCardRef,
+} from '@nano/product-contracts';
 import { MAX_MESSAGE_ATTACHMENTS, messageInput, messageMetadata, sendPrincipal, type MessageInput, type SendPrincipal, type SendMessageCommand } from './message-input.js';
 import { MessageRecords, type MessageMetadata, type MessageEventFrame, type MessageRelayRecord } from './message-records.js';
 import type { ChatAttachment, ChatMessage } from '@nano/product-contracts';
@@ -771,16 +791,180 @@ export class Messaging {
    * Raises:
    *   Error: The target is absent, belongs to another chat, or cannot be replied to.
    */
-  replyReference(conversationId:string,messageId?:string):ChatMessage['reply_to'] {
-    if(messageId===undefined)return;
+  replyReference(conversationId:string,messageId?:string,quotedText?:string):ChatMessage['reply_to'] {
+    const trimmedQuote = typeof quotedText === 'string' ? quotedText.trim() : '';
+    if(messageId===undefined) {
+      if (trimmedQuote) fail(422, 'reply_quoted_text requires reply_to_message_id');
+      return;
+    }
     if(typeof messageId!=='string'||!messageId)fail(422,'invalid reply target');
+    if (trimmedQuote.length > MAX_REPLY_QUOTED_TEXT_LENGTH) fail(422, 'reply_quoted_text is too long');
     const original=this.records.find(messageId);
     if(!original||original.conversation_id!==conversationId)fail(404,'reply target not found');
     if(!['user','agent'].includes(original.sender_type)||!['completed','sent','pending'].includes(original.delivery_status))fail(422,'reply target is not available');
     const source=this.message(original.id);
-    return {message_id:source.id,sender:source.sender,content:source.content,attachments:source.attachments,
+    return {message_id:source.id,sender:source.sender,content:source.content,
+      ...(trimmedQuote ? {quoted_text:trimmedQuote} : {}),
+      attachments:source.attachments,
       ...(source.sticker ? {sticker:source.sticker} : {}),
       ...(source.interactive ? {interactive:modelInteractiveContent(source.interactive)} : {})};
+  }
+
+  private normalizeAnnotationAnchor(raw: AttachmentAnnotationAnchor): AttachmentAnnotationAnchor {
+    const cleanQuote = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      if (!trimmed) return undefined;
+      return trimmed.length > MAX_ANNOTATION_QUOTE_LENGTH ? trimmed.slice(0, MAX_ANNOTATION_QUOTE_LENGTH) : trimmed;
+    };
+    switch (raw.kind) {
+      case 'lines':
+      case 'csv-rows': {
+        if (
+          !Number.isInteger(raw.start) ||
+          !Number.isInteger(raw.end) ||
+          raw.start < 1 ||
+          raw.end < raw.start ||
+          raw.end > 1_000_000 ||
+          raw.end - raw.start > 10_000
+        ) {
+          fail(422, `invalid ${raw.kind} anchor range`);
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: raw.kind, start: raw.start, end: raw.end, ...(quote ? { quote } : {}) };
+      }
+      case 'md-section': {
+        const heading_id = raw.heading_id.trim();
+        const heading_title = raw.heading_title.trim();
+        if (!heading_id || !heading_title || heading_id.length > 200 || heading_title.length > 200) {
+          fail(422, 'invalid md-section anchor');
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'md-section', heading_id, heading_title, ...(quote ? { quote } : {}) };
+      }
+      case 'html-region': {
+        const nums = [raw.x, raw.y, raw.w, raw.h, raw.viewport_width, raw.viewport_height];
+        if (!nums.every(n => typeof n === 'number' && Number.isFinite(n)) || raw.x < 0 || raw.y < 0 || raw.w <= 0 || raw.h <= 0 || raw.viewport_width <= 0 || raw.viewport_height <= 0) {
+          fail(422, 'invalid html-region anchor');
+        }
+        const clamp = (n: number) => Math.min(100_000, Math.round(n));
+        const quote = cleanQuote(raw.quote);
+        return {
+          kind: 'html-region',
+          x: clamp(raw.x),
+          y: clamp(raw.y),
+          w: Math.max(1, clamp(raw.w)),
+          h: Math.max(1, clamp(raw.h)),
+          viewport_width: Math.max(1, clamp(raw.viewport_width)),
+          viewport_height: Math.max(1, clamp(raw.viewport_height)),
+          ...(quote ? { quote } : {}),
+        };
+      }
+      case 'image-region': {
+        const nums = [raw.x, raw.y, raw.w, raw.h];
+        if (!nums.every(n => typeof n === 'number' && Number.isFinite(n)) || raw.x < 0 || raw.x > 1 || raw.y < 0 || raw.y > 1 || raw.w < 0 || raw.w > 1 || raw.h < 0 || raw.h > 1) {
+          fail(422, 'invalid image-region anchor');
+        }
+        const round4 = (n: number) => Math.max(0, Math.min(1, Math.round(n * 10_000) / 10_000));
+        const x = round4(raw.x);
+        const y = round4(raw.y);
+        const w = round4(Math.min(raw.w, 1 - x));
+        const h = round4(Math.min(raw.h, 1 - y));
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'image-region', x, y, w, h, ...(quote ? { quote } : {}) };
+      }
+      case 'pdf-page': {
+        if (!Number.isInteger(raw.page) || raw.page < 1 || raw.page > 100_000) {
+          fail(422, 'invalid pdf-page anchor');
+        }
+        const quote = cleanQuote(raw.quote);
+        return { kind: 'pdf-page', page: raw.page, ...(quote ? { quote } : {}) };
+      }
+      case 'media-timestamp': {
+        if (typeof raw.time_sec !== 'number' || !Number.isFinite(raw.time_sec) || raw.time_sec < 0 || raw.time_sec > 864_000) {
+          fail(422, 'invalid media-timestamp anchor');
+        }
+        return { kind: 'media-timestamp', time_sec: Math.round(raw.time_sec * 1000) / 1000 };
+      }
+    }
+  }
+
+  /** Validate and freeze an attachment annotation against its authoritative host message attachment. */
+  attachmentAnnotationReference(
+    conversationId: string,
+    input: AttachmentAnnotationInput | undefined,
+    threadRoot: string | undefined,
+  ): AttachmentAnnotationRef | undefined {
+    if (input === undefined) return undefined;
+    const chat = one(this.db, 'SELECT external_source FROM conversations WHERE id=?', conversationId);
+    if (chat?.external_source) fail(422, 'attachment annotations are not available in external chats');
+    const host = this.records.find(input.attachment_message_id);
+    if (!host || host.conversation_id !== conversationId) fail(404, 'attachment message not found');
+    if (!['user', 'agent'].includes(host.sender_type) || !['completed', 'sent', 'pending'].includes(host.delivery_status)) {
+      fail(422, 'attachment message is not available');
+    }
+    const hostRoot = host.thread_root_id ?? host.id;
+    if (!threadRoot || threadRoot !== hostRoot) {
+      fail(422, 'attachment annotation must target the attachment message thread');
+    }
+    const hostAttachments = JSON.parse(host.attachments_json ?? '[]') as ChatAttachment[];
+    const targetPath = normalizeAttachmentUrlPath(input.attachment_url);
+    const matched = hostAttachments.find(att => typeof att.url === 'string' && normalizeAttachmentUrlPath(att.url) === targetPath);
+    if (!matched || typeof matched.url !== 'string') fail(422, 'attachment not found on target message');
+    const anchor = input.anchor ? this.normalizeAnnotationAnchor(input.anchor) : undefined;
+    const frozen: AttachmentAnnotationRef = {
+      attachment_message_id: host.id,
+      attachment_url: matched.url,
+      file_name: (matched.file_name ?? '').trim() || targetPath.split('/').pop() || 'file',
+      ...(matched.content_type ? { content_type: matched.content_type } : {}),
+      ...(anchor ? { anchor } : {}),
+    };
+    if (Buffer.byteLength(JSON.stringify(frozen), 'utf8') > MAX_ANNOTATION_JSON_BYTES) {
+      fail(422, 'attachment annotation payload exceeds maximum size');
+    }
+    return frozen;
+  }
+
+  /** Validate and freeze a batched multi-annotation review array on one thread reply. */
+  attachmentAnnotationBatchReferences(
+    conversationId: string,
+    inputs: readonly AttachmentAnnotationBatchItemInput[] | undefined,
+    threadRoot: string | undefined,
+  ): AttachmentAnnotationBatchItem[] | undefined {
+    if (inputs === undefined) return undefined;
+    if (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE) {
+      fail(422, 'invalid attachment_annotations count');
+    }
+    const items: AttachmentAnnotationBatchItem[] = [];
+    for (const entry of inputs) {
+      const comment = typeof entry.comment === 'string' ? entry.comment.trim() : '';
+      if (!comment || comment.length > MAX_ANNOTATION_COMMENT_LENGTH) {
+        fail(422, 'invalid attachment annotation comment');
+      }
+      const ref = this.attachmentAnnotationReference(conversationId, entry, threadRoot)!;
+      items.push({ ...ref, comment });
+    }
+    return items;
+  }
+
+  private attachmentAnnotationHostAgentIds(message: Row): string[] {
+    const raw =
+      message.attachment_annotations ??
+      message.attachment_annotation ??
+      (message.attachment_annotation_json ? JSON.parse(message.attachment_annotation_json) : null);
+    const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    const agentIds = new Set<string>();
+    for (const ann of items) {
+      if (!ann || typeof ann.attachment_message_id !== 'string') continue;
+      const host = one(
+        this.db,
+        "SELECT u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=? AND m.conversation_id=?",
+        ann.attachment_message_id,
+        message.conversation_id,
+      );
+      if (host?.username?.startsWith('agent:')) agentIds.add(host.username.slice(6));
+    }
+    return [...agentIds];
   }
 
   private publicationAttachments(principal: Row, id: string, attachments: AgentPublication['attachments'], agentId: string) {
@@ -943,7 +1127,9 @@ export class Messaging {
     if (b.interaction_contexts !== undefined && c.type !== 'direct') fail(422, 'Private interaction background is only supported in direct chats');
     if (c.type === 'group' && b.interaction_reply && !b.interaction_reply.action_id && !b.interaction_reply.event)
       fail(422, 'Group interaction state requires an explicit card action');
-    if (b.interaction_reply !== undefined && b.reply_to_message_id !== undefined) fail(422, 'Send quoted replies separately from card actions');
+    if (b.interaction_reply !== undefined && (b.reply_to_message_id !== undefined || Boolean(b.reply_quoted_text?.trim()))) fail(422, 'Send quoted replies separately from card actions');
+    if (b.interaction_reply !== undefined && (b.attachment_annotation !== undefined || b.attachment_annotations !== undefined)) fail(422, 'Send attachment annotations separately from card actions');
+    if (b.attachment_annotation !== undefined && b.attachment_annotations !== undefined) fail(422, 'Provide either attachment_annotation or attachment_annotations, not both');
     if (b.interaction_reply !== undefined) return this.sendInteraction(p, id, b, key);
     if (b.interactive !== undefined && (p.kind !== 'gateway' || type !== 'agent')) fail(403, 'Only Agent messages may contain interactive replies');
     const attachments = b.attachments ?? [];
@@ -952,11 +1138,18 @@ export class Messaging {
     if (sticker !== undefined) {
       if (p.kind === 'gateway' || type !== 'user') fail(403, 'Only human messages may send stickers');
       if (!findSticker(sticker.pack_id, sticker.sticker_id)) fail(422, 'invalid sticker');
-      if (b.content?.trim() || attachments.length || b.interactive || b.task_cards?.length) {
+      if (
+        b.content?.trim() ||
+        attachments.length ||
+        b.interactive ||
+        b.task_cards?.length ||
+        b.attachment_annotation ||
+        b.attachment_annotations?.length
+      ) {
         fail(422, 'sticker messages must not include text, attachments, or cards');
       }
     }
-    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !sticker)
+    if (!b.content?.trim() && !attachments.length && !b.interactive && !b.task_cards?.length && !sticker && !b.attachment_annotations?.length)
       fail(400, "message content, attachments or interactive reply required");
     const taskCards = this.validateTaskCardRefs(p, agentId, b.task_cards);
     b.content = this.validateReferences(p, id, b.content ?? "", agentId);
@@ -964,7 +1157,9 @@ export class Messaging {
     const old=key?this.records.attempt(id,key):undefined;
     if (old) {assertMessageAttempt(old,sender,type,messageAttemptPayload(b));return this.message(old.id);}
     const threadRoot=threadRootOrFail(this.db,id,b.thread_root_message_id ?? b.in_thread_of);
-    const replyTo=this.replyReference(id,b.reply_to_message_id);
+    const replyTo=this.replyReference(id,b.reply_to_message_id,b.reply_quoted_text);
+    const attachmentAnnotation=this.attachmentAnnotationReference(id,b.attachment_annotation,threadRoot);
+    const attachmentAnnotations=this.attachmentAnnotationBatchReferences(id,b.attachment_annotations,threadRoot);
     assertThreadQuote(this.db,id,threadRoot,replyTo?.message_id);
     // Must stay after the attempt hit: a retry returns the original message, so a carried
     // background can never reappear as a second injection or vanish from a retried send.
@@ -980,7 +1175,7 @@ export class Messaging {
     // Freeze private background with its message; publish only after both are durable.
     const {m} = transaction(this.db, () => {
       const m = this.insertMessage(id,sender,type,b.content ?? "",attachments,key,
-        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
+        agents.length ? "pending" : "completed",{ ...(p.kind === "gateway" ? messageMetadata(b) : {}), ...(sticker ? { sticker } : {}), ...(taskCards ? { task_cards: taskCards } : {}), ...(e2eLogicalNow ? { created_at: e2eLogicalNow } : {}), provider_facts:origin,pendingRelayAgents:agents.map(a=>a.agent_id), timezone, reply_to:replyTo, attachment_annotation:attachmentAnnotation, attachment_annotations:attachmentAnnotations, thread_root_id:threadRoot, publish:false, trackReceipts:type==='user' && (p.kind!=='gateway' || Boolean(origin)) });
       this.records.saveAttempt(m.id,messageAttemptPayload(b));
       const relays = this.enqueueRelays(m,key,agents,contexts);
       if (agents.length && !relays.length) reconcileMessageDeliveryStatus(this.db, m.id);
@@ -1163,7 +1358,8 @@ export class Messaging {
       if (one(this.db, "SELECT 1 FROM relay_tasks WHERE idempotency_key=?", relayKey)) continue;
       const background = contexts.filter(context => context.agent_id === a.agent_id);
       const id = randomUUID().replaceAll("-","");
-      const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : [])])];
+      const annotationHostAgents = this.attachmentAnnotationHostAgentIds(m);
+      const mentioned = [...new Set([...this.messageMentionedAgents(m), ...(m.interaction_reply ? [m.interaction_reply.agent_id] : []), ...(m.reply_to?.sender.type==='agent' ? [m.reply_to.sender.id] : []), ...annotationHostAgents])];
       const agentReceipt = m.receipts_requested && this.db.prepare(`
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
@@ -1244,12 +1440,13 @@ export class Messaging {
     const chat=one(this.db,'SELECT * FROM conversations WHERE id=?',message.conversation_id)!;
     const profile=one(this.db,'SELECT * FROM agent_profiles WHERE agent_id=?',agentId);
     const explicit=provider ? (provider.mentioned_bot?[agentId]:[]) : this.messageMentionedAgents(message);
+    const annotationHostAgents = this.attachmentAnnotationHostAgentIds(message);
     return {owner_direct:ownerDirect(this.db,agentId,message.id),
       owner_internal:!!profile && isOwnerInternalConversation(this.db,message.conversation_id,profile.owner_id),
       ...(profile && !chat.external_source
         ? {project_allowed:canAgentAccessConversation(this.db,{...profile,collaboration_scope:'project'},chat)}
         : {}),
-      addressed_to_agent:chat.type==='direct'||explicit.includes(agentId)||provider?.replied_to_bot===true||message.reply_to?.sender.id===agentId||message.interaction_reply?.agent_id===agentId,
+      addressed_to_agent:chat.type==='direct'||explicit.includes(agentId)||provider?.replied_to_bot===true||message.reply_to?.sender.id===agentId||message.interaction_reply?.agent_id===agentId||annotationHostAgents.includes(agentId),
       addressed_to_owner:false,explicit_mentioned_agent_ids:explicit,
       ...(provider||message.sender_source_id?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
@@ -2020,6 +2217,39 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!input.success) fail(400, 'invalid message preview references');
     reply.header('Cache-Control', 'no-store');
     return transaction(db, () => resolveMessagePreviews(ctx, principal, input.data.references, readableMentions), 'read');
+  } });
+  app.route({ ...chatRoute('listAttachmentAnnotations'), handler: req => {
+    const {conversation_id, message_id} = params(req);
+    const principal = s.principal(req);
+    s.access(principal, conversation_id);
+    const q = query(req, chatHttp.listAttachmentAnnotations.route);
+    const targetPath = normalizeAttachmentUrlPath(q.attachment_url);
+    if (!targetPath) fail(400, 'invalid attachment_url');
+    const host = s.records.find(message_id);
+    if (!host || host.conversation_id !== conversation_id) fail(404, 'message not found');
+    const hostRoot = host.thread_root_id ?? host.id;
+    const reader = principal.kind === 'gateway' ? principal.owner_id : principal.id;
+    const rows = all(
+      db,
+      'SELECT id, attachment_annotation_json FROM messages WHERE conversation_id=? AND thread_root_id=? AND attachment_annotation_json IS NOT NULL ORDER BY rowid ASC',
+      conversation_id,
+      hostRoot,
+    );
+    const matchingIds: string[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.attachment_annotation_json) as AttachmentAnnotationRef | AttachmentAnnotationBatchItem[];
+        const entries = Array.isArray(parsed) ? parsed : [parsed];
+        if (entries.some(ann => ann.attachment_message_id === host.id && normalizeAttachmentUrlPath(ann.attachment_url) === targetPath)) {
+          matchingIds.push(row.id);
+        }
+      } catch {
+        // Ignore malformed legacy rows if any.
+      }
+    }
+    const items = matchingIds.map(id => s.records.senderView(s.message(id), reader));
+    const res = { thread_root_message_id: hostRoot, items };
+    return principal.kind === 'gateway' ? res : attachHumanAvatars(db, res);
   } });
   app.route({ ...chatRoute('getMessageDetail'), handler: req => {
     const {conversation_id, message_id}=params(req);

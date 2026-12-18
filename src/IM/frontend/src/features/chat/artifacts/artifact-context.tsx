@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getDesktopBootContext } from "../../../desktop/desktop-context";
 import { useAuthStore } from "../../auth/auth-store";
+import type { AttachmentAnnotationAnchor } from "../chat-types";
 import {
   baseNameFromPath,
   canonicalArtifactKey,
@@ -11,14 +12,31 @@ import {
   type ConversationArtifactItem,
 } from "./artifact-types";
 
+export interface PendingArtifactJump {
+  tabKey: string;
+  anchor: AttachmentAnnotationAnchor;
+  nonce: number;
+}
+
 const WIDTH_STORAGE_KEY = "crewden:artifact-panel-width:v1";
 const DEFAULT_PANEL_WIDTH = 460;
 const MIN_PANEL_WIDTH = 340;
 const MAX_PANEL_WIDTH = 960;
 
+export interface ArtifactQuotePayload {
+  label: string;
+  excerpt?: string;
+  messageId?: string;
+  sourceConversationId?: string;
+  attachmentUrl?: string;
+}
+
 export interface ConversationComposerBridge {
   conversationId: string;
   canWrite: boolean;
+  /** Preferred structured quote banner above the composer (matches message quote UX). */
+  setArtifactQuote?(quote: ArtifactQuotePayload): void;
+  /** Legacy fallback for tests or simple bridges that append plain text. */
   appendQuote(text: string): void;
   attachFiles(files: File[]): void;
 }
@@ -70,7 +88,16 @@ export interface ArtifactWorkspaceContextValue {
   inventory: ConversationArtifactItem[];
   canWrite: boolean;
   composerTarget: "chat" | "thread";
+  conversationSupportsAnnotations: boolean;
+  pendingJump: PendingArtifactJump | null;
   openArtifact(source: ArtifactSource): void;
+  openAttachmentAtAnchor(
+    source: Extract<ArtifactSource, { kind: "im_attachment" }>,
+    anchor: AttachmentAnnotationAnchor,
+  ): void;
+  clearPendingJump(): void;
+  openHostThread(rootMessageId: string): void;
+  registerThreadOpener(opener: ((rootMessageId: string) => void) | null): void;
   openLocalFiles(files: FileList | File[]): void;
   openFilesInventory(): void;
   togglePanel(): void;
@@ -81,7 +108,7 @@ export interface ArtifactWorkspaceContextValue {
   closeTab(key: string): void;
   setPanelWidth(width: number): void;
   setView(view: "artifact" | "files"): void;
-  quoteToChat(text: string): boolean;
+  quoteToChat(text: string, quote?: ArtifactQuotePayload): boolean;
   attachFileToChat(file: File): boolean;
   registerComposerBridge(bridge: ConversationComposerBridge | null): void;
   registerThreadComposerBridge(bridge: ConversationComposerBridge | null): void;
@@ -119,11 +146,13 @@ function artifactKindForSource(source: ArtifactSource) {
 /** Per-(account, conversation) state provider for the side-by-side Artifact Workspace. */
 export function ArtifactWorkspaceProvider({
   conversationId,
+  conversationSupportsAnnotations = true,
   inventory,
   onPanelOpen,
   children,
 }: {
   conversationId: string | null;
+  conversationSupportsAnnotations?: boolean;
   inventory: ConversationArtifactItem[];
   onPanelOpen?(): void;
   children: React.ReactNode;
@@ -142,6 +171,9 @@ export function ArtifactWorkspaceProvider({
   const [bridgeMeta, setBridgeMeta] = useState<{ conversationId: string; canWrite: boolean } | null>(null);
   const [threadBridgeMeta, setThreadBridgeMeta] = useState<{ conversationId: string; canWrite: boolean } | null>(null);
   const [supplementalInventory, setSupplementalInventory] = useState<ConversationArtifactItem[]>([]);
+  const [pendingJump, setPendingJump] = useState<PendingArtifactJump | null>(null);
+  const jumpNonceRef = useRef(0);
+  const threadOpenerRef = useRef<((rootMessageId: string) => void) | null>(null);
   const prevAccountKeyRef = useRef(accountKey);
   const onPanelOpenRef = useRef(onPanelOpen);
   onPanelOpenRef.current = onPanelOpen;
@@ -208,10 +240,13 @@ export function ArtifactWorkspaceProvider({
     return () => window.removeEventListener("im:conversation-invalidated", onInvalidated);
   }, [conversationId]);
 
-  // Collapse expanded focus mode when switching conversations so navigation stays natural.
+  // Collapse expanded focus mode and clear stale anchor jumps when switching conversations.
   useEffect(() => {
     setIsExpanded(false);
+    setPendingJump(null);
   }, [conversationId]);
+
+  const mergedInventoryRef = useRef<ConversationArtifactItem[]>(inventory);
 
   const activeConvKey = conversationId ?? "__global__";
   const convState = byConversation[activeConvKey] ?? EMPTY_CONV_STATE;
@@ -229,8 +264,21 @@ export function ArtifactWorkspaceProvider({
   );
 
   const openArtifact = useCallback(
-    (source: ArtifactSource) => {
-      const key = canonicalArtifactKey(source);
+    (rawSource: ArtifactSource) => {
+      const key = canonicalArtifactKey(rawSource);
+      let source = rawSource;
+      if (source.kind === "im_attachment" && (!source.messageId || !source.threadRootMessageId)) {
+        const match = mergedInventoryRef.current.find(item => item.key === key);
+        const backfilledId = source.messageId ?? match?.messageId ?? (match?.source.kind === "im_attachment" ? match.source.messageId : undefined);
+        const backfilledRoot = source.threadRootMessageId ?? (match?.source.kind === "im_attachment" ? match.source.threadRootMessageId : undefined);
+        if (backfilledId !== source.messageId || backfilledRoot !== source.threadRootMessageId) {
+          source = {
+            ...source,
+            ...(backfilledId ? { messageId: backfilledId } : {}),
+            ...(backfilledRoot ? { threadRootMessageId: backfilledRoot } : {}),
+          };
+        }
+      }
       const title = titleForSource(source);
       const artifactKind = artifactKindForSource(source);
       // Always open inside the currently viewed conversation so cross-conversation forwarded
@@ -243,18 +291,34 @@ export function ArtifactWorkspaceProvider({
         let nextTabs: ArtifactTab[];
         if (existingIdx >= 0) {
           const existing = current.tabs[existingIdx]!;
+          const existingMessageId = existing.source.kind === "im_attachment" ? existing.source.messageId : undefined;
+          const incomingMessageId = source.kind === "im_attachment" ? source.messageId : undefined;
+          const existingRootId = existing.source.kind === "im_attachment" ? existing.source.threadRootMessageId : undefined;
+          const incomingRootId = source.kind === "im_attachment" ? source.threadRootMessageId : undefined;
+          const mergedSource =
+            existing.source.kind === "im_attachment" && source.kind === "im_attachment"
+              ? {
+                  ...source,
+                  ...((incomingMessageId ?? existingMessageId) ? { messageId: incomingMessageId ?? existingMessageId } : {}),
+                  ...((incomingRootId ?? existingRootId) ? { threadRootMessageId: incomingRootId ?? existingRootId } : {}),
+                }
+              : source;
+          const needsMetaBackfill =
+            existing.source.kind === "im_attachment" &&
+            mergedSource.kind === "im_attachment" &&
+            ((!existingMessageId && Boolean(mergedSource.messageId)) || (!existingRootId && Boolean(mergedSource.threadRootMessageId)));
           const sameInline =
             existing.source.kind === "inline_snippet" &&
-            source.kind === "inline_snippet" &&
-            existing.source.content === source.content &&
-            existing.source.language === source.language;
-          const sameNonInline = existing.source.kind === source.kind && source.kind !== "inline_snippet";
+            mergedSource.kind === "inline_snippet" &&
+            existing.source.content === mergedSource.content &&
+            existing.source.language === mergedSource.language;
+          const sameNonInline = existing.source.kind === mergedSource.kind && mergedSource.kind !== "inline_snippet" && !needsMetaBackfill;
           // Preserve existing tab object identity on dedupe clicks so active viewers do not re-fetch/reset.
           nextTabs =
             existing.title === title && existing.artifactKind === artifactKind && (sameInline || sameNonInline)
               ? current.tabs
               : current.tabs.map((tab, idx) =>
-                  idx === existingIdx ? { ...tab, title, source, artifactKind } : tab,
+                  idx === existingIdx ? { ...tab, title, source: mergedSource, artifactKind } : tab,
                 );
         } else {
           nextTabs = [
@@ -282,6 +346,28 @@ export function ArtifactWorkspaceProvider({
     },
     [activeConvKey],
   );
+
+  const openAttachmentAtAnchor = useCallback(
+    (source: Extract<ArtifactSource, { kind: "im_attachment" }>, anchor: AttachmentAnnotationAnchor) => {
+      const key = canonicalArtifactKey(source);
+      openArtifact(source);
+      jumpNonceRef.current += 1;
+      setPendingJump({ tabKey: key, anchor, nonce: jumpNonceRef.current });
+    },
+    [openArtifact],
+  );
+
+  const clearPendingJump = useCallback(() => {
+    setPendingJump(null);
+  }, []);
+
+  const registerThreadOpener = useCallback((opener: ((rootMessageId: string) => void) | null) => {
+    threadOpenerRef.current = opener;
+  }, []);
+
+  const openHostThread = useCallback((rootMessageId: string) => {
+    threadOpenerRef.current?.(rootMessageId);
+  }, []);
 
   const openLocalFiles = useCallback(
     (fileList: FileList | File[]) => {
@@ -443,6 +529,7 @@ export function ArtifactWorkspaceProvider({
     }
     return out;
   }, [inventory, supplementalInventory]);
+  mergedInventoryRef.current = mergedInventory;
 
   const threadActiveForConv = Boolean(threadBridgeMeta && conversationId && threadBridgeMeta.conversationId === conversationId);
   const composerTarget: "chat" | "thread" = threadActiveForConv ? "thread" : "chat";
@@ -456,7 +543,7 @@ export function ArtifactWorkspaceProvider({
   );
 
   const quoteToChat = useCallback(
-    (text: string): boolean => {
+    (text: string, quote?: ArtifactQuotePayload): boolean => {
       const threadBridge = threadComposerBridgeRef.current;
       const bridge =
         threadBridge && conversationId && threadBridge.conversationId === conversationId
@@ -465,7 +552,11 @@ export function ArtifactWorkspaceProvider({
       if (!bridge || !conversationId || bridge.conversationId !== conversationId || !bridge.canWrite) {
         return false;
       }
-      bridge.appendQuote(text);
+      if (quote && bridge.setArtifactQuote) {
+        bridge.setArtifactQuote(quote);
+      } else {
+        bridge.appendQuote(text);
+      }
       return true;
     },
     [conversationId],
@@ -504,7 +595,13 @@ export function ArtifactWorkspaceProvider({
       inventory: mergedInventory,
       canWrite,
       composerTarget,
+      conversationSupportsAnnotations,
+      pendingJump,
       openArtifact,
+      openAttachmentAtAnchor,
+      clearPendingJump,
+      openHostThread,
+      registerThreadOpener,
       openLocalFiles,
       openFilesInventory,
       togglePanel,
@@ -532,7 +629,13 @@ export function ArtifactWorkspaceProvider({
       mergedInventory,
       canWrite,
       composerTarget,
+      conversationSupportsAnnotations,
+      pendingJump,
       openArtifact,
+      openAttachmentAtAnchor,
+      clearPendingJump,
+      openHostThread,
+      registerThreadOpener,
       openLocalFiles,
       openFilesInventory,
       togglePanel,

@@ -1,6 +1,8 @@
-import { AlertCircle, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertCircle, MessageSquare, MessageSquarePlus, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
 import { getDocument, PDFWorker, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AttachmentAnnotationAnchor } from "../chat-types";
+import { applyPersistentTextHighlights, type PersistentQuoteTarget } from "./attachment-annotations";
 
 const PDF_BASE_DPI_SCALE = 96 / 72;
 const MAX_CANVAS_PIXELS = 16_777_216;
@@ -11,10 +13,21 @@ const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200, 300] as const;
 
 export type PdfZoomPreference = "fit" | number;
 
+export interface PdfPageAnnotationStats {
+  posted: number;
+  draft: number;
+}
+
 export interface PdfArtifactViewProps {
   data: Uint8Array;
   fileName: string;
   zh: boolean;
+  canAnnotate?: boolean;
+  pageStats?: ReadonlyMap<number, PdfPageAnnotationStats>;
+  quoteTargetsByPage?: ReadonlyMap<number, readonly PersistentQuoteTarget[]>;
+  onAnnotatePage?(page: number, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number } | null): void;
+  onInspectPage?(page: number, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
+  onInspectQuote?(anchor: AttachmentAnnotationAnchor, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
 }
 
 type PdfLoadState =
@@ -33,7 +46,17 @@ function clampZoom(pct: number): number {
 }
 
 /** Lazy-loaded PDF.js viewer with HiDPI canvas rendering, selectable text layer, and zoom controls. */
-export function PdfArtifactView({ data, fileName, zh }: PdfArtifactViewProps) {
+export function PdfArtifactView({
+  data,
+  fileName,
+  zh,
+  canAnnotate = false,
+  pageStats,
+  quoteTargetsByPage,
+  onAnnotatePage,
+  onInspectPage,
+  onInspectQuote,
+}: PdfArtifactViewProps) {
   const scrollportRef = useRef<HTMLDivElement | null>(null);
   const [loadState, setLoadState] = useState<PdfLoadState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -205,16 +228,40 @@ export function PdfArtifactView({ data, fileName, zh }: PdfArtifactViewProps) {
   return (
     <div className="artifact-pdf-root" data-artifact-pdf="true">
       <div className="artifact-pdf-bar" role="toolbar" aria-label={zh ? "PDF 缩放与页码" : "PDF controls"}>
-        <span className="artifact-pdf-page-indicator" data-pdf-page-indicator="true">
-          {zh ? `第 ${currentPage} / ${loadState.numPages} 页` : `Page ${currentPage} / ${loadState.numPages}`}
-        </span>
+        <div className="artifact-pdf-bar-left">
+          <span className="artifact-pdf-page-indicator" data-pdf-page-indicator="true">
+            {zh ? `第 ${currentPage} / ${loadState.numPages} 页` : `Page ${currentPage} / ${loadState.numPages}`}
+          </span>
+          {canAnnotate && onAnnotatePage && (
+            <button
+              type="button"
+              className="artifact-pdf-annotate-btn"
+              data-testid="artifact-pdf-annotate-page-btn"
+              onClick={e => {
+                const r = e.currentTarget.getBoundingClientRect();
+                onAnnotatePage(currentPage, {
+                  left: r.left,
+                  top: r.top,
+                  right: r.right,
+                  bottom: r.bottom,
+                  width: r.width,
+                  height: r.height,
+                });
+              }}
+              title={zh ? `批注第 ${currentPage} 页` : `Comment on page ${currentPage}`}
+            >
+              <MessageSquarePlus size={12} strokeWidth={2} aria-hidden="true" />
+              <span>{zh ? `批注第 ${currentPage} 页` : `Comment p.${currentPage}`}</span>
+            </button>
+          )}
+        </div>
         <div className="artifact-pdf-zoom-controls">
           <button
             type="button"
             className="artifact-icon-btn"
             onClick={() => stepZoom(-ZOOM_STEP_PCT)}
             disabled={effectiveZoomPct <= MIN_ZOOM_PCT}
-            title={zh ? "缩小" : "Zoom out"}
+            data-tooltip={zh ? "缩小 PDF" : "Zoom out"}
             aria-label={zh ? "缩小 PDF" : "Zoom out PDF"}
           >
             <ZoomOut size={14} strokeWidth={1.9} />
@@ -245,7 +292,7 @@ export function PdfArtifactView({ data, fileName, zh }: PdfArtifactViewProps) {
             className="artifact-icon-btn"
             onClick={() => stepZoom(ZOOM_STEP_PCT)}
             disabled={effectiveZoomPct >= MAX_ZOOM_PCT}
-            title={zh ? "放大" : "Zoom in"}
+            data-tooltip={zh ? "放大 PDF" : "Zoom in"}
             aria-label={zh ? "放大 PDF" : "Zoom in PDF"}
           >
             <ZoomIn size={14} strokeWidth={1.9} />
@@ -268,7 +315,12 @@ export function PdfArtifactView({ data, fileName, zh }: PdfArtifactViewProps) {
               fallbackWidth={loadState.basePageWidth}
               fallbackHeight={loadState.basePageHeight}
               scrollRootRef={scrollportRef}
+              zh={zh}
+              stats={pageStats?.get(index + 1)}
+              quoteTargets={quoteTargetsByPage?.get(index + 1)}
               onBecomeVisible={setCurrentPage}
+              onInspectPage={onInspectPage}
+              onInspectQuote={onInspectQuote}
             />
           ))}
         </div>
@@ -284,7 +336,12 @@ interface PdfPageCardProps {
   fallbackWidth: number;
   fallbackHeight: number;
   scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  zh: boolean;
+  stats?: PdfPageAnnotationStats;
+  quoteTargets?: readonly PersistentQuoteTarget[];
   onBecomeVisible(pageNumber: number): void;
+  onInspectPage?(page: number, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
+  onInspectQuote?(anchor: AttachmentAnnotationAnchor, rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }): void;
 }
 
 function PdfPageCard({
@@ -294,12 +351,18 @@ function PdfPageCard({
   fallbackWidth,
   fallbackHeight,
   scrollRootRef,
+  zh,
+  stats,
+  quoteTargets,
   onBecomeVisible,
+  onInspectPage,
+  onInspectQuote,
 }: PdfPageCardProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
+  const [textLayerSeq, setTextLayerSeq] = useState(0);
   const [pageSize, setPageSize] = useState<{ w: number; h: number }>({
     w: fallbackWidth,
     h: fallbackHeight,
@@ -401,6 +464,9 @@ function PdfPageCard({
             viewport: displayViewport,
           });
           await textLayer.render();
+          if (!cancelled) {
+            setTextLayerSeq(n => n + 1);
+          }
         }
       } catch (err: unknown) {
         if (cancelled) return;
@@ -439,8 +505,24 @@ function PdfPageCard({
     };
   }, [doc, pageNumber, scale, shouldRender]);
 
+  useEffect(() => {
+    if (!quoteTargets || quoteTargets.length === 0 || !textLayerRef.current) return;
+    return applyPersistentTextHighlights(textLayerRef.current, quoteTargets, (anchor, r) => {
+      onInspectQuote?.(anchor, {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      });
+    });
+  }, [quoteTargets, textLayerSeq, onInspectQuote]);
+
   const displayW = Math.round(pageSize.w * scale);
   const displayH = Math.round(pageSize.h * scale);
+  const totalNotes = (stats?.posted ?? 0) + (stats?.draft ?? 0);
+  const pinVariant = (stats?.draft ?? 0) > 0 ? "draft" : "posted";
 
   return (
     <div
@@ -451,6 +533,29 @@ function PdfPageCard({
     >
       <canvas ref={canvasRef} className="artifact-pdf-canvas" />
       <div ref={textLayerRef} className="textLayer artifact-pdf-text-layer" />
+      {totalNotes > 0 && (
+        <button
+          type="button"
+          className={`artifact-pdf-page-pin artifact-pdf-page-pin--${pinVariant}`}
+          data-testid={`artifact-pdf-page-pin-${pageNumber}`}
+          title={zh ? `查看第 ${pageNumber} 页的 ${totalNotes} 条批注` : `View ${totalNotes} annotation(s) on p.${pageNumber}`}
+          onClick={e => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            onInspectPage?.(pageNumber, {
+              left: r.left,
+              top: r.top,
+              right: r.right,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            });
+          }}
+        >
+          <MessageSquare size={11} strokeWidth={2.2} aria-hidden="true" />
+          <span>{totalNotes}</span>
+        </button>
+      )}
     </div>
   );
 }
