@@ -1003,3 +1003,18 @@ IM 服务端与客户端在 `/im/ws/user` 上执行游标恢复与事件投递�
 - **WHEN** 已确认读到本条消息的主执行仍在处理，长时间没有新进展，或明确报告正在恢复
 - **THEN** 发送者的原处理行提供简短说明。无 Work 权限的发送者在当前私聊也能按实际进展进入和退出久等，普通进展重新计算阈值。只有本条消息的有权查看者可从提示进入对应工作记录，不附带工具内容、模型明细和其他聊天信息。
 - **AND** 不因别的会话工作而改变本条提示。不再关联、失去可见性、收到对应回复、失败或结束时清除过期状态，不回退到旧消息。
+
+### Requirement: 聊天附件支持复用原消息话题的五类结构化锚点批注与消息局部摘录引用
+
+IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注 `attachment_annotation`；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。
+
+#### Scenario: 局部引用摘录持久化、防孤立与幂等冲突校验
+- **GIVEN** 成员在可写会话（主聊天或话题内）针对一条可回复消息选中部分片段发起引用回复
+- **WHEN** 客户端携带 `reply_to_message_id` 与 `reply_quoted_text`（上限 1200 字）提交消息，或误携带孤立 `reply_quoted_text`、与 `interaction_reply` 混用、或复用同一 `Idempotency-Key` 但更换摘录内容
+- **THEN** 合法请求将摘录冻结写入 `reply_to.quoted_text` 并随历史摘要与 `forkConversation` 原样保留；孤立 `reply_quoted_text` 与 `interaction_reply` 混用返回 `422`；同 `Idempotency-Key` 变更摘录返回 `409`
+
+#### Scenario: 五类封闭锚点校验、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
+- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起 `attachment_annotation` 批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`、`media-timestamp`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`）
+- **WHEN** 服务端校验 `attachment_message_id` 与 `attachment_url` 确属同会话宿主消息且 `thread_root_message_id` 等于该宿主消息的话题根，或客户端调用 `GET /im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations?attachment_url=...`
+- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`，同时对外部影子会话、非宿主附件、越界锚点、错误话题根或与 `interaction_reply` 混用返回 `422`
+- **AND** 只读查询端点仅返回该 `(attachment_message_id, attachment_url)` 的批注列表与 `thread_root_message_id`（不混入同话题普通聊天或其他附件批注）；若宿主消息作者为具备当前会话权限的 Agent，服务端将其纳入自动寻址与话题关注（含退订后重新唤醒），严格遵守 `owner_only` / `project` 既有协作范围边界

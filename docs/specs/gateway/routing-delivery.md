@@ -728,3 +728,8 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 #### Scenario: 从话题叫醒就回到话题
 - **WHEN** single_thread Agent 由一条话题回复叫醒并输出自动正文
 - **THEN** 自动正文进入该话题；显式 `send_message` 传该话题 `target` 亦进入该话题，传主时间线 `target` 则发往主时间线
+
+#### Scenario: 局部引用摘录与附件锚点批注在多模式上下文中无损透传并支持按 `attachment_id` 下载
+- **GIVEN** 用户向 Single-Thread、Global Inbox、PA 观察通道或委派线程 Worker 发送带 `reply_to.quoted_text` 的局部引用或带 `attachment_annotation` 的附件批注
+- **WHEN** Gateway 与 Personal Assistant 将该消息投影进模型上下文或 `read_messages` 结果
+- **THEN** 局部引用投影为 `reply_to.text = quoted_text` 且标记 `is_excerpt: true`（Single-Thread 标注 `Quoted excerpt`），附件批注经 `ToolReferences` 压缩 `attachment_message_id`（`<= 8` 字符）并附带可下载的 `attachment_id`（`a_...`），同时附可读摘要 `[Attachment annotation on \`file\` · <anchor> (attachment_id=...)]`（`inbox.read` 头部去重不复读结构化 `quote`），委派线程 Worker 凭 `attachment_id` 可从宿主话题中安全校验并下载原附件；宿主作者自动寻址受既有 `owner_only` / `project` 协作范围严格约束

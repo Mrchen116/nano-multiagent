@@ -1,0 +1,62 @@
+# feat-1011 Review Report
+
+## 范围与版本
+
+- **Change Unit**: `feat-1011-quote-and-attachment-annotations`
+- **Branch**: `unit/feat-1011-quote-and-attachment-annotations` (stacked base: `origin/unit/feat-1010-artifact-viewer` `38bc7445c2679584a1c87197ea5312140d053641`)
+- **Reviewed HEAD**: `ba9d1f637`
+- **Overall Verdict**: `pass`
+
+## 审查结果
+
+| 审查能力 | 审查轮次 | 判断 | 核心验证与证据摘要 |
+|---|---|---|---|
+| `change-design-reviewer` | Round 2 | `pass` | Gate 2 独立文档审查通过（`0 CRITICAL / 0 WARNING`），确认五类封闭锚点协议、HTML 父页覆盖层方案、方案 A 路由与五端对齐矩阵。 |
+| `change-code-review` | Round 2 | `pass` | 独立审阅完整 diff 与 Round 1 修复（`ba9d1f637`），全部 2 CRITICAL、5 WARNING、2 INFO 均关闭；契约、服务端路由/校验、PA 投影与前端状态流转完整一致。 |
+| `agent-context-review` | Round 2 | `pass` | 实读隔离 E2E 栈上真实模型（Single-Thread 与 Global Inbox）完整会话轨迹，确认模型可见局部引用 `Quoted excerpt` 与附件批注 `[Attachment annotation on ... (attachment_id=...)]` 语义清晰、无重复冗余、短 ID 严格压缩且可自主调用 `download_attachment` + `read` 并精确回写宿主话题，Prompt Cache 前缀稳定命中。 |
+| `frontend-experience-review` | Round 2 | `pass` | 在隔离活栈实测桌面 `1360×860` 与移动 `390×844` 全界面交互；Round 1 发现的缓存切标签计数失步、Markdown 回跳高亮闪失、悬停工具栏碰撞与移动端聚焦态样式均已闭环，零水平溢出。 |
+| `product-journey-review` | Round 2 | `pass` | 完整走通主聊天/话题划词局部引用（方案 A、非破坏性保留草稿、点击回跳）、移动端底部划词抽屉、5 类附件（Code/MD/CSV/HTML/Audio）批注与仅本附件过滤列表、以及话题 `re: 文件名 · 锚点` 双向定位回跳，全部 19/19 活栈校验通过且零页面异常。 |
+
+## 关键场景保留复核（平台一致性门禁）
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| `people/Web` | `retained` | `src/IM/frontend/src/features/people/people-directory-page.test.tsx` | 本变更仅在 `packages/product-contracts/src/im-chat-http.ts` 为聊天消息与附件批注新增向后兼容字段及只读批注查询端点，不涉及联系人目录与个人主页接口或交互。 |
+| `people/iOS` | `retained` | `src/IM/ios/UITests/LocalFirstLaunchUITests.swift` | 已通过 `generate-client-contracts.ts` 自动同步 `GeneratedContracts.swift` 与 `NativeHTTPValidation.js`；新增字段均可选且向后兼容，不改变 iOS People/通讯录契约与既有行为。 |
+
+## 审查发现与闭环记录
+
+| ID | 来源 | 级别 | 问题摘要 | 状态 | 修复与复验 |
+|---|---|---|---|---|---|
+| G1-C1 | `change-code-review` | CRITICAL | 前端划词摘录上限 `2000` 高于后端 Zod `1200` 导致长选区发送返回 400/422 | closed | `ba9d1f637`：对齐 `MAX_SELECTION_QUOTE_LENGTH = 1200`。 |
+| G1-C2 | `change-code-review` | CRITICAL | 前端批注锚点摘录上限 `500` 高于后端 Zod `400` 导致长批注摘录提交失败 | closed | `ba9d1f637`：对齐 `MAX_ANCHOR_QUOTE_LENGTH = 400`。 |
+| G1-W1 | `change-code-review` | WARNING | 话题回复内附件在批注列表加载完成前提交可能误用回复 ID 作为 `threadRootMessageId` | closed | `ba9d1f637`：沿 `ArtifactSource` 全链路透传并回填 `threadRootMessageId`，加载/失败态门控提交并提供重试。 |
+| G1-W2 | `agent-context-review` | WARNING | `inbox.ts` 头部摘要缺失 `attachment_id` 且与结构化 `attachment_annotation` 重复输出 `quote` | closed | `ba9d1f637`：为 `formatAttachmentAnnotationForAgent` 增加 `includeQuote: false` 并注入 `attachmentId`，计入 `totalChars` 预算；实测 Global Inbox 轨迹闭环。 |
+| G1-W3 | `agent-context-review` | WARNING | 委派线程 Worker 校验 `download_attachment_id` 未检查 `read_messages` 的 `content` 与 `attachment_annotation` | closed | `ba9d1f637`：`global-agent.ts` 同时校验 `msg.attachments`、`msg.content[].url` 与 `msg.attachment_annotation.attachment_url`。 |
+| G1-W4 | `change-code-review` | WARNING | `lines`/`csv-rows` 无范围上限且前端按行循环 `querySelector` 存在卡死风险 | closed | `ba9d1f637`：服务端限制行号 `<= 1_000_000` 且跨度 `<= 10_000`（422），前端改为单次 `querySelectorAll` 数值过滤。 |
+| G1-W5/I1 | `change-code-review` | INFO | `>= 768px` 粗指针触控平板既无桌面浮窗也无划词抽屉入口 | closed | `ba9d1f637`：放宽 `onSelectTextQuote` 门控为 `isMobile \|\| !isDesktopSelectionPillEligible()`。 |
+| G1-W6 | `change-code-review` | WARNING | 宿主作者自动寻址、退订重唤醒、`owner_only` 边界、`forkConversation` 与 `read_messages` 缺少自动化单测 | closed | `ba9d1f637`：新增 `attachment-annotations-routing.test.ts` 并补齐 `quote-and-attachment-annotations.test.ts`（IM 与 PA），所有新测试文件均 `<= 400` 行。 |
+| G1-I2 | `change-code-review` | INFO | `interaction_reply` 混用孤立 `reply_quoted_text` 未拦截 422 | closed | `ba9d1f637`：在 `messaging.ts` 互斥校验中同时拦截 `reply_quoted_text`。 |
+| G2-C1 | `frontend-experience-review` | CRITICAL | 缓存切换标签或话题 `re:` 回跳后工具栏 `Annotations (0)` 与抽屉计数矛盾 | closed | `ba9d1f637`：移除父组件挂载 reset 覆盖并按附件键挂载面板，实测全部 5 类附件计数完全同步。 |
+| G2-W2 | `product-journey-review` | WARNING | Markdown 话题 `re:` 跳转后父状态更新重建标题组件导致 `.artifact-anchor--flash` 消失 | closed | `ba9d1f637`：`MarkdownArtifactView` 使用 `React.memo` 与稳定标题 ID 映射，实测回跳稳定闪亮 `h2.artifact-anchor--flash`。 |
+| G2-W3 | `frontend-experience-review` | WARNING | 桌面悬停消息工具栏与划词浮窗及紧凑引用块中心点击碰撞 | closed | `ba9d1f637`：浮窗显示期隐藏悬停工具栏，带引用气泡工具栏抬升至 `top: -28px`，实测中心点击直达原消息。 |
+| G2-W4 | `frontend-experience-review` | WARNING | 移动端划词框默认橙色聚焦框且缺少 `selectionchange` 同步 | closed | `ba9d1f637`：统一 Crewden 紫色聚焦环、绑定 `selectionchange` 并基于最终提交重录全量视觉证据。 |
+| G2-I5 | `frontend-experience-review` | INFO | HTML 框选提示条遮挡页面顶部标题 | closed | `ba9d1f637`：将提示条移至覆盖层底部居中。 |
+
+## 自动化与实测验证清单
+
+- `pnpm build`: PASS
+- `pnpm run check:client-contracts`: PASS
+- `pnpm run inventory:contracts`: PASS（`missingFromServer: []`, `missingFromContract: []`, `httpQueryErrors: []`）
+- `python3 scripts/docs_check.py`: PASS
+- `python3 scripts/check_platform_parity.py --base-ref origin/unit/feat-1010-artifact-viewer`: PASS
+- `GITHUB_BASE_REF=unit/feat-1010-artifact-viewer python3 -m pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py -q`: PASS（18/18；5 个新测试文件均 `<= 400` 行）
+- `npx vitest run apps/im-server/tests/quote-and-attachment-annotations.test.ts apps/im-server/tests/attachment-annotations-routing.test.ts packages/personal-assistant/tests/quote-and-attachment-annotations.test.ts`: PASS（6/6）
+- `cd src/IM/frontend && npm run build && npx vitest run --maxWorkers=4`: PASS
+- 隔离 E2E 真实 Chromium（`1360×860` 桌面与 `390×844` 移动）全场景验证与原速 H.264 MP4 录屏：19/19 PASS，0 页面错误；真实模型（Single-Thread + Global Inbox）端到端上下文验证 PASS。
+
+## 流程收口
+
+- **归档状态**: 已归档至 `docs/changes/archive/feat-1011-quote-and-attachment-annotations/`
+- **开放问题**: 无
+- **E2E 临时资源**: 已通过 `./scripts/e2e-down.sh` 停止隔离服务并清理临时运行文件
