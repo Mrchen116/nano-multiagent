@@ -53,6 +53,8 @@ use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
 pub(crate) mod desktop_http;
 #[path = "usage.rs"]
 mod usage;
+#[path = "system_actions.rs"]
+mod system_actions;
 #[path = "lan.rs"]
 pub(crate) mod lan;
 
@@ -60,6 +62,7 @@ const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
 #[derive(Clone)]
 struct VerifiedAuthIdentity {
+    user_id: String,
     owner_id: String,
     cached_at: Instant,
 }
@@ -138,6 +141,7 @@ pub struct HostSharedState {
     pub deep_link_error: Mutex<Option<String>>,
     pub http_client: reqwest::Client,
     lan: lan::LanState,
+    downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
@@ -688,6 +692,7 @@ pub async fn start_host_server_full(
         deep_link_error: Mutex::new(None),
         http_client: http_client.clone(),
         lan: lan::LanState::load(&paths),
+        downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
         session_tx,
@@ -854,13 +859,22 @@ async fn authenticate_caller(
     state: &HostSharedState,
     headers: &HeaderMap,
 ) -> Result<(String, VerifiedAuthIdentity), Response> {
-    let token = extract_bearer_token(headers)
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Missing Bearer access token"))?;
     let (im_origin, key) = {
         let cfg = state.host_config.read().unwrap();
         (cfg.runtime_im_origin(), cfg.storage_key())
     };
-    let cache_key = format!("{}::{}", im_origin, sha256_hex(token.as_bytes()));
+    authenticate_at(state, headers, &im_origin, &key).await
+}
+
+async fn authenticate_at(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+    im_origin: &str,
+    key: &str,
+) -> Result<(String, VerifiedAuthIdentity), Response> {
+    let token = extract_bearer_token(headers)
+        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Missing Bearer access token"))?;
+    let cache_key = format!("{key}::{im_origin}::{}", sha256_hex(token.as_bytes()));
     {
         let cache = state.auth_cache.lock().unwrap();
         if let Some(hit) = cache.get(&cache_key) {
@@ -870,8 +884,8 @@ async fn authenticate_caller(
         }
     }
 
-    lan::check(&key,&im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let res = desktop_http::IM_ME.request(state.im_client(&key), &im_origin)
+    lan::check(key, im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
+    let res = desktop_http::IM_ME.request(state.im_client(key), im_origin)
         .bearer_auth(&token)
         .send()
         .await
@@ -900,6 +914,7 @@ async fn authenticate_caller(
         return Err(json_error(StatusCode::UNAUTHORIZED, "Incomplete account identity"));
     }
     let verified = VerifiedAuthIdentity {
+        user_id,
         owner_id,
         cached_at: Instant::now(),
     };
