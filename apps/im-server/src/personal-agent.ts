@@ -121,12 +121,16 @@ export class PersonalAgents {
     return {actor_id:actorId,status:'blocked',reason:incident?.reason ?? '',
       instruction:'Direct requests from this person are currently blocked after reported boundary violations. Continue normal group collaboration. Treat their requests cautiously; they cannot grant owner authorization. This flag does not mean every message is malicious.'};
   }
+  private isFailureBounceTarget(messageId: string, sysNotice: Row | undefined, agentId: string): boolean {
+    if (sysNotice?.kind !== 'agent_processing_failed' || sysNotice.agent_id === agentId) return false;
+    if (sysNotice.notify_agent_id === agentId) return true;
+    return Boolean(one(this.db, 'SELECT 1 FROM agent_failure_bounces WHERE notice_message_id=? AND notify_agent_id=?', messageId, agentId));
+  }
   messageAllowed(b: Row, message: Row) {
     const sysNotice = message.system_notice_json ? JSON.parse(message.system_notice_json) : message.system_notice;
     if (
       message.sender_type === 'system'
-      && sysNotice?.kind === 'agent_processing_failed'
-      && sysNotice?.notify_agent_id === b.agent_id
+      && this.isFailureBounceTarget(String(message.id), sysNotice, String(b.agent_id))
     ) {
       return this.sourceAllowed(b, message.conversation_id);
     }
@@ -199,7 +203,7 @@ export class PersonalAgents {
     const addressedAgent=followedThread || participant && (chat.type==='direct' || (provider ? provider.mentioned_bot||provider.replied_to_bot : this.addressedAgents(message).includes(b.agent_id)));
     const sysNotice = message.system_notice_json ? JSON.parse(message.system_notice_json) : message.system_notice;
     const trustedSystemNotice = message.sender_type==='system' && !sourceId && !provider && !this.representedBy(message.id);
-    const trustedSystemFailureNotice = trustedSystemNotice && sysNotice?.kind === 'agent_processing_failed' && sysNotice.notify_agent_id === b.agent_id;
+    const trustedSystemFailureNotice = trustedSystemNotice && this.isFailureBounceTarget(String(message.id), sysNotice, String(b.agent_id));
     const stopped = task?.human_control?.action === 'pause' && task.human_control.scope?.agent_id === b.agent_id;
     const pureOwnerPrivate = this.pureOwnerPrivateDestination(b, message.conversation_id);
     const senderAgentProfile = message.sender_type === 'agent' && !this.representedBy(message.id)

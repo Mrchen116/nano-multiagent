@@ -1136,11 +1136,14 @@ struct ConversationView: View {
                             Button { selectCompletion(completion, value: ChatText.mention(actor, participants: conversation?.participants ?? [])) } label: {
                                 HStack(spacing: 10) {
                                     AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
-                                    Text(actor.display_name ?? actor.id).foregroundStyle(NanoTheme.ink)
-                                    if actor.type == "agent", mentionContact?.displayStatus == .disabled {
-                                        CrewdenStatusPill(text: L("已停用", "Disabled"), tone: .neutral)
+                                    Text(actor.display_name ?? actor.id)
+                                        .foregroundStyle(NanoTheme.ink)
+                                        .lineLimit(1)
+                                    if let badge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: actor, contact: mentionContact) {
+                                        CrewdenStatusPill(text: badge.text, tone: badge.tone, dot: badge.dot)
+                                            .fixedSize()
                                     }
-                                    Spacer()
+                                    Spacer(minLength: 4)
                                     Text(ChatIdentityPresentation.mentionCandidateSubtitle(
                                         actor: actor,
                                         contact: mentionContact,

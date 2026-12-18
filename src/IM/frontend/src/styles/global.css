@@ -3609,6 +3609,32 @@ a.im-md-link--in-app:hover {
   font-family: var(--im-font-mono);
 }
 
+/* Hoisted from agent-settings.css so chat @ mention picker and sidebars always have status badge styles on cold start. */
+.im-agent-lifecycle-badge {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--im-hover);
+  color: var(--im-text-muted);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.im-agent-lifecycle-badge.warning {
+  color: color-mix(in srgb, var(--im-warning) 86%, var(--im-text));
+  background: color-mix(in srgb, var(--im-warning) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--im-warning) 28%, transparent);
+  font-weight: 600;
+}
+
+[data-theme="dark"] .im-agent-lifecycle-badge.warning {
+  color: color-mix(in srgb, var(--im-warning) 75%, #ffffff);
+  background: color-mix(in srgb, var(--im-warning) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--im-warning) 42%, transparent);
+}
+
 .chat-slash-picker-row.is-active,
 .chat-slash-picker-row:hover {
   background: var(--im-surface-2);

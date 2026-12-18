@@ -179,6 +179,10 @@ describe('feat-926: Agent health, attributed failure notices, privacy projection
       .prepare("SELECT * FROM relay_tasks WHERE idempotency_key LIKE 'failure-bounce:%'")
       .all();
     expect(bounceRelaysAfterSecond).toHaveLength(1);
+    expect(
+      db.prepare('SELECT COUNT(*) AS n FROM agent_failure_notices WHERE conversation_id=?').get('c_dm'),
+    ).toEqual({ n: 1 });
+    expect(one(db, 'SELECT delivery_status FROM messages WHERE id=?', pubReceipt2.message_id)?.delivery_status).toBe('completed');
 
     // 5. Retry endpoint: non-owner gets 403; owner retries idempotently; retry completed converges in-place to 'recovered' & restores healthy
     const peerUser = { kind: 'user', ...one(db, 'SELECT * FROM users WHERE id=?', 'u_peer')! };

@@ -1105,6 +1105,8 @@ export class Messaging {
       extra?: (agent: Row) => Row;
       deferDelivery?: boolean;
       requireAgentContent?: boolean;
+      failureBounceTargetAgentId?: string;
+      bounceSourceMessageId?: string;
     } = {},
   ): Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] {
     const c = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id);
@@ -1125,12 +1127,19 @@ export class Messaging {
     const relays: Pick<MessageRelayRecord,'relay_task_id'|'target_node_id'|'payload_json'|'conversation_id'>[] = [];
     const isTaskNotice = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'task_graph';
     const isFailureBounce = m.sender_type === 'system' && (m.system_notice as { kind?: unknown } | undefined)?.kind === 'agent_processing_failed';
-    const failureBounceTarget = isFailureBounce && typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
-      ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+    const failureBounceTarget = isFailureBounce
+      ? (options.failureBounceTargetAgentId
+        ?? (typeof (m.system_notice as { notify_agent_id?: unknown }).notify_agent_id === 'string'
+          ? String((m.system_notice as { notify_agent_id: string }).notify_agent_id)
+          : null))
       : null;
     const failureBounceFailedAgent = isFailureBounce && typeof (m.system_notice as { agent_id?: unknown }).agent_id === 'string'
       ? String((m.system_notice as { agent_id: string }).agent_id)
       : null;
+    const bounceSourceId = isFailureBounce && options.bounceSourceMessageId ? options.bounceSourceMessageId : null;
+    const bounceSourceRow = bounceSourceId
+      ? one(this.db, 'SELECT id, thread_root_id FROM messages WHERE id=?', bounceSourceId)
+      : undefined;
     const members = this.members(c.id);
     const participants = members.map(u => this.actor(u));
     const participantAgentIds = members.filter(u => u.username.startsWith("agent:")).map(u => u.username.slice(6));
@@ -1159,9 +1168,22 @@ export class Messaging {
         SELECT 1 FROM message_receipts r JOIN users u ON u.id=r.recipient_id
         WHERE r.message_id=? AND u.username=?
       `).get(m.id,'agent:'+a.agent_id);
-      const relayMessagePayload = isFailureBounce && m.system_notice && typeof m.system_notice === 'object'
-        ? { ...nodeMessage, system_notice: projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>) }
-        : nodeMessage;
+      let relayMessagePayload = nodeMessage;
+      if (isFailureBounce && m.system_notice && typeof m.system_notice === 'object') {
+        const projectedNotice = projectFailureNoticeForPeerAgent(m.system_notice as Record<string, unknown>);
+        if (bounceSourceId) {
+          projectedNotice.source_message_id = bounceSourceId;
+          const { thread_root_message_id: _dropThreadRoot, ...baseNodeMessage } = nodeMessage;
+          relayMessagePayload = {
+            ...baseNodeMessage,
+            ...(bounceSourceRow?.thread_root_id ? { thread_root_message_id: String(bounceSourceRow.thread_root_id) } : {}),
+            system_notice: projectedNotice,
+          };
+        } else {
+          relayMessagePayload = { ...nodeMessage, system_notice: projectedNotice };
+        }
+      }
+      const threadMetadataSourceId = bounceSourceId ?? m.id;
       const payload = {lifecycle_revision:lifecycle(this.db,a.agent_id).revision,relay_task_id:id,idempotency_key:relayKey,conversation_id:c.id,agent_id:a.agent_id,
         message:relayMessagePayload,sender:m.sender,participants,metadata:{
           conversation_type:c.type,mentioned_agent_ids:mentioned,participant_agent_ids:participantAgentIds,
@@ -1169,7 +1191,7 @@ export class Messaging {
           ...(m.sender.type==='agent' ? {source_agent_id:m.sender.id,sender_display_name:m.sender.display_name} : {}),
           ...(m.reply_to?.sender.type==='agent' ? {reply_to_agent_id:m.reply_to.sender.id} : {}),
           ...this.deliveryFacts(a.agent_id,m),
-          ...threadRelayMetadata(this.db, m.id, a.agent_id),
+          ...threadRelayMetadata(this.db, threadMetadataSourceId, a.agent_id),
           ...(isFailureBounce ? { addressed_to_agent: true, failure_bounce: true } : {}),
           ...(m.thread_root_message_id && c.type==='group' && !isTaskNotice && !isFailureBounce ? {addressed_to_agent:true} : {}),
           config_profile_version:a.profile_version,node_epoch:one(this.db,"SELECT node_epoch FROM node_binding_state WHERE node_id=?",a.node_id)?.node_epoch ?? 0,
