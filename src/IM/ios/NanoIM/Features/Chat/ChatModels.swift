@@ -297,8 +297,11 @@ struct ChatReply: Codable, Sendable, Equatable {
     let sender: ActorRef
     let content: String
     let attachments: [ChatAttachment]
+    var quoted_text: String? = nil
 
     func preview(participants: [ActorRef]) -> String {
+        let excerpt = quoted_text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !excerpt.isEmpty { return ChatText.display(String(excerpt.prefix(180)), participants: participants) }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.isEmpty { return ChatText.display(String(text.prefix(180)), participants: participants) }
         let names = attachments.map { file in
@@ -351,6 +354,19 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var availableReply: ChatReply? {
         guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
         return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
+    }
+
+    func availableReply(quotedText: String?) -> ChatReply? {
+        guard let base = availableReply else { return nil }
+        let normalized = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !normalized.isEmpty else { return base }
+        return ChatReply(
+            message_id: base.message_id,
+            sender: base.sender,
+            content: base.content,
+            attachments: base.attachments,
+            quoted_text: String(normalized.prefix(1200))
+        )
     }
     var permission_requests: [ChatPermission]?
     var event_source_proposals: [ChatEventSourceProposal]?

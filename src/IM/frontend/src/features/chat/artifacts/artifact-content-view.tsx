@@ -21,6 +21,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import {
   DesktopApiError,
@@ -66,7 +67,7 @@ import {
   formatMediaTimestamp,
   isAnnotatableArtifactKind,
 } from "./attachment-annotations";
-import { AttachmentAnnotationsPanel } from "./attachment-annotations-panel";
+import { AttachmentAnnotationsPanel, type AnchorScreenRect } from "./attachment-annotations-panel";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
 import { HtmlRegionOverlay } from "./html-region-overlay";
 import { ImageArtifactView } from "./image-artifact-view";
@@ -277,6 +278,12 @@ export function ArtifactContentView({
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [annotationCount, setAnnotationCount] = useState(0);
   const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
+  const [draftAnchorRect, setDraftAnchorRect] = useState<AnchorScreenRect | null>(null);
+  const [selectionPill, setSelectionPill] = useState<{
+    anchor: AttachmentAnnotationAnchor;
+    rect: AnchorScreenRect;
+  } | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const [htmlSelectingRegion, setHtmlSelectingRegion] = useState(false);
   const [highlightedHtmlRegion, setHighlightedHtmlRegion] = useState<
     Extract<AttachmentAnnotationAnchor, { kind: "html-region" }> | null
@@ -1145,16 +1152,32 @@ export function ArtifactContentView({
     };
   }, [artifactWorkspace?.conversationSupportsAnnotations, tab.source, effectiveKind, viewMode]);
 
-  const openDraftAnchor = useCallback((anchor: AttachmentAnnotationAnchor) => {
-    setDraftAnchor(anchor);
-    setAnnotationsOpen(true);
-    setHtmlSelectingRegion(false);
-    setActionError(null);
+  const openDraftAnchor = useCallback(
+    (anchor: AttachmentAnnotationAnchor, rect: AnchorScreenRect | null = null) => {
+      setSelectionPill(null);
+      setDraftAnchor(anchor);
+      setDraftAnchorRect(rect);
+      setHtmlSelectingRegion(false);
+      setActionError(null);
+    },
+    [],
+  );
+
+  const rectFromSelection = useCallback((sel: Selection | null): AnchorScreenRect | null => {
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (typeof range.getBoundingClientRect !== "function") return null;
+    const r = range.getBoundingClientRect();
+    if (!r || (r.width === 0 && r.height === 0)) return null;
+    return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
   }, []);
 
-  const handleAnnotateSelection = useCallback(() => {
-    if (!canWrite || !annotationTarget) return;
+  const captureCurrentSelectionAnchor = useCallback((): {
+    anchor: AttachmentAnnotationAnchor;
+    rect: AnchorScreenRect | null;
+  } | null => {
     const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return null;
     let captured: AttachmentAnnotationAnchor | null = null;
     if (effectiveKind === "csv" && viewMode === "rich") {
       captured = captureCsvRowAnchor(bodyRef.current, sel);
@@ -1163,34 +1186,114 @@ export function ArtifactContentView({
     } else {
       captured = captureCodeLineAnchor(bodyRef.current, sel);
     }
-    if (captured) {
-      sel?.removeAllRanges();
-      openDraftAnchor(captured);
+    if (!captured) return null;
+    return { anchor: captured, rect: rectFromSelection(sel) };
+  }, [effectiveKind, viewMode, effectiveFileName, rectFromSelection]);
+
+  const handleAnnotateSelection = useCallback(
+    (event?: React.MouseEvent<HTMLButtonElement>) => {
+      if (!canWrite || !annotationTarget) return;
+      const result = captureCurrentSelectionAnchor();
+      if (result) {
+        const fallbackRect = event?.currentTarget.getBoundingClientRect();
+        const anchorRect =
+          result.rect ??
+          (fallbackRect
+            ? {
+                left: fallbackRect.left,
+                top: fallbackRect.top,
+                right: fallbackRect.right,
+                bottom: fallbackRect.bottom,
+                width: fallbackRect.width,
+                height: fallbackRect.height,
+              }
+            : null);
+        window.getSelection()?.removeAllRanges();
+        openDraftAnchor(result.anchor, anchorRect);
+        return;
+      }
+      setActionError(
+        effectiveKind === "csv" && viewMode === "rich"
+          ? zh
+            ? "请先在表格中选中行，或直接点击左侧行号添加批注。"
+            : "Select table cells or click a row number to annotate."
+          : effectiveKind === "markdown" && viewMode === "rich"
+            ? zh
+              ? "请先在文档中划选一段文字，再点击批注。"
+              : "Select a passage in the Markdown document to annotate."
+            : zh
+              ? "请先选中代码行，或直接点击左侧行号添加批注。"
+              : "Select code lines or click a line number to annotate.",
+      );
+    },
+    [canWrite, annotationTarget, captureCurrentSelectionAnchor, effectiveKind, viewMode, openDraftAnchor, zh],
+  );
+
+  // Floating inline "Annotate" pill beside selected Markdown / Code / CSV text (Raft-style).
+  useEffect(() => {
+    if (!canWrite || !annotationTarget || isMobile || effectiveKind === "html" || effectiveKind === "audio" || effectiveKind === "video") {
+      setSelectionPill(null);
       return;
     }
-    setActionError(
-      effectiveKind === "csv" && viewMode === "rich"
-        ? zh
-          ? "请先在表格中选中行，或直接点击左侧行号添加批注。"
-          : "Select table cells or click a row number to annotate."
-        : effectiveKind === "markdown" && viewMode === "rich"
-          ? zh
-            ? "请先在文档中划选一段文字，再点击批注。"
-            : "Select a passage in the Markdown document to annotate."
-          : zh
-            ? "请先选中代码行，或直接点击左侧行号添加批注。"
-            : "Select code lines or click a line number to annotate.",
-    );
-  }, [canWrite, annotationTarget, effectiveKind, viewMode, effectiveFileName, openDraftAnchor, zh]);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const evaluate = () => {
+      const res = captureCurrentSelectionAnchor();
+      if (res && res.rect) {
+        setSelectionPill({ anchor: res.anchor, rect: res.rect });
+      } else {
+        setSelectionPill(null);
+      }
+    };
+    const isInsideSelectionPill = (target: EventTarget | null) =>
+      target instanceof Element && Boolean(target.closest('[data-testid="artifact-selection-annotate-pill"]'));
+    const onMouseUp = (event: MouseEvent) => {
+      if (isInsideSelectionPill(event.target)) return;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      evaluate();
+    };
+    const onSelectionChange = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        evaluate();
+      }, 80);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (isInsideSelectionPill(event.target)) return;
+      setSelectionPill(null);
+    };
+    const onScroll = () => setSelectionPill(null);
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [canWrite, annotationTarget, isMobile, effectiveKind, captureCurrentSelectionAnchor]);
 
-  const handleAnnotateMediaTimestamp = useCallback(() => {
-    if (!canWrite || !annotationTarget) return;
-    const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
-    mediaEl?.pause();
-    const sec = Math.max(0, Math.round((mediaEl?.currentTime ?? mediaCurrentSec) * 10) / 10);
-    setMediaCurrentSec(sec);
-    openDraftAnchor({ kind: "media-timestamp", time_sec: sec });
-  }, [canWrite, annotationTarget, state.status, mediaCurrentSec, openDraftAnchor]);
+  const handleAnnotateMediaTimestamp = useCallback(
+    (event?: React.MouseEvent<HTMLButtonElement>) => {
+      if (!canWrite || !annotationTarget) return;
+      const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
+      mediaEl?.pause();
+      const sec = Math.max(0, Math.round((mediaEl?.currentTime ?? mediaCurrentSec) * 10) / 10);
+      setMediaCurrentSec(sec);
+      const r = event?.currentTarget.getBoundingClientRect();
+      const rect: AnchorScreenRect | null = r
+        ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height }
+        : null;
+      openDraftAnchor({ kind: "media-timestamp", time_sec: sec }, rect);
+    },
+    [canWrite, annotationTarget, state.status, mediaCurrentSec, openDraftAnchor],
+  );
 
   const executeAnchorJump = useCallback(
     (anchor: AttachmentAnnotationAnchor) => {
@@ -1366,7 +1469,7 @@ export function ArtifactContentView({
         : "Source";
 
   return (
-    <div className="artifact-content-shell" data-testid="artifact-content-view" data-artifact-kind={effectiveKind}>
+    <div ref={shellRef} className="artifact-content-shell" data-testid="artifact-content-view" data-artifact-kind={effectiveKind}>
       <div className={`artifact-toolbar${isMobile ? " artifact-toolbar--mobile" : ""}`}>
         {!isMobile && (
           <div className="artifact-toolbar-heading">
@@ -1843,10 +1946,10 @@ export function ArtifactContentView({
               {viewMode === "rich" && annotationTarget && (
                 <HtmlRegionOverlay
                   selecting={htmlSelectingRegion}
-                  highlightedRegion={highlightedHtmlRegion}
+                  highlightedRegion={draftAnchor?.kind === "html-region" ? draftAnchor : highlightedHtmlRegion}
                   zh={zh}
                   onCancelSelect={() => setHtmlSelectingRegion(false)}
-                  onRegionSelected={anchor => openDraftAnchor(anchor)}
+                  onRegionSelected={(anchor, rect) => openDraftAnchor(anchor, rect)}
                 />
               )}
             </div>
@@ -1878,13 +1981,16 @@ export function ArtifactContentView({
                   matchedLines={findMatches}
                   onSelectLine={
                     canWrite && annotationTarget
-                      ? (lineNum, lineText) =>
-                          openDraftAnchor({
-                            kind: "lines",
-                            start: lineNum,
-                            end: lineNum,
-                            ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
-                          })
+                      ? (lineNum, lineText, rect) =>
+                          openDraftAnchor(
+                            {
+                              kind: "lines",
+                              start: lineNum,
+                              end: lineNum,
+                              ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                            },
+                            rect,
+                          )
                       : undefined
                   }
                 />
@@ -1910,13 +2016,16 @@ export function ArtifactContentView({
               matchedLines={findMatches}
               onSelectLine={
                 canWrite && annotationTarget
-                  ? (lineNum, lineText) =>
-                      openDraftAnchor({
-                        kind: "lines",
-                        start: lineNum,
-                        end: lineNum,
-                        ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
-                      })
+                  ? (lineNum, lineText, rect) =>
+                      openDraftAnchor(
+                        {
+                          kind: "lines",
+                          start: lineNum,
+                          end: lineNum,
+                          ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                        },
+                        rect,
+                      )
                   : undefined
               }
             />
@@ -2004,13 +2113,16 @@ export function ArtifactContentView({
             wordWrap={wordWrap}
             onSelectLine={
               canWrite && annotationTarget
-                ? (lineNum, lineText) =>
-                    openDraftAnchor({
-                      kind: "lines",
-                      start: lineNum,
-                      end: lineNum,
-                      ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
-                    })
+                ? (lineNum, lineText, rect) =>
+                    openDraftAnchor(
+                      {
+                        kind: "lines",
+                        start: lineNum,
+                        end: lineNum,
+                        ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                      },
+                      rect,
+                    )
                 : undefined
             }
           />
@@ -2032,15 +2144,20 @@ export function ArtifactContentView({
                       className={`chat-file-preview-table-rownum${canWrite && annotationTarget ? " artifact-anchor-gutter-clickable" : ""}`}
                       onClick={
                         canWrite && annotationTarget
-                          ? () =>
-                              openDraftAnchor({
-                                kind: "csv-rows",
-                                start: row.rowNum,
-                                end: row.rowNum,
-                                ...(row.cells.join(" | ").trim()
-                                  ? { quote: row.cells.join(" | ").trim().slice(0, 200) }
-                                  : {}),
-                              })
+                          ? (e) => {
+                              const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                              openDraftAnchor(
+                                {
+                                  kind: "csv-rows",
+                                  start: row.rowNum,
+                                  end: row.rowNum,
+                                  ...(row.cells.join(" | ").trim()
+                                    ? { quote: row.cells.join(" | ").trim().slice(0, 200) }
+                                    : {}),
+                                },
+                                { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+                              );
+                            }
                           : undefined
                       }
                       title={canWrite && annotationTarget ? (zh ? `点击批注第 ${row.rowNum} 行` : `Annotate row ${row.rowNum}`) : undefined}
@@ -2071,18 +2188,45 @@ export function ArtifactContentView({
             matchedLines={findMatches}
             onSelectLine={
               canWrite && annotationTarget
-                ? (lineNum, lineText) =>
-                    openDraftAnchor({
-                      kind: "lines",
-                      start: lineNum,
-                      end: lineNum,
-                      ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
-                    })
+                ? (lineNum, lineText, rect) =>
+                    openDraftAnchor(
+                      {
+                        kind: "lines",
+                        start: lineNum,
+                        end: lineNum,
+                        ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                      },
+                      rect,
+                    )
                 : undefined
             }
           />
         )}
       </div>
+      {selectionPill &&
+        !draftAnchor &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <button
+            type="button"
+            className="artifact-selection-annotate-pill"
+            data-testid="artifact-selection-annotate-pill"
+            style={{
+              left: `${Math.max(12, Math.min(window.innerWidth - 110, selectionPill.rect.left + selectionPill.rect.width / 2 - 44))}px`,
+              top: `${Math.max(12, selectionPill.rect.top >= 48 ? selectionPill.rect.top - 38 : selectionPill.rect.bottom + 8)}px`,
+            }}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const target = selectionPill;
+              window.getSelection()?.removeAllRanges();
+              openDraftAnchor(target.anchor, target.rect);
+            }}
+          >
+            <MessageSquarePlus size={13} strokeWidth={2} aria-hidden="true" />
+            <span>{zh ? "批注" : "Annotate"}</span>
+          </button>,
+          document.body,
+        )}
       {annotationTarget && (
         <AttachmentAnnotationsPanel
           key={`${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`}
@@ -2094,9 +2238,14 @@ export function ArtifactContentView({
           zh={zh}
           expanded={annotationsOpen}
           draftAnchor={draftAnchor}
+          draftAnchorRect={draftAnchorRect}
+          boundaryRef={shellRef}
           headingOrder={markdownHeadingOrder}
           onCountChange={setAnnotationCount}
-          onClearDraftAnchor={() => setDraftAnchor(null)}
+          onClearDraftAnchor={() => {
+            setDraftAnchor(null);
+            setDraftAnchorRect(null);
+          }}
           onJumpToAnchor={executeAnchorJump}
           onOpenHostThread={artifactWorkspace ? artifactWorkspace.openHostThread : undefined}
         />
@@ -2118,7 +2267,7 @@ function CodeLinesTable({
   fileName: string;
   wordWrap: boolean;
   matchedLines: ReadonlySet<number>;
-  onSelectLine?(lineNum: number, lineText: string): void;
+  onSelectLine?(lineNum: number, lineText: string, rect: AnchorScreenRect | null): void;
 }) {
   return (
     <div className="chat-file-preview-code-wrap">
@@ -2136,7 +2285,21 @@ function CodeLinesTable({
                 <td
                   className={`chat-file-preview-code-ln${onSelectLine ? " artifact-anchor-gutter-clickable" : ""}`}
                   aria-hidden={!onSelectLine}
-                  onClick={onSelectLine ? () => onSelectLine(lineNum, line) : undefined}
+                  onClick={
+                    onSelectLine
+                      ? (e) => {
+                          const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                          onSelectLine(lineNum, line, {
+                            left: r.left,
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                            width: r.width,
+                            height: r.height,
+                          });
+                        }
+                      : undefined
+                  }
                   title={onSelectLine ? `L${lineNum}` : undefined}
                 >
                   {lineNum}
@@ -2172,7 +2335,7 @@ function DiffLinesTable({
   lines: string[];
   fileName: string;
   wordWrap: boolean;
-  onSelectLine?(lineNum: number, lineText: string): void;
+  onSelectLine?(lineNum: number, lineText: string, rect: AnchorScreenRect | null): void;
 }) {
   return (
     <div className="chat-file-preview-code-wrap">
@@ -2189,7 +2352,21 @@ function DiffLinesTable({
                 <td
                   className={`chat-file-preview-code-ln${onSelectLine ? " artifact-anchor-gutter-clickable" : ""}`}
                   aria-hidden={!onSelectLine}
-                  onClick={onSelectLine ? () => onSelectLine(lineNum, line) : undefined}
+                  onClick={
+                    onSelectLine
+                      ? (e) => {
+                          const r = (e.currentTarget.closest("tr") ?? e.currentTarget).getBoundingClientRect();
+                          onSelectLine(lineNum, line, {
+                            left: r.left,
+                            top: r.top,
+                            right: r.right,
+                            bottom: r.bottom,
+                            width: r.width,
+                            height: r.height,
+                          });
+                        }
+                      : undefined
+                  }
                   title={onSelectLine ? `L${lineNum}` : undefined}
                 >
                   {lineNum}

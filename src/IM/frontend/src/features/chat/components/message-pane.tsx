@@ -2024,10 +2024,6 @@ export function MessagePane({
         messagesById={mainMessagesById}
         canQuote={conversation.can_write !== false && !composerBusy}
         onQuote={replyToMessage}
-        onReplyFull={(msg) => replyToMessage(msg)}
-        onOpenThread={(msg) => {
-          if (canStartThread(msg)) openThread(msg.id);
-        }}
         onCopy={requestCopyPlainText}
       />
       {conversation.can_write !== false && (

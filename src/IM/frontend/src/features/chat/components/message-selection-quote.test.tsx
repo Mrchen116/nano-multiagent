@@ -185,10 +185,8 @@ describe("MessageSelectionShortcut", () => {
     expect(onQuote).toHaveBeenCalledWith(msg, "verify TLS and cache prefix");
     expect(screen.queryByTestId("selection-quote-pill-chat")).toBeNull();
 
-    // Mobile width (< 768px) suppresses desktop floating pill and shows composer-docked in-place bar.
+    // Mobile web (< 768px) stays completely silent so OS native text selection is untouched.
     Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
-    const onReplyFull = vi.fn();
-    const onOpenThread = vi.fn();
     const mobileSel = mockSelectionOverText(textNode, 0, textNode, 16, "Deploy checklist");
     vi.spyOn(window, "getSelection").mockReturnValue(mobileSel);
     rerender(
@@ -208,32 +206,13 @@ describe("MessageSelectionShortcut", () => {
           messagesById={messagesById}
           canQuote
           onQuote={onQuote}
-          onReplyFull={onReplyFull}
-          onOpenThread={onOpenThread}
           onCopy={onCopy}
         />
       </div>,
     );
     fireEvent.mouseUp(document);
     expect(screen.queryByTestId("selection-quote-pill-chat")).toBeNull();
-    expect(screen.getByTestId("mobile-selection-quote-bar-chat")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("mobile-selection-quote-btn-chat"));
-    expect(onQuote).toHaveBeenCalledWith(msg, "Deploy checklist");
     expect(screen.queryByTestId("mobile-selection-quote-bar-chat")).toBeNull();
-
-    // Re-selecting a different phrase on mobile enables Reply full and Thread shortcuts too.
-    const mobileSel2 = mockSelectionOverText(textNode, 18, textNode, 28, "verify TLS");
-    vi.spyOn(window, "getSelection").mockReturnValue(mobileSel2);
-    fireEvent.mouseUp(document);
-    fireEvent.click(screen.getByTestId("mobile-selection-reply-full-btn-chat"));
-    expect(onReplyFull).toHaveBeenCalledWith(msg);
-
-    const mobileSel3 = mockSelectionOverText(textNode, 33, textNode, 45, "cache prefix");
-    vi.spyOn(window, "getSelection").mockReturnValue(mobileSel3);
-    fireEvent.mouseUp(document);
-    fireEvent.click(screen.getByTestId("mobile-selection-thread-btn-chat"));
-    expect(onOpenThread).toHaveBeenCalledWith(msg);
   });
 });
 

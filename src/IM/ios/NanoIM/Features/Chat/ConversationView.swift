@@ -1216,6 +1216,16 @@ struct ConversationView: View {
                 openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
                 openCard: cardAction(message),
                 onLongPressMention: quickMentionAction(message),
+                onQuoteSelection: (conversation?.can_write != false && conversation != nil && message.availableReply != nil)
+                    ? { excerpt in
+                        guard let reply = message.availableReply(quotedText: excerpt) else { return }
+                        store.setReply(conversationID, reply)
+                        focusRequest = ComposerFocusRequest(selection: selection)
+                    }
+                    : nil,
+                onOpenThreadFromSelection: (conversation?.can_write != false && conversation?.external_source == nil && message.canStartThread)
+                    ? { threadRoot = message }
+                    : nil,
                 contextMenuActions: { AnyView(messageActions(message)) },
                 composerEditing: editing,
                 onCardFocus: { editing = false },

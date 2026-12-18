@@ -634,6 +634,13 @@ struct ThreadView: View {
                             openActivity: work.activityAction(for: message, contact: workContacts[message.sender.id]),
                             openCard: cardAction(message),
                             onLongPressMention: quickMentionAction(message),
+                            onQuoteSelection: (canCompose && message.availableReply != nil)
+                                ? { excerpt in
+                                    guard let reply = message.availableReply(quotedText: excerpt) else { return }
+                                    quote = reply
+                                    focusRequest = ComposerFocusRequest(selection: selection)
+                                }
+                                : nil,
                             contextMenuActions: { AnyView(threadMessageActions(message)) },
                             cachedInteractiveSummary: cachedInteractiveSummary,
                             isOffline: isOfflineLike || (!store.connection.isOnline && error != nil) || (!loadingLatest && error != nil),

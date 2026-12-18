@@ -1473,10 +1473,7 @@
     "selectionQuote": {
       "toolbarLabel": "选中文字操作",
       "copy": "复制",
-      "quote": "引用",
-      "quoteSelected": "引用选中",
-      "replyFull": "回复整条",
-      "thread": "话题"
+      "quote": "引用"
     },
     "forward": {
       "title": "转发消息",

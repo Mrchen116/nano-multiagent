@@ -18,6 +18,15 @@ interface DragState {
  * Captures viewport-relative drag rectangles without loosening `sandbox="allow-scripts"`,
  * and renders scaled highlight boxes when jumping to an existing `html-region` annotation.
  */
+export interface OverlayScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
 export function HtmlRegionOverlay({
   selecting,
   highlightedRegion,
@@ -29,7 +38,7 @@ export function HtmlRegionOverlay({
   highlightedRegion: HtmlRegionAnchor | null;
   zh: boolean;
   onCancelSelect(): void;
-  onRegionSelected(anchor: HtmlRegionAnchor): void;
+  onRegionSelected(anchor: HtmlRegionAnchor, screenRect: OverlayScreenRect | null): void;
 }) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -86,17 +95,31 @@ export function HtmlRegionOverlay({
     const h = Math.round(Math.abs(drag.currY - drag.startY));
     const vw = Math.max(1, Math.round(drag.width));
     const vh = Math.max(1, Math.round(drag.height));
+    const overlayRect = overlayRef.current?.getBoundingClientRect();
     setDrag(null);
     if (w >= 8 && h >= 8) {
-      onRegionSelected({
-        kind: "html-region",
-        x,
-        y,
-        w,
-        h,
-        viewport_width: vw,
-        viewport_height: vh,
-      });
+      const screenRect: OverlayScreenRect | null = overlayRect
+        ? {
+            left: overlayRect.left + x,
+            top: overlayRect.top + y,
+            right: overlayRect.left + x + w,
+            bottom: overlayRect.top + y + h,
+            width: w,
+            height: h,
+          }
+        : null;
+      onRegionSelected(
+        {
+          kind: "html-region",
+          x,
+          y,
+          w,
+          h,
+          viewport_width: vw,
+          viewport_height: vh,
+        },
+        screenRect,
+      );
     }
   }
 

@@ -165,15 +165,25 @@ describe("HtmlRegionOverlay", () => {
     fireEvent.pointerMove(overlay, { clientX: 350, clientY: 210, pointerId: 1 });
     fireEvent.pointerUp(overlay, { clientX: 350, clientY: 210, pointerId: 1 });
 
-    expect(onRegionSelected).toHaveBeenCalledWith({
-      kind: "html-region",
-      x: 50,
-      y: 40,
-      w: 200,
-      h: 120,
-      viewport_width: 500,
-      viewport_height: 400,
-    });
+    expect(onRegionSelected).toHaveBeenCalledWith(
+      {
+        kind: "html-region",
+        x: 50,
+        y: 40,
+        w: 200,
+        h: 120,
+        viewport_width: 500,
+        viewport_height: 400,
+      },
+      {
+        left: 150,
+        top: 90,
+        right: 350,
+        bottom: 210,
+        width: 200,
+        height: 120,
+      },
+    );
 
     rerender(
       <HtmlRegionOverlay

@@ -172,10 +172,10 @@ export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
 
 | 平台 | 处置方式 | 同步范围与验证投影 |
 |---|---|---|
-| `Web` | `native-sync` | `src/IM/frontend/src/features/chat/` 实现桌面划词浮窗、移动端原位原生划词 + 输入框顶部操作条、局部引用草稿/重试透传、5 类附件锚点批注面板与话题双向跳转徽章；通过 Vitest 单测与真实 Chromium 隔离 E2E 验证。 |
+| `Web` | `native-sync` | `src/IM/frontend/src/features/chat/` 实现桌面划词浮窗（移动网页静默）、局部引用草稿/重试透传、5 类附件 Raft 风格就地悬浮锚点批注输入卡、按本附件过滤批注列表与话题双向跳转徽章；通过 Vitest 单测与真实 Chromium 隔离 E2E 验证。 |
 | `Desktop (macOS)` | `shared` | 主窗口 WebView 共享 `src/IM/frontend` 构建产物，无 `apps/desktop/` 原生宿主变更，完整继承 Web 能力。 |
 | `Desktop (Windows)` | `shared` | 同上，主窗口 WebView 共享 `src/IM/frontend` 构建产物，无 Windows 专属宿主差异。 |
-| `iOS` | `platform-exempt` | 原生 SwiftUI 客户端非 WebView 复用；新增的 `reply_to.quoted_text`、`attachment_annotation` 及只读批注查询端点均为向后兼容增量（自动同步 `GeneratedContracts.swift`），iOS 保持既有整条引用与话题消息渲染不回归，原生划词与批注交互按后续原生需求单排期。 |
+| `iOS` | `native-sync` | 局部划词引用在原生 SwiftUI/UIKit 客户端同步实现：`MarkdownView.swift`（`TaskTagUITextView` 实现 `UITextViewDelegate.textView(_:editMenuForTextIn:suggestedActions:)` 将 `引用` / `话题` 注入 Apple 系统原生编辑菜单）、`ChatModels.swift`（`ChatReply.quoted_text`）、`ChatAPI.swift`（`reply_quoted_text`）、`CachedThreadReply.swift`、`ChatMessageView.swift`、`ConversationView.swift` 与 `ThreadView.swift`，并通过 iOS 26.4 模拟器单元测试验收（右侧多栏 Artifact 附件批注因 iOS 无桌面并列工作台保持 `platform-exempt`）。 |
 | `Node (macOS / Windows / Linux)` | `shared` | 模型上下文投影与短 ID 映射位于跨三系统共享包 `packages/personal-assistant/`（无 `apps/node/` 平台分支代码），跨 macOS / Windows / Linux 统一生效，由 `packages/personal-assistant` 单测覆盖。 |
 
 > 备注（关键场景复核）：因本次触及 `packages/product-contracts/src/im-chat-http.ts`，`scripts/check_platform_parity.py` 会触发 `people` 关键场景校验；本改动不涉及联系人搜索与个人主页，收尾 `review.md` 按模板填报 `people/Web` 与 `people/iOS` 为 `retained` 并附对应回归测试路径。
@@ -198,7 +198,9 @@ export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
   - `ADDED` **`### Requirement: 聊天附件支持复用原消息话题的五类结构化锚点批注`**（`Conversations and Messages` 计数 `52 -> 53`，同步更新 `docs/specs/im/spec.md`）：定义 `lines` / `md-section` / `csv-rows` / `html-region` / `media-timestamp` 封闭校验、服务端权威派生文件名、自动建话题/复用宿主话题（禁止嵌套话题与外部影子会话拒写）、按附件过滤查询端点，以及遵守既有协作范围的宿主作者自动寻址。
 - **`docs/specs/im/web-chat-ux.md`**：
   - `MODIFIED` **`### Requirement: Web IM 消息气泡支持复制与长按/右键菜单`** 与 **`### Requirement: Web IM 聊天支持右侧并行 Artifact 工作台与多格式文件查看`**：明确桌面划词浮窗为浏览器原生复制与右键菜单的轻量非模态补充（不拦截 `Cmd/Ctrl+C` 和选区右键菜单），移动端在原消息正文长按自动让位给系统原生选词，不在选区上方叠加冲突浮条，改为贴合输入框顶部的选中文字操作条；明确主聊天与话题的局部引用均按方案 A 路由至当前栏输入框并支持点击回跳；明确仅原生非外部会话的 IM 附件在右侧 Artifact 面板提供五类锚点批注、仅本附件批注列表与话题 `re: 文件名 · 锚点` 双向跳转。
-  - `ADDED` **`### Requirement: Web 聊天与话题支持桌面划词浮窗与移动原位划词局部引用及附件精准锚点批注`**（`Web Chat UX` 计数 `62 -> 63`，同步更新 `docs/specs/im/spec.md`）。
+  - `ADDED` **`### Requirement: Web 聊天与话题支持桌面划词浮窗局部引用与附件就地悬浮锚点批注`**（`Web Chat UX` 计数 `62 -> 63`，同步更新 `docs/specs/im/spec.md`）。
+- **`docs/specs/im/ios-client.md`**：
+  - `ADDED` **`### Requirement: iOS 原生聊天与话题支持消息原位划词并通过系统编辑菜单局部引用`**（`iOS Client` 计数 `46 -> 47`，同步更新 `docs/specs/im/spec.md`）。
 - **`docs/specs/gateway/routing-delivery.md`**：
   - `MODIFIED` 既有入站话题/引用上下文投递条款（同步核对 `docs/specs/gateway/spec.md` 计数，如不新增独立 Requirement 则保持原计数不变）：明确局部引用摘录（`quoted_text` / `is_excerpt`）与附件锚点批注（含短 `attachment_message_id` 与 `attachment_id` 及 `[Attachment annotation on ...]` 摘要）透传至 Single-Thread、Global Inbox、PA 观察通道、委派线程 Worker 与 `read_messages`，且附件宿主作者自动寻址受既有协作范围约束。
 

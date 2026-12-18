@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, MessageSquarePlus, Send, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { createMessage, listAttachmentAnnotations } from "../chat-api";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
@@ -10,12 +11,69 @@ import {
   sortAttachmentAnnotations,
 } from "./attachment-annotations";
 
+export interface AnchorScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+const POPOVER_GAP = 10;
+const BOUNDARY_MARGIN = 12;
+const DEFAULT_POPOVER_WIDTH = 328;
+const DEFAULT_POPOVER_HEIGHT = 156;
+
+function computeAnchoredPopoverPosition(
+  anchorRect: AnchorScreenRect | null,
+  boundaryEl: HTMLElement | null,
+  popoverWidth: number,
+  popoverHeight: number,
+): { left: number; top: number; width: number; placement: "below" | "above" } {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const b = boundaryEl?.getBoundingClientRect();
+  const minLeft = (b ? Math.max(0, b.left) : 0) + BOUNDARY_MARGIN;
+  const maxRight = (b ? Math.min(vw, b.right) : vw) - BOUNDARY_MARGIN;
+  const minTop = (b ? Math.max(0, b.top) : 0) + BOUNDARY_MARGIN;
+  const maxBottom = (b ? Math.min(vh, b.bottom) : vh) - BOUNDARY_MARGIN;
+
+  const availWidth = Math.max(220, maxRight - minLeft);
+  const width = Math.min(popoverWidth, availWidth);
+
+  if (!anchorRect) {
+    const left = Math.max(minLeft, minLeft + (availWidth - width) / 2);
+    const top = Math.max(minTop, Math.min(maxBottom - popoverHeight, minTop + 48));
+    return { left, top, width, placement: "below" };
+  }
+
+  const desiredLeft = anchorRect.left + Math.min(anchorRect.width, width) / 2 - width / 2;
+  const left = Math.max(minLeft, Math.min(maxRight - width, desiredLeft));
+
+  const belowTop = anchorRect.bottom + POPOVER_GAP;
+  if (belowTop + popoverHeight <= maxBottom) {
+    return { left, top: belowTop, width, placement: "below" };
+  }
+  const aboveTop = anchorRect.top - POPOVER_GAP - popoverHeight;
+  if (aboveTop >= minTop) {
+    return { left, top: aboveTop, width, placement: "above" };
+  }
+  return {
+    left,
+    top: Math.max(minTop, Math.min(maxBottom - popoverHeight, belowTop)),
+    width,
+    placement: "below",
+  };
+}
+
 /**
- * Collapsible per-attachment annotation drawer embedded inside the Artifact Panel.
- *
- * Shows strictly annotations anchored to this `(attachment_message_id, attachment_url)` inside
- * the host message's Thread, supports anchor-sorted click-to-jump, and posts new annotations
- * without creating nested threads.
+ * Per-attachment annotations controller:
+ * 1. Anchored floating comment popover (`createPortal`) that follows the selected line,
+ *    Markdown passage, CSV row, HTML drag rectangle, or media timestamp button, clamped
+ *    cleanly inside the Artifact panel boundary.
+ * 2. Collapsible read/jump list drawer (`expanded`) showing strictly annotations anchored
+ *    to this `(attachment_message_id, attachment_url)` inside the host message's Thread.
  */
 export function AttachmentAnnotationsPanel({
   conversationId,
@@ -26,6 +84,8 @@ export function AttachmentAnnotationsPanel({
   zh,
   expanded,
   draftAnchor,
+  draftAnchorRect,
+  boundaryRef,
   headingOrder,
   onCountChange,
   onClearDraftAnchor,
@@ -40,6 +100,8 @@ export function AttachmentAnnotationsPanel({
   zh: boolean;
   expanded: boolean;
   draftAnchor: AttachmentAnnotationAnchor | null;
+  draftAnchorRect?: AnchorScreenRect | null;
+  boundaryRef?: React.RefObject<HTMLElement | null>;
   headingOrder?: ReadonlyMap<string, number>;
   onCountChange?(count: number): void;
   onClearDraftAnchor(): void;
@@ -50,6 +112,13 @@ export function AttachmentAnnotationsPanel({
   const [comment, setComment] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const popoverRef = useRef<HTMLFormElement | null>(null);
+  const [popoverCoords, setPopoverCoords] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    placement: "below" | "above";
+  } | null>(null);
 
   const queryKey = useMemo(
     () => ["chat", "attachment-annotations", conversationId, messageId, attachmentUrl] as const,
@@ -73,10 +142,54 @@ export function AttachmentAnnotationsPanel({
   }, [sortedItems.length, onCountChange]);
 
   useEffect(() => {
-    if (draftAnchor && expanded) {
+    if (draftAnchor && canWrite) {
       requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [draftAnchor, expanded]);
+  }, [draftAnchor, canWrite]);
+
+  useLayoutEffect(() => {
+    if (!draftAnchor || !canWrite) {
+      setPopoverCoords(null);
+      return;
+    }
+    const updatePosition = () => {
+      const measuredHeight = popoverRef.current?.offsetHeight || DEFAULT_POPOVER_HEIGHT;
+      setPopoverCoords(
+        computeAnchoredPopoverPosition(
+          draftAnchorRect ?? null,
+          boundaryRef?.current ?? null,
+          DEFAULT_POPOVER_WIDTH,
+          measuredHeight,
+        ),
+      );
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [draftAnchor, draftAnchorRect, canWrite, boundaryRef]);
+
+  // Esc closes the floating popover; clicking outside closes when empty (keeping typed words safe).
+  useEffect(() => {
+    if (!draftAnchor || !canWrite) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClearDraftAnchor();
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (popoverRef.current && target && popoverRef.current.contains(target)) return;
+      if (comment.trim().length > 0) return;
+      onClearDraftAnchor();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [draftAnchor, canWrite, comment, onClearDraftAnchor]);
 
   const hostThreadRootId = annotationsQuery.data?.thread_root_message_id ?? threadRootMessageId ?? messageId;
   const threadRootReady = Boolean(annotationsQuery.data?.thread_root_message_id || threadRootMessageId);
@@ -111,8 +224,6 @@ export function AttachmentAnnotationsPanel({
     },
   });
 
-  if (!expanded) return null;
-
   function handleSubmit(event?: React.FormEvent) {
     event?.preventDefault();
     if (!canWrite || !draftAnchor || postMutation.isPending || submitBlockedByLoad) return;
@@ -123,136 +234,162 @@ export function AttachmentAnnotationsPanel({
   }
 
   const draftQuote = draftAnchor ? anchorQuoteText(draftAnchor) : undefined;
-
-  return (
-    <section
-      className="artifact-annotations-panel"
-      aria-label={zh ? "附件批注" : "Attachment annotations"}
-      data-testid="artifact-annotations-panel"
-    >
-      <div className="artifact-annotations-header">
-        <span className="artifact-annotations-title">
-          {zh ? `批注 (${sortedItems.length})` : `Annotations (${sortedItems.length})`}
-        </span>
-        {onOpenHostThread && sortedItems.length > 0 && (
-          <button
-            type="button"
-            className="artifact-annotations-thread-link"
-            data-testid="artifact-annotations-open-thread"
-            onClick={() => onOpenHostThread(hostThreadRootId)}
+  const floatingPopover =
+    canWrite && draftAnchor && typeof document !== "undefined"
+      ? createPortal(
+          <form
+            ref={popoverRef}
+            className={`artifact-annotation-popover artifact-annotation-popover--${popoverCoords?.placement ?? "below"}`}
+            data-testid="artifact-annotation-composer"
+            role="dialog"
+            aria-label={zh ? "添加批注" : "Add annotation"}
+            style={
+              popoverCoords
+                ? {
+                    left: `${popoverCoords.left}px`,
+                    top: `${popoverCoords.top}px`,
+                    width: `${popoverCoords.width}px`,
+                  }
+                : { visibility: "hidden" }
+            }
+            onSubmit={handleSubmit}
           >
-            <span>{zh ? "查看原话题" : "Open Thread"}</span>
-            <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" />
-          </button>
-        )}
-      </div>
-
-      {canWrite && draftAnchor && (
-        <form
-          className="artifact-annotations-composer"
-          data-testid="artifact-annotation-composer"
-          onSubmit={handleSubmit}
-        >
-          <div className="artifact-annotations-draft-anchor">
-            <span className="artifact-annotation-badge" data-testid="artifact-draft-anchor-badge">
-              {formatAnchorBadgeLabel(draftAnchor, zh)}
-            </span>
-            {draftQuote && (
-              <span className="artifact-annotation-draft-quote" title={draftQuote}>
-                “{draftQuote.slice(0, 96)}”
+            <div className="artifact-annotations-draft-anchor">
+              <span className="artifact-annotation-badge" data-testid="artifact-draft-anchor-badge">
+                {formatAnchorBadgeLabel(draftAnchor, zh)}
               </span>
-            )}
-            <button
-              type="button"
-              className="artifact-annotations-clear-btn"
-              aria-label={zh ? "取消批注锚点" : "Clear annotation anchor"}
-              onClick={onClearDraftAnchor}
-            >
-              <X size={13} strokeWidth={2} aria-hidden="true" />
-            </button>
-          </div>
-          <div className="artifact-annotations-input-row">
+              {draftQuote && (
+                <span className="artifact-annotation-draft-quote" title={draftQuote}>
+                  “{draftQuote.slice(0, 88)}”
+                </span>
+              )}
+              <button
+                type="button"
+                className="artifact-annotations-clear-btn"
+                aria-label={zh ? "取消批注锚点" : "Clear annotation anchor"}
+                onClick={onClearDraftAnchor}
+              >
+                <X size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
+            </div>
             <textarea
               ref={inputRef}
               className="artifact-annotations-textarea"
               data-testid="artifact-annotation-input"
               rows={2}
               value={comment}
-              onChange={e => setComment(e.target.value)}
-              onKeyDown={e => {
+              onChange={(e) => setComment(e.target.value)}
+              onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
                   handleSubmit();
                 }
               }}
-              placeholder={zh ? "写下对这个位置的意见或修改建议…（⌘/Ctrl+Enter 发送）" : "Add feedback for this location… (Cmd/Ctrl+Enter to send)"}
+              placeholder={zh ? "写下对这个位置的意见…（⌘/Ctrl+Enter 发送）" : "Comment on this selection… (Cmd/Ctrl+Enter)"}
               disabled={postMutation.isPending}
             />
-            <button
-              type="submit"
-              className="artifact-annotations-submit"
-              data-testid="artifact-annotation-submit"
-              disabled={postMutation.isPending || submitBlockedByLoad || !comment.trim()}
-              aria-label={zh ? "发送批注" : "Post annotation"}
-            >
-              <Send size={13} strokeWidth={2} aria-hidden="true" />
-              <span>{postMutation.isPending ? (zh ? "发送中" : "Sending") : (zh ? "发送" : "Post")}</span>
-            </button>
-          </div>
-          {annotationsQuery.isError && !threadRootReady && (
-            <p className="artifact-annotations-error" role="alert">
-              {zh ? "无法定位原话题，请重试加载批注。" : "Unable to resolve host thread. Retry loading annotations."}
-              {" "}
-              <button type="button" className="artifact-annotations-thread-link" onClick={() => void annotationsQuery.refetch()}>
-                {zh ? "重试" : "Retry"}
-              </button>
-            </p>
-          )}
-          {submitError && (
-            <p className="artifact-annotations-error" role="alert">
-              {submitError}
-            </p>
-          )}
-        </form>
-      )}
-
-      <div className="artifact-annotations-list" data-testid="artifact-annotations-list">
-        {annotationsQuery.isLoading ? (
-          <p className="artifact-annotations-empty">{zh ? "正在加载批注…" : "Loading annotations…"}</p>
-        ) : sortedItems.length === 0 ? (
-          <p className="artifact-annotations-empty">
-            <MessageSquarePlus size={14} strokeWidth={1.8} aria-hidden="true" />
-            <span>
-              {zh
-                ? "暂无批注。选中代码行/文本/表格行、框选 HTML 区域或点击音视频时间点即可批注。"
-                : "No annotations yet. Select lines, Markdown text, CSV rows, an HTML region, or a media timestamp to annotate."}
-            </span>
-          </p>
-        ) : (
-          sortedItems.map((item) => {
-            const anchor = item.attachment_annotation?.anchor;
-            if (!anchor) return null;
-            const quote = anchorQuoteText(anchor);
-            const author = item.sender.display_name ?? item.sender.id;
-            return (
+            {annotationsQuery.isError && !threadRootReady && (
+              <p className="artifact-annotations-error" role="alert">
+                {zh ? "无法定位原话题，请重试加载批注。" : "Unable to resolve host thread. Retry loading annotations."}{" "}
+                <button
+                  type="button"
+                  className="artifact-annotations-thread-link"
+                  onClick={() => void annotationsQuery.refetch()}
+                >
+                  {zh ? "重试" : "Retry"}
+                </button>
+              </p>
+            )}
+            {submitError && (
+              <p className="artifact-annotations-error" role="alert">
+                {submitError}
+              </p>
+            )}
+            <div className="artifact-annotation-popover-footer">
+              <span className="artifact-annotation-popover-hint">
+                {zh ? "将写入原消息话题" : "Posts to host thread"}
+              </span>
               <button
-                key={item.id}
-                type="button"
-                className="artifact-annotation-item"
-                data-testid={`artifact-annotation-item-${item.id}`}
-                onClick={() => onJumpToAnchor(anchor)}
+                type="submit"
+                className="artifact-annotations-submit"
+                data-testid="artifact-annotation-submit"
+                disabled={postMutation.isPending || submitBlockedByLoad || !comment.trim()}
+                aria-label={zh ? "发送批注" : "Post annotation"}
               >
-                <div className="artifact-annotation-item-top">
-                  <span className="artifact-annotation-badge">{formatAnchorBadgeLabel(anchor, zh)}</span>
-                  <span className="artifact-annotation-author">{author}</span>
-                </div>
-                {quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}
-                <div className="artifact-annotation-body">{item.content}</div>
+                <Send size={13} strokeWidth={2} aria-hidden="true" />
+                <span>{postMutation.isPending ? (zh ? "发送中" : "Sending") : zh ? "发送" : "Post"}</span>
               </button>
-            );
-          })
-        )}
-      </div>
-    </section>
+            </div>
+          </form>,
+          document.body,
+        )
+      : null;
+
+  return (
+    <>
+      {floatingPopover}
+      {expanded && (
+        <section
+          className="artifact-annotations-panel"
+          aria-label={zh ? "附件批注" : "Attachment annotations"}
+          data-testid="artifact-annotations-panel"
+        >
+          <div className="artifact-annotations-header">
+            <span className="artifact-annotations-title">
+              {zh ? `批注 (${sortedItems.length})` : `Annotations (${sortedItems.length})`}
+            </span>
+            {onOpenHostThread && sortedItems.length > 0 && (
+              <button
+                type="button"
+                className="artifact-annotations-thread-link"
+                data-testid="artifact-annotations-open-thread"
+                onClick={() => onOpenHostThread(hostThreadRootId)}
+              >
+                <span>{zh ? "查看原话题" : "Open Thread"}</span>
+                <ArrowUpRight size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="artifact-annotations-list" data-testid="artifact-annotations-list">
+            {annotationsQuery.isLoading ? (
+              <p className="artifact-annotations-empty">{zh ? "正在加载批注…" : "Loading annotations…"}</p>
+            ) : sortedItems.length === 0 ? (
+              <p className="artifact-annotations-empty">
+                <MessageSquarePlus size={14} strokeWidth={1.8} aria-hidden="true" />
+                <span>
+                  {zh
+                    ? "暂无批注。点击代码/表格行号、划选正文、框选 HTML 区域或点击音视频时间点即可就地批注。"
+                    : "No annotations yet. Click a line/row number, select text, drag an HTML region, or click a media timestamp to annotate in place."}
+                </span>
+              </p>
+            ) : (
+              sortedItems.map((item) => {
+                const anchor = item.attachment_annotation?.anchor;
+                if (!anchor) return null;
+                const quote = anchorQuoteText(anchor);
+                const author = item.sender.display_name ?? item.sender.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="artifact-annotation-item"
+                    data-testid={`artifact-annotation-item-${item.id}`}
+                    onClick={() => onJumpToAnchor(anchor)}
+                  >
+                    <div className="artifact-annotation-item-top">
+                      <span className="artifact-annotation-badge">{formatAnchorBadgeLabel(anchor, zh)}</span>
+                      <span className="artifact-annotation-author">{author}</span>
+                    </div>
+                    {quote && <div className="artifact-annotation-quote">“{quote.slice(0, 120)}”</div>}
+                    <div className="artifact-annotation-body">{item.content}</div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+      )}
+    </>
   );
 }

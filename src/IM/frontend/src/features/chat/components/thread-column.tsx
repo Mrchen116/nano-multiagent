@@ -1120,7 +1120,6 @@ export function ThreadColumn({
           messagesById={threadMessagesById}
           canQuote={canWrite}
           onQuote={replyToThreadMessage}
-          onReplyFull={(msg) => replyToThreadMessage(msg)}
           onCopy={(text) => {
             if (onCopyPlainText) {
               onCopyPlainText(text);

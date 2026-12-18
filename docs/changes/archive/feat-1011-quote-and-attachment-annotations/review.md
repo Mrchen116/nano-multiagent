@@ -42,7 +42,8 @@
 | G2-W3 | `frontend-experience-review` | WARNING | 桌面悬停消息工具栏与划词浮窗及紧凑引用块中心点击碰撞 | closed | `ba9d1f637`：浮窗显示期隐藏悬停工具栏，带引用气泡工具栏抬升至 `top: -28px`，实测中心点击直达原消息。 |
 | G2-W4 | `frontend-experience-review` | WARNING | 移动端划词框默认橙色聚焦框且缺少 `selectionchange` 同步 | closed | `ba9d1f637`：统一 Crewden 紫色聚焦环、绑定 `selectionchange` 并基于最终提交重录全量视觉证据。 |
 | G2-I5 | `frontend-experience-review` | INFO | HTML 框选提示条遮挡页面顶部标题 | closed | `ba9d1f637`：将提示条移至覆盖层底部居中。 |
-| U-UX1 | 用户体验验收反馈 | WARNING | 移动端使用半屏底部 `<textarea>` 抽屉进行划词引用不符合原生触屏习惯 | closed | 移除 `MessageSelectTextDrawer` 与菜单项，改为直接在原消息气泡长按唤起系统原生选区手柄（正文触控长按自动让位、选区启动取消挂起长按），选区生效后在输入框正上方呈现紧凑底部操作条（摘录预览 + 「引用选中内容 / 复制 / 回复整条 / 话题」），并重跑单测与真机视口 `390×844` 录屏验收。 |
+| U-UX1 | 用户体验验收反馈 | WARNING | 移动端 Web 不应强行做半屏抽屉或底部大栏；划词引用应在原生 iOS 上通过系统编辑菜单实现 | closed | Web 移动端彻底静默（移除底部抽屉与底部操作条，仅桌面精细指针保留浮窗）；原生 iOS（`src/IM/ios`）接入 `UITextViewDelegate.textView(_:editMenuForTextIn:suggestedActions:)` 将 `[ 引用 | 拷贝 | 话题 | > ]` 注入 Apple 系统编辑菜单，全链路打通 `reply_quoted_text` 与本地缓存，iOS 26.4 模拟器单测 84/84 通过。 |
+| U-UX2 | 用户体验验收反馈 | WARNING | 附件批注输入框固定钉在右侧面板底部抽屉内，未跟随选中行/选区/框选区域就地弹出 | closed | 对照 `raft-source`（`ArtifactCommentBubble.tsx`）重构为跟随选中行/Markdown 选区（附选区旁「批注」小胶囊）/CSV 行/HTML 框选紫框/音视频时间点按钮就地弹出的悬浮输入卡（约束在 Artifact 面板内，新建批注不再拉起底部列表抽屉），隔离 E2E 实测 22/22 通过并重录无报错视频。 |
 
 ## 自动化与实测验证清单
 

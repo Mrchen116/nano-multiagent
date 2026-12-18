@@ -1482,10 +1482,7 @@
     "selectionQuote": {
       "toolbarLabel": "Selected text actions",
       "copy": "Copy",
-      "quote": "Quote",
-      "quoteSelected": "Quote",
-      "replyFull": "Reply full",
-      "thread": "Thread"
+      "quote": "Quote"
     },
     "forward": {
       "title": "Forward message",
