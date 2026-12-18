@@ -894,7 +894,12 @@ describe("ChatWorkspacePage — integration", () => {
       }
       if(url.endsWith(`/im/v1/conversations/${target}`)) return jsonResponse({...FIXTURES.conversations.find(c=>c.id===target),can_write:writable});
     });
-    composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft:'Existing reply',pending:[{url:'/old.png',file_name:'old.png'}]});
+    const original = 'Existing reply';
+    const draftEmojis = target === 'c2'
+      ? [{ id: 'smile', token: '[微笑]', start: original.length, end: original.length + 1 }]
+      : [];
+    const draft = draftEmojis.length ? original + '\u3000' : original;
+    composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft,draftEmojis,pending:[{url:'/old.png',file_name:'old.png'}]});
     const dialog = () => screen.findByRole('dialog', { name: 'Replace unsent content?' });
     const view=renderAtRoute('/chat/c1');
     try {
@@ -922,7 +927,8 @@ describe("ChatWorkspacePage — integration", () => {
       expect(composerStoreFor('u-self').get(target)?.pending).toEqual([{url:'/old.png',file_name:'old.png'}]);
       expect(screen.getByRole('heading',{name:'Planner'})).toBeInTheDocument();
       expect(field).toHaveValue('Edited reply');
-      expect(composerStoreFor('u-self').get(target)?.draft).toBe('Existing reply');
+      expect(composerStoreFor('u-self').get(target)?.draft).toBe(draft);
+      expect(composerStoreFor('u-self').get(target)?.draftEmojis).toEqual(draftEmojis);
       expect(privateState['$reply']).toBe('Edited reply');
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
       fireEvent.click(within(await dialog()).getByRole('button', { name: 'Replace draft' }));
@@ -936,6 +942,7 @@ describe("ChatWorkspacePage — integration", () => {
         expect(composerStoreFor('u-self').get(target)?.uploads).toEqual([]);
       }
       expect(composerStoreFor('u-self').get(target)?.pending).toEqual([]);
+      expect(composerStoreFor('u-self').get(target)?.draftEmojis).toEqual([]);
       expect(customFetch.mock.calls.filter(([input,init])=>String(input).endsWith('/messages')&&init?.method==='POST')).toEqual([]);
       if(target!=='c1') fireEvent.click(screen.getByRole('button',{name:/Planner.*Personal assistant/}));
       await waitFor(()=>expect(screen.getByPlaceholderText('Reply draft')).toHaveValue('Edited reply'));
