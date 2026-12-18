@@ -105,3 +105,15 @@ def test_base_moves_after_claim(fixture):
     assert c.matches(run, pr, job, sha)
     pr["head"]["sha"] = "d" * 40
     assert not c.matches(run, pr, job, sha)
+
+
+def test_queued_workflow_with_live_job(fixture):
+    assert "status=" not in c.RUNS
+    run, pr, job = fixture
+    run["status"] = "queued"
+    assert c.matches(run, pr, job)
+    job["status"] = "queued"
+    assert not c.matches(run, pr, job)
+    job["status"] = "in_progress"
+    run["status"] = "completed"
+    assert not c.matches(run, pr, job)

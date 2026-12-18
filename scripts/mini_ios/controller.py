@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 REQUEST = ROOT / "request.json"
 REPO = "Mrchen116/nano-multiagent"
 OWNER, REPO_ID, WORKFLOW = 45305047, 1157761512, 286794183
-RUNS = f"actions/workflows/{WORKFLOW}/runs?event=pull_request&status=in_progress&per_page=50"
+RUNS = f"actions/workflows/{WORKFLOW}/runs?event=pull_request&per_page=30"
 
 
 def api(path, **fields):
@@ -29,7 +29,8 @@ def trusted(run):
         run["workflow_id"] == WORKFLOW
         and run["path"] == ".github/workflows/ci.yml"
         and run["event"] == "pull_request"
-        and run["status"] == "in_progress"
+        # Other jobs can keep the run queued after this job has started.
+        and run["status"] in ("queued", "in_progress")
         and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
         and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER
         and len(run["pull_requests"]) == 1
