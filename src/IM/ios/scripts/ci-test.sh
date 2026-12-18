@@ -9,8 +9,6 @@ create_simulator() {
 case "${1:-}" in
   prepare)
     create_simulator
-    # simctl boot returns before SpringBoard is ready. Overlap that wait with the build.
-    xcrun simctl boot "$device"
     exit 0
     ;;
   regular) scheme=NanoIM; target=NanoIMTests ;;

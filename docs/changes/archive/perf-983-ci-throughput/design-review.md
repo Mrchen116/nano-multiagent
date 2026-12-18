@@ -62,3 +62,37 @@
 
 ### Author Resolutions
 R2 无新问题，接受复审。
+
+## Round 3
+
+- reviewer: Codex /root/daily_design
+- target: daba34838（base 9a059e049，原 PR a695f9399）
+- review_mode: delta
+- mode_reason: 重审 #803 后的 Mini 路由、发布保护与每日全量，含原 M1 的验收变化。
+- started_at: 2026-12-18T22:55:59+09:00
+- completed_at: 2026-12-18T22:56:36+09:00
+- duration: 0:00:37
+- Verdict: Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 2。累计成功基线、十提交跨界兜底和归档前置不变。M1 仍为单组，新增调度归 CI 组。无产品、模型输入或发行物变更，无 spec delta、专项旅程或录屏需求。
+- scripts/ci_change_scope.py 的共享输入分支仍排除 ios_archive，属于待改入口。新设计要求 NanoIM 全目录及两类共享输入保留 Release，未知或取差异失败全量，混合路径保留三包判断。M1 需按恢复覆盖后口径重算，不沿用旧节省率。
+- .github/workflows/ci.yml 的 ios-mini 限本人同仓 develop PR，ios-test 支持 skipped 后托管补位，ios-archive 独立。dispatch 不走 develop push 基线，独立 concurrency 避免被 push 替换。复用既有非 PR 全量入口，无需在 Mini 增设构建通道。
+- docs/development/testing.md 的 Mini 账号边界与现有 io.nano.ios-dispatch.plist 对照，新定时器独立于常驻接单，主账号只用固定仓库、工作流与 develop 引用，nanoci 不接触凭据。03:17 按 Mini 本地时间，UTC+8 对应东京 04:17。安装时需核实主机时区、GUI 登录与认证。
+- origin/main@2a35f1559 已有同路径 ci.yml，未声明 workflow_dispatch。[GitHub 事件文档](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)要求默认分支存在工作流文件。此处不推定触发成功。按设计上线实测 develop 事件、SHA 和全量输出，失败明确报告，避免擅改 main。
+
+### 历史问题闭环
+
+- R1-W1、R1-W2 的 Author Resolutions 仍 closed。同负载验收保留，覆盖优先，后端依赖说明继续同步。R2 无新问题。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+接受 Round 3。Mini 实测 CST +0800。以真实 dispatch 结果验证，不能把安装 plist 当作调度成功。
