@@ -75,6 +75,7 @@ def test_receipts(monkeypatch, tmp_path, fixture, result):
     run, pr, job = fixture
     monkeypatch.setattr(c, "ROOT", tmp_path)
     monkeypatch.setattr(c, "REQUEST", tmp_path / "request.json")
+    monkeypatch.setattr(c, "services_ok", lambda: True)
     monkeypatch.setattr(c, "current", lambda *_: True)
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
     monkeypatch.setattr(c, "read_signal", lambda _: result)
@@ -117,3 +118,13 @@ def test_queued_workflow_with_live_job(fixture):
     job["status"] = "in_progress"
     run["status"] = "completed"
     assert not c.matches(run, pr, job)
+
+
+def test_unhealthy_services_decline_before_claim(monkeypatch, fixture):
+    run, _, job = fixture
+    monkeypatch.setattr(c, "services_ok", lambda: False)
+    api = Mock()
+    monkeypatch.setattr(c, "api", api)
+    c.execute(run, job)
+    assert api.call_count == 1
+    assert api.call_args.kwargs["description"] == "cloud"

@@ -71,7 +71,6 @@ def verdict(code):
 
 
 def monitor(proc, job):
-    busy = 0
     deadline = time.monotonic() + (120 if job is None else 17 * 60)
     busy_since = None
     try:
@@ -81,19 +80,18 @@ def monitor(proc, job):
             try:
                 if request() != job or not healthy(active=True):
                     return "cloud" if proc.poll() is None else verdict(proc.returncode)
-                busy = busy + 1 if cpu_busy() else 0
+                if job and (ROOT / ("stop-" + job["nonce"])).exists():
+                    publish("guard", "production")
+                    return "cloud" if proc.poll() is None else verdict(proc.returncode)
+                busy = cpu_busy()
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 if proc.poll() is not None:
                     break
                 publish("guard", "sample " + type(exc).__name__)
                 return "cloud"
             busy_since = (busy_since or time.monotonic()) if busy else None
-            too_busy = busy >= 5
-            if job is None or (BASE / "work" / "booting").exists():
-                limit = 40 if job is None else 25
-                too_busy = (
-                    busy_since is not None and time.monotonic() - busy_since >= limit
-                )
+            limit = 40 if job is None else 90
+            too_busy = busy_since is not None and time.monotonic() - busy_since >= limit
             if too_busy and proc.poll() is None:
                 publish("guard", "cpu")
                 return "cloud"

@@ -63,7 +63,7 @@ def test_monitor_stops_group_and_preserves_result(monkeypatch, code, result):
 
 
 @pytest.mark.parametrize(
-    "samples,expected", [([True] * 5, "cloud"), ([True] * 4 + [False, True], "pass")]
+    "samples,expected", [([True] * 5, "pass"), ([True] * 4 + [False, True], "pass")]
 )
 def test_sustained_cpu_pressure(monkeypatch, samples, expected):
     monkeypatch.setattr(worker, "publish", Mock())
@@ -123,18 +123,31 @@ def test_guard_survives_denied_group_signal(monkeypatch):
     proc.wait.assert_called_once_with(timeout=10)
 
 
-def test_boot_burst_is_bounded(tmp_path, monkeypatch):
+def test_cpu_saturation_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "BASE", tmp_path)
-    (tmp_path / "work").mkdir()
-    (tmp_path / "work" / "booting").touch()
     monkeypatch.setattr(worker, "request", lambda: {})
     monkeypatch.setattr(worker, "healthy", lambda active: True)
     monkeypatch.setattr(worker, "cpu_busy", lambda: True)
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
-    monkeypatch.setattr(worker.time, "monotonic", Mock(side_effect=range(1, 100)))
+    monkeypatch.setattr(worker.time, "monotonic", Mock(side_effect=range(1, 200)))
     monkeypatch.setattr(worker.os, "killpg", Mock())
     proc = Mock(pid=123)
     proc.poll.return_value = None
     assert worker.monitor(proc, {}) == "cloud"
-    assert 5 < proc.poll.call_count < 32
+    assert 40 < proc.poll.call_count < 55
+
+
+def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
+    job = {"nonce": "a" * 32}
+    monkeypatch.setattr(worker, "ROOT", tmp_path)
+    monkeypatch.setattr(worker, "request", lambda: job)
+    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "publish", Mock())
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker.os, "killpg", Mock())
+    proc = Mock(pid=123)
+    proc.poll.return_value = None
+    (tmp_path / ("stop-" + job["nonce"])).touch()
+    assert worker.monitor(proc, job) == "cloud"
+    worker.publish.assert_called_once_with("guard", "production")

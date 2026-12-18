@@ -9,6 +9,8 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+from http.client import HTTPConnection, HTTPException
+from ipaddress import IPv4Address
 
 ROOT = Path(__file__).resolve().parent
 REQUEST = ROOT / "request.json"
@@ -94,6 +96,23 @@ def current(run, job, claimed_sha=None):
     )
 
 
+def services_ok():
+    # The unprivileged build must never have to contact production.
+    try:
+        bridge = str(IPv4Address((ROOT / "bridge-ip").read_text().strip()))
+        for host, port in (("127.0.0.1", 8011), (bridge, 4000)):
+            conn = HTTPConnection(host, port, timeout=0.5)
+            try:
+                conn.request("GET", "/health")
+                if conn.getresponse().status != 200:
+                    return False
+            finally:
+                conn.close()
+    except (OSError, ValueError, HTTPException):
+        return False
+    return True
+
+
 def execute(run, job):
     _, _, _, sha, flag = job["name"].split()
     nonce = secrets.token_hex(16)
@@ -108,6 +127,10 @@ def execute(run, job):
         )
         print(run["id"], message, flush=True)
 
+    if not services_ok():
+        notify("cloud")
+        return
+    stop = ROOT / ("stop-" + nonce)
     notify("claimed")
     temp = ROOT / "next.json"
     temp.write_text(json.dumps(dict(nonce=nonce, sha=sha, journey=flag == "true")))
@@ -122,10 +145,15 @@ def execute(run, job):
                 if current(run, job, sha):
                     notify(result)
                 return
+            if not stop.exists() and not services_ok():
+                time.sleep(1)
+                if not services_ok():
+                    stop.touch()
             if api(f"actions/jobs/{job['id']}")["status"] != "in_progress":
                 return
     finally:
         REQUEST.unlink(missing_ok=True)
+        stop.unlink(missing_ok=True)
         (ROOT / "out" / nonce).unlink(missing_ok=True)
 
 
