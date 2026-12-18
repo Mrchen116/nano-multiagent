@@ -913,8 +913,13 @@ export class Gateway {
             : allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
               ? p.now_iso
               : new Date().toISOString();
-          const personal = one(db, "SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?", p.agent_id);
-          const result = this.tasks.expireDueEventCues(actor, effectiveNowIso, personal ? String(personal.conversation_id) : undefined);
+          const personalChat = () => one(db, "SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?", p.agent_id)?.conversation_id;
+          const scope = personalChat();
+          const result = await this.tasks.expireDueEventCues(actor, effectiveNowIso, scope, () => {
+            if (this.nodes.get(c.node_id) !== c || !this.valid(c)) fail(403, 'node_not_registered');
+            this.requireAgent(c, p.agent_id);
+            if (scope !== personalChat()) fail(403, 'personal_binding_not_authorized');
+          });
           return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
         }
         if(type==='task.execution.pause'&&!p.work_stop&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');

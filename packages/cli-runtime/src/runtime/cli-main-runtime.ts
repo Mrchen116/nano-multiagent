@@ -107,7 +107,10 @@ interface LiveSessionSlot {
   agentId: string;
   conversationId: string;
   state: CliSessionLifecycleState;
-  activeTurn?: ActiveTurnContext & { hasBackgroundInput: boolean };
+  activeTurn?: ActiveTurnContext & {
+    hasBackgroundInput: boolean;
+    scheduledInputs?: Array<{ inputId: string; source: Record<string, unknown> }>;
+  };
   activeTurnNumber: number;
   activeTurnId?: string;
   activeStreamChunkIndex?: number;
@@ -642,9 +645,16 @@ export class CliMainRuntime {
         return this.handleSessionEnsure(params);
 
       case 'session.lookup': {
-        const slot = this.sessions.get(String(params.sessionId));
-        if (!slot) return { accepted: false, pending: false };
-        return this.ledgerFor(slot.agentId).lookupInput(slot.sessionId, String(params.inputId));
+        const sessionId = String(params.sessionId);
+        const inputId = String(params.inputId);
+        const slot = this.sessions.get(sessionId);
+        if (slot) return this.ledgerFor(slot.agentId).lookupInput(slot.sessionId, inputId);
+        // Cold restarts and engine/session rotations leave prior sessions out of memory; consult persisted ledgers.
+        for (const agentId of this.agents.keys()) {
+          const ledger = this.ledgerFor(agentId);
+          if (ledger.getSession(sessionId)) return ledger.lookupInput(sessionId, inputId);
+        }
+        return { accepted: false, pending: false };
       }
 
       case 'session.submit':
@@ -1163,7 +1173,26 @@ export class CliMainRuntime {
         const sessionId = String(params.sessionId ?? '');
         const scheduleId = String(params.scheduleId ?? '');
         if (this.options.hostScheduler) {
-          return this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+          const slot = this.sessions.get(sessionId);
+          if (!this.agents.has(agentId) || (slot && slot.agentId !== agentId)) return {
+            valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'owner_or_session_mismatch',
+          };
+          const proof = this.options.hostScheduler.waitInspect(agentId, sessionId, scheduleId);
+          if (proof.reason_code === 'owner_or_session_mismatch') return proof;
+          // The ledger retains admission after cancellation and cold start. Only
+          // live running or queued timed inputs can attest that a reminder is still in flight.
+          const activeInputs = slot?.state === 'running' ? (slot.activeTurn?.scheduledInputs ?? []) : [];
+          for (const { inputId, source } of [...activeInputs, ...(slot?.queuedInputs ?? [])]) {
+            if (source.kind !== 'system' || source.channel !== 'schedule' || source.actorId !== agentId) continue;
+            const schedule = source.schedule as Record<string, unknown> | undefined;
+            if (schedule?.id === scheduleId && schedule.trigger === 'timed' && typeof schedule.scheduledAt === 'string') {
+              return {
+                valid: true, checked_at: proof.checked_at, owner_agent_id: agentId, session_id: sessionId,
+                pending_occurrence_id: inputId, next_check_at: schedule.scheduledAt,
+              };
+            }
+          }
+          return proof;
         }
         return { valid: false, checked_at: new Date(this.nowMs()).toISOString(), reason_code: 'missing' };
       }
@@ -1355,6 +1384,10 @@ export class CliMainRuntime {
         if (srcInfo.ownerRequestId && slot.activeTurn) {
           (slot.activeTurn.ownerRequestRefs as Set<string>).add(srcInfo.ownerRequestId);
         }
+        if (slot.activeTurn && source.kind === 'system' && source.channel === 'schedule') {
+          slot.activeTurn.scheduledInputs ??= [];
+          slot.activeTurn.scheduledInputs.push({ inputId, source });
+        }
         const turnNumber = slot.activeTurnNumber;
         const ev = ledger.appendEvent(
           sessionId,
@@ -1499,6 +1532,9 @@ export class CliMainRuntime {
       hasDirectOwnerRequest: turnInput.interactive && Boolean(turnInput.ownerRequestId),
       unattendedFallback: cfg.approval?.unattendedFallback ?? 'deny',
       ownerRequestRefs: ownerRefs,
+      scheduledInputs: (turnInput.initialMessages ?? [])
+        .filter(msg => msg.source.kind === 'system' && msg.source.channel === 'schedule')
+        .map(msg => ({ inputId: msg.inputId, source: msg.source })),
     };
     slot.activeTurnDone = Promise.withResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>();
 

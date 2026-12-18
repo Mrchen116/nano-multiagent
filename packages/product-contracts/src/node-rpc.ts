@@ -169,7 +169,7 @@ const fork = z.discriminatedUnion('ok',[
 const permission = z.object({ok:z.boolean(),error:text.optional()});
 const state = z.object({state:z.enum(['running','idle','offline','unknown'])});
 const proof = z.object({valid:z.boolean().optional(),checked_at:text.optional(),owner_agent_id:text.optional(),session_id:text.optional(),
-  next_check_at:text.optional(),pending_occurrence_id:text.optional(),reason_code:z.enum(['missing','inactive','expired','owner_or_session_mismatch','unavailable']).optional(),...errorText
+  rebound_from_session_id:id.optional(),next_check_at:text.optional(),pending_occurrence_id:text.optional(),reason_code:z.enum(['missing','inactive','expired','owner_or_session_mismatch','unavailable']).optional(),...errorText
 }).refine((p): p is typeof p & ({error:string} | {valid:boolean;checked_at:string}) => p.error !== undefined || p.valid !== undefined && p.checked_at !== undefined);
 function command<const Name extends string,I extends z.ZodType,O extends z.ZodType>(
   responseType:Name,input:I,result:O,invalid?:z.output<NoInfer<O>>,
@@ -291,7 +291,7 @@ export const nodeCommands = {
     session_id:id,decision:id,reason:text}),permission,{ok:false,error:'request_ended'}),
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),
   'task.execution.state':{...command('task.execution.state.result',agent,state),read:z.object({state:text.optional()})},
-  'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id}),proof,{error:'Invalid task wait request'}),
+  'task.wait.validate':command('task.wait.validate.result',z.object({agent_id:id,conversation_id:id,graph_id:id,node_id:id,schedule_id:id,bound_session_id:id.optional()}),proof,{error:'Invalid task wait request'}),
   'node.event_source.retry':command('node.event_source.retry.result',agent.extend({source_id:id}),z.object({ok:z.boolean(),error:text.optional()}),{ok:false,error:'Invalid event source retry request'}),
   'node.credential.handoff':command(
     'node.credential.handoff.result',

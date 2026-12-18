@@ -6,6 +6,8 @@ export interface TaskWaitInspection {
   valid: boolean;
   owner_agent_id?: string;
   session_id?: string;
+  /** Node attestation for an existing wait migrated to a replacement session. */
+  rebound_from_session_id?: string;
   next_check_at?: string;
   checked_at: string;
   reason_code?: 'missing'|'inactive'|'expired'|'owner_or_session_mismatch'|'unavailable';

@@ -50,6 +50,7 @@ const source = z.object({
   sender: dataObject.optional(), pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
   credentialResume: credentialResumeSchema.optional(),
+  schedule: z.object({ id, scheduledAt: id, trigger: z.enum(['timed','manual']) }).optional(),
 });
 const snapshot = z.object({revision: id, allowed: ids, excluded: ids});
 const receipt = z.object({operationId: id, path: text, beforeHash: text.nullable(), afterHash: text.nullable(),

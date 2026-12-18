@@ -658,6 +658,16 @@ export class SingleThread {
     return {content, contextEnvelope, attachmentSources:content.map((_,index) => imageSources.get(index) ?? null), renderedThreadRoot};
   }
 
+  /** Load only the original schedule session. A /new reset retains its delivery chat. */
+  async scheduleBinding(agentId: string, sessionId: string): Promise<SessionBinding | undefined> {
+    const { store, ownerId } = this.options;
+    const binding = store.bindingForSession(sessionId);
+    if (!binding || binding.agentId !== agentId || binding.ownerId !== ownerId ||
+        binding.conversationId.startsWith('history:')) return;
+    await this.ensure(binding);
+    return binding;
+  }
+
   /** A first proactive turn reserves the future owner chat without creating a visible bubble. */
   async heartbeatBinding(config: AgentConfiguration): Promise<SessionBinding> {
     const { store, runtime } = this.options;
@@ -846,10 +856,11 @@ export class SingleThread {
         }
       }
       const group = turnInputs.some(item => item.input.metadata.conversation_type === 'group');
-      const automaticOnly=turnInputs.every(item=>['heartbeat','task_execution'].includes(String(item.input.metadata.origin))
+      const scheduled = turnInputs.some(item => item.input.metadata.origin === 'schedule');
+      const automaticOnly=turnInputs.every(item=>['heartbeat','task_execution','schedule'].includes(String(item.input.metadata.origin))
         || item.input.message.sender_type==='system'&&item.input.message.system_notice?.kind==='task_graph');
       const approvalPending=[...this.pendingApprovals.values()].some(p=>p.sessionId===sessionId&&!p.posted);
-      if (automaticOnly || group) {
+      if (automaticOnly || group || scheduled) {
         if (!end && automaticOnly && !approvalPending && !approvalVisible) continue;
         const last = events.filter(event => event.type === 'assistant/message' && event.data.turn === turn).at(-1)?.data.message as { content: { type: string; text?: string }[] } | undefined;
         const text = last?.content.filter(part => part.type === 'text').map(part => part.text ?? '').join('').trim();
@@ -1116,6 +1127,8 @@ export class SingleThread {
           const { sessionId } = stream;
           const turn = this.modelRuns.get(sessionId)?.find(run => run.attempts.some(attempt => attempt.turn === stream.turn))?.turn ?? stream.turn;
           const turnInputs = this.options.store.inputs(sessionId, turn);
+          // A scheduled reply can be a silent marker split over multiple chunks.
+          if (turnInputs.some(input => input.input.metadata.origin === 'schedule')) continue;
           if (!turnInputs.length || turnInputs.every(input => input.input.metadata.origin === 'task_execution' || input.input.message.sender_type === 'system' && input.input.message.system_notice?.kind === 'task_graph')) continue;
           const delivery = this.options.store.delivery(sessionId, turn);
           if (!delivery?.messageId || delivery.state !== 'sending') continue;
