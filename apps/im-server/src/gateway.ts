@@ -3,7 +3,9 @@ import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
-import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, reconcileMessageDeliveryStatus } from './collaboration.js';
+import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, publishCollaborationScopeTransitionEffects, reconcileMessageDeliveryStatus, type ScopeTransitionEffects } from './collaboration.js';
+import { convergeAgentProfileFromNode } from './control.js';
+import { readAgentProfile } from './configuration-records.js';
 import {
   desensitizedFailureNoticeContent,
   isViewerAgentOwner,
@@ -601,6 +603,7 @@ export class Gateway {
     this.ctx.updates?.register(c, p.release);
     const publishContacts = captureContactChanges(this.ctx, {nodeId:c.node_id});
     let withdrawals:ChatMessage[]=[];
+    const scopeTransitions: Array<{ agentId: string; operationId: string; effects: ScopeTransitionEffects }> = [];
     transaction(db,()=>{
     const before=captureTaskContextAccess(db,{agentIds:all(db,'SELECT agent_id FROM agent_profiles WHERE node_id=?',c.node_id).map(profile=>profile.agent_id)});
     db.prepare(`UPDATE agent_profiles SET is_stale=1,staled_at=? WHERE node_id=? AND NOT EXISTS (
@@ -609,9 +612,12 @@ export class Gateway {
       c.node_id,
     );
     for (const id of p.agents) {
-      const existed = one(db, "SELECT 1 FROM agent_profiles WHERE agent_id=?", id);
+      const existed = readAgentProfile(db, id);
+      const hasConfigPayload = Boolean(p.agent_configurations?.[id]);
+      const workMode = p.agent_work_modes?.[id]
+        ?? (p.agent_configurations?.[id]?.work_mode === "global" ? "global" : "single_thread");
       db.prepare(
-        `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,skills_json,skills_selection_mode,tool_allowlist_json,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET is_stale=0,staled_at=NULL,workspace_root=COALESCE(excluded.workspace_root,workspace_root),updated_at=excluded.updated_at`,
+        `INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,workspace_root,work_mode,skills_json,skills_selection_mode,tool_allowlist_json,created_at,updated_at,space_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET is_stale=0,staled_at=NULL,workspace_root=CASE WHEN ? THEN workspace_root ELSE COALESCE(excluded.workspace_root,workspace_root) END,updated_at=excluded.updated_at`,
       ).run(
         id,
         c.owner_id,
@@ -620,20 +626,15 @@ export class Gateway {
         p.agent_workspaces?.[id] ?? null,
         // Missing modes mean a node that predates global mode; it only runs
         // single_thread, so do not record its Agents as global.
-        p.agent_work_modes?.[id] ?? "single_thread",
+        workMode,
         JSON.stringify(p.agent_skills?.[id] ?? []),
         p.agent_skills_selection_modes?.[id] ?? "explicit_denylist",
         JSON.stringify(p.agent_tool_allowlist?.[id] ?? []),
         now(),
         now(),
         defaultSpace(ownerAccount(db, c.owner_id)!),
+        hasConfigPayload ? 1 : 0,
       );
-      // Only a first registration seeds local configuration. Reconnect must not
-      // replace an existing IM desired revision or a pending configuration operation.
-      if (!existed && p.agent_configurations?.[id]) {
-        const seed=canonicalAgentConfiguration({...p.agent_configurations[id],agent_id:id,workspace_root:p.agent_workspaces?.[id],work_mode:p.agent_work_modes?.[id]??'single_thread'});
-        db.prepare('UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=? WHERE agent_id=?').run(seed.display_name,seed.collaboration_scope,seed.default_model,seed.reasoning_effort,seed.approval_mode,seed.heartbeat_json,JSON.stringify(seed.features),JSON.stringify(seed.skills ?? []),seed.skills_selection_mode ?? 'explicit_denylist',JSON.stringify(seed.tool_allowlist),JSON.stringify(seed.model_fallbacks),id);
-      }
       const advertised = p.agent_create_operations?.[id];
       const operation = advertised
         ? one(
@@ -655,12 +656,72 @@ export class Gateway {
           id,
         );
       }
+      if (!existed && p.agent_configurations?.[id]) {
+        const seed = canonicalAgentConfiguration({
+          ...p.agent_configurations[id],
+          agent_id: id,
+          workspace_root: p.agent_workspaces?.[id] ?? p.agent_configurations[id].workspace_root,
+          work_mode: workMode,
+        });
+        db.prepare(
+          'UPDATE agent_profiles SET display_name=?,collaboration_scope=?,default_model=?,reasoning_effort=?,approval_mode=?,heartbeat_json=?,features_json=?,skills_json=?,skills_selection_mode=?,tool_allowlist_json=?,model_fallbacks_json=?,main_runtime=?,execution_mode=?,worker_policy_json=?,workspace_root=COALESCE(?,workspace_root) WHERE agent_id=?',
+        ).run(
+          seed.display_name,
+          seed.collaboration_scope,
+          seed.default_model,
+          seed.reasoning_effort,
+          seed.approval_mode,
+          seed.heartbeat_json,
+          JSON.stringify(seed.features),
+          JSON.stringify(seed.skills ?? []),
+          seed.skills_selection_mode ?? 'explicit_denylist',
+          JSON.stringify(seed.tool_allowlist),
+          JSON.stringify(seed.model_fallbacks),
+          seed.main_runtime,
+          seed.execution_mode ?? 'super',
+          seed.worker_policy ? JSON.stringify(seed.worker_policy) : null,
+          seed.workspace_root,
+          id,
+        );
+      } else if (existed && !operation && p.agent_configurations?.[id]) {
+        // Node local config.yaml is the authoritative source; converge IM's mirror on clean
+        // reconnect while respecting active config operations and IM-owned fields.
+        const currentProfile = readAgentProfile(db, id);
+        if (currentProfile) {
+          const incoming = {
+            ...p.agent_configurations[id],
+            ...(p.agent_workspaces?.[id] && !p.agent_configurations[id].workspace_root
+              ? { workspace_root: p.agent_workspaces[id] }
+              : {}),
+          };
+          const converged = convergeAgentProfileFromNode(db, currentProfile, incoming, {
+            inTransaction: true,
+            queueTaskNotice: message => this.ctx.messaging.queueTaskNotice(message),
+          });
+          if (converged.scopeEffects) {
+            scopeTransitions.push({
+              agentId: id,
+              operationId: `register:${c.node_epoch}:${converged.profile.profile_version}`,
+              effects: converged.scopeEffects,
+            });
+          }
+        }
+      }
       if(!c.agent_lifecycle_v1&&lifecycle(db,id).desired==='disabled')db.prepare("UPDATE agent_lifecycle SET observed='stop_unconfirmed',error_code='node_upgrade_required',error_detail='Update this node to confirm all managed execution has stopped' WHERE agent_id=?").run(id);
       this.ctx.messaging.agentUser(id);
     }
-    withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id,m=>this.ctx.messaging.queueTaskNotice(m));
+    const scopeHandled = new Set(scopeTransitions.map(transition => transition.agentId));
+    withdrawals = revokeLostTaskContextAccess(
+      db,
+      before.filter(source => !scopeHandled.has(source.agent_id)),
+      c.owner_id,
+      m => this.ctx.messaging.queueTaskNotice(m),
+    );
     });
     publishContacts();
+    for (const transition of scopeTransitions) {
+      publishCollaborationScopeTransitionEffects(this.ctx, transition.agentId, transition.operationId, transition.effects);
+    }
     this.ctx.messaging.publishMessages(withdrawals);
     this.publishNodeStatus(c, "online", { last_heartbeat_at: now(), last_error: null });
     return {
