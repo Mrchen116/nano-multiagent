@@ -152,4 +152,4 @@ TDD 过程里产生两种东西，去向不同：
 
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 
-首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。主账号在安装目录的 bridge-ip 中设置本机 Bridge IPv4 地址。控制器领取前及执行中检查两项 /health，启动前异常或中途连续两次超时（单次 500 ms）或非 200 时回退。另设连续 90 秒整机 CPU 空闲低于 10% 的上限。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
+首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。主账号在安装目录的 bridge-ip 中设置本机 Bridge IPv4 地址。控制器领取前及执行中检查两项 /health，启动前异常或中途连续两次超时（单次 500 ms）或非 200 时回退。另设连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
