@@ -151,3 +151,5 @@ TDD 过程里产生两种东西，去向不同：
 仓库变量 `MINI_IOS_ENABLED=true` 仅为个人同仓 develop PR 开启接单。仅迁移 iOS 测试，其他来源、约 50 秒无人领取或机器资源触发保护时走原 GitHub 托管环境。领取后的测试失败或失联阻断 CI。查看 Actions 的 Mini iOS 作业判定测试结果，Mini dispatch 仅为调度通信。关闭变量、重新发起 CI 可回退。
 
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
+
+首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。日常任务连续五次采到整机 CPU 空闲低于 10% 时回退。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
