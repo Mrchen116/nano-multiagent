@@ -555,4 +555,123 @@ describe('bugfix-1014: 4-rule group failure notice convergence pipeline', () => 
       await app.close();
     }
   });
+
+  it('W1: preserves Rule 2 coalescing and Rule 3 agent-authored capping on stale/post-recovery failed receipts without emitting stale bounces', async () => {
+    const { app, db, ts, conn1 } = await seedTeamEnv();
+    try {
+      const t1 = '2026-12-18T02:00:01.000Z';
+      const t2 = '2026-12-18T02:00:10.000Z';
+      const t3 = '2026-12-18T02:01:01.000Z';
+      const t4 = '2026-12-18T02:01:10.000Z';
+
+      // Case A: Initial-healthy (health_epoch = 0) reported at t2 BEFORE delayed receipts from t1 arrive.
+      await app.im.gateway.handle(conn1 as never, 'agent.health.report', {
+        node_id: 'node-1',
+        agent_id: 'agent_b',
+        state: 'healthy',
+        occurred_at: t2,
+      });
+      expect(one(db, 'SELECT state, health_epoch FROM agent_health WHERE agent_id=?', 'agent_b')).toMatchObject({
+        state: 'healthy',
+        health_epoch: 0,
+      });
+
+      // Rule 2 under initial-healthy epoch 0: two delayed human receipts from same turn_id coalesce into 1 notice anchored to newer m2
+      const h1 = app.im.messaging.insertMessage('c_grp', 'u_owner', 'user', '@Agent B 迟到人1', [], null, 'pending');
+      const h2 = app.im.messaging.insertMessage('c_grp', 'u_owner', 'user', '@Agent B 迟到人2', [], null, 'pending');
+      db.prepare('UPDATE messages SET created_at=? WHERE id=?').run('2026-12-18T02:00:00.100Z', h1.id);
+      db.prepare('UPDATE messages SET created_at=? WHERE id=?').run('2026-12-18T02:00:00.200Z', h2.id);
+      db.prepare(
+        `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+         VALUES('r_late_h1',?,'c_grp','node-1',?,'k_late_h1','sent',?,?),
+               ('r_late_h2',?,'c_grp','node-1',?,'k_late_h2','sent',?,?)`,
+      ).run(
+        h1.id, JSON.stringify({ agent_id: 'agent_b', message: h1, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts,
+        h2.id, JSON.stringify({ agent_id: 'agent_b', message: h2, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts,
+      );
+      await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+        node_id: 'node-1', relay_task_id: 'r_late_h1', delivery_status: 'failed', failure_category: 'model_unavailable', turn_id: 'late-turn-0', occurred_at: t1,
+      });
+      await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+        node_id: 'node-1', relay_task_id: 'r_late_h2', delivery_status: 'failed', failure_category: 'model_unavailable', turn_id: 'late-turn-0', occurred_at: t1,
+      });
+      expect(noticeMessages(db, 'c_grp')).toHaveLength(1);
+      expect(one(db, 'SELECT source_message_id, health_epoch FROM agent_failure_notices WHERE turn_id=?', 'late-turn-0')).toEqual({
+        source_message_id: h2.id,
+        health_epoch: 0,
+      });
+
+      // Rule 3 under initial-healthy epoch 0: Agent-authored delayed receipt in another turn is capped by epoch 0 notice and emits ZERO bounce
+      const a0 = app.im.messaging.insertMessage('c_grp', 'u_agent_a', 'agent', '@Agent B 迟到Agent0', [], null, 'pending');
+      db.prepare(
+        `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+         VALUES('r_late_a0',?,'c_grp','node-1',?,'k_late_a0','sent',?,?)`,
+      ).run(a0.id, JSON.stringify({ agent_id: 'agent_b', message: a0, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts);
+      await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+        node_id: 'node-1', relay_task_id: 'r_late_a0', delivery_status: 'failed', failure_category: 'model_unavailable', turn_id: 'late-turn-a0', occurred_at: t1,
+      });
+      expect(noticeMessages(db, 'c_grp')).toHaveLength(1);
+      expect(all(db, "SELECT * FROM relay_tasks WHERE idempotency_key LIKE 'failure-bounce:%'")).toHaveLength(0);
+
+      // Case B: Post-recovery (degraded epoch=1 -> healthy epoch=2 at t4), delayed receipts from t3 map to noticeEpoch = 1.
+      await app.im.gateway.handle(conn1 as never, 'agent.health.report', {
+        node_id: 'node-1', agent_id: 'agent_b', state: 'degraded', failure_category: 'model_unavailable', occurred_at: t3,
+      });
+      expect(one(db, 'SELECT state, health_epoch FROM agent_health WHERE agent_id=?', 'agent_b')).toMatchObject({
+        state: 'degraded',
+        health_epoch: 1,
+      });
+      // First failure in epoch=1 (recorded while degraded) -> creates notice with health_epoch = 1
+      const a1 = app.im.messaging.insertMessage('c_grp2', 'u_agent_a', 'agent', '@Agent B 周期1首次', [], null, 'pending');
+      db.prepare(
+        `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+         VALUES('r_ep1_first',?,'c_grp2','node-1',?,'k_ep1_first','sent',?,?)`,
+      ).run(a1.id, JSON.stringify({ agent_id: 'agent_b', message: a1, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts);
+      await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+        node_id: 'node-1', relay_task_id: 'r_ep1_first', delivery_status: 'failed', failure_category: 'model_unavailable', turn_id: 'ep1-turn-1', occurred_at: t3,
+      });
+      expect(noticeMessages(db, 'c_grp2')).toHaveLength(1);
+
+      // Agent recovers -> healthy (health_epoch = 2) at t4
+      await app.im.gateway.handle(conn1 as never, 'agent.health.report', {
+        node_id: 'node-1', agent_id: 'agent_b', state: 'healthy', occurred_at: t4,
+      });
+      expect(one(db, 'SELECT state, health_epoch FROM agent_health WHERE agent_id=?', 'agent_b')).toMatchObject({
+        state: 'healthy',
+        health_epoch: 2,
+      });
+      const bouncesBeforeLate = all(db, "SELECT * FROM relay_tasks WHERE idempotency_key LIKE 'failure-bounce:%'").length;
+
+      // Delayed receipt from same turn ep1-turn-1 AND delayed receipt from another Agent D in ep1-turn-2 (both occurred_at: t3 < t4):
+      // - Rule 2 coalesces ep1-turn-1 into the epoch=1 notice
+      // - Rule 3 caps Agent D's ep1-turn-2 against epoch=1 notice
+      // - Neither emits a stale bounce because agent_b is already healthy!
+      const hLateEp1 = app.im.messaging.insertMessage('c_grp2', 'u_owner', 'user', '@Agent B 周期1迟到同轮', [], null, 'pending');
+      const dLateEp1 = app.im.messaging.insertMessage('c_grp2', 'u_agent_d', 'agent', '@Agent B 周期1迟到AgentD', [], null, 'pending');
+      db.prepare(
+        `INSERT INTO relay_tasks(relay_task_id,message_id,conversation_id,target_node_id,payload_json,idempotency_key,status,created_at,updated_at)
+         VALUES('r_ep1_same_turn',?,'c_grp2','node-1',?,'k_ep1_same_turn','sent',?,?),
+               ('r_ep1_agent_d',?,'c_grp2','node-1',?,'k_ep1_agent_d','sent',?,?)`,
+      ).run(
+        hLateEp1.id, JSON.stringify({ agent_id: 'agent_b', message: hLateEp1, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts,
+        dLateEp1.id, JSON.stringify({ agent_id: 'agent_b', message: dLateEp1, metadata: { conversation_type: 'group', addressed_to_agent: true } }), ts, ts,
+      );
+      await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+        node_id: 'node-1', relay_task_id: 'r_ep1_same_turn', delivery_status: 'failed', failure_category: 'model_unavailable', turn_id: 'ep1-turn-1', occurred_at: t3,
+      });
+      await app.im.gateway.handle(conn1 as never, 'node.delivery_receipt', {
+        node_id: 'node-1', relay_task_id: 'r_ep1_agent_d', delivery_status: 'failed', failure_category: 'model_unavailable', turn_id: 'ep1-turn-2', occurred_at: t3,
+      });
+
+      expect(noticeMessages(db, 'c_grp2')).toHaveLength(1);
+      expect(one(db, 'SELECT source_message_id, health_epoch FROM agent_failure_notices WHERE turn_id=?', 'ep1-turn-1')).toEqual({
+        source_message_id: hLateEp1.id, // Human source in same turn promoted over Agent source
+        health_epoch: 1,
+      });
+      // Agent is already healthy -> zero new stale bounces emitted
+      expect(all(db, "SELECT * FROM relay_tasks WHERE idempotency_key LIKE 'failure-bounce:%'")).toHaveLength(bouncesBeforeLate);
+    } finally {
+      await app.close();
+    }
+  });
 });

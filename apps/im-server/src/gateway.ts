@@ -1179,7 +1179,14 @@ export class Gateway {
             // Rule 1: silence unaddressed passive group messages, PA observer relays, context_only, and failure_bounce itself.
             if (isRelayAddressedToAgent(input, sourceMsg)) {
               const threadRootId = sourceMsg?.thread_root_id ? String(sourceMsg.thread_root_id) : '';
-              const healthEpoch = hr.record.state === 'degraded' ? hr.record.health_epoch : null;
+              const isCurrentlyDegraded = hr.record.state === 'degraded';
+              // Healthy epochs are even (0, 2, 4...); degraded epochs are odd (1, 3, 5...).
+              // Mapping a post-recovery healthy epoch E back to max(0, E - 1) coalesces late receipts
+              // into the just-ended degraded epoch (or 0 before any degradation) without colliding with
+              // the next future degraded epoch (E + 1).
+              const noticeEpoch = isCurrentlyDegraded
+                ? hr.record.health_epoch
+                : Math.max(0, hr.record.health_epoch - 1);
               const senderUsername = sourceMsg
                 ? one(db, 'SELECT username FROM users WHERE id=?', sourceMsg.sender_user_id)?.username
                 : undefined;
@@ -1195,12 +1202,12 @@ export class Gateway {
               const claimBounceForNotice = (noticeMessageId: string, noticeMsgForBounce: ChatMessage | null, overrideSourceId?: string) => {
                 if (
                   notifyAgentId
-                  && healthEpoch !== null
+                  && isCurrentlyDegraded
                   && recordBounceIfAllowed(db, {
                     conversationId: String(relay.conversation_id),
                     failedAgentId: String(targetAgent.agent_id),
                     notifyAgentId,
-                    healthEpoch,
+                    healthEpoch: hr.record.health_epoch,
                     noticeMessageId,
                   })
                 ) {
@@ -1215,7 +1222,7 @@ export class Gateway {
               };
 
               // Rule 2: coalesce multiple addressed relays settled in the same failed turn within the same scope.
-              const existingTurnNotice = (turnId && healthEpoch !== null)
+              const existingTurnNotice = turnId
                 ? one(
                     db,
                     `SELECT * FROM agent_failure_notices
@@ -1224,7 +1231,7 @@ export class Gateway {
                     relay.conversation_id,
                     threadRootId,
                     targetAgent.agent_id,
-                    healthEpoch,
+                    noticeEpoch,
                     turnId,
                   )
                 : undefined;
@@ -1280,7 +1287,7 @@ export class Gateway {
                 );
               } else {
                 // Rule 3: cap Agent-authored public notices to at most 1 per (conversation_id, failed_agent_id, health_epoch).
-                const existingEpochNotice = (isAgentAuthored && healthEpoch !== null)
+                const existingEpochNotice = isAgentAuthored
                   ? one(
                       db,
                       `SELECT * FROM agent_failure_notices
@@ -1288,7 +1295,7 @@ export class Gateway {
                        LIMIT 1`,
                       relay.conversation_id,
                       targetAgent.agent_id,
-                      healthEpoch,
+                      noticeEpoch,
                     )
                   : undefined;
 
@@ -1345,7 +1352,7 @@ export class Gateway {
                     targetAgent.agent_id,
                     threadRootId,
                     turnId,
-                    healthEpoch,
+                    noticeEpoch,
                     ts,
                     ts,
                   );
