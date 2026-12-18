@@ -327,3 +327,32 @@ delta 的同一 Scenario 从卡片、预览弹窗或视频下载开始，随后�
 - R8-C1 accepted。设计末段明确 srcDoc 的 CSP、sandbox、受控脚本参数、同一原文与外链验证。
 - R8-W1 accepted。无已知凭据时先查 attachmentStatus，确认来源后才冻结，并验证早点击。
 - R8-W2 accepted。delta 限定文档卡片本地读取，图片和视频保留原取流行为。
+
+## Round 9
+
+### Metadata
+
+- reviewer target: `/root/design1008`
+- review_mode: closure
+- mode_reason: 修订限于本地 HTML 的 CSP 与外链桥、预览来源选择时序，以及两类媒体入口的契约范围。
+- retained_from: Round 8（卡片与预览交互、宿主读取和产品验收分工）
+- base: `85e31a5b593cfae2a1361cac5ddbde70ebb65988`
+- started_at: `2026-12-18T11:39:18+09:00`
+- completed_at: `2026-12-18T11:39:37+09:00`
+- duration: 约 20 秒
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+| Issue | Author Resolution | 本轮证据 | 判定 |
+|---|---|---|---|
+| R8-C1 | accepted | `design.md:101` 明确受控 meta CSP 和桥先于附件字节，iframe 属性提供 sandbox，父层把同一 nonce 与父来源传给本地桥，线上保留 URL 参数和响应头。核对 `html-preview-frame.tsx:104–114` 与 `html-preview-bridge.ts:180–223,243–249`，既有 sandbox 和父层来源、nonce、文档 epoch 与链接校验可用于本地形态。设计同时指定源码复用同次本地读取，原生验收覆盖脚本隔离与受控外链。 | closed |
+| R8-W1 | accepted | `design.md:100` 明确等待已下载记录的查询才决定并冻结来源，覆盖 `desktop-download.tsx:210–231` 查找尚未完成时没有凭据的真实时序。重启后立即点击的验收保持身份服务可用并阻断原始附件请求，能区分本地命中和提前回源。 | closed |
+| R8-W2 | accepted | `specs/im/desktop-client.md:5–8` 将从已保存副本预览限定于文档卡片，图片和视频沿用既有播放方式，与 `design.md:96` 和 `attachment-chip.tsx:113–138` 的入口分工一致。 | closed |
+
+### Evidence boundary
+
+本轮只批准设计。实际文件源、原生预览行为及本地 HTML 的隔离和外链仍需按同版候选客户端验证，记录各端缺口。
