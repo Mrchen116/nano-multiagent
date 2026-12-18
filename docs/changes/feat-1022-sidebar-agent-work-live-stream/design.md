@@ -15,7 +15,7 @@
   - `scripts/contract-inventory/transport-owners.ts`：在 `owners.websocket` 中登记新增的前端本机直连 WebSocket 传输模块 `src/IM/frontend/src/desktop/desktop-work-stream.ts`（与 `desktop-history-reader.ts` 保持一致的传输层归属）。
   - 运行 `scripts/generate-desktop-http.ts`、`scripts/generate-client-contracts.ts` 与 `pnpm run inventory:contracts` 同步生成 `apps/desktop/src/generated_desktop_http.rs` 与 `apps/desktop/src/generated_desktop_local.rs`。
 - **外部 CLI 运行时实时可见性（`packages/cli-runtime/src/`、`packages/personal-assistant/src/presentation.ts`）**：
-  - `packages/cli-runtime/src/drivers/{work-details,drivers,acp-driver}.ts`：补齐外部 CLI（Claude Code `thinking` 块与 `thinking_delta`、Codex `reasoning` 项与 summary delta、ACP `agent_thought_chunk`）的思考内容捕获与中间助手文本块传递（所有文本与推理增量及落盘推理块均统一经 `redaction.redactText(...)` 脱敏，按各引擎真实协议能力提取，不伪造流式）。
+  - `packages/cli-runtime/src/drivers/{work-details,drivers,acp-driver}.ts`：补齐外部 CLI（Claude Code `thinking` 块与 `thinking_delta`、Codex `reasoning` 项与 summary delta）的思考内容捕获与中间助手文本块传递（所有文本与推理增量及落盘推理块均统一经 `redaction.redactText(...)` 脱敏，按各引擎真实协议能力提取，不伪造流式；ACP 的 `agent_thought_chunk` 继续遵循既有隐私契约，仅作活跃信号不落盘/不透传）。
   - `packages/cli-runtime/src/runtime/cli-main-runtime.ts`：在全局模式移除 `onStreamDelta` 短路并转发 `reasoning-delta`，使外部 CLI 全局 Agent 同样发出与 DSH 同形的 `session.stream` 实时增量；`onDetail` 仅对 `cfg.mode === 'global'` 且 `role === 'assistant'` 的中间 `message`（含可选 `reasoning_content`）实时落盘 `assistant/message` 并触发 `session.work.changed`（严格不改变 `single_thread` 的 `answers.at(-1)` 语义）；`onEnd` 在 `turn/end` 事件附带 `usage: normalizedUsage`，并在已由 `onDetail` 落盘同文本的 `global` 轮次跳过重复写入 `assistant/message`。
   - `packages/personal-assistant/src/presentation.ts`：扩展 `tokenUsage(events, turn)`，当该轮无 `assistant/message` 携带 `usage` 时回退读取 `turn/end.data.usage`，保证全部外部 CLI 引擎（Codex / Claude Code / Antigravity / 自定义 ACP）的轮次 Token/缓存统计完整保留。
 - **Node 本机直连 Work 通道（`apps/node/src/`、`packages/personal-assistant/src/inbox.ts`）**：
@@ -127,7 +127,7 @@ flowchart LR
    - 理由：
      - `cli-main-runtime.ts`：放开全局模式 `session.stream` 推送（`single-thread.ts:85` 严格仅消费 `mode === 'single_thread'`，不会串流）；`onDetail` 仅对 `cfg.mode === 'global' && role === 'assistant'` 的中间 `message`（含可选 `reasoning_content`）实时落盘 `assistant/message` 并触发 `session.work.changed`（完全不触碰 `single_thread` 的 `answers.at(-1)` 语义）。
      - Token 用量保真：`onEnd` 统一在 `turn/end` 事件附带 `usage: normalizedUsage`，并扩展 `packages/personal-assistant/src/presentation.ts` 的 `tokenUsage(events, turn)` 在该轮无 `assistant/message` 用量时回退读取 `turn/end.data.usage`；当 `global` 轮次已由 `onDetail` 落盘同文本助手消息时，`onEnd` 跳过重复写入 `assistant/message` 而不丢失任何 Token/缓存统计。
-     - `drivers.ts` / `acp-driver.ts` / `work-details.ts`：在 Claude（`thinking` 块与 `thinking_delta`）、Codex（`reasoning` 项摘要/内容与 summary delta）与 ACP（`agent_thought_chunk`）产生推理内容时，统一经 `redaction.redactText(...)` 脱敏后按引擎真实能力捕获为 `reasoning_content` / `reasoning-delta`。
+     - `drivers.ts` / `acp-driver.ts` / `work-details.ts`：在 Claude（`thinking` 块与 `thinking_delta`）与 Codex（`reasoning` 项摘要/内容与 summary delta）产生推理内容时，统一经 `redaction.redactText(...)` 脱敏后按引擎真实能力捕获为 `reasoning_content` / `reasoning-delta`；ACP 的 `agent_thought_chunk` 继续遵循既有隐私契约（`main-engine-recovery.test.ts`）仅作活跃信号不落盘/不透传，`agent_message_chunk` 正常实时透传与落盘中间文本。
    - 拒绝备选：在 `onEnd` 跳过 `assistant/message` 而不迁移 `usage` 承载（会导致所有外部 CLI 轮次 Token 用量归零）。
 
 5. **侧边栏采用时间正序（最新在底）+ T3 Code 紧凑层级 + 严格只读契约**

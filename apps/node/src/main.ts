@@ -2235,10 +2235,13 @@ const localBridge = new LocalNodeBridge({
       const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
       if (!agent) return null;
       const life = store.lifecycle.snapshot(agentId);
-      const events = inbox.agentJournal(agentId, { tail: true, limit: 3000 });
-      const projected = projectLocalWork(events, {
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      const metaEvents = inbox.agentSessionMetaJournal(agentId);
+      const tailEvents = inbox.agentJournal(agentId, { tail: true, limit: 3000 });
+      const projected = projectLocalWork([...metaEvents, ...tailEvents], {
         rootAgentId: agentId,
         mainRuntime: agent.mainRuntime ?? 'dsh',
+        fallbackMainSessionId: mainBinding?.sessionId ?? null,
         progress: localWorkHub.latestProgress(agentId) ?? null,
         lifecycleDisabled: life?.desired === 'disabled' && life.observed === 'disabled',
         lifecycleStopping: life?.desired === 'disabled' && life.observed !== 'disabled',
@@ -2251,10 +2254,13 @@ const localBridge = new LocalNodeBridge({
       if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
       const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
       if (!agent) return null;
-      const events = inbox.agentJournal(agentId, { tail: true, limit: 5000 });
-      const projected = projectLocalWork(events, {
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      const metaEvents = inbox.agentSessionMetaJournal(agentId);
+      const sessionEvents = inbox.sessionJournal(agentId, params.sessionId, { limit: 20_000 });
+      const projected = projectLocalWork([...metaEvents, ...sessionEvents], {
         rootAgentId: agentId,
         mainRuntime: agent.mainRuntime ?? 'dsh',
+        fallbackMainSessionId: mainBinding?.sessionId ?? null,
         online: !stopping,
       });
       return projected.buildTurnsPage(params.sessionId, { beforeTurn: params.beforeTurn, limit: params.limit });
@@ -2263,10 +2269,13 @@ const localBridge = new LocalNodeBridge({
       if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
       const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
       if (!agent) return null;
-      const events = inbox.agentJournal(agentId, { tail: true, limit: 5000 });
-      const projected = projectLocalWork(events, {
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      const metaEvents = inbox.agentSessionMetaJournal(agentId);
+      const sessionEvents = inbox.sessionJournal(agentId, params.sessionId, { limit: 20_000 });
+      const projected = projectLocalWork([...metaEvents, ...sessionEvents], {
         rootAgentId: agentId,
         mainRuntime: agent.mainRuntime ?? 'dsh',
+        fallbackMainSessionId: mainBinding?.sessionId ?? null,
         online: !stopping,
       });
       return projected.getItem(params.sessionId, params.turnId, params.itemId);

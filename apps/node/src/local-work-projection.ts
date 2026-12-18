@@ -37,6 +37,7 @@ const PREVIEW_FIELDS = [
   'duration_ms',
   'reason',
   'source_kind',
+  'reasoning_content',
   'text',
   'output',
 ] as const;
@@ -78,7 +79,7 @@ function previewPayload(payload: Record<string, unknown>, budget = PREVIEW_BYTES
     const value = payload[key];
     if (typeof value === 'string') {
       const identity = (PREVIEW_IDENTITY_FIELDS as readonly string[]).includes(key);
-      preview[key] = identity ? value : value.slice(0, key === 'text' || key === 'output' ? 320 : 120);
+      preview[key] = identity ? value : value.slice(0, key === 'text' || key === 'output' || key === 'reasoning_content' ? 320 : 120);
     } else if (key === 'duration_ms' && typeof value === 'number') {
       preview.duration_ms = value;
     } else {
@@ -133,6 +134,7 @@ export interface LocalWorkProjectionOptions {
   rootAgentId: string;
   mainRuntime?: MainAgentRuntime;
   mainRuntimeDisplayName?: string | null;
+  fallbackMainSessionId?: string | null;
   progress?: WorkProgress | null;
   lifecycleDisabled?: boolean;
   lifecycleStopping?: boolean;
@@ -190,8 +192,14 @@ export function projectLocalWork(
     return turn;
   };
 
+  const dedupedBySeq = new Map<number, WorkJournalEvent>();
   for (const raw of events) {
     if (raw.root_agent_id !== options.rootAgentId) continue;
+    dedupedBySeq.set(raw.seq, raw);
+  }
+  const orderedEvents = [...dedupedBySeq.values()].sort((a, b) => a.seq - b.seq);
+
+  for (const raw of orderedEvents) {
     let decoded;
     try {
       decoded = decodeWorkEvent(raw);
@@ -515,7 +523,21 @@ export function projectLocalWork(
   const findMainSession = (): InternalSession | undefined => {
     const mains = [...sessions.values()].filter(s => s.scope === 'global_main');
     const active = mains.find(s => !s.retired);
-    return active ?? mains.sort((a, b) => b.last_seq - a.last_seq)[0];
+    const resolved = active ?? mains.sort((a, b) => b.last_seq - a.last_seq)[0];
+    if (resolved) return resolved;
+    const fallbackId = options.fallbackMainSessionId?.trim();
+    if (!fallbackId) return undefined;
+    const existing = sessions.get(fallbackId);
+    if (existing) return existing;
+    return {
+      session_id: fallbackId,
+      scope: 'global_main',
+      runtime: options.mainRuntime ?? 'dsh',
+      runtime_display_name: options.mainRuntimeDisplayName ?? null,
+      retired: false,
+      has_work_records: turnsBySession.has(fallbackId),
+      last_seq: latestSeq,
+    };
   };
 
   const buildTurnsPage = (

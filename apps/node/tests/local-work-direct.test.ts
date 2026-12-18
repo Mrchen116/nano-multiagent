@@ -98,6 +98,46 @@ describe('LocalWorkProjection & LocalWorkHub', () => {
     expect((full?.payload.detail as { stdout: string }).stdout).toHaveLength(6_000);
   });
 
+  it('preserves main session and >4KiB reasoning preview when session_registered falls outside tail window', () => {
+    const longReasoning = 'R'.repeat(5_500);
+    // Tail-only events without session_registered still resolve main session via fallbackMainSessionId
+    const tailOnly: WorkJournalEvent[] = [
+      {
+        seq: 4001,
+        event_id: 't99-start',
+        root_agent_id: 'pa-1',
+        session_id: 'main-old',
+        turn_id: 't99',
+        type: 'turn_started',
+        observed_at: '2026-12-19T01:00:00Z',
+        payload: { origin: 'system', trigger: { kind: 'inbox' } },
+      },
+      {
+        seq: 4002,
+        event_id: 't99-msg',
+        root_agent_id: 'pa-1',
+        session_id: 'main-old',
+        turn_id: 't99',
+        type: 'message',
+        observed_at: '2026-12-19T01:00:01Z',
+        payload: { message_id: 'm99', role: 'assistant', reasoning_content: longReasoning, text: '' },
+      },
+    ];
+    const projected = projectLocalWork(tailOnly, {
+      rootAgentId: 'pa-1',
+      mainRuntime: 'claude',
+      fallbackMainSessionId: 'main-old',
+    });
+    const view = projected.buildView(20);
+    expect(view.main_session_id).toBe('main-old');
+    expect(view.turns).toHaveLength(1);
+    const msgItem = view.turns[0]!.items[0]!;
+    expect(msgItem.detail_deferred).toBe(true);
+    expect(String(msgItem.payload.reasoning_content)).toHaveLength(320);
+    const full = projected.getItem('main-old', 't99', msgItem.item_id);
+    expect(String(full?.payload.reasoning_content)).toHaveLength(5_500);
+  });
+
   it('coalesces stream deltas and broadcasts deletion revocations', async () => {
     const hub = new LocalWorkHub();
     const received: LocalWorkEventPayload[] = [];

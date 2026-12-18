@@ -387,7 +387,6 @@ function IdentityCardWorkSection({
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const inRouter = useInRouterContext();
-  const artifactWorkspace = useOptionalArtifactWorkspace();
   const [expanded, setExpanded] = useState(true);
   const activity = useQuery({
     queryKey: ["chat-work-activity", agentId],

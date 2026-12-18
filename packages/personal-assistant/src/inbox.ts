@@ -1691,6 +1691,55 @@ export class InboxStore {
     }
     return events;
   }
+  /** Read durable session metadata events (`session_registered` / `session_linked` / `worker_state`) for one root Agent regardless of tail window depth. */
+  agentSessionMetaJournal(rootAgentId: string): WorkJournalEvent[] {
+    if (this.deletedAgent(rootAgentId)) return [];
+    const rows = this.db.prepare(
+      `SELECT seq,event FROM journal
+       WHERE json_extract(event,'$.root_agent_id')=?
+         AND json_extract(event,'$.type') IN ('session_registered','session_linked','worker_state')
+       ORDER BY seq ASC`,
+    ).all(rootAgentId);
+    const events: WorkJournalEvent[] = [];
+    for (const row of rows) {
+      try {
+        events.push(decodeWorkEvent(JSON.parse(String(row.event))).event);
+      } catch {
+        // Skip malformed legacy records in read-only local projection.
+      }
+    }
+    return events;
+  }
+  /** Read durable WorkJournalEvents scoped to a single session of a root Agent (supports pagination & item lookup beyond global tail windows). */
+  sessionJournal(rootAgentId: string, sessionId: string, options: { limit?: number; beforeSeq?: number } = {}): WorkJournalEvent[] {
+    if (this.deletedAgent(rootAgentId)) return [];
+    const limit = Math.max(1, Math.min(options.limit ?? 10_000, 50_000));
+    const rows = options.beforeSeq !== undefined
+      ? this.db.prepare(
+          `SELECT seq,event FROM journal
+           WHERE json_extract(event,'$.root_agent_id')=?
+             AND json_extract(event,'$.session_id')=?
+             AND json_extract(event,'$.type')!=?
+             AND seq<?
+           ORDER BY seq DESC LIMIT ?`,
+        ).all(rootAgentId, sessionId, workRedactedType, options.beforeSeq, limit).reverse()
+      : this.db.prepare(
+          `SELECT seq,event FROM journal
+           WHERE json_extract(event,'$.root_agent_id')=?
+             AND json_extract(event,'$.session_id')=?
+             AND json_extract(event,'$.type')!=?
+           ORDER BY seq DESC LIMIT ?`,
+        ).all(rootAgentId, sessionId, workRedactedType, limit).reverse();
+    const events: WorkJournalEvent[] = [];
+    for (const row of rows) {
+      try {
+        events.push(decodeWorkEvent(JSON.parse(String(row.event))).event);
+      } catch {
+        // Skip malformed legacy records in read-only local projection.
+      }
+    }
+    return events;
+  }
   get journalSeq(): number {return Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as {seq:number}).seq);}
   get throughSeq(): number { return Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('through') as { value: string } | undefined)?.value ?? 0); }
   acknowledge(seq: number): void { this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', String(seq)); }

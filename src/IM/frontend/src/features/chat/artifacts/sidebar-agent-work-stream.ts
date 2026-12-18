@@ -55,7 +55,7 @@ export interface UseSidebarAgentWorkResult {
   openSubExecution(sessionId: string): void;
   backToParentExecution(): void;
   backToMainExecution(): void;
-  loadItemDetail(target: WorkItemTarget, itemId: string): Promise<WorkItem | null>;
+  loadItemDetail(target: WorkItemTarget, itemId: string, revision?: number): Promise<WorkItem | null>;
 }
 
 function mergeTurnsNewestFirst(existing: WorkTurn[], incoming: WorkTurn[]): WorkTurn[] {
@@ -247,19 +247,26 @@ export function useSidebarAgentWork(params: {
 
   const localHandleRef = useRef<DesktopLocalWorkStreamHandle | null>(null);
   const itemCacheRef = useRef<Map<string, WorkItem>>(new Map());
+  const hydratedSessionsRef = useRef<Set<string>>(new Set());
+  const prevInitialSessionRef = useRef<string | undefined>(initialSessionId);
   const revokedRef = useRef(false);
   const activeSessionRef = useRef<string | null>(initialSessionId ?? null);
 
-  // Sync external subagent focus updates (e.g. clicking an active child in IdentityCardPopover).
+  // Sync external focus updates (e.g. clicking a child in popover or re-clicking main "Work records").
   useEffect(() => {
+    const prev = prevInitialSessionRef.current;
+    prevInitialSessionRef.current = initialSessionId;
     if (initialSessionId) {
-      setSessionStack(prev => (prev.at(-1) === initialSessionId ? prev : [initialSessionId]));
+      setSessionStack(cur => (cur.at(-1) === initialSessionId ? cur : [initialSessionId]));
+    } else if (prev !== undefined) {
+      setSessionStack([]);
     }
   }, [initialSessionId]);
 
   // Reset state when switching to a different agentId.
   useEffect(() => {
     itemCacheRef.current.clear();
+    hydratedSessionsRef.current.clear();
     revokedRef.current = false;
     setView(null);
     setTurnsBySession({});
@@ -277,34 +284,39 @@ export function useSidebarAgentWork(params: {
 
   const hydrateDeferredTurnsIm = useCallback(
     async (turns: WorkTurn[], signal: AbortSignal) => {
-      const deferred = turns.filter(t => t.items_deferred && t.items.length === 0).slice(0, 6);
+      const deferred = turns.filter(t => t.items_deferred && t.items.length === 0);
       if (deferred.length === 0) return;
-      await Promise.all(
-        deferred.map(async turn => {
-          try {
-            const page = await workRequest(
-              workReads.items(
-                { agent_id: agentId, session_id: turn.session_id, turn_id: turn.turn_id },
-                { view: "preview", catalog: "separate", limit: 100 },
-              ),
-              signal,
-            );
-            if (signal.aborted) return;
-            setTurnsBySession(prev => {
-              const list = prev[turn.session_id];
-              if (!list) return prev;
-              const next = list.map(candidate =>
-                candidate.turn_id === turn.turn_id
-                  ? { ...candidate, items: page.items, items_deferred: false, next_items_cursor: page.next_cursor }
-                  : candidate,
+      const concurrency = 4;
+      for (let i = 0; i < deferred.length; i += concurrency) {
+        if (signal.aborted) return;
+        const batch = deferred.slice(i, i + concurrency);
+        await Promise.all(
+          batch.map(async turn => {
+            try {
+              const page = await workRequest(
+                workReads.items(
+                  { agent_id: agentId, session_id: turn.session_id, turn_id: turn.turn_id },
+                  { view: "preview", catalog: "separate", limit: 100 },
+                ),
+                signal,
               );
-              return { ...prev, [turn.session_id]: next };
-            });
-          } catch {
-            // Keep turn header visible even if preview hydration fails transiently.
-          }
-        }),
-      );
+              if (signal.aborted) return;
+              setTurnsBySession(prev => {
+                const list = prev[turn.session_id];
+                if (!list) return prev;
+                const next = list.map(candidate =>
+                  candidate.turn_id === turn.turn_id
+                    ? { ...candidate, items: page.items, items_deferred: false, next_items_cursor: page.next_cursor }
+                    : candidate,
+                );
+                return { ...prev, [turn.session_id]: next };
+              });
+            } catch {
+              // Keep turn header visible even if preview hydration fails transiently.
+            }
+          }),
+        );
+      }
     },
     [agentId],
   );
@@ -338,6 +350,7 @@ export function useSidebarAgentWork(params: {
             setView(snapshot);
             const mainId = snapshot.main_session_id;
             if (mainId) {
+              hydratedSessionsRef.current.add(mainId);
               setTurnsBySession(prev => ({
                 ...prev,
                 [mainId]: mergeTurnsNewestFirst(prev[mainId] ?? [], snapshot.turns),
@@ -484,7 +497,7 @@ export function useSidebarAgentWork(params: {
   // Load focused sub-execution turns when drilling down in local_direct mode.
   useEffect(() => {
     if (transport !== "local_direct" || !focusedSessionId) return;
-    if (turnsBySession[focusedSessionId]) return;
+    if (hydratedSessionsRef.current.has(focusedSessionId)) return;
     const handle = localHandleRef.current;
     if (!handle) return;
     let cancelled = false;
@@ -492,6 +505,7 @@ export function useSidebarAgentWork(params: {
       .requestTurns({ sessionId: focusedSessionId, limit: 25 })
       .then(page => {
         if (cancelled) return;
+        hydratedSessionsRef.current.add(focusedSessionId);
         setTurnsBySession(prev => ({
           ...prev,
           [focusedSessionId]: mergeTurnsNewestFirst(prev[focusedSessionId] ?? [], page.turns),
@@ -504,7 +518,7 @@ export function useSidebarAgentWork(params: {
     return () => {
       cancelled = true;
     };
-  }, [transport, focusedSessionId, turnsBySession]);
+  }, [transport, focusedSessionId]);
 
   // IM transport loader + live WS subscription (`agent.work.updated` / `agent.status_changed`).
   useEffect(() => {
@@ -536,7 +550,8 @@ export function useSidebarAgentWork(params: {
           }));
           setCursorBySession(prev => ({
             ...prev,
-            [nextView.main_session_id!]: prev[nextView.main_session_id!] ?? nextView.next_cursor,
+            [nextView.main_session_id!]:
+              nextView.main_session_id! in prev ? prev[nextView.main_session_id!] : nextView.next_cursor,
           }));
           void hydrateDeferredTurnsIm(allInitial, controller.signal);
         }
@@ -553,7 +568,7 @@ export function useSidebarAgentWork(params: {
           }));
           setCursorBySession(prev => ({
             ...prev,
-            [targetSession]: prev[targetSession] ?? childPage.next_cursor,
+            [targetSession]: targetSession in prev ? prev[targetSession] : childPage.next_cursor,
           }));
           void hydrateDeferredTurnsIm(childPage.turns, controller.signal);
         }
@@ -655,8 +670,8 @@ export function useSidebarAgentWork(params: {
   }, [activeSessionId, agentId, cursor, hydrateDeferredTurnsIm, loadingEarlier, transport]);
 
   const loadItemDetail = useCallback(
-    async (target: WorkItemTarget, itemId: string): Promise<WorkItem | null> => {
-      const cacheKey = `${target.session_id}:${target.turn_id}:${itemId}`;
+    async (target: WorkItemTarget, itemId: string, revision?: number): Promise<WorkItem | null> => {
+      const cacheKey = `${target.session_id}:${target.turn_id}:${itemId}:${revision ?? ""}`;
       const cached = itemCacheRef.current.get(cacheKey);
       if (cached) return cached;
       try {

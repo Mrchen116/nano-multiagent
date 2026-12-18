@@ -309,4 +309,43 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(await screen.findByText("该助手的执行记录已被删除")).toBeVisible();
     expect(closeSpy).toHaveBeenCalled();
   });
+
+  it("hydrates all deferred IM turns beyond the first 6 and loads >4KiB deferred reasoning items", async () => {
+    const deferredTurns = Array.from({ length: 8 }, (_, idx) => ({
+      session_id: "main-1", turn_id: `t${idx + 1}`, seq: idx + 1, status: "completed", elapsed_ms: 500,
+      usage: null, trigger: { kind: "inbox" }, model_id: "claude-sonnet", started_at: "2026-12-19T03:00:00Z",
+      items: [], items_deferred: true, next_items_cursor: null,
+    })).reverse();
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null, main_execution: "idle",
+          node_connection_state: "online", record_sync_state: "current", running_count: 0, waiting_permission_count: 0, sessions: [],
+        }));
+      }
+      if (url.includes("/items/msg-big")) {
+        return new Response(JSON.stringify({
+          item_id: "msg-big", seq: 1, kind: "message",
+          payload: { role: "assistant", reasoning_content: "FULL_BIG_REASONING_BLOCK", text: "FULL_BIG_TEXT" },
+        }));
+      }
+      const turnMatch = /\/turns\/(t\d+)\/items(\?|$)/.exec(url);
+      if (turnMatch) {
+        const tid = turnMatch[1]!;
+        const items = tid === "t1"
+          ? [{ item_id: "msg-big", seq: 1, kind: "message", detail_deferred: true, payload: { role: "assistant" } }]
+          : [{ item_id: `m-${tid}`, seq: 1, kind: "message", payload: { role: "assistant", text: `turn-body-${tid}` } }];
+        return new Response(JSON.stringify({ items, next_cursor: null }));
+      }
+      return new Response(JSON.stringify(makeWorkView({ turns: deferredTurns })));
+    });
+    renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{ path: "/chat", element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider> }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    expect(await screen.findByText("turn-body-t2")).toBeVisible();
+    expect(await screen.findByText("FULL_BIG_TEXT")).toBeVisible();
+  });
 });

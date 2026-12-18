@@ -134,16 +134,30 @@ function toolIconForName(name: string): ReactNode {
 function summarizeToolCall(call: ToolCall, zh: boolean): { title: string; target: string } {
   const input = rec(call.input);
   const detail = rec(call.detail);
+  const rawLabel = str((call as unknown as Record<string, unknown>).label);
   const name = call.name || "tool";
 
   if (name === "inbox") {
+    const humanized =
+      str(detail.target_name) ||
+      str(detail.conversation_title) ||
+      str(detail.chat_title) ||
+      (rawLabel && !/^c_[a-z0-9]+$/i.test(rawLabel) ? rawLabel : "") ||
+      str(input.target);
     return {
       title: input.action === "check" ? (zh ? "检查待读" : "Check inbox") : (zh ? "读取消息" : "Read inbox"),
-      target: str(input.target) || str(detail.target_name),
+      target: humanized,
     };
   }
   if (name === "send_message") {
-    const target = str(detail.target_name) || str(input.target) || str(input.to) || str(input.agent_id);
+    const target =
+      str(detail.target_name) ||
+      str(detail.conversation_title) ||
+      str(detail.recipient_name) ||
+      (rawLabel && !/^c_[a-z0-9]+$/i.test(rawLabel) ? rawLabel : "") ||
+      str(input.target) ||
+      str(input.to) ||
+      str(input.agent_id);
     return { title: zh ? "发送消息" : "Send message", target };
   }
   if (name === "delegate_worker") {
@@ -200,13 +214,19 @@ function SidebarToolRow({
   item: WorkItem;
   zh: boolean;
   onOpenSubExecution(sessionId: string): void;
-  loadItemDetail(target: { agent_id: string; session_id: string; turn_id: string }, itemId: string): Promise<WorkItem | null>;
+  loadItemDetail(
+    target: { agent_id: string; session_id: string; turn_id: string },
+    itemId: string,
+    revision?: number,
+  ): Promise<WorkItem | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [fullItem, setFullItem] = useState<WorkItem | null>(null);
+  const [fullState, setFullState] = useState<{ revision: number | undefined; item: WorkItem } | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  const effective = fullItem ?? item;
+  // Invalidate cached full detail whenever the item's revision advances or detail is no longer deferred.
+  const validFullItem = item.detail_deferred && fullState && fullState.revision === item.revision ? fullState.item : null;
+  const effective = validFullItem ?? item;
   const p = effective.payload;
   const call = {
     ...p,
@@ -230,17 +250,27 @@ function SidebarToolRow({
       ? effective.execution_links
       : (item.execution_links ?? []);
 
+  useEffect(() => {
+    if (!expanded || !item.detail_deferred) return;
+    if (fullState && fullState.revision === item.revision) return;
+    let cancelled = false;
+    setLoadingDetail(true);
+    void loadItemDetail({ agent_id: agentId, session_id: sessionId, turn_id: turnId }, item.item_id, item.revision)
+      .then(loaded => {
+        if (!cancelled && loaded) {
+          setFullState({ revision: item.revision, item: loaded });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDetail(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expanded, item.detail_deferred, item.revision, item.item_id, agentId, sessionId, turnId, fullState, loadItemDetail]);
+
   const handleToggle = () => {
-    const next = !expanded;
-    setExpanded(next);
-    if (next && item.detail_deferred && !fullItem && !loadingDetail) {
-      setLoadingDetail(true);
-      void loadItemDetail({ agent_id: agentId, session_id: sessionId, turn_id: turnId }, item.item_id)
-        .then(loaded => {
-          if (loaded) setFullItem(loaded);
-        })
-        .finally(() => setLoadingDetail(false));
-    }
+    setExpanded(prev => !prev);
   };
 
   const outputPath = str(detail.output_file) || str(rec(call.input).file_path) || str(rec(call.input).path);
@@ -341,10 +371,12 @@ function SidebarReasoningBlock({
   text,
   streaming = false,
   zh,
+  onExpand,
 }: {
   text: string;
   streaming?: boolean;
   zh: boolean;
+  onExpand?(): void;
 }) {
   const [open, setOpen] = useState(false);
   const preview = text.trim().split("\n", 1)[0]?.slice(0, 90) ?? "";
@@ -354,7 +386,11 @@ function SidebarReasoningBlock({
       className={`saw-reasoning${streaming ? " is-streaming" : ""}`}
       open={open}
       onToggle={event => {
-        if (event.target === event.currentTarget) setOpen(event.currentTarget.open);
+        if (event.target === event.currentTarget) {
+          const next = event.currentTarget.open;
+          setOpen(next);
+          if (next) onExpand?.();
+        }
       }}
       data-testid="sidebar-work-reasoning"
     >
@@ -368,6 +404,75 @@ function SidebarReasoningBlock({
       </summary>
       <div className="saw-reasoning-body">{text}</div>
     </details>
+  );
+}
+
+/** Hydrate large (>4 KiB) deferred message or reasoning items on demand so neither thinking nor long prose is lost. */
+function SidebarDeferredTextItem({
+  agentId,
+  sessionId,
+  turnId,
+  item,
+  mode,
+  zh,
+  onOpenSubExecution,
+  loadItemDetail,
+}: {
+  agentId: string;
+  sessionId: string;
+  turnId: string;
+  item: WorkItem;
+  mode: "reasoning" | "message";
+  zh: boolean;
+  onOpenSubExecution(sessionId: string): void;
+  loadItemDetail(
+    target: { agent_id: string; session_id: string; turn_id: string },
+    itemId: string,
+    revision?: number,
+  ): Promise<WorkItem | null>;
+}) {
+  const [fullState, setFullState] = useState<{ revision: number | undefined; item: WorkItem } | null>(null);
+  const validFull = item.detail_deferred && fullState && fullState.revision === item.revision ? fullState.item : null;
+
+  useEffect(() => {
+    if (!item.detail_deferred || validFull) return;
+    let cancelled = false;
+    void loadItemDetail({ agent_id: agentId, session_id: sessionId, turn_id: turnId }, item.item_id, item.revision).then(
+      loaded => {
+        if (!cancelled && loaded) {
+          setFullState({ revision: item.revision, item: loaded });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, sessionId, turnId, item.item_id, item.detail_deferred, item.revision, validFull, loadItemDetail]);
+
+  const effective = validFull ?? item;
+  const p = effective.payload;
+  if (mode === "reasoning") {
+    const content = str(p.text) || str(p.content) || str(p.reasoning_content);
+    if (!content.trim() && !item.detail_deferred) return null;
+    return <SidebarReasoningBlock text={content || (zh ? "正在加载思考内容…" : "Loading thought process…")} zh={zh} />;
+  }
+  const reasoning = str(p.reasoning_content).trim();
+  const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
+  const sourceSession = str(p.source_session_id);
+  if (!reasoning && !body && !sourceSession && !item.detail_deferred) return null;
+  return (
+    <div className="saw-message-block">
+      {(reasoning || (!body && item.detail_deferred)) && (
+        <SidebarReasoningBlock text={reasoning || (zh ? "正在加载思考内容…" : "Loading thought process…")} zh={zh} />
+      )}
+      {sourceSession && (
+        <button type="button" className="saw-sub-exec-pill" onClick={() => onOpenSubExecution(sourceSession)}>
+          <GitBranch size={11} aria-hidden="true" />
+          <span>{zh ? "查看关联子执行" : "View linked execution"}</span>
+        </button>
+      )}
+      {body && <SidebarMarkdown text={body} />}
+    </div>
   );
 }
 
@@ -404,6 +509,7 @@ export interface SidebarAgentWorkViewProps {
 /** T3 Code–style strictly read-only multi-harness live Work stream inside the right chat sidebar. */
 export function SidebarAgentWorkView({
   source,
+  isDrawer = false,
   onNavigateFullWork,
 }: SidebarAgentWorkViewProps) {
   const { i18n } = useTranslation();
@@ -613,9 +719,13 @@ export function SidebarAgentWorkView({
               <Eye size={20} strokeWidth={1.6} aria-hidden="true" />
               <p className="saw-empty-title">{zh ? "暂时还没有工作记录" : "No work activity yet"}</p>
               <p className="saw-empty-sub">
-                {zh
-                  ? "在左侧聊天中发消息后，这里的思考、工具调用与中间文字会实时呈现。"
-                  : "Send a message in chat on the left to watch thinking, tool calls, and output appear live here."}
+                {isDrawer
+                  ? zh
+                    ? "在聊天中发消息后，这里的思考、工具调用与中间文字会实时呈现。"
+                    : "Send a message in chat to watch thinking, tool calls, and output appear live here."
+                  : zh
+                    ? "在左侧聊天中发消息后，这里的思考、工具调用与中间文字会实时呈现。"
+                    : "Send a message in chat on the left to watch thinking, tool calls, and output appear live here."}
               </p>
             </div>
           )}
@@ -675,30 +785,33 @@ export function SidebarAgentWorkView({
                       );
                     }
                     if (["thinking", "thinking_delta", "reasoning"].includes(item.kind)) {
-                      const content = str(p.text) || str(p.content) || str(p.reasoning_content);
-                      if (!content.trim()) return null;
-                      return <SidebarReasoningBlock key={item.item_id} text={content} zh={zh} />;
+                      return (
+                        <SidebarDeferredTextItem
+                          key={item.item_id}
+                          agentId={source.agentId}
+                          sessionId={turn.session_id}
+                          turnId={turn.turn_id}
+                          item={item}
+                          mode="reasoning"
+                          zh={zh}
+                          onOpenSubExecution={openSubExecution}
+                          loadItemDetail={loadItemDetail}
+                        />
+                      );
                     }
                     if (["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind)) {
-                      const reasoning = str(p.reasoning_content).trim();
-                      const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
-                      const sourceSession = str(p.source_session_id);
-                      if (!reasoning && !body && !sourceSession) return null;
                       return (
-                        <div key={item.item_id} className="saw-message-block">
-                          {reasoning && <SidebarReasoningBlock text={reasoning} zh={zh} />}
-                          {sourceSession && (
-                            <button
-                              type="button"
-                              className="saw-sub-exec-pill"
-                              onClick={() => openSubExecution(sourceSession)}
-                            >
-                              <GitBranch size={11} aria-hidden="true" />
-                              <span>{zh ? "查看关联子执行" : "View linked execution"}</span>
-                            </button>
-                          )}
-                          {body && <SidebarMarkdown text={body} />}
-                        </div>
+                        <SidebarDeferredTextItem
+                          key={item.item_id}
+                          agentId={source.agentId}
+                          sessionId={turn.session_id}
+                          turnId={turn.turn_id}
+                          item={item}
+                          mode="message"
+                          zh={zh}
+                          onOpenSubExecution={openSubExecution}
+                          loadItemDetail={loadItemDetail}
+                        />
                       );
                     }
                     if (item.kind === "permission") {
@@ -710,7 +823,7 @@ export function SidebarAgentWorkView({
                           <span>
                             {status === "pending"
                               ? zh
-                                ? `等待聊天内审批：${toolName}（请在左侧聊天处理）`
+                                ? `等待聊天内审批：${toolName}（${isDrawer ? "请返回聊天处理" : "请在左侧聊天处理"}）`
                                 : `Awaiting approval in chat: ${toolName}`
                               : zh
                                 ? `审批记录：${toolName}（已处理）`
@@ -767,7 +880,11 @@ export function SidebarAgentWorkView({
           </span>
           <span className="saw-footer-hint">
             <Eye size={12} aria-hidden="true" />
-            <span>{zh ? "只读工作流 · 请在左侧聊天发言" : "Read-only · Reply in chat on the left"}</span>
+            <span>
+              {isDrawer
+                ? zh ? "只读工作流 · 返回聊天发言" : "Read-only · Reply in chat"
+                : zh ? "只读工作流 · 请在左侧聊天发言" : "Read-only · Reply in chat on the left"}
+            </span>
           </span>
         </footer>
       </div>
