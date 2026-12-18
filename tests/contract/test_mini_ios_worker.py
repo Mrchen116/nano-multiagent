@@ -1,0 +1,62 @@
+import json
+import signal
+from types import SimpleNamespace
+from unittest.mock import Mock, call
+
+import pytest
+
+from scripts.mini_ios import worker
+
+
+def test_only_pinned_job_and_plain_result(tmp_path, monkeypatch):
+    path = tmp_path / "request.json"
+    monkeypatch.setattr(worker, "REQUEST", path)
+    monkeypatch.setattr(worker, "OUT", tmp_path)
+    job = dict(nonce="b" * 32, sha="a" * 40, journey=True)
+    assert worker.request() is None
+    path.write_text(json.dumps(job))
+    assert worker.request() == job
+    worker.publish(job["nonce"], "pass")
+    assert (tmp_path / job["nonce"]).read_text() == "pass"
+    for field, value in [("nonce", "../ready"), ("sha", "HEAD"), ("journey", "false")]:
+        path.write_text(json.dumps({**job, field: value}))
+        assert worker.request() is None
+
+
+@pytest.mark.parametrize(
+    "disk,load,pressure,idle,active",
+    [
+        (40, 3, 1, True, True),
+        (32, 3, 1, False, True),
+        (25, 3, 1, False, False),
+        (40, 8, 1, False, True),
+        (40, 30, 1, False, False),
+        (40, 3, 2, False, False),
+    ],
+)
+def test_cpu_disk_pressure_guards(monkeypatch, disk, load, pressure, idle, active):
+    monkeypatch.setattr(
+        worker.shutil, "disk_usage", lambda _: SimpleNamespace(free=disk * 2**30)
+    )
+    monkeypatch.setattr(worker.os, "getloadavg", lambda: (load, 0, 0))
+    monkeypatch.setattr(
+        worker.subprocess, "check_output", lambda *a, **kw: str(pressure).encode()
+    )
+    assert worker.healthy() is idle
+    assert worker.healthy(active=True) is active
+
+
+@pytest.mark.parametrize(
+    "code,result",
+    [(0, "pass"), (1, "fail"), (75, "cloud"), (-9, "fail"), (None, "cloud")],
+)
+def test_monitor_stops_group_and_preserves_result(monkeypatch, code, result):
+    kill = Mock()
+    monkeypatch.setattr(worker.os, "killpg", kill)
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker, "request", lambda: None)
+    proc = Mock(pid=123, returncode=code)
+    proc.poll.return_value = code
+    assert worker.monitor(proc, {"nonce": "a" * 32}) == result
+    assert kill.call_args_list == [call(123, signal.SIGTERM), call(123, signal.SIGKILL)]
+    proc.wait.assert_called_once()

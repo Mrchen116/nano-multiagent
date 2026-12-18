@@ -145,3 +145,9 @@ TDD 过程里产生两种东西，去向不同：
 |---|---|---|---|---|
 | <当前应防的回归> | `<path::test>` / 无（附搜索范围） | keep / rewrite-merge / delete | <为何这样处置；若风险仍在，最低层保护在哪里> | <命令或证据> |
 ```
+
+### Mini iOS 测试
+
+仓库变量 `MINI_IOS_ENABLED=true` 仅为个人同仓 develop PR 开启接单。仅迁移 iOS 测试，其他来源、约 50 秒无人领取或机器资源触发保护时走原 GitHub 托管环境。领取后的测试失败或失联阻断 CI。查看 Actions 的 Mini iOS 作业判定测试结果，Mini dispatch 仅为调度通信。关闭变量、重新发起 CI 可回退。
+
+Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号在独立会话用 `/usr/bin/python3 -IB` 启动 controller.py。重启后以 nanoci 运行 `/bin/bash /Users/Shared/nano-ios-live/start.sh`。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。

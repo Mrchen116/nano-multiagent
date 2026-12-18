@@ -1,0 +1,170 @@
+"""Serial, unprivileged worker. Only the controller can write requests."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
+
+ROOT = Path(__file__).resolve().parent
+OUT = ROOT / "out"
+HOME = Path("/Users/nanoci")
+BASE = HOME / "mini-ios"
+REQUEST = ROOT / "request.json"
+
+
+def request():
+    try:
+        data = json.loads(REQUEST.read_bytes())
+    except (FileNotFoundError, ValueError):
+        return None
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("nonce"), str)
+        and re.fullmatch("[0-9a-f]{32}", data["nonce"])
+        and isinstance(data.get("sha"), str)
+        and re.fullmatch("[0-9a-f]{40}", data["sha"])
+        and isinstance(data.get("journey"), bool)
+    ):
+        return data
+    return None
+
+
+def publish(name, value):
+    tmp = OUT / ("." + name)
+    tmp.unlink(missing_ok=True)
+    with tmp.open("x") as f:
+        f.write(value)
+    tmp.chmod(0o644)
+    tmp.replace(OUT / name)
+
+
+def healthy(active=False):
+    free = shutil.disk_usage(HOME).free / 2**30
+    if free <= (25 if active else 32) or os.getloadavg()[0] > (25 if active else 7):
+        return False
+    pressure = subprocess.check_output(
+        ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=3
+    )
+    return pressure.strip() == b"1"
+
+
+def monitor(proc, job):
+    deadline = time.monotonic() + 17 * 60
+    try:
+        while proc.poll() is None:
+            if request() != job or not healthy(active=True):
+                return "cloud"
+            if time.monotonic() > deadline:
+                return "fail"
+            time.sleep(2)
+        return {0: "pass", 75: "cloud"}.get(proc.returncode, "fail")
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGTERM)
+            time.sleep(2)
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+def cleanup(work):
+    session = work / "session.env"
+    if session.is_file() and not session.is_symlink():
+        with session.open("rb") as f:
+            devices = re.findall(
+                rb"^NANO_IOS_SIMULATOR_ID=([0-9A-Fa-f-]{36})$", f.read(4096), re.M
+            )
+        for device in devices:
+            with suppress(subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["xcrun", "simctl", "delete", device.decode()], timeout=30
+                )
+    shutil.rmtree(work)
+
+
+def execute(job):
+    work = BASE / "work"
+    if work.exists():
+        cleanup(work)
+    if not healthy():
+        return "cloud"
+    work.mkdir()
+    try:
+        path = OUT / "last.log"
+        path.unlink(missing_ok=True)
+        with path.open("xb") as log:
+            subprocess.run(
+                ["chmod", "-h", "+a", "czj allow read,readattr", str(path)], check=True
+            )
+            proc = subprocess.Popen(
+                [
+                    "/usr/bin/sandbox-exec",
+                    "-f",
+                    str(ROOT / "worker.sb"),
+                    "/bin/bash",
+                    str(ROOT / "run.sh"),
+                    job["sha"],
+                    str(job["journey"]).lower(),
+                ],
+                cwd=work,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            return monitor(proc, job)
+    finally:
+        cleanup(work)
+        cache = BASE / "DerivedData"
+        if cache.is_dir():
+            size = subprocess.check_output(["du", "-sk", str(cache)]).split()[0]
+            if int(size) > 5 * 1024**2 or shutil.disk_usage(HOME).free <= 32 * 2**30:
+                shutil.rmtree(cache)
+
+
+def main():
+    if (
+        subprocess.check_output(["id", "-un"]).strip() != b"nanoci"
+        or Path.home() != HOME
+    ):
+        sys.exit("Requires nanoci")
+    os.umask(0o077)
+    os.environ["TMPDIR"] = subprocess.check_output(
+        ["getconf", "DARWIN_USER_TEMP_DIR"], text=True
+    ).strip()
+    os.environ["DEVELOPER_DIR"] = "/Applications/Xcode_26.4.1.app/Contents/Developer"
+    BASE.mkdir(exist_ok=True)
+    os.chdir(BASE)
+    version = Path(__file__).stat().st_mtime_ns
+    ready = OUT / "ready"
+    last = BASE / "last"
+    with (BASE / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            if Path(__file__).stat().st_mtime_ns != version:
+                os.execv(
+                    sys.executable, [sys.executable, "-IB", str(ROOT / "worker.py")]
+                )
+            job = request()
+            if job:
+                ready.unlink(missing_ok=True)
+                nonce = job["nonce"]
+                if not last.exists() or nonce != last.read_text():
+                    last.write_text(nonce)
+                    result = execute(job)
+                    if request() == job:
+                        publish(nonce, result)
+            elif healthy():
+                publish("ready", str(int(time.time())))
+            else:
+                ready.unlink(missing_ok=True)
+            time.sleep(4)
+
+
+if __name__ == "__main__":
+    main()
