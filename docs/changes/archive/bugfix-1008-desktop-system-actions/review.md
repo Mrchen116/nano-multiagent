@@ -3,9 +3,9 @@
 ## 范围与版本
 
 - executed_base: 9ec08526f
-- validated_at: 0f757c29c
+- validated_at: c58ec4bfd
 - effective_base: 9ec08526f
-- effective_through: 0f757c29c
+- effective_through: c58ec4bfd
 - 整体结论为 Approved，限[设计](design.md)约定的可用验收范围。按委托逐项报告缺口。两端均使用共享前端及受限宿主接口，未将 Windows 程序的编译或候选包测试计为交互验收。
 - 独立审查者 review1008 首轮覆盖 61f94d669 至 18950884c，第二轮复核 18950884c 至 d477ba437 及实际客户端产物。上轮下载体验结论已撤销，其他项目按原版本保留证据。新基线合入 #794 的私聊等待状态，保留窗口聚焦时对思考中消息的刷新和本单的草稿、附件行为，索引冲突按双方条款合并。
 
@@ -34,21 +34,30 @@
 - 00b408e5f 的独立复审提出两处 P2。预览和视频缺少慢速比例，补两条红测并在 0f757c29c 共享进度、原生慢传输复核。账号清理的既有契约同步明确保留下载及分区记录，换号立即撤下旧入口。
 - review1008 独立复核 00b408e5f 至 0f757c29c，change-code-review 与 corrected-delta 已通过，无新增发现。frontend-experience-review 与 product-journey-review 核对原生预览 8/61 字节显示 13%，视频播放中 32000/455935 字节显示 7%，原位完成及重启、账号切换、记录恢复和文件摘要均与设计一致。未知长度用组件回归，Windows 客户端未作交互通过裁决。
 
+## 本地预览修订
+
+- review1008 独立完成 d683165ab 至 c58ec4bfd 的 change-code-review、corrected-delta、frontend-experience-review 及 product-journey-review，结论 Approved，无未关闭问题，两份 delta 均 aligned。
+
+- 之前点击已下载文件会唤起系统应用，右键预览还会再次下载正文。新增回归在旧代码上分别观察到无法显示本机内容以及宿主预览返回 HTTP 405。e4ca9aafa 修改文档卡片主点击与本机来源选择；c58ec4bfd 复用项目测试夹具，修正旧构建目标没有 Promise.withResolvers 的错误。
+- 本次 Mac 候选用回环 IM 下载后阻断附件请求，重新启动真实客户端。未断开整个 IM，登录状态仍可核对。启动后原文档卡片可打开本地文本、PDF 和 HTML。源码使用同次读取的本地内容。HTML 脚本显示父窗口与存储隔离、Cookie 为空；用户选择外链后本机独立链接处理器收到请求。首次探针把空 Cookie 字符串误标为可访问，改为检查实际长度后再下载验证，见 html-verified.png 和 updatefixture.py。未对比速度数字。
+- 文件被移走后再点，使用线上原件预览并恢复下载入口。未给图片或视频增加本地取流逻辑。原卡片验收的下载与取消记录、原视频播放证据可见 controls-wqAAnC/，按原版本保留。
+- 本地验证包含宿主附件集成 9 项、相关前端 50 项和 IM 媒体及窗口桥 5 项，另核对类型构建、生成契约、调用清单、应用签名和本地文件摘要。
+
 ## 桌面原生验收
 
 桌面操作范围：文件粘贴、文件保存、剪贴板、系统确认、外链与协议、右键、视频播放
 
-以下证据相对本机 `~/.cache/nano-evidence/journeys/bugfix-1008-desktop-system-actions/`，用于本轮交付核查。受审应用来自同版宿主和前端种子，使用隔离测试目录。测试版本号不代表已发布。0f757c29c 的文件均在 controls-wqAAnC/ 子目录，其他证据保留原版号。
+以下证据相对本机 `~/.cache/nano-evidence/journeys/bugfix-1008-desktop-system-actions/`，用于本轮交付核查。受审应用来自同版宿主和前端种子，使用隔离测试目录。测试版本号不代表已发布。c58ec4bfd 的文件在 local-preview-oacM27/，0f757c29c 的文件在 controls-wqAAnC/ 子目录，其他证据保留原版号。
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 文件粘贴 | macOS WKWebView | 缺口 | d477ba437 | Finder 复制 PDF、DOCX，在主区与话题分别 Cmd+V 后发送，另粘贴文字、系统截图和只读区域 | 接收方各读到 1 份，10307 和 3505 字节，摘要一致。各输入框保留纯文本、各贴入一张截图。只读无输入框且文件与消息数不变 | final-paste.log、final-main.png、final-thread.png、final-screenshot.png、final-readonly.log。证据属于下载修订前的候选，本轮未在新包重复该项 |
 | 文件粘贴 | Windows WebView2 | 缺口 | — | — | — | 没有交互式 Windows 资源管理器，Ctrl+V 到主区及话题、截图、纯文本和只读场景未实测 |
-| 文件保存 | macOS WKWebView | 实测 | 0f757c29c | 卡片慢下载时发消息、切换聊天和输入草稿，关闭预览或保留预览至完成。退出后重启，换号后切回。另测原视频、同名文件、移走、取消、断流、目录和索引不可写 | 原位进度，输入不受阻，返回原卡片已下载。重启后点击在文本编辑器打开，Finder 定位同一文件。换号不显示旧记录。断流或落盘失败未留下文件。索引失败保留本次打开能力。重下取消后仍定位原副本。视频与同名副本摘要一致 | inline-chat.mp4、preview-progress.png、new.log、messages.txt、reopen.mp4、restarts.log、open.log、reveal.log、other-account.png、returned.png、moved.png、pending-after-preview.png、after-preview.png、stay-preview.png、preview-reveal.log、cancelled.png、interrupt.png、write.png、failure-files.log、index-failure.png、index-reveal.log、cancel-again.png、again-reveal.log、files.log |
+| 文件保存 | macOS WKWebView | 实测 | c58ec4bfd | 保存四个文件，阻断附件服务器并重启，点击文档，切换 HTML 源码，移走文本后恢复附件源 | 文件摘要匹配，文本、PDF 和 HTML 直接从原消息在应用内显示，无附件请求；不支持预览的文件显示信息。移走副本后改用线上预览 | hashes.txt、restarts.log、local.mp4、local-requests.log、verified-local.log、html-source.png、html-verified.png、unsupported.png、fallback.log、fallback.png |
 | 文件保存 | Windows WebView2 | 缺口 | — | — | — | 无 Windows 交互桌面，三处保存结果、系统定位、打开及故障恢复未实测 |
-| 右键 | macOS WKWebView | 实测 | 0f757c29c | 重启后右键已下载卡片，选择预览，另一次选择重新下载后取消 | 显示打开、预览、定位和重新下载，打开原文预览，取消重下后仍可定位到已保存文件 | menu.png、reopen.mp4、cancel-again.png、again-reveal.log |
+| 右键 | macOS WKWebView | 实测 | c58ec4bfd | 右键文本文件，明确选择打开文件 | 系统文本编辑器打开本次保存的 Notes.txt。普通点击留在应用内 | menu.png、explicit-open.log、local.mp4 |
 | 右键 | Windows WebView2 | 缺口 | — | — | — | 无交互式 Windows 会话，未实测文件菜单 |
-| 视频播放 | macOS WKWebView | 实测 | 0f757c29c | 从消息播放，进入放大播放，点击下载原视频，返回消息 | 播放中完成保存，播放器及消息内显示已下载和打开、定位操作，文件摘要一致 | playing.png、video-progress.png、video.png、inline-video.png、files.log |
+| 视频播放 | macOS WKWebView | 缺口 | 0f757c29c | 从消息播放，进入放大播放，点击下载原视频，返回消息 | 播放中完成保存，播放器及消息内显示已下载和打开、定位操作，文件摘要一致 | playing.png、video-progress.png、video.png、inline-video.png、files.log。本次只改文档预览，未在最后的应用版本重测原视频 |
 | 视频播放 | Windows WebView2 | 缺口 | — | — | — | 无交互式 Windows 会话，未实测播放中下载原视频 |
 | 剪贴板 | macOS WKWebView | 缺口 | 18950884c | Solo 隔离实例使用受控共享地址，点击地址、配对链接、配对码、CLI、桌面链接、邀请和导出命令复制 | 七次系统剪贴板计数递增，类型或长度及页面成功回执已核对 | clipboard.txt。未开放真实网络、未在原生窗口强制拒绝系统剪贴板。拒绝和缺失使用组件测试 |
 | 剪贴板 | Windows WebView2 | 缺口 | — | — | — | Windows 实际七个入口和拒绝回退缺少交互式客户端 |
