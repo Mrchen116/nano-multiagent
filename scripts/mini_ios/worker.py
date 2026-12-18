@@ -47,12 +47,26 @@ def publish(name, value):
 
 def healthy(active=False):
     free = shutil.disk_usage(HOME).free / 2**30
-    if free <= (25 if active else 32) or (not active and os.getloadavg()[0] > 7):
+    if free <= (25 if active else 32):
         return False
     pressure = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=3
     )
     return pressure.strip() == b"1"
+
+
+def idle_enough():
+    # iostat's first report is since boot. Only the second covers the last 10s.
+    try:
+        reports = subprocess.check_output(
+            ["/usr/sbin/iostat", "-c", "2", "-w", "10", "-n", "0"], timeout=14
+        ).splitlines()
+        if len(reports) < 4:
+            return False
+        idle = int(reports[-1].split()[2])
+        return 25 <= idle <= 100
+    except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+        return False
 
 
 def cpu_busy():
@@ -215,6 +229,9 @@ def main():
                 os.execv(
                     sys.executable, [sys.executable, "-IB", str(ROOT / "worker.py")]
                 )
+            # Sample continuously while idle. A request arriving during the
+            # window uses the fresh result, not the previous heartbeat.
+            idle = idle_enough()
             job = request()
             if job:
                 ready.unlink(missing_ok=True)
@@ -222,15 +239,16 @@ def main():
                 if not last.exists() or nonce != last.read_text():
                     last.write_text(nonce)
                     try:
-                        result = execute(job)
+                        result = execute(job) if idle else "cloud"
                     except (OSError, subprocess.SubprocessError, ValueError) as exc:
                         publish("guard", "execution " + type(exc).__name__)
                         result = "fail"
                     if request() == job:
                         publish(nonce, result)
-            elif healthy():
+            elif idle and healthy():
                 if (BASE / "template-26.4").is_file():
                     publish("ready", str(int(time.time())))
+                    continue
                 else:
                     ready.unlink(missing_ok=True)
                     prepare()

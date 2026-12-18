@@ -29,12 +29,14 @@ def test_only_pinned_job_and_plain_result(tmp_path, monkeypatch):
         (40, 3, 1, True, True),
         (32, 3, 1, False, True),
         (25, 3, 1, False, False),
-        (40, 8, 1, False, True),
-        (40, 30, 1, False, True),
+        (40, 8, 1, True, True),
+        (40, 30, 1, True, True),
         (40, 3, 2, False, False),
     ],
 )
-def test_cpu_disk_pressure_guards(monkeypatch, disk, load, pressure, idle, active):
+def test_disk_pressure_guards_ignore_load_average(
+    monkeypatch, disk, load, pressure, idle, active
+):
     monkeypatch.setattr(
         worker.shutil, "disk_usage", lambda _: SimpleNamespace(free=disk * 2**30)
     )
@@ -151,3 +153,28 @@ def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
     (tmp_path / ("stop-" + job["nonce"])).touch()
     assert worker.monitor(proc, job) == "cloud"
     worker.publish.assert_called_once_with("guard", "production")
+
+
+@pytest.mark.parametrize(
+    "sample,expected", [(b"25", True), (b"24", False), (b"101", False), (b"", False)]
+)
+def test_admission_uses_recent_interval_only(monkeypatch, sample, expected):
+    def output(args, timeout):
+        assert args[1:] == ["-c", "2", "-w", "10", "-n", "0"]
+        assert timeout > 10
+        return (
+            b"      cpu load average\n us sy id 1m 5m 15m\n  1  1 98 2 3 4\n 40 35 "
+            + sample
+            + b" 72.34 48.45 12.36\n"
+        )
+
+    monkeypatch.setattr(worker.subprocess, "check_output", output)
+    assert worker.idle_enough() is expected
+
+
+@pytest.mark.parametrize(
+    "output", [b"", b"cpu\n us sy id\n0 0 99\n", b"cpu\n us sy id\n0 0 99\ninvalid\n"]
+)
+def test_missing_idle_interval_declines(monkeypatch, output):
+    monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: output)
+    assert not worker.idle_enough()
