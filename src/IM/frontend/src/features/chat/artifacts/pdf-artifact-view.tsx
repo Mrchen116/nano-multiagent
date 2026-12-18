@@ -1,0 +1,458 @@
+import { AlertCircle, RotateCcw, ZoomIn, ZoomOut } from "lucide-react";
+import { getDocument, PDFWorker, TextLayer, type PDFDocumentProxy, type PDFPageProxy } from "pdfjs-dist";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+const PDF_BASE_DPI_SCALE = 96 / 72;
+const MAX_CANVAS_PIXELS = 16_777_216;
+const MIN_ZOOM_PCT = 25;
+const MAX_ZOOM_PCT = 400;
+const ZOOM_STEP_PCT = 25;
+const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200, 300] as const;
+
+export type PdfZoomPreference = "fit" | number;
+
+export interface PdfArtifactViewProps {
+  data: Uint8Array;
+  fileName: string;
+  zh: boolean;
+}
+
+type PdfLoadState =
+  | { status: "loading" }
+  | {
+      status: "ready";
+      doc: PDFDocumentProxy;
+      numPages: number;
+      basePageWidth: number;
+      basePageHeight: number;
+    }
+  | { status: "error"; reason: "password" | "invalid" };
+
+function clampZoom(pct: number): number {
+  return Math.max(MIN_ZOOM_PCT, Math.min(MAX_ZOOM_PCT, Math.round(pct)));
+}
+
+/** Lazy-loaded PDF.js viewer with HiDPI canvas rendering, selectable text layer, and zoom controls. */
+export function PdfArtifactView({ data, fileName, zh }: PdfArtifactViewProps) {
+  const scrollportRef = useRef<HTMLDivElement | null>(null);
+  const [loadState, setLoadState] = useState<PdfLoadState>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const [zoomPref, setZoomPref] = useState<PdfZoomPreference>("fit");
+  const [containerWidth, setContainerWidth] = useState<number>(640);
+  const [currentPage, setCurrentPage] = useState(1);
+
+  // Track available scrollport width for crisp Fit Width rendering.
+  useEffect(() => {
+    const el = scrollportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.max(200, Math.floor(el.clientWidth - 28));
+      setContainerWidth(prev => (Math.abs(prev - next) >= 2 ? next : prev));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [loadState.status]);
+
+  // Load PDF document inside an isolated same-origin Vite module worker.
+  useEffect(() => {
+    let cancelled = false;
+    setLoadState({ status: "loading" });
+    setCurrentPage(1);
+
+    let nativeWorker: Worker | null = null;
+    let pdfWorker: PDFWorker | null = null;
+    let loadedDoc: PDFDocumentProxy | null = null;
+
+    try {
+      nativeWorker = new Worker(new URL("./pdf-worker.ts", import.meta.url), {
+        type: "module",
+        name: "crewden-pdf-worker",
+      });
+      pdfWorker = PDFWorker.create({ port: nativeWorker });
+    } catch {
+      // Fallback gracefully when Web Worker construction is unavailable (e.g., constrained test runtimes).
+      nativeWorker = null;
+      pdfWorker = null;
+    }
+
+    // Copy the byte array because PDF.js transfers the buffer to its worker.
+    const loadingTask = getDocument({
+      data: new Uint8Array(data),
+      worker: pdfWorker ?? undefined,
+      isEvalSupported: false,
+      useSystemFonts: true,
+    });
+
+    void loadingTask.promise
+      .then(async doc => {
+        if (cancelled) {
+          void doc.destroy();
+          return;
+        }
+        loadedDoc = doc;
+        let basePageWidth = 612 * PDF_BASE_DPI_SCALE;
+        let basePageHeight = 792 * PDF_BASE_DPI_SCALE;
+        try {
+          const first = await doc.getPage(1);
+          const vp = first.getViewport({ scale: PDF_BASE_DPI_SCALE });
+          basePageWidth = vp.width;
+          basePageHeight = vp.height;
+        } catch {
+          // Keep standard US Letter fallback dimensions.
+        }
+        if (cancelled) return;
+        setLoadState({
+          status: "ready",
+          doc,
+          numPages: doc.numPages,
+          basePageWidth,
+          basePageHeight,
+        });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const name = err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
+        setLoadState({
+          status: "error",
+          reason: name === "PasswordException" ? "password" : "invalid",
+        });
+      });
+
+    return () => {
+      cancelled = true;
+      void loadingTask.destroy().catch(() => {});
+      if (loadedDoc) void loadedDoc.destroy().catch(() => {});
+      if (pdfWorker) pdfWorker.destroy();
+      if (nativeWorker) nativeWorker.terminate();
+    };
+  }, [data, attempt]);
+
+  const effectiveZoomPct = useMemo(() => {
+    if (typeof zoomPref === "number") return zoomPref;
+    if (loadState.status !== "ready" || loadState.basePageWidth <= 0) return 100;
+    return clampZoom((containerWidth / loadState.basePageWidth) * 100);
+  }, [zoomPref, loadState, containerWidth]);
+
+  const effectiveScale = effectiveZoomPct / 100;
+
+  const stepZoom = useCallback(
+    (delta: number) => {
+      setZoomPref(prev => {
+        const current = typeof prev === "number" ? prev : effectiveZoomPct;
+        const snapped = Math.round(current / ZOOM_STEP_PCT) * ZOOM_STEP_PCT;
+        return clampZoom(snapped + delta);
+      });
+    },
+    [effectiveZoomPct],
+  );
+
+  // Support Ctrl/Cmd + wheel and trackpad pinch zoom directly over the PDF scrollport.
+  useEffect(() => {
+    const el = scrollportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const deltaPct = e.deltaY < 0 ? 12 : -12;
+      setZoomPref(prev => {
+        const current = typeof prev === "number" ? prev : effectiveZoomPct;
+        return clampZoom(current + deltaPct);
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [effectiveZoomPct]);
+
+  if (loadState.status === "loading") {
+    return (
+      <div className="chat-file-preview-state" role="status">
+        <span className="chat-composer-attachment-spinner" aria-hidden="true" />
+        <span>{zh ? "正在渲染 PDF 文档…" : "Rendering PDF document…"}</span>
+      </div>
+    );
+  }
+
+  if (loadState.status === "error") {
+    return (
+      <div className="chat-file-preview-state" role="alert">
+        <AlertCircle size={26} strokeWidth={1.7} className="chat-file-preview-state-icon" />
+        <p className="chat-file-preview-state-title">
+          {loadState.reason === "password"
+            ? zh
+              ? "该 PDF 文件受密码保护，暂不支持端内预览，请下载后在本地打开。"
+              : "This PDF is password-protected. Download it to open locally."
+            : zh
+              ? "无法渲染该 PDF 文档，文件可能已损坏。"
+              : "Unable to render this PDF document. It may be corrupted."}
+        </p>
+        {loadState.reason !== "password" && (
+          <button
+            type="button"
+            className="chat-file-preview-btn"
+            onClick={() => setAttempt(n => n + 1)}
+          >
+            <RotateCcw size={14} strokeWidth={1.9} />
+            <span>{zh ? "重试" : "Retry"}</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="artifact-pdf-root" data-artifact-pdf="true">
+      <div className="artifact-pdf-bar" role="toolbar" aria-label={zh ? "PDF 缩放与页码" : "PDF controls"}>
+        <span className="artifact-pdf-page-indicator" data-pdf-page-indicator="true">
+          {zh ? `第 ${currentPage} / ${loadState.numPages} 页` : `Page ${currentPage} / ${loadState.numPages}`}
+        </span>
+        <div className="artifact-pdf-zoom-controls">
+          <button
+            type="button"
+            className="artifact-icon-btn"
+            onClick={() => stepZoom(-ZOOM_STEP_PCT)}
+            disabled={effectiveZoomPct <= MIN_ZOOM_PCT}
+            title={zh ? "缩小" : "Zoom out"}
+            aria-label={zh ? "缩小 PDF" : "Zoom out PDF"}
+          >
+            <ZoomOut size={14} strokeWidth={1.9} />
+          </button>
+          <select
+            className="artifact-pdf-zoom-select"
+            value={zoomPref === "fit" ? "fit" : String(zoomPref)}
+            onChange={e => {
+              const val = e.target.value;
+              setZoomPref(val === "fit" ? "fit" : clampZoom(Number(val)));
+            }}
+            aria-label={zh ? "PDF 缩放比例" : "PDF zoom level"}
+          >
+            <option value="fit">
+              {zh ? `适应宽度 (${effectiveZoomPct}%)` : `Fit (${effectiveZoomPct}%)`}
+            </option>
+            {ZOOM_PRESETS.map(pct => (
+              <option key={pct} value={String(pct)}>
+                {pct}%
+              </option>
+            ))}
+            {typeof zoomPref === "number" && !ZOOM_PRESETS.includes(zoomPref as (typeof ZOOM_PRESETS)[number]) && (
+              <option value={String(zoomPref)}>{zoomPref}%</option>
+            )}
+          </select>
+          <button
+            type="button"
+            className="artifact-icon-btn"
+            onClick={() => stepZoom(ZOOM_STEP_PCT)}
+            disabled={effectiveZoomPct >= MAX_ZOOM_PCT}
+            title={zh ? "放大" : "Zoom in"}
+            aria-label={zh ? "放大 PDF" : "Zoom in PDF"}
+          >
+            <ZoomIn size={14} strokeWidth={1.9} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={scrollportRef}
+        className="artifact-pdf-scrollport"
+        aria-label={fileName}
+      >
+        <div className="artifact-pdf-pages">
+          {Array.from({ length: loadState.numPages }, (_, index) => (
+            <PdfPageCard
+              key={index + 1}
+              doc={loadState.doc}
+              pageNumber={index + 1}
+              scale={effectiveScale}
+              fallbackWidth={loadState.basePageWidth}
+              fallbackHeight={loadState.basePageHeight}
+              scrollRootRef={scrollportRef}
+              onBecomeVisible={setCurrentPage}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface PdfPageCardProps {
+  doc: PDFDocumentProxy;
+  pageNumber: number;
+  scale: number;
+  fallbackWidth: number;
+  fallbackHeight: number;
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  onBecomeVisible(pageNumber: number): void;
+}
+
+function PdfPageCard({
+  doc,
+  pageNumber,
+  scale,
+  fallbackWidth,
+  fallbackHeight,
+  scrollRootRef,
+  onBecomeVisible,
+}: PdfPageCardProps) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
+  const [pageSize, setPageSize] = useState<{ w: number; h: number }>({
+    w: fallbackWidth,
+    h: fallbackHeight,
+  });
+
+  // Lazy-activate rendering when approaching the scrollport and track the most visible page.
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setShouldRender(true);
+      return;
+    }
+    const root = scrollRootRef.current;
+    const renderObserver = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setShouldRender(true);
+          }
+        }
+      },
+      { root, rootMargin: "450px 0px" },
+    );
+    const activeObserver = new IntersectionObserver(
+      entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.45) {
+            onBecomeVisible(pageNumber);
+          }
+        }
+      },
+      { root, threshold: [0.45] },
+    );
+    renderObserver.observe(el);
+    activeObserver.observe(el);
+    return () => {
+      renderObserver.disconnect();
+      activeObserver.disconnect();
+    };
+  }, [pageNumber, scrollRootRef, onBecomeVisible]);
+
+  // Render canvas + official PDF.js selectable TextLayer whenever page or zoom scale changes.
+  useEffect(() => {
+    if (!shouldRender) return;
+    let cancelled = false;
+    let activePage: PDFPageProxy | null = null;
+    let renderTask: ReturnType<PDFPageProxy["render"]> | null = null;
+    let textLayer: TextLayer | null = null;
+
+    async function renderPage() {
+      try {
+        const page = await doc.getPage(pageNumber);
+        if (cancelled) return;
+        activePage = page;
+
+        const baseVp = page.getViewport({ scale: PDF_BASE_DPI_SCALE });
+        const cssW = baseVp.width * scale;
+        const cssH = baseVp.height * scale;
+        setPageSize(prev =>
+          Math.abs(prev.w - baseVp.width) > 0.5 || Math.abs(prev.h - baseVp.height) > 0.5
+            ? { w: baseVp.width, h: baseVp.height }
+            : prev,
+        );
+
+        const canvas = canvasRef.current;
+        if (!canvas || cancelled) return;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 3);
+        const desiredPixels = cssW * cssH * dpr * dpr;
+        const safeRatio =
+          desiredPixels > MAX_CANVAS_PIXELS
+            ? Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, baseVp.width * baseVp.height))
+            : scale * dpr;
+
+        const renderViewport = page.getViewport({ scale: PDF_BASE_DPI_SCALE * safeRatio });
+        canvas.width = Math.max(1, Math.floor(renderViewport.width));
+        canvas.height = Math.max(1, Math.floor(renderViewport.height));
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+
+        renderTask = page.render({ canvasContext: ctx, canvas, viewport: renderViewport });
+        await renderTask.promise;
+        if (cancelled) return;
+
+        // Build selectable text layer aligned 1:1 to CSS viewport dimensions.
+        const textContainer = textLayerRef.current;
+        if (textContainer) {
+          textContainer.replaceChildren();
+          const displayViewport = page.getViewport({ scale: PDF_BASE_DPI_SCALE * scale });
+          textContainer.style.setProperty("--scale-factor", String(displayViewport.scale));
+          textContainer.style.setProperty("--total-scale-factor", String(displayViewport.scale));
+          textContainer.style.setProperty("--scale-round-x", "1px");
+          textContainer.style.setProperty("--scale-round-y", "1px");
+          textLayer = new TextLayer({
+            textContentSource: page.streamTextContent(),
+            container: textContainer,
+            viewport: displayViewport,
+          });
+          await textLayer.render();
+        }
+      } catch (err: unknown) {
+        if (cancelled) return;
+        const name = err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
+        if (name !== "RenderingCancelledException") {
+          // Swallow transient cancellation errors; real load errors surface at document level.
+        }
+      }
+    }
+
+    void renderPage();
+
+    return () => {
+      cancelled = true;
+      if (renderTask) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // Ignore already-finished tasks.
+        }
+      }
+      if (textLayer) {
+        try {
+          textLayer.cancel();
+        } catch {
+          // Ignore already-finished text layers.
+        }
+      }
+      if (activePage) {
+        try {
+          activePage.cleanup();
+        } catch {
+          // Ignore cleanup errors during teardown.
+        }
+      }
+    };
+  }, [doc, pageNumber, scale, shouldRender]);
+
+  const displayW = Math.round(pageSize.w * scale);
+  const displayH = Math.round(pageSize.h * scale);
+
+  return (
+    <div
+      ref={cardRef}
+      className="artifact-pdf-page"
+      data-pdf-page={pageNumber}
+      style={{ width: `${displayW}px`, height: `${displayH}px` }}
+    >
+      <canvas ref={canvasRef} className="artifact-pdf-canvas" />
+      <div ref={textLayerRef} className="textLayer artifact-pdf-text-layer" />
+    </div>
+  );
+}
+
+export default PdfArtifactView;

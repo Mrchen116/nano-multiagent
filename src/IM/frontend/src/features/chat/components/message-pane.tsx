@@ -39,7 +39,7 @@ import {
   type IdentityCardAnchor,
 } from "./identity-card-popover";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowDown, Check, CheckCheck, ListTodo, PanelRight } from "lucide-react";
+import { ArrowDown, Check, CheckCheck, Files, ListTodo, PanelRight } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -73,6 +73,8 @@ import {
   isLabelJustUrl,
   serializeMessageBody,
 } from "./message-content-policy";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
+import { snippetFileName } from "../artifacts/artifact-types";
 import { AttachmentLink } from "../attachments/attachment-link";
 import { protectedResourceUrl } from "./message-image";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
@@ -221,6 +223,7 @@ export interface MessagePaneProps {
   onJoin?: () => Promise<void>;
   onOpenTasks?(): void;
   tasksOpen?: boolean;
+  onThreadOpenChange?(open: boolean): void;
   onRename?(title: string): Promise<unknown>;
   /** Send mutation error message, shown as an in-app toast. */
   sendError?: string | null;
@@ -336,6 +339,7 @@ export function MessagePane({
   onJoin,
   onOpenTasks,
   tasksOpen,
+  onThreadOpenChange,
   onRename,
   sendError,
   selfUserId = null,
@@ -399,6 +403,11 @@ export function MessagePane({
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
   const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId ?? null);
   useEffect(() => { setOpenThreadId(initialThreadId ?? null); }, [initialThreadId]);
+  useEffect(() => {
+    onThreadOpenChange?.(Boolean(openThreadId));
+    return () => onThreadOpenChange?.(false);
+  }, [openThreadId, onThreadOpenChange]);
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   function openThread(id: string) {
     setOpenThreadId(id);
     onOpenThread?.(id);
@@ -935,6 +944,46 @@ export function MessagePane({
     editDraft({ uploads: [...(readDraft().uploads ?? []), ...items] });
     void uploadFiles(items);
   }
+  const handleAddRef = useRef(handleAdd);
+  handleAddRef.current = handleAdd;
+  const readDraftRef = useRef(readDraft);
+  readDraftRef.current = readDraft;
+  const editDraftRef = useRef(editDraft);
+  editDraftRef.current = editDraft;
+  const canWriteConversation = conversation.can_write !== false && !conversation.dissolved_at;
+  const registerComposerBridge = artifactWorkspace?.registerComposerBridge;
+  useEffect(() => {
+    if (!registerComposerBridge) return;
+    registerComposerBridge({
+      conversationId: conversation.id,
+      canWrite: canWriteConversation,
+      appendQuote(quoteText: string) {
+        if (!canWriteConversation || !quoteText) return;
+        const current = readDraftRef.current();
+        const existing = current.draft ?? "";
+        const separator = existing.length === 0 ? "" : /\s$/.test(existing) ? "" : "\n";
+        const nextDraft = `${existing}${separator}${quoteText}`;
+        // Preserve draftMentions, draftTaskLinks, replyTo, pending, and uploads non-destructively.
+        editDraftRef.current({ draft: nextDraft });
+        window.requestAnimationFrame(() => {
+          const input = composerRef.current;
+          if (!input) return;
+          input.focus();
+          const end = input.value.length;
+          try {
+            input.setSelectionRange(end, end);
+          } catch {
+            // Ignore non-selectable input states.
+          }
+        });
+      },
+      attachFiles(files: File[]) {
+        if (!canWriteConversation || !files.length) return;
+        handleAddRef.current(files);
+      },
+    });
+    return () => registerComposerBridge(null);
+  }, [registerComposerBridge, conversation.id, canWriteConversation]);
 
   function removeUpload(item: ComposerUpload) {
     if (conversation.can_write === false || conversation.dissolved_at) return;
@@ -1750,6 +1799,19 @@ export function MessagePane({
           </button>
         )}
         {headerActions}
+        {artifactWorkspace && (
+          <button
+            type="button"
+            className="chat-pane-config chat-pane-config-icon chat-pane-artifacts-toggle"
+            onClick={() => artifactWorkspace.togglePanel()}
+            aria-pressed={artifactWorkspace.isOpen}
+            aria-label={zh ? (artifactWorkspace.isOpen ? "关闭文件工作台" : "打开文件工作台") : artifactWorkspace.isOpen ? "Close files panel" : "Open files panel"}
+            title={zh ? (artifactWorkspace.isOpen ? "关闭文件工作台" : "本会话文件与产物") : artifactWorkspace.isOpen ? "Close files panel" : "Conversation files & artifacts"}
+            data-testid="chat-header-artifacts-toggle"
+          >
+            <Files size={19} strokeWidth={1.7} aria-hidden="true" />
+          </button>
+        )}
         {onOpenTasks && (
           <button
             type="button"
@@ -2827,6 +2889,9 @@ function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: Rea
   copyLabel: string;
   onCopyCode?(codeElement: HTMLElement): void;
 }) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const preRef = useRef<HTMLPreElement>(null);
 
@@ -2846,21 +2911,60 @@ function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: Rea
     return () => observer.disconnect();
   }, []);
 
+  const handleOpenInArtifactPanel = () => {
+    if (!artifactWorkspace) return;
+    const code = preRef.current?.querySelector("code");
+    const raw = code?.textContent ?? preRef.current?.textContent ?? "";
+    if (!raw.trim()) return;
+    const langMatch = /language-([a-zA-Z0-9_-]+)/.exec(code?.className ?? "");
+    const language = langMatch?.[1]?.toLowerCase() ?? "";
+    // Deterministic hash so clicking the same code block re-activates its existing tab.
+    let hash = 2166136261;
+    for (let i = 0; i < raw.length; i += 1) {
+      hash ^= raw.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const id = `${language || "code"}-${(hash >>> 0).toString(36)}-${raw.length}`;
+    artifactWorkspace.openArtifact({
+      kind: "inline_snippet",
+      id,
+      title: snippetFileName(language),
+      language: language || undefined,
+      content: raw,
+      conversationId: artifactWorkspace.conversationId ?? undefined,
+    });
+  };
+
   return (
     <div className="im-code-block" ref={wrapperRef}>
-      <button
-        type="button"
-        className="im-code-copy"
-        data-clipboard-exclude
-        onClick={() => {
-          const code = preRef.current?.querySelector("code");
-          if (code) onCopyCode?.(code);
-        }}
-        aria-label={copyLabel}
-        title={copyLabel}
-      >
-        ⎘
-      </button>
+      <div className="im-code-actions" data-clipboard-exclude>
+        {artifactWorkspace && (
+          <button
+            type="button"
+            className="im-code-open"
+            data-clipboard-exclude
+            data-testid="code-block-open-artifact"
+            onClick={handleOpenInArtifactPanel}
+            aria-label={zh ? "在右侧打开" : "Open in side panel"}
+            title={zh ? "在右侧打开" : "Open in side panel"}
+          >
+            <PanelRight size={14} strokeWidth={1.85} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className="im-code-copy"
+          data-clipboard-exclude
+          onClick={() => {
+            const code = preRef.current?.querySelector("code");
+            if (code) onCopyCode?.(code);
+          }}
+          aria-label={copyLabel}
+          title={copyLabel}
+        >
+          ⎘
+        </button>
+      </div>
       <pre {...preProps} ref={preRef}>{children}</pre>
     </div>
   );

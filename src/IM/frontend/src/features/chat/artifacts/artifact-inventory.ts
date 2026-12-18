@@ -1,0 +1,150 @@
+import type { TimelineItem, ToolCall } from "../chat-types";
+import {
+  baseNameFromPath,
+  canonicalArtifactKey,
+  classifyArtifactKind,
+  type ArtifactSource,
+  type ConversationArtifactItem,
+} from "./artifact-types";
+
+const FILE_URL_RE = /file:\/\/[^\s)\]>'"]+/gi;
+
+function extractToolPaths(call: ToolCall): string[] {
+  const out: string[] = [];
+  const push = (v: unknown) => {
+    if (typeof v === "string" && v.trim()) out.push(v.trim());
+  };
+  const detail = call.detail as Record<string, unknown> | undefined;
+  const view = (detail?.native_view as Record<string, unknown> | undefined) ?? {};
+  const pending = (detail?.native_call as Record<string, unknown> | undefined) ?? {};
+  const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
+
+  push(view.path);
+  push(pending.path);
+  push(input.file_path);
+  push(input.path);
+  if (Array.isArray(view.diffs)) {
+    for (const d of view.diffs) {
+      if (d && typeof d === "object") push((d as Record<string, unknown>).path);
+    }
+  }
+  if (Array.isArray(view.files)) {
+    for (const f of view.files) {
+      if (f && typeof f === "object") push((f as Record<string, unknown>).path);
+    }
+  }
+  return out;
+}
+
+/** Collect a deduplicated reverse-chronological inventory of IM attachments and Desktop local workspace files. */
+export function extractConversationArtifacts(
+  timeline: readonly TimelineItem[],
+  options: {
+    conversationId: string;
+    isDesktop: boolean;
+    localAgentIds: ReadonlySet<string>;
+  },
+): ConversationArtifactItem[] {
+  const seen = new Set<string>();
+  const items: ConversationArtifactItem[] = [];
+
+  const add = (
+    source: ArtifactSource,
+    title: string,
+    contentType?: string | null,
+    subtitle?: string,
+    messageId?: string,
+    createdAt?: string,
+  ) => {
+    const key = canonicalArtifactKey(source);
+    if (seen.has(key)) return;
+    seen.add(key);
+    items.push({
+      key,
+      title,
+      subtitle,
+      artifactKind: classifyArtifactKind(title, contentType),
+      source,
+      messageId,
+      createdAt,
+    });
+  };
+
+  // Walk newest-first so recently discussed files appear at the top.
+  for (let i = timeline.length - 1; i >= 0; i -= 1) {
+    const entry = timeline[i];
+    if (!entry || entry.type !== "message") continue;
+    const msg = entry.message;
+
+    // 1. IM attachments (images, videos, documents, code, html, etc.)
+    if (Array.isArray(msg.attachments)) {
+      for (const att of msg.attachments) {
+        if (!att?.url) continue;
+        const name = att.file_name?.trim() || baseNameFromPath(att.url);
+        add(
+          {
+            kind: "im_attachment",
+            href: att.url,
+            fileName: name,
+            contentType: att.content_type ?? null,
+            conversationId: options.conversationId,
+            messageId: msg.id,
+          },
+          name,
+          att.content_type,
+          undefined,
+          msg.id,
+          msg.created_at,
+        );
+      }
+    }
+
+    // 2. Desktop authorized local workspace files (file:// links & tool call paths)
+    const ownerAgentId = msg.pa_agent_id ?? (msg.sender.type === "agent" ? msg.sender.id : null);
+    if (options.isDesktop && ownerAgentId && options.localAgentIds.has(ownerAgentId)) {
+      if (msg.content) {
+        for (const match of msg.content.matchAll(FILE_URL_RE)) {
+          const rawUrl = match[0].replace(/[.,;:!?]+$/, "");
+          const name = baseNameFromPath(rawUrl);
+          add(
+            {
+              kind: "desktop_workspace",
+              agentId: ownerAgentId,
+              path: rawUrl,
+              fileName: name,
+              conversationId: options.conversationId,
+            },
+            name,
+            null,
+            rawUrl,
+            msg.id,
+            msg.created_at,
+          );
+        }
+      }
+      const toolCalls: ToolCall[] = msg.tool_calls ?? [];
+      for (const call of toolCalls) {
+        if (call.status === "failed") continue;
+        for (const p of extractToolPaths(call)) {
+          const name = baseNameFromPath(p);
+          add(
+            {
+              kind: "desktop_workspace",
+              agentId: ownerAgentId,
+              path: p,
+              fileName: name,
+              conversationId: options.conversationId,
+            },
+            name,
+            null,
+            p,
+            msg.id,
+            msg.created_at,
+          );
+        }
+      }
+    }
+  }
+
+  return items;
+}

@@ -15,10 +15,16 @@ it('encodes the loopback operations on their declared wire', () => {
   expect(desktopRequest('workspaceOpen', {agent_id:'a',path:'.',action:'reveal'})).toMatchObject({
     path:'/desktop/v1/workspace/open', init:{method:'POST', headers:{'content-type':'application/json'}, body:'{"agent_id":"a","path":".","action":"reveal"}'},
   });
+  expect(desktopRequest('workspaceFileMeta', {agent_id:'a',path:'report.md'})).toMatchObject({
+    path:'/desktop/v1/workspace/file-meta', init:{method:'POST', headers:{'content-type':'application/json'}, body:'{"agent_id":"a","path":"report.md"}'},
+  });
+  expect(desktopRequest('workspaceFileRead', {agent_id:'a',path:'report.md',max_bytes:1024})).toMatchObject({
+    path:'/desktop/v1/workspace/file-read', init:{method:'POST', headers:{'content-type':'application/json'}, body:'{"agent_id":"a","path":"report.md","max_bytes":1024}'},
+  });
 });
 
 it('binds every v1 response decoder to its real operation, including reused local-admin shapes', () => {
-  const v1 = Object.values(desktopHttp).filter(route => route.path.startsWith('/desktop/v1/'));
+  const v1 = Object.values(desktopHttp).filter(route => route.path.startsWith('/desktop/v1/') && !('raw' in route && route.raw));
   for (const route of v1) {
     if (!('response' in route)) throw Error('Missing decoder for ' + route.path);
     expect(route.response.safeParse({unknown:true}).success, route.path).toBe(false);
@@ -27,6 +33,10 @@ it('binds every v1 response decoder to its real operation, including reused loca
   expect(desktopHttp.localConnect.response.safeParse({ok:true,node_id:'n',node_name:'PC',ready:true,autostart:true}).success).toBe(false);
   expect(desktopHttp.trajectoryPrepare.response.safeParse({mode:'local',ticket:12}).success).toBe(false);
   expect(desktopHttp.workspaceOpen.response.safeParse({ok:true,resolved_path:'ok',is_directory:false}).success).toBe(true);
+  expect(desktopHttp.workspaceFileMeta.response.safeParse({
+    ok:true, file_name:'a.md', relative_path:'a.md', resolved_path:'/ws/a.md',
+    is_directory:false, byte_size:12, mtime_ms:100, mime_type:'text/markdown', blocked_external_open:false,
+  }).success).toBe(true);
 });
 
 it('detects missing, extra and wrong-method registrations from actual Rust source', () => {

@@ -12,6 +12,7 @@ import {
 
 export interface HtmlPreviewFrameProps {
   previewUrl?: string;
+  srcDocHtml?: string;
   localBytes?: ArrayBuffer;
   fileName: string;
   active: boolean;
@@ -21,6 +22,7 @@ export interface HtmlPreviewFrameProps {
 /** Sandboxed HTML preview iframe with parent-owned native external-link hotspots. */
 export function HtmlPreviewFrame({
   previewUrl,
+  srcDocHtml,
   localBytes,
   fileName,
   active,
@@ -43,6 +45,7 @@ export function HtmlPreviewFrame({
     };
   }, []);
 
+  const isLocalSandboxMode = !previewUrl && localBytes === undefined && typeof srcDocHtml === "string";
   const {
     nonce,
     iframeRef,
@@ -50,9 +53,17 @@ export function HtmlPreviewFrame({
     ready,
     activateDocument,
     buildFramedSrc,
-  } = useHtmlPreviewBridge({ active, viewportRef: stageRef });
+  } = useHtmlPreviewBridge({
+    active,
+    viewportRef: stageRef,
+    sandboxHtml: isLocalSandboxMode ? srcDocHtml : undefined,
+  });
 
-  const framedSrc = useMemo(() => previewUrl ? buildFramedSrc(previewUrl) : undefined, [buildFramedSrc, previewUrl]);
+  const framedSrc = useMemo(() => {
+    if (previewUrl) return buildFramedSrc(previewUrl);
+    if (isLocalSandboxMode) return buildFramedSrc("/artifact-sandbox.html");
+    return undefined;
+  }, [buildFramedSrc, isLocalSandboxMode, previewUrl]);
   const srcDoc = useMemo(() => {
     if (localBytes === undefined) return undefined;
     // srcDoc has no response headers or query string. Install our restrictions and
@@ -63,10 +74,12 @@ export function HtmlPreviewFrame({
   }, [localBytes, nonce]);
 
   const handleLoad = useCallback(() => {
-    activateDocument();
+    if (!isLocalSandboxMode) {
+      activateDocument();
+    }
     dismissFailedLink();
     lastAttemptAtRef.current = Number.NEGATIVE_INFINITY;
-  }, [activateDocument, dismissFailedLink]);
+  }, [activateDocument, dismissFailedLink, isLocalSandboxMode]);
 
   const hotspots = useMemo(() => {
     if (!active || !ready) return [];

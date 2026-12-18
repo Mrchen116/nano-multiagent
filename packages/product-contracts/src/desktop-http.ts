@@ -32,6 +32,11 @@ function jsonRoute<const M extends Method, const P extends `/desktop/v1/${string
 ) {
   return {method, path, body, response} as const;
 }
+function rawRoute<const M extends Method, const P extends `/desktop/v1/${string}`, const B extends BodyMode>(
+  method: M, path: P, body: B,
+) {
+  return {method, path, body, raw: true} as const;
+}
 const ok = z.object({ok: z.literal(true)});
 const usagePreference = z.object({
   available:z.boolean(), receiver:z.string(), decision:z.enum(['undecided','accepted','declined']), suspended:z.boolean(),
@@ -107,6 +112,19 @@ const soloDockerExportResult = z.object({
 export type DesktopSoloDockerExportInput = {admin_username: string; admin_password: string; public_url: string};
 export type DesktopSoloDockerExportResponse = z.output<typeof soloDockerExportResult>;
 export type DesktopSoloDockerExportRevealInput = {file_name: string};
+const workspaceFileMeta = z.object({
+  ok: z.literal(true),
+  file_name: z.string(),
+  relative_path: z.string(),
+  resolved_path: z.string(),
+  is_directory: z.boolean(),
+  byte_size: z.number().int(),
+  mtime_ms: z.number().int(),
+  mime_type: z.string(),
+  blocked_external_open: z.boolean(),
+  html_preview_url: z.string().optional(),
+});
+export type DesktopWorkspaceFileMetaResponse = z.output<typeof workspaceFileMeta>;
 const attention = ok.extend({route: z.string(), navigate_to: z.string().nullable()});
 const inspect = localAdminCommands.inspect.output.omit({scheduled_at_login: true});
 const connect = localAdminCommands.connect.output.extend({ownership: z.literal('managed_online')});
@@ -225,6 +243,9 @@ export const desktopHttp = {
   localLifecycle: jsonRoute('POST', '/desktop/v1/local-node/lifecycle', 'json', inspect),
   localConfig: jsonRoute('PUT', '/desktop/v1/local-node/config', 'json', inspect.extend({restarted: z.boolean()})),
   workspaceOpen: jsonRoute('POST', '/desktop/v1/workspace/open', 'json', localAdminCommands['resolve-workspace'].output),
+  workspaceFileMeta: jsonRoute('POST', '/desktop/v1/workspace/file-meta', 'json', workspaceFileMeta),
+  workspaceFileRead: rawRoute('POST', '/desktop/v1/workspace/file-read', 'json'),
+  workspaceHtmlPreview: rawRoute('GET', '/desktop/v1/workspace/html-preview', 'none'),
   trajectoryPrepare: jsonRoute('POST', '/desktop/v1/trajectory/prepare', 'json', trajectory),
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
@@ -242,6 +263,7 @@ export const desktopHttp = {
 export const desktopQueries = {
   bootstrap: {required:['nonce'], optional:['next','_cb']},
   localInspect: {required:[], optional:['log_query']},
+  workspaceHtmlPreview: {required:['preview_token'], optional:['bridge_nonce','bridge_parent_origin']},
   trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
 } as const satisfies Partial<Record<keyof typeof desktopHttp, HttpQueryFields>>;
 
@@ -330,6 +352,8 @@ interface Bodies {
   localLifecycle: {action: 'start' | 'stop' | 'restart' | 'autostart'; enabled?: boolean};
   localConfig: DesktopLocalConfigInput;
   workspaceOpen: {agent_id: string; path: string; action: 'open' | 'reveal'};
+  workspaceFileMeta: {agent_id: string; path: string};
+  workspaceFileRead: {agent_id: string; path: string; max_bytes?: number};
   trajectoryPrepare: {agent_id: string; session_id: string};
   authLogin: LoginInput;
   authRegister: RegisterInput;

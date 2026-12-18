@@ -1,5 +1,7 @@
 import { isBlockedDesktopOpenPath } from "@nano/product-contracts/desktop-local";
 import { useState } from "react";
+import { useOptionalArtifactWorkspace } from "../features/chat/artifacts/artifact-context";
+import { baseNameFromPath } from "../features/chat/artifacts/artifact-types";
 import { useTranslation } from "../i18n";
 import { DesktopApiError, openDesktopWorkspacePath } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
@@ -55,6 +57,7 @@ function WorkspacePathActionsInner({
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const contextAgentId = useWorkspaceAgentId();
   const agentId = explicitAgentId ?? contextAgentId;
   const localAgents = useDesktopLocalAgentMap();
@@ -86,10 +89,30 @@ function WorkspacePathActionsInner({
 
   return (
     <span className="desktop-path-actions" data-testid="workspace-path-actions">
-      {!blocked && (
+      {artifactWorkspace && (
         <button
           type="button"
           className="desktop-btn primary compact"
+          data-testid="workspace-path-preview-btn"
+          disabled={busy !== null}
+          onClick={(e) => {
+            e.stopPropagation();
+            artifactWorkspace.openArtifact({
+              kind: "desktop_workspace",
+              agentId,
+              path,
+              fileName: baseNameFromPath(path),
+              conversationId: artifactWorkspace.conversationId ?? undefined,
+            });
+          }}
+        >
+          {text("预览", "Preview")}
+        </button>
+      )}
+      {!blocked && (
+        <button
+          type="button"
+          className={`desktop-btn${artifactWorkspace ? "" : " primary"} compact`}
           disabled={busy !== null}
           onClick={(e) => {
             e.stopPropagation();
@@ -159,6 +182,7 @@ function DesktopWorkspaceFileLinkInner({
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const agentId = useWorkspaceAgentId();
   const localAgents = useDesktopLocalAgentMap();
   const [error, setError] = useState<string | null>(null);
@@ -177,6 +201,16 @@ function DesktopWorkspaceFileLinkInner({
         onClick={(event) => {
           event.preventDefault();
           setError(null);
+          if (artifactWorkspace) {
+            artifactWorkspace.openArtifact({
+              kind: "desktop_workspace",
+              agentId,
+              path: href,
+              fileName: baseNameFromPath(href),
+              conversationId: artifactWorkspace.conversationId ?? undefined,
+            });
+            return;
+          }
           void openDesktopWorkspacePath({ agent_id: agentId, path: href, action }).catch((err) => {
             setError(localizeWorkspaceError(err, zh));
           });
