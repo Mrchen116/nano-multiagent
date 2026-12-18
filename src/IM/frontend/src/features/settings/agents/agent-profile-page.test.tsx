@@ -119,8 +119,9 @@ it("shows the top-bar brake on the owner's Work view and hides it for non-owners
     return new Response(null, {status: 404});
   }));
   const ownWork = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work");
-  const stopBtn = await screen.findByRole("button", {name: "Disable Agent Muse"});
-  await userEvent.click(stopBtn);
+  await userEvent.click(await screen.findByRole("button", {name: "Manage Muse"}));
+  expect(screen.getByRole("button", {name: "Restart assistant"})).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", {name:"Disable assistant"}));
   expect(screen.getByRole("dialog")).toHaveTextContent("Disable Muse?");
   await userEvent.click(screen.getByRole("button", {name: "Confirm disable"}));
   expect(await screen.findByRole("button", {name: "Enable Agent Muse"})).toBeVisible();
@@ -129,7 +130,7 @@ it("shows the top-bar brake on the owner's Work view and hides it for non-owners
   deletionInProgress = true;
   const deletingWork = view(<AgentProfilePage />, "/settings/agents/colleague-agent?view=work");
   expect(await screen.findByText("Deleting permanently…")).toBeVisible();
-  expect(screen.queryByRole("button", {name: /Enable Agent|Disable Agent/})).toBeNull();
+  expect(screen.queryByRole("button", {name: /Enable Agent|Disable Agent|Manage Muse/})).toBeNull();
   deletingWork.unmount();
 });
 

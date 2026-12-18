@@ -203,6 +203,29 @@
   box-shadow: 0 12px 32px rgba(26, 18, 52, 0.14), 0 2px 6px rgba(26, 18, 52, 0.06);
   outline: none;
 }
+.im-agent-lifecycle-action.is-manage:hover,
+.im-agent-lifecycle-action.is-manage[aria-expanded=true] {
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+}
+.im-agent-lifecycle-popover.is-menu {
+  width: min(200px, calc(100vw - 24px));
+  padding: 6px;
+}
+.im-agent-lifecycle-popover.is-menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  color: var(--im-text);
+}
+.im-agent-lifecycle-popover.is-menu button:last-child { color: #b43636; }
+.im-agent-lifecycle-popover.is-menu button:hover:not(:disabled) { background: var(--im-surface-2); }
+.im-agent-lifecycle-popover.is-menu button:disabled { opacity: 0.5; }
 .im-agent-lifecycle-popover-title {
   margin: 0 0 6px;
   font-size: 15px;

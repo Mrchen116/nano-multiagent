@@ -1,6 +1,6 @@
 # IM - Gateway Relay Specification
 
-> 对齐: feat-939
+> 对齐: bugfix-1005
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -350,6 +350,10 @@ IM 接收 Gateway 的自进化 system notification 时，校验来源 AgentProfi
 - **WHEN** 更新进程中断且电脑尚未恢复
 - **THEN** 已暂存消息显示电脑恢复后继续处理、无需重发；聊天入口提供恢复提示，不无限显示正常更新；同身份节点恢复后继续投递。
 
+#### Scenario: 等待任务时的短暂准备
+- **WHEN** 电脑等待现有任务结束并反复检查是否可切换
+- **THEN** 聊天不反复提示等待更新。实际进入切换后才显示，若必须恢复则明确提示恢复，解除等待后移除。
+
 ### Requirement: 已持久保存的消息在节点暂不可达时保留并自动投递
 
 #### Scenario: 中心已保存而节点离线
@@ -412,7 +416,7 @@ IM SHALL 为已绑定节点的 **PA 与普通 Agent** 提供通用受保护凭�
 
 ### Requirement: 全局 Agent 运行健康态与入站处理失败结构化系统提示及重试
 
-IM 持久化维护每个全局 Agent（以及配置为外部 CLI 主运行引擎的 SingleThread Agent）的当前运行健康态（`healthy` / `degraded`、故障分类——含外部 CLI 专属分类 `cli_auth_required` 与 `cli_rate_limited`、连续失败次数、最近失败时间及仅管理者可见的模型名、轮次与受限脱敏详情），并在健康态变化时随 `agent.status_changed` 实时推送给有权限的客户端。当全局 Agent 上报入站中继处理失败时，IM 不再把发送方原消息的 `delivery_status` 倒退标为 `failed`（包括因去重或静默规则未落盘系统提示的场景），并按以下规则收敛对应会话（含原话题）中的 `system_notice.kind = "agent_processing_failed"` 持久化系统提示：
+IM 持久化维护每个全局 Agent（以及配置为外部 CLI 主运行引擎的 SingleThread Agent）的当前运行健康态（`healthy` / `degraded`、故障分类——含外部 CLI 专属分类 `cli_auth_required` 与 `cli_rate_limited`、连续失败次数、最近失败时间及仅管理者可见的模型名、轮次与健康摘要），并在健康态变化时随 `agent.status_changed` 实时推送给有权限的客户端。当全局 Agent 上报入站中继处理失败时，IM 不再把发送方原消息的 `delivery_status` 倒退标为 `failed`（包括因去重或静默规则未落盘系统提示的场景），并按以下规则收敛对应会话（含原话题）中的 `system_notice.kind = "agent_processing_failed"` 持久化系统提示：
 
 1. **非寻址群聊旁听、旁观中继与失败防环回流自身静默**：对于群聊中未显式寻址到该 Agent 的普通主时间线消息（非私聊、非 `@mention`、非引用回复该 Agent、非针对该 Agent 的交互卡片回复、非群话题寻址），以及 PA 旁观者（`delivery = "observer"`）、`context_only` 中继或失败防环回流消息自身（`failure_bounce = true` / `system_notice.kind = "agent_processing_failed"`），IM 仍推进 `agent_health = degraded` 与中继终态，但**不**在会话中插入 `agent_processing_failed` 系统提示，也不触发反向回流。
 2. **单轮多中继合并**：同一失败轮次（相同 `turn_id` 与当前 `health_epoch`）在同一 `(conversation_id, thread_root_id, failed_agent_id)` 作用域内结算多条寻址中继时，IM 至多持久化 **1 条** `agent_processing_failed` 系统提示，并将其重试锚点（`source_message_id` / `relay_task_id`）收敛至该轮最新一条寻址消息（若同轮同时存在真人 `sender_type = "user"` 与 Agent 寻址消息，优先保留最新真人寻址消息为重试锚点；已触发过重试的提示不再被迟到同轮回执覆盖锚点）。
@@ -425,7 +429,7 @@ IM 向 Agent 发送消息接口的返回体在目标对端 Agent 当前离线或
 - **GIVEN** 人类或 Agent A 在会话中发出一条已落盘且寻址到全局 Agent B 的消息并中继给 B
 - **WHEN** B 所在节点上报 `agent.health.report(degraded)` 及该中继的 `node.delivery_receipt(failed)`
 - **THEN** 原消息保持 `completed` 而不变为 `failed`
-- **AND** 该会话幂等新增一条 `agent_processing_failed` 系统提示，Owner 可见完整分类/模型/脱敏详情与重试能力，非 Owner 仅见脱敏分类且不可重试
+- **AND** 该会话幂等新增一条 `agent_processing_failed` 系统提示，Owner 可见分类、模型、本次错误原文与重试能力，非 Owner 仅见脱敏分类且不可重试
 - **AND** 若发送方为另一 Agent A，IM 在本轮未恢复故障周期内仅向 A 单向投递一次脱敏提示，绝不再中继给 B
 
 #### Scenario: 群聊非寻址普通消息、旁观中继与失败防环回流自身失败不刷屏且不标红原消息
@@ -462,6 +466,10 @@ IM 向 Agent 发送消息接口的返回体在目标对端 Agent 当前离线或
 - **WHEN** 节点识别并经 `agent.health.report` 上报 `cli_auth_required` 或 `cli_rate_limited`（附经脱敏的诊断详情）
 - **THEN** IM 持久化该 Agent 的 `degraded` 健康态与专属故障分类并经 `agent.status_changed` 推送至有权限客户端（非管理者视角仍剥离模型名与技术细节）
 - **AND** 当用户修复终端登录、限流解除后再次交互成功，或管理者热切换至其他可用主运行引擎成功完成处理时，节点上报 `healthy`，IM 实时收敛健康态并推送恢复事件
+
+#### Scenario: 查看具体失败
+- **WHEN** 管理者查看新产生的首次或再次处理失败提示
+- **THEN** 可读取该次运行时返回的错误原文，保留换行、完整文本和原始内容。仅有错误码时提供错误码。重试再次失败更新该条详情，健康摘要和公共回执不替代该次错误。
 
 ### Requirement: 原请求的重试结局独立于当前助手健康
 

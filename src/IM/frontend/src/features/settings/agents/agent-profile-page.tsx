@@ -63,7 +63,7 @@ export function AgentProfilePage() {
   });
   const stopped = lifecycle.query.data;
   const closed = Boolean(stopped && confirmedDisabled(stopped));
-  const showLifecycleNotice = lifecycle.query.isError || lifecycle.mutation.isError || (
+  const showLifecycleNotice = lifecycle.restartMessage || lifecycle.query.isError || lifecycle.mutation.isError || (
     stopped?.desired === "disabled" && !closed
   );
   const deletion = useAgentDeletion(agentId ?? "", query.data !== undefined && (!!agent
@@ -144,7 +144,7 @@ export function AgentProfilePage() {
         {(send.isError || messageOwner.isError) && <p role="alert" className="im-agent-footer-status error">{t("chat.contacts.failed")}</p>}
         <AgentNavigation owner={isOwner} work={canViewWork} plugins={!isExternalCli}
           active={work?"work":"profile"} select={id=>setParams(id==="profile"?{}:{view:id})}
-          trailing={isOwner ? <AgentLifecycleAction lifecycle={lifecycle} canManage={isOwner && !deletionState} online={agent.status === "online"} name={agent.display_name || agentId} /> : undefined} />
+          trailing={isOwner ? <AgentLifecycleAction lifecycle={lifecycle} supportsRestart={canViewWork} canManage={isOwner && !deletionState} online={agent.status === "online"} name={agent.display_name || agentId} /> : undefined} />
       </header>
       <div className={`im-agent-panel-body im-agent-detail-body ${work ? "im-agent-work-body" : ""}`}>
         {work ? <AgentWorkPanel agentId={agent.agent_id!} agentName={agent.display_name} agentStatus={profileDisplayStatus} /> : (

@@ -9,6 +9,7 @@ import {
   type UnavailableRecipient,
 } from '@nano/product-contracts';
 import { all, now, one, type Row } from './context.js';
+import { isReservedUsername } from './identity.js';
 
 export interface AgentHealthRecord {
   agent_id: string;
@@ -128,12 +129,13 @@ export function upsertAgentHealth(
   };
 }
 
-/** Check whether a viewer user owns the given Agent by comparing owner_id (supporting owner_id !== user.id). */
+/** Runtime identities share owner_id with their human, but cannot inspect or retry failures. */
 export function isViewerAgentOwner(db: DatabaseSync, viewerUserId: string | undefined, agentId: string | undefined): boolean {
   if (!viewerUserId || !agentId) return false;
-  const viewer = one(db, 'SELECT owner_id FROM users WHERE id=?', viewerUserId);
+  const viewer = one(db, 'SELECT owner_id, username FROM users WHERE id=?', viewerUserId);
+  if (!viewer || isReservedUsername(viewer.username)) return false;
   const agent = one(db, 'SELECT owner_id FROM agent_profiles WHERE agent_id=?', agentId);
-  return Boolean(viewer && agent && viewer.owner_id === agent.owner_id);
+  return Boolean(agent && viewer.owner_id === agent.owner_id);
 }
 
 /** Project Agent runtime health for a specific viewer; strips technical owner fields for non-owners. */

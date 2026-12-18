@@ -5,6 +5,7 @@ export type TurnInputSource =
   | 'proactive'
   | 'external_event'
   | 'worker_callback'
+  | 'runtime-recovery'
   | 'credential_resume';
 
 export interface ActiveTurnContext {
