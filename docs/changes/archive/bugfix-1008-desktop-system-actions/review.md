@@ -2,10 +2,10 @@
 
 ## 范围与版本
 
-- executed_base: 9ec08526f
-- validated_at: 4319b0eb0
-- effective_base: 9ec08526f
-- effective_through: 4319b0eb0
+- executed_base: 6e7832acf
+- validated_at: 1513d02db
+- effective_base: 6e7832acf
+- effective_through: 1513d02db
 - 整体结论为 Approved，限[设计](design.md)约定的可用验收范围。按委托逐项报告缺口。两端均使用共享前端及受限宿主接口，未将 Windows 程序的编译或候选包测试计为交互验收。
 - 独立审查者 review1008 首轮覆盖 61f94d669 至 18950884c，第二轮复核 18950884c 至 d477ba437 及实际客户端产物。上轮下载体验结论已撤销，其他项目按原版本保留证据。新基线合入 #794 的私聊等待状态，保留窗口聚焦时对思考中消息的刷新和本单的草稿、附件行为，索引冲突按双方条款合并。
 
@@ -47,15 +47,15 @@
 
 桌面操作范围：文件粘贴、文件保存、剪贴板、系统确认、外链与协议、右键、视频播放
 
-以下证据相对本机 `~/.cache/nano-evidence/journeys/bugfix-1008-desktop-system-actions/`，用于本轮交付核查。受审应用来自同版宿主和前端种子，使用隔离测试目录。测试版本号不代表已发布。4319b0eb0 的文件在 local-preview-oacM27/final/，c58ec4bfd 的文件在 local-preview-oacM27/，0f757c29c 的文件在 controls-wqAAnC/ 子目录，其他证据保留原版号。
+以下证据相对本机 `~/.cache/nano-evidence/journeys/bugfix-1008-desktop-system-actions/`，用于本轮交付核查。受审应用来自同版宿主和前端种子，使用隔离测试目录。测试版本号不代表已发布。1513d02db 的文件在 merge-cwIIvz/，4319b0eb0 的文件在 local-preview-oacM27/final/，c58ec4bfd 的文件在 local-preview-oacM27/，0f757c29c 的文件在 controls-wqAAnC/ 子目录，其他证据保留原版号。
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 | --- | --- | --- | --- | --- | --- | --- |
 | 文件粘贴 | macOS WKWebView | 缺口 | d477ba437 | Finder 复制 PDF、DOCX，在主区与话题分别 Cmd+V 后发送，另粘贴文字、系统截图和只读区域 | 接收方各读到 1 份，10307 和 3505 字节，摘要一致。各输入框保留纯文本、各贴入一张截图。只读无输入框且文件与消息数不变 | final-paste.log、final-main.png、final-thread.png、final-screenshot.png、final-readonly.log。证据属于下载修订前的候选，本轮未在新包重复该项 |
 | 文件粘贴 | Windows WebView2 | 缺口 | — | — | — | 没有交互式 Windows 资源管理器，Ctrl+V 到主区及话题、截图、纯文本和只读场景未实测 |
-| 文件保存 | macOS WKWebView | 实测 | 4319b0eb0 | 在原消息下载四份样本，阻断附件源，点击已保存的文本、HTML 与 PDF | 三类正文都在 IM 内显示，预览前后只有首次保存的四次请求，磁盘文件摘要一致。重启和移走恢复保留前版观察 | saved.png、text.png、html.png、pdf.png、hashes.txt、before.log、after.log、mode.txt。上版另见 ../local.mp4、../fallback.log |
+| 文件保存 | macOS WKWebView | 实测 | 1513d02db | 在原消息下载四份样本，阻断附件源，点击已保存的文本、HTML 与 PDF | 三类正文都在 IM 内显示，预览前后只有首次保存的四次请求，磁盘文件摘要一致。重启和移走恢复保留前版观察 | saved.png、text.png、html.png、pdf.png、hashes.txt、before.log、after.log、mode.txt。旧版另见 local-preview-oacM27/local.mp4、local-preview-oacM27/fallback.log |
 | 文件保存 | Windows WebView2 | 缺口 | — | — | — | 无 Windows 交互桌面，三处保存结果、系统定位、打开及故障恢复未实测 |
-| 右键 | macOS WKWebView | 实测 | 4319b0eb0 | 右键文本文件，明确选择打开文件 | 系统文本编辑器打开本次保存的 Notes.txt。普通点击留在应用内 | menu.png、explicit-open.log、text.png |
+| 右键 | macOS WKWebView | 实测 | 1513d02db | 右键文本文件，明确选择打开文件 | 系统文本编辑器打开本次保存的 Notes.txt。普通点击留在应用内 | menu.png、explicit-open.log、text.png |
 | 右键 | Windows WebView2 | 缺口 | — | — | — | 无交互式 Windows 会话，未实测文件菜单 |
 | 视频播放 | macOS WKWebView | 缺口 | 0f757c29c | 从消息播放，进入放大播放，点击下载原视频，返回消息 | 播放中完成保存，播放器及消息内显示已下载和打开、定位操作，文件摘要一致 | playing.png、video-progress.png、video.png、inline-video.png、files.log。本次只改文档预览，未在最后的应用版本重测原视频 |
 | 视频播放 | Windows WebView2 | 缺口 | — | — | — | 无交互式 Windows 会话，未实测播放中下载原视频 |
@@ -78,3 +78,9 @@
 
 - 6a54769b2 的后端第 5 组揭示 attachmentPreview 缺少 v1 响应解码器。保留原有非 JSON 字节流，补充实际调用处使用的响应解码器，拒绝不匹配的类型和文件长度；保留现有对每个 v1 路由的检查。复跑同一份契约测试和预览回归。
 - 4319b0eb0 补上实际响应状态、类型和文件大小校验，保留 409 与 413 等既有结果。review1008 再次独立核对 change-code-review、corrected-delta 和受影响旅程，Approved、无未关闭问题。原失败测试在本地复现后 4/4 通过，下载与调用端 44/44 通过。上一版 c58ec4bfd 前端全量 2098/2098。末版录屏只完整捕捉文本，HTML、PDF 与右键检查依赖同次原始截图、脚本、文件和请求日志。未变的连续操作沿用前版录像。
+
+## 合入前集成检查
+
+- 基于 #796 表情与 #793 原生拖放合入后的 develop（6e7832acf）解决索引和消息输入区冲突。review1008 对 24ee47789 及 1513d02db 复审，集成代码 Approved。保留文件优先粘贴、主区与话题拖放、右键菜单与表情处理。替换草稿只写一次，其后只聚焦输入框。
+- 两项草稿集成用例通过。取消保留原文字、表情元数据和待发附件，确认替换清除旧内容，不自动发送。附件、预览、表情、主聊天及话题定向测试首轮 206/207，等待话题重新编辑按钮超时。独立单跑原失败项通过，另一项超时。原参数整组重跑 207/207 通过，未调整断言或超时。日志见 merge-cwIIvz/ 下的 adopt.log、combined.log 和 combined-repeat.log。
+- 在 1513d02db 本地签名的隔离 Mac 客户端重测表内文件保存、离线附件预览和右键打开。已核对实际打开路径、四份文件摘要、预览前后请求日志，退出测试客户端并释放服务端口。其他交互保留各自测试版本及缺口，Windows 无交互桌面。
