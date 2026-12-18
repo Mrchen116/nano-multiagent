@@ -18,6 +18,7 @@ import { runLibraryAction } from './open-intelligent-ui/actions';
 import { CardAttachmentImage } from './open-intelligent-ui/attachment-images';
 import { InteractiveLinkContext, type InteractiveLinkRenderProps } from './open-intelligent-ui/components/link-context';
 import { isRasterImageMime } from '../attachments/attachment-chip';
+import { DesktopMailLink } from '../components/desktop-mail-link';
 import { classifyChatLink } from '../components/message-content-policy';
 import { MessageImage, protectedResourceUrl } from '../components/message-image';
 import { listMessages, readInteractionDraft } from '../chat-api';
@@ -195,7 +196,9 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
   const renderCardLink = useCallback(({ href, children, showExternalArrow }: InteractiveLinkRenderProps) => {
     const disposition = classifyChatLink(href, window.location.href, getDesktopImOrigin());
     if (disposition === 'unsupported') return <span>{children}</span>;
-    if (disposition === 'system') return <a className="iui-link" href={href}>{children}</a>;
+    if (disposition === 'system') return isDesktopClient()
+      ? <DesktopMailLink key={href} className="iui-link" href={href}>{children}</DesktopMailLink>
+      : <span>{children}</span>;
     const isExternal = disposition === 'external';
     return (
       <TaskGraphLink

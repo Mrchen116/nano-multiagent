@@ -245,6 +245,8 @@
     }
   },
   "common": {
+    "copied": "Copied",
+    "manualCopy": "Could not copy. Select the text and copy it manually.",
     "loading": "Loading…",
     "save": "Save",
     "saving": "Saving…",
@@ -1642,6 +1644,10 @@
       "computer": "Node"
     },
     "messagePane": {
+      "mailInvalid": "The email link is invalid or has unsupported fields.",
+      "mailFailed": "Could not open a mail app. Check your default mail app or copy the address.",
+      "recipient": "Recipient",
+      "copyAddress": "Copy address",
       "accessErrorTitle": "Conversation unavailable",
       "accessErrorDismiss": "Dismiss notice",
       "detailLoadError": "Could not load this conversation. Check your connection and try again.",
@@ -2778,6 +2784,9 @@
       "startExercise": "I want to exercise three times a week. Help me make a beginner plan.",
       "findNextStep": "I keep putting a few things off. Help me figure out my next step."
     },
+    "replaceDraftDetail": "This will replace the draft in “{{title}}”, including any reply and attachments. Nothing will be sent.",
+    "replaceDraftAction": "Replace draft",
+    "draftChanged": "The draft changed. Review it and try again.",
     "replaceDraft": "Replace unsent content?",
     "return": "← Back to personal assistant",
     "create": "My personal assistant",
