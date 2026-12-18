@@ -13,3 +13,5 @@
 - ci_review 独立增量复核 d186ee211..f6402395d Approved。四组状态模拟通过，仅在作业本身运行时接受排队中的工作流，完成态拒绝。仅检索最近 30 条 PR 工作流，超出窗口走托管。
 - validated_at: 9686952e8
 - ci_review 独立增量 Approved。Node 25.8.2 复现原版 SIGABRT，修正后退出正常，读取日志内容、重新打开追加、访问 ready 元数据或新建回执仍被拒绝。主作者在 Mini 验证重定向 pnpm 11.7.0 可正常启动，沙箱读日志内容、ready 和直连生产 8011 仍失败。
+- validated_at: dfef0be2c
+- ci_review 独立增量 Approved。仅 Mini 包装器影响 SwiftPM 清单与 Swift 编译器子进程，主机与托管 CI 不变，worker.sb 保留。主作者在本机 Xcode 26.4.1 外层沙箱下验证完整包装器解析锁定依赖、Swift 宏类型检查，真实 Mini 编译以 Actions 为准。
