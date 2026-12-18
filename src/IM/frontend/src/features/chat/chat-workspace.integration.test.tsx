@@ -832,14 +832,56 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
+  it("protects PA starter drafts on Escape, concurrent edits and lost write access before explicit replacement", async () => {
+    let writable = true;
+    const requests = stubHttpOverride(fetchSpy, url => {
+      if (url.endsWith("/im/v1/personal-agent")) return jsonResponse({
+        binding: {binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status:'active'},
+        policy: {revision:1,excluded_conversation_ids:[]},
+      });
+      if (url.endsWith("/im/v1/conversations/c1")) return jsonResponse({ ...FIXTURES.conversations[0], can_write: writable });
+    });
+    const store = composerStoreFor('u-self');
+    const snapshot = { ...EMPTY_COMPOSER_SNAPSHOT, uploads: [{ id: 'a', file: new File(['doc'], 'a.pdf'), status: 'uploading' as const }] };
+    store.set('c1', snapshot);
+    renderAtRoute('/chat');
+    const starter = await screen.findByRole('button', { name: /Plan the week ahead/ });
+    async function requestReplacement() {
+      await waitFor(() => expect(starter).toBeEnabled());
+      fireEvent.click(starter);
+      return within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace draft' });
+    }
+    await requestReplacement();
+    await userEvent.keyboard('{Escape}');
+    expect(store.get('c1')).toEqual(snapshot);
+    const replace = await requestReplacement();
+    const newer = { ...snapshot, draft: 'A newer draft' };
+    store.set('c1', newer);
+    fireEvent.click(replace);
+    await waitFor(() => expect(starter).toBeEnabled());
+    expect(store.get('c1')).toEqual(newer);
+    const revoked = await requestReplacement();
+    writable = false;
+    fireEvent.click(revoked);
+    await waitFor(() => expect(starter).toBeEnabled());
+    expect(store.get('c1')).toEqual(newer);
+    writable = true;
+    fireEvent.click(await requestReplacement());
+    await waitFor(() => expect((screen.getByPlaceholderText(/^Message/) as HTMLTextAreaElement).value).toMatch(/^Help me plan/));
+    expect(store.get('c1')?.uploads).toEqual([]);
+    expect(requests.mock.calls.some(([url,init]) => String(url).endsWith('/messages') && init?.method === 'POST')).toBe(false);
+  });
+
   it.each(['c1','c2'])('adopts edited text into %s with access checks, explicit replacement and no send', async target => {
     let privateState: Record<string,unknown>={'$reply':'Saved reply'};
     let revision=1;
     let writable=false;
     let checkingDestination=false;
+    const upload = deferredResponse();
     const card={...FIXTURES.messagesC1[0],id:'reply-card',sender:{type:'agent',id:'a-planner',display_name:'Planner'},sender_user_id:'user-uuid-planner',sender_type:'agent',content:'Suggested reply',
       interactive:{format:'openui',catalog_version:'nano-iui-1',source:`$reply = "Initial reply"\nroot = Col([TextArea($reply, null, "Reply draft"), Button("Adopt", @ComposeMessage("${target}", $reply))])`}};
     const customFetch=stubHttpOverride(fetchSpy, (url, init) => {
+      if (url.includes('/im/v1/uploads') && init?.method === 'POST') return upload.promise;
       if(url.endsWith('/im/v1/personal-agent'))return jsonResponse({binding:{binding_id:'pa',agent_id:'a-planner',owner_id:'u-self',owner_user_id:'u-self',node_id:'node-prod',node_epoch:1,conversation_id:'c1',display_name:'Planner',status:'active'},policy:{revision:1,excluded_conversation_ids:[]}});
       if(url.endsWith('/im/v1/personal-agent/incidents'))return jsonResponse({items:[]});
       if(url.endsWith('/interaction-state')){
@@ -852,37 +894,66 @@ describe("ChatWorkspacePage — integration", () => {
       }
       if(url.endsWith(`/im/v1/conversations/${target}`)) return jsonResponse({...FIXTURES.conversations.find(c=>c.id===target),can_write:writable});
     });
-    composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft:'Existing reply',pending:[{url:'/old.png',file_name:'old.png'}]});
-    const confirm=vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const original = 'Existing reply';
+    const draftEmojis = target === 'c2'
+      ? [{ id: 'smile', token: '[微笑]', start: original.length, end: original.length + 1 }]
+      : [];
+    const draft = draftEmojis.length ? original + '\u3000' : original;
+    composerStoreFor('u-self').set(target,{...EMPTY_COMPOSER_SNAPSHOT,draft,draftEmojis,pending:[{url:'/old.png',file_name:'old.png'}]});
+    const dialog = () => screen.findByRole('dialog', { name: 'Replace unsent content?' });
     const view=renderAtRoute('/chat/c1');
     try {
       const field=await screen.findByPlaceholderText('Reply draft', {}, {timeout:10000});
       await waitFor(()=>expect(field).toHaveValue('Saved reply'));
       fireEvent.change(field,{target:{value:'Edited reply'}});
       if(target==='c1') fireEvent.change(screen.getByPlaceholderText(/^Message/),{target:{value:'Existing reply'}});
+      if (target === 'c1') {
+        pasteImages(screen.getByPlaceholderText(/^Message/), ['late.png']);
+        await waitFor(() => expect(customFetch.sent.some(call => call.url.includes('/im/v1/uploads'))).toBe(true));
+      }
       checkingDestination=true;
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
       await screen.findByRole('alert');
-      expect(confirm).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).toBeNull();
       expect(field).toHaveValue('Edited reply');
       writable=true;
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
-      await waitFor(()=>expect(confirm).toHaveBeenCalledTimes(1));
+      const prompt = await dialog();
+      expect(prompt).toHaveTextContent(target === 'c1' ? 'Planner' : 'Research Squad');
+      const cancel = within(prompt).getByRole('button', { name: 'Cancel' });
+      expect(cancel).toHaveFocus();
+      fireEvent.click(cancel);
+      await waitFor(() => expect(screen.getByRole('button', {name:'Adopt'})).toBeEnabled());
+      expect(composerStoreFor('u-self').get(target)?.pending).toEqual([{url:'/old.png',file_name:'old.png'}]);
       expect(screen.getByRole('heading',{name:'Planner'})).toBeInTheDocument();
       expect(field).toHaveValue('Edited reply');
-      expect(composerStoreFor('u-self').get(target)?.draft).toBe('Existing reply');
+      expect(composerStoreFor('u-self').get(target)?.draft).toBe(draft);
+      expect(composerStoreFor('u-self').get(target)?.draftEmojis).toEqual(draftEmojis);
       expect(privateState['$reply']).toBe('Edited reply');
       fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
+      fireEvent.click(within(await dialog()).getByRole('button', { name: 'Replace draft' }));
       await screen.findByRole('heading',{name:target==='c1'?'Planner':'Research Squad'});
       await waitFor(()=>expect(screen.getByPlaceholderText(/^Message/)).toHaveValue('Edited reply'));
+      if (target === 'c1') {
+        await act(async () => {
+          upload.resolve(jsonResponse({url:'http://im.local/im/uploads/late.png',file_name:'late.png',content_type:'image/png'}, {status:201}));
+          await upload.promise;
+        });
+        expect(composerStoreFor('u-self').get(target)?.uploads).toEqual([]);
+      }
       expect(composerStoreFor('u-self').get(target)?.pending).toEqual([]);
+      expect(composerStoreFor('u-self').get(target)?.draftEmojis).toEqual([]);
       expect(customFetch.mock.calls.filter(([input,init])=>String(input).endsWith('/messages')&&init?.method==='POST')).toEqual([]);
       if(target!=='c1') fireEvent.click(screen.getByRole('button',{name:/Planner.*Personal assistant/}));
       await waitFor(()=>expect(screen.getByPlaceholderText('Reply draft')).toHaveValue('Edited reply'));
-      fireEvent.click(screen.getByRole('button',{name:'Adopt'}));
-      await waitFor(()=>expect(screen.getByPlaceholderText(/^Message/)).toHaveValue('Edited reply'));
-      expect(confirm).toHaveBeenCalledTimes(2);
-    } finally {confirm.mockRestore();view.unmount();}
+      const adopted = composerStoreFor('u-self').get(target);
+      const adopt = screen.getByRole('button',{name:'Adopt'});
+      adopt.focus();
+      fireEvent.click(adopt);
+      await waitFor(() => expect(screen.getByPlaceholderText(/^Message/)).toHaveFocus());
+      expect(composerStoreFor('u-self').get(target)).toBe(adopted);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } finally {view.unmount();}
   }, 15000);
 
   it("renders the conversation list and the active conversation messages", async () => {
