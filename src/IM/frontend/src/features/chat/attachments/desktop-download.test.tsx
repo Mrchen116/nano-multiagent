@@ -326,12 +326,12 @@ test("clicking a downloaded file previews local bytes without launching an app",
 });
 
 test("checks the saved copy on a click before the initial status query finishes", async () => {
-  const pending = Promise.withResolvers<{ items: { source: string; file: typeof saved }[] }>();
-  api.desktopAttachmentStatus.mockReturnValue(pending.promise);
+  const pending = pendingSave();
+  api.desktopAttachmentStatus.mockReturnValue(pending.promise.then(file => ({ items: [{ source: path, file }] })));
   showFile();
   fireEvent.click(screen.getByRole("button", { name: /Preview/ }));
   expect(screen.queryByText("report body")).toBeNull();
-  await act(async () => pending.resolve({ items: [{ source: path, file: saved }] }));
+  await act(async () => pending.resolve(saved));
   expect(await screen.findByText("local copy")).toBeVisible();
   expect(api.previewDesktopAttachment).toHaveBeenCalledWith(path, "receipt", "text", expect.any(AbortSignal));
 });
