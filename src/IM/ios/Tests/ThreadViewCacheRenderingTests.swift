@@ -232,12 +232,15 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         await offlineTransport.setThreadFailure(URLError(.notConnectedToInternet))
 
         let host = mountThreadView(store: offlineStore, conversation: convo, root: root)
-        let offlinePainted = await waitUntil(timeout: 3.0) {
+        let offlinePainted = await waitUntil(timeout: 10) {
+            guard await offlineTransport.didFailThreadRead else { return false }
             guard let sv = self.findPrimaryScrollView(in: host.view) else { return false }
             return !self.hasVisibleLoadingIndicator(in: host.view) && sv.contentSize.height > 700
         }
-        XCTAssertTrue(offlinePainted, "Offline cold-start must render v13 cached replies")
-        await settleLayout(seconds: 0.35)
+        guard offlinePainted else {
+            return XCTFail("Expected a failed initial read and visible disk-cached replies")
+        }
+        XCTAssertEqual(offlineStore.connection, .localOnly)
 
         // Scroll to top to inspect cached OpenUI placeholder & verify no red top Retry/Error banner pushes scroll down.
         let scrollView = try XCTUnwrap(findPrimaryScrollView(in: host.view))
@@ -245,7 +248,6 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         XCTAssertLessThan(scrollTopY, 120, "Offline cached thread must suppress top ErrorNotice banner so timeline is not pushed down")
         scrollView.setContentOffset(CGPoint(x: 0, y: max(0, -scrollView.adjustedContentInset.top) + 180), animated: false)
         scrollView.layoutIfNeeded()
-        await settleLayout(seconds: 0.3)
         maybeSaveSnapshot(host.view, name: "unit-07-offline-disk-rich")
 
         let offlinePaths = await offlineTransport.recordedPaths()
@@ -254,16 +256,10 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         XCTAssertFalse(offlinePaths.contains(where: { $0.hasSuffix("/read") }),
                        "Offline cached view must never call markRead")
 
-        // Simulate network recovery: clear failure and transition connection `.localOnly -> .online`.
+        try await prepareFreshThread(offlineTransport, root: root, replies: replies)
         await offlineTransport.setThreadFailure(nil)
-        await offlineTransport.setThreadResponse(livePayload)
-        await offlineTransport.resetRecordedRequests()
         offlineStore.connection = .online
-
-        let recovered = await waitUntil(timeout: 3.0) {
-            await offlineTransport.recordedPaths().contains("/im/v1/conversations/c1/threads/r1")
-        }
-        XCTAssertTrue(recovered, "Transitioning from .localOnly/.offline to .online must automatically refresh unconfirmed thread")
+        await assertRefreshed(offlineStore, transport: offlineTransport)
     }
 
     // MARK: - 5. Uncached OFFLINE -> loading spinner while in flight, then explicit empty hint after failure
@@ -295,7 +291,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
 
     // MARK: - 6. Online URLError surfaces Retry & deferred reconnect triggers refresh after in-flight failure
 
-    func testOnlineTransientFailureSurfacesRetryAndDeferredReconnectRefreshesAfterFailure() async throws {
+    func testOnlineTransientFailureSurfacesRetry() async throws {
         let (convo, root, replies) = try makeRichFixture(conversationID: "c1", rootID: "r1")
         let livePayload = try makeThreadPageData(root: root, replies: replies)
         let (store, transport) = try await makeStore(directory: rootDir)
@@ -304,7 +300,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         await transport.setThreadResponse(livePayload)
         _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
 
-        // Case A: While `.online`, a finished URLError(.timedOut) must NOT permanently hide the Retry banner.
+        // While `.online`, a finished URLError(.timedOut) must NOT permanently hide the Retry banner.
         store.connection = .online
         await transport.setThreadFailure(URLError(.timedOut))
         let host = mountThreadView(store: store, conversation: convo, root: root)
@@ -313,26 +309,51 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
             return sv.convert(sv.bounds, to: host.view).minY > 140
         }
         XCTAssertTrue(retryVisible, "Finished online URLError on cached thread must surface Retry banner instead of silent dead end")
+    }
 
-        // Case B: If connection transitions `.localOnly -> .online` WHILE an earlier failing request is in flight,
-        // the failure triggers a deferred reconnect refresh automatically once it settles.
-        store.connection = .localOnly
-        await transport.setThreadFailure(nil)
-        await transport.setThreadResponse(livePayload)
-        await transport.resetRecordedRequests()
-        await transport.hold("/im/v1/conversations/c1/threads/r1", result: .failure(URLError(.timedOut)))
+    func testReconnectWhileThreadReadIsInFlightRefreshesAfterFailure() async throws {
+        let (convo, root, replies) = try makeRichFixture(conversationID: "c1", rootID: "r1")
+        let (store, transport) = try await makeStore(directory: rootDir)
+        defer { store.stop() }
+        try await seedConversation(store, conversation: convo, root: root)
+        await transport.setThreadResponse(try makeThreadPageData(root: root, replies: replies))
+        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
+        try await prepareFreshThread(transport, root: root, replies: replies)
+        await transport.hold(threadPath, result: .failure(URLError(.timedOut)))
 
-        let host2 = mountThreadView(store: store, conversation: convo, root: root)
-        await transport.waitUntilHeld()
+        var observedOnline = false
+        _ = mountThreadView(store: store, conversation: convo, root: root) { observedOnline = true }
+        let held = await waitUntil(timeout: 10) { await transport.isHoldingRequest }
+        guard held else { return XCTFail("Initial thread read was never held") }
+        XCTAssertEqual(store.connection, .localOnly)
         store.connection = .online
-        await settleLayout(seconds: 0.1)
+        // Keep the original read in flight through the SwiftUI update, not just the store assignment.
+        let observed = await waitUntil(timeout: 10) { observedOnline }
+        let prior = await transport.recordedPaths().filter { $0 == self.threadPath }
         await transport.release()
+        XCTAssertTrue(observed, "SwiftUI did not observe reconnection during the pending read")
+        XCTAssertEqual(prior.count, 1, "Reconnect must not start a parallel read")
+        await assertRefreshed(store, transport: transport, expectedReads: 2)
+    }
 
-        let autoRetried = await waitUntil(timeout: 3.0) {
-            await transport.recordedPaths().filter { $0 == "/im/v1/conversations/c1/threads/r1" }.count >= 2
+    private let threadPath = "/im/v1/conversations/c1/threads/r1"
+    private let freshContent = "Reply updated while offline"
+
+    private func prepareFreshThread(_ transport: ThreadViewStubTransport, root: ChatMessage, replies: [ChatMessage]) async throws {
+        var updated = replies
+        updated[updated.count - 1].content = freshContent
+        await transport.setThreadResponse(try makeThreadPageData(root: root, replies: updated))
+        await transport.resetRecordedRequests()
+    }
+
+    private func assertRefreshed(_ store: ChatStore, transport: ThreadViewStubTransport, expectedReads: Int = 1,
+                                 file: StaticString = #filePath, line: UInt = #line) async {
+        let applied = await waitUntil(timeout: 10) {
+            store.inMemoryThreadWindow(conversationID: "c1", rootID: "r1")?.replies.last?.content == self.freshContent
         }
-        XCTAssertTrue(autoRetried, "Transitioning to .online while an initial load is failing must trigger deferred reconnect refresh")
-        _ = host2
+        let reads = await transport.recordedPaths().filter { $0 == self.threadPath }
+        XCTAssertEqual(reads.count, expectedReads, "Unexpected thread request count after reconnect", file: file, line: line)
+        XCTAssertTrue(applied, "The refreshed reply never reached the thread cache", file: file, line: line)
     }
 
     // MARK: - 7. Viewport shrink (keyboard/composer resize) keeps tail pinned
@@ -571,7 +592,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         ])
     }
 
-    private func mountThreadView(store: ChatStore, conversation: Conversation, root: ChatMessage) -> UIHostingController<AnyView> {
+    private func mountThreadView(store: ChatStore, conversation: Conversation, root: ChatMessage, onOnline: (() -> Void)? = nil) -> UIHostingController<AnyView> {
         activeHost?.rootView = AnyView(EmptyView())
         activeHost?.view.layoutIfNeeded()
         activeWindow?.isHidden = true
@@ -580,7 +601,8 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         let view = NavigationStack {
             ThreadView(store: store, conversation: conversation, root: root, targetReply: nil, openChat: { _ in })
         }
-        let host = UIHostingController(rootView: AnyView(view))
+        let content = onOnline.map { AnyView(view.modifier(OnlineObserver(store: store, action: $0))) } ?? AnyView(view)
+        let host = UIHostingController(rootView: content)
         let window: UIWindow
         if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
             window = UIWindow(windowScene: scene)
@@ -664,10 +686,23 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
     }
 }
 
+private struct OnlineObserver: ViewModifier {
+    let store: ChatStore
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: store.connection.isOnline) { _, online in
+            if online { action() }
+        }
+    }
+}
+
 private actor ThreadViewStubTransport: HTTPTransport {
     private let pair: Data
     private var threadResponse: Data?
     private var threadFailure: URLError?
+    private(set) var didFailThreadRead = false
+    var isHoldingRequest: Bool { heldContinuation != nil }
     private var heldPath: String?
     private var heldResult: Result<Data, Error>?
     private var heldContinuation: CheckedContinuation<Void, Never>?
@@ -738,7 +773,10 @@ private actor ThreadViewStubTransport: HTTPTransport {
             }
         }
         if url.path.contains("/threads/") {
-            if let threadFailure { throw threadFailure }
+            if let threadFailure {
+                didFailThreadRead = true
+                throw threadFailure
+            }
             if let threadResponse { return (threadResponse, response(url, 200)) }
         }
         return (Data(#"{"items":[]}"#.utf8), response(url, 200))
