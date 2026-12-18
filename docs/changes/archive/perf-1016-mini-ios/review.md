@@ -17,3 +17,5 @@
 - ci_review 独立增量 Approved。仅 Mini 包装器影响 SwiftPM 清单与 Swift 编译器子进程，主机与托管 CI 不变，worker.sb 保留。主作者在本机 Xcode 26.4.1 外层沙箱下验证完整包装器解析锁定依赖、Swift 宏类型检查，真实 Mini 编译以 Actions 为准。
 - validated_at: f9bb24159
 - ci_review 独立增量 Approved。核实 iostat 输出、连续五次 CPU 空闲 <10% 的分支与单次恢复重置。注入清理 OSError 后 pass、fail、cloud 均保留。Mini 上实测闲时采样正常。34 项合同测试通过，仍待真实负载复测。
+- validated_at: 891115a01
+- ci_review 增量 Approved。两个 plist 语法与安装权限边界核验通过，系统执行身份 nanoci，控制器仅主账号 GUI 会话。主作者已停用旧控制器并在无任务时向新控制器发送 SIGTERM，launchd 自动重启，runs 从 1 到 2，PID 36973 到 37005。35 项合同测试通过。执行账号系统服务安装需本机管理员认证，后续实测另跟踪。
