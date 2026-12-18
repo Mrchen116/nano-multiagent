@@ -352,6 +352,21 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
     } });
     for (const preset of this.presets) if (preset.agentId === config.agentId) await this.features(preset);
     scope.skills = agent.ctx.plugin(Skills, {config, isWorkWorker, isInternalChild: internal}); await scope.skills.await();
+    const agentSkillsRoot = config.skillRoots?.find(root => root.source === 'agent')?.path;
+    if (!internal && !isWorkWorker && agentSkillsRoot && config.sharedToolsRoot) {
+      // Static per-Agent ecosystem paths; never injected into workers, Dreaming, or fresh previews.
+      agent.ctx.systemPrompt.context({
+        name: 'nano-agent-paths',
+        order: 195,
+        interpolate: false,
+        text: () => {
+          const skillsDir = scope.config.skillRoots?.find(root => root.source === 'agent')?.path;
+          const toolsDir = scope.config.sharedToolsRoot;
+          if (!skillsDir || !toolsDir) return '';
+          return `Agent private skills directory: ${skillsDir}\nShared ecosystem tools directory: ${toolsDir}`;
+        },
+      });
+    }
     const isThreadWorker = role === 'worker' && this.host.get('nanoWorkers')?.isThreadDelegated(agent.id) === true;
     if (internal && role !== 'subagent') {
       scope.disposeThreadTools = GlobalMode.registerChildGuidance(

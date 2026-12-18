@@ -6,6 +6,38 @@ import { isMainAgentRuntime, normalizeAgentWorkerPolicy, type MainAgentRuntime }
 
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null;
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.flatMap(item => text(item) ? [text(item)!] : []) : [];
+
+/** Map retired builtin skill names to their canonical replacement for denylist continuity.
+ *
+ * Args:
+ *   name: Raw skill name from persisted configuration or user input.
+ * Returns:
+ *   Canonical skill name (`nano-pa-ecosystem` maps to `nano-ecosystem`).
+ */
+export function normalizeSkillDenylistName(name: string): string {
+  const trimmed = name.trim();
+  return trimmed === 'nano-pa-ecosystem' ? 'nano-ecosystem' : trimmed;
+}
+
+/** Normalize an explicit skill denylist by stripping fixed `skill-creator`, mapping retired aliases, and deduplicating.
+ *
+ * Args:
+ *   names: Raw skill names from persisted configuration or UI payloads.
+ * Returns:
+ *   Order-preserving canonical denylist without duplicates or `skill-creator`.
+ */
+export function normalizeSkillDenylist(names: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of names) {
+    const name = normalizeSkillDenylistName(raw);
+    if (!name || name === 'skill-creator' || seen.has(name)) continue;
+    seen.add(name);
+    normalized.push(name);
+  }
+  return normalized;
+}
+
 /** One non-secret configuration representation shared by node and IM. */
 export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
   const agentId = text(payload.agent_id) ?? '';
@@ -14,7 +46,7 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
   const approvalMode = payload.approval_mode ?? null;
   if (approvalMode !== null && approvalMode !== 'cc' && approvalMode !== 'codex') throw new Error('Invalid approval_mode');
   const originalSkills = Array.isArray(payload.skills) ? strings(payload.skills) : null;
-  const skills = originalSkills?.filter(name => name !== 'skill-creator') ?? null;
+  const skills = originalSkills ? normalizeSkillDenylist(originalSkills) : null;
   const rawModeValue = payload.skills_selection_mode;
   let mode: 'explicit_denylist' | null;
   if (rawModeValue === undefined || rawModeValue === null) {

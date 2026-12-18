@@ -5,14 +5,14 @@ import type { NodeConfigurationFile } from "./configuration.js";
 
 function isDefaultOnBuiltinSkill(name: string, agent?: AgentConfiguration): boolean {
   if (name === 'nano-role-agreement') return agent?.knowledge?.memoryMode !== 'legacy';
-  if (name === 'nano-proactive-care' || name === 'nano-event-source-development') return !agent || agent.mode === 'global';
-  if (name === 'nano-pa-ecosystem' || name === 'nano-agent-management' || name === 'nano-node-management') return !!agent?.personal;
+  if (name === 'nano-ecosystem' || name === 'nano-proactive-care' || name === 'nano-event-source-development') return !agent || agent.mode === 'global';
+  if (name === 'nano-agent-creation' || name === 'nano-agent-management' || name === 'nano-node-management') return !!agent?.personal;
   if (name === 'nano-computer-use') return false;
   return true;
 }
 
 function projectSkillSourceGroup(source?: string): string | undefined {
-  if (source === 'project' || source === 'workspace') return 'workspace';
+  if (source === 'project' || source === 'workspace' || source === 'agent') return 'workspace';
   if (source === 'compat') return 'compatibility';
   if (source === 'global' || source === 'builtin') return 'global';
   return source;
@@ -126,13 +126,17 @@ export function projectCapabilities(
         : {}),
     })),
     skills: catalog.skills
-      .filter(skill => skill.name !== 'skill-creator' && (!['nano-proactive-care', 'nano-event-source-development'].includes(skill.name) || !agent || agent.mode === 'global'))
+      .filter(skill =>
+        skill.name !== 'skill-creator'
+        && (!['nano-ecosystem', 'nano-proactive-care', 'nano-event-source-development'].includes(skill.name) || !agent || agent.mode === 'global')
+        && !(skill.name === 'conversation-skill-distiller' && (!agent || agent.mode === 'global')),
+      )
       .map((skill) => ({
         name: skill.name,
         description: skill.description,
         location: skill.path,
         source_group: projectSkillSourceGroup(skill.source),
-        default_on: skill.source === "global" || (skill.source === "builtin" && isDefaultOnBuiltinSkill(skill.name, agent)),
+        default_on: skill.source === "global" || skill.source === "agent" || (skill.source === "builtin" && isDefaultOnBuiltinSkill(skill.name, agent)),
       })),
     fixed_tools: fixedTools(agent?.mode, agent?.personal ? 'personal' : 'root', catalog.tools.some(tool => tool.name === 'new_context'), agent?.mainRuntime ?? 'dsh'),
     memory_mode: agent?.knowledge?.memoryMode ?? 'document',

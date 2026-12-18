@@ -266,6 +266,14 @@ export class NodeConfiguration {
   agentHome(agentId: string): string {
     return resolve(this.ownerRoot, 'agents', agentId);
   }
+  /** Resolve the Agent-private skills root (`~/.nanoassistant/agents/<agentId>/skills`). */
+  agentSkillsDir(agentId: string): string {
+    return resolve(this.agentHome(agentId), 'skills');
+  }
+  /** Resolve the node-managed shared ecosystem tools directory (`~/.nanoassistant/tools`). */
+  sharedToolsRoot(): string {
+    return resolve(this.ownerRoot, 'tools');
+  }
   /** Resolve the node-managed read-only builtin skills root (`~/.nanoassistant/builtin-skills`). */
   builtinSkillsRoot(): string {
     return resolve(this.ownerRoot, 'builtin-skills');
@@ -290,7 +298,7 @@ export class NodeConfiguration {
     if (!this.policies.has(key)) this.policies.set(key, readApproval(this.ownerRoot));
     return { ...this.policies.get(key)! };
   }
-  private sharedSkillRoots(personal = false): NonNullable<AgentConfiguration['skillRoots']> {
+  private sharedSkillRoots(personal = false, workMode: 'global' | 'single_thread' = 'global'): NonNullable<AgentConfiguration['skillRoots']> {
     const builtinRoot = this.builtinSkillsRoot();
     return [
       { path: join(homedir(), '.agents', 'skills'), source: 'global', audience: 'shared' },
@@ -298,6 +306,7 @@ export class NodeConfiguration {
       { path: join(builtinRoot, 'root'), source: 'builtin', audience: 'root_only' },
       { path: join(builtinRoot, 'shared'), source: 'builtin', audience: 'shared' },
       { path: join(builtinRoot, 'computer'), source: 'builtin', audience: 'computer_use' },
+      ...(workMode === 'single_thread' ? [{ path: join(builtinRoot, 'single-thread'), source: 'builtin' as const, audience: 'shared' as const }] : []),
       ...(personal ? [{ path: join(builtinRoot, 'personal'), source: 'builtin' as const, audience: 'root_only' as const }] : []),
     ];
   }
@@ -306,6 +315,9 @@ export class NodeConfiguration {
     const mainRuntime: MainAgentRuntime = canonical.main_runtime ?? 'dsh';
     const workspace = agent.workspace_root!;
     const agentHome = this.agentHome(agent.agent_id);
+    const agentSkillsDir = this.agentSkillsDir(agent.agent_id);
+    const sharedToolsRoot = this.sharedToolsRoot();
+    const resolvedWorkMode: 'global' | 'single_thread' = (agent.work_mode as AgentConfiguration['mode']) === 'global' ? 'global' : 'single_thread';
     const enabledRuntimes = this.enabledWorkerRuntimes();
     const effectiveDefaultRuntime = canonical.worker_policy?.default_runtime ?? defaultWorkerRuntimeFor(enabledRuntimes);
 
@@ -321,6 +333,7 @@ export class NodeConfiguration {
       return {
         agentId: agent.agent_id,
         agentHome,
+        sharedToolsRoot,
         mainRuntime,
         ...(customAcpMeta ? { mainRuntimeDisplayName: customAcpMeta.display_name } : {}),
         workerRuntime: effectiveDefaultRuntime === 'dsh' ? mainRuntime : effectiveDefaultRuntime,
@@ -328,7 +341,7 @@ export class NodeConfiguration {
         executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy,
         displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id),
         workspace: agent.workspace_root!,
-        mode: (agent.work_mode as AgentConfiguration['mode']) || 'single_thread',
+        mode: resolvedWorkMode,
         executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
         ...(canonical.personal_agent ? { personal: canonical.personal_agent } : {}),
         revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }),
@@ -346,8 +359,9 @@ export class NodeConfiguration {
         skillSelection: { mode: 'explicit_denylist', names: canonical.skills ?? [] },
         skillRoots: [
           { path: join(agent.workspace_root!, '.agents', 'skills'), source: 'project', audience: 'shared' },
+          { path: agentSkillsDir, source: 'agent', audience: 'shared' },
           ...['.claude', '.codex'].map(dir => ({ path: join(agent.workspace_root!, dir, 'skills'), source: 'compat' as const, audience: 'shared' as const })),
-          ...this.sharedSkillRoots(Boolean(canonical.personal_agent)),
+          ...this.sharedSkillRoots(Boolean(canonical.personal_agent), resolvedWorkMode),
         ],
       };
     }
@@ -375,7 +389,7 @@ export class NodeConfiguration {
     }
     // A missing mode here is a pre-existing local record, not a new Agent: keep
     // reading it as single_thread so an upgrade cannot silently convert it.
-    return { agentId: agent.agent_id, agentHome, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: agent.work_mode as AgentConfiguration['mode'] || 'single_thread',
+    return { agentId: agent.agent_id, agentHome, sharedToolsRoot, mainRuntime: 'dsh', workerRuntime: effectiveDefaultRuntime, workerRuntimes: enabledRuntimes, executionMode: canonical.execution_mode, workerPolicy: canonical.worker_policy, displayName: String(('title' in agent ? agent.title : undefined) ?? agent.display_name ?? agent.agent_id), workspace: agent.workspace_root!, mode: resolvedWorkMode,
       executionNode: this.value.node.node_id ? { id: this.value.node.node_id, name: this.value.node.node_name } : undefined,
       ...(canonical.personal_agent ? {personal: canonical.personal_agent} : {}),
       revision: agentConfigurationFingerprint({ ...agent, display_name: 'title' in agent ? agent.title : agent.display_name }), provider: provider.name, model: selected.id ?? model,
@@ -395,8 +409,9 @@ export class NodeConfiguration {
       skillSelection: { mode: 'explicit_denylist', names: canonical.skills ?? [] },
       skillRoots: [
         { path: join(agent.workspace_root!, '.agents', 'skills'), source: 'project', audience: 'shared' },
+        { path: agentSkillsDir, source: 'agent', audience: 'shared' },
         ...['.claude', '.codex'].map(dir => ({ path: join(agent.workspace_root!, dir, 'skills'), source: 'compat' as const, audience: 'shared' as const })),
-        ...this.sharedSkillRoots(Boolean(canonical.personal_agent)),
+        ...this.sharedSkillRoots(Boolean(canonical.personal_agent), resolvedWorkMode),
       ],
     };
   }
@@ -612,9 +627,10 @@ export class NodeConfiguration {
     if (current?.witness!==created.witness) return;
     const other = [...this.value.agents,...pending].filter(item=>item.agent_id!==agentId).map(item=>item.workspace_root);
     other.push(
-      ...this.sharedSkillRoots(true).map(root=>root.path),
+      ...this.sharedSkillRoots(true, 'single_thread').map(root=>root.path),
       join(this.ownerRoot,'agents'),
       join(this.ownerRoot,'builtin-skills'),
+      join(this.ownerRoot,'tools'),
       join(this.ownerRoot,'skills'),
       join(this.ownerRoot,'plugins'),
       join(this.ownerRoot,'plugins.json'),

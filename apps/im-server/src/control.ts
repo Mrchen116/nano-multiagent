@@ -5,7 +5,7 @@ import { captureTaskContextAccess } from './task-context-access.js';
 import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
-import {canonicalAgentConfiguration, normalizeAgentWorkerPolicy, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
+import {canonicalAgentConfiguration, normalizeAgentWorkerPolicy, normalizeSkillDenylist, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
 import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
@@ -113,7 +113,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
       : (c.skills_selection_mode == null ? null : selection(c.skills_selection_mode, null));
   if ("confirm_existing_workspace" in c)
     p.confirm_existing_workspace = c.confirm_existing_workspace === true;
-  if (p.skills) p.skills = p.skills.filter(name => name !== 'skill-creator');
+  if (p.skills) p.skills = normalizeSkillDenylist(p.skills);
   return p;
 }
 export function candidateFingerprint(c: AgentConfigurationFields): string {
@@ -262,7 +262,7 @@ export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentPr
     ...(p.work_mode === 'global' ? {execution_mode:p.execution_mode ?? 'super'} : {}),
     work_mode:p.work_mode, worker_policy:p.worker_policy_json ? normalizeAgentWorkerPolicy(JSON.parse(p.worker_policy_json)) : null, workspace_root:p.workspace_root, profile_version:p.profile_version,
     updated_at:p.updated_at, heartbeat_json:p.heartbeat_json,
-    skills:skills?.filter(name => name !== 'skill-creator') ?? null, skills_selection_mode:skillMode,
+    skills:skills ? normalizeSkillDenylist(skills) : null, skills_selection_mode:skillMode,
     tool_allowlist:storedStrings(p.tool_allowlist_json), model_fallbacks:storedStrings(p.model_fallbacks_json),
     features:storedFeatures(p.features_json),
     workspace_is_default:p.workspace_is_default == null ? null : !!p.workspace_is_default,

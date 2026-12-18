@@ -32,13 +32,17 @@ it('preserves default versus empty selections and ordered local/global Skill roo
     expect(config.runtime({ ...agent, skills: ['one'], skills_selection_mode: 'explicit_denylist' }).skillSelection).toEqual({ mode: 'explicit_denylist', names: ['one'] });
     expect(config.runtime(agent).skillRoots).toEqual([
       { path: join(home, '.agents', 'skills'), source: 'project', audience: 'shared' },
+      { path: config.agentSkillsDir('a'), source: 'agent', audience: 'shared' },
       ...['.claude', '.codex'].map(dir => ({ path: join(home, dir, 'skills'), source: 'compat', audience: 'shared' })),
       { path: join(homedir(), '.agents', 'skills'), source: 'global', audience: 'shared' },
       ...['.claude', '.codex'].map(dir => ({ path: join(homedir(), dir, 'skills'), source: 'compat', audience: 'shared' })),
       { path: join(builtinRoot, 'root'), source: 'builtin', audience: 'root_only' },
       { path: join(builtinRoot, 'shared'), source: 'builtin', audience: 'shared' },
       { path: join(builtinRoot, 'computer'), source: 'builtin', audience: 'computer_use' },
+      { path: join(builtinRoot, 'single-thread'), source: 'builtin', audience: 'shared' },
     ]);
+    expect(ordinary.skillRoots).not.toContainEqual({ path: join(builtinRoot, 'single-thread'), source: 'builtin', audience: 'shared' });
+    expect(ordinary.sharedToolsRoot).toBe(config.sharedToolsRoot());
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -298,10 +302,12 @@ it('cleans up agentHome on removeAgent and recovers surviving agentHome/stash on
     await mkdir(sharedRepo, { recursive: true });
     const homeA = join(ownerRoot, 'agents', 'agent-a');
     const homeB = join(ownerRoot, 'agents', 'agent-b');
-    await mkdir(homeA, { recursive: true });
-    await mkdir(homeB, { recursive: true });
+    await mkdir(join(homeA, 'skills', 'lark-doc'), { recursive: true });
+    await mkdir(join(homeB, 'skills', 'custom-b'), { recursive: true });
     await writeFile(join(homeA, 'ROLE.md'), 'Role A');
+    await writeFile(join(homeA, 'skills', 'lark-doc', 'SKILL.md'), 'Lark A');
     await writeFile(join(homeB, 'ROLE.md'), 'Role B');
+    await writeFile(join(homeB, 'skills', 'custom-b', 'SKILL.md'), 'Skill B');
 
     const cfgPath = join(dir, 'node.json');
     await writeFile(cfgPath, JSON.stringify({
@@ -317,7 +323,11 @@ it('cleans up agentHome on removeAgent and recovers surviving agentHome/stash on
     const config = await NodeConfiguration.read(cfgPath);
     await config.removeAgent('agent-a', 'op-1', undefined, () => []);
     await expect(readFile(join(homeA, 'ROLE.md'), 'utf8')).rejects.toThrow();
+    await expect(readFile(join(homeA, 'skills', 'lark-doc', 'SKILL.md'), 'utf8')).rejects.toThrow();
     expect(await readFile(join(homeB, 'ROLE.md'), 'utf8')).toBe('Role B');
+    expect(await readFile(join(homeB, 'skills', 'custom-b', 'SKILL.md'), 'utf8')).toBe('Skill B');
+    // Shared ecosystem tools directory must be protected from exclusive workspace deletion.
+    expect(config.sharedToolsRoot()).toBe(join(ownerRoot, 'tools'));
 
     // Simulate crash-retry where config.yaml already dropped agent-a but agentHome + stash survived
     const crashStash = join(ownerRoot, 'agents', '.nano-delete-home-op-crash');

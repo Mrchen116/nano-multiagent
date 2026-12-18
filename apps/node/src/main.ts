@@ -313,6 +313,7 @@ const machineBoot = await readMachineBootToken().catch(error => {
 await migrateAgentHomes({ ownerRoot: configuration.ownerRoot, agents: config.agents });
 await syncBuiltinSkills(configuration.builtinSkillsRoot());
 for (const agent of config.agents) {
+  await mkdir(configuration.agentSkillsDir(agent.agent_id), { recursive: true });
   // Persisted explicit tool restrictions may leave new Dreaming or legacy proactive_planning unavailable after upgrade.
   const workMode = agent.work_mode === 'global' ? 'global' : 'single_thread';
   const mainRt = agent.main_runtime ?? 'dsh';

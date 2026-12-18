@@ -6,44 +6,62 @@ import {
   COMPUTER_USE_BUILTIN_SKILLS,
   renameSkillDirectoryWithRetry,
   ROOT_ONLY_BUILTIN_SKILLS,
+  SINGLE_THREAD_ONLY_BUILTIN_SKILLS,
   syncBuiltinSkills,
 } from '../src/builtin-skills.js';
 
 const exists = (target: string) => access(target).then(() => true, () => false);
 
-it('syncs builtin skills into isolated root, shared, computer, and personal zones and removes stale skills on refresh', async () => {
+it('syncs builtin skills into isolated root, shared, computer, single-thread, and personal zones and removes stale skills on refresh', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nano-sync-builtins-'));
   try {
     const dest = join(dir, 'builtin-skills');
-    // Plant legacy cua-driver in shared/ and retired tripai-skill in personal/ to confirm refresh prunes both cleanly.
+    // Plant legacy cua-driver, bundled lark-doc in shared/ and retired tripai-skill, nano-pa-ecosystem in personal/ to confirm refresh prunes all cleanly.
     await mkdir(join(dest, 'shared', 'cua-driver'), { recursive: true });
     await writeFile(join(dest, 'shared', 'cua-driver', 'SKILL.md'), 'legacy');
+    await mkdir(join(dest, 'shared', 'lark-doc'), { recursive: true });
+    await writeFile(join(dest, 'shared', 'lark-doc', 'SKILL.md'), 'legacy-lark');
     await mkdir(join(dest, 'personal', 'tripai-skill'), { recursive: true });
     await writeFile(join(dest, 'personal', 'tripai-skill', 'SKILL.md'), 'legacy-ctrip');
+    await mkdir(join(dest, 'personal', 'nano-pa-ecosystem'), { recursive: true });
+    await writeFile(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'), 'legacy-pa-eco');
 
     const first = await syncBuiltinSkills(dest);
 
     expect(first.root.sort()).toEqual([...ROOT_ONLY_BUILTIN_SKILLS].sort());
     expect(first.computer.sort()).toEqual([...COMPUTER_USE_BUILTIN_SKILLS].sort());
+    expect(first.singleThread.sort()).toEqual([...SINGLE_THREAD_ONLY_BUILTIN_SKILLS].sort());
     expect(first.shared.length).toBeGreaterThan(0);
     expect(first.shared).not.toContain('cua-driver');
     expect(first.shared).not.toContain('nano-computer-use');
-    expect(first.personal.sort()).toEqual(['nano-agent-management', 'nano-node-management', 'nano-pa-ecosystem']);
+    expect(first.shared).not.toContain('conversation-skill-distiller');
+    expect(first.shared.some(name => name.startsWith('lark-'))).toBe(false);
+    expect(first.personal.sort()).toEqual(['nano-agent-creation', 'nano-agent-management', 'nano-node-management']);
     for (const rootSkill of ROOT_ONLY_BUILTIN_SKILLS) {
       expect(first.shared).not.toContain(rootSkill);
       expect(await exists(join(dest, 'root', rootSkill, 'SKILL.md'))).toBe(true);
       expect(await exists(join(dest, 'shared', rootSkill))).toBe(false);
     }
     expect(await exists(join(dest, 'shared', 'cua-driver'))).toBe(false);
+    expect(await exists(join(dest, 'shared', 'lark-doc'))).toBe(false);
     expect(await exists(join(dest, 'computer', 'nano-computer-use', 'SKILL.md'))).toBe(true);
+    expect(await exists(join(dest, 'single-thread', 'conversation-skill-distiller', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'tripai-skill'))).toBe(false);
+    expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem'))).toBe(false);
+    expect(await exists(join(dest, 'personal', 'nano-agent-creation', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'nano-agent-management', 'SKILL.md'))).toBe(true);
     expect(await exists(join(dest, 'personal', 'nano-node-management', 'SKILL.md'))).toBe(true);
-    expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'SKILL.md'))).toBe(true);
-    expect(await exists(join(dest, 'personal', 'nano-pa-ecosystem', 'scripts', 'ctrip-query.mjs'))).toBe(true);
+    expect(await exists(join(dest, 'root', 'nano-ecosystem', 'SKILL.md'))).toBe(true);
+    expect(await exists(join(dest, 'root', 'nano-ecosystem', 'scripts', 'ctrip-query.mjs'))).toBe(true);
 
-    // Every domestic ecosystem reference must carry concrete official install/mount commands and verified flags.
-    const refsDir = join(dest, 'personal', 'nano-pa-ecosystem', 'references');
+    // Every unified ecosystem reference must carry concrete official install/mount commands, 3-layer targets, and verified flags.
+    const refsDir = join(dest, 'root', 'nano-ecosystem', 'references');
+    const larkRef = await readFile(join(refsDir, 'lark.md'), 'utf8');
+    expect(larkRef).toContain('@larksuite/cli');
+    expect(larkRef).toContain('npx -y skills add larksuite/cli -y');
+    expect(larkRef).toContain('<agentSkillsDir>');
+    expect(larkRef).toContain('lark-cli auth status --json');
+
     const douyinRef = await readFile(join(refsDir, 'douyin.md'), 'utf8');
     expect(douyinRef).toContain('https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/douyin-open-cli-installation-guide.md');
     expect(douyinRef).toContain('https://lf-aihub.douyinpic.com/obj/developer/douyin-open-cli/install.sh');
@@ -51,6 +69,8 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(douyinRef).toContain('不支持全站关键词搜索');
     expect(douyinRef).toContain('video list');
     expect(douyinRef).toContain('user favorites');
+    expect(douyinRef).toContain('had_global_skill');
+    expect(douyinRef).toContain('<agentSkillsDir>/douyin-open-cli');
 
     const fliggyRef = await readFile(join(refsDir, 'fliggy.md'), 'utf8');
     expect(fliggyRef).toContain('--dep-date');
@@ -64,7 +84,7 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(didiRef).toContain('https://mcp.didichuxing.com/mcp-servers?key=${slot:api_key}');
 
     const meituanRef = await readFile(join(refsDir, 'meituan-paotui.md'), 'utf8');
-    expect(meituanRef).toContain('git clone https://github.com/meituan/MT-Paotui-For-Client.git');
+    expect(meituanRef).toContain('git clone https://github.com/meituan/MT-Paotui-For-Client.git "<sharedToolsDir>/MT-Paotui-For-Client"');
     expect(meituanRef).toContain('passport-auth/scripts/install.sh');
     expect(meituanRef).toContain('pt-passport');
 
@@ -76,6 +96,7 @@ it('syncs builtin skills into isolated root, shared, computer, and personal zone
     expect(await exists(join(dest, 'shared', 'obsolete-builtin'))).toBe(false);
     expect(await readdir(join(dest, 'root'))).toHaveLength(ROOT_ONLY_BUILTIN_SKILLS.size);
     expect(await readdir(join(dest, 'computer'))).toHaveLength(COMPUTER_USE_BUILTIN_SKILLS.size);
+    expect(await readdir(join(dest, 'single-thread'))).toHaveLength(SINGLE_THREAD_ONLY_BUILTIN_SKILLS.size);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

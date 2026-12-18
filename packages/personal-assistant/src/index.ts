@@ -30,6 +30,7 @@ export {
   packagedBuiltinSkillNames,
   ROOT_ONLY_BUILTIN_SKILLS,
   COMPUTER_USE_BUILTIN_SKILLS,
+  SINGLE_THREAD_ONLY_BUILTIN_SKILLS,
   builtinSkillsRoot,
   personalSkillsRoot,
   type SyncedBuiltinSkills,
