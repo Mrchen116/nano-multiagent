@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Global Agent Specification
 
-> 对齐: feat-986
+> 对齐: bugfix-1005
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 
 ## Purpose
@@ -431,7 +431,7 @@ Global / PA 主 Agent 通过固定只读工具 `read_worker` 统一查看自己�
 
 ### Requirement: Super 模式下 Global / PA 可选将受支持的话题直交一级 Worker 协作并维持确定性护栏
 
-Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话题）可在派发一级 Worker（`delegate_worker(action="start", ..., thread_target=...)`）时，可选将单条受支持的话题（`<chat_id>:<root_message_id>`）直接移交给该 Worker 负责多轮对齐与交付；未指定 `thread_target` 的普通后台 Worker 行为保持不变。每名直交 Worker 至多持有一条活跃话题且不注入主 Agent 的 `ROLE.md` 或 `MEMORY.md`、不直接写长期记忆；移交期间宿主实施入站直投、双向写互斥、群聊自动跟进、最小作用域单话题工具与确定性停词/超时/回流护栏。
+Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话题）可在派发一级 Worker（`delegate_worker(action="start", ..., thread_target=...)`）时，可选将单条受支持的话题（`<chat_id>:<root_message_id>`）直接移交给该 Worker 负责多轮对齐与交付；交还后可由主 Agent 显式恢复原执行者与原话题的直连。未指定 `thread_target` 的普通后台 Worker 行为保持不变。每名直交 Worker 至多持有一条活跃话题且不注入主 Agent 的 `ROLE.md` 或 `MEMORY.md`、不直接写长期记忆；移交期间宿主实施入站直投、双向写互斥、群聊自动跟进、最小作用域单话题工具与确定性停词/超时/回流护栏。
 
 #### Scenario: 移交受支持话题后的双向无损直连、并发写锁与多参与方保留
 - **GIVEN** Global Agent 拥有一条 Nano IM 私聊或群聊话题，或 PA 拥有主人 1:1 私聊内的一条话题，且主 Inbox 中该话题当前无未读消息
@@ -447,10 +447,17 @@ Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话
 
 #### Scenario: 轻量化 Worker 通过静默进展、求助、越界上抛与交还反哺维持上下文一致
 - **GIVEN** 一条话题正由直交 Worker 持有，且该 Worker 上下文不包含主 Agent 的 `ROLE.md`、`MEMORY.md` 或其他聊天记录
-- **WHEN** Worker 遇到关键方案拐点或阻塞、缺少主 Agent 掌握的全局记忆/他处约定、用户在话题内提出超出本专项范围的新需求，或任务完成/阶段挂起准备收尾
+- **WHEN** Worker 遇到关键方案拐点或阻塞、缺少主 Agent 掌握的全局记忆/他处约定、用户在话题内提出超出本专项范围的新需求，或根据事项上下文判断适合交还
 - **THEN** Worker 提交 `progress` 仅静默覆盖 1 行最新进展（不唤醒主 Agent，体现在主 Agent `inbox(check)` 的已移交摘要与 `read_worker(summary)` 中）
 - **AND** Worker 提交 `needs_parent`、`out_of_scope` 或 `needs_decision` 时立即唤醒主 Agent，由主 Agent 经 `delegate_worker(action="send")` 喂回所需背景或另行承接越界需求
 - **AND** Worker 调用交还时必须提供结果摘要与 `worth_remembering` 长期记忆建议（无新长期信息时显式填 `"none"`）；宿主原子归还话题控制权给主 Agent 并将单条交还报告与轮次/Token 用量送达主 Agent，由主 Agent 决定是否沉淀长期记忆
+
+#### Scenario: 持续承接与交还后的显式恢复
+- **WHEN** Worker 结束本轮交流
+- **THEN** Worker 结合当前事项、参与者意图和后续直接沟通需要判断是否交还；仍适合承接时结束回合并保留话题，等待下一条输入，无需轮询或固定的结束口令
+- **WHEN** 话题已正常交还，主 Agent 读完新输入后判断应由原 Worker 直接接续，通过 `delegate_worker(action="send", worker_id, thread_target, ...)` 明确指定原话题并提供本次补充
+- **THEN** 宿主重新校验归属、历史话题、当前权限（包括能否满足所需的出站审查）、未读和独占条件，沿用原 Worker 会话和工作记录恢复四项直交工具，后续输入、写锁、交还与兜底沿用首次直交规则
+- **AND** 仅追加普通后台指令不恢复话题；原执行者不可用、主引擎无法满足所需出站审查、目标不符或校验失败时明确拒绝，不替换执行者或抢占话题，恢复失败时未答消息仍由有权方承接
 
 #### Scenario: 显式停词硬打断、2 分钟未回复回弹补答与异常/重启/失权闭环
 - **GIVEN** 一条话题正由直交 Worker 持有
@@ -475,7 +482,7 @@ Global Agent（私聊话题与群聊话题）及 PA（仅限主人 1:1 私聊话
 #### Scenario: 派工与续派保留原话和可读材料
 - **WHEN** 主 Agent 委派用户事项或向原执行者转发后续补充
 - **THEN** 指引要求照引相关用户原话，补齐必要背景，并提供执行者实际可读的附件路径；缺少必要材料时说明缺口，由执行者向父级索取，不以文字描述代替看图。
-- **AND** 主 Agent 清楚所有 Worker（DSH 与外部 CLI）均默认在工作区工作、不继承主会话聊天与记忆，且完全无法使用三类主 Agent 专属能力（IM 聊天查询/附件下载/公开 IM 发言、正式记忆与 `ROLE.md` 维护、以及 `events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`/`delegate_worker`/`read_worker`，其中 `send_user_message`/`personal_sources`/`agent_creation`/`agent_management` 仅面向 PA 主 Agent 提示，不注入普通 Global 主 Agent；仅显式直交某条受支持话题的 Worker 在持有期间获得该单话题的最小作用域线程工具）；纯属主 Agent 专属能力的排查或操作由主 Agent 亲自完成，需要后台重处理的事项先在主会话取齐所需聊天原话、记忆要点或管理诊断事实再带料派工，不空手把主 Agent 专属诊断甩给 Worker。
+- **AND** 主 Agent 清楚所有 Worker（DSH 与外部 CLI）均默认在工作区工作、不继承主会话聊天与记忆，且完全无法使用三类主 Agent 专属能力（IM 聊天查询/附件下载/公开 IM 发言、正式记忆与 `ROLE.md` 维护、以及 `events`/`propose_event_source`/`plugin_manager`/`workflow`/`task_graph`/`schedule_*`/`delegate_worker`/`read_worker`，其中 `send_user_message`/`personal_sources`/`agent_creation`/`agent_management`/`node_management` 仅面向 PA 主 Agent 提示，不注入普通 Global 主 Agent；仅显式直交某条受支持话题的 Worker 在持有期间获得该单话题的最小作用域线程工具）；纯属主 Agent 专属能力的排查或操作由主 Agent 亲自完成，需要后台重处理的事项先在主会话取齐所需聊天原话、记忆要点或管理诊断事实再带料派工，不空手把主 Agent 专属诊断甩给 Worker。
 - **AND** 交接省略 IM 会话、用户、消息编号以及重复的默认工作区、仓库规则和工具限制；必要说话人用自然语言区分，路由编号仍由主 Agent 内部保存。
 - **AND** 对未移交话题的普通后台 Worker，本轮协作纪律由 Prompt 与随包 Skill 指导，不新增宿主自动绑定原始消息、自动传附件或自动路由话题消息的机制（显式直交受支持话题的宿主路由与附件直通遵循本规范的话题直交条款；电脑操作的宿主自动授权遵循 `agent-capabilities.md` 与 `tool-approval.md`）。
 
@@ -601,7 +608,7 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 
 ### Requirement: 全局 Agent 上报运行健康态、入站处理失败原因并消费对端不可用与失败反馈
 
-全局 Agent 宿主在每轮主会话执行结束时，不依赖故障模型本身，直接依据运行时终态向 IM 上报当前运行健康态：仅当整轮因模型不可用、鉴权失效、限流/配额耗尽、上下文超限或网络/执行故障终结时上报运行异常态与脱敏后的失败分类元数据；通过有序备用模型自动切换并成功完成该轮时不上报异常态；任意后续主轮次成功完成后立即上报恢复健康态。当某轮失败涉及已入站消息（含首调用即失败尚未读取的当次唤醒入站消息）时，宿主在失败中继回执中附带结构化失败分类与脱敏摘要。宿主支持接收管理者触发的幂等重试中继，在不新增重复聊天消息的前提下重新入队原消息并唤醒主会话。调用 `send_message` 发往离线或处于运行异常态的对端 Agent 时，工具结果保留 IM 返回的对端即时状态提示；收到异步 `agent_processing_failed` 系统通知时作为低噪收件箱输入呈现给发送方 Agent，不自动循环重发。
+全局 Agent 宿主在每轮主会话执行结束时，不依赖故障模型本身，直接依据运行时终态向 IM 上报当前运行健康态：仅当整轮因模型不可用、鉴权失效、限流/配额耗尽、上下文超限或网络/执行故障终结时上报运行异常态与脱敏后的失败分类元数据；通过有序备用模型自动切换并成功完成该轮时不上报异常态；任意后续主轮次成功完成后立即上报恢复健康态。当某轮失败涉及已入站消息（含首调用即失败尚未读取的当次唤醒入站消息）时，宿主在失败中继回执中附带结构化失败分类和供管理者查看的本次错误原文，只有错误码时保留原码。宿主支持接收管理者触发的幂等重试中继，在不新增重复聊天消息的前提下重新入队原消息并唤醒主会话。调用 `send_message` 发往离线或处于运行异常态的对端 Agent 时，工具结果保留 IM 返回的对端即时状态提示；收到异步 `agent_processing_failed` 系统通知时作为低噪收件箱输入呈现给发送方 Agent，不自动循环重发。
 
 #### Scenario: 全局主轮次因模型故障失败后上报运行异常态与结构化失败回执
 - **GIVEN** 全局 Agent 所在节点在线并接纳了一条入站消息
@@ -678,13 +685,20 @@ Global / PA 根主 Agent 派发一级后台 Worker（`delegate_worker(action="st
 - **WHEN** Codex、Claude Code、Antigravity 或自定义 ACP v1 启动超时、断开或退出
 - **THEN** 失效连接不再复用，在途工作按事实终结，后续唤醒优先恢复原会话，明确丢失或不支持恢复时重建并在工作记录说明。已送出且结果不明的操作不自动重放。模型轮次安静、等待审批或长工具本身均不触发强杀。
 
-#### Scenario: 显式重连、切换模型或主引擎
+#### Scenario: 显式恢复、切换模型或主引擎
 - **WHEN** 管理者主动恢复 Global 或个人助手的主执行
 - **THEN** 宿主只对目标根会话作有界等待与中断，确认安全后才放行后续输入，保留工作记录、记忆和未处理消息。不能安全交接时明确失败，保护共享进程、后台任务及工作流。内置网络恢复、备用模型和跨引擎摘要交接约定不变。
 
 #### Scenario: 实际候选验证
 - **WHEN** 为 Global 或个人助手验证主引擎
 - **THEN** 节点用目标账号、网络和模型独立请求最小真实文本回复。外部引擎使用临时会话，自定义 ACP 必须提交 prompt。不得携带聊天、记忆和工作资料或产生正式工作，拒绝工具授权并在结束时回收。验证不等待旧主轮，不能作为原任务回复。
+
+#### Scenario: 重启助手后自动继续本次中断的会话工作
+- **WHEN** 管理者在助手详情确认重启
+- **THEN** 按原绑定及已保存配置恢复，独立于试答。仅为本次实际中断的主执行（包括主动工作）提交一次系统续做通知，优先复用会话，无法恢复时使用近期记录并明确重建。提示依照原授权、当前权限和既有结果接续，先核实结果未知的外部动作，不能盲目重复。
+- **AND** 空闲不唤醒模型。已停止、失败、完成的旧请求不重开。未处理消息按原投递规则继续。后台工作、工作流和其他助手不被误停。
+- **AND** 以中断轮次、实际触发来源及原会话工作状态为准，无人类新消息也能接续。主动复盘沿用原有静默与触达规则。仅在收件箱触发且外部引擎可能需要重建会话时，附带本轮已读消息引用作为可选线索，不替代原目标或授权。无法确认任务时不猜测。
+- **AND** 用户主动重启的事实在原会话和丢失上下文后的重建会话中都对助手可见。空闲时留到下次自然唤醒，不能作为新任务或新授权。测试、切换和意外恢复不产生用户主动重启通知。
 
 ### Requirement: Agent 通过 Inbox 读取所属聊天的系统动态
 

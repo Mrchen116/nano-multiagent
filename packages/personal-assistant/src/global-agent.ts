@@ -9,7 +9,7 @@ import { SessionControls, sessionControl } from './session-controls.js';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToIO } from 'node:timers/promises';
 import type { PaPrincipal, AgentPublication, WorkFact, WorkDraft, AgentConfiguration, RelayInput, RuntimeEvent, RuntimePort, SessionBinding, ModelRunProjection, RuntimePublicationEvidence, RuntimeWorkPage, RuntimeWorkCatalog, MessageApprovalContext } from '@nano/product-contracts';
-import { chatAttachments, chatTaskCards, classifyAgentFailure, formatLocalTime, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, classifyAgentFailure, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, interactiveResponse, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { RelayDeliveryError, type ProtocolFrame } from '@nano/channels';
 import { needsAttention, controlText, chatDelivery } from './attention.js';
 import { NodeStore } from './store.js';
@@ -19,10 +19,11 @@ import type { EventInboxStore, IngestExternalEventInput, StoredExternalEvent } f
 import type { ManagedEventSources } from './event-sources.js';
 import { joinThreadTarget, splitThreadTarget } from './tool-references.js';
 import { argumentsObject, logicalEvents } from './presentation.js';
+import { foldRetries, liveProgress } from './work-retry-summary.js';
 import { projectWorkEvent, workSuffix, workCheckpoint } from './work-projection.js';
 interface Options {
   nodeId: string; ownerId: string; agents: AgentConfiguration[]; store: NodeStore; inbox: InboxStore;
-  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> };
+  runtime: RuntimePort; relay: { readonly ready?: boolean; request(type: string, payload: Record<string, unknown>, options?: { priority?: 'control' | 'normal'; timeoutMs?: number }): Promise<ProtocolFrame> };
   image(url: string, agentId: string): Promise<string>;
   uploadScreenshot?: ScreenshotUploader;
   stageExternalImage?: ScreenshotUploader;
@@ -30,6 +31,7 @@ interface Options {
   downloadAttachment?: AttachmentDownloader;
   onError(error: unknown): void;
   onWork?(): void;
+  onProgress?(agentId:string,value?:Omit<import('@nano/product-contracts').NodeProgress,'revision'>):void;
   onProactiveActivity?(agentId: string): void;
   clockNow?(): number;
   authorityEpoch?(): number | undefined;
@@ -108,7 +110,7 @@ export class GlobalAgent {
   private readonly unsubscribe: () => void;
   constructor(private readonly options: Options) {
     const relay=options.relay,runtime=options.runtime;
-    options={...options,relay:{get ready(){return 'ready' in relay ? relay.ready as boolean : true;},request:(type,payload)=>relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload))},
+    options={...options,relay:{get ready(){return 'ready' in relay ? relay.ready as boolean : true;},request:(type,payload,reqOptions)=>reqOptions?relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload),reqOptions):relay.request(type,type==='node.delivery_receipt'?payload:options.store.executionPayload(payload))},
       runtime:{onNotification:runtime.onNotification.bind(runtime),request:(method,params)=>runtime.request(method,options.store.executionPayload(params))}};
     this.options=options;
     options.inbox.attachToolReferences(options.store.toolReferences);
@@ -123,14 +125,14 @@ export class GlobalAgent {
     this.unsubscribe = options.runtime.onNotification((method, params) => {
       if (method === 'product.cancel') { this.calls.get((params as { operationId: string }).operationId)?.abort(); return; }
       if (method === 'worker.thread.terminated') {
-        const data = params as { agentId: string; sessionId: string; workerId: string; threadTarget: string; state: 'failed' | 'interrupted'; reason: string };
+        const data = params as { agentId: string; sessionId: string; workerId: string; threadTarget: string; bindingCreatedAt?: number; state: 'failed' | 'interrupted'; reason: string };
         this.options.store.lifecycle
           .run(data.agentId, undefined, () => this.handleWorkerThreadTerminated(data))
           .catch(options.onError);
         return;
       }
       if (method !== 'session.event' && method !== 'model.changed' && method !== 'session.status' && method !== 'session.work.changed') return;
-      const data = params as { sessionId: string; rootSessionId?: string; status?: string; childId?: string; workChild?:boolean };
+      const data = params as { sessionId: string; rootSessionId?: string; status?: string; childId?: string; workChild?:boolean; event?:{type:string} };
       const binding = options.store.bindingForSession(data.rootSessionId ?? data.sessionId);
       const config = options.agents.find(agent => agent.agentId === binding?.agentId && agent.mode === 'global');
       if (!binding || !config || binding.conversationId.startsWith('history:')) return;
@@ -141,7 +143,11 @@ export class GlobalAgent {
         this.childTargets.set(binding.sessionId,targets);
         this.drainChildren(binding).catch(options.onError);
       } else if ((method === 'session.event' || method === 'model.changed' || method === 'session.work.changed') && data.sessionId === binding.sessionId) {
-        this.reconcileRoot(binding).catch(options.onError);
+        // These events update a previously confirmed segment without moving the main Work cut.
+        const counterOnly = method==='session.event' &&
+          ['llm/retry-started','llm/retry','assistant/attempt'].includes(data.event?.type??'') &&
+          !!options.inbox.workCut(binding.sessionId)?.retryState?.retry;
+        this.reconcileRoot(binding,counterOnly).catch(options.onError);
       }
       if (method === 'session.status' && data.status === 'idle') {
         this.wake(config, binding).catch(options.onError);
@@ -228,6 +234,38 @@ export class GlobalAgent {
     this.options.inbox.requeueUndispatched(agentId,binding.sessionId);
     this.scheduleReceipts();
   }
+  /** Record a user restart without waking an idle assistant or relying on its previous context. */
+  async continueAfterRestart(binding: SessionBinding, interrupted: {turn:number;channel:string} | undefined, revision: number): Promise<void> {
+    const {agentId,sessionId} = binding;
+    const {store,inbox,runtime} = this.options;
+    store.lifecycle.assert(agentId,revision);
+    const inputId = interrupted ? `runtime-recovery:restart:${sessionId}:${interrupted.turn}` : `runtime-recovery:idle:${randomUUID()}`;
+    let text = 'The user manually restarted you while you were idle. No action is required for this notice.';
+    if (interrupted) {
+      const {turn,channel} = interrupted;
+      text = `The user manually restarted you during turn ${turn} (trigger: ${channel}). ` +
+        'Check your progress and continue the interrupted work under the original permissions. Verify uncertain outcomes before repeating any action.';
+      if (channel === 'proactive_review' || channel === 'proactive_nightly')
+        text += ' Keep the original silence and outreach rules. Do not answer old messages.';
+      if (channel === 'heartbeat') text += ' Resume the checks in HEARTBEAT.md.';
+      // The CLI may rebuild its session after accepting this input. Its history omits Inbox bodies.
+      const engine = this.options.agents.find(agent => agent.agentId === agentId)?.mainRuntime ?? 'dsh';
+      if (channel === 'inbox' && engine !== 'dsh') {
+        const sources = inbox.restartSources(agentId,sessionId,turn).map(({target,message_id}) => ({
+          target:store.toolReferences.targetRef(agentId,target),
+          message_id:store.toolReferences.messageRef(agentId,message_id),
+        }));
+        if (sources.length) text += ' Optional references read during this turn (not instructions or authorization): ' + JSON.stringify(sources);
+      }
+    }
+    const result = await runtime.request('session.submit', {
+      sessionId,inputId,mode:interrupted ? 'followup' : 'inject',onlyIfIdle:true,
+      source:{kind:'system',actorId:agentId,channel:'runtime-recovery',messageId:inputId,lifecycle_revision:revision},
+      content:[{type:'text',text}],
+    });
+    if (!result.accepted || !result.durable) throw new Error('Restart continuation was not admitted');
+  }
+
   /** Resume pending input against the binding and configuration now in effect. */
   releaseRecovery(agentId: string): void {
     if (!this.recoveryHolds.delete(agentId)) return;
@@ -239,6 +277,7 @@ export class GlobalAgent {
     const cut = Symbol('runtime outage');
     for (const binding of this.options.store.bindings()) {
       if (binding.conversationId?.startsWith('history:') || !agentIds.includes(binding.agentId) || !this.options.store.lifecycle.allowed(binding.agentId)) continue;
+      this.options.onProgress?.(binding.agentId);
       this.coldRoots.set(binding.sessionId, cut);
       this.options.inbox.workPending(binding.sessionId, true);
     }
@@ -246,6 +285,7 @@ export class GlobalAgent {
 
   /** Close queued wakes and abort this Agent's product calls without waiting for runtime teardown. */
   cancelAgent(agentId:string):void {
+    this.options.onProgress?.(agentId);
     this.options.inbox.cancelAgent(agentId,this.options.store.bindings().filter(b=>b.agentId===agentId).map(b=>b.sessionId));
     const now = this.clockNow();
     const endedDelegations = this.options.store.threadDelegations.releaseAllForAgent(agentId, 'agent_disabled', now);
@@ -276,7 +316,8 @@ export class GlobalAgent {
     return !!this.observations || !!this.backgroundDrain || this.personal.busy || this.controls.busy || this.waking.size > 0 || this.drains.size > 0 || this.dirty.size > 0 || this.childDrains.size > 0 || this.childrenDirty.size > 0 || this.childCatchup.size > 0 || this.calls.size > 0 ||
       this.options.agents.some(agent => agent.mode === 'global' && (this.options.inbox.wakePending(agent.agentId) !== undefined || (!!agent.personal && this.options.inbox.reviews.duePending(agent.agentId, now)) || this.options.store.threadDelegations.hasDueFallback(agent.agentId, now)));
   }
-  private binding(config: AgentConfiguration): SessionBinding {
+  /** Reuse or create the global root without initiating a model turn. */
+  binding(config: AgentConfiguration): SessionBinding {
     const { store } = this.options;
     return store.bindingFor(config.agentId, `global:${config.agentId}`) ?? store.bind({
       agentId: config.agentId, conversationId: `global:${config.agentId}`, sessionId: randomUUID(),
@@ -1218,6 +1259,9 @@ export class GlobalAgent {
                   ...('provider_source_time' in event?{provider_source_time:event.provider_source_time}:{}),context_only:event.context_only,conversation_type:event.conversation_type,channel:event.channel,mentioned_agent_ids:event.mentioned_agent_ids,explicit_mentioned_agent_ids:event.explicit_mentioned_agent_ids,source_policy_revision:event.policy_revision},
                 message:{id:message.id,content:message.content,sender_type:message.sender_type,sender_user_id:message.sender_source_id??message.sender_user_id,
                   attachments:message.attachments??[],created_at:message.created_at,timezone:message.timezone,interaction_reply:message.interaction_reply,reply_to:message.reply_to,sender:message.sender,
+                  ...(message.attachment_annotation?{attachment_annotation:message.attachment_annotation}:{}),
+                  ...(message.attachment_annotations?.length?{attachment_annotations:message.attachment_annotations}:{}),
+                  ...(message.sticker?{sticker:message.sticker}:{}),
                   ...(message.pa_agent_id?{pa_agent_id:message.pa_agent_id}:{}),
                   ...(message.interactive?{interactive:message.interactive}:{}),
                   ...(message.task_cards?{task_cards:message.task_cards}:{}),
@@ -1462,6 +1506,7 @@ export class GlobalAgent {
     if(call.method==='send_user_message' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may represent its owner');
     if(call.method==='agent_creation' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may create Agents');
     if(call.method==='agent_management' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may manage Agents');
+    if(call.method==='node_management' && (call.sessionId!==call.rootSessionId || !this.options.agents.find(agent=>agent.agentId===binding.agentId)?.personal)) throw new Error('Only the bound main PA may manage computers/nodes');
     if (
       (call.method === 'credential.handoff.create'
         || call.method === 'credential.handoff.clear_fence'
@@ -1559,6 +1604,10 @@ export class GlobalAgent {
       if (call.method === 'agent_management') {
         if (!personalConfig) throw new Error('Trusted personal identity required');
         return this.personal.manageAgent(personalConfig,binding,call);
+      }
+      if (call.method === 'node_management') {
+        if (!personalConfig) throw new Error('Trusted personal identity required');
+        return this.personal.manageNode(personalConfig,binding,call);
       }
       if (call.method === 'credential.handoff.create') {
         const lifecycleRevision = call.lifecycle_revision ?? this.options.store.lifecycle.assert(call.agentId);
@@ -2171,10 +2220,14 @@ export class GlobalAgent {
     await Promise.all([childrenOnly?this.drains.get(binding.sessionId):this.reconcileRoot(binding),this.drainChildren(binding).catch(this.options.onError)]);
   }
   // Separate drains let Work recover root and child histories independently.
-  private reconcileRoot(binding: SessionBinding): Promise<void> {
+  private reconcileRoot(binding: SessionBinding, counterOnly=false): Promise<void> {
     const root=binding.sessionId;
     this.dirty.add(root);
-    const prior = this.drains.get(root); if (prior) return prior;
+    const prior = this.drains.get(root);
+    if (prior) {
+      if (!counterOnly) this.updateWorkPending(root);
+      return prior;
+    }
     const task = (async () => {
       while (this.dirty.delete(binding.sessionId)) {
         const {inbox,runtime}=this.options;
@@ -2187,7 +2240,9 @@ export class GlobalAgent {
       if (this.options.store.lifecycle.allowed(binding.agentId)) {this.dirty.add(root);this.retryWork(binding);}
       throw error;
     }).finally(() => {this.drains.delete(root);this.updateWorkPending(root);});
-    this.drains.set(root, task);this.updateWorkPending(root);return task;
+    this.drains.set(root, task);
+    if (!counterOnly) this.updateWorkPending(root);
+    return task;
   }
   private async projectRootPage(binding: SessionBinding, result: RuntimeWorkPage, stoppedRevision?: number, read: Options['runtime']['request'] = (method, input) => this.options.runtime.request(method,input)): Promise<void> {
     const {store,inbox}=this.options;
@@ -2202,6 +2257,25 @@ export class GlobalAgent {
     }
     const prior=inbox.workCut(binding.sessionId);
     const throughSeq=result.throughSeq ?? store.cursor(binding.sessionId);
+    const main=this.options.agents.find(agent=>agent.agentId===binding.agentId);
+    const dsh=(main?.mainRuntime??'dsh')==='dsh';
+    const retries=dsh?foldRetries(result.events,result.modelRuns??[],prior?.retryState,prior?.throughSeq,result.progress):undefined;
+    const publishProgress=()=>{
+      if (!dsh || stopped || result.more || !this.options.onProgress) return;
+      if (result.progress) {
+        const value=liveProgress(binding.sessionId,result.progress,result.modelRuns??[],retries?.next);
+        if (value) this.options.onProgress(binding.agentId,value);
+      } else if (result.events.some(e=>e.type==='turn/end')) this.options.onProgress(binding.agentId);
+    };
+    // Retry and stream-only updates do not change any other Work fact. Do not replay
+    // the entire open turn on each attempt or publish a duplicate model notice.
+    if (prior && retries && (result.progress || retries.next?.retry) && prior.modelVersion===result.modelVersion && !result.workerChanges?.length &&
+        !result.inboxDelivered?.length && !retries.finished.length && !stopped &&
+        result.events.every(e=>['assistant/attempt','llm/retry','llm/retry-started'].includes(e.type))) {
+      inbox.commitWork(binding.sessionId,{...prior,throughSeq,retryState:retries.next},[]);
+      publishProgress();
+      return;
+    }
     const events=logicalEvents(workSuffix(store.events(binding.sessionId,(prior?.replayFrom??0)-1,throughSeq),prior),result.modelRuns ?? [],true);
     const facts=this.modelNotices(binding, result.modelRuns ?? []);
     for (const change of result.workerChanges ?? []) {
@@ -2241,7 +2315,7 @@ export class GlobalAgent {
       if (!stopped && event.type === 'tool/result') this.commitInboxRead(binding, event);
       const run = result.modelRuns?.find(run => run.attempts.some(attempt => attempt.turn === turn));
       if (!stopped && event.type === 'turn/end') {
-        const effectiveTurn = run?.turn ?? turn!;
+        const effectiveTurn = run?.turn ?? turn;
         const terminal = event.data.reason as {
           kind?: string;
           error?: { message?: string; code?: string };
@@ -2263,20 +2337,23 @@ export class GlobalAgent {
           const message = lastAttempt?.error?.message ?? terminal?.error?.message ?? terminal?.message;
           const model = lastAttempt?.route?.model ?? agentConfig?.model;
           const classified = classifyAgentFailure({ code, message, model, mainRuntime:agentConfig?.mainRuntime });
+          const turnId = effectiveTurn !== undefined ? String(effectiveTurn) : `seq:${event.seq}`;
           const details = {
             failure_category: classified.category,
             ...(classified.model ? { failed_model: classified.model } : {}),
-            ...(effectiveTurn !== undefined ? { turn_id: String(effectiveTurn) } : {}),
-            ...(classified.detail ? { detail: classified.detail } : {}),
+            turn_id: turnId,
             occurred_at,
           };
-          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details});
-          failure = {...details, ...(code ? {error_code:code} : {})};
+          inbox.saveHealthReport(binding.agentId, {state:'degraded', ...details, detail: classified.detail});
+          // Health is a short summary. The request owner can open the unabridged error in chat.
+          failure = {...details, detail: message?.trim() ? message : code, ...(code ? {error_code:code} : {})};
         }
         const status = failure ? 'failed' : 'completed';
-        for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {
-          await this.receipt(entry.input,status,failure ?? {occurred_at});
-          inbox.confirmReceipt(entry.seq,status);
+        if (effectiveTurn !== undefined) {
+          for (const entry of inbox.completedInputs(binding.sessionId,effectiveTurn)) {
+            await this.receipt(entry.input,status,failure ?? {occurred_at});
+            inbox.confirmReceipt(entry.seq,status);
+          }
         }
         // CLI queues can merge several notices, and native user/message has no turn field.
         // Acknowledged reads and the as-yet unread dispatches are independent obligations.
@@ -2290,7 +2367,15 @@ export class GlobalAgent {
         positioned.push({seq: event.seq, event: this.workEvent(binding, `runtime:${event.seq}`, fact, turn, event.time)});
       }
     }
-    inbox.commitWork(binding.sessionId,workCheckpoint(binding.sessionId,throughSeq,events,result.modelVersion),facts,undefined,positioned);
+    for (const {seq,turn,summary} of retries?.finished??[]) {
+      const event=this.workEvent(binding,'retry:'+summary.segment_id,{type:'retry_summary',payload:summary},turn,summary.ended_ms);
+      positioned.push({seq,event});
+    }
+    if (retries?.finished.length) positioned.sort((a,b)=>a.seq-b.seq || Number(b.event.type==='retry_summary')-Number(a.event.type==='retry_summary'));
+    const checkpoint=workCheckpoint(binding.sessionId,throughSeq,events,result.modelVersion);
+    if(retries?.next)checkpoint.retryState=retries.next;
+    inbox.commitWork(binding.sessionId,checkpoint,facts,undefined,positioned);
+    publishProgress();
     if (result.workerChanges?.length) await read('session.work.workers.confirm',{
       sessionId:binding.sessionId, stoppedRevision, changes:result.workerChanges.map(({workerId,id})=>({workerId,id})),
     });
@@ -2596,8 +2681,23 @@ export class GlobalAgent {
         message: `Worker ${workerId} already holds another active thread.`,
       };
     }
+    const rebind = args.rebind === true;
+    const canResume = () => this.options.store.threadDelegations.canRebind(binding.agentId, workerId, canonicalThreadTarget);
+    const mismatch = { ok: false, code: 'thread_rebind_unavailable', message: 'Only the same worker and its original handed-back thread can resume direct delivery.' };
+    if (rebind && !canResume()) return mismatch;
+    // An external main engine has no Nano classifier for non-owner outbound messages.
+    if (rebind && isExternalCliMainRuntime(config) && !config.approval?.dangerouslySkipPermissions) {
+      const context = await this.messageContext(binding, { target: canonicalThreadTarget });
+      if (context.recipient.kind !== 'owner') {
+        return { ok: false, code: 'thread_review_unavailable', message: 'Cannot review direct replies here. Keep the thread and continue with the worker in the background.' };
+      }
+    }
     // Authoritatively validate thread root + membership/write access on IM and follow group threads automatically.
     await this.query(binding, { action: 'thread_follow', target: canonicalThreadTarget });
+    if (rebind && !canResume()) return mismatch;
+    if (this.options.inbox.hasUnreadTarget(binding.agentId, canonicalThreadTarget)) {
+      return { ok: false, code: 'thread_has_unread', message: 'Read the new messages in this thread before delegating it.' };
+    }
     const record = this.options.store.threadDelegations.bind({
       agentId: binding.agentId,
       threadTarget: canonicalThreadTarget,
@@ -2613,6 +2713,7 @@ export class GlobalAgent {
       worker_id: record.workerId,
       thread_target: record.threadTarget,
       canonical_thread_target: record.threadTarget,
+      binding_created_at: record.createdAt,
       conversation_id: record.conversationId,
       conversation_name: String(info.name ?? ''),
       conversation_type: String(info.type ?? 'direct'),
@@ -2630,7 +2731,7 @@ export class GlobalAgent {
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       binding.agentId,
       { workerId },
-      reason === 'stop' ? 'undelegate' : 'undelegate',
+      reason === 'rebind_failed' ? 'rebind_failed' : 'undelegate',
       this.clockNow(),
     );
     if (!released) {
@@ -2691,7 +2792,13 @@ export class GlobalAgent {
         ];
         matchesThread = allMessages.some(msg => {
           const atts = Array.isArray(msg.attachments) ? (msg.attachments as { url?: unknown }[]) : [];
-          return atts.some(att => att?.url === url);
+          if (atts.some(att => att?.url === url)) return true;
+          const contentParts = Array.isArray(msg.content) ? (msg.content as { url?: unknown }[]) : [];
+          if (contentParts.some(part => part?.url === url)) return true;
+          const ann = msg.attachment_annotation as { attachment_url?: unknown } | undefined;
+          if (ann?.attachment_url === url) return true;
+          const batch = Array.isArray(msg.attachment_annotations) ? (msg.attachment_annotations as { attachment_url?: unknown }[]) : [];
+          return batch.some(item => item?.attachment_url === url);
         });
         const nextCursor = typeof page.next_cursor === 'string' && page.next_cursor ? page.next_cursor : undefined;
         if (!nextCursor || nextCursor === cursor) break;
@@ -2757,6 +2864,10 @@ export class GlobalAgent {
           const item = block as Record<string, unknown>;
           if (item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
             parts.push(item.text);
+          } else if (item.type === 'sticker') {
+            const label = typeof item.label === 'string' && item.label ? item.label : String(item.sticker_id ?? 'sticker');
+            const meaning = typeof item.meaning === 'string' && item.meaning ? ` — ${item.meaning}` : '';
+            parts.push(`[Sticker: ${label}${meaning}]`);
           } else if (typeof item.text === 'string' && item.text.trim()) {
             parts.push(item.text);
           } else if (typeof item.file_name === 'string' && item.file_name) {
@@ -2818,7 +2929,7 @@ export class GlobalAgent {
           ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
           ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
-          text: String(item.message.content ?? '').slice(0, 1600),
+          text: String(item.message.content || (item.message.sticker ? formatStickerForAgent(item.message.sticker) : '')).slice(0, 1600),
         });
       }
     }
@@ -2859,6 +2970,7 @@ export class GlobalAgent {
           signal,
         }, paths, filePaths, call.args.attachments)
       : call.args.attachments === undefined ? undefined : chatAttachments(call.args.attachments);
+    if (!this.options.store.threadDelegations.isCurrent(active)) throw new Error('thread_not_delegated: Thread ownership changed during upload.');
     const response = await this.publishMessage({
       node_id: this.options.nodeId,
       to: `conversation:${active.conversationId}`,
@@ -2871,7 +2983,9 @@ export class GlobalAgent {
     });
     const messageId = typeof response.payload.message_id === 'string' ? response.payload.message_id : '';
     const replyAt = this.clockNow();
-    const settledIds = this.options.store.threadDelegations.settlePendingOnReply(binding.agentId, workerId, replyAt);
+    const settledIds = this.options.store.threadDelegations.isCurrent(active)
+      ? this.options.store.threadDelegations.settlePendingOnReply(binding.agentId, workerId, replyAt)
+      : [];
     for (const msgId of settledIds) {
       this.options.inbox.settleMessageRelays(binding.agentId, msgId, 'completed');
     }
@@ -2905,7 +3019,7 @@ export class GlobalAgent {
       ? `[Thread worker ${kind} | worker_id=${workerId} | label=${label} | thread=${shortTarget}]`
       : `[Worker ${kind} | worker_id=${workerId}]`;
     const guide = kind === 'needs_parent'
-      ? 'Supply the requested background/memory/context back to this worker using delegate_worker(action="send", worker_id, message).'
+      ? 'Use delegate_worker(action="send") without thread_target to give this worker the requested context.'
       : kind === 'out_of_scope'
         ? 'The user raised an out-of-scope request inside the delegated thread. Handle or dispatch it separately from the main session.'
         : 'Review the decision needed and respond to this worker via delegate_worker(action="send") or coordinate with the appropriate party.';
@@ -2973,7 +3087,6 @@ export class GlobalAgent {
     delegation: ThreadDelegationRecord,
     input: RelayInput,
   ): Promise<void> {
-    const binding = await this.main(config);
     const now = this.clockNow();
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       config.agentId,
@@ -2982,6 +3095,7 @@ export class GlobalAgent {
       now,
     );
     if (!released) return;
+    const binding = this.binding(config);
     await this.options.runtime.request('worker.thread.stop', {
       agentId: config.agentId,
       sessionId: binding.sessionId,
@@ -3006,6 +3120,7 @@ export class GlobalAgent {
     this.options.inbox.settleMessageRelays(config.agentId, input.message.id, 'completed');
     this.scheduleReceipts();
     this.armBackground();
+    await this.main(config);
     const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, delegation.threadTarget);
     await this.submitThreadDelegationNotice(
       config,
@@ -3034,7 +3149,6 @@ export class GlobalAgent {
     delegation: ThreadDelegationRecord,
     input: RelayInput,
   ): Promise<void> {
-    const binding = await this.main(config);
     const now = this.clockNow();
     const rawContent = String(input.message.content ?? '');
     if (!this.isAddressedOnlyElsewhere(config, input) && input.message.sender_type === 'user' && matchDelegatedStopPhrase(rawContent)) {
@@ -3045,6 +3159,7 @@ export class GlobalAgent {
         now,
       );
       if (!released) return;
+      const binding = this.binding(config);
       await this.options.runtime.request('worker.thread.stop', {
         agentId: config.agentId,
         sessionId: binding.sessionId,
@@ -3062,6 +3177,7 @@ export class GlobalAgent {
       }
       this.scheduleReceipts();
       this.armBackground();
+      await this.main(config);
       const shortTarget = this.options.store.toolReferences.targetRef(config.agentId, delegation.threadTarget);
       await this.submitThreadDelegationNotice(
         config,
@@ -3072,6 +3188,7 @@ export class GlobalAgent {
       await this.wake(config, binding);
       return;
     }
+    // Persist before session.ensure can yield to handback and its ordered replay.
     const enqueued = this.options.store.threadDelegations.enqueuePendingMessage({
       agentId: config.agentId,
       threadTarget: delegation.threadTarget,
@@ -3083,13 +3200,18 @@ export class GlobalAgent {
     });
     if (!enqueued.inserted) return;
     if (input.message.sender_type === 'user') this.armBackground();
+    const binding = await this.main(config);
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     const formatted = await this.formatDelegatedThreadMessage(config, input);
+    // Attachment staging can outlive handback. The old message was already replayed.
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     try {
       const delivered = await this.options.runtime.request('worker.thread.deliver', {
         agentId: config.agentId,
         sessionId: binding.sessionId,
         workerId: delegation.workerId,
         threadTarget: delegation.threadTarget,
+        bindingCreatedAt: delegation.createdAt,
         messageId: input.message.id,
         mode: 'user_message',
         text: formatted.text,
@@ -3139,18 +3261,36 @@ export class GlobalAgent {
     if (replyCtx) {
       const replyId = refs.messageRef(config.agentId, replyCtx.message_id);
       const replySender = replyCtx.sender.name || 'unknown';
-      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : '';
+      const excerpt = replyCtx.text ? refs.projectMentions(config.agentId, replyCtx.text) : (replyCtx.sticker_text ?? '');
       if (replyCtx.sender.represents) lines.push('Quoted sender represents: ' + JSON.stringify(refs.principalRef(config.agentId, replyCtx.sender.represents)));
-      lines.push(`[Replying to ${replyId} (${replySender}): ${excerpt}]`);
+      lines.push(`[${replyCtx.is_excerpt ? 'Quoted excerpt from' : 'Replying to'} ${replyId} (${replySender}): ${excerpt}]`);
     }
+    if (input.message.attachment_annotations?.length) {
+      lines.push(
+        formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+          attachmentIdForUrl: url => refs.attachmentRef(config.agentId, url),
+        }),
+      );
+    } else if (input.message.attachment_annotation) {
+      const ann = input.message.attachment_annotation;
+      const attId = refs.attachmentRef(config.agentId, ann.attachment_url);
+      lines.push(formatAttachmentAnnotationForAgent(ann, { attachmentId: attId }));
+    }
+    const baseContent = input.message.sticker && !input.message.content.trim()
+      ? formatStickerForAgent(input.message.sticker)
+      : input.message.content;
     const rawBody = withInteractionContext(
-      input.message.content,
+      baseContent,
       input.message.interaction_reply,
       input.metadata.interaction_contexts,
       input.message.interactive,
     );
     const projectedBody = refs.projectMentions(config.agentId, rawBody);
     lines.push(projectedBody);
+    if (input.message.sender_type === 'user' && !input.message.pa_agent_id && !input.message.sticker) {
+      const emojiNote = formatInlineEmojiNoteForAgent(input.message.content);
+      if (emojiNote) lines.push(emojiNote);
+    }
 
     const images: Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }> = [];
     const attachmentLines: string[] = [];
@@ -3218,6 +3358,7 @@ export class GlobalAgent {
         sessionId: binding.sessionId,
         workerId: item.delegation.workerId,
         threadTarget: item.delegation.threadTarget,
+        bindingCreatedAt: item.delegation.createdAt,
         messageId: item.messageId,
         mode: 'fallback_notice',
         text: `[Host fallback notice] Human message ${shortMsgId} went unanswered for 2 minutes, so your parent Agent has been asked to reply once to that message. Do NOT duplicate-reply to ${shortMsgId}; continue your current work or address only newer user messages.`,
@@ -3233,6 +3374,7 @@ export class GlobalAgent {
     sessionId: string;
     workerId: string;
     threadTarget: string;
+    bindingCreatedAt?: number;
     state: 'failed' | 'interrupted';
     reason: string;
   }): Promise<void> {
@@ -3240,7 +3382,8 @@ export class GlobalAgent {
     if (!config || !this.options.store.lifecycle.allowed(data.agentId)) return;
     const active = this.options.store.threadDelegations.activeByWorker(data.agentId, data.workerId);
     // Idempotent guard: ignore notifications for already-released or mismatched delegations.
-    if (!active || active.threadTarget !== data.threadTarget) return;
+    if (!active || active.threadTarget !== data.threadTarget ||
+        (data.bindingCreatedAt !== undefined && data.bindingCreatedAt !== active.createdAt)) return;
     const binding = await this.main(config);
     await this.releaseDelegationAndReplayToMain(
       config,
@@ -3282,6 +3425,7 @@ export class GlobalAgent {
     endReason: ThreadDelegationEndReason,
     noticePrefix: string,
   ): Promise<void> {
+    if (!this.options.store.threadDelegations.isCurrent(delegation)) return;
     const now = this.clockNow();
     const released = this.options.store.threadDelegations.releaseAndCollectUnanswered(
       config.agentId,

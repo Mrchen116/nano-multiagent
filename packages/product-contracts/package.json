@@ -167,6 +167,10 @@
     "./im-usage-http": {
       "types": "./lib/im-usage-http.d.ts",
       "default": "./lib/im-usage-http.js"
+    },
+    "./default-emojis": {
+      "types": "./lib/default-emojis.d.ts",
+      "default": "./lib/default-emojis.js"
     }
   },
   "scripts": {

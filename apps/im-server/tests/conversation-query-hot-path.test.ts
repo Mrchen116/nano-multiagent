@@ -131,6 +131,20 @@ it.each([false, true])('uses the actual reader name consistently across Agent co
   expect(db.prepare("SELECT id,title FROM conversations WHERE id='chat'").get()).toEqual({id:'chat',title:'Launch plan'});
 });
 
+it('keeps the owner’s error out of Personal Agent source previews', () => {
+  const {ctx, service, principal, args} = fixture(true);
+  const message = ctx.messaging.insertMessage('peer', 'u1', 'system', 'Processing failed', [], null, 'completed', {
+    system_notice: {
+      kind: 'agent_processing_failed', agent_id: 'a', agent_display_name: 'Assistant', source_message_id: 'original',
+      failed_at: new Date().toISOString(), failure_category: 'execution_failed', detail: 'owner only',
+    },
+  });
+  expect(ctx.messaging.records.senderView(message, 'u1').system_notice).toMatchObject({ detail: 'owner only' });
+  const preview = service.sources(principal, {...args, action: 'list'}).items.find(chat => chat.id === 'peer')?.last_message_system_notice;
+  expect(preview).toMatchObject({ failure_category: 'execution_failed', can_retry: false });
+  expect(preview).not.toHaveProperty('detail');
+});
+
 it('names owner-observed private chats by both participants for the PA, while keeping group and external titles', () => {
   const {db,ctx,query,service,principal,args} = fixture(true);
   db.exec("UPDATE users SET display_name='Alice' WHERE id='u1'; UPDATE users SET display_name='Bob' WHERE id='u2'; UPDATE users SET display_name='Assistant' WHERE id='a1'");

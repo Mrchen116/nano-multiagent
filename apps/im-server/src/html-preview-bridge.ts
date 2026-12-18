@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Transform, type TransformCallback } from "node:stream";
-import { htmlPreviewBridgeMarker } from "@nano/product-contracts/window-bridge";
+import { htmlPreviewBridgeScript } from "@nano/product-contracts/window-bridge";
 
 /** Maximum byte size eligible for inline HTML sandbox preview (10 MiB). */
 export const HTML_PREVIEW_MAX_BYTES = 10 * 1024 * 1024;
@@ -26,28 +26,7 @@ export interface HtmlPreviewTokenClaims {
   exp: number;
 }
 
-/** Build the strict sandboxing CSP header for single-file HTML attachment previews.
- *
- * Defense in depth: includes `sandbox allow-scripts` so even direct navigation to the
- * preview URL executes in an opaque origin without access to IM cookies or storage.
- */
-export function buildHtmlPreviewCsp(): string {
-  return [
-    "default-src 'none'",
-    "sandbox allow-scripts",
-    "script-src 'unsafe-inline' https:",
-    "style-src 'unsafe-inline' https:",
-    "img-src data: blob: https:",
-    "font-src data: https:",
-    "media-src data: blob: https:",
-    "connect-src 'none'",
-    "object-src 'none'",
-    "base-uri 'none'",
-    "form-action 'none'",
-    "worker-src 'none'",
-    "frame-ancestors 'self'",
-  ].join("; ");
-}
+export { buildHtmlPreviewCsp } from "@nano/product-contracts/window-bridge";
 
 function signPayload(secret: string, payloadB64: string): string {
   return createHmac("sha256", secret).update(TOKEN_DOMAIN).update(payloadB64).digest("base64url");
@@ -117,93 +96,7 @@ export function verifyHtmlPreviewToken(
   };
 }
 
-/** Static untrusted external-link geometry reporter injected only into html-preview responses.
- *
- * The parent treats every message from this script as hostile input, independently validates
- * all URLs and coordinate bounds, and owns all clickable hotspot elements.
- */
-export const HTML_PREVIEW_BRIDGE_SCRIPT = `<script>(function(){
-"use strict";
-try{
-if(window.parent===window)return;
-var qs=new URLSearchParams(window.location.search);
-var nonce=qs.get("bridge_nonce");
-var rawOrigin=qs.get("bridge_parent_origin");
-if(!nonce||!rawOrigin)return;
-var parentOrigin="";
-try{
-var u=new URL(rawOrigin);
-if((u.protocol==="http:"||u.protocol==="https:")&&u.origin===rawOrigin)parentOrigin=u.origin;
-}catch(_){return;}
-if(!parentOrigin)return;
-var MARKER=${JSON.stringify(htmlPreviewBridgeMarker)};
-var MAX_LINKS=64;
-var MAX_RECTS=8;
-var documentEpoch=null;
-var scheduled=0;
-function normText(s){return (typeof s==="string"?s:"").replace(/\\s+/g," ").trim().slice(0,200);}
-function collectLinks(){
-var vw=window.innerWidth||0;
-var vh=window.innerHeight||0;
-if(vw<=0||vh<=0)return[];
-var out=[];
-var anchors=document.querySelectorAll("a[href]");
-for(var i=0;i<anchors.length&&out.length<MAX_LINKS;i++){
-var a=anchors[i];
-var raw=a.getAttribute("href");
-if(!raw)continue;
-var href=raw.trim();
-if(!href||href.charAt(0)==="#"||href.length>4097||/[\\x00-\\x1f\\x7f]/.test(href))continue;
-if(!/^https?:\\/\\//i.test(href))continue;
-var style=window.getComputedStyle?window.getComputedStyle(a):null;
-if(style&&(style.display==="none"||style.visibility==="hidden"||parseFloat(style.opacity||"1")===0))continue;
-var rawRects=a.getClientRects?a.getClientRects():[];
-var rects=[];
-for(var j=0;j<rawRects.length&&rects.length<MAX_RECTS;j++){
-var r=rawRects[j];
-var x1=Math.max(0,r.left);
-var y1=Math.max(0,r.top);
-var x2=Math.min(vw,r.right);
-var y2=Math.min(vh,r.bottom);
-var w=x2-x1;
-var h=y2-y1;
-if(w>=1&&h>=1)rects.push({x:Math.round(x1*10)/10,y:Math.round(y1*10)/10,w:Math.round(w*10)/10,h:Math.round(h*10)/10});
-}
-if(!rects.length)continue;
-out.push({href:href,text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
-}
-return out;
-}
-function sendLinks(){
-scheduled=0;
-if(!documentEpoch)return;
-var msg={nonce:nonce,documentEpoch:documentEpoch,type:"links",links:collectLinks()};
-msg[MARKER]=1;
-window.parent.postMessage(msg,parentOrigin);
-}
-function scheduleSend(){
-if(!documentEpoch||scheduled)return;
-scheduled=window.requestAnimationFrame?window.requestAnimationFrame(sendLinks):window.setTimeout(sendLinks,16);
-}
-window.addEventListener("message",function(ev){
-if(ev.source!==window.parent)return;
-var d=ev.data;
-if(!d||typeof d!=="object"||d[MARKER]!==1||d.nonce!==nonce)return;
-if(d.type==="activate"&&typeof d.documentEpoch==="string"&&d.documentEpoch){
-documentEpoch=d.documentEpoch;
-sendLinks();
-}
-});
-window.addEventListener("scroll",scheduleSend,true);
-window.addEventListener("resize",scheduleSend);
-window.addEventListener("load",scheduleSend);
-if(typeof MutationObserver==="function"){
-var obs=new MutationObserver(scheduleSend);
-var observeRoot=function(){if(document.documentElement)obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","style","class","hidden"]});};
-if(document.documentElement)observeRoot();else window.addEventListener("DOMContentLoaded",observeRoot);
-}
-}catch(_){}
-})();</script>`;
+export const HTML_PREVIEW_BRIDGE_SCRIPT = htmlPreviewBridgeScript();
 
 const BRIDGE_BYTES = Buffer.from(HTML_PREVIEW_BRIDGE_SCRIPT, "utf8");
 

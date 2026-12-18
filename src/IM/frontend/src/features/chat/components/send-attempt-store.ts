@@ -1,6 +1,6 @@
 import { desktopScopedKey } from "../../../desktop/desktop-context";
 import { randomUuid } from "../../../random-uuid";
-import type { Attachment, ReplyReference } from '../chat-types';
+import type { Attachment, MessageSticker, ReplyReference } from '../chat-types';
 import type { ComposerSnapshot } from './composer-draft-store';
 import { openChatDatabase } from '../chat-local-db';
 
@@ -8,8 +8,10 @@ import { openChatDatabase } from '../chat-local-db';
  * the background with the message, so a retry must resend exactly this payload. */
 export interface SendAttemptPayload {
   replyToMessageId?: string;
+  replyQuotedText?: string;
   threadRootMessageId?: string;
   text: string;
+  sticker?: MessageSticker;
   attachments: Attachment[];
 }
 
@@ -208,8 +210,10 @@ export async function prepareSendAttempt(
       const existing = !options?.key && draft.revision
         ? previous.find(item => item.retryable && item.draft.revision === draft.revision
           && item.replyToMessageId === payload.replyToMessageId
+          && (item.replyQuotedText ?? "") === (payload.replyQuotedText ?? "")
           && item.threadRootMessageId === payload.threadRootMessageId
           && item.text === payload.text
+          && JSON.stringify(item.sticker ?? null) === JSON.stringify(payload.sticker ?? null)
           && JSON.stringify(item.attachments) === JSON.stringify(payload.attachments))
         : undefined;
       if (existing) { result(existing); return; }

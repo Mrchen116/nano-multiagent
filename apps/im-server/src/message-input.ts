@@ -1,5 +1,5 @@
 import { chatHttp, type ChatBody } from '@nano/product-contracts/im-chat-http';
-import { chatAttachments, chatTaskCards, type ChatAttachment, type TaskCardRef } from '@nano/product-contracts';
+import { chatAttachments, chatTaskCards, messageStickerSchema, type ChatAttachment, type MessageSticker, type TaskCardRef } from '@nano/product-contracts';
 import { fail } from './context.js';
 import type { MessageMetadata } from './message-records.js';
 
@@ -7,10 +7,13 @@ export const MAX_MESSAGE_ATTACHMENTS = 5;
 
 export type SendPrincipal = {kind?:'user';id:string;username:string} | {kind:'gateway';node_id:string;owner_id:string;node_epoch:number};
 type WebMessage = ChatBody<'createMessage'>;
-const commonMessageFields = chatHttp.createMessage.body.pick({content:true,reply_to_message_id:true,thread_root_message_id:true}).partial();
+const commonMessageFields = chatHttp.createMessage.body.pick({
+  content:true,reply_to_message_id:true,reply_quoted_text:true,attachment_annotation:true,attachment_annotations:true,thread_root_message_id:true,
+}).partial();
 
-export interface MessageInput extends Partial<Pick<WebMessage,'content'|'reply_to_message_id'|'thread_root_message_id'>> {
+export interface MessageInput extends Partial<Pick<WebMessage,'content'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'attachment_annotations'|'thread_root_message_id'>> {
   in_thread_of?:string;
+  sticker?:MessageSticker|null;
   attachments?:ChatAttachment[]|null;
   task_cards?:TaskCardRef[]|null;
   sender?:{id?:string;type?:string};
@@ -37,6 +40,7 @@ export function messageInput(value:unknown):MessageInput {
   if(row.lifecycle_revision!=null&&(typeof row.lifecycle_revision!=='number'||!Number.isFinite(row.lifecycle_revision)))fail(422,'invalid lifecycle_revision');
   if(row.suppress_relay!==undefined&&typeof row.suppress_relay!=='boolean')fail(422,'invalid suppress_relay');
   if(row.attachments!=null)try{chatAttachments(row.attachments);}catch(error){fail(422,(error as Error).message);}
+  if(row.sticker!==undefined&&row.sticker!==null){const parsed=messageStickerSchema.safeParse(row.sticker);if(!parsed.success)fail(422,'invalid sticker');}
   if(row.task_cards!=null)try{chatTaskCards(row.task_cards);}catch(error){fail(422,(error as Error).message);}
   if(row.sender!==undefined){const sender=object(row.sender);for(const key of ['id','type'])if(sender[key]!==undefined&&typeof sender[key]!=='string')fail(422,`invalid sender ${key}`);}
   if(row.interaction_reply!==undefined)object(row.interaction_reply);

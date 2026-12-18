@@ -59,6 +59,7 @@ const PERSONAL_ONLY_HOST_TOOLS = [
   'personal_sources',
   'agent_creation',
   'agent_management',
+  'node_management',
 ] as const;
 
 const SINGLE_THREAD_CLI_HOST_TOOLS = [

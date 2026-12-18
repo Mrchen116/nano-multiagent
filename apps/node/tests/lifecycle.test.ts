@@ -462,3 +462,142 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
     await rm(home, { recursive: true, force: true });
   }
 }, 40000);
+
+it("authenticates through a Basic-auth HTTP CONNECT proxy with special-character credentials and redacts crash logs", async () => {
+  const home = await mkdtemp(join(tmpdir(), "nano-auth-proxy-"));
+  const key = join(home, "key.pem");
+  const cert = join(home, "cert.pem");
+  let origin: ReturnType<typeof createHttpsServer> | undefined;
+  let proxy: ReturnType<typeof createHttpServer> | undefined;
+  const sockets = new Set<import("node:stream").Duplex>();
+  const observedDecodedAuth: string[] = [];
+  let rejectedUnauthed = 0;
+  const expectedUser = "w00123";
+  const expectedPass = "P@ss:123#%20\\ ";
+  const expectedBasic = `Basic ${Buffer.from(`${expectedUser}:${expectedPass}`).toString("base64")}`;
+
+  try {
+    await exec("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+      "-subj", "/CN=auth-proxy-only.invalid", "-addext", "subjectAltName=DNS:auth-proxy-only.invalid,IP:127.0.0.1",
+      "-keyout", key, "-out", cert,
+    ]);
+    origin = createHttpsServer({ key: await readFile(key), cert: await readFile(cert) }, (request, response) =>
+      response.end(request.url),
+    );
+    await new Promise<void>(resolve => origin!.listen(0, "127.0.0.1", resolve));
+    const originPort = (origin.address() as import("node:net").AddressInfo).port;
+
+    proxy = createHttpServer();
+    proxy.on("connect", (request, downstream, head) => {
+      const auth = String(request.headers["proxy-authorization"] ?? "");
+      if (auth !== expectedBasic) {
+        rejectedUnauthed += 1;
+        downstream.write("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"corp\"\r\n\r\n");
+        downstream.destroy();
+        return;
+      }
+      observedDecodedAuth.push(Buffer.from(auth.slice(6), "base64").toString("utf8"));
+      const upstream = connect(originPort, "127.0.0.1", () => {
+        downstream.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length) upstream.write(head);
+        downstream.pipe(upstream);
+        upstream.pipe(downstream);
+      });
+      sockets.add(downstream);
+      sockets.add(upstream);
+      downstream.on("error", () => upstream.destroy());
+      upstream.on("error", () => downstream.destroy());
+    });
+    await new Promise<void>(resolve => proxy!.listen(0, "127.0.0.1", resolve));
+    const proxyPort = (proxy.address() as import("node:net").AddressInfo).port;
+
+    const environment = { ...process.env, NODE_EXTRA_CA_CERTS: cert };
+    for (const name of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY"]) {
+      delete environment[name];
+    }
+
+    const program = `
+      import https from 'node:https';
+      import { promisify } from 'node:util';
+      import { execFile } from 'node:child_process';
+      import { mergeDesktopEnvironment } from ${JSON.stringify(pathToFileURL(resolve("packages/product-contracts/lib/desktop-local.js")).href)};
+      import { applyGatewayEnvironment } from ${JSON.stringify(pathToFileURL(resolve("apps/node/lib/lifecycle.js")).href)};
+      const target = 'https://auth-proxy-only.invalid:${originPort}';
+      const get = url => new Promise((resolve, reject) => {
+        const req = https.get(url, res => {
+          let body = '';
+          res.on('data', d => body += d);
+          res.on('end', () => resolve(body));
+        });
+        req.on('error', reject);
+      });
+      // First verify unauthenticated proxy request is rejected with 407.
+      applyGatewayEnvironment({ gateway: { environment: mergeDesktopEnvironment(undefined, {
+        enabled: true, url: 'http://127.0.0.1:${proxyPort}', no_proxy: '127.0.0.1',
+      }, []) } });
+      let unauthedFailed = false;
+      try { await fetch(target + '/no-auth'); } catch { unauthedFailed = true; }
+      // Now apply authenticated proxy with special characters.
+      const env = mergeDesktopEnvironment(undefined, {
+        enabled: true,
+        url: 'http://127.0.0.1:${proxyPort}',
+        no_proxy: '127.0.0.1',
+        username: ${JSON.stringify(expectedUser)},
+        password: ${JSON.stringify(expectedPass)},
+      }, []);
+      applyGatewayEnvironment({ gateway: { environment: env } });
+      const httpResp = await get(target + '/https');
+      const fetchResp = await (await fetch(target + '/fetch')).text();
+      const toolResp = (await promisify(execFile)(
+        process.execPath,
+        ['--input-type=module', '-e', \`console.log(await (await fetch('\${target}/tool')).text())\`],
+        { env: process.env },
+      )).stdout.trim();
+      console.log(JSON.stringify({ unauthedFailed, httpResp, fetchResp, toolResp }));
+    `;
+    const result = await exec(process.execPath, ["--input-type=module", "-e", program], { env: environment, timeout: 20000 });
+    expect(JSON.parse(result.stdout)).toEqual({
+      unauthedFailed: true,
+      httpResp: "/https",
+      fetchResp: "/fetch",
+      toolResp: "/tool",
+    });
+    expect(rejectedUnauthed).toBeGreaterThanOrEqual(1);
+    expect(observedDecodedAuth.length).toBeGreaterThanOrEqual(3);
+    expect(observedDecodedAuth.every(v => v === `${expectedUser}:${expectedPass}`)).toBe(true);
+
+    // Also verify startup crash error extraction redacts proxy URL credentials from gateway.log.
+    const crashConfig = join(home, "crash-config.yaml");
+    const crashPreload = join(home, "crash-preload.cjs");
+    await writeFile(
+      crashPreload,
+      `console.error('Error: cannot connect via http://w00123:CrashLeakSecret@proxyhk.huawei.com:8080'); process.exit(1);`,
+    );
+    await writeFile(
+      crashConfig,
+      JSON.stringify({
+        node: { node_id: "crash-auth-node", user_id: "owner" },
+        im_service: { url: "http://127.0.0.1:9", token: "device-test" },
+        agents: [],
+        gateway: {
+          autostart: false,
+          startup_timeout_seconds: 10,
+          environment: { NODE_OPTIONS: `--require ${crashPreload}` },
+        },
+        llm: { default_model: "", providers: [] },
+      }),
+    );
+    const crashErr = await exec(
+      process.execPath,
+      [resolve("apps/node/lib/cli.js"), "start", "--config", crashConfig],
+      { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: home }, timeout: 15000 },
+    ).catch(e => e);
+    expect(String(crashErr.stderr || crashErr.message)).toContain("http://w00123:[redacted]@proxyhk.huawei.com:8080");
+    expect(String(crashErr.stderr || crashErr.message)).not.toContain("CrashLeakSecret");
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await Promise.all([origin, proxy].filter(Boolean).map(server => new Promise<void>(resolve => server!.close(() => resolve()))));
+    await rm(home, { recursive: true, force: true });
+  }
+}, 30000);

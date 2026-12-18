@@ -9,6 +9,7 @@ import {
   type UnavailableRecipient,
 } from '@nano/product-contracts';
 import { all, now, one, type Row } from './context.js';
+import { isReservedUsername } from './identity.js';
 
 export interface AgentHealthRecord {
   agent_id: string;
@@ -128,12 +129,13 @@ export function upsertAgentHealth(
   };
 }
 
-/** Check whether a viewer user owns the given Agent by comparing owner_id (supporting owner_id !== user.id). */
+/** Runtime identities share owner_id with their human, but cannot inspect or retry failures. */
 export function isViewerAgentOwner(db: DatabaseSync, viewerUserId: string | undefined, agentId: string | undefined): boolean {
   if (!viewerUserId || !agentId) return false;
-  const viewer = one(db, 'SELECT owner_id FROM users WHERE id=?', viewerUserId);
+  const viewer = one(db, 'SELECT owner_id, username FROM users WHERE id=?', viewerUserId);
+  if (!viewer || isReservedUsername(viewer.username)) return false;
   const agent = one(db, 'SELECT owner_id FROM agent_profiles WHERE agent_id=?', agentId);
-  return Boolean(viewer && agent && viewer.owner_id === agent.owner_id);
+  return Boolean(agent && viewer.owner_id === agent.owner_id);
 }
 
 /** Project Agent runtime health for a specific viewer; strips technical owner fields for non-owners. */
@@ -311,4 +313,119 @@ export function resolveRecipientDeliveryStatus(
 /** Type guard for persisted agent_processing_failed system_notice objects. */
 export function isAgentProcessingFailedNotice(notice: unknown): notice is AgentProcessingFailedNotice {
   return Boolean(notice && typeof notice === 'object' && (notice as { kind?: unknown }).kind === 'agent_processing_failed');
+}
+
+function parseNoticeKind(raw: unknown): string | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw) as { kind?: unknown };
+      return typeof parsed?.kind === 'string' ? parsed.kind : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'object' && typeof (raw as { kind?: unknown }).kind === 'string') {
+    return (raw as { kind: string }).kind;
+  }
+  return null;
+}
+
+/** Decide whether a failed global-Agent relay was explicitly addressed to the Agent.
+ *
+ * Silences passive group relays, PA observer relays, context-only relays, and
+ * failure-bounce relays themselves so shared outages never trigger cascading notices.
+ *
+ * Args:
+ *   payload: Parsed `relay_tasks.payload_json` object.
+ *   sourceMsg: Optional persisted source row from `messages`.
+ *
+ * Returns:
+ *   True when the relay represents an explicitly addressed message eligible for a failure notice.
+ */
+export function isRelayAddressedToAgent(
+  payload: Record<string, unknown>,
+  sourceMsg?: {
+    sender_type?: unknown;
+    thread_root_id?: unknown;
+    system_notice_json?: unknown;
+    system_notice?: unknown;
+  } | null,
+): boolean {
+  const meta = (payload.metadata && typeof payload.metadata === 'object'
+    ? payload.metadata
+    : {}) as Record<string, unknown>;
+  if (meta.delivery === 'observer' || meta.context_only === true || meta.failure_bounce === true) {
+    return false;
+  }
+  const payloadMessage = (payload.message && typeof payload.message === 'object'
+    ? payload.message
+    : {}) as Record<string, unknown>;
+  const sourceNoticeKind = parseNoticeKind(sourceMsg?.system_notice ?? sourceMsg?.system_notice_json);
+  const payloadNoticeKind = parseNoticeKind(payloadMessage.system_notice);
+  if (
+    (sourceMsg?.sender_type === 'system' && sourceNoticeKind === 'agent_processing_failed')
+    || payloadNoticeKind === 'agent_processing_failed'
+  ) {
+    return false;
+  }
+  if (typeof meta.addressed_to_agent === 'boolean') {
+    return meta.addressed_to_agent;
+  }
+  // Legacy fallback for pre-bugfix-1014 relay rows lacking an explicit addressed_to_agent flag.
+  const agentId = typeof payload.agent_id === 'string' ? payload.agent_id : null;
+  const mentionedIncludesAgent = Boolean(
+    agentId
+    && Array.isArray(meta.mentioned_agent_ids)
+    && meta.mentioned_agent_ids.includes(agentId),
+  );
+  const replyToObj = (payloadMessage.reply_to && typeof payloadMessage.reply_to === 'object'
+    ? payloadMessage.reply_to
+    : null) as { sender?: { type?: unknown; id?: unknown } } | null;
+  const replyToAgentId = typeof meta.reply_to_agent_id === 'string'
+    ? meta.reply_to_agent_id
+    : (replyToObj?.sender?.type === 'agent' && typeof replyToObj.sender.id === 'string'
+      ? replyToObj.sender.id
+      : null);
+  const interactionReply = (payloadMessage.interaction_reply && typeof payloadMessage.interaction_reply === 'object'
+    ? payloadMessage.interaction_reply
+    : null) as { agent_id?: unknown } | null;
+  const interactionReplyAgentId = typeof interactionReply?.agent_id === 'string' ? interactionReply.agent_id : null;
+  const systemNoticeKind = sourceNoticeKind ?? payloadNoticeKind;
+  const hasThreadRoot = Boolean(
+    sourceMsg?.thread_root_id ?? payloadMessage.thread_root_message_id ?? meta.thread_root_message_id,
+  );
+  return meta.conversation_type === 'direct'
+    || mentionedIncludesAgent
+    || Boolean(agentId && replyToAgentId === agentId)
+    || Boolean(agentId && interactionReplyAgentId === agentId)
+    || (hasThreadRoot && systemNoticeKind !== 'task_graph' && systemNoticeKind !== 'agent_processing_failed');
+}
+
+/** Determine whether an incoming same-turn failure source should replace the current notice anchor.
+ *
+ * Strictly prefers human (`sender_type === 'user'`) sources over Agent/system sources
+ * within the same turn, and breaks ties by `(created_at, rowid)` ascending recency.
+ *
+ * Args:
+ *   existingSource: Currently anchored source message row.
+ *   incomingSource: Newly settled source message row from the same failed turn.
+ *
+ * Returns:
+ *   True when the notice anchor should advance to `incomingSource`.
+ */
+export function shouldAdvanceCoalescedAnchor(
+  existingSource: { sender_type?: unknown; created_at?: unknown; rowid?: unknown } | null | undefined,
+  incomingSource: { sender_type?: unknown; created_at?: unknown; rowid?: unknown } | null | undefined,
+): boolean {
+  if (!incomingSource) return false;
+  if (!existingSource) return true;
+  const existingIsHuman = existingSource.sender_type === 'user';
+  const incomingIsHuman = incomingSource.sender_type === 'user';
+  if (existingIsHuman && !incomingIsHuman) return false;
+  if (!existingIsHuman && incomingIsHuman) return true;
+  const existingAt = String(existingSource.created_at ?? '');
+  const incomingAt = String(incomingSource.created_at ?? '');
+  if (incomingAt !== existingAt) return incomingAt > existingAt;
+  return Number(incomingSource.rowid ?? 0) > Number(existingSource.rowid ?? 0);
 }

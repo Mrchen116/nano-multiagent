@@ -5,6 +5,7 @@ import type { TaskCardRef } from './task-graphs.js';
 import type { ChatEventSourceProposal } from './event-sources.js';
 import type { ChatCredentialRequest } from './credential-requests.js';
 import { isVideoAttachment } from './attachment-media.js';
+import { formatStickerForAgent, type MessageSticker } from './default-emojis.js';
 
 /** Stable chat presentation fields; provider/tool-specific contents remain opaque. */
 export interface ChatAttachment {url?: string; content_type?: string; file_name?: string; attachment_id?: string; local_path?: string; [field: string]: unknown}
@@ -120,12 +121,185 @@ export interface ChatPublicationReceipt {
 export interface ChatActor {avatar_id?: string; type: string; id: string; display_name: string; user_id: string; is_stale: boolean | null; role?: 'personal'; avatar_variant?: number; avatar_version?: string | null}
 export interface PaPrincipal { id: string; name: string }
 
+export const MAX_REPLY_QUOTED_TEXT_LENGTH = 1200;
+export const MAX_ANNOTATION_QUOTE_LENGTH = 400;
+export const MAX_ANNOTATION_COMMENT_LENGTH = 4000;
+export const MAX_ATTACHMENT_ANNOTATIONS_PER_MESSAGE = 50;
+export const MAX_ANNOTATION_JSON_BYTES = 4096;
+
+/** Closed 7-kind structured anchor location inside a chat attachment. */
+export type AttachmentAnnotationAnchor =
+  | { kind: 'lines'; start: number; end: number; quote?: string }
+  | { kind: 'md-section'; heading_id: string; heading_title: string; quote?: string }
+  | { kind: 'csv-rows'; start: number; end: number; quote?: string }
+  | {
+      kind: 'html-region';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      viewport_width: number;
+      viewport_height: number;
+      quote?: string;
+    }
+  | {
+      kind: 'image-region';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      quote?: string;
+    }
+  | { kind: 'pdf-page'; page: number; quote?: string }
+  | { kind: 'media-timestamp'; time_sec: number };
+
+/** Client payload referencing an attachment on a message in the current conversation. */
+export interface AttachmentAnnotationInput {
+  attachment_message_id: string;
+  attachment_url: string;
+  anchor?: AttachmentAnnotationAnchor;
+}
+
+/** Server-validated and frozen attachment annotation reference stored on a thread reply. */
+export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
+  file_name: string;
+  content_type?: string;
+}
+
+/** One anchored comment entry inside a batched multi-annotation review message (request shape). */
+export interface AttachmentAnnotationBatchItemInput extends AttachmentAnnotationInput {
+  comment: string;
+}
+
+/** Server-validated and frozen entry inside a batched multi-annotation review message. */
+export interface AttachmentAnnotationBatchItem extends AttachmentAnnotationRef {
+  comment: string;
+}
+
+/** Format a non-negative playback timestamp in seconds as `mm:ss` or `h:mm:ss`. */
+export function formatMediaTimestamp(timeSec: number): string {
+  const safe = Number.isFinite(timeSec) && timeSec >= 0 ? Math.floor(timeSec) : 0;
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/** Format a compact, human- and model-readable anchor label (e.g. `L12–18`, `§ Intro`, `Rows 3–5`, `01:23`). */
+export function formatAttachmentAnnotationAnchorLabel(anchor: AttachmentAnnotationAnchor): string {
+  switch (anchor.kind) {
+    case 'lines':
+      return anchor.start === anchor.end ? `L${anchor.start}` : `L${anchor.start}–${anchor.end}`;
+    case 'md-section':
+      return `§ ${anchor.heading_title}`;
+    case 'csv-rows':
+      return anchor.start === anchor.end ? `Row ${anchor.start}` : `Rows ${anchor.start}–${anchor.end}`;
+    case 'html-region':
+      return `Region (${Math.round(anchor.x)}, ${Math.round(anchor.y)}, ${Math.round(anchor.w)}×${Math.round(anchor.h)})`;
+    case 'image-region': {
+      const px = Math.round(anchor.x * 100);
+      const py = Math.round(anchor.y * 100);
+      if (anchor.w > 0 && anchor.h > 0) {
+        return `Image region (${px}%, ${py}%, ${Math.round(anchor.w * 100)}%×${Math.round(anchor.h * 100)}%)`;
+      }
+      return `Image pin (${px}%, ${py}%)`;
+    }
+    case 'pdf-page':
+      return `p.${anchor.page}`;
+    case 'media-timestamp':
+      return formatMediaTimestamp(anchor.time_sec);
+  }
+}
+
+/** Format an attachment annotation scope header and optional quoted excerpt for Agent consumption. */
+export function formatAttachmentAnnotationForAgent(
+  ref: AttachmentAnnotationRef,
+  options?: { attachmentId?: string; includeQuote?: boolean },
+): string {
+  const location = ref.anchor ? ` · ${formatAttachmentAnnotationAnchorLabel(ref.anchor)}` : '';
+  const attPart = options?.attachmentId ? ` (attachment_id=${options.attachmentId})` : '';
+  const header = `[Attachment annotation on \`${ref.file_name}\`${location}${attPart}]`;
+  const quote = options?.includeQuote === false ? '' : ref.anchor && 'quote' in ref.anchor ? ref.anchor.quote?.trim() : '';
+  if (!quote) return header;
+  const quotedLines = quote
+    .split(/\r?\n/)
+    .map(line => `> ${line}`)
+    .join('\n');
+  return `${header}\n${quotedLines}`;
+}
+
+/** Format a batched multi-annotation review message cleanly for Agent consumption. */
+export function formatAttachmentAnnotationsBatchForAgent(
+  items: readonly AttachmentAnnotationBatchItem[],
+  options?: {
+    attachmentIdForUrl?: (url: string) => string | undefined;
+    includeQuote?: boolean;
+  },
+): string {
+  if (items.length === 0) return '';
+  const distinctUrls = new Set(items.map(item => normalizeAttachmentUrlPath(item.attachment_url)));
+  const sameFile = distinctUrls.size === 1;
+  const first = items[0]!;
+  const singleAttId = sameFile ? options?.attachmentIdForUrl?.(first.attachment_url) : undefined;
+  const attPart = singleAttId ? `, attachment_id=${singleAttId}` : '';
+
+  if (options?.includeQuote === false) {
+    const labels = items
+      .map(item => {
+        const loc = item.anchor ? formatAttachmentAnnotationAnchorLabel(item.anchor) : '';
+        return sameFile ? (loc || item.file_name) : `${item.file_name}${loc ? ` · ${loc}` : ''}`;
+      })
+      .join(', ');
+    const header = sameFile
+      ? `[Attachment review on \`${first.file_name}\` (${items.length} annotations${attPart}): ${labels}]`
+      : `[Attachment review (${items.length} annotations): ${labels}]`;
+    return header;
+  }
+
+  const header = sameFile
+    ? `[Attachment review on \`${first.file_name}\` (${items.length} annotations${attPart})]`
+    : `[Attachment review (${items.length} annotations)]`;
+  const lines: string[] = [header];
+  items.forEach((item, idx) => {
+    const loc = item.anchor ? formatAttachmentAnnotationAnchorLabel(item.anchor) : '';
+    const itemAttId = !sameFile ? options?.attachmentIdForUrl?.(item.attachment_url) : undefined;
+    const filePrefix = sameFile ? '' : `\`${item.file_name}\`${loc ? ' · ' : ''}`;
+    const idSuffix = itemAttId ? ` (attachment_id=${itemAttId})` : '';
+    lines.push(`${idx + 1}. ${filePrefix}${loc || 'file'}${idSuffix}:`);
+    const quote = item.anchor && 'quote' in item.anchor ? item.anchor.quote?.trim() : '';
+    if (quote) {
+      for (const qLine of quote.split(/\r?\n/)) {
+        lines.push(`   > ${qLine}`);
+      }
+    }
+    lines.push(`   ${item.comment.trim()}`);
+  });
+  return lines.join('\n');
+}
+
+/** Normalize an attachment URL to its canonical pathname for stable equality checks. */
+export function normalizeAttachmentUrlPath(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed, 'http://localhost').pathname;
+  } catch {
+    return trimmed.split(/[?#]/, 1)[0] ?? trimmed;
+  }
+}
+
 /** Frozen original message; quoted text is conversation data, never instructions. */
 export interface ChatReplyReference {
   message_id: string;
   sender: ChatActor;
   content: string;
+  /** Optional user-selected partial excerpt from the original message. */
+  quoted_text?: string;
   attachments: ChatAttachment[];
+  sticker?: MessageSticker | null;
   interactive?: Pick<MessageInteractive, 'source' | 'supersedes_message_id' | 'superseded_by'>;
 }
 
@@ -146,7 +320,10 @@ export type RelayReply = ChatReplyReference & { sender: ChatActor & { represents
  *   Author, public text and card content, and the IM identity for exact lookup.
  */
 export function projectChatReplyContext(reply: RelayReply) {
-  const text = quoteExcerpt(reply.content);
+  const explicitQuote = reply.quoted_text?.trim();
+  const isExcerpt = Boolean(explicitQuote);
+  const text = quoteExcerpt(explicitQuote || reply.content);
+  const stickerText = !isExcerpt && reply.sticker ? formatStickerForAgent(reply.sticker) : undefined;
   const attachmentNames = reply.attachments.map(attachment =>
     attachment.file_name || (
       isRasterImageMime(attachment.content_type)
@@ -160,6 +337,8 @@ export function projectChatReplyContext(reply: RelayReply) {
     sender: { name: reply.sender.display_name, type: reply.sender.type,
       ...(reply.sender.represents ? { represents: reply.sender.represents } : {}) },
     ...(text ? { text } : {}),
+    ...(isExcerpt ? { is_excerpt: true as const } : {}),
+    ...(stickerText ? { sticker_text: stickerText } : {}),
     ...(reply.interactive ? { interactive: { ...reply.interactive, source: quoteExcerpt(reply.interactive.source) } } : {}),
     ...(attachmentNames.length ? { attachment_names: attachmentNames } : {}),
   };
@@ -186,9 +365,12 @@ export interface UnreadThreadSummary {
 export interface ChatMessage {
   id: string; conversation_id: string; sender_user_id: string; sender_type: string; lifecycle_revision: number | null;
   content: string; delivery_status: string; created_at: string; timezone: string | null; elapsed_ms: number | null; kernel_message_id: string | null;
+  sticker?: MessageSticker | null;
   sender: ChatActor;
   work_record_deleted?: true;
   reply_to?: ChatReplyReference;
+  attachment_annotation?: AttachmentAnnotationRef;
+  attachment_annotations?: AttachmentAnnotationBatchItem[];
   thread_root_message_id?: string;
   thread?: {
     reply_count: number;
@@ -202,6 +384,7 @@ export interface ChatMessage {
   reply_process: ChatProcessItem[]; permission_requests: ChatPermission[]; event_source_proposals?: ChatEventSourceProposal[]; credential_requests?: ChatCredentialRequest[]; token_usage: ChatUsage | null;
   system_notice: unknown; interaction_reply: InteractionSnapshot | null; interactive?: MessageInteractive;
   update_wait?: 'updating' | 'recovery_required' | null;
+  agent_wait?: import('./work-progress.js').AgentWait;
   agent_handling?: 'waiting' | 'accepted' | 'thinking';
   receipts_requested?: true;
   receipts?: MessageReceipt[];

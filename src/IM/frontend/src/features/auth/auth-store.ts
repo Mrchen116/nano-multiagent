@@ -5,20 +5,34 @@ import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat
 import { clearCachedProfile, peekCachedProfileUserId, saveCachedProfile } from "./cached-profile";
 
 const COMPOSER_DRAFT_STORAGE_PREFIX = "crewden:composer-drafts::";
+const ANNOTATION_DRAFT_STORAGE_PREFIX = "crewden:annotation-drafts:v2::";
+const LEGACY_ANNOTATION_DRAFT_KEY = "crewden:annotation-drafts:v1";
 
-/** Clear persisted composer draft keys directly to avoid coupling auth-store to chat composer modules. */
+/** Clear persisted composer and annotation draft keys directly to avoid coupling auth-store to chat modules. */
 function clearPersistedComposerDraftKeys(userId?: string): void {
   if (typeof window === "undefined") return;
+  const desktopPrefix = getDesktopStorageKey();
   for (const storage of [window.localStorage, window.sessionStorage]) {
     try {
       const toRemove: string[] = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (!key || !key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) continue;
-        // A failed login in another workspace shares this Desktop origin.
-        if (key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}lan://`) &&
-            !key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}${getDesktopStorageKey()}::`)) continue;
-        if (!userId || key.endsWith(`::${userId}`)) {
+        if (!key) continue;
+        if (key === LEGACY_ANNOTATION_DRAFT_KEY) {
+          toRemove.push(key);
+          continue;
+        }
+        if (key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) {
+          // A failed login in another workspace shares this Desktop origin.
+          if (key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}lan://`) &&
+              !key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}${desktopPrefix}::`)) continue;
+          if (!userId || key.endsWith(`::${userId}`)) {
+            toRemove.push(key);
+          }
+          continue;
+        }
+        const scopedAnnPrefix = desktopPrefix ? `${desktopPrefix}::${ANNOTATION_DRAFT_STORAGE_PREFIX}` : ANNOTATION_DRAFT_STORAGE_PREFIX;
+        if (key.startsWith(scopedAnnPrefix) && (!userId || key.endsWith(`::${userId}`))) {
           toRemove.push(key);
         }
       }

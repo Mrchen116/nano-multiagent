@@ -1,6 +1,6 @@
 # IM - Conversations and Messages Specification
 
-> 对齐: feat-999
+> 对齐: feat-1006
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -787,6 +787,7 @@ Agent 私聊的投递回执不授予成员资格。原聊天允许实际成员�
 #### Scenario: 目标不可写或已有草稿
 - **WHEN** 用户采用时目标不可写、失效，或已有不同未发送内容
 - **THEN** 无权限时保留编辑并说明原因；已有草稿时可取消或明确替换，不能静默覆盖或混合旧附件；替换后仍未发送。
+- **AND** Web 和共享前端的桌面端使用应用内确认，关闭或取消保留草稿及附件。确认期间目标内容、账号或权限改变时不得覆盖新内容。
 
 #### Scenario: 与明确请求区分
 - **WHEN** 用户点击 SendToChat 等明确提交请求的动作
@@ -996,3 +997,39 @@ IM 服务端与客户端在 `/im/ws/user` 上执行游标恢复与事件投递�
 - **GIVEN** 非外部 1v1 单聊内一条话题收到新回复
 - **WHEN** 服务端生成该事件的 `notification_hint`
 - **THEN** `notification_hint` 包含 `thread_root_message_id` 且 `target_route` 为 `/chat/<conversation_id>?thread=<thread_root_message_id>`
+
+### Requirement: 等待提示绑定当前私聊请求
+
+#### Scenario: 处理时间变长
+- **WHEN** 已确认读到本条消息的主执行仍在处理，长时间没有新进展，或明确报告正在恢复
+- **THEN** 发送者的原处理行提供简短说明。无 Work 权限的发送者在当前私聊也能按实际进展进入和退出久等，普通进展重新计算阈值。只有本条消息的有权查看者可从提示进入对应工作记录，不附带工具内容、模型明细和其他聊天信息。
+- **AND** 不因别的会话工作而改变本条提示。不再关联、失去可见性、收到对应回复、失败或结束时清除过期状态，不回退到旧消息。
+
+### Requirement: 内置默认贴纸消息仅限真人发送并同步支持引用、话题、fork、预览与搜索
+
+IM SHALL 支持来自内置官方默认贴纸目录的结构化贴纸消息（`sticker: { pack_id, sticker_id }`）。贴纸消息仅限真人用户身份在可写会话或话题中发送；Gateway 或 Agent 身份提交贴纸消息 MUST 被明确拒绝（403），未知贴纸或夹带正文/附件/卡片的非法贴纸请求 MUST 返回 422，相同幂等键提交不同贴纸 MUST 触发 409 冲突。已持久化的贴纸消息在历史分页（含摘要视图）、实时流、话题回复与摘要、引用回复、会话 fork、消息引用预览卡片与会话列表预览（含 `last_message_sticker` 与可读预览兜底，以及撤回 Agent 临时气泡后不清空前序贴纸预览）中保持完整；桌面已读历史复核对纯贴纸消息投影可读贴纸文本而不跳过条目；全文检索与字面回退检索均可按贴纸中英文名称或关键词命中并返回可读片段。
+
+#### Scenario: 真人发送合法官方贴纸并完整同步历史、引用、话题、预览与搜索
+- **GIVEN** 真人用户是可写单聊或群聊的成员
+- **WHEN** 用户在主时间线或群话题发送一枚官方目录中的默认贴纸（可携带 `reply_to_message_id`）
+- **THEN** IM 持久化该贴纸消息并实时推送给有权限的会话成员，历史读取（含摘要视图）、话题读取与摘要、fork 与消息引用预览卡片均保留 `sticker` 信息，桌面已读历史复核保留可读贴纸文本
+- **AND** 会话列表返回 `last_message_sticker` 与可读预览兜底（即使随后有 Agent 静默撤回临时气泡也不清空），全文检索与单字回退检索均可命中该贴纸消息并返回非空可读片段
+
+#### Scenario: 非真人发送贴纸、非法负载或幂等冲突被拒绝
+- **WHEN** Gateway 或 Agent 身份向消息接口提交 `sticker` 字段，或任意调用方提交不在内置目录中的 `sticker`、同时携带正文/附件的贴纸请求，或以同一 `Idempotency-Key` 提交另一枚不同贴纸
+- **THEN** 非真人贴纸提交返回 403 且不入库；非法目录 ID 或混合负载返回 422 且不入库；同幂等键不同贴纸返回 409
+
+### Requirement: 聊天附件支持复用原消息话题的七类结构化锚点批注、原子批量提交与消息局部摘录引用
+
+IM 消息协议与中心存储 SHALL 同时支持可选局部引用摘录 `reply_quoted_text`（冻结写入 `reply_to.quoted_text` 并纳入幂等指纹与 `forkConversation` 保留）与针对非外部原生会话 IM 附件的结构化锚点批注（单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`，复用 `attachment_annotation_json` 存储且零表结构迁移）；批注严格复用原附件所在宿主消息的话题（首次批注主消息附件自动创建以该主消息为根的话题，批注话题回复内附件则复用同一宿主话题，严禁创建嵌套话题），并按宿主消息作者身份在既有协作范围内自动寻址与恢复关注。
+
+#### Scenario: 局部引用摘录持久化、防孤立与幂等冲突校验
+- **GIVEN** 成员在可写会话（主聊天或话题内）针对一条可回复消息选中部分片段发起引用回复
+- **WHEN** 客户端携带 `reply_to_message_id` 与 `reply_quoted_text`（上限 1200 字）提交消息，或误携带孤立 `reply_quoted_text`、与 `interaction_reply` 混用、或复用同一 `Idempotency-Key` 但更换摘录内容
+- **THEN** 合法请求将摘录冻结写入 `reply_to.quoted_text` 并随历史摘要与 `forkConversation` 原样保留；孤立 `reply_quoted_text` 与 `interaction_reply` 混用返回 `422`；同 `Idempotency-Key` 变更摘录返回 `409`
+
+#### Scenario: 七类封闭锚点校验、原子批量提交、按附件过滤查询、外部影子会话拒写与宿主作者自动寻址
+- **GIVEN** 成员在非外部原生会话中对一条含附件消息发起单条 `attachment_annotation` 或原子多条 `attachment_annotations[]`（1..50 项，每项 `comment` 1..4000 字且允许顶层 `content` 为空）批注（锚点类型为封闭集合 `lines`、`md-section`、`csv-rows`、`html-region`、`image-region`、`pdf-page`、`media-timestamp`，摘录上限 400 字、行/列号上限 `1,000,000` 且跨度 `<= 10,000`，`image-region` 归一化 `[0, 1]`，`pdf-page` 页码 `1..10,000`）
+- **WHEN** 服务端校验每项 `attachment_message_id` 与 `attachment_url` 确属同会话宿主消息且 `thread_root_message_id` 等于该宿主消息的话题根，或客户端调用 `GET /im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations?attachment_url=...`
+- **THEN** 服务端忽略客户端伪造元数据并权威派生 `file_name` / `content_type` 写入 `attachment_annotation_json`（对象表示单条，数组表示整批；纳入幂等指纹，且话题摘要与 `threadRelayMetadata` 在空 `content` 时自动回退至批量评论摘要），同时对外部影子会话、非宿主附件、越界锚点、错误话题根、空数组、同时携带单条与批量或与 `interaction_reply` 混用返回 `422`
+- **AND** 只读查询端点返回包含该 `(attachment_message_id, attachment_url)` 的单条与批量批注消息及 `thread_root_message_id`（不混入同话题普通聊天或其他附件批注）；若任一宿主消息作者为具备当前会话权限的 Agent，服务端将其纳入自动寻址与话题关注（含退订后重新唤醒，批量消息仅产生一次中继投递），严格遵守 `owner_only` / `project` 既有协作范围边界

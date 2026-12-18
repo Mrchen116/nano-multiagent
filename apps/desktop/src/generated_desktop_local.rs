@@ -263,7 +263,10 @@ fn admin_config_input(v: &Value) -> bool {
         && obj.get("proxy").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("password").is_none_or(|v| v.is_string())
+        && obj.get("clear_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("environment").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("key").is_some_and(|v| v.is_string())
@@ -275,7 +278,7 @@ fn admin_resolve_workspace_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("agent_id").is_some_and(|v| v.is_string())
         && obj.get("target_path").is_some_and(|v| v.is_string())
-        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("open" | "reveal"))))
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("open" | "reveal" | "read"))))
 }
 
 fn admin_import_solo_models_input(v: &Value) -> bool {
@@ -364,7 +367,9 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
@@ -653,7 +658,8 @@ fn admin_resolve_workspace_output(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
         && obj.get("resolved_path").is_some_and(|v| v.is_string())
-        && obj.get("is_directory").is_some_and(|v| v.is_boolean()))
+        && obj.get("is_directory").is_some_and(|v| v.is_boolean())
+        && obj.get("workspace_root").is_none_or(|v| v.is_string()))
 }
 
 fn admin_inspect_solo_assets_output(v: &Value) -> bool {

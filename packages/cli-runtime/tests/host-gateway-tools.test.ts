@@ -248,4 +248,47 @@ describe('Host tools/list', () => {
     expect(props('propose_event_source')).toHaveProperty('draft.required', ['source_type', 'display_name']);
     expect(props('external_credential')).toHaveProperty('fields.items.properties.secret.type', 'boolean');
   });
+
+  it('exposes node_management only to personal global roots and redacts acp_worker.env_updates values in onToolTrace', async () => {
+    const traces: any[] = [];
+    const pa = fixture({ personal: true, onToolTrace: ev => traces.push(ev) });
+    const nonPa = fixture({ personal: false });
+    const singleThread = fixture({ personal: true, mode: 'single_thread' });
+    expect(pa.tools.map(t => t.name)).toContain('node_management');
+    expect(nonPa.tools.map(t => t.name)).not.toContain('node_management');
+    expect(singleThread.tools.map(t => t.name)).not.toContain('node_management');
+
+    const nodeSchema = pa.tools.find(t => t.name === 'node_management')!;
+    expect(nodeSchema.description).not.toContain('freely');
+    const agentSchema = pa.tools.find(t => t.name === 'agent_management')!;
+    expect(agentSchema.description).not.toContain('freely');
+    expect((agentSchema.inputSchema.properties as any).action.enum).toEqual(
+      expect.arrayContaining(['set_enabled', 'reconnect']),
+    );
+
+    const outcome = await pa.call('node_management', {
+      action: 'upsert_acp_worker',
+      node_id: 'node-1',
+      source_message_id: 'msg_1',
+      runtime_id: 'acp:kimi',
+      acp_worker: {
+        display_name: 'Kimi',
+        command: 'kimi',
+        args: ['--acp'],
+        mode: 'agent',
+        env_updates: [
+          { key: 'KIMI_API_KEY', value: 'sk-cli-secret-999' },
+          { key: 'DEL_KEY', value: null },
+        ],
+      },
+    });
+    expect(outcome.isError).toBeUndefined();
+    const startTrace = traces.find(t => t.phase === 'start' && t.tool === 'node_management');
+    expect(startTrace).toBeDefined();
+    expect(JSON.stringify(startTrace)).not.toContain('sk-cli-secret-999');
+    expect(startTrace.args.acp_worker.env_updates).toEqual([
+      { key: 'KIMI_API_KEY', value: '[REDACTED]' },
+      { key: 'DEL_KEY', value: null },
+    ]);
+  });
 });

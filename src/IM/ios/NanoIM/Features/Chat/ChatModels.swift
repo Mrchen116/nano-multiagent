@@ -116,6 +116,7 @@ struct Conversation: Codable, Identifiable, Sendable, Hashable {
     var unread_thread_count: Int? = nil
     var last_message_preview: String?
     var last_message_sender_name: String?
+    var last_message_sticker: MessageSticker? = nil
     var last_message_card: ChatCardPreview?
     var last_message_system_notice: ChatPreviewNotice?
     var last_message_at: String?
@@ -297,10 +298,21 @@ struct ChatReply: Codable, Sendable, Equatable {
     let sender: ActorRef
     let content: String
     let attachments: [ChatAttachment]
+    var quoted_text: String? = nil
+    var sticker: MessageSticker? = nil
 
     func preview(participants: [ActorRef]) -> String {
+        let excerpt = quoted_text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !excerpt.isEmpty { return ChatText.display(String(excerpt.prefix(180)), participants: participants) }
+        if let sticker {
+            return DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+        }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { return ChatText.display(String(text.prefix(180)), participants: participants) }
+        if !text.isEmpty {
+            return DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(
+                ChatText.display(String(text.prefix(180)), participants: participants)
+            )
+        }
         let names = attachments.map { file in
             file.file_name ?? (
                 file.isRenderableRasterImage
@@ -322,6 +334,15 @@ struct ChatProcessCounts: Codable, Sendable {
     var total: Int { tool_count + thinking_count + background_return_count + reply_process_counts.values.reduce(0, +) }
 }
 
+struct ChatAttachmentAnnotationBatchItem: Codable, Sendable {
+    var attachment_message_id: String
+    var attachment_url: String
+    var file_name: String
+    var content_type: String?
+    var anchor: JSONValue?
+    var comment: String
+}
+
 struct ChatMessage: Codable, Sendable, Identifiable {
     var id: String
     var conversation_id: String
@@ -329,6 +350,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var sender_user_id: String
     var sender_type: String
     var content: String
+    var sticker: MessageSticker? = nil
     var attachments: [ChatAttachment]
     var delivery_status: String
     var created_at: String
@@ -338,6 +360,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var background_returns: [JSONValue]?
     var reply_process: [JSONValue]?
     var reply_to: ChatReply?
+    var attachment_annotations: [ChatAttachmentAnnotationBatchItem]?
     var work_record_deleted: Bool?
     var isSystemMessage: Bool { system_notice != nil || sender.type == "system" || sender_type == "system" }
 
@@ -350,7 +373,20 @@ struct ChatMessage: Codable, Sendable, Identifiable {
 
     var availableReply: ChatReply? {
         guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
-        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments)
+        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments, sticker: sticker)
+    }
+
+    func availableReply(quotedText: String?) -> ChatReply? {
+        guard let base = availableReply else { return nil }
+        let normalized = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !normalized.isEmpty else { return base }
+        return ChatReply(
+            message_id: base.message_id,
+            sender: base.sender,
+            content: base.content,
+            attachments: base.attachments,
+            quoted_text: String(normalized.prefix(1200))
+        )
     }
     var permission_requests: [ChatPermission]?
     var event_source_proposals: [ChatEventSourceProposal]?
@@ -363,6 +399,7 @@ struct ChatMessage: Codable, Sendable, Identifiable {
     var interaction_reply: JSONValue?
     var pa_agent_id: String?
     var agent_handling: String?
+    var agent_wait: ChatAgentWait?
     var receipts_requested: Bool?
     var receipts: [MessageReceipt]?
     var delegation: JSONValue?
@@ -482,6 +519,7 @@ struct ChatCommandSet: Codable, Sendable, Identifiable {
 struct PendingSend: Codable, Sendable {
     var key = UUID().uuidString
     let content: String
+    var sticker: MessageSticker? = nil
     /// Pre-computed single-pass wire content (preserving `@` inside task titles across deferred photo uploads).
     var wireContent: String? = nil
     var attachments: [ChatAttachment]
@@ -542,6 +580,7 @@ struct OptimisticMessage: Identifiable, Sendable {
             sender_user_id: selfUser.id,
             sender_type: "user",
             content: draft.content,
+            sticker: draft.sticker,
             attachments: draft.attachments,
             delivery_status: state.isFailed ? "failed" : "pending",
             created_at: draft.createdAt ?? ISO8601DateFormatter().string(from: startedAt),

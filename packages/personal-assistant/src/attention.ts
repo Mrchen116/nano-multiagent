@@ -34,7 +34,9 @@ export function chatDelivery(input: RelayInput, config: AgentConfiguration, owne
     ownerObserved,
     directToAgent: direct,
     addressedToAgent: addressedTopic || needsAttention(input, config),
-    addressedToOwner: !!config.personal && meta.addressed_to_owner === true,
+    // Coalesce only the owner-addressed wake. Keep the actual recipient in Inbox.
+    addressedToOwner: !!config.personal && meta.addressed_to_owner === true
+      && !(ownerObserved && meta.personal_owner_recently_active === true),
     contextOnly: !!meta.context_only && !addressedTopic,
   });
 }

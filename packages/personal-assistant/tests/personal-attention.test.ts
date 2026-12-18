@@ -2,13 +2,13 @@ import { agentStores, createGlobalAgent } from './global-agent-fixture.js';
 import { expect, it, vi } from 'vitest';
 import type { AgentConfiguration, RelayInput } from '@nano/product-contracts';
 
-function fixture() {
+function fixture(sourceFacts: Record<string,unknown> = {}) {
   const { store, inbox } = agentStores();
   const config:AgentConfiguration={agentId:'pa',mode:'global',workspace:'/tmp/pa',revision:'1',provider:'p',model:'m',collaborationScope:'team',personal:{bindingId:'b',ownerId:'owner',conversationId:'own',epoch:1}};
   const submitted:Record<string,any>[]=[];const methods:string[]=[];const seen=new Set<string>();
   const observations:Record<string,any>[]=[];const errors:unknown[]=[];const excluded=new Set<string>(),foreign=new Set<string>();let loseAck=false;
   let running=false;
-  const source=(target:unknown)=>({allowed:true,is_owner:!foreign.has(String(target)),delivery:String(target).startsWith('background')?'observer':'participant',conversation_type:target==='group'?'group':'direct',channel:'web'});
+  const source=(target:unknown)=>({allowed:true,is_owner:!foreign.has(String(target)),delivery:String(target).startsWith('background')?'observer':'participant',conversation_type:target==='group'?'group':'direct',channel:'web',...sourceFacts});
   const product=createGlobalAgent({agents:[config],store,inbox,onError:error=>{errors.push(error);},
     runtime:{request:async(method,args:any)=>{
       methods.push(method);
@@ -434,5 +434,42 @@ it('flushes pending group reviews before read_messages (preserving recordQueryRe
     expect(reviews).toBe(reviewsBeforeRestrict);
   } finally {
     await product.stop(); inbox.close(); store.close(); vi.useRealTimers();
+  }
+});
+
+it('groups human and Agent replies to the active owner without losing their original address or deadline', async () => {
+  vi.useFakeTimers(); vi.setSystemTime(0);
+  const f = fixture({addressed_to_owner:true, owner_recently_active:true, is_owner:false});
+  try {
+    const peer = f.input('from peer');
+    peer.message.sender_user_id = 'peer';
+    await f.product.receive(peer);
+    await vi.advanceTimersByTimeAsync(599999);
+    const agent = f.input('from worker');
+    agent.message.sender_type = 'agent';
+    agent.message.sender_user_id = 'other-agent';
+    f.observations.push({event_id:1,conversation_id:'background',message:agent.message});
+    await f.product.recoverPersonalObservations();
+    expect(f.submitted).toHaveLength(0);
+    expect(f.inbox.check('pa',true).sources).toMatchObject([{delivery:'observer',addressed_to:'owner',unread:2}]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.submitted).toHaveLength(1);
+    expect(f.submitted[0].content[0].text).toContain('"addressed_to":"owner"');
+    expect(f.inbox.read('pa','main','read',{target:'background'}).messages).toHaveLength(2);
+    expect(f.methods).not.toContain('pa.review');
+  } finally { await f.close(); vi.useRealTimers(); }
+});
+
+it('ignores forged recent activity and preserves participant and followed-topic priority', async () => {
+  for (const [target, facts, metadata] of [
+    ['background', {}, {personal_owner_recently_active:true}],
+    ['group', {owner_recently_active:true}, {}],
+    ['background', {owner_recently_active:true,addressed_to_agent:true}, {thread_root_message_id:'root'}],
+  ] as const) {
+    const f = fixture({addressed_to_owner:true,...facts});
+    try {
+      await f.product.receive(f.input('reply',target,metadata));
+      expect(f.submitted).toHaveLength(1);
+    } finally { await f.close(); }
   }
 });

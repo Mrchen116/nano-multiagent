@@ -246,3 +246,21 @@ it('recovers a failed catalog and verifies only the available external engine',a
  await waitFor(()=>expect(api.createPersonalAgent).toHaveBeenCalledTimes(1));
  expect(verifyRuntime).toHaveBeenCalledExactlyOnceWith('n1',expect.objectContaining({main_runtime:'codex'}));
 });
+
+it('only links the latest thinking message with an authorized wait target', async () => {
+ await setLanguage('zh');
+ const wait = {kind:'retrying' as const, since_ms:1000, server_ms:181000, reason:'timeout' as const, session_id:'s/1',turn_id:'t'};
+ const msg = {id:'m',sender_type:'user',sender_user_id:'me',agent_handling:'thinking',agent_wait:wait} as Message;
+ const show = (messages: Message[]) => mount(<PersonalAgentCollaboration agentId="a" status={directAgentStatus(messages,'me',false)}/>);
+ const first = show([msg]);
+ expect(screen.getByRole('status')).toHaveTextContent('模型响应超时，正在自动重试…');
+ expect(screen.getByRole('link',{name:'查看详情'})).toHaveAttribute('href','/settings/agents/a?view=work&wait_session=s%2F1&wait_turn=t');
+ first.unmount();
+ const second = show([{...msg,agent_wait:{kind:'quiet',since_ms:1000,server_ms:181000}}]);
+ expect(screen.getByRole('status')).toHaveTextContent('仍在处理，已等待 3 分钟');
+ expect(screen.queryByRole('link')).toBeNull();
+ second.unmount();
+ expect(directAgentStatus([msg], 'me', true)).toBe('accepted');
+ expect(directAgentStatus([msg,{...msg,id:'new',agent_handling:'accepted'}], 'me', false)).toBe('accepted');
+ expect(directAgentStatus([msg,{...msg,id:'new',agent_wait:undefined}], 'me', false)).toBe('thinking');
+});

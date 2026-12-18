@@ -67,7 +67,11 @@ IM JSON 操作在现有领域定义方法、路径、编码、输入与返回分
 
 **TypeScript 后端与精准 CI 分流**：行为测试与各自 package/app 放在 `tests/*.test.ts`，由根 `pnpm test` 运行（CI 拆为 6 分片并行执行）；native profile 测试使用真实锁定 DSH，跨进程控制在可重复 fixture 中验证。Web Vitest 保留在前端项目；原生 iOS 按其 Xcode gate 验证。
 
-CI 由 [`scripts/ci_change_scope.py`](../../scripts/ci_change_scope.py) 与 [CI 工作流](../../.github/workflows/ci.yml) 按变更影响面精准触发：`Change unit is archived`（PR）与轻量 `Documentation, parity and Python tooling` 永不跳过；非运行资产 `.md` 文档（如 `docs/**`、`evals/**/runs/*.md`、各包 `README.md`，严格排除随包 `assets/**`、测试与评测夹具）及白名单纯 Python/数据评测仅运行轻量 `tooling`；非跨包共享的 `evals/` TypeScript/夹具改动复用 `backend-checks` 内联执行 `pnpm exec vitest run evals/`；全仓静态契约（`backend-checks`）与 6 分片 `backend-tests`、Web（带 Playwright 浏览器缓存）、Desktop、iOS（带 SwiftPM 源码缓存）按真实跨包依赖解耦触发，公共契约/基础设施、未知路径及主干（`main` / `develop`）push 均无条件全量兜底。iOS 在 PR 阶段默认运行 `iOS test`（含真实 `im-server` contract-server），在主干 push 或 Xcode 工程、`Config/*.plist`、构建脚本及公共基础设施变更时并行运行 Release `iOS archive`。当前 iOS UI 测试覆盖仍以合同测试与模拟器校验为主，完整真实服务端体验需按需单独验收。
+CI 由 [`scripts/ci_change_scope.py`](../../scripts/ci_change_scope.py) 与 [CI 工作流](../../.github/workflows/ci.yml) 按变更影响面精准触发：`Change unit is archived`（PR）与轻量 `Documentation, parity and Python tooling` 永不跳过；非运行资产 `.md` 文档（如 `docs/**`、`evals/**/runs/*.md`、各包 `README.md`，严格排除随包 `assets/**`、测试与评测夹具）及白名单纯 Python/数据评测仅运行轻量 `tooling`；非跨包共享的 `evals/` TypeScript/夹具改动复用 `backend-checks` 内联执行 `pnpm exec vitest run evals/`；全仓静态契约（`backend-checks`）与 6 分片 `backend-tests`、Web（带 Playwright 浏览器缓存）、Desktop、iOS（带 SwiftPM 源码缓存）按真实跨包依赖解耦触发，未知路径和基础设施变更全量兜底。共享契约源码（product-contracts/src、contract-inventory 下的 TS）保留全部测试、原生旅程和 iOS Release archive。src/IM/ios/NanoIM 下应用源码和资源均触发 archive。PR 存在未分类路径或差异不可用时还会构建全部三项候选包。内置 nanoassistant-docs 的 references 下现有 Markdown 原地编辑保留原生契约检查，单独不触发安装包，新增、删除、改名仍打包。
+
+develop 在同一并发组串行验证，等待中的旧批次可由更新提交替代。用最近一次成功的同工作流 develop push 到当前提交的累计净差异分流，跨越每 10 个第一父提交的边界、基线缺失或不在第一父链、无法取得差异时全量。main 和 merge_group 始终全量。非 PR 没有候选包，因此由原生契约任务承担安装包任务中的平台检查。iOS test 保留真实 im-server，Xcode 工程、配置、构建脚本等发行输入并行运行 Release archive。当前 iOS UI 测试覆盖仍以合同测试与模拟器校验为主，完整真实服务端体验需按需单独验收。
+
+每日全量检查由 Mini 主账号的 [launchd 配置](../../scripts/mini_ios/io.nano.daily-ci.plist) 于当地 03:17（东京 04:17）调用 GitHub 的 `ci.yml`，固定 `develop`。与 push 分组独立，执行完整主干测试及 iOS Release archive，不触发 PR 候选包、Mini 接单或发布。默认分支为 main，单在 develop 添加 schedule 不会生效。安装到主账号 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载，依赖主账号登录、联网和 gh 授权。按 workflow_dispatch 事件检查当天的运行记录，缺失时用 `gh workflow run ci.yml --repo Mrchen116/nano-multiagent --ref develop` 补跑。
 
 **Python 工具与跨系统黑盒回归**：目录即分层，按“能暴露该失败原因的最低层”选：
 
@@ -145,3 +149,11 @@ TDD 过程里产生两种东西，去向不同：
 |---|---|---|---|---|
 | <当前应防的回归> | `<path::test>` / 无（附搜索范围） | keep / rewrite-merge / delete | <为何这样处置；若风险仍在，最低层保护在哪里> | <命令或证据> |
 ```
+
+### Mini iOS 测试
+
+仓库变量 `MINI_IOS_ENABLED=true` 仅为个人同仓 develop PR 开启接单。仅迁移 iOS 测试，其他来源、约 50 秒无人领取或机器资源触发保护时走原 GitHub 托管环境。领取后的测试失败或失联阻断 CI。查看 Actions 的 Mini iOS 作业判定测试结果，Mini dispatch 仅为调度通信。关闭变量、重新发起 CI 可回退。
+
+Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
+
+首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。主账号在安装目录的 bridge-ip 中设置本机 Bridge IPv4 地址。控制器领取前及执行中检查两项 /health，启动前异常或中途连续两次超时（单次 500 ms）或非 200 时回退。另设连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。

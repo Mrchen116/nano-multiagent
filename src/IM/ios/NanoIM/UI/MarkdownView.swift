@@ -14,13 +14,36 @@ enum TaskTagRoleAttribute: AttributedStringKey {
     static let name = "NanoTaskTagRole"
 }
 
-/// Read-only `UITextView` used strictly for Markdown paragraphs containing inline task tags,
-/// matching the native composer's SF Symbol `checklist` + muted `任务 · ` + prominent title + rounded pill
-/// while preserving native text selection and full-pill link tapping even under `.textSelection(.enabled)`.
+private struct MarkdownQuoteSelectionKey: EnvironmentKey {
+    static let defaultValue: ((String) -> Void)? = nil
+}
+
+private struct MarkdownOpenThreadKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var markdownQuoteSelection: ((String) -> Void)? {
+        get { self[MarkdownQuoteSelectionKey.self] }
+        set { self[MarkdownQuoteSelectionKey.self] = newValue }
+    }
+
+    var markdownOpenThread: (() -> Void)? {
+        get { self[MarkdownOpenThreadKey.self] }
+        set { self[MarkdownOpenThreadKey.self] = newValue }
+    }
+}
+
+/// Read-only `UITextView` used for Markdown paragraphs with inline task tags and/or native iOS
+/// partial-text selection quoting (`UIEditMenuInteraction`: `[ Quote | Copy | Thread | ... ]`),
+/// matching native iOS selection handles and full-pill link tapping.
 struct TaskTagMarkdownTextView: UIViewRepresentable {
     let attributed: AttributedString
     let baseUIFont: UIFont
+    var enableInlineEmojis: Bool = false
     let openURL: OpenURLAction
+    var onQuoteSelection: ((String) -> Void)? = nil
+    var onOpenThread: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> TaskTagUITextView {
         let view = TaskTagUITextView()
@@ -30,7 +53,7 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.clipsToBounds = false
         view.textContainer.lineFragmentPadding = 0
-        view.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        view.textContainerInset = .zero
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.required, for: .vertical)
         return view
@@ -38,7 +61,11 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
 
     func updateUIView(_ view: TaskTagUITextView, context: Context) {
         view.onOpenURL = { url in openURL(url) }
-        view.apply(attributed: attributed, baseFont: baseUIFont)
+        view.onQuoteSelection = onQuoteSelection
+        view.onOpenThread = onOpenThread
+        let hasTaskTag = attributed.runs.contains { $0[TaskTagRoleAttribute.self] != nil }
+        view.textContainerInset = hasTaskTag ? UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0) : .zero
+        view.apply(attributed: attributed, baseFont: baseUIFont, enableInlineEmojis: enableInlineEmojis)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: TaskTagUITextView, context: Context) -> CGSize? {
@@ -47,7 +74,7 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
         return CGSize(width: min(maxWidth, ceil(fitted.width)), height: ceil(fitted.height))
     }
 
-    final class TaskTagUITextView: UITextView {
+    final class TaskTagUITextView: UITextView, UITextViewDelegate {
         private final class TapGate: NSObject, UIGestureRecognizerDelegate {
             weak var textView: TaskTagUITextView?
 
@@ -64,10 +91,13 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
         }
 
         var onOpenURL: ((URL) -> Void)?
+        var onQuoteSelection: ((String) -> Void)?
+        var onOpenThread: (() -> Void)?
         private(set) var linkTargets: [LinkTarget] = []
         private var pillLayers: [CAShapeLayer] = []
         private var lastAttributed: AttributedString?
         private var lastBaseFont: UIFont?
+        private var lastEnableInlineEmojis: Bool = false
         private let tapGate = TapGate()
         private lazy var linkTapGesture: UITapGestureRecognizer = {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleLinkTap(_:)))
@@ -79,31 +109,88 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
 
         override init(frame: CGRect, textContainer: NSTextContainer?) {
             super.init(frame: frame, textContainer: textContainer)
+            delegate = self
             addGestureRecognizer(linkTapGesture)
             registerStyleRefresh()
         }
 
         required init?(coder: NSCoder) {
             super.init(coder: coder)
+            delegate = self
             addGestureRecognizer(linkTapGesture)
             registerStyleRefresh()
+        }
+
+        static func normalizedQuotedSelection(_ raw: String) -> String {
+            let cleaned = raw
+                .replacingOccurrences(of: "\u{FFFC}", with: "")
+                .replacingOccurrences(of: "\u{2003}", with: "")
+                .replacingOccurrences(of: "\u{2060}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty else { return "" }
+            return String(cleaned.prefix(1200))
+        }
+
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextIn range: NSRange,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard let onQuoteSelection,
+                  range.length > 0,
+                  let full = textView.attributedText?.string as NSString?,
+                  NSMaxRange(range) <= full.length
+            else { return nil }
+            let selected = Self.normalizedQuotedSelection(full.substring(with: range))
+            guard !selected.isEmpty else { return nil }
+
+            let quoteAction = UIAction(
+                title: L("引用", "Quote"),
+                image: UIImage(systemName: "quote.opening")
+            ) { [weak textView] _ in
+                onQuoteSelection(selected)
+                textView?.selectedTextRange = nil
+            }
+
+            if let onOpenThread {
+                var standardEditMenus: [UIMenuElement] = []
+                var otherMenus: [UIMenuElement] = []
+                for item in suggestedActions {
+                    if let menu = item as? UIMenu, menu.identifier == .standardEdit {
+                        standardEditMenus.append(menu)
+                    } else {
+                        otherMenus.append(item)
+                    }
+                }
+                let threadAction = UIAction(
+                    title: L("话题", "Thread"),
+                    image: UIImage(systemName: "bubble.left.and.bubble.right")
+                ) { [weak textView] _ in
+                    textView?.selectedTextRange = nil
+                    onOpenThread()
+                }
+                return UIMenu(children: [quoteAction] + standardEditMenus + [threadAction] + otherMenus)
+            }
+
+            return UIMenu(children: [quoteAction] + suggestedActions)
         }
 
         private func registerStyleRefresh() {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: TaskTagUITextView, _) in
                 guard let attributed = view.lastAttributed, let font = view.lastBaseFont else { return }
                 view.lastAttributed = nil
-                view.apply(attributed: attributed, baseFont: font)
+                view.apply(attributed: attributed, baseFont: font, enableInlineEmojis: view.lastEnableInlineEmojis)
             }
         }
 
-        func apply(attributed: AttributedString, baseFont: UIFont) {
-            if lastAttributed == attributed && lastBaseFont == baseFont {
+        func apply(attributed: AttributedString, baseFont: UIFont, enableInlineEmojis: Bool = false) {
+            if lastAttributed == attributed && lastBaseFont == baseFont && lastEnableInlineEmojis == enableInlineEmojis {
                 refreshPillLayers()
                 return
             }
             lastAttributed = attributed
             lastBaseFont = baseFont
+            lastEnableInlineEmojis = enableInlineEmojis
 
             let ink = UIColor(named: "Ink") ?? .label
             let accent = UIColor(named: "Accent") ?? .tintColor
@@ -167,7 +254,29 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
                 if run.backgroundColor != nil {
                     attrs[.backgroundColor] = UIColor.secondarySystemFill
                 }
-                result.append(NSAttributedString(string: text, attributes: attrs))
+                let isCode = run.inlinePresentationIntent?.contains(.code) == true
+                if enableInlineEmojis && linkURL == nil && !isCode && (text.contains("[") || text.contains(":")) {
+                    let segments = DefaultEmojiCatalog.shared.parseInlineEmojiSegments(text)
+                    let side: CGFloat = max(20, round(baseFont.pointSize * 1.24))
+                    let yOffset = round((baseFont.capHeight - side) / 2.0)
+                    for segment in segments {
+                        switch segment {
+                        case .text(let chunk):
+                            result.append(NSAttributedString(string: chunk, attributes: attrs))
+                        case .emoji(let raw, let emoji):
+                            if let image = UIImage(named: emoji.asset_name) {
+                                let attachment = NSTextAttachment()
+                                attachment.image = image
+                                attachment.bounds = CGRect(x: 0, y: yOffset, width: side, height: side)
+                                result.append(NSAttributedString(attachment: attachment))
+                            } else {
+                                result.append(NSAttributedString(string: raw, attributes: attrs))
+                            }
+                        }
+                    }
+                } else {
+                    result.append(NSAttributedString(string: text, attributes: attrs))
+                }
                 if let url = linkURL, result.length > start {
                     targets.append(LinkTarget(range: NSRange(location: start, length: result.length - start), url: url, isTaskTag: false))
                 }
@@ -272,15 +381,28 @@ struct MarkdownView: View, Equatable {
     let client: IMClient
     var baseFont: Font = .body
     var fillsWidth = true
+    var enablesNativeSelectionMenu = false
+    var enableInlineEmojis = false
     nonisolated static func == (lhs: MarkdownView, rhs: MarkdownView) -> Bool {
-        lhs.text == rhs.text && lhs.client === rhs.client && lhs.baseFont == rhs.baseFont && lhs.fillsWidth == rhs.fillsWidth
+        lhs.text == rhs.text
+            && lhs.client === rhs.client
+            && lhs.baseFont == rhs.baseFont
+            && lhs.fillsWidth == rhs.fillsWidth
+            && lhs.enablesNativeSelectionMenu == rhs.enablesNativeSelectionMenu
+            && lhs.enableInlineEmojis == rhs.enableInlineEmojis
     }
 
     var body: some View {
         let document = Document(parsing: text)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(document.children.enumerated()), id: \.offset) { _, child in
-                MarkdownBlockView(node: child, client: client, baseFont: baseFont)
+                MarkdownBlockView(
+                    node: child,
+                    client: client,
+                    baseFont: baseFont,
+                    enablesNativeSelectionMenu: enablesNativeSelectionMenu,
+                    enableInlineEmojis: enableInlineEmojis
+                )
             }
         }.frame(maxWidth: fillsWidth ? .infinity : nil, alignment: .leading).textSelection(.enabled)
     }
@@ -501,6 +623,10 @@ enum MarkdownContent {
 private struct MarkdownCodeBlockView: View {
     let language: String?
     let rawCode: String
+    var enablesNativeSelectionMenu = false
+    @Environment(\.openURL) private var openURL
+    @Environment(\.markdownQuoteSelection) private var markdownQuoteSelection
+    @Environment(\.markdownOpenThread) private var markdownOpenThread
     @State private var copied = false
 
     private var cleanCode: String { MarkdownContent.codeText(rawCode) }
@@ -522,10 +648,24 @@ private struct MarkdownCodeBlockView: View {
                 .buttonStyle(.crewdenChip)
             }
             ScrollView(.horizontal, showsIndicators: true) {
-                SwiftUI.Text(cleanCode)
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
+                if enablesNativeSelectionMenu, markdownQuoteSelection != nil {
+                    TaskTagMarkdownTextView(
+                        attributed: AttributedString(cleanCode),
+                        baseUIFont: UIFont.monospacedSystemFont(
+                            ofSize: UIFont.preferredFont(forTextStyle: .callout).pointSize,
+                            weight: .regular
+                        ),
+                        openURL: openURL,
+                        onQuoteSelection: markdownQuoteSelection,
+                        onOpenThread: markdownOpenThread
+                    )
                     .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    SwiftUI.Text(cleanCode)
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
         }
         .padding(10)
@@ -546,12 +686,16 @@ private struct MarkdownBlockView: View {
     let node: any Markup
     let client: IMClient
     let baseFont: Font
+    var enablesNativeSelectionMenu = false
+    var enableInlineEmojis: Bool = false
     @Environment(\.inAppLinkDirectory) private var inAppLinkDirectory
     @Environment(\.openURL) private var openURL
+    @Environment(\.markdownQuoteSelection) private var markdownQuoteSelection
+    @Environment(\.markdownOpenThread) private var markdownOpenThread
     var body: some View { block(node) }
     private func block(_ node: any Markup) -> AnyView {
         if let code = node as? CodeBlock {
-            return AnyView(MarkdownCodeBlockView(language: code.language, rawCode: code.code))
+            return AnyView(MarkdownCodeBlockView(language: code.language, rawCode: code.code, enablesNativeSelectionMenu: enablesNativeSelectionMenu))
         }
         if let heading = node as? Heading {
             let font: Font = heading.level <= 2 ? .title3.bold() : .headline
@@ -616,7 +760,8 @@ private struct MarkdownBlockView: View {
     @ViewBuilder
     private func renderTextPiece(_ attributed: AttributedString, font: Font, uiFont: UIFont) -> some View {
         let hasTaskTag = attributed.runs.contains { $0[TaskTagRoleAttribute.self] != nil }
-        if !hasTaskTag {
+        let hasInlineEmoji = enableInlineEmojis && DefaultEmojiCatalog.shared.containsInlineEmoji(String(attributed.characters))
+        if !hasTaskTag && !hasInlineEmoji && !(enablesNativeSelectionMenu && markdownQuoteSelection != nil) {
             SwiftUI.Text(attributed)
                 .font(font)
                 .tint(NanoTheme.accent)
@@ -625,13 +770,26 @@ private struct MarkdownBlockView: View {
             TaskTagMarkdownTextView(
                 attributed: attributed,
                 baseUIFont: uiFont,
-                openURL: openURL
+                enableInlineEmojis: enableInlineEmojis,
+                openURL: openURL,
+                onQuoteSelection: enablesNativeSelectionMenu ? markdownQuoteSelection : nil,
+                onOpenThread: enablesNativeSelectionMenu ? markdownOpenThread : nil
             )
             .fixedSize(horizontal: false, vertical: true)
         }
     }
     private func children(_ node: any Markup) -> some View {
-        VStack(alignment: .leading, spacing: 8) { ForEach(Array(node.children.enumerated()), id: \.offset) { _, child in MarkdownBlockView(node: child, client: client, baseFont: baseFont) } }
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(node.children.enumerated()), id: \.offset) { _, child in
+                MarkdownBlockView(
+                    node: child,
+                    client: client,
+                    baseFont: baseFont,
+                    enablesNativeSelectionMenu: enablesNativeSelectionMenu,
+                    enableInlineEmojis: enableInlineEmojis
+                )
+            }
+        }
     }
 }
 

@@ -24,12 +24,14 @@ export function webUrl(value: unknown): string | null {
 
 /**
  * Link-only URL validator allowing absolute http(s) URLs or safe relative IM paths (`/...`,
- * excluding protocol-relative `//...`). Must NOT be used for `<img src>` (use `webUrl` instead).
+ * excluding protocol-relative `//...`) and delegating mailto to a host renderer only.
+ * Must NOT be used for `<img src>` (use `webUrl` instead).
  */
-export function linkUrl(value: unknown): string | null {
+export function linkUrl(value: unknown, hostRenderer = false): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
+  if (hostRenderer && /^mailto:/i.test(trimmed)) return trimmed;
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
   return webUrl(trimmed);
 }

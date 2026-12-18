@@ -1,3 +1,4 @@
+import {workStopTarget} from './work-progress.js';
 import {capabilityBlock} from './capabilities.js';
 /** Product commands initiated by IM. Transport correlation and authorization belong to their owners. */
 import {z} from 'zod';
@@ -180,6 +181,8 @@ function inspection<const Name extends string,I extends z.ZodType,O extends type
 /** The wire names are intentionally explicit, including older irregular spellings. */
 export const nodeCommands = {
   'node.runtime.verify':command('node.runtime.verify.result',verifyInput,verifyResult,{status:'failed',code:'connection_failed'}),
+  'agent.runtime.restart':command('agent.runtime.restart.result',agent.extend({lifecycle_revision:z.int()}),
+    z.object({ok:z.boolean(),resumed:z.boolean().optional(),message:text.optional()}),{ok:false}),
   'agent.runtime.reconnect':command('agent.runtime.reconnect.result',agent.extend({runtime_verification:runtimeVerification,lifecycle_revision:z.int()}),z.object({ok:z.boolean(),message:text.optional()}),{ok:false}),
   'agent.create':{...command('agent.created',intent,writtenReceipt),read:receipt},
   'agent.config.apply':{...command('agent.config.apply.result',intent,writtenReceipt),read:receipt},
@@ -281,6 +284,9 @@ export const nodeCommands = {
     z.object({prompt:text.optional(),...failure}).refine((p): p is WithField<typeof p, 'prompt' | 'error_code'> =>p.prompt !== undefined || !!p.error_code),{error_code:'invalid_request',message:'Invalid distill request'}),
   'session.fork.request':command('session.fork.result',z.object({source_conversation_id:id,new_conversation_id:id,agent_id:id,
     fork_point:z.object({message_id:id}),source_external_source:text.optional(),source_external_chat_id:text.optional()}),fork,{ok:false,error:'Invalid fork request'}),
+  'agent.work.stop':command('agent.work.stop.result',agent.extend({
+    owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,target:workStopTarget,check_only:z.boolean(),
+  }),z.object({status:z.enum(['stopped','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
   'agent.work.permission':command('agent.work.permission.result',z.object({root_agent_id:id,lifecycle_revision:z.int().optional(),
     session_id:id,decision:id,reason:text}),permission,{ok:false,error:'request_ended'}),
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),

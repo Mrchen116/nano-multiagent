@@ -1,4 +1,4 @@
-import { ArrowUp, ListChecks } from "lucide-react";
+import { ArrowUp, ListChecks, Smile } from "lucide-react";
 import React, {
   useCallback,
   useEffect,
@@ -22,8 +22,22 @@ import { resolveInAppImRoute } from "../../navigation/in-app-im-link";
 import { AttachmentChip } from "../attachments/attachment-chip";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
 import { pasteComposerFiles } from "../attachments/use-attachment-upload";
-import type { Attachment, MentionCandidate, ReplyReference } from "../chat-types";
-import type { ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
+import type { Attachment, MentionCandidate, MessageSticker, ReplyReference } from "../chat-types";
+import { findInlineEmojiById, type DefaultInlineEmoji } from "@nano/product-contracts/default-emojis";
+import {
+  COMPOSER_EMOJI_PLACEHOLDER,
+  insertHydratedPasteAtSelection,
+  insertInlineEmojiAtSelection,
+  reconcileDraftEmojis,
+  resolveDraftEmojiSpans,
+  serializeDraftSelectionForClipboard,
+  shiftEmojisForEdit,
+  tryAtomicEmojiBackspace,
+  type DraftEmoji,
+} from "../emoji/composer-emoji";
+import { InlineEmojiIcon } from "../emoji/emoji-art";
+import { EmojiPicker } from "../emoji/emoji-picker";
+import type { ComposerArtifactQuote, ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
 import {
   applyMentionSelection,
@@ -54,6 +68,7 @@ import {
 import { SlashPicker } from "./slash-picker";
 
 const EMPTY_TASK_LINKS: readonly DraftTaskLink[] = [];
+const EMPTY_DRAFT_EMOJIS: readonly DraftEmoji[] = [];
 
 function RoutedTaskLinkBridge({ onBind }: { onBind: (fn: ((url: string) => void) | null) => void }) {
   const navigate = useNavigate();
@@ -68,8 +83,8 @@ function RoutedTaskLinkBridge({ onBind }: { onBind: (fn: ((url: string) => void)
 }
 
 /**
- * Build the overlay mirror nodes highlighting bound `@mention` spans (in groups) and
- * inline clickable task links (in all chats) so visual styling matches outgoing messages.
+ * Build the overlay mirror nodes highlighting bound `@mention` spans (in groups),
+ * inline clickable task links, and WYSIWYG inline Crewden emojis so visual styling matches outgoing messages.
  */
 export function buildMirrorNodes(
   text: string,
@@ -77,19 +92,24 @@ export function buildMirrorNodes(
   isGroup = true,
   taskLinks: readonly DraftTaskLink[] = [],
   hoveredTaskLinkIndex: number | null = null,
+  emojis: readonly DraftEmoji[] = [],
 ): ReactNode[] {
   const nodes: ReactNode[] = [];
   const resolvedLinks = resolveTaskLinkSpans(text, taskLinks);
+  const resolvedEmojis = resolveDraftEmojiSpans(text, emojis, resolvedLinks);
   const resolvedMentions =
     isGroup && mentions.length > 0
       ? resolveMentionSpans(text, mentions).filter(
-          (m) => !resolvedLinks.some((l) => m.start < l.end && m.end > l.start),
+          (m) =>
+            !resolvedLinks.some((l) => m.start < l.end && m.end > l.start) &&
+            !resolvedEmojis.some((e) => m.start < e.end && m.end > e.start),
         )
       : [];
 
   type MirrorToken =
     | { kind: "mention"; start: number; end: number; key: string }
-    | { kind: "task_link"; start: number; end: number; key: string; span: DraftTaskLink; index: number };
+    | { kind: "task_link"; start: number; end: number; key: string; span: DraftTaskLink; index: number }
+    | { kind: "emoji"; start: number; end: number; key: string; emoji: DraftEmoji };
 
   const tokens: MirrorToken[] = [
     ...resolvedMentions.map((span) => ({
@@ -106,6 +126,13 @@ export function buildMirrorNodes(
       span,
       index,
     })),
+    ...resolvedEmojis.map((emoji) => ({
+      kind: "emoji" as const,
+      start: emoji.start,
+      end: emoji.end,
+      key: `emoji:${emoji.start}:${emoji.id}`,
+      emoji,
+    })),
   ];
 
   if (tokens.length > 0) {
@@ -119,6 +146,29 @@ export function buildMirrorNodes(
           <mark key={token.key} className="chat-composer-mention-highlight">
             {text.slice(token.start, token.end)}
           </mark>,
+        );
+      } else if (token.kind === "emoji") {
+        const def = findInlineEmojiById(token.emoji.id);
+        nodes.push(
+          <span
+            key={token.key}
+            className="chat-composer-emoji-slot"
+            data-composer-emoji-id={token.emoji.id}
+            data-composer-emoji-token={token.emoji.token}
+          >
+            {COMPOSER_EMOJI_PLACEHOLDER}
+            {def && (
+              <span className="chat-composer-emoji-art" aria-hidden="true">
+                <InlineEmojiIcon
+                  emoji={def}
+                  token={token.emoji.token}
+                  lang={token.emoji.token.startsWith(":") ? "en" : "zh"}
+                  size="inline"
+                  decorative
+                />
+              </span>
+            )}
+          </span>,
         );
       } else {
         const hovered = hoveredTaskLinkIndex === token.index;
@@ -159,6 +209,8 @@ export function buildMirrorNodes(
 export interface ChatComposerProps {
   /** Conversation or thread draft identifier used to isolate local caret and dismiss state. */
   draftScopeKey?: string;
+  /** Authenticated account id for scoping recently used emojis. */
+  userId?: string | null;
   isGroup: boolean;
   isMobile: boolean;
   /** Controls `useComposerHeight` measurement when the composer becomes visible (e.g. closing mobile thread). */
@@ -174,7 +226,9 @@ export interface ChatComposerProps {
   draft: string;
   draftMentions: DraftMention[];
   draftTaskLinks?: readonly DraftTaskLink[];
+  draftEmojis?: readonly DraftEmoji[];
   replyTo?: ReplyReference;
+  artifactQuote?: ComposerArtifactQuote;
   pending: Attachment[];
   uploads: ComposerUpload[];
   retryClock: number;
@@ -189,6 +243,7 @@ export interface ChatComposerProps {
   onRemoveUpload(item: ComposerUpload): void;
   onRetryUpload(item: ComposerUpload): void;
   onSubmit(onlyText?: boolean): void;
+  onSendSticker?(sticker: MessageSticker): void;
   onOpenTaskLink?(url: string): void;
   onPickerOpenChange?(open: boolean): void;
 }
@@ -196,6 +251,7 @@ export interface ChatComposerProps {
 /** Shared controlled chat composer for both the main conversation pane and the thread column. */
 export function ChatComposer({
   draftScopeKey,
+  userId,
   isGroup,
   isMobile,
   visible,
@@ -210,7 +266,9 @@ export function ChatComposer({
   draft,
   draftMentions,
   draftTaskLinks = EMPTY_TASK_LINKS,
+  draftEmojis = EMPTY_DRAFT_EMOJIS,
   replyTo,
+  artifactQuote,
   pending,
   uploads,
   retryClock,
@@ -225,6 +283,7 @@ export function ChatComposer({
   onRemoveUpload,
   onRetryUpload,
   onSubmit,
+  onSendSticker,
   onOpenTaskLink,
   onPickerOpenChange,
 }: ChatComposerProps) {
@@ -237,7 +296,9 @@ export function ChatComposer({
   }, []);
   const mirrorRef = useRef<HTMLDivElement | null>(null);
   const slashWrapRef = useRef<HTMLDivElement | null>(null);
+  const emojiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const pointerDownRef = useRef<{ x: number; y: number; button: number } | null>(null);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const [hoveredTaskLinkIndex, setHoveredTaskLinkIndex] = useState<number | null>(null);
   const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
   const [selectionState, setSelectionState] = useState(() => ({
@@ -266,6 +327,11 @@ export function ChatComposer({
     () => resolveTaskLinkSpans(draft, draftTaskLinks),
     [draft, draftTaskLinks],
   );
+  const resolvedEmojis = useMemo(
+    () => resolveDraftEmojiSpans(draft, draftEmojis, resolvedTaskLinks),
+    [draft, draftEmojis, resolvedTaskLinks],
+  );
+  const hasDraftTextOrEmoji = draft.trim().length > 0 || resolvedEmojis.length > 0;
 
   const mentionMatch = useMemo(
     () =>
@@ -349,7 +415,11 @@ export function ChatComposer({
   );
   const hasSelectableSlash = slashMatch !== null && filteredSlashCandidates.length > 0;
 
-  const pickerOpen = mentionVisible || slashMatch !== null;
+  useEffect(() => {
+    setEmojiOpen(false);
+  }, [draftScopeKey, disabled]);
+
+  const pickerOpen = mentionVisible || slashMatch !== null || emojiOpen;
   useEffect(() => {
     onPickerOpenChange?.(pickerOpen);
     return () => {
@@ -446,6 +516,16 @@ export function ChatComposer({
         direction,
       );
       if (!removed) return false;
+      const removedLen = draft.length - removed.draft.length;
+      const nextEmojis = shiftEmojisForEdit(
+        draft,
+        resolvedEmojis,
+        removed.cursor,
+        removed.cursor + removedLen,
+        -removedLen,
+        removed.draft,
+        removed.taskLinks,
+      );
       setDismissedMentionKey(null);
       setHoveredTaskLinkIndex(null);
       setSelectionState({
@@ -458,6 +538,7 @@ export function ChatComposer({
         draft: removed.draft,
         draftMentions: removed.mentions,
         draftTaskLinks: removed.taskLinks,
+        draftEmojis: nextEmojis,
         slashDismissed: false,
       });
       const el = inputRef.current;
@@ -469,14 +550,52 @@ export function ChatComposer({
       }
       return true;
     },
-    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedTaskLinks, syncMirrorScroll],
+    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedEmojis, resolvedTaskLinks, syncMirrorScroll],
+  );
+
+  const applyAtomicEmojiDeletion = useCallback(
+    (selStart: number, selEnd: number): boolean => {
+      const removed = tryAtomicEmojiBackspace({
+        draft,
+        draftMentions,
+        draftTaskLinks: resolvedTaskLinks,
+        draftEmojis: resolvedEmojis,
+        selectionStart: selStart,
+        selectionEnd: selEnd,
+      });
+      if (!removed) return false;
+      setDismissedMentionKey(null);
+      setHoveredTaskLinkIndex(null);
+      setSelectionState({
+        scopeKey: draftScopeKey,
+        draft: removed.draft,
+        start: removed.cursor,
+        end: removed.cursor,
+      });
+      onDraftPatch({
+        draft: removed.draft,
+        draftMentions: removed.mentions,
+        draftTaskLinks: removed.taskLinks,
+        draftEmojis: removed.emojis,
+        slashDismissed: false,
+      });
+      const el = inputRef.current;
+      if (el) {
+        requestAnimationFrame(() => {
+          el.setSelectionRange(removed.cursor, removed.cursor);
+          syncMirrorScroll();
+        });
+      }
+      return true;
+    },
+    [draft, draftMentions, draftScopeKey, inputRef, onDraftPatch, resolvedEmojis, resolvedTaskLinks, syncMirrorScroll],
   );
 
   // React 19 JSX `onBeforeInput` does not dispatch `deleteContentBackward`/`deleteContentForward`;
-  // bind a native `beforeinput` listener so soft keyboards and compliant browsers delete links atomically.
+  // bind a native `beforeinput` listener so soft keyboards and compliant browsers delete links and inline emojis atomically.
   useEffect(() => {
     const el = inputRef.current;
-    if (!el || resolvedTaskLinks.length === 0) return;
+    if (!el || (resolvedTaskLinks.length === 0 && !draft.includes("]") && !draft.includes(":"))) return;
     const onNativeBeforeInput = (event: InputEvent) => {
       if (event.isComposing) return;
       if (event.inputType !== "deleteContentBackward" && event.inputType !== "deleteContentForward") {
@@ -485,7 +604,11 @@ export function ChatComposer({
       const selStart = el.selectionStart ?? currentSelection.start;
       const selEnd = el.selectionEnd ?? currentSelection.end;
       const direction = event.inputType === "deleteContentBackward" ? "backward" : "forward";
-      if (applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
+      if (resolvedTaskLinks.length > 0 && applyAtomicTaskLinkDeletion(selStart, selEnd, direction)) {
+        event.preventDefault();
+        return;
+      }
+      if (direction === "backward" && applyAtomicEmojiDeletion(selStart, selEnd)) {
         event.preventDefault();
       }
     };
@@ -494,9 +617,11 @@ export function ChatComposer({
       el.removeEventListener("beforeinput", onNativeBeforeInput as EventListener);
     };
   }, [
+    applyAtomicEmojiDeletion,
     applyAtomicTaskLinkDeletion,
     currentSelection.end,
     currentSelection.start,
+    draft,
     inputRef,
     resolvedTaskLinks.length,
   ]);
@@ -593,6 +718,15 @@ export function ChatComposer({
       delta,
       nextDraft,
     );
+    const nextEmojis = shiftEmojisForEdit(
+      draft,
+      resolvedEmojis,
+      replaceStart,
+      match.end,
+      delta,
+      nextDraft,
+      nextTaskLinks,
+    );
 
     setDismissedMentionKey(null);
     setSelectionState({
@@ -605,6 +739,7 @@ export function ChatComposer({
       draft: nextDraft,
       draftMentions: nextMentions,
       draftTaskLinks: nextTaskLinks,
+      draftEmojis: nextEmojis,
       slashDismissed: false,
     });
     const el = inputRef.current;
@@ -629,6 +764,15 @@ export function ChatComposer({
       delta,
       next.draft,
     );
+    const nextEmojis = shiftEmojisForEdit(
+      draft,
+      resolvedEmojis,
+      mentionMatch.start,
+      mentionMatch.end,
+      delta,
+      next.draft,
+      nextTaskLinks,
+    );
     setDismissedMentionKey(null);
     setSelectionState({
       scopeKey: draftScopeKey,
@@ -640,6 +784,7 @@ export function ChatComposer({
       draft: next.draft,
       draftMentions: next.mentions,
       draftTaskLinks: nextTaskLinks,
+      draftEmojis: nextEmojis,
       slashDismissed: false,
     });
     const el = inputRef.current;
@@ -668,6 +813,13 @@ export function ChatComposer({
       : rawSelStart;
     const selEnd = reconciledLinks.expandedAtomic ? selStart : rawSelEnd;
     const nextMentions = reconcileDraftMentions(draft, nextDraft, draftMentions, selStart);
+    const nextEmojis = reconcileDraftEmojis(
+      draft,
+      nextDraft,
+      resolvedEmojis,
+      selStart,
+      reconciledLinks.taskLinks,
+    );
     setDismissedMentionKey(null);
     if (reconciledLinks.expandedAtomic) {
       setHoveredTaskLinkIndex(null);
@@ -682,6 +834,7 @@ export function ChatComposer({
       draft: nextDraft,
       draftMentions: nextMentions,
       draftTaskLinks: reconciledLinks.taskLinks,
+      draftEmojis: nextEmojis,
       slashDismissed: false,
     });
     if (reconciledLinks.expandedAtomic) {
@@ -760,6 +913,10 @@ export function ChatComposer({
         return;
       }
       if (e.key === "Backspace") {
+        if (applyAtomicEmojiDeletion(selStart, selEnd)) {
+          e.preventDefault();
+          return;
+        }
         const removed = tryAtomicMentionBackspace(draft, draftMentions, selStart, selEnd);
         if (removed) {
           e.preventDefault();
@@ -772,6 +929,15 @@ export function ChatComposer({
             -removedLen,
             removed.draft,
           );
+          const nextEmojis = shiftEmojisForEdit(
+            draft,
+            resolvedEmojis,
+            removed.cursor,
+            removed.cursor + removedLen,
+            -removedLen,
+            removed.draft,
+            nextTaskLinks,
+          );
           setDismissedMentionKey(null);
           setSelectionState({
             scopeKey: draftScopeKey,
@@ -783,6 +949,7 @@ export function ChatComposer({
             draft: removed.draft,
             draftMentions: removed.mentions,
             draftTaskLinks: nextTaskLinks,
+            draftEmojis: nextEmojis,
             slashDismissed: false,
           });
           const el = inputRef.current;
@@ -834,6 +1001,147 @@ export function ChatComposer({
     }
   }
 
+  function handleInlineEmojiSelect(emoji: DefaultInlineEmoji, token: string) {
+    const el = inputRef.current;
+    const selStart = el?.selectionStart ?? currentSelection.start;
+    const selEnd = el?.selectionEnd ?? currentSelection.end;
+    const inserted = insertInlineEmojiAtSelection({
+      draft,
+      draftMentions,
+      draftTaskLinks: resolvedTaskLinks,
+      draftEmojis: resolvedEmojis,
+      selectionStart: selStart,
+      selectionEnd: selEnd,
+      emojiId: emoji.id,
+      token,
+    });
+    setSelectionState({
+      scopeKey: draftScopeKey,
+      draft: inserted.draft,
+      start: inserted.cursor,
+      end: inserted.cursor,
+    });
+    onDraftPatch({
+      draft: inserted.draft,
+      draftMentions: inserted.mentions,
+      draftTaskLinks: inserted.taskLinks,
+      draftEmojis: inserted.emojis,
+      slashDismissed: false,
+    });
+    if (el) {
+      requestAnimationFrame(() => {
+        if (!isMobile) el.focus();
+        el.setSelectionRange(inserted.cursor, inserted.cursor);
+        syncMirrorScroll();
+      });
+    }
+  }
+
+  function handleCopyOrCut(event: React.ClipboardEvent<HTMLTextAreaElement>, isCut: boolean) {
+    const el = event.currentTarget;
+    const selStart = el.selectionStart ?? 0;
+    const selEnd = el.selectionEnd ?? selStart;
+    if (selEnd <= selStart) return;
+    const serialized = serializeDraftSelectionForClipboard(
+      draft,
+      resolvedEmojis,
+      resolvedTaskLinks,
+      selStart,
+      selEnd,
+    );
+    if (serialized === null) return;
+    if (typeof event.clipboardData?.setData !== "function") return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", serialized);
+    if (isCut && !disabled) {
+      const nextDraft = `${draft.slice(0, selStart)}${draft.slice(selEnd)}`;
+      const delta = -(selEnd - selStart);
+      const nextMentions = reconcileDraftMentions(draft, nextDraft, draftMentions, selStart);
+      const nextTaskLinks = shiftTaskLinksForEdit(
+        draft,
+        resolvedTaskLinks,
+        selStart,
+        selEnd,
+        delta,
+        nextDraft,
+      );
+      const nextEmojis = shiftEmojisForEdit(
+        draft,
+        resolvedEmojis,
+        selStart,
+        selEnd,
+        delta,
+        nextDraft,
+        nextTaskLinks,
+      );
+      setSelectionState({
+        scopeKey: draftScopeKey,
+        draft: nextDraft,
+        start: selStart,
+        end: selStart,
+      });
+      onDraftPatch({
+        draft: nextDraft,
+        draftMentions: nextMentions,
+        draftTaskLinks: nextTaskLinks,
+        draftEmojis: nextEmojis,
+        slashDismissed: false,
+      });
+      requestAnimationFrame(() => {
+        el.setSelectionRange(selStart, selStart);
+        syncMirrorScroll();
+      });
+    }
+  }
+
+  function handleTextareaPaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (disabled) return;
+    const hadFiles =
+      (event.clipboardData?.files?.length ?? 0) > 0 ||
+      Array.from(event.clipboardData?.items ?? []).some((item) => item.kind === "file");
+    if (hadFiles) {
+      pasteComposerFiles(event, onAddFiles);
+      return;
+    }
+    const pastedText =
+      typeof event.clipboardData?.getData === "function"
+        ? (event.clipboardData.getData("text/plain") ?? "")
+        : "";
+    if (!pastedText) return;
+    const el = event.currentTarget;
+    const selStart = el.selectionStart ?? currentSelection.start;
+    const selEnd = el.selectionEnd ?? currentSelection.end;
+    const inserted = insertHydratedPasteAtSelection({
+      draft,
+      draftMentions,
+      draftTaskLinks: resolvedTaskLinks,
+      draftEmojis: resolvedEmojis,
+      selectionStart: selStart,
+      selectionEnd: selEnd,
+      pastedText,
+    });
+    if (!inserted) return;
+    event.preventDefault();
+    setDismissedMentionKey(null);
+    setSelectionState({
+      scopeKey: draftScopeKey,
+      draft: inserted.draft,
+      start: inserted.cursor,
+      end: inserted.cursor,
+    });
+    onDraftPatch({
+      draft: inserted.draft,
+      draftMentions: inserted.mentions,
+      draftTaskLinks: inserted.taskLinks,
+      draftEmojis: inserted.emojis,
+      slashDismissed: false,
+    });
+    requestAnimationFrame(() => {
+      el.setSelectionRange(inserted.cursor, inserted.cursor);
+      syncMirrorScroll();
+    });
+  }
+
   function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
     onSubmit(false);
@@ -843,12 +1151,20 @@ export function ChatComposer({
     <form className="chat-pane-composer" onSubmit={handleFormSubmit}>
       {inRouter && <RoutedTaskLinkBridge onBind={bindRouterOpen} />}
       {replyTo && (
-        <div className="chat-composer-reply" data-testid={replyTestId}>
+        <div
+          className="chat-composer-reply"
+          data-testid={replyTestId}
+          data-quoted-excerpt={replyTo.quoted_text ? "true" : undefined}
+        >
           <div>
             <strong>
-              {zh
-                ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}`
-                : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}
+              {replyTo.quoted_text
+                ? zh
+                  ? `引用 ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                  : `Quoting ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                : zh
+                  ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                  : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}
             </strong>
             <span>{renderReplyPreview(replyTo)}</span>
           </div>
@@ -858,6 +1174,33 @@ export function ChatComposer({
             aria-label={cancelReplyLabel}
             onClick={() => {
               onDraftPatch({ replyTo: undefined });
+              inputRef.current?.focus();
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {artifactQuote && (
+        <div
+          className="chat-composer-reply"
+          data-testid="composer-artifact-quote"
+          data-quoted-excerpt={artifactQuote.excerpt ? "true" : undefined}
+        >
+          <div>
+            <strong>{zh ? "引用" : "Quoting"}</strong>
+            <span>
+              {artifactQuote.excerpt
+                ? `${artifactQuote.label} · ${artifactQuote.excerpt}`
+                : artifactQuote.label}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={cancelReplyLabel}
+            onClick={() => {
+              onDraftPatch({ artifactQuote: undefined });
               inputRef.current?.focus();
             }}
           >
@@ -893,7 +1236,7 @@ export function ChatComposer({
             <div className="chat-composer-attachment-hint">
               <button
                 type="button"
-                disabled={disabled || uploadingCount > 0 || !draft.trim()}
+                disabled={disabled || uploadingCount > 0 || !hasDraftTextOrEmoji}
                 onClick={() => onSubmit(true)}
               >
                 {zh ? "仅发送文字" : "Send text only"}
@@ -902,6 +1245,31 @@ export function ChatComposer({
           )}
           <div className="chat-pane-composer-row">
             <ComposerAttachmentButton onAdd={onAddFiles} disabled={disabled} />
+            <button
+              ref={emojiTriggerRef}
+              type="button"
+              className={`chat-composer-emoji-btn${emojiOpen ? " chat-composer-emoji-btn--active" : ""}`}
+              title={t("chat.emoji.buttonLabel")}
+              aria-label={t("chat.emoji.buttonLabel")}
+              aria-expanded={emojiOpen}
+              aria-haspopup="dialog"
+              data-testid="composer-emoji-trigger"
+              disabled={disabled}
+              onClick={() => setEmojiOpen((prev) => !prev)}
+            >
+              <Smile size={18} aria-hidden="true" />
+            </button>
+            <EmojiPicker
+              open={emojiOpen && !disabled}
+              isMobile={isMobile}
+              userId={userId}
+              triggerRef={emojiTriggerRef}
+              onSelectInlineEmoji={handleInlineEmojiSelect}
+              onSelectSticker={(sticker) => {
+                onSendSticker?.(sticker);
+              }}
+              onClose={() => setEmojiOpen(false)}
+            />
             {mentionVisible && mentionQuery !== null && (
               <MentionPicker
                 candidates={mentionCandidates}
@@ -935,6 +1303,7 @@ export function ChatComposer({
                   isGroup,
                   resolvedTaskLinks,
                   hoveredTaskLinkIndex,
+                  resolvedEmojis,
                 )}
               </div>
               <textarea
@@ -949,9 +1318,9 @@ export function ChatComposer({
                 onKeyUp={handleSelectionSync}
                 onKeyDown={handleKeyDown}
                 enterKeyHint={isMobile ? "enter" : undefined}
-                onPaste={(event) => {
-                  if (!disabled) pasteComposerFiles(event, onAddFiles);
-                }}
+                onCopy={(event) => handleCopyOrCut(event, false)}
+                onCut={(event) => handleCopyOrCut(event, true)}
+                onPaste={handleTextareaPaste}
                 disabled={disabled}
                 onScroll={handleTextareaScroll}
                 placeholder={placeholder}
@@ -972,7 +1341,7 @@ export function ChatComposer({
                 disabled ||
                 uploadingCount > 0 ||
                 failedUploads.length > 0 ||
-                (!draft.trim() && pending.length === 0)
+                (!hasDraftTextOrEmoji && pending.length === 0)
               }
               aria-label={sendAriaLabel}
             >

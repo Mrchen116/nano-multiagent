@@ -37,7 +37,7 @@ export const runtimeNotifications = {
     worker:z.object({workerId:id,label:text,runtime:id,runtimeDisplayName:text.optional(),isMainAgent:bool.optional()}).optional(),expiresAt:z.number().optional(), lifecycle_revision:count.optional()}),
   'approval.resolved': z.object({...session,requestId:id,outcome:z.enum(['allowed-once','rejected','cancelled','unavailable','timed_out'])}),
   'worker.thread.terminated': z.object({
-    ...agent, ...session, workerId: id, threadTarget: id,
+    ...agent, ...session, workerId: id, threadTarget: id, bindingCreatedAt: z.number().optional(),
     state: z.enum(['failed', 'interrupted']), reason: text,
   }),
 };

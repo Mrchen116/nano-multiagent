@@ -9,7 +9,7 @@ import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
 import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
-import { formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
 import { joinThreadTarget, splitThreadTarget, type ToolReferences } from './tool-references.js';
 
 interface Entry { seq: number; agent_id: string; target: string; payload: string; attention: number; consumed: number }
@@ -544,7 +544,8 @@ export class InboxStore {
   /** Read only the dispatch batch, independent of the full unread snapshot shown to the model. */
   unconsumedInputsForWake(session: string, inputId: string): RelayInput[] {
     return this.db.prepare(`SELECT i.payload FROM inbox_dispatches d JOIN inbox i USING(seq)
-      WHERE d.session_id=? AND d.input_id=? AND i.consumed=0 AND d.relay_id=json_extract(i.payload,'$.relay_task_id')`)
+      WHERE d.session_id=? AND d.input_id=? AND i.consumed=0 AND d.relay_id=json_extract(i.payload,'$.relay_task_id')
+      ORDER BY i.seq ASC`)
       .all(session,inputId).map(row => JSON.parse(String(row.payload)) as RelayInput);
   }
   /** Commit a wake outcome together with the outbox intent so a crash cannot lose an unread retry. */
@@ -1063,6 +1064,18 @@ export class InboxStore {
       const partBlocks = this.parts(input, fragment.seq)[fragment.part] ?? [];
       let chars = 0;
       let images = 0;
+      if (fragment.part === 0 && input.message.attachment_annotations?.length) {
+        chars += formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+          attachmentIdForUrl: url => this.toolReferences?.attachmentRef(agent, url),
+          includeQuote: false,
+        }).length;
+      } else if (fragment.part === 0 && input.message.attachment_annotation) {
+        const attachmentId = this.toolReferences?.attachmentRef(agent, input.message.attachment_annotation.attachment_url);
+        chars += formatAttachmentAnnotationForAgent(input.message.attachment_annotation, {
+          ...(attachmentId ? { attachmentId } : {}),
+          includeQuote: false,
+        }).length;
+      }
       for (const block of partBlocks) {
         if (typeof block.text === 'string') chars += block.text.length;
         if (typeof block.content_type === 'string' && isRasterImageMime(block.content_type)) images++;
@@ -1115,7 +1128,7 @@ export class InboxStore {
             failed_at: sysNotice.failed_at,
           }
         : undefined;
-      const content = failureNotice
+      const baseContent = failureNotice
         ? [
             ...(parts[fragment.part] ?? []),
             {
@@ -1124,10 +1137,39 @@ export class InboxStore {
             },
           ]
         : parts[fragment.part];
+      const content =
+        fragment.part === 0 && input.message.attachment_annotations?.length
+          ? [
+              {
+                type: 'text',
+                text: formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+                  attachmentIdForUrl: url => this.toolReferences?.attachmentRef(agent, url),
+                  includeQuote: false,
+                }),
+              },
+              ...(baseContent ?? []),
+            ]
+          : fragment.part === 0 && input.message.attachment_annotation
+          ? [
+              {
+                type: 'text',
+                text: formatAttachmentAnnotationForAgent(input.message.attachment_annotation, {
+                  ...(this.toolReferences
+                    ? { attachmentId: this.toolReferences.attachmentRef(agent, input.message.attachment_annotation.attachment_url) }
+                    : {}),
+                  includeQuote: false,
+                }),
+              },
+              ...(baseContent ?? []),
+            ]
+          : baseContent;
       if (input.message.sender_type === 'system') {
         return { id:input.message.id, type:'system', event:sysNotice?.kind, time, content,
           ...(failureNotice ? {system_notice:failureNotice} : {}) };
       }
+      const inlineEmojis = input.message.sender_type === 'user' && !input.message.pa_agent_id && !input.message.sticker && fragment.part === 0
+        ? projectInlineEmojisForAgent(input.message.content)
+        : [];
       return { id: input.message.id, ...(input.message.pa_agent_id?{pa_agent_id:input.message.pa_agent_id}:{}), sender: { id: input.message.sender_user_id, type: input.message.sender_type,
         name: input.message.sender?.display_name ?? input.metadata.sender_display_name ?? input.metadata.sender_name ?? input.message.sender_user_id,
         ...(input.message.sender?.represents ? {represents:input.message.sender.represents} : {}),
@@ -1135,7 +1177,10 @@ export class InboxStore {
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
+        ...(input.message.attachment_annotation ? { attachment_annotation: input.message.attachment_annotation } : {}),
+        ...(input.message.attachment_annotations?.length ? { attachment_annotations: input.message.attachment_annotations } : {}),
         ...(failureNotice ? { system_notice: failureNotice } : {}),
+        ...(inlineEmojis.length ? { emojis: inlineEmojis } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });
     let next = selected.length ? offset + pending.indexOf(selected.at(-1)!)+1 : snapshot.fragments.length;
@@ -1195,6 +1240,22 @@ export class InboxStore {
       return [[{type:'text',text:JSON.stringify(taskNoticeFields(input.message.system_notice))}]];
     }
     const text = withInteractionContext(input.message.content, input.message.interaction_reply, input.metadata.interaction_contexts, input.message.interactive);
+    if (input.message.sticker && !input.message.content.trim()) {
+      const stickerPart = projectStickerForAgent(input.message.sticker);
+      if (!text.trim() && input.message.attachments.length === 0) {
+        return [[stickerPart]];
+      }
+      const result: Record<string, unknown>[][] = [[stickerPart]];
+      if (text.trim()) {
+        for (let start = 0; start < text.length; start += 6000) {
+          result.push([{ type: 'text', text: text.slice(start, start + 6000) }]);
+        }
+      }
+      for (const attachment of input.message.attachments) {
+        result.push([{ type: 'attachment', ...attachment }]);
+      }
+      return result;
+    }
     const result: Record<string, unknown>[][] = [];
     for (let start = 0; start < text.length || start === 0; start += 6000) result.push([{ type: 'text', text: text.slice(start, start + 6000) }]);
     for (const attachment of input.message.attachments) {
@@ -1313,15 +1374,23 @@ export class InboxStore {
   }
   /** Carry recent, already consumed chat text and confirmed public replies across a root change. */
   architectureHandoff(agent: string, session: string): string {
-    const messages = this.db.prepare(`SELECT i.target, json_extract(i.payload,'$.message.sender_user_id') AS sender,
-      substr(json_extract(i.payload,'$.message.content'),1,320) AS text
+    const rawMessages = this.db.prepare(`SELECT i.target, json_extract(i.payload,'$.message.sender_user_id') AS sender,
+      substr(json_extract(i.payload,'$.message.content'),1,320) AS text,
+      json_extract(i.payload,'$.message.sticker') AS sticker_json
       FROM ingestions g JOIN inbox i ON i.seq=g.seq
       WHERE g.session_id=? AND i.agent_id=? AND i.consumed=1
       AND json_extract(i.payload,'$.message.sender_type')='user'
       AND NOT coalesce(json_extract(i.payload,'$.metadata.pa_observation'),0)
       AND NOT EXISTS (SELECT 1 FROM scope_cancelled c WHERE c.agent_id=i.agent_id AND c.message_id=i.message_id)
-      ORDER BY i.seq DESC LIMIT 3`).all(session,agent);
-    if (!messages.length) return '';
+      ORDER BY i.seq DESC LIMIT 3`).all(session,agent) as { target: string; sender: string; text: string | null; sticker_json: string | null }[];
+    if (!rawMessages.length) return '';
+    const messages = rawMessages.map(row => {
+      let text = row.text ?? '';
+      if (!text.trim() && row.sticker_json) {
+        try { text = formatStickerForAgent(JSON.parse(row.sticker_json) as MessageSticker); } catch { /* ignore */ }
+      }
+      return { target: row.target, sender: row.sender, text };
+    });
     // Global stores the visible text in source. PA persists a structured send envelope in body.
     const replies = this.db.prepare(`SELECT target,substr(CASE
         WHEN source IS NOT NULL THEN json_extract(source,'$.text')
@@ -1331,6 +1400,15 @@ export class InboxStore {
         AND target IN (SELECT value FROM json_each(?))
       ORDER BY rowid DESC LIMIT 3`).all(agent,session.length+1,session+':',JSON.stringify(messages.map(m => m.target)));
     return JSON.stringify({recent_messages:messages.reverse(),confirmed_replies:replies.reverse()});
+  }
+
+  /** Locate the interrupted turn's committed messages without replaying text or granting fresh authority. */
+  restartSources(agentId: string, session: string, turn: number): {target: string; message_id: string}[] {
+    return this.db.prepare(`SELECT i.target,i.message_id FROM ingestions g JOIN inbox i ON i.seq=g.seq
+      WHERE g.session_id=? AND g.turn=? AND i.agent_id=? AND i.consumed=1
+        AND NOT coalesce(json_extract(i.payload,'$.metadata.pa_observation'),0)
+        AND NOT EXISTS (SELECT 1 FROM scope_cancelled c WHERE c.agent_id=i.agent_id AND c.message_id=i.message_id)
+      ORDER BY i.seq`).all(session,turn,agentId) as {target:string;message_id:string}[];
   }
 
   reviewTargets(session: string, turn: number): string[] {

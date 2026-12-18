@@ -345,3 +345,15 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
     store.close();
   }
 });
+
+it('admits only the held global root continuation during restart', async () => {
+  const binding={agentId:'a',sessionId:'root-a',ownerId:'owner',cwd:'/private/work',revision:'1',conversationId:'global:a'};
+  const runtime=new RuntimePartitions({agents:[config('a')],bindings:()=>[binding],recovering:()=>true,
+    create:()=>new Host(),onError:()=>{}});
+  await runtime.start();
+  const source={kind:'system',actorId:'a',channel:'runtime-recovery',messageId:'input'};
+  const next={...submit,sessionId:'root-a',mode:'followup',source};
+  await expect(runtime.request('session.submit',{...next,source:{...source,channel:'inbox'}})).rejects.toThrow('reconnecting');
+  await expect(runtime.request('session.submit',{...next,source:{...source,kind:'human'}})).rejects.toThrow('reconnecting');
+  await expect(runtime.request('session.submit',next)).resolves.toMatchObject({accepted:true,durable:true});
+});

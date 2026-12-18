@@ -46,6 +46,33 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: nu
   return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
 
+it.each(['ok', 'restore-resume'])('resumes only the interrupted foreground turn under the restart hold (%s)', async mode => {
+  const f = fixture();
+  f.mode('restore-silent');
+  await f.start();
+  await f.submit('token-1');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
+  expect(await f.rt.recoverAgent('a', false, false, 's')).toEqual({turn:1,channel:'inbox'});
+  expect(await f.submit('blocked')).toMatchObject({accepted:false, busy:true});
+  f.mode(mode);
+  const resume = {sessionId:'s', inputId:'restart:s:1', mode:'followup',
+    source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:'restart:s:1'},
+    content:[{type:'text',text:'Continue your unfinished task. Look up c1 / m1.'}]};
+  expect(await f.rt.request('session.submit',resume)).toMatchObject({accepted:true,durable:true});
+  f.rt.releaseRecovery('a');
+  await f.rt.drainAgent('a');
+  expect(await f.rt.request('session.submit',resume)).toMatchObject({accepted:true,durable:true});
+  const prompts=f.wire().filter(m=>m.method==='session/prompt');
+  expect(prompts).toHaveLength(2);
+  expect(prompts[1].params.prompt[0].text).toContain('Look up c1 / m1');
+  expect(prompts[1].params.prompt[0].text).toContain('runtime-recovery');
+  expect(prompts[1].params.prompt[0].text.includes('reconstructed')).toBe(mode==='ok');
+  expect(await f.rt.recoverAgent('a', false, false, 's')).toBeUndefined();
+  f.rt.releaseRecovery('a');
+  if (mode==='restore-resume') expect(JSON.stringify(await f.observe())).toContain('previous tokens: token-1');
+  expect((await f.observe()).filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind)).toEqual(['cancelled','completed']);
+});
+
 it.each(['resume', 'load'])('retains native ACP history across hibernations without a session/%s ID echo', async method => {
   const f = fixture('acp:lab', 40);
   f.mode('restore-' + method);
@@ -81,6 +108,56 @@ it.each(['restore-resume-conflict', 'restore-load-conflict', 'restore-resume-mal
     expect(f.wire().filter(m => m.method === 'session/prompt')).toHaveLength(restoring ? 1 : 0);
   },
 );
+
+it.each(['ok','restore-resume'])('carries an idle manual restart into the next real prompt without waking the CLI (%s)',async mode=>{
+  const f=fixture();
+  f.mode('restore-resume');
+  await f.start();
+  await f.submit('token-1');
+  await f.rt.drainAgent('a');
+  expect(await f.rt.recoverAgent('a',false,false,'s')).toBeUndefined();
+  f.mode(mode);
+  const notice='The user manually restarted you while you were idle.';
+  const inputId='runtime-recovery:idle:123';
+  await expect(f.rt.request('session.submit',{sessionId:'s',inputId,mode:'inject',onlyIfIdle:true,
+    source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:inputId},
+    content:[{type:'text',text:notice}]})).resolves.toMatchObject({accepted:true,durable:true});
+  f.rt.releaseRecovery('a');
+  await f.rt.drainAgent('a');
+  const prompts=()=>f.wire().filter(m=>m.method==='session/prompt').map(m=>m.params.prompt[0].text);
+  expect(prompts()).toHaveLength(1);
+  await f.submit('new-request');
+  await f.rt.drainAgent('a');
+  expect(prompts()[1]).toContain('new-request');
+  expect(prompts()[1]).toContain('interactive="true"');
+  expect(prompts()[1]).toContain(notice);
+  expect(prompts()[1].includes('reconstructed')).toBe(mode==='ok');
+  await f.submit('next-request');
+  await f.rt.drainAgent('a');
+  expect(prompts()[2]).not.toContain(notice);
+});
+
+it('continues autonomous work without a human message when ACP has lost the session', async () => {
+  const f=fixture();
+  f.mode('silent');
+  await f.start();
+  await f.rt.request('session.submit',{sessionId:'s',inputId:'review',mode:'followup',
+    source:{kind:'system',channel:'proactive_review',actorId:'a',messageId:'review'},
+    content:[{type:'text',text:'Review unfinished task plan ALPHA.'}]});
+  await waitFor(() => expect(f.wire().some(m=>m.method==='session/prompt')).toBe(true));
+  expect(await f.rt.recoverAgent('a',false,false,'s')).toEqual({turn:1,channel:'proactive_review'});
+  f.mode('ok');
+  await f.rt.request('session.submit',{sessionId:'s',inputId:'resume',mode:'followup',
+    source:{kind:'system',channel:'runtime-recovery',actorId:'a',messageId:'resume'},
+    content:[{type:'text',text:'The user manually restarted you. Continue unfinished work from turn 1.'}]});
+  f.rt.releaseRecovery('a');
+  await f.rt.drainAgent('a');
+  const resumed=f.wire().filter(m=>m.method==='session/prompt').at(-1).params.prompt[0].text;
+  expect(resumed).toContain('interactive="false"');
+  expect(resumed).toContain('The user manually restarted you');
+  expect(resumed).toContain('[system:proactive_review] Review unfinished task plan ALPHA.');
+  expect(resumed).not.toContain('[user]');
+});
 
 it('leaves the root running when recovery would interrupt scheduled work', async () => {
   const f=fixture();
@@ -384,4 +461,70 @@ describe('Global ACP recovery', () => {
     await expect(probe).rejects.toThrow(/abort/i);
     expect(existsSync(f.wire().findLast(m => m.pid).cwd)).toBe(false);
   });
+});
+
+it('returns one handback through the CLI root, reuses its worker and releases on idle process exit', async () => {
+  const f = fixture();
+  const terminations: unknown[] = [];
+  f.rt.onNotification((method, params) => {
+    if (method === 'worker.thread.terminated') terminations.push(params);
+  });
+  const target = 'c_short:m_short';
+  const canonical = 'conversation-123:message-456';
+  const product = vi.fn(({ method, args }) => {
+    if (method === 'thread_delegation.bind') return { ok: true, thread_target: target, canonical_thread_target: canonical };
+    if (method === 'worker.thread.handback') return { ok: true, released: true, ...args, thread_target: canonical };
+    throw new Error(method);
+  });
+  f.rt.handle('product.call', product);
+  const prompts = () => f.wire().filter(m => m.method === 'session/prompt');
+  const call = (server: string, tool: string, args: Record<string, unknown>) => {
+    const mcp = f.wire().filter(m => m.method === 'session/new')
+      .flatMap(m => m.params.mcpServers).find(s => s.name === server);
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const socket = connect(mcp.args.at(-1));
+      socket.on('error', reject);
+      socket.once('data', data => {
+        const result = JSON.parse(data.toString());
+        if (result.error || result.isError) return reject(new Error(JSON.stringify(result)));
+        resolve(JSON.parse(result.content[0].text));
+      });
+      socket.write(JSON.stringify({
+        key: mcp.env[0].value, op: server === 'nano-host' ? 'call_tool' : 'call_thread_tool', tool, args,
+      }) + '\n');
+    });
+  };
+
+  f.mode('tool');
+  await f.start();
+  await f.submit('first');
+  await waitFor(() => expect(prompts()).toHaveLength(1));
+  const { worker_id } = await call('nano-host', 'delegate_worker', { prompt: 'begin', thread_target: target });
+  await waitFor(() => expect(prompts()).toHaveLength(2));
+  await call('nano-thread', 'thread_handback', { summary: 'delivered already', worth_remembering: 'none' });
+  await expect(call('nano-thread', 'thread_reply', { text: 'late' })).rejects.toThrow(/thread_not_delegated/);
+  f.mode('ok');
+  await f.rt.drainAgent('a');
+  await waitFor(() => expect(prompts()).toHaveLength(3));
+  const callback = prompts()[2].params.prompt[0].text;
+  expect(callback).toContain('delivered already');
+  expect(callback).toMatch(/turns[^0-9]*1/);
+  expect(callback).toContain('tokens_partial');
+  expect(callback).toContain(worker_id);
+  expect(callback).not.toContain(canonical);
+
+  f.mode('silent');
+  await f.submit('new material');
+  await waitFor(() => expect(prompts()).toHaveLength(4));
+  await waitFor(async () => expect(await call('nano-host', 'read_worker', { worker_id })).toMatchObject({ state: 'completed' }));
+  f.mode('idle-exit');
+  const rebound = await call('nano-host', 'delegate_worker', { action: 'send', worker_id, thread_target: target, prompt: 'resume' });
+  expect(rebound).toMatchObject({ worker_id, thread_target: target });
+  expect(product.mock.calls.at(-1)?.[0]).toMatchObject({ args: { rebind: true, worker_id }, sessionId: 's', agentId: 'a' });
+  await waitFor(() => expect(terminations).toEqual([expect.objectContaining({
+    agentId: 'a', sessionId: 's', workerId: worker_id, threadTarget: canonical, state: 'failed',
+  })]));
+  expect(f.wire().filter(m => m.method === 'session/new')).toHaveLength(2);
+  expect(prompts()).toHaveLength(5);
+  expect(prompts()[4].params.prompt[0].text).toContain('resume');
 });

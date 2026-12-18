@@ -38,6 +38,7 @@ import { LanIdentity } from './lan-identity.js';
 import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
+import {ProgressPublisher} from './work-progress.js';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
 import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type ResolvedAcpWorkerLaunchConfig, type WorkerRuntime} from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector, InspectionError, RpcError } from '@nano/dsh-integration/client';
@@ -410,6 +411,9 @@ const cliDreamingRunner = new CliDreamingRunner({
   resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),
   redact: text => nodeRedaction.redactText(text),
   isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
+  onDreamingProgress: (agentId, review) => {
+    cliMainRuntime?.notifyDreamingProgress(agentId, review);
+  },
   onMemoryUpdated: (agentId, facts, review) => {
     cliMainRuntime?.notifyMemoryUpdated(agentId, facts, review);
   },
@@ -611,6 +615,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           return [agent.agentId, {revision:state.revision, disabled:state.desired==='disabled', disabledThroughRevision:state.disabled_through_revision}];
         }));
         const stops = store.controls().filter(intent => intent.action === 'task-stop' && partition.agents.some(agent => agent.agentId === intent.binding.agentId));
+        const workStops=store.workStops().filter(stop=>partition.agents.some(agent=>agent.agentId===stop.agent_id));
         const [workerCatalog, acpWorkers] = await Promise.all([
           workerModelCatalog.snapshot(),
           configuration.resolveAcpWorkerLaunchConfigs(),
@@ -622,7 +627,10 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
             const ids = frame.payload.schedule_ids ?? [];
             if (!Array.isArray(ids) || !ids.every((id): id is string => typeof id === 'string')) throw new Error('Invalid frozen schedule IDs');
             return ids;
-          }), lifecycle: states, taskStopFences:stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})), taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
+          }), lifecycle: states, taskStopFences:[
+            ...stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})),
+            ...workStops.map(i=>({sessionId:i.target.session_id,stoppedAt:i.stoppedAt,workOperationId:i.paused===undefined?i.operation_id:undefined})),
+          ], taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
           workerCatalog,
           registeredDshModels: registeredDshModelDescriptors(config),
           acpWorkers,
@@ -920,7 +928,7 @@ const relay = new WebRelayConnection({
           }
           await runtime.start();
           if (!current()) return;
-          workAvailable=true;workSync.signal();
+          workAvailable=true;workSync.signal();progressPublisher.reconnect();
           await transitions;
           if (!current()) return;
           for (const intent of snapshot.agent_deletions ?? [])
@@ -973,27 +981,8 @@ function scheduleJobs(agentId:string) {
 }
 const handlers:NodeHandlers = {
   'node.runtime.verify':input=>verification.handle(input),
-  'agent.runtime.reconnect':async(input,context)=>{
-    const id=input.agent_id;
-    const current=agents.find(a=>a.agentId===id);
-    if (!current || current.mode!=='global' || !store.lifecycle.allowed(id,input.lifecycle_revision) || !runtime.availableFor(id))
-      return {ok:false,message:'agent_unavailable'};
-    try {
-      const done=await operations.reconnect(id,async()=>{
-        if (!await verification.consume(current,input.runtime_verification))
-          throw Object.assign(new Error('Expired runtime verification'),{code:'runtime_verification_expired'});
-        store.lifecycle.assert(id,input.lifecycle_revision);
-        try {
-          await recoverRoot(current,false,context.deadlineAt);
-          cliDegradedAgents.delete(id);
-        } finally { releaseRoot(id); }
-      });
-      return done ? {ok:true} : {ok:false,message:'agent_busy'};
-    } catch (error) {
-      const code=(error as {code?:string}).code;
-      return {ok:false,message:code==='agent_busy'||code==='runtime_verification_expired'?code:'recovery_failed'};
-    }
-  },
+  'agent.runtime.restart':(input,context)=>recoverAssistant(input,context.deadlineAt),
+  'agent.runtime.reconnect':(input,context)=>recoverAssistant(input,context.deadlineAt),
   'agent.create':input=>handleConfiguration('create',input),
   'agent.config.apply':input=>handleConfiguration('apply',input),
   'agent.config.operation.status':input=>operations.status(input.operation_id),
@@ -1125,6 +1114,7 @@ const handlers:NodeHandlers = {
   },
   'node.distill.prompt.request':input=>history.distill(input).catch(error=>({error_code:'runtime_unavailable',message:String(error)})),
   'session.fork.request':input=>history.fork(input),
+  'agent.work.stop':input=>tasks.stopWork(input).catch(()=>({status:'pending' as const})),
   'agent.work.permission':()=>({ok:false,error:'request_ended'}),
   'agent.deletion.preview':async input=>{
     const workspace = await configuration.deletionWorkspace(input.agent_id,operations.pending().map(row=>row.candidate));
@@ -1452,6 +1442,8 @@ managed.seed((config.channels ?? []).filter(channel => channel.name.startsWith('
   agentId: channel.name.slice(7), enabled: channel.enabled !== false, appId: channel.settings.appId!, appSecret: channel.settings.appSecret!, botOpenId: channel.settings.botOpenId, ownerOpenId: channel.settings.ownerOpenId,
 })));
 let workAvailable=false;
+const progressPublisher=new ProgressPublisher(()=>workAvailable && relay.ready,
+  (agent_id,progress)=>relay.request('node.work.progress',{node_id:config.node.node_id,agent_id,progress}));
 const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,authorize:authorizeLan,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
   readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
     session => store.bindingForSession(session)?.agentId),
@@ -1472,6 +1464,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
   onError: error => reportError(error),
   onWork: () => workSync.signal(),
+  onProgress: (id,state) => progressPublisher.update(id,state),
   authorityEpoch: () => relay.registration?.node_epoch,
   drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
   eventSources: { eventInbox, managedEventSources },
@@ -1599,45 +1592,89 @@ runtime.handle('product.call', value=>{
   })():globalProduct.call(call);productCalls.set(call.operationId,{sessionId:call.rootSessionId,promise});
   void promise.finally(()=>productCalls.delete(call.operationId)).catch(()=>{});return promise;
 });
+async function recoverAssistant(input:NodeParams<'agent.runtime.restart'> | NodeParams<'agent.runtime.reconnect'>, deadlineAt?: number) {
+  const id=input.agent_id;
+  const current=agents.find(a=>a.agentId===id);
+  if (store.lifecycle.snapshot(id)?.desired === 'disabled') return {ok:false,message:'agent_disabled'};
+  if (!current || current.mode!=='global' || !store.lifecycle.allowed(id,input.lifecycle_revision) || !runtime.availableFor(id))
+    return {ok:false,message:'agent_unavailable'};
+  try {
+    let resumed=false;
+    const done=await operations.reconnect(id,async()=>{
+      if ('runtime_verification' in input && !await verification.consume(current,input.runtime_verification))
+        throw Object.assign(new Error('Expired runtime verification'),{code:'runtime_verification_expired'});
+      store.lifecycle.assert(id,input.lifecycle_revision);
+      if (recoveringRoots.has(id)) throw Object.assign(new Error('Recovery already in progress'),{code:'agent_busy'});
+      try {
+        resumed=await recoverRoot(current,false,deadlineAt,{restart:!('runtime_verification' in input)});
+        cliDegradedAgents.delete(id);
+      } finally { releaseRoot(id); }
+    });
+    return done ? {ok:true,...('runtime_verification' in input ? {} : {resumed})} : {ok:false,message:'agent_busy'};
+  } catch (error) {
+    return {ok:false,message:recoveryFailure(error)};
+  }
+}
+
 function releaseRoot(agentId:string) {
   if (!recoveringRoots.delete(agentId)) return;
   cliMainRuntime?.releaseRecovery(agentId);
   globalProduct.releaseRecovery(agentId);
 }
+function recoveryFailure(error: unknown) {
+  const code = (error as {code?:string} | null)?.code;
+  if (code === 'resume_failed' || code === 'agent_busy' || code === 'runtime_verification_expired' || code === 'agent_disabled') return code;
+  return 'recovery_failed';
+}
 function changesRoute(previous:AgentConfiguration|undefined, next:AgentConfiguration) {
   return !previous || (previous.mainRuntime ?? 'dsh') !== (next.mainRuntime ?? 'dsh') ||
     previous.provider !== next.provider || previous.model !== next.model;
 }
-async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?:number,idleOnly=false) {
+async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?:number,
+  {idleOnly=false,restart=false}: {idleOnly?:boolean;restart?:boolean} = {}) {
+  let interruptedTurn: {turn:number;channel:string} | undefined;
   const id=current.agentId;
-  if (recoveringRoots.has(id) && !idleOnly) return;
+  if (recoveringRoots.has(id) && !idleOnly && !restart) return false;
   const deadlineAt=Math.min(expires ?? Infinity, Date.now()+9000);
   const busy=()=>Object.assign(new Error('Cannot safely interrupt the current work'),{code:'agent_busy'});
   const revision=store.lifecycle.assert(id);
-  if (Date.now()>=deadlineAt || !runtime.availableFor(id)) throw busy();
+  if (recoveringRoots.has(id) || Date.now()>=deadlineAt || !runtime.availableFor(id)) throw busy();
   recoveringRoots.set(id,'');
   await globalProduct.holdRecovery(id);
-  const binding=store.bindingFor(id,`global:${id}`);
-  if (!binding) return;
+  const binding=restart ? globalProduct.binding(current) : store.bindingFor(id,`global:${id}`);
+  if (!binding) return false;
   const {conversationId:_,...root}=binding;
   await runtime.request('session.ensure',{...root,ownerRef:store.toolReferences.userRef(id,binding.ownerId)});
   if (Date.now()>=deadlineAt) throw busy();
   store.lifecycle.assert(id,revision);
   if (current.mainRuntime && current.mainRuntime !== 'dsh') {
     if (!cliMainRuntime) throw busy();
-    await cliMainRuntime.recoverAgent(id,switching,idleOnly);
+    interruptedTurn=await cliMainRuntime.recoverAgent(id,switching,idleOnly,restart ? binding.sessionId : undefined);
   } else {
     const snapshot=await runtime.request('session.handoff.snapshot',{
-      agentId:id,sessionId:binding.sessionId,recover:true,idleOnly,deadlineAt:Math.min(deadlineAt,Date.now()+5000),
-    }) as {busy:boolean;summary:string};
+      agentId:id,sessionId:binding.sessionId,recover:true,idleOnly,restart,deadlineAt:Math.min(deadlineAt,Date.now()+5000),
+    }) as {busy:boolean;summary:string;interruptedTurn?:{turn:number;channel:string}};
     if (snapshot.busy) throw busy();
+    interruptedTurn=snapshot.interruptedTurn;
     recoveringRoots.set(id,snapshot.summary);
   }
   await globalProduct.settleRecovery(id);
   store.lifecycle.assert(id,revision);
+  if (!restart) return false;
+  try {
+    if (Date.now()>=deadlineAt) throw busy();
+    await globalProduct.continueAfterRestart(binding,interruptedTurn,revision);
+    return interruptedTurn !== undefined;
+  } catch (cause) {
+    if (!interruptedTurn) throw cause;
+    throw Object.assign(new Error('Unable to confirm continuation',{cause}),{code:'resume_failed'});
+  }
 }
 operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
   current: agentId => configuration.current(agentId),
+  onConflict: diagnostic => {
+    process.stderr.write(`${JSON.stringify({ component: 'configuration_operations', event: 'operation_conflict', node_id: config.node.node_id, agent_id: diagnostic.agent_id, operation_id: diagnostic.operation_id, differing_fields: diagnostic.differing_fields })}\n`);
+  },
   resolve: async (candidate, creating) => {
     if (deletionLedger.read(candidate.agent_id)) throw new Error('Agent deletion requested');
     const workerCatalog = await workerModelCatalog.snapshot().catch(() => undefined);
@@ -1655,7 +1692,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         default_model:candidate.default_model,reasoning_effort:candidate.reasoning_effort,
       });
       if (result.status!=='verified' || !result.ticket)
-        throw Object.assign(new Error('The selected model did not verify.'),{error_code:'runtime_verification_failed'});
+        throw Object.assign(new Error('The selected model did not verify.'),{error_code:result.code ?? 'runtime_verification_failed'});
       proof={ticket:result.ticket};
     }
     if (!await verification.consume(next,proof))
@@ -1727,7 +1764,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
           const delegated = () => changeArchitecture && store.threadDelegations.listActive(id).length > 0;
           const reclaim = {ready:false,error_code:'agent_busy',message:'Please reclaim delegated threads before changing execution mode.'};
           if (delegated()) return reclaim;
-          await recoverRoot(previous,changeArchitecture || previousRuntime!==candidateRuntime,intent.authorization_deadline, changeArchitecture);
+          await recoverRoot(previous,changeArchitecture || previousRuntime!==candidateRuntime,intent.authorization_deadline, {idleOnly:changeArchitecture});
           if (delegated()) return reclaim;
           if (changeArchitecture) {
             const oldSessionId = store.bindingFor(id,`global:${id}`)?.sessionId ?? null;
@@ -1735,7 +1772,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
           }
         } catch (error) {
           reportError(error);
-          return {ready:false,error_code:'agent_busy',message:'Cannot safely interrupt this work. Check active tasks and try again.'};
+          return {ready:false,error_code:recoveryFailure(error),message:'Could not prepare the current session for the switch.'};
         }
       }
       return prepared;
@@ -1745,6 +1782,8 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       proactiveCoordinator.release(candidate.agent_id, intent.operation_id);
       // Initial ROLE may already be on disk when the runtime reply is lost. Keep the creation pending for the same intent.
       if (initialRole !== undefined) throw error;
+      if (store.lifecycle.snapshot(candidate.agent_id)?.desired === 'disabled')
+        return {ready:false, error_code:'agent_disabled', message:'Enable the assistant before retrying.'};
       const diagnostic = error instanceof InspectionError
         ? error.code
         : error instanceof RpcError && error.data && typeof error.data === 'object' && 'diagnostic_code' in error.data
@@ -2228,7 +2267,7 @@ async function stop() {
   await finish(() => localBridge.close());
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
-    ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
+    ()=>progressPublisher.stop(), ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
     ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>Promise.resolve(hostScheduler.stop()), ()=>knowledge.stop(), ()=>workflows.stop(),
     ()=>drain, ()=>hostComputer.close(), ()=>hostDynamicMcp.closeAll(), ()=>Promise.resolve(hostCredentialVault.close()), ()=>Promise.resolve(handoffStore.close()), ()=>workerApprovals.stop(),
   ]) await finish(close);

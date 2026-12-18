@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sourceInstant } from './attention.js';
 import type { ScheduleDeletionIntent } from './schedule-deletions.js';
+import type { NodeParams } from '@nano/product-contracts/node-rpc';
 import type { ControlIntent } from './session-controls.js';
 import { DatabaseSync } from 'node:sqlite';
 import { writeTransaction } from './sqlite.js';
@@ -9,6 +10,7 @@ import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
 import { ThreadDelegationStore } from './thread-delegations.js';
 
+export type WorkStopClaim = NodeParams<'agent.work.stop'> & {stoppedAt:string;settled?:boolean;paused?:number};
 interface RecoveryCandidate { binding: SessionBinding; generation: string | null | undefined }
 const receiptIdentity = "coalesce(json_extract(payload,'$.metadata.runtime_input_id'),input_id)";
 const inputReceiptIdentity = "coalesce(json_extract(i.payload,'$.metadata.runtime_input_id'),i.input_id)";
@@ -101,6 +103,11 @@ export class NodeStore {
       CREATE TABLE IF NOT EXISTS task_context_cursors(agent_id TEXT PRIMARY KEY,seq INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS system_context_inputs(agent_id TEXT,message_id TEXT,conversation_id TEXT,session_id TEXT,input_id TEXT,digest TEXT,state TEXT NOT NULL,turn INTEGER,PRIMARY KEY(agent_id,message_id),UNIQUE(session_id,input_id));
       CREATE INDEX IF NOT EXISTS system_context_state ON system_context_inputs(agent_id,state);
+      CREATE TABLE IF NOT EXISTS work_stop_claims (
+        operation_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+        claim TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS pending_work_stop ON work_stop_claims(session_id) WHERE json_extract(claim,'$.paused') IS NULL;
       CREATE TABLE IF NOT EXISTS control_intents(id TEXT PRIMARY KEY, intent TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS pending_controls ON control_intents(json_extract(intent,'$.binding.agentId')) WHERE coalesce(json_extract(intent,'$.delivered'),0)=0;
       CREATE TABLE IF NOT EXISTS command_results (id TEXT PRIMARY KEY, result TEXT NOT NULL);
@@ -237,9 +244,25 @@ export class NodeStore {
     return !!this.db.prepare(`SELECT 1 FROM sessions s WHERE s.session_id=? AND (${this.localRecoveryWork('s.session_id')})`).get(sessionId);
   }
 
+  /** Only a successful synchronous runtime claim can create a recoverable Work stop. */
+  saveWorkStop(claim: WorkStopClaim):void {
+    this.db.prepare('INSERT INTO work_stop_claims VALUES(?,?,?) ON CONFLICT(operation_id) DO UPDATE SET claim=excluded.claim')
+      .run(claim.operation_id,claim.target.session_id,JSON.stringify(claim));
+  }
+  /** Recover only the exact operation, never a cancellation by session alone. */
+  workStop(operationId:string):WorkStopClaim|undefined {
+    const row=this.db.prepare('SELECT claim FROM work_stop_claims WHERE operation_id=?').get(operationId) as {claim:string}|undefined;
+    return row&&JSON.parse(row.claim);
+  }
+  /** Restore fences before native recovery and replay only unfinished pauses. */
+  workStops(pendingOnly=false):WorkStopClaim[] {
+    return (this.db.prepare("SELECT claim FROM work_stop_claims"+(pendingOnly?" WHERE json_extract(claim,'$.paused') IS NULL":"")+" ORDER BY rowid")
+      .all() as {claim:string}[]).map(row=>JSON.parse(row.claim));
+  }
   /** A pending human stop remains authoritative until the host confirms it. */
   recoveryStopped(sessionId: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM control_intents WHERE json_extract(intent,'$.binding.sessionId')=?
+    return !!this.db.prepare("SELECT 1 FROM work_stop_claims WHERE session_id=? AND json_extract(claim,'$.paused') IS NULL").get(sessionId)
+      || !!this.db.prepare(`SELECT 1 FROM control_intents WHERE json_extract(intent,'$.binding.sessionId')=?
       AND json_extract(intent,'$.action')='task-stop' AND coalesce(json_extract(intent,'$.text'),'')='' LIMIT 1`).get(sessionId);
   }
 
@@ -266,6 +289,7 @@ export class NodeStore {
       this.db.prepare("UPDATE deliveries SET state=CASE WHEN state IN ('sending','completing') THEN 'unknown' ELSE 'cancelled_by_disable' END WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND state IN ('prepared','sending','completing')").run(agentId);
       this.db.prepare('DELETE FROM recovery_delivery_inputs WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?)').run(agentId);
       this.db.prepare('UPDATE group_background SET cancelled=1 WHERE agent_id=?').run(agentId);
+      this.db.prepare("DELETE FROM work_stop_claims WHERE session_id IN (SELECT session_id FROM sessions WHERE agent_id=?) AND json_extract(claim,'$.paused') IS NULL").run(agentId);
       this.db.prepare("UPDATE control_intents SET intent=json_set(intent,'$.delivered',json('true'),'$.text','cancelled_by_disable') WHERE json_extract(intent,'$.binding.agentId')=? AND coalesce(json_extract(intent,'$.delivered'),0)=0").run(agentId);
       this.db.prepare('UPDATE proactive_state SET last_reviewed_seq=last_activity_seq,last_nightly_seq=last_activity_seq WHERE agent_id=?').run(agentId);
     });

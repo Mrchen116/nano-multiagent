@@ -245,6 +245,8 @@
     }
   },
   "common": {
+    "copied": "Copied",
+    "manualCopy": "Could not copy. Select the text and copy it manually.",
     "loading": "Loading…",
     "save": "Save",
     "saving": "Saving…",
@@ -1479,6 +1481,11 @@
       "attachmentCount_one": "1 attachment",
       "openOriginalAria": "View original message from {{sender}} in {{conversation}}"
     },
+    "selectionQuote": {
+      "toolbarLabel": "Selected text actions",
+      "copy": "Copy",
+      "quote": "Quote"
+    },
     "forward": {
       "title": "Forward message",
       "close": "Close forward dialog",
@@ -1642,6 +1649,10 @@
       "computer": "Node"
     },
     "messagePane": {
+      "mailInvalid": "The email link is invalid or has unsupported fields.",
+      "mailFailed": "Could not open a mail app. Check your default mail app or copy the address.",
+      "recipient": "Recipient",
+      "copyAddress": "Copy address",
       "accessErrorTitle": "Conversation unavailable",
       "accessErrorDismiss": "Dismiss notice",
       "detailLoadError": "Could not load this conversation. Check your connection and try again.",
@@ -1674,7 +1685,10 @@
         "retryDone": "Request completed",
         "interrupted": "Retry interrupted. Check the work record first to avoid repeating actions.",
         "retryFailed": "Retry request failed. Please try again.",
-        "detailsToggle": "Technical details",
+        "detailsToggle": "View error details",
+        "detailsTitle": "Error details",
+        "copy": "Copy error",
+        "noDetails": "No error details were returned.",
         "modelLabel": "Model",
         "turnLabel": "Turn",
         "more": "More actions"
@@ -1976,6 +1990,18 @@
       "invalidated": "Permission expired",
       "invalidatedAgentDisabled": "Permission expired · Agent disabled",
       "invalidatedScopeRestricted": "Permission expired · Collaboration scope changed"
+    },
+    "emoji": {
+      "buttonLabel": "Emoji & Stickers",
+      "pickerTitle": "Emoji & Stickers",
+      "searchPlaceholder": "Search emojis or stickers...",
+      "clearSearch": "Clear search",
+      "emptySearch": "No matching emojis found",
+      "recent": "Recently Used",
+      "categoryDaily": "Daily",
+      "categoryWork": "Work",
+      "tabInline": "Emojis",
+      "tabStickers": "Crewden Buddies"
     },
     "slash": {
       "header": "Select a slash command or skill",
@@ -2763,6 +2789,9 @@
       "startExercise": "I want to exercise three times a week. Help me make a beginner plan.",
       "findNextStep": "I keep putting a few things off. Help me figure out my next step."
     },
+    "replaceDraftDetail": "This will replace the draft in “{{title}}”, including any reply and attachments. Nothing will be sent.",
+    "replaceDraftAction": "Replace draft",
+    "draftChanged": "The draft changed. Review it and try again.",
     "replaceDraft": "Replace unsent content?",
     "return": "← Back to personal assistant",
     "create": "My personal assistant",

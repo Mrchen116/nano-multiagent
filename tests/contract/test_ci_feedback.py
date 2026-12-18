@@ -90,3 +90,95 @@ fi""",
         assert (
             "new-id" in calls and "delete old-id" in (tmp_path / "device").read_text()
         )
+
+
+def test_develop_batch_and_release_scopes(tmp_path):
+    from scripts.ci_change_scope import develop_diff_base, classify_changed_paths
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "CI")
+    git("config", "user.email", "ci@example.test")
+    commits = []
+    for i in range(11):
+        git("commit", "--allow-empty", "-qm", str(i))
+        commits.append(git("rev-parse", "HEAD"))
+    assert develop_diff_base(tmp_path, commits[0], commits[8]) == commits[0]
+    for base, head in [
+        (commits[0], "HEAD"),
+        (commits[9], commits[8]),
+        (commits[8], commits[8]),
+        ("invalid", "HEAD"),
+    ]:
+        assert develop_diff_base(tmp_path, base, head) is None
+
+    contract = "packages/product-contracts/src/chat.ts"
+    assert classify_changed_paths([contract]).ios_archive
+    for risk in ["unknown/root", "src/IM/ios/Config/Info.plist", "pnpm-lock.yaml"]:
+        assert classify_changed_paths([contract, risk]).ios_archive
+        assert classify_changed_paths([risk, contract]).ios_archive
+
+
+def test_asset_membership_and_cumulative_push(tmp_path):
+    from scripts.ci_change_scope import _git_touched_paths, candidate_packages
+    from scripts.desktop_archive_graph import tracked_release_assets
+    import json
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=tmp_path, text=True).strip()
+
+    def commit():
+        git("add", ".")
+        git("commit", "-qm", "fixture")
+
+    git("init", "-q")
+    git("config", "user.name", "CI")
+    git("config", "user.email", "ci@example.test")
+    doc = (
+        tmp_path
+        / "packages/personal-assistant/assets/skills/nanoassistant-docs/references/web.md"
+    )
+    doc.parent.mkdir(parents=True)
+    doc.write_text("original")
+    commit()
+    doc.write_text("edit")
+    commit()
+    paths, packages = _git_touched_paths(tmp_path, "HEAD^", "HEAD")
+    assert paths == list(tracked_release_assets(tmp_path))
+    assert not any(candidate_packages(packages).values())
+    doc.rename(doc.with_name("new.md"))
+    commit()
+    _, packages = _git_touched_paths(tmp_path, "HEAD^", "HEAD")
+    assert len(packages) == 2 and all(candidate_packages(packages).values())
+    ios = tmp_path / "src/IM/ios/NanoIM/Test.swift"
+    ios.parent.mkdir(parents=True)
+    ios.touch()
+    commit()
+    (tmp_path / "README.md").touch()
+    commit()
+
+    def push(base):
+        return json.loads(
+            subprocess.check_output(
+                [
+                    "python3",
+                    ROOT / "scripts/ci_change_scope.py",
+                    "--event-name",
+                    "push",
+                    "--repo-root",
+                    tmp_path,
+                    "--develop-base",
+                    base,
+                ],
+                text=True,
+            )
+        )
+
+    result = push(git("rev-parse", "HEAD~2"))
+    assert result["ios_test"] and result["ios_archive"]
+    assert not push(git("rev-parse", "HEAD~1"))["ios_test"]
+    full = push("")
+    assert full["ios_archive"] and full["desktop"]
+    assert not any(full[k] for k in candidate_packages([]))

@@ -8,28 +8,48 @@ on:
     branches: [main, develop]
   pull_request:
   merge_group:
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   archive:
     name: Change unit is archived
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      base: ${{ steps.green.outputs.base }}
     steps:
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
       - name: Check change unit
+        if: github.event_name == 'pull_request'
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           GITHUB_HEAD_REF: ${{ github.head_ref }}
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 scripts/check_change_unit_archived.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
 
+      - name: Find last successful develop push
+        id: green
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=develop&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // empty'); then
+            echo "base=$base" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Cannot read successful develop history, running full CI"
+          fi
+
   changes:
+    needs: archive
     name: Detect affected CI scopes
     runs-on: ubuntu-latest
     outputs:
@@ -53,7 +73,8 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
-        run: python3 scripts/ci_change_scope.py --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
+          DEVELOP_BASE: ${{ needs.archive.outputs.base }}
+        run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
 
   desktop-candidate:
     needs: changes
@@ -103,6 +124,13 @@ jobs:
           GITHUB_HEAD_REF: ${{ github.head_ref }}
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 scripts/check_platform_parity.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
+
+      - name: Desktop native acceptance records
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_desktop_acceptance.py --head-sha "$PR_HEAD"
 
       - name: Standalone helper and Python contract tests
         env:
@@ -216,10 +244,51 @@ jobs:
       - name: Native runtime and IM regressions
         run: pnpm test --shard=${{ matrix.shard }}/6
 
+  ios-mini:
+    name: "Mini iOS #${{ github.event.number }} ${{ github.sha }} ${{ needs.changes.outputs.ios_journey }}"
+    needs: changes
+    if: >-
+      vars.MINI_IOS_ENABLED == 'true' && needs.changes.outputs.ios_test == 'true' &&
+      github.event_name == 'pull_request' && github.base_ref == 'develop' &&
+      github.repository_id == '1157761512' && github.event.pull_request.head.repo.id == 1157761512 &&
+      github.event.pull_request.user.id == 45305047 && github.actor_id == '45305047' &&
+      github.triggering_actor == 'Mrchen116'
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: read
+    timeout-minutes: 22
+    outputs:
+      route: ${{ steps.wait.outputs.route }}
+    steps:
+      - name: Wait for authenticated Mini result
+        id: wait
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
+          claimed=false
+          while true; do
+            result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | .description) // empty') || result=""
+            case "$result" in
+              claimed) claimed=true ;;
+              pass) echo "route=mini" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              fail) echo "::error::Mini iOS test failed"; exit 1 ;;
+              cloud) break ;;
+            esac
+            if [[ $claimed == false && $SECONDS -ge 50 ]]; then break; fi
+            sleep 10
+          done
+          echo "route=hosted" >> "$GITHUB_OUTPUT"
+
   ios-test:
     name: iOS test
-    needs: changes
-    if: needs.changes.outputs.ios_test == 'true'
+    needs: [changes, ios-mini]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.ios_test == 'true' &&
+      (needs.ios-mini.result == 'skipped' ||
+       (needs.ios-mini.result == 'success' && needs.ios-mini.outputs.route == 'hosted')) }}
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
@@ -244,7 +313,7 @@ jobs:
           path: /tmp/nano-ios-build/SourcePackages
           key: ios-spm-${{ runner.os }}-xcode-26.4.1-${{ hashFiles('src/IM/ios/NanoIM.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      - name: Start dedicated simulator
+      - name: Create dedicated simulator
         run: ./src/IM/ios/scripts/ci-test.sh prepare
       - name: Install shared renderer dependencies
         env:
@@ -257,6 +326,8 @@ jobs:
         env:
           NANO_IOS_JOURNEY: ${{ needs.changes.outputs.ios_journey }}
         run: ./src/IM/ios/scripts/build.sh ci-build
+      - name: Boot simulator after compilation
+        run: xcrun simctl boot "$NANO_IOS_SIMULATOR_ID"
       - name: Run iOS test
         run: ./src/IM/ios/scripts/ci-test.sh regular
       - name: Verify native search, draft, settings and consent against IM

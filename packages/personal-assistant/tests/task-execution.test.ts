@@ -111,3 +111,51 @@ it('checks a persisted wait in its retained session or its conversation after en
     });
   } finally {store.close();}
 });
+
+it('rejects expired retry targets before fencing, then resumes an attested pause without cancelling twice',async()=>{
+  const store=new NodeStore(':memory:','owner');
+  const binding=store.bind({agentId:'a',sessionId:'s',ownerId:'owner',conversationId:'global:a',cwd:'/tmp',revision:'1'});
+  const target={session_id:'s',turn_id:'1',native_turn:2,segment_id:'2:1:20',node_epoch:3};
+  const request={agent_id:'a',owner_id:'owner',operation_id:'stop-1',target,lifecycle_revision:1,check_only:false};
+  const calls:string[]=[];
+  let match=false,online=false;
+  const options={
+    nodeId:'node',ownerId:'owner',store,authorityEpoch:()=>3,
+    agents:[{agentId:'a',mode:'global' as const,workspace:'/tmp',revision:'1',provider:'p',model:'m'}],
+    runtime:{onNotification:()=>()=>{},request:async(method:string,args:Record<string,unknown>)=>{
+      calls.push(method);
+      if(method==='session.cancelRetry')return {claimed:match};
+      if(method==='task.execution.block')expect(args.blocked).toBe(false);
+      return {ok:true};
+    }},
+    relay:{request:async(type:string,payload:Record<string,unknown>)=>{
+      calls.push(type);
+      expect(payload).toMatchObject({work_stop:{operation_id:'stop-2',target,claimed:true}});
+      expect(payload).not.toHaveProperty('control_message_id');
+      if(!online)throw new Error('offline');
+      return {type:'result',payload:{ok:true,result:{paused:2}}};
+    }},
+    drain:async()=>{calls.push('drain');},
+    context:async()=>({messages:[],revoked:[]}),
+  };
+  try {
+    let service=new TaskExecution(options);
+    expect(await service.stopWork({...request,target:{...target,session_id:'another'}})).toEqual({status:'stale'});
+    expect(calls).toEqual([]);
+    expect(await service.stopWork(request)).toEqual({status:'stale'});
+    expect(calls).toEqual(['session.cancelRetry']);
+    expect(store.recoveryStopped(binding.sessionId)).toBe(false);
+    match=true;
+    const current={...request,operation_id:'stop-2'};
+    await expect(service.stopWork(current)).rejects.toThrow('offline');
+    expect(store.recoveryStopped(binding.sessionId)).toBe(true);
+    expect(calls).toEqual(['session.cancelRetry','session.cancelRetry','session.settleRetryStop','drain','task.execution.pause']);
+    online=true;
+    service=new TaskExecution(options);
+    await service.recoverStops();
+    expect(store.recoveryStopped(binding.sessionId)).toBe(false);
+    expect(await service.stopWork({...current,check_only:true})).toEqual({status:'stopped',paused:2});
+    expect(await service.stopWork(current)).toEqual({status:'stopped',paused:2});
+    expect(calls.slice(5)).toEqual(['drain','task.execution.pause','task.context.passive','task.execution.block']);
+  } finally {store.close();}
+});

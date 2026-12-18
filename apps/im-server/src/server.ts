@@ -14,6 +14,7 @@ import { agentPage as agentPageBootstrap, publicInstall, publicMedia, renderBoot
 import { classifyOriginSecurity } from '@nano/product-contracts';
 import { identityHttp } from '@nano/product-contracts/im-identity-http';
 import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
+import { buildHtmlPreviewCsp } from './html-preview-bridge.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
 import Fastify from "fastify";
@@ -411,13 +412,15 @@ export async function createServer(options: ServerOptions = {}) {
   });
   app.addHook("onSend", async (req, reply, payload) => {
     checkErrorResponse(req,reply,payload);
-    const viewerAsset = req.url.split('?')[0]!.startsWith('/trajectory/');
+    const reqPath = req.url.split('?')[0]!;
+    const viewerAsset = reqPath.startsWith('/trajectory/');
+    const artifactSandbox = reqPath === '/artifact-sandbox.html';
     const htmlPreview = req.routeOptions.url === mediaHttp.htmlPreview.url;
     const videoStream = req.routeOptions.url === mediaHttp.videoStream.url;
     reply
-      .header("X-Frame-Options", viewerAsset || htmlPreview ? "SAMEORIGIN" : "DENY")
+      .header("X-Frame-Options", viewerAsset || htmlPreview || artifactSandbox ? "SAMEORIGIN" : "DENY")
       .header("X-Content-Type-Options", "nosniff")
-      .header("Referrer-Policy", htmlPreview || videoStream ? "no-referrer" : "strict-origin-when-cross-origin");
+      .header("Referrer-Policy", htmlPreview || videoStream || artifactSandbox ? "no-referrer" : "strict-origin-when-cross-origin");
     if (parsed.protocol === "https:") reply.header("Strict-Transport-Security", "max-age=86400");
     if (isTrustedBrowserOrigin(ctx, req.headers.origin))
       reply
@@ -433,6 +436,11 @@ export async function createServer(options: ServerOptions = {}) {
     if (viewerAsset) reply.header('Access-Control-Allow-Origin', '*').removeHeader('Access-Control-Allow-Credentials');
     if (path.startsWith("/im/v1/auth/") || path.startsWith("/im/v1/usage/")) reply.header("Cache-Control", "no-store");
     if (htmlPreview || videoStream) reply.header("Cache-Control", "private, no-store");
+    if (artifactSandbox) {
+      reply
+        .header("Cache-Control", "no-store")
+        .header("Content-Security-Policy", buildHtmlPreviewCsp());
+    }
     if (videoStream && !reply.getHeader("content-security-policy")) {
       reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
     }
@@ -677,6 +685,7 @@ export async function createServer(options: ServerOptions = {}) {
       options.frontendDevBaseUrl ?? process.env.IM_FRONTEND_DEV_BASE_URL ?? "http://127.0.0.1:4173";
   const mime: Row = {
     ".js": "text/javascript",
+    ".mjs": "text/javascript",
     ".css": "text/css",
     ".html": "text/html",
     ".svg": "image/svg+xml",

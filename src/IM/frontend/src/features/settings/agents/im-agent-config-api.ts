@@ -181,14 +181,14 @@ export interface AgentDetailNodeView {
   version: string;
 }
 
-export type RuntimeVerification = Parameters<typeof controlHttp.reconnect.request>[0]["body"]["runtime_verification"];
+export type RuntimeVerification = NonNullable<Parameters<typeof controlHttp.configure.request>[0]["body"]["runtime_verification"]>;
 
 export function verifyRuntime(nodeId: string, body: Parameters<typeof controlHttp.verifyRuntime.request>[0]["body"]) {
   return requestJson(controlHttp.verifyRuntime.request({params: {node_id: nodeId}, body}), AbortSignal.timeout(50_000));
 }
 
-export function reconnectRuntime(agentId: string, runtime_verification: RuntimeVerification) {
-  return requestJson(controlHttp.reconnect.request({params: {agent_id: agentId}, body: {runtime_verification}}), AbortSignal.timeout(50_000));
+export function restartRuntime(agentId: string) {
+  return requestJson(controlHttp.restart.request({params: {agent_id: agentId}, body: {}}), AbortSignal.timeout(50_000));
 }
 
 export interface NodeAgentCreateRequest {

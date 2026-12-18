@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -347,6 +347,29 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
       configPath,
     });
     expect(revealedScript.resolved_path).toContain('run.sh');
+
+    const readScript = await resolveLocalWorkspaceTarget({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      agentId: 'e1',
+      targetPath: 'scripts/run.sh',
+      mode: 'read',
+      configPath,
+    });
+    expect(readScript.resolved_path).toContain('run.sh');
+    expect(readScript.is_directory).toBe(false);
+    expect(readScript.workspace_root).toBeTruthy();
+
+    await expect(
+      resolveLocalWorkspaceTarget({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-alice',
+        agentId: 'e1',
+        targetPath: pathToFileURL(join(workspace, 'reports', 'escape-link.txt')).href,
+        mode: 'read',
+        configPath,
+      }),
+    ).rejects.toMatchObject({ status: 403, errorCode: 'outside_workspace' });
   } finally {
     if (prevInstall === undefined) delete process.env.NANO_INSTALL_ROOT;
     else process.env.NANO_INSTALL_ROOT = prevInstall;
@@ -410,3 +433,419 @@ it('projects the committed Desktop LAN origin into the fixed node directory even
     expect(load(await readFile(path,'utf8'))).toEqual(committed);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+it('manages authenticated proxy credentials without plaintext echo, hot-applies unrelated edits, validates conflicts, and redacts logs before filtering', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-auth-proxy-admin-')));
+  const configDir = join(root, 'connections', 'corp');
+  const configPath = join(configDir, 'config.yaml');
+  const logPath = join(configDir, 'gateway.log');
+  await mkdir(configDir, { recursive: true });
+  await writeFile(
+    configPath,
+    JSON.stringify({
+      node: { node_id: 'corp-node', node_name: 'Corp-Mac', user_id: 'owner-alice' },
+      im_service: { url: 'https://im.example.com', token: 'runtime-tok' },
+      agents: [],
+      gateway: {
+        autostart: false,
+        worker_runtime: 'dsh',
+        worker_runtimes: ['dsh'],
+        environment: { NANO_OWNER_CONFIG_ROOT: root },
+      },
+      llm: {
+        default_model: 'gpt-6',
+        providers: [{ name: 'openai', base_url: 'https://api.example.com', models: [{ name: 'gpt-6' }] }],
+      },
+    }),
+  );
+  await writeFile(
+    logPath,
+    [
+      '[10:00:00] INFO starting proxy http://w00123:SuperSecret@99@proxyhk.huawei.com:8080',
+      '[10:00:01] WARN token proxy http://:TokOnlySecret@proxyhk.huawei.com:8080 failed',
+      '[10:00:02] DEBUG Proxy-Authorization: Basic dzAwMTIzOlN1cGVyU2VjcmV0QDk5',
+      '[10:00:03] INFO request GET http://proxyhk.huawei.com:8080/health?email=ops@corp.com ok',
+    ].join('\n') + '\n',
+  );
+
+  try {
+    // 1. Log redaction happens BEFORE query filtering (prevents password oracle via log_query).
+    const allLogs = await inspectLocalNode({ origin: 'https://im.example.com', ownerId: 'owner-alice', configPath });
+    expect(allLogs.logs).toEqual([
+      '[10:00:00] INFO starting proxy http://w00123:[redacted]@proxyhk.huawei.com:8080',
+      '[10:00:01] WARN token proxy http://:[redacted]@proxyhk.huawei.com:8080 failed',
+      '[10:00:02] DEBUG Proxy-Authorization: [redacted-auth]',
+      '[10:00:03] INFO request GET http://proxyhk.huawei.com:8080/health?email=ops@corp.com ok',
+    ]);
+    expect(JSON.stringify(allLogs.logs)).not.toContain('SuperSecret');
+    expect(JSON.stringify(allLogs.logs)).not.toContain('TokOnlySecret');
+    expect(JSON.stringify(allLogs.logs)).not.toContain('dzAwMTIz');
+
+    const oracleQuery = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      configPath,
+      logQuery: 'SuperSecret',
+    });
+    expect(oracleQuery.logs).toEqual([]);
+    const basicOracle = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      configPath,
+      logQuery: 'dzAwMTIz',
+    });
+    expect(basicOracle.logs).toEqual([]);
+
+    // 2. Save authenticated proxy with special characters; inspect returns clean URL + username + has_password without plaintext password.
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      configPath,
+      update: {
+        worker_runtimes: ['dsh'],
+        proxy: {
+          enabled: true,
+          url: 'http://proxyhk.huawei.com:8080',
+          no_proxy: 'localhost,127.0.0.1',
+          username: 'w00123',
+          password: 'P@ss:123#%20\\ ',
+        },
+        tool_approval_model: null,
+        environment: [],
+      },
+    });
+    const inspected = await inspectLocalNode({ origin: 'https://im.example.com', ownerId: 'owner-alice', configPath });
+    expect(inspected.proxy).toEqual({
+      enabled: true,
+      url: 'http://proxyhk.huawei.com:8080',
+      no_proxy: 'localhost,127.0.0.1',
+      username: 'w00123',
+      has_password: true,
+    });
+    expect(JSON.stringify(inspected)).not.toContain('P@ss:123');
+    const persistedYaml = await readFile(configPath, 'utf8');
+    expect(persistedYaml).toContain('http://w00123:P%40ss%3A123%23%2520%5C%20@proxyhk.huawei.com:8080');
+
+    // 3. Unrelated edit while running (updating tool_approval_model with blank password) stays on hot-apply path without restart and preserves password.
+    let bridgeUpdated: { worker_runtimes?: string[]; tool_approval_model?: string | null } | undefined;
+    const bridge = new LocalNodeBridge({
+      configPath,
+      nodeId: 'corp-node',
+      ownerId: () => 'owner-alice',
+      nodeEpoch: () => 1,
+      ready: () => true,
+      connected: () => true,
+      bindings: () => [],
+      activeTasks: () => 1,
+      runtime: { request: async () => ({}) },
+      updateRuntimeSettings: async input => {
+        bridgeUpdated = input;
+        return { worker_runtimes: [], tool_approval_model: input.tool_approval_model ?? null };
+      },
+    });
+    const stateFile = join(configDir, '.gateway-state.json');
+    await writeFile(
+      stateFile,
+      JSON.stringify({ pid: process.pid, config_path: configPath, process_start: await processBirth(process.pid), ready: true }),
+    );
+    await bridge.start();
+    try {
+      const hotResult = await updateLocalNodeConfig({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-alice',
+        configPath,
+        update: {
+          worker_runtimes: ['dsh'],
+          proxy: {
+            enabled: true,
+            url: 'http://proxyhk.huawei.com:8080',
+            no_proxy: 'localhost,127.0.0.1',
+            username: 'w00123',
+          },
+          tool_approval_model: 'gpt-6',
+          environment: [],
+        },
+      });
+      expect(hotResult).toEqual({ ok: true, restarted: false, running: true });
+      expect(bridgeUpdated?.tool_approval_model).toBe('gpt-6');
+    } finally {
+      await bridge.close();
+      await rm(stateFile, { force: true });
+    }
+
+    // 4. Replace password, then explicitly clear password, then verify clearing username clears password.
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      configPath,
+      update: {
+        worker_runtimes: ['dsh'],
+        proxy: {
+          enabled: true,
+          url: 'http://proxyhk.huawei.com:8080',
+          no_proxy: 'localhost',
+          username: 'w00123',
+          password: 'NewPassword#2',
+        },
+        tool_approval_model: null,
+        environment: [],
+      },
+    });
+    expect(await readFile(configPath, 'utf8')).toContain('http://w00123:NewPassword%232@proxyhk.huawei.com:8080');
+
+    await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      configPath,
+      update: {
+        worker_runtimes: ['dsh'],
+        proxy: {
+          enabled: true,
+          url: 'http://proxyhk.huawei.com:8080',
+          no_proxy: 'localhost',
+          username: 'w00123',
+          clear_password: true,
+        },
+        tool_approval_model: null,
+        environment: [],
+      },
+    });
+    const afterClear = await inspectLocalNode({ origin: 'https://im.example.com', ownerId: 'owner-alice', configPath });
+    expect(afterClear.proxy).toEqual({
+      enabled: true,
+      url: 'http://proxyhk.huawei.com:8080',
+      no_proxy: 'localhost',
+      username: 'w00123',
+    });
+
+    // 5. Reject conflicting credentials and empty userinfo with 422 invalid_proxy_credentials (never leaking password).
+    const conflictErr = await updateLocalNodeConfig({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      configPath,
+      update: {
+        worker_runtimes: ['dsh'],
+        proxy: {
+          enabled: true,
+          url: 'http://bob:ConflictSecret@proxyhk.huawei.com:8080',
+          no_proxy: 'localhost',
+          username: 'alice',
+        },
+        tool_approval_model: null,
+        environment: [],
+      },
+    }).catch(e => e);
+    expect(conflictErr).toMatchObject({ status: 422, errorCode: 'invalid_proxy_credentials' });
+    expect(String(conflictErr.message)).not.toContain('ConflictSecret');
+
+    await expect(
+      updateLocalNodeConfig({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-alice',
+        configPath,
+        update: {
+          worker_runtimes: ['dsh'],
+          proxy: { enabled: true, url: 'http://@proxyhk.huawei.com:8080', no_proxy: 'localhost' },
+          tool_approval_model: null,
+          environment: [],
+        },
+      }),
+    ).rejects.toMatchObject({ status: 422, errorCode: 'invalid_proxy_credentials' });
+
+    await expect(
+      updateLocalNodeConfig({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-alice',
+        configPath,
+        update: {
+          worker_runtimes: ['dsh'],
+          proxy: { enabled: true, url: 'http://:@proxyhk.huawei.com:8080', no_proxy: 'localhost' },
+          tool_approval_model: null,
+          environment: [],
+        },
+      }),
+    ).rejects.toMatchObject({ status: 422, errorCode: 'invalid_proxy_credentials' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('clears removed proxy/user keys from process.env on disable and restores process.env without leaking credentials on rollback', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-proxy-env-rollback-')));
+  const configDir = join(root, 'connections', 'rollback');
+  const configPath = join(configDir, 'config.yaml');
+  const envLogPath = join(root, 'spawned-envs.jsonl');
+  const probeScript = join(root, 'env-probe.cjs');
+  await mkdir(configDir, { recursive: true });
+  await writeFile(
+    probeScript,
+    `const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(envLogPath)}, JSON.stringify({
+  NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY ?? null,
+  HTTP_PROXY: process.env.HTTP_PROXY ?? null,
+  HTTPS_PROXY: process.env.HTTPS_PROXY ?? null,
+  ALL_PROXY: process.env.ALL_PROXY ?? null,
+  NO_PROXY: process.env.NO_PROXY ?? null,
+  REMOVED_USER_VAR: process.env.REMOVED_USER_VAR ?? null,
+}) + '\\n');
+console.error('Error: simulated crash with ' + (process.env.HTTPS_PROXY || 'no-proxy'));
+process.exit(1);
+`,
+  );
+
+  const savedEnv = { ...process.env };
+  let dummyChild: ReturnType<typeof spawn> | undefined;
+  const startDummyRunningState = async () => {
+    // Strip NODE_OPTIONS so the dummy sentinel process never executes probeScript or exits early on Linux/macOS.
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_OPTIONS;
+    dummyChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+      env: cleanEnv,
+    });
+    await new Promise<void>(r => dummyChild!.once('spawn', () => r()));
+    const birth = await processBirth(dummyChild.pid!);
+    await writeFile(
+      join(configDir, '.gateway-state.json'),
+      JSON.stringify({ pid: dummyChild.pid, config_path: configPath, process_start: birth, ready: true }),
+    );
+  };
+
+  try {
+    // Scenario A: Unproxied node tries to enable a failing authenticated proxy -> rolls back config & process.env.
+    for (const k of ['NODE_USE_ENV_PROXY', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'NODE_OPTIONS', 'REMOVED_USER_VAR']) {
+      delete process.env[k];
+    }
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'rb-node', node_name: 'RB-Node', user_id: 'owner-alice' },
+        im_service: { url: 'http://127.0.0.1:9', token: 'tok' },
+        agents: [],
+        gateway: {
+          autostart: false,
+          startup_timeout_seconds: 5,
+          worker_runtime: 'dsh',
+          worker_runtimes: ['dsh'],
+          environment: {
+            NANO_OWNER_CONFIG_ROOT: root,
+            NODE_OPTIONS: `--require ${probeScript}`,
+          },
+        },
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    await startDummyRunningState();
+
+    const rollbackErr = await updateLocalNodeConfig({
+      origin: 'http://127.0.0.1:9',
+      ownerId: 'owner-alice',
+      configPath,
+      update: {
+        worker_runtimes: ['dsh'],
+        proxy: {
+          enabled: true,
+          url: 'http://proxyhk.huawei.com:8080',
+          no_proxy: 'localhost',
+          username: 'w00123',
+          password: 'RollbackSecret@99',
+        },
+        tool_approval_model: null,
+        environment: [{ key: 'NODE_OPTIONS', value: `--require ${probeScript}` }],
+        confirm_restart: true,
+      },
+    }).catch(e => e);
+
+    expect(rollbackErr).toMatchObject({ status: 422, errorCode: 'restart_rolled_back' });
+    expect(String(rollbackErr.message)).not.toContain('RollbackSecret');
+    expect(process.env.NODE_USE_ENV_PROXY).toBeUndefined();
+    expect(process.env.HTTP_PROXY).toBeUndefined();
+    expect(process.env.HTTPS_PROXY).toBeUndefined();
+    expect(process.env.ALL_PROXY).toBeUndefined();
+
+    const rollbackSpawns = (await readFile(envLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    // Spawn 1 attempted the new authenticated proxy; Spawn 2 (rollback recovery) must inherit NO proxy env vars!
+    expect(rollbackSpawns.length).toBeGreaterThanOrEqual(2);
+    expect(rollbackSpawns[0].HTTPS_PROXY).toContain('proxyhk.huawei.com:8080');
+    expect(rollbackSpawns[1]).toMatchObject({
+      NODE_USE_ENV_PROXY: null,
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+    });
+
+    // Scenario B: Disabling proxy + deleting a user env var removes those keys from process.env BEFORE spawning child.
+    await rm(envLogPath, { force: true });
+    process.env.NODE_USE_ENV_PROXY = '1';
+    process.env.HTTP_PROXY = 'http://w00123:StaleSecret@proxyhk.huawei.com:8080';
+    process.env.HTTPS_PROXY = 'http://w00123:StaleSecret@proxyhk.huawei.com:8080';
+    process.env.ALL_PROXY = 'http://w00123:StaleSecret@proxyhk.huawei.com:8080';
+    process.env.NO_PROXY = 'localhost';
+    process.env.REMOVED_USER_VAR = 'should-be-cleared';
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'rb-node', node_name: 'RB-Node', user_id: 'owner-alice' },
+        im_service: { url: 'http://127.0.0.1:9', token: 'tok' },
+        agents: [],
+        gateway: {
+          autostart: false,
+          startup_timeout_seconds: 5,
+          worker_runtime: 'dsh',
+          worker_runtimes: ['dsh'],
+          environment: {
+            NANO_OWNER_CONFIG_ROOT: root,
+            NODE_OPTIONS: `--require ${probeScript}`,
+            REMOVED_USER_VAR: 'should-be-cleared',
+            NODE_USE_ENV_PROXY: '1',
+            HTTP_PROXY: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
+            http_proxy: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
+            HTTPS_PROXY: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
+            https_proxy: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
+            ALL_PROXY: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
+            all_proxy: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
+            NO_PROXY: 'localhost',
+            no_proxy: 'localhost',
+          },
+        },
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    await startDummyRunningState();
+
+    await updateLocalNodeConfig({
+      origin: 'http://127.0.0.1:9',
+      ownerId: 'owner-alice',
+      configPath,
+      update: {
+        worker_runtimes: ['dsh'],
+        proxy: { enabled: false, url: '', no_proxy: '' },
+        tool_approval_model: null,
+        environment: [{ key: 'NODE_OPTIONS', value: `--require ${probeScript}` }],
+        confirm_restart: true,
+      },
+    }).catch(() => {});
+
+    const disableSpawns = (await readFile(envLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    expect(disableSpawns.length).toBeGreaterThanOrEqual(1);
+    expect(disableSpawns[0]).toEqual({
+      NODE_USE_ENV_PROXY: null,
+      HTTP_PROXY: null,
+      HTTPS_PROXY: null,
+      ALL_PROXY: null,
+      NO_PROXY: null,
+      REMOVED_USER_VAR: null,
+    });
+  } finally {
+    dummyChild?.kill('SIGKILL');
+    for (const key of Object.keys(process.env)) {
+      if (!(key in savedEnv)) delete process.env[key];
+    }
+    for (const [key, val] of Object.entries(savedEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);

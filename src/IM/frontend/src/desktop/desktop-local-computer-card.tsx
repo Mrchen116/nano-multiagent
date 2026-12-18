@@ -1,5 +1,5 @@
 import {desktopWindowEvents} from '@nano/product-contracts/window-bridge';
-import { DEFAULT_DESKTOP_NO_PROXY, type DesktopLocalInspectResponse, type DesktopWorkerProbeItem } from "@nano/product-contracts/desktop-local";
+import type { DesktopLocalInspectResponse, DesktopWorkerProbeItem } from "@nano/product-contracts/desktop-local";
 import {
   builtinWorkerRuntimes,
   compareWorkerRuntimes,
@@ -29,6 +29,15 @@ import {
   upsertDesktopAcpWorker,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
+import {
+  buildProxyConfigPayload,
+  DesktopProxyFields,
+  isProxyDraftChanged,
+  localizeProxyErrorCode,
+  proxyDraftFromInspect,
+  sanitizeUiErrorText,
+  type DesktopProxyFormDraft,
+} from "./desktop-proxy-fields";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
 import "./desktop.css";
 
@@ -36,14 +45,13 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
   const code = err instanceof DesktopApiError ? err.code : undefined;
   const raw = err instanceof Error ? err.message : "";
   if (code === "invalid_proxy_scheme" || raw.includes("socks://")) {
-    return zh
-      ? "仅支持 http:// 或 https:// 代理地址，暂不支持 socks:// 协议；原配置已保留。"
-      : "Only http:// and https:// proxy URLs are supported (socks:// is not supported).";
+    return localizeProxyErrorCode("invalid_proxy_scheme", zh);
+  }
+  if (code === "invalid_proxy_credentials" || raw.includes("Proxy credentials")) {
+    return localizeProxyErrorCode("invalid_proxy_credentials", zh);
   }
   if (code === "invalid_proxy_url" || raw.includes("Proxy URL")) {
-    return zh
-      ? "请填写合法的 http:// 或 https:// 代理地址（例如 http://127.0.0.1:7890）。"
-      : "Enter a valid http:// or https:// proxy address (for example http://127.0.0.1:7890).";
+    return localizeProxyErrorCode("invalid_proxy_url", zh);
   }
   if (code === "unregistered_approval_model" || raw.includes("tool_approval_model is not registered")) {
     return zh
@@ -70,7 +78,8 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
       ? "新设置重启后未能正常就绪，已自动回退至原先可用的设置与运行状态。"
       : "Restart failed under the new settings; automatically rolled back to the previous working configuration.";
   }
-  return raw || (zh ? "保存设置失败，已保留原可用设置。" : "Failed to apply settings; previous configuration preserved.");
+  const safeRaw = sanitizeUiErrorText(raw);
+  return safeRaw || (zh ? "保存设置失败，已保留原可用设置。" : "Failed to apply settings; previous configuration preserved.");
 }
 
 const WORKER_LABELS: Record<string, { zh: string; en: string }> = {
@@ -134,9 +143,8 @@ export function DesktopLocalComputerCard({
   const [renameEmpty, setRenameEmpty] = useState(false);
 
   const [selectedWorkerRuntimes, setSelectedWorkerRuntimes] = useState<WorkerRuntime[]>(["dsh"]);
-  const [proxyEnabled, setProxyEnabled] = useState(false);
-  const [proxyUrl, setProxyUrl] = useState("");
-  const [noProxy, setNoProxy] = useState(DEFAULT_DESKTOP_NO_PROXY);
+  const [proxyDraft, setProxyDraft] = useState<DesktopProxyFormDraft>(() => proxyDraftFromInspect(undefined));
+  const [proxySplitNotice, setProxySplitNotice] = useState("");
   const [approvalSelect, setApprovalSelect] = useState<string>("");
   const [customApprovalModel, setCustomApprovalModel] = useState<string>("");
   const [envVars, setEnvVars] = useState<{ key: string; value: string }[]>([]);
@@ -162,9 +170,8 @@ export function DesktopLocalComputerCard({
       ? data.worker_runtimes
       : [data.worker_runtime ?? "dsh"];
     setSelectedWorkerRuntimes(initialRuntimes);
-    setProxyEnabled(Boolean(data.proxy?.enabled));
-    setProxyUrl(data.proxy?.url ?? "");
-    setNoProxy(data.proxy?.no_proxy ?? DEFAULT_DESKTOP_NO_PROXY);
+    setProxyDraft(proxyDraftFromInspect(data.proxy));
+    setProxySplitNotice("");
     const currentApproval = data.tool_approval_model ?? "";
     const isKnown = !currentApproval || Boolean(data.registered_models?.some((m) => m.name === currentApproval));
     setApprovalSelect(isKnown ? currentApproval : "__custom__");
@@ -382,9 +389,7 @@ export function DesktopLocalComputerCard({
   const displayName = matchedNode ? computerName(matchedNode, inspect.node_name) : inspect.node_name;
   const running = Boolean(inspect.running);
   const envChanged = (() => {
-    if (Boolean(inspect.proxy?.enabled) !== proxyEnabled) return true;
-    if ((inspect.proxy?.url ?? "").trim() !== proxyUrl.trim()) return true;
-    if ((inspect.proxy?.no_proxy ?? DEFAULT_DESKTOP_NO_PROXY).trim() !== noProxy.trim()) return true;
+    if (isProxyDraftChanged(inspect.proxy, proxyDraft)) return true;
     const savedEnv = (inspect.environment ?? [])
       .map((item) => ({ key: item.key.trim(), value: item.value }))
       .filter((item) => item.key !== "");
@@ -796,8 +801,8 @@ export function DesktopLocalComputerCard({
             <h3>{text("网络代理与安全审核模型", "Network proxy & safety review model")}</h3>
             <p className="hint">
               {text(
-                "为助手联网与命令行工具统一配置 HTTP/HTTPS 代理，或指定独立模型审核敏感操作。",
-                "Route assistant and CLI traffic through an HTTP/HTTPS proxy, or pick a dedicated model to review sensitive actions.",
+                "统一配置 HTTP/HTTPS 代理（保存后本机节点上的助手与本地命令行工具均会继承该代理设置），或指定独立模型审核敏感操作。",
+                "Configure an HTTP/HTTPS proxy inherited by assistants and local command-line tools on this node, or pick a dedicated model to review sensitive actions.",
               )}
             </p>
             <div className="local-toggle-row">
@@ -807,9 +812,10 @@ export function DesktopLocalComputerCard({
                 className="desktop-switch"
                 role="switch"
                 aria-label={text("启用本机代理", "Enable HTTP/HTTPS proxy")}
-                aria-checked={proxyEnabled}
+                aria-checked={proxyDraft.enabled}
                 onClick={() => {
-                  setProxyEnabled((v) => !v);
+                  setProxyDraft((prev) => ({ ...prev, enabled: !prev.enabled }));
+                  setProxySplitNotice("");
                   setDirty(true);
                   setSaveError(null);
                 }}
@@ -817,16 +823,21 @@ export function DesktopLocalComputerCard({
                 <i />
               </button>
             </div>
-            <div className="local-field" style={{ marginTop: 8 }}>
-              <label htmlFor="desktop-proxy-url">{text("代理地址", "Proxy URL")}</label>
-              <input
-                id="desktop-proxy-url"
-                className="desktop-text-input"
-                value={proxyUrl}
-                placeholder="http://127.0.0.1:7890"
-                disabled={!proxyEnabled}
-                onChange={(e) => {
-                  setProxyUrl(e.target.value);
+            <div style={{ marginTop: 8 }}>
+              <DesktopProxyFields
+                draft={proxyDraft}
+                initial={inspect.proxy}
+                zh={zh}
+                variant="card"
+                urlInputId="desktop-proxy-url"
+                splitNotice={proxySplitNotice}
+                onChange={(next, meta) => {
+                  setProxyDraft(next);
+                  setProxySplitNotice(
+                    meta?.split
+                      ? text("已自动拆分代理地址与认证凭据。", "Automatically split proxy address and credentials.")
+                      : "",
+                  );
                   setDirty(true);
                   setSaveError(null);
                 }}
@@ -837,10 +848,10 @@ export function DesktopLocalComputerCard({
               <input
                 id="desktop-no-proxy"
                 className="desktop-text-input"
-                value={noProxy}
-                disabled={!proxyEnabled}
+                value={proxyDraft.no_proxy}
+                disabled={!proxyDraft.enabled}
                 onChange={(e) => {
-                  setNoProxy(e.target.value);
+                  setProxyDraft((prev) => ({ ...prev, no_proxy: e.target.value }));
                   setDirty(true);
                   setSaveError(null);
                 }}
@@ -1011,20 +1022,25 @@ export function DesktopLocalComputerCard({
                     type="button"
                     className="desktop-btn primary compact"
                     disabled={configMutation.isPending || selectedWorkerRuntimes.length === 0}
-                    onClick={() =>
+                    onClick={() => {
+                      const builtProxy = buildProxyConfigPayload(proxyDraft, inspect.proxy, zh);
+                      if (!builtProxy.ok) {
+                        setConfirmBusyCount(null);
+                        setSaveError(builtProxy.error);
+                        return;
+                      }
+                      if (builtProxy.normalizedDraft) {
+                        setProxyDraft(builtProxy.normalizedDraft);
+                      }
                       configMutation.mutate({
                         worker_runtimes: selectedWorkerRuntimes,
                         worker_runtime: selectedWorkerRuntimes[0],
-                        proxy: {
-                          enabled: proxyEnabled,
-                          url: proxyUrl,
-                          no_proxy: noProxy,
-                        },
+                        proxy: builtProxy.payload,
                         tool_approval_model: effectiveApprovalModel,
                         environment: envVars.filter((r) => r.key.trim() !== "" || r.value.trim() !== ""),
                         confirm_restart: true,
-                      })
-                    }
+                      });
+                    }}
                   >
                     {configMutation.isPending
                       ? text("正在重启…", "Restarting…")
@@ -1053,6 +1069,15 @@ export function DesktopLocalComputerCard({
                     disabled={(!dirty && !saveError) || configMutation.isPending || selectedWorkerRuntimes.length === 0}
                     onClick={() => {
                       if (selectedWorkerRuntimes.length === 0) return;
+                      const builtProxy = buildProxyConfigPayload(proxyDraft, inspect.proxy, zh);
+                      if (!builtProxy.ok) {
+                        setConfirmBusyCount(null);
+                        setSaveError(builtProxy.error);
+                        return;
+                      }
+                      if (builtProxy.normalizedDraft) {
+                        setProxyDraft(builtProxy.normalizedDraft);
+                      }
                       if (requiresRestart && (inspect.active_tasks ?? 0) > 0) {
                         setConfirmBusyCount(inspect.active_tasks ?? 1);
                         return;
@@ -1060,11 +1085,7 @@ export function DesktopLocalComputerCard({
                       configMutation.mutate({
                         worker_runtimes: selectedWorkerRuntimes,
                         worker_runtime: selectedWorkerRuntimes[0],
-                        proxy: {
-                          enabled: proxyEnabled,
-                          url: proxyUrl,
-                          no_proxy: noProxy,
-                        },
+                        proxy: builtProxy.payload,
                         tool_approval_model: effectiveApprovalModel,
                         environment: envVars.filter((r) => r.key.trim() !== "" || r.value.trim() !== ""),
                       });

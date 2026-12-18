@@ -20,11 +20,16 @@ import {
 import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
 import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
-import { isDesktopSoloMode } from "../../desktop/desktop-context";
+import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
+import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
+import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifacts/artifact-context";
+import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
+import { ArtifactPanel } from "./artifacts/artifact-panel";
 
 import { InAppToast } from "./components/in-app-toast";
 
@@ -462,7 +467,7 @@ export function ChatWorkspacePage() {
   const [distillError, setDistillError] = useState<string | null>(null);
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillSubmitting, setDistillSubmitting] = useState(false);
-  const [draftSeed, setDraftSeed] = useState<{ id: string; conversationId: string; text: string; replace?: boolean; focusOnly?: boolean } | null>(null);
+  const [draftSeed, setDraftSeed] = useState<{ id: string; conversationId: string; text: string; focusOnly?: boolean } | null>(null);
   const [groupIdentityAnchor, setGroupIdentityAnchor] = useState<IdentityCardAnchor | null>(null);
   // feat-445-M1: fork success toast (top-left, auto-fade); null = hidden.
   const [forkToast, setForkToast] = useState<boolean>(false);
@@ -580,7 +585,8 @@ export function ChatWorkspacePage() {
     queryFn: ({signal}) => listMessages(conversationId!, { limit: HISTORY_PAGE_SIZE, view: "summary", signal }),
     refetchInterval: () => isOnlineAuth && conversationDetailQuery.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
     staleTime: 0,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: query => query.state.data?.items.some(item =>
+      item.type === "message" && item.message.agent_handling === "thinking") ?? false,
     retry: (count, error) => !isAccessDenied(error) && count < 3
   });
   const accessDenied = isAccessDenied(conversationDetailQuery.error) || isAccessDenied(messagesQuery.error);
@@ -746,12 +752,25 @@ export function ChatWorkspacePage() {
           p.type === "agent"
             ? publicAgents.find(a => a.agent_id === p.id)
             : visibleHumansById.get(uid);
+        const owned =
+          p.type === "agent" && !contact
+            ? agentsQuery.data?.find(a => a.agent_id === p.id)
+            : undefined;
         const username = p.type === "user" ? contact?.username ?? null : null;
+        const agentNodeStatus: "online" | "offline" | "degraded" =
+          contact?.status
+          ?? (owned?.node_status === "online" || owned?.node_status === "degraded" ? owned.node_status : "offline");
         const subtitle =
           p.type === "agent"
             ? contact
               ? formatAgentOwnershipSubtitle(contact, selfUserId, t)
-              : t("chat.identityCard.agentRole")
+              : owned
+                ? formatAgentOwnershipSubtitle(
+                    { role: p.role, owner_user_id: selfUserId ?? undefined },
+                    selfUserId,
+                    t,
+                  )
+                : t("chat.identityCard.agentRole")
             : username
               ? `@${username}`
               : t("chat.contacts.person");
@@ -764,12 +783,19 @@ export function ChatWorkspacePage() {
           username,
           subtitle,
           initials: (p.display_name || p.id).slice(0, 2).toUpperCase(),
-          status: p.type === "agent" ? contact?.status ?? "offline" : ("online" as const),
+          status: p.type === "agent" ? agentNodeStatus : ("online" as const),
           ...(p.type === "agent"
             ? {
                 displayStatus: contact
                   ? resolveContactStatus(contact, { is_deleted: p.is_deleted })
-                  : resolveAgentStatus({ node_status: null, health: null, is_deleted: p.is_deleted }),
+                  : resolveAgentStatus({
+                      node_status: owned?.node_status ?? null,
+                      health: owned?.health ?? null,
+                      lifecycle_disabled: owned?.lifecycle_disabled,
+                      lifecycle_stopping: owned?.lifecycle_stopping,
+                      runtime_unavailable: owned?.runtime_unavailable,
+                      is_deleted: p.is_deleted,
+                    }),
               }
             : {}),
         };
@@ -787,7 +813,7 @@ export function ChatWorkspacePage() {
       }
       return item;
     });
-  }, [displayConversation, publicAgents, visibleHumansById, selfUserId, t]);
+  }, [displayConversation, publicAgents, agentsQuery.data, visibleHumansById, selfUserId, t]);
 
   const slashCandidatesQuery = useQuery({
     enabled: Boolean(isOnlineAuth && activeConversation),
@@ -887,6 +913,29 @@ export function ChatWorkspacePage() {
   const [desktopTasksOpen, setDesktopTasksOpen] = useState(() => readConversationTaskPrefs(selfUserId).desktopOpen);
   const [tasksFilter, setTasksFilter] = useState<ConversationTaskFilter>(() => readConversationTaskPrefs(selfUserId).filter);
   const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
+  const [hasOpenThread, setHasOpenThread] = useState(Boolean(threadLocator));
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280,
+  );
+  const [workspaceWidth, setWorkspaceWidth] = useState<number>(0);
+  const desktopLocalAgents = useDesktopLocalAgentMap();
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    const el = chatRootRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = () => setWorkspaceWidth(el.getBoundingClientRect().width);
+    update();
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
   const isGroupKind = displayConversation?.type === "group";
   const supportsConversationTasks = isConversationTasksEligible(activeConversation);
   const isTasksRailVisible = resolveConversationTasksVisible({
@@ -1216,6 +1265,20 @@ export function ChatWorkspacePage() {
       .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
   }, [hasContextWindow, context.data, visibleTimeline]);
   const displayedTimeline = hasContextWindow ? contextTimeline : visibleTimeline;
+  const conversationArtifacts = useMemo(() => {
+    if (!displayConversation) return [];
+    const localIds = new Set(desktopLocalAgents.keys());
+    return extractConversationArtifacts(displayedTimeline, {
+      conversationId: displayConversation.id,
+      isDesktop: isDesktopClient(),
+      localAgentIds: localIds,
+    });
+  }, [displayConversation, displayedTimeline, desktopLocalAgents]);
+  const handleArtifactPanelOpen = useCallback(() => {
+    if (!isMobile && desktopTasksOpen) {
+      updateDesktopTasksOpen(false);
+    }
+  }, [isMobile, desktopTasksOpen]);
   const visibleLocatorNotice = sourceNotice || (contextMissing || contextPageMissing ? "聊天已打开，但原消息已不可定位"
     : contextEnabled && context.isError ? (contextForbidden ? "无法读取此聊天" : "无法定位原消息，请重试")
     : isOnlineAuth && contextEnabled && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
@@ -1666,6 +1729,8 @@ export function ChatWorkspacePage() {
             created_at: chatEvent.created_at,
             permission_requests: [],
             ...(chatEvent.reply_to ? { reply_to: chatEvent.reply_to } : {}),
+            ...(chatEvent.attachment_annotation ? { attachment_annotation: chatEvent.attachment_annotation } : {}),
+            ...(chatEvent.attachment_annotations?.length ? { attachment_annotations: chatEvent.attachment_annotations } : {}),
             ...(chatEvent.thread_root_message_id ? { thread_root_message_id: chatEvent.thread_root_message_id } : {}),
             client_idempotency_key: chatEvent.client_idempotency_key,
           };
@@ -1709,8 +1774,12 @@ export function ChatWorkspacePage() {
           if (payload.conversation_id === conversationIdRef.current) {
             const messages = { queryKey: ["chat", "messages", conversationIdRef.current] };
             // A main-timeline message.sent can carry only an ID. It must preempt a slow prior page.
-            if (typeof threadRoot === "string") refreshChatQueries(queryClient, messages);
-            else void queryClient.invalidateQueries(messages);
+            if (typeof threadRoot === "string") {
+              refreshChatQueries(queryClient, messages);
+              void queryClient.invalidateQueries({ queryKey: ["chat", "attachment-annotations", conversationIdRef.current] });
+            } else {
+              void queryClient.invalidateQueries(messages);
+            }
           }
           scheduleChatList(queryClient, typeof threadRoot === "string");
         }
@@ -1800,14 +1869,15 @@ export function ChatWorkspacePage() {
   }, [selfUserId, messagesQuery.data]);
 
   const sendMutation = useMutation({
-    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
+    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; replyQuotedText?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
       createMessage({
         conversationId: payload.conversationId,
         content: payload.text,
         attachments: payload.attachments,
         interactionReply: payload.interactionReply,
         idempotencyKey: payload.idempotencyKey,
-        replyToMessageId: payload.replyToMessageId
+        replyToMessageId: payload.replyToMessageId,
+        replyQuotedText: payload.replyQuotedText,
       }),
     onSuccess: acceptCreatedMessage,
     onError: (err, payload) => {
@@ -2140,17 +2210,43 @@ export function ChatWorkspacePage() {
     navigate(`/chat/${chat.id}`);
   }, [navigate, queryClient]);
 
+  const composeRequest = useRef(0);
+  const [replacement, setReplacement] = useState<{ title: string; resolve: (confirmed: boolean) => void } | null>(null);
+  // The action belongs to the account and screen where it was requested.
+  useLayoutEffect(() => {
+    setReplacement(null);
+    return () => { ++composeRequest.current; };
+  }, [selfUserId, location.key]);
+  useEffect(() => () => replacement?.resolve(false), [replacement]);
+
   async function handleComposeMessage(target: string, text: string) {
-    const account = selfUserId;
-    const destination = await getConversation(target);
-    if (useAuthStore.getState().user?.id !== account) return;
-    if (destination.can_write !== true || destination.dissolved_at || destination.external_source) throw new Error(t('pa.composeUnavailable'));
-    const existing = composerStoreFor(account).get(target);
-    const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
-    if (hasConflict && !window.confirm(t('pa.replaceDraft'))) return;
-    const focusOnly = existing?.draft === text && !hasConflict;
-    if (!focusOnly) writeComposerSnapshot(composerStoreFor(account), target, {...EMPTY_COMPOSER_SNAPSHOT,draft:text,revision:randomUuid()});
-    setDraftSeed({id:randomUuid(),conversationId:target,text,replace:true,focusOnly});
+    const request = ++composeRequest.current;
+    const current = () => request === composeRequest.current && useAuthStore.getState().user?.id === selfUserId
+      && composerStoreFor(selfUserId) === composerStore;
+    async function writableDestination() {
+      const destination = await getConversation(target);
+      if (destination.can_write !== true || destination.dissolved_at || destination.external_source) {
+        throw new Error(t('pa.composeUnavailable'));
+      }
+      return destination;
+    }
+    const destination = await writableDestination();
+    if (!current()) return;
+    const existing = composerStore.get(target);
+    const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.replyTo
+      || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
+    if (hasConflict) {
+      const confirmed = await new Promise<boolean>(resolve => setReplacement({ title: destination.title || target, resolve }));
+      if (!confirmed || !current()) return;
+      await writableDestination();
+      if (!current()) return;
+      if (composerStore.get(target) !== existing) throw new Error(t('pa.draftChanged'));
+    }
+    if (hasConflict || existing?.draft !== text) {
+      writeComposerSnapshot(composerStore, target, { ...EMPTY_COMPOSER_SNAPSHOT, draft: text, revision: randomUuid() });
+    }
+    // Write once. A delayed pane mount must not replay the replacement over a newer edit.
+    setDraftSeed({ id: randomUuid(), conversationId: target, text, focusOnly: true });
     navigate(`/chat/${encodeURIComponent(target)}`);
   }
 
@@ -2230,10 +2326,37 @@ export function ChatWorkspacePage() {
   if (shouldAutoRouteSoloOnboarding) {
     return <Navigate to="/onboarding" replace />;
   }
+  const threadIsOpen = hasOpenThread || Boolean(threadLocator);
+  // Desktop (>= 1024px) always docks the Artifact Panel inline — even when a Thread is open —
+  // by temporarily collapsing the conversation sidebar (1180–1479px) or sidebar+main (1024–1179px).
+  const artifactAsDrawer = isMobile || viewportWidth < 1024;
+  const collapseSidebarForThreadArtifact =
+    !artifactAsDrawer && threadIsOpen && viewportWidth >= 1024 && viewportWidth < 1480;
+  const sidebarWidthEstimate =
+    showList && !collapseSidebarForThreadArtifact
+      ? viewportWidth >= 1024 && viewportWidth < 1200
+        ? 236
+        : 300
+      : 0;
+  const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : 64));
+  const availableArtifactRowWidth = Math.max(0, effectiveWorkspaceWidth - sidebarWidthEstimate);
+
   return (
     <MentionDirectory viewer={viewer} contacts={contactsQuery.data}>
     <AvatarIdentities actors={workspaceActors} source="members">
-    <div className="chat-workspace" ref={chatRootRef}>
+    <ArtifactWorkspaceProvider
+      conversationId={displayConversation?.id ?? null}
+      conversationSupportsAnnotations={Boolean(displayConversation && !displayConversation.external_source)}
+      inventory={conversationArtifacts}
+      onPanelOpen={handleArtifactPanelOpen}
+    >
+    <ChatWorkspaceShell
+      chatRootRef={chatRootRef}
+      artifactAsDrawer={artifactAsDrawer}
+      tasksRailOpen={isTasksRailVisible}
+      threadOpen={threadIsOpen}
+      viewportWidth={viewportWidth}
+    >
       {(workReturnUrl || visibleLocatorNotice || hasContextWindow) && <div className="im-work-chat-navigation" role="status">
         {workReturnUrl && <button type="button" onClick={() => navigate(workReturnUrl)}>{t("agents.work.← 返回工作")}</button>}
         {visibleLocatorNotice && <span>{t(`agents.work.${visibleLocatorNotice}`, {defaultValue:visibleLocatorNotice})}</span>}
@@ -2386,6 +2509,7 @@ export function ChatWorkspacePage() {
             onJoin={activeConversation && isOnlineAuth ? async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); } : undefined}
             onOpenTasks={supportsConversationTasks ? toggleConversationTasks : undefined}
             tasksOpen={isTasksRailVisible}
+            onThreadOpenChange={setHasOpenThread}
             conversation={displayConversation}
             forwardTargets={sidebarConversations}
             historyProcess={activeConversation && selfUserId ? {
@@ -2477,10 +2601,10 @@ export function ChatWorkspacePage() {
             } : undefined}
             nodeId={headerAgentContext.nodeId}
             nodeUpdate={headerAgentContext.nodeUpdate}
-            onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId) => sendMutation.mutateAsync({
+            onSend={(text, attachments, interactionReply, idempotencyKey, replyToMessageId, replyQuotedText) => sendMutation.mutateAsync({
               conversationId: displayConversation.id,
               text,
-              attachments, interactionReply, idempotencyKey, replyToMessageId
+              attachments, interactionReply, idempotencyKey, replyToMessageId, replyQuotedText
             })}
             useDirectOutbox
             onRecovered={acceptCreatedMessage}
@@ -2538,7 +2662,32 @@ export function ChatWorkspacePage() {
             onNewChat={() => setShowNewChat(true)} />
         ) : null;
       })()}
+      {replacement && (
+        <Dialog.Root open onOpenChange={open => { if (!open) setReplacement(null); }}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="pa-dialog-overlay" />
+            <Dialog.Content className="pa-dialog">
+              <Dialog.Title>{t('pa.replaceDraft')}</Dialog.Title>
+              <Dialog.Description>{t('pa.replaceDraftDetail', { title: replacement.title })}</Dialog.Description>
+              <footer>
+                <Dialog.Close type="button" className="pa-secondary">{t('common.cancel')}</Dialog.Close>
+                <button type="button" className="im-btn im-btn-primary" onClick={() => {
+                  replacement.resolve(true);
+                  setReplacement(null);
+                }}>{t('pa.replaceDraftAction')}</button>
+              </footer>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      )}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
+      {!showFirstUseWelcome && showDetail && displayConversation && (
+        <ArtifactPanel
+          asDrawer={artifactAsDrawer}
+          isMobile={isMobile}
+          availableRowWidth={availableArtifactRowWidth}
+        />
+      )}
       {isTasksRailVisible && activeConversation && (
         <ConversationTasksPanel
           key={`tasks:${selfUserId ?? ""}:${activeConversation.id}`}
@@ -2770,8 +2919,54 @@ export function ChatWorkspacePage() {
         open={showWorkspaceSwitch}
         onClose={() => setShowWorkspaceSwitch(false)}
       />
-    </div>
+    </ChatWorkspaceShell>
+    </ArtifactWorkspaceProvider>
     </AvatarIdentities>
     </MentionDirectory>
+  );
+}
+
+function ChatWorkspaceShell({
+  chatRootRef,
+  artifactAsDrawer,
+  tasksRailOpen,
+  threadOpen,
+  viewportWidth,
+  children,
+}: {
+  chatRootRef: React.RefObject<HTMLDivElement | null>;
+  artifactAsDrawer: boolean;
+  tasksRailOpen: boolean;
+  threadOpen: boolean;
+  viewportWidth: number;
+  children: React.ReactNode;
+}) {
+  const { isOpen, isExpanded, closePanel } = useArtifactWorkspace();
+
+  // Keep right-hand Tasks rail and inline Artifact Panel mutually exclusive on desktop.
+  useEffect(() => {
+    if (tasksRailOpen && isOpen && !artifactAsDrawer) {
+      closePanel();
+    }
+  }, [tasksRailOpen, isOpen, artifactAsDrawer, closePanel]);
+
+  const inlineOpen = isOpen && !artifactAsDrawer;
+  const threadCollapseSidebar = inlineOpen && !isExpanded && threadOpen && viewportWidth >= 1180 && viewportWidth < 1480;
+  const threadFocusArtifact = inlineOpen && !isExpanded && threadOpen && viewportWidth >= 1024 && viewportWidth < 1180;
+
+  const className = [
+    "chat-workspace",
+    inlineOpen ? "chat-workspace--with-artifact" : "",
+    inlineOpen && isExpanded ? "chat-workspace--artifact-expanded" : "",
+    threadCollapseSidebar ? "chat-workspace--thread-collapse-sidebar" : "",
+    threadFocusArtifact ? "chat-workspace--thread-focus-artifact" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div className={className} ref={chatRootRef}>
+      {children}
+    </div>
   );
 }

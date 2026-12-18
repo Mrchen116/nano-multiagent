@@ -206,9 +206,20 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     sender_user_id: ev.sender_user_id,
     sender_type: ev.sender_type,
     content: ev.content,
+    ...(ev.sticker !== undefined ? { sticker: ev.sticker } : current?.sticker ? { sticker: current.sticker } : {}),
     interactive: ev.interactive,
     interaction_reply: ev.interaction_reply,
     reply_to: ev.reply_to,
+    ...(ev.attachment_annotation !== undefined
+      ? { attachment_annotation: ev.attachment_annotation }
+      : current?.attachment_annotation !== undefined
+        ? { attachment_annotation: current.attachment_annotation }
+        : {}),
+    ...(ev.attachment_annotations !== undefined
+      ? { attachment_annotations: ev.attachment_annotations }
+      : current?.attachment_annotations !== undefined
+        ? { attachment_annotations: current.attachment_annotations }
+        : {}),
     thread_root_message_id: ev.type === "message.created" ? ev.thread_root_message_id : ev.thread_root_message_id ?? current?.thread_root_message_id,
     pa_agent_id: ev.pa_agent_id,
     ...(ev.client_idempotency_key ? { client_idempotency_key: ev.client_idempotency_key } : current?.client_idempotency_key ? { client_idempotency_key: current.client_idempotency_key } : {}),
@@ -217,7 +228,7 @@ function liveMessage(ev: LiveMessageEvent, current?: Message, names?: SenderName
     ...(proposals || (ev.type === "message.reconciled" && ev.event_source_proposals !== undefined) ? { event_source_proposals: proposals } : {}),
     ...(credentialRequests || (ev.type === "message.reconciled" && ev.credential_requests !== undefined) ? { credential_requests: credentialRequests } : {}),
     // A delayed WS echo has no sender-only projection.
-    ...(current?.agent_handling ? { agent_handling: current.agent_handling, receipts: current.receipts } : {}),
+    ...(current?.agent_handling ? { agent_handling: current.agent_handling, agent_wait: current.agent_wait, receipts: current.receipts } : {}),
     delivery_status: ev.delivery_status,
     created_at: ev.created_at,
     tool_calls: ev.tool_calls,

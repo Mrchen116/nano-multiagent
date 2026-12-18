@@ -653,7 +653,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
     }
 
     private func findTextView(in root: UIView) -> UITextView? {
-        allSubviews(in: root).compactMap { $0 as? UITextView }.first
+        allSubviews(in: root).compactMap { $0 as? UITextView }.first(where: \.isEditable)
     }
 
     private func findPrimaryScrollView(in root: UIView) -> UIScrollView? {

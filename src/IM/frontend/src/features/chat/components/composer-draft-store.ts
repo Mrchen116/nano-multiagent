@@ -3,6 +3,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { randomUuid } from "../../../random-uuid";
 import { desktopScopedKey, getDesktopBootContext, getDesktopStorageKey } from "../../../desktop/desktop-context";
 import type { Attachment } from "../chat-types";
+import { serializeDraftEmojisToText, type DraftEmoji } from "../emoji/composer-emoji";
 import { forgetSendAttempts } from "./send-attempt-store";
 
 export interface ComposerCleanupHooks {
@@ -37,6 +38,8 @@ export type ComposerDraftTaskLink = {
   end: number;
 };
 
+export type ComposerDraftEmoji = DraftEmoji;
+
 export type ComposerUpload = {
   id: string;
   file: File;
@@ -46,12 +49,22 @@ export type ComposerUpload = {
   retryAt?: number;
 };
 
+export type ComposerArtifactQuote = {
+  label: string;
+  excerpt?: string;
+  messageId?: string;
+  sourceConversationId?: string;
+  attachmentUrl?: string;
+};
+
 export type ComposerSnapshot = {
   revision?: string;
   replyTo?: import("../chat-types").ReplyReference;
+  artifactQuote?: ComposerArtifactQuote;
   draft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
+  draftEmojis?: ComposerDraftEmoji[];
   pending: Attachment[];
   uploads?: ComposerUpload[];
   slashDismissed: boolean;
@@ -61,6 +74,7 @@ export const EMPTY_COMPOSER_SNAPSHOT: ComposerSnapshot = {
   draft: "",
   draftMentions: [],
   draftTaskLinks: [],
+  draftEmojis: [],
   pending: [],
   uploads: [],
   slashDismissed: false
@@ -70,9 +84,11 @@ export function cloneComposerSnapshot(live: ComposerSnapshot): ComposerSnapshot 
   return {
     revision: live.revision,
     replyTo: live.replyTo,
+    artifactQuote: live.artifactQuote ? { ...live.artifactQuote } : undefined,
     draft: live.draft,
     draftMentions: [...live.draftMentions],
     draftTaskLinks: [...(live.draftTaskLinks ?? [])],
+    draftEmojis: [...(live.draftEmojis ?? [])],
     pending: [...live.pending],
     uploads: [...(live.uploads ?? [])],
     slashDismissed: live.slashDismissed
@@ -120,7 +136,9 @@ function hasPersistedContent(snap: ComposerSnapshot): boolean {
     snap.draft.length > 0 ||
     snap.draftMentions.length > 0 ||
     (snap.draftTaskLinks?.length ?? 0) > 0 ||
+    (snap.draftEmojis?.length ?? 0) > 0 ||
     Boolean(snap.replyTo) ||
+    Boolean(snap.artifactQuote) ||
     snap.pending.length > 0
   );
 }
@@ -129,9 +147,11 @@ function toPersistedEntry(snap: ComposerSnapshot): PersistedComposerEntry {
   return {
     revision: snap.revision,
     replyTo: snap.replyTo,
+    artifactQuote: snap.artifactQuote,
     draft: snap.draft,
     draftMentions: snap.draftMentions,
     draftTaskLinks: snap.draftTaskLinks ?? [],
+    ...(snap.draftEmojis && snap.draftEmojis.length > 0 ? { draftEmojis: snap.draftEmojis } : {}),
     pending: snap.pending,
     slashDismissed: snap.slashDismissed,
   };
@@ -147,8 +167,11 @@ function snapshotEqualsPersisted(
     existing.draft === incoming.draft &&
     existing.slashDismissed === Boolean(incoming.slashDismissed) &&
     existing.replyTo?.message_id === incoming.replyTo?.message_id &&
+    (existing.replyTo?.quoted_text ?? "") === (incoming.replyTo?.quoted_text ?? "") &&
+    JSON.stringify(existing.artifactQuote ?? null) === JSON.stringify(incoming.artifactQuote ?? null) &&
     JSON.stringify(existing.draftMentions) === JSON.stringify(incoming.draftMentions ?? []) &&
     JSON.stringify(existing.draftTaskLinks ?? []) === JSON.stringify(incoming.draftTaskLinks ?? []) &&
+    JSON.stringify(existing.draftEmojis ?? []) === JSON.stringify(incoming.draftEmojis ?? []) &&
     JSON.stringify(existing.pending) === JSON.stringify(incoming.pending ?? [])
   );
 }
@@ -189,9 +212,11 @@ function syncStoreFromExternalStorage(store: DraftStore, incomingRaw: string | n
       store.set(cid, {
         revision: validEntry.revision,
         replyTo: validEntry.replyTo,
+        artifactQuote: validEntry.artifactQuote,
         draft: validEntry.draft,
         draftMentions: Array.isArray(validEntry.draftMentions) ? validEntry.draftMentions : [],
         draftTaskLinks: Array.isArray(validEntry.draftTaskLinks) ? validEntry.draftTaskLinks : [],
+        draftEmojis: Array.isArray(validEntry.draftEmojis) ? validEntry.draftEmojis : [],
         pending: Array.isArray(validEntry.pending) ? validEntry.pending : [],
         uploads: preservedUploads,
         slashDismissed: Boolean(validEntry.slashDismissed),
@@ -324,6 +349,7 @@ function hydrateStoreFromStorage(
         draft: entry.draft,
         draftMentions: Array.isArray(entry.draftMentions) ? entry.draftMentions : [],
         draftTaskLinks: Array.isArray(entry.draftTaskLinks) ? entry.draftTaskLinks : [],
+        draftEmojis: Array.isArray(entry.draftEmojis) ? entry.draftEmojis : [],
         pending: Array.isArray(entry.pending) ? entry.pending : [],
         uploads: [],
         slashDismissed: Boolean(entry.slashDismissed),
@@ -474,9 +500,13 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const current = store.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
   const next = { ...current, ...patch };
   const uploads = current.uploads ?? [];
-  const changed = current.draft !== next.draft || current.replyTo?.message_id !== next.replyTo?.message_id
+  const changed = current.draft !== next.draft
+    || current.replyTo?.message_id !== next.replyTo?.message_id
+    || (current.replyTo?.quoted_text ?? "") !== (next.replyTo?.quoted_text ?? "")
+    || JSON.stringify(current.artifactQuote ?? null) !== JSON.stringify(next.artifactQuote ?? null)
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
     || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
+    || (patch.draftEmojis && JSON.stringify(current.draftEmojis ?? []) !== JSON.stringify(next.draftEmojis ?? []))
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))
     || (patch.uploads && (patch.uploads.length !== uploads.length || patch.uploads.some((item, i) => item.id !== uploads[i]?.id)));
   if (changed) next.revision = randomUuid();
@@ -535,7 +565,12 @@ export function useComposerDraftPreviews(
   void version;
   for (const [key, snap] of store.entries()) {
     if (key.startsWith("thread/")) continue;
-    const trimmed = snap.draft.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "").trim();
+    const withEmojiTokens = serializeDraftEmojisToText(
+      snap.draft,
+      snap.draftEmojis ?? [],
+      snap.draftTaskLinks ?? [],
+    );
+    const trimmed = withEmojiTokens.replace(/\u2003\u2060?/g, "").replace(/\u2060/g, "").trim();
     if (trimmed.length > 0) {
       map.set(key, trimmed.replace(/\s+/g, " "));
       continue;

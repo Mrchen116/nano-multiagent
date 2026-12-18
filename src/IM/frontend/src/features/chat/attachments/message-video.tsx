@@ -1,10 +1,11 @@
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Download, Film, Maximize2, Play, RotateCcw, X } from "lucide-react";
+import { Download, Film, Maximize2, PanelRight, Play, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import type { Attachment } from "../chat-types";
 import { protectedResourceUrl } from "../components/message-image";
 import { AttachmentLink } from "./attachment-link";
@@ -53,10 +54,12 @@ type VideoLoadState =
 export interface MessageVideoProps {
   attachment: Attachment;
   name: string;
+  messageId?: string;
+  threadRootMessageId?: string;
 }
 
 /** Render a protected IM video attachment with lazy metadata poster, inline playback, and theater modal. */
-export function MessageVideo({ attachment, name }: MessageVideoProps) {
+export function MessageVideo({ attachment, name, messageId, threadRootMessageId }: MessageVideoProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const userId = useAuthStore((state) => (state.accessToken ? state.user?.id : undefined));
@@ -70,6 +73,7 @@ export function MessageVideo({ attachment, name }: MessageVideoProps) {
         <AttachmentLink
           href={attachment.url}
           fileName={name}
+          messageId={messageId}
           title={name}
           className="chat-attachment-card-action"
           wrapperClassName="chat-attachment-card-wrap"
@@ -97,6 +101,8 @@ export function MessageVideo({ attachment, name }: MessageVideoProps) {
       privateUrl={privateUrl}
       signedIn={Boolean(userId)}
       name={name}
+      messageId={messageId}
+      threadRootMessageId={threadRootMessageId}
     />
   );
 }
@@ -107,15 +113,20 @@ function PrivateMessageVideo({
   privateUrl,
   signedIn,
   name,
+  messageId,
+  threadRootMessageId,
 }: {
   conversationId: string;
   resourceId: string;
   privateUrl: string;
   signedIn: boolean;
   name: string;
+  messageId?: string;
+  threadRootMessageId?: string;
 }) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const instanceId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
   const inlineVideoRef = useRef<HTMLVideoElement>(null);
@@ -369,6 +380,7 @@ function PrivateMessageVideo({
               <AttachmentLink
                 href={privateUrl}
                 fileName={name}
+                forceDownload
                 title={zh ? `下载 ${name}` : `Download ${name}`}
                 ariaLabel={zh ? `下载 ${name}` : `Download ${name}`}
                 className="chat-message-video-fallback-dl"
@@ -428,6 +440,29 @@ function PrivateMessageVideo({
           {name}
         </span>
         <div className="chat-message-video-actions">
+          {state.status !== "error" && artifactWorkspace && (
+            <button
+              type="button"
+              className="chat-message-video-icon-btn"
+              onClick={() => {
+                inlineVideoRef.current?.pause();
+                setPlayingInline(false);
+                artifactWorkspace.openArtifact({
+                  kind: "im_attachment",
+                  href: privateUrl,
+                  fileName: name,
+                  contentType: state.status === "ready" ? state.meta.contentType : "video/mp4",
+                  conversationId,
+                  ...(messageId ? { messageId } : {}),
+                  ...(threadRootMessageId ? { threadRootMessageId } : {}),
+                });
+              }}
+              title={zh ? "在右侧面板打开" : "Open in side panel"}
+              aria-label={zh ? `在右侧打开 ${name}` : `Open ${name} in side panel`}
+            >
+              <PanelRight size={14} strokeWidth={1.85} aria-hidden="true" />
+            </button>
+          )}
           {state.status !== "error" && (
             <button
               type="button"
@@ -442,6 +477,7 @@ function PrivateMessageVideo({
           <AttachmentLink
             href={privateUrl}
             fileName={name}
+            forceDownload
             title={zh ? `下载 ${name}` : `Download ${name}`}
             ariaLabel={zh ? `下载 ${name}` : `Download ${name}`}
             className="chat-message-video-icon-btn"
@@ -475,6 +511,7 @@ function PrivateMessageVideo({
                 <AttachmentLink
                   href={privateUrl}
                   fileName={name}
+                  forceDownload
                   title={zh ? `下载 ${name}` : `Download ${name}`}
                   ariaLabel={zh ? `下载 ${name}` : `Download ${name}`}
                   className="chat-video-modal-btn"

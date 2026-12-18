@@ -35,6 +35,7 @@ export const imHttpQueries = {
   [`GET ${conversation}/messages`]: fields([], ['limit','before_message_id','view','agent_id']),
   [`POST ${conversation}/messages`]: agent,
   [`GET ${conversation}/commands`]: agent,
+  [`GET ${conversation}/messages/:message_id/attachment-annotations`]: fields(['attachment_url'], []),
   [`GET ${conversation}/messages/:message_id/context`]: fields(['direction'], []),
   [`GET ${conversation}/messages/:message_id`]: agent,
   [`GET ${conversation}/threads/:root_id`]: fields([], ['agent_id','limit','before','from_cursor']),

@@ -240,4 +240,73 @@ final class MarkdownContentTests: XCTestCase {
         view.apply(attributed: attr2, baseFont: body)
         XCTAssertEqual(view.linkTargets.first?.url.absoluteString, "https://im.nanoim.win/tasks/tg_2?node=n2")
     }
+
+    @MainActor
+    func testTaskTagUITextViewEditMenuInjectsQuoteAndThreadActionsAndQuotesSelectedRange() throws {
+        let view = TaskTagMarkdownTextView.TaskTagUITextView(frame: CGRect(x: 0, y: 0, width: 320, height: 80))
+        let body = UIFont.preferredFont(forTextStyle: .body)
+        view.apply(attributed: AttributedString("Please verify TLS certificate rotation before release."), baseFont: body)
+
+        var quotedExcerpt: String?
+        var openedThread = false
+        view.onQuoteSelection = { quotedExcerpt = $0 }
+        view.onOpenThread = { openedThread = true }
+
+        let fullNS = (view.attributedText?.string ?? "") as NSString
+        let targetRange = fullNS.range(of: "verify TLS certificate rotation")
+        XCTAssertNotEqual(targetRange.location, NSNotFound)
+
+        let copyMenu = UIMenu(title: "", identifier: .standardEdit, options: .displayInline, children: [
+            UIAction(title: "Copy") { _ in }
+        ])
+        let lookupMenu = UIMenu(title: "", identifier: .lookup, options: .displayInline, children: [
+            UIAction(title: "Look Up") { _ in }
+        ])
+
+        let menu = try XCTUnwrap(view.textView(view, editMenuForTextIn: targetRange, suggestedActions: [copyMenu, lookupMenu]))
+        XCTAssertEqual(menu.children.count, 4)
+
+        let quoteAction = try XCTUnwrap(menu.children[0] as? UIAction)
+        XCTAssertTrue([L("引用", "Quote"), "引用", "Quote"].contains(quoteAction.title))
+        XCTAssertEqual((menu.children[1] as? UIMenu)?.identifier, .standardEdit)
+        let threadAction = try XCTUnwrap(menu.children[2] as? UIAction)
+        XCTAssertTrue([L("话题", "Thread"), "话题", "Thread"].contains(threadAction.title))
+
+        quoteAction.performWithSender(nil, target: nil)
+        XCTAssertEqual(quotedExcerpt, "verify TLS certificate rotation")
+
+        threadAction.performWithSender(nil, target: nil)
+        XCTAssertTrue(openedThread)
+
+        // Empty range or missing callback returns nil so system default menu applies.
+        XCTAssertNil(view.textView(view, editMenuForTextIn: NSRange(location: 0, length: 0), suggestedActions: [copyMenu]))
+        view.onQuoteSelection = nil
+        XCTAssertNil(view.textView(view, editMenuForTextIn: targetRange, suggestedActions: [copyMenu]))
+    }
+
+    func testChatReplyQuotedTextPreviewAndWirePayload() throws {
+        let sender = ActorRef(type: "agent", id: "a1", display_name: "Reviewer")
+        let msg = ChatMessage(
+            id: "m1",
+            conversation_id: "c1",
+            sender: sender,
+            sender_user_id: "u_a1",
+            sender_type: "agent",
+            content: "Full original message with lots of extra details.",
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-01-01T00:00:00Z"
+        )
+        let partialReply = try XCTUnwrap(msg.availableReply(quotedText: "  lots of extra details  "))
+        XCTAssertEqual(partialReply.quoted_text, "lots of extra details")
+        XCTAssertEqual(partialReply.preview(participants: []), "lots of extra details")
+
+        let client = IMClient(baseURL: URL(string: "http://127.0.0.1:18080")!)
+        let draft = PendingSend(content: "Noted!", attachments: [], reply: partialReply)
+        let frozen = try client.prepareMessage(draft, userID: "u1")
+        let bodyData = try XCTUnwrap(frozen.requestBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+        XCTAssertEqual(json["reply_to_message_id"] as? String, "m1")
+        XCTAssertEqual(json["reply_quoted_text"] as? String, "lots of extra details")
+    }
 }

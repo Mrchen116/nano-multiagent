@@ -186,3 +186,18 @@ it('replays an unacknowledged edit with the original proof and expiry, outside t
   expect(attempts[1]!.agent).not.toHaveProperty('runtime_verification');
   await app.close();
 });
+
+it.each(['agent_disabled','connection_failed','recovery_failed'])('preserves safe switch rejection %s and keeps the saved route', async code => {
+  const {app,ctx,db}=settings();
+  app.setErrorHandler((error:any,_req,reply)=>reply.code(error.statusCode ?? 500).send({detail:error.detail}));
+  db.exec("UPDATE agent_profiles SET work_mode='global',default_model='prior' WHERE agent_id='a'");
+  ctx.gateway.request=(async (_node:string,_command:string,p:any)=>({
+    operation_id:p.operation_id,candidate_fingerprint:p.candidate_fingerprint,status:'rejected',error_code:code,
+  })) as typeof ctx.gateway.request;
+  try {
+    const res=await app.inject({method:'PATCH',url:'/im/v1/agents/a/config',payload:{display_name:'Agent',profile_version:1,default_model:'candidate'}});
+    expect(res.statusCode,res.body).toBe(409);
+    expect(res.json().detail.code).toBe(code);
+    expect(db.prepare("SELECT default_model FROM agent_profiles WHERE agent_id='a'").get()?.default_model).toBe('prior');
+  } finally {await app.close();}
+});

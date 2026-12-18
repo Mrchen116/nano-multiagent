@@ -146,6 +146,7 @@ extension IMHTTPRoute {
         "GET /im/v1/conversations/:conversation_id/messages": .init(required: [], optional: ["limit", "before_message_id", "view", "agent_id"]),
         "POST /im/v1/conversations/:conversation_id/messages": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/commands": .init(required: [], optional: ["agent_id"]),
+        "GET /im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations": .init(required: ["attachment_url"], optional: []),
         "GET /im/v1/conversations/:conversation_id/messages/:message_id/context": .init(required: ["direction"], optional: []),
         "GET /im/v1/conversations/:conversation_id/messages/:message_id": .init(required: [], optional: ["agent_id"]),
         "GET /im/v1/conversations/:conversation_id/threads/:root_id": .init(required: [], optional: ["agent_id", "limit", "before", "from_cursor"]),
@@ -326,7 +327,7 @@ extension IMHTTPRoute {
         .init("/im/v1/nodes/:node_id/config", ["PATCH": .json]),
         .init("/im/v1/nodes/:node_id/prompt-preview", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/runtime-verification", ["POST": .json]),
-        .init("/im/v1/agents/:agent_id/reconnect", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/restart", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/runtime-settings", ["PATCH": .json]),
         .init("/im/v1/nodes/:node_id/setup", ["POST": .json]),
         .init("/im/v1/nodes/:node_id/update", ["POST": .json]),
@@ -343,6 +344,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/work/activity", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/delegation", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/focus", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/agents/:agent_id/work/stop", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/work/sessions", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),
@@ -377,6 +379,7 @@ extension IMHTTPRoute {
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/html-preview", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream-url", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/attachments/:resource_id/video-stream", ["GET": .none, "HEAD": .none]),
+        .init("/im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/context", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state", ["GET": .none, "HEAD": .none, "PUT": .json]),
         .init("/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing", ["POST": .json]),
@@ -501,7 +504,7 @@ extension IMNativeOperation {
     static let channelsReconnect = Self("channels.reconnect", "POST", "/im/v1/agents/:agent_id/channels/:channel_id/actions/reconnect")
     static let channelsRetryRemoval = Self("channels.retryRemoval", "POST", "/im/v1/agents/:agent_id/channel-removals/:channel_id/actions/retry")
     static let controlVerifyRuntime = Self("control.verifyRuntime", "POST", "/im/v1/nodes/:node_id/runtime-verification")
-    static let controlReconnect = Self("control.reconnect", "POST", "/im/v1/agents/:agent_id/reconnect")
+    static let controlRestart = Self("control.restart", "POST", "/im/v1/agents/:agent_id/restart")
     static let controlRefreshWorkers = Self("control.refreshWorkers", "POST", "/im/v1/nodes/:node_id/workers/refresh")
     static let controlUpdateRuntimeSettings = Self("control.updateRuntimeSettings", "PATCH", "/im/v1/nodes/:node_id/runtime-settings")
     static let controlNodes = Self("control.nodes", "GET", "/im/v1/nodes")
@@ -644,6 +647,7 @@ extension IMNativeOperation {
     static let workControls = Self("work.controls", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/controls")
     static let workItems = Self("work.items", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items")
     static let workItem = Self("work.item", "GET", "/im/v1/agents/:agent_id/work/sessions/:session_id/turns/:turn_id/items/:item_id")
+    static let workStop = Self("work.stop", "POST", "/im/v1/agents/:agent_id/work/stop")
 }
 
 /// Server-projected per-recipient notification directive on `/im/ws/user`.
