@@ -4,7 +4,7 @@
 
 - **Change Unit**: `feat-1009-default-emoji-system`（商业 IM 默认表情包体系：36 个 Crewden 内联默认表情 + 12 张「Crewden 团子 / Crewden Buddies」无框贴纸；人类可发、Agent 仅读不发）
 - **Branch**: `unit/feat-1009-default-emoji-system`（基线 `origin/develop`）
-- **validated_at**: `398cd2ab5857b8f865493ea836c0789bbc796a04`
+- **validated_at**: `001aab3e72f6e8ba81db4480688fa8f5921ade4b`
 - **整体结论**: **Approved**
 
 ## 独立审查结果
@@ -13,7 +13,7 @@
 |---|---|---|---|---|
 | `change-code-review` | `@nano/product-contracts`、`apps/im-server`、`packages/personal-assistant`、`src/IM/frontend`、`src/IM/ios`、共享资产生成器与 4 份 delta-spec（含 Round 3 双端所见即所得输入框升级） | `398cd2ab5857b8f865493ea836c0789bbc796a04` | **Approved** | Round 1 的 5 项发现与 2 项可选建议在 Round 2 全部闭环；Round 3 双端所见即所得输入框增量补审通过，4 份 delta-spec 全部 `aligned`，无存活缺陷。 |
 | `product-journey-review` | 独立 worktree 真实服务栈（IM + Gateway + 真实 LLM `codexOAuth:gpt-6.2-sol`）完整产品旅程与录屏验收 | `398cd2ab5857b8f865493ea836c0789bbc796a04` | **Approved** | 真实浏览器验证表情面板、所见即所得输入框图形插入/退格/方向键插字/复制粘贴/多行刷新恢复、1–3 个放大、保留含图形草稿一键发贴纸、引用贴纸回复，以及 SingleThread (`e2e`) 与 Global (`e2e-global`) 真实模型读懂贴纸/引用/`[狗头]` 并自然文本回复。 |
-| `frontend-experience-review` | Web 桌面（1440×900）与移动视口（390×844）实机截图与样式体验审查 | `398cd2ab5857b8f865493ea836c0789bbc796a04` | **Approved** | Round 2 修复搜索框双清除按钮与己方引用贴纸右对齐（`deltaRight = 0`）；Round 3 实机复验双端视口所见即所得输入框图形间距（`1.06em`）、复制粘贴与多行换行无重叠无溢出，录屏更新为 23.6s 清晰旅程。 |
+| `frontend-experience-review` | Web 桌面（1440×900）与移动视口（390×844）实机截图与样式体验审查 | `001aab3e72f6e8ba81db4480688fa8f5921ade4b` | **Approved** | Round 2 修复搜索框双清除按钮与己方引用贴纸右对齐（`deltaRight = 0`）；Round 3 实机复验双端视口所见即所得输入框（全角 `\u3000` 槽 + `1em` `img` 约束，实测 `14.4px` 零重叠）、复制粘贴与多行换行无溢出。 |
 | `agent-context-review` | SingleThread、Global Inbox、PA observation、tool-references 与真实 DSH `session.v4.jsonl.zstd` / `global.sqlite3` 轨迹核查 | `e123334f60cf1f9bd2fd32fde610a6116bf741d7`（Round 3 零后端/契约变更沿用） | **Approved** | 普通纯文本消息零多余字段膨胀；纯贴纸/引用贴纸/内联表情语义清晰投射；`interaction_contexts` 与贴纸并存不丢失；全部 44 个工具零贴纸发送参数。 |
 
 > **iOS 验收边界说明**：本次在 macOS 主机通过 Xcode Simulator (`iPhone 17 Pro`) 完整编译 `NanoIM`（含 48 张 `@3x` PNG 资产集、GRDB v14 迁移与 `InlineEmojiTextAttachment` 所见即所得输入）并通过 `xcodebuild test` 76/76 单元测试（`DefaultEmojiTests` 6/6、`ComposerTaskLinkTests` 10/10、`ChatRepositoryTests` 52/52、`OptimisticSendTests` 8/8）；未执行原生 iOS 模拟器交互式 GUI 点击录屏，已按 `design.md` 五端对齐矩阵如实记录边界。
@@ -31,7 +31,7 @@
 | UX-1 | `frontend-experience-review` | 隐藏 WebKit `search` 输入框原生清除 `×`，保留唯一自定义清除按钮 | `e123334f6` | `closed` |
 | UX-2 | `frontend-experience-review` | 己方带引用贴纸气泡设为右对齐列容器（`.chat-bubble--user .chat-bubble-card--sticker`），桌面与移动端贴纸均紧贴头像右侧（`deltaRight = 0`） | `e123334f6` | `closed` |
 | CTX-E2E | `agent-context-review` | 补齐 `e2e-global` 真实模型 `inbox(read)` 轨迹（普通消息零膨胀 + 纯贴纸/引用贴纸/`[狗头]` 结构化读取与纯文本回复） | `e123334f6` | `closed` |
-| UX-R3 | 用户体验反馈 | Web/Desktop 与 iOS 输入框升级为所见即所得 Crewden 小表情图形（`DraftEmoji` 1 字符占位槽 + mirror SVG / `InlineEmojiTextAttachment`，支持复制转 token、粘贴自动还原、刷新持久与 `1.06em` 间距） | `409e6114c` / `398cd2ab5` | `closed` |
+| UX-R3 | 用户体验反馈 | Web/Desktop 与 iOS 输入框升级为所见即所得 Crewden 小表情图形（Web 使用全角 `\u3000` 槽 + `1em` `img` 约束实现 `14.4px` 零重叠，iOS 使用 `InlineEmojiTextAttachment`，支持复制转 token、粘贴自动还原与刷新持久） | `409e6114c` / `001aab3e7` | `closed` |
 
 ## 跨端场景对齐检查
 
