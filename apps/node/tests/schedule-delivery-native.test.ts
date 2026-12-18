@@ -11,10 +11,11 @@ import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wi
 import { deliverScheduledReminder } from '../src/schedule-delivery.js';
 
 it.each([
-  { output: 'Acknowledged', loseAck: false, queued: false },
-  { output: 'NO_REPLY', loseAck: false, queued: true },
-  { output: 'Acknowledged', loseAck: true, queued: false },
-])('routes a native group reminder ($output, queued=$queued, lost ACK=$loseAck)', async ({ output, loseAck, queued }) => {
+  { output: 'Acknowledged', loseAck: false, queued: false, running: false },
+  { output: 'NO_REPLY', loseAck: false, queued: true, running: false },
+  { output: 'Acknowledged', loseAck: false, queued: false, running: true },
+  { output: 'Acknowledged', loseAck: true, queued: false, running: false },
+])('routes a native group reminder ($output, queued=$queued, running=$running, lost ACK=$loseAck)', async ({ output, loseAck, queued, running }) => {
   const resume = Promise.withResolvers<void>();
   const home = await mkdtemp(join(tmpdir(), 'nano-reminder-'));
   const store = new NodeStore(':memory:', 'owner');
@@ -24,8 +25,10 @@ it.each([
     for await (const chunk of req) raw += chunk;
     const session = String(req.headers['x-session-id']);
     const create = session === 'group' && !requests.some(r => r.session === session);
-    requests.push({ session, messages: JSON.parse(raw).messages });
+    const messages = JSON.parse(raw).messages as unknown[];
+    requests.push({ session, messages });
     if (queued && session === 'group' && requests.filter(r => r.session === session).length === 2) await resume.promise;
+    if (running && session === 'group' && JSON.stringify(messages).includes('Scheduled reminder: Project follow-up')) await resume.promise;
     const reply = beginAnthropicReply(res, 'fixture');
     if (create) reply.blocks([{ type: 'tool_use', id: 'timer', name: 'schedule_create', input: {
       title: 'Project follow-up', prompt: 'Review the launch checklist', rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=DAILY;COUNT=1',
@@ -113,12 +116,18 @@ it.each([
       resume.resolve();
     }
     await expect.poll(() => JSON.stringify(requests.at(-1)?.messages), { timeout: 10000 }).toContain('Scheduled reminder: Project follow-up');
+    if (running) {
+      expect(await rpc.request('schedule.wait.inspect', scope)).toMatchObject({
+        valid: true, pending_occurrence_id: receipt!.messageId,
+      });
+      resume.resolve();
+    }
     const last = requests.at(-1)!;
     expect(last.session).toBe('group');
     expect(JSON.stringify(last.messages)).toContain('Project Orion');
     expect(JSON.stringify(last.messages)).not.toContain('DM-only context');
     await expect.poll(() => store.receipt(receipt!.messageId), { timeout: 8000 }).toBe('completed');
-    if (queued) expect(await rpc.request('schedule.wait.inspect', scope)).toMatchObject({ valid: false, reason_code: 'inactive' });
+    if (queued || running) expect(await rpc.request('schedule.wait.inspect', scope)).toMatchObject({ valid: false, reason_code: 'inactive' });
     expect(requests.filter(r => JSON.stringify(r.messages).includes('Scheduled reminder: Project follow-up'))).toHaveLength(1);
     if (output === 'NO_REPLY') {
       expect(deltas).toEqual([]);

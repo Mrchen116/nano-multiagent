@@ -148,6 +148,37 @@ describe('composite event cue expiry', () => {
     expect((await tasks.expireDueEventCues(agentActor, due)).expired_count).toBe(0);
     expect(read().nodes[0].status).toBe('waiting');
   });
+
+  it('keeps a deferred sibling future next_expiry_at when another node in the same graph closes', async () => {
+    const { tasks, inspect } = setup();
+    const due = new Date(Date.now() + 60_000).toISOString();
+    const proof = { owner_agent_id: 'a', session_id: 'session-a', checked_at: due, next_check_at: due };
+    const dag = tasks.execute(humanActor, 'create', {
+      title: 'Container', mode: 'dag', conversation_id: 'chat', request_key: 'dag-root',
+    });
+    inspect.mockResolvedValue({ ...proof, valid: true });
+    await tasks.executeChecked(agentActor, 'apply', {
+      graph_id: dag.graph_id, base_revision: 1, request_key: 'add-pair', change_note: '',
+      operations: [
+        { op: 'add_task', client_ref: 's1', container_id: 'n1', title: 'Deferred', status: 'waiting',
+          assignee: { type: 'agent', id: 'a' },
+          wait: { reason: 'First', kind: 'event_cue', expires_at: due, schedule_id: 'sched-deferred' } },
+        { op: 'add_task', client_ref: 's2', container_id: 'n1', title: 'Expired', status: 'waiting',
+          assignee: { type: 'agent', id: 'a' },
+          wait: { reason: 'Second', kind: 'event_cue', expires_at: due, schedule_id: 'sched-expired' } },
+      ],
+    });
+    const future = new Date(Date.parse(due) + 3_600_000).toISOString();
+    inspect.mockImplementation(async ({ schedule_id }) => (
+      schedule_id === 'sched-deferred'
+        ? { ...proof, valid: true, next_check_at: future }
+        : { ...proof, valid: false, reason_code: 'expired' }
+    ));
+    const result = await tasks.expireDueEventCues(agentActor, due);
+    expect(result).toMatchObject({ expired_count: 1, next_expiry_at: future });
+    const after = tasks.execute(humanActor, 'get', { graph_id: dag.graph_id, view: 'all' });
+    expect(after.nodes.filter((n: { id: string }) => n.id !== 'n1').map((n: { status: string }) => n.status)).toEqual(['waiting', 'closed']);
+  });
 });
 
 describe('prospective waiting structured fields, edit preservation, and silent expiry', () => {

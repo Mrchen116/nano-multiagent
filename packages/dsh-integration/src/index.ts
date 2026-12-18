@@ -1805,7 +1805,20 @@ export default class NanoRuntime {
         const task=catalog.find(t=>t.id===scheduleId);
         if(task&&task.sessionId!==sessionId)return {valid:false,checked_at,reason_code:'owner_or_session_mismatch'};
         const agent=await this.agent(sessionId);await this.flush(agent);
-        const pending=scheduleEvidence(agent.session.snapshotEvents()).find(item=>item.scheduleId===scheduleId&&item.trigger==='timed'&&item.pending&&item.consumedSeq===undefined);
+        const events=agent.session.snapshotEvents();
+        let activeTurn:number|undefined;
+        if (agent.status === 'running') {
+          for (const event of events) {
+            if (event.type === 'turn/start') activeTurn = event.data.turn;
+            else if (event.type === 'turn/end' && event.data.turn === activeTurn) activeTurn = undefined;
+          }
+        }
+        const pending=scheduleEvidence(events).find(item=>
+          item.scheduleId===scheduleId && item.trigger==='timed' && (
+            (item.pending && item.consumedSeq===undefined) ||
+            (activeTurn!==undefined && item.turn===activeTurn && item.terminal===undefined)
+          ),
+        );
         if(pending)return {valid:true,checked_at,owner_agent_id:agentId,session_id:sessionId,next_check_at:pending.scheduledAt,pending_occurrence_id:pending.messageId};
         const reason_code=!task?'missing':task.status!=='active'?'inactive':!(Date.parse(task.scheduledAt)>nowMs)?'expired':undefined;
         return {valid:!reason_code,checked_at,owner_agent_id:agentId,session_id:sessionId,next_check_at:task?.scheduledAt,...(reason_code?{reason_code}:{})};

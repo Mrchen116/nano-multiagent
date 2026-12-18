@@ -1435,10 +1435,12 @@ export class TaskGraphService {
     type Target = { doc: Obj; node: Obj };
     const targets: Target[] = [];
     const deferred = new Map<string, number>();
-    const key = (doc: Obj, node: Obj) => JSON.stringify([doc.graph_id, doc.revision, node.id]);
+    const expectedRevisions = new Map<string, number>();
+    const key = (doc: Obj, node: Obj) => JSON.stringify([doc.graph_id, node.id]);
     for (const row of candidates(true)) {
       const doc = JSON.parse(row.document_json);
       if (!canWrite(doc)) continue;
+      expectedRevisions.set(doc.graph_id, doc.revision);
       for (const node of doc.nodes) {
         const at = eventCueExpiry(node, actor.id);
         if (at !== null && at <= nowMs && node.wait.schedule_id) targets.push({ doc, node });
@@ -1475,7 +1477,9 @@ export class TaskGraphService {
             let effectiveAt = eventCueExpiry(node, actor.id);
             if (effectiveAt === null) continue;
             if (!target && effectiveAt <= nowMs && node.wait.schedule_id) {
-              effectiveAt = deferred.get(key(doc, node)) ?? nowMs + 60_000;
+              effectiveAt = doc.revision === expectedRevisions.get(doc.graph_id)
+                ? (deferred.get(key(doc, node)) ?? nowMs + 60_000)
+                : nowMs + 60_000;
             }
             if (effectiveAt > nowMs) {
               if (nextExpiryMs === null || effectiveAt < nextExpiryMs) nextExpiryMs = effectiveAt;
@@ -1495,7 +1499,10 @@ export class TaskGraphService {
           if (changed) {
             const next = { ...doc, owner_id: row.owner_id, revision: doc.revision + 1, updated_at: nowIso, updated_by: actor.id };
             this.save(next);
-            if (target) target.doc.revision = next.revision;
+            if (target) {
+              target.doc.revision = next.revision;
+              expectedRevisions.set(doc.graph_id, next.revision);
+            }
             touchedConversations.add(doc.conversation_id);
             const actorLabel = this.identity({ type: 'agent', id: actor.id })?.display_name ?? actor.id;
             const liveRoot = this.liveThreadRoot(next) ?? undefined;

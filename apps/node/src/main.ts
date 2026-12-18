@@ -1879,8 +1879,11 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
         const primary = rotated.find(r => r.conversationId === `global:${next.agentId}`) ?? rotated[0];
         if (primary) hostScheduler.rebindAgentSessions(next.agentId, primary.newBinding.sessionId);
       } else {
-        for (const { oldBinding, newBinding } of rotated) {
+        for (const { oldBinding, newBinding, retiredResetSessionIds } of rotated) {
           hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, oldBinding.sessionId);
+          for (const resetSessionId of retiredResetSessionIds) {
+            hostScheduler.rebindAgentSessions(next.agentId, newBinding.sessionId, resetSessionId);
+          }
         }
       }
     }

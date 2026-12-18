@@ -35,9 +35,18 @@ export async function deliverScheduledReminder(
     if (saved?.accepted && saved.input.agent_id === agent.agentId && saved.input.metadata.origin === 'schedule')
       return { accepted: true, targetSessionId: prior };
     const original = store.bindingForSession(prior);
-    if (original?.agentId !== agent.agentId || original.ownerId !== binding.ownerId) return { accepted: false };
-    const proof = await runtime.request('session.lookup', { sessionId: prior, inputId: payload.messageId });
-    return proof.accepted ? { accepted: true, targetSessionId: prior } : { accepted: false };
+    if (original?.agentId !== agent.agentId || original.ownerId !== binding.ownerId) {
+      if (attempt?.supersededByRecurrence) attempt.abandonUnconfirmed?.();
+      return { accepted: false };
+    }
+    try {
+      const proof = await runtime.request('session.lookup', { sessionId: prior, inputId: payload.messageId });
+      if (proof.accepted) return { accepted: true, targetSessionId: prior };
+    } catch (error) {
+      if (!attempt?.supersededByRecurrence) throw error;
+    }
+    if (attempt?.supersededByRecurrence) attempt.abandonUnconfirmed?.();
+    return { accepted: false };
   }
   if (attempt && !attempt.begin(binding.sessionId)) return { accepted: false };
   const receipt = await runtime.request('session.submit', {

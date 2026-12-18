@@ -500,13 +500,13 @@ export class NodeStore {
     agentId: string,
     revision: string,
     nextSessionId: () => string = () => randomUUID(),
-  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> {
+  ): Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding; retiredResetSessionIds: string[] }> {
     const active = (
       this.db
         .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id NOT LIKE 'history:%'")
         .all(agentId) as { binding: string }[]
     ).map(row => JSON.parse(row.binding) as SessionBinding);
-    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding }> = [];
+    const rotated: Array<{ conversationId: string; oldBinding: SessionBinding; newBinding: SessionBinding; retiredResetSessionIds: string[] }> = [];
     if (active.length === 0) return rotated;
     writeTransaction(this.db, () => {
       for (const oldBinding of active) {
@@ -525,13 +525,31 @@ export class NodeStore {
           JSON.stringify(retiredBinding),
           oldBinding.sessionId,
         );
+        // Also retire `/new`-reset sessions that still retained this conversationId for old-engine schedules.
+        const retainedResets = (
+          this.db
+            .prepare("SELECT binding FROM sessions WHERE agent_id=? AND conversation_id LIKE 'history:%' AND json_extract(binding,'$.conversationId')=?")
+            .all(agentId, oldBinding.conversationId) as { binding: string }[]
+        ).map(row => JSON.parse(row.binding) as SessionBinding);
+        const retiredResetSessionIds: string[] = [];
+        for (const resetBinding of retainedResets) {
+          const retiredReset: SessionBinding = {
+            ...resetBinding,
+            conversationId: `history:${resetBinding.sessionId}`,
+          };
+          this.db.prepare('UPDATE sessions SET binding=? WHERE session_id=?').run(
+            JSON.stringify(retiredReset),
+            resetBinding.sessionId,
+          );
+          retiredResetSessionIds.push(resetBinding.sessionId);
+        }
         this.bind(newBinding);
         this.db.prepare('UPDATE canonical_sessions SET session_id=? WHERE agent_id=? AND session_id=?').run(
           newBinding.sessionId,
           agentId,
           oldBinding.sessionId,
         );
-        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding });
+        rotated.push({ conversationId: oldBinding.conversationId, oldBinding, newBinding, retiredResetSessionIds });
       }
     });
     return rotated;

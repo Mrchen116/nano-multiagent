@@ -140,3 +140,26 @@ it('keeps an earlier unknown admission pinned across a busy retry and a Global r
   expect(submit).toHaveBeenCalledTimes(2);
   expect(lookup).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current' }));
 });
+
+it('advances a recurring schedule to the next recurrence when an unverified prior session never confirms', async () => {
+  const { bind, scheduler, submit, lookup } = setup();
+  const task = await scheduler.create('a', 'group', {
+    title: 'Hourly', prompt: 'Ping', rrule: 'DTSTART:20260701T090000Z\nRRULE:FREQ=HOURLY',
+  });
+  submit.mockRejectedValueOnce(Error('ACK lost before admission'));
+  expect(await scheduler.tickDue(due)).toBe(0);
+  bind('replacement', 'replacement-chat');
+  scheduler.rebindAgentSessions('a', 'replacement', 'group');
+  lookup.mockResolvedValue({ accepted: false, pending: false });
+  // Before the next recurrence, never replay the unverified 09:00 occurrence on replacement.
+  expect(await scheduler.tickDue(due + 60_000)).toBe(0);
+  expect(submit).toHaveBeenCalledTimes(1);
+  // Once 10:00 arrives, abandon the unverified 09:00 attempt and deliver 10:00 on replacement.
+  const nextDue = due + 3_600_000;
+  expect(await scheduler.tickDue(nextDue)).toBe(1);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(submit.mock.calls[1]?.[0]).toMatchObject({
+    sessionId: 'replacement',
+    inputId: `schedule:${task.id}:${nextDue}`,
+  });
+});

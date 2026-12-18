@@ -70,9 +70,13 @@ export interface ScheduleTriggerPayload {
 
 export interface ScheduleAttempt {
   previousSessionId?: string;
+  /** True when a later recurrence is already due while a cross-session attempt remains unverified. */
+  supersededByRecurrence?: boolean;
   /** Fence a timed submission against concurrent edits, deletion and session changes. */
   begin(sessionId: string): boolean;
   refused(): void;
+  /** Advance past an unverified cross-session occurrence so later recurrences are not permanently wedged. */
+  abandonUnconfirmed?(): boolean;
 }
 
 export interface HostSchedulerOptions {
@@ -537,7 +541,10 @@ export class HostScheduler {
         status: nextStatus,
         updatedAt: nextUpdatedAt(current.updatedAt, nowMs),
       };
-      if (changedRule || nextStatus !== 'active') delete updated.attemptedAt;
+      if (changedRule || nextStatus !== 'active') {
+        delete updated.attemptedAt;
+        delete updated.unconfirmed;
+      }
       this.updateRow(updated);
       return toModelTask(updated);
     } catch (error) {
@@ -789,7 +796,20 @@ export class HostScheduler {
         }
         this.delivering.add(key);
         try {
-          if ((await this.deliver(row, nowMs, due)).accepted) delivered++;
+          const outcome = await this.deliver(row, nowMs, due);
+          if (outcome.accepted) {
+            delivered++;
+          } else if (outcome.abandoned) {
+            const refreshed = this.dbs.get(agentId) === db ? this.loadRowRaw(db, id) : undefined;
+            if (refreshed && refreshed.status === 'active' && !this.options.isAgentPaused?.(agentId)) {
+              const nextDue = resolveDueOccurrence(refreshed.record, nowMs);
+              if (nextDue) {
+                refreshed.attemptedAt = nextDue.dueScheduledAt;
+                this.updateRow(refreshed);
+                if ((await this.deliver(refreshed, nowMs, nextDue)).accepted) delivered++;
+              }
+            }
+          }
         } catch (error) {
           this.options.onError?.(error);
         } finally {
@@ -804,14 +824,20 @@ export class HostScheduler {
     row: HostScheduleTaskRow,
     nowMs: number,
     due?: ReturnType<typeof resolveDueOccurrence>,
-  ): Promise<{ accepted: boolean; current?: HostScheduleTaskRow }> {
+  ): Promise<{ accepted: boolean; abandoned?: boolean; current?: HostScheduleTaskRow }> {
     const { agentId, id, sessionId, record } = row;
     const deliveredAt = new Date(nowMs).toISOString();
     const scheduledAt = due?.dueScheduledAt ?? deliveredAt;
     const messageId = due ? `schedule:${id}:${Date.parse(scheduledAt)}` : `sched_manual_${randomUUID()}`;
     const previousSessionId = row.unconfirmed?.messageId === messageId ? row.unconfirmed.sessionId : undefined;
+    const nextRecurrenceAt = due?.nextScheduledAt;
+    const supersededByRecurrence = Boolean(
+      previousSessionId && nextRecurrenceAt && Date.parse(nextRecurrenceAt) <= nowMs,
+    );
+    let abandoned = false;
     const attempt: ScheduleAttempt | undefined = due ? {
       previousSessionId,
+      supersededByRecurrence,
       begin: target => {
         const db = this.dbs.get(agentId);
         const live = db && this.loadRowRaw(db, id);
@@ -830,6 +856,22 @@ export class HostScheduler {
         delete live.unconfirmed;
         this.updateRow(live);
       },
+      abandonUnconfirmed: () => {
+        if (!supersededByRecurrence || !nextRecurrenceAt) return false;
+        const db = this.dbs.get(agentId);
+        const live = db && this.loadRowRaw(db, id);
+        if (!live || live.status !== 'active' || live.attemptedAt !== scheduledAt ||
+            live.unconfirmed?.messageId !== messageId || live.unconfirmed.sessionId !== previousSessionId) {
+          return false;
+        }
+        live.record.scheduledAt = nextRecurrenceAt;
+        delete live.attemptedAt;
+        delete live.unconfirmed;
+        live.updatedAt = nextUpdatedAt(live.updatedAt, nowMs);
+        this.updateRow(live);
+        abandoned = true;
+        return true;
+      },
     } : undefined;
     const result = await this.options.deliver({
       agentId, sessionId, scheduleId: id, title: record.title, prompt: record.prompt,
@@ -841,7 +883,7 @@ export class HostScheduler {
     const db = this.dbs.get(agentId);
     const current = db && this.loadRowRaw(db, id);
     const accepted = result.accepted === true;
-    if (!accepted || !current) return { accepted, current };
+    if (!accepted || !current) return { accepted, abandoned, current };
 
     const receipt = {
       scheduledAt, deliveredAt, messageId, targetSessionId: result.targetSessionId ?? sessionId, prompt: record.prompt,

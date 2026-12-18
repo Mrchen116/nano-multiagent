@@ -104,10 +104,15 @@ it('checks a persisted wait in its retained session or its conversation after en
     expect(await service.inspect(input)).toMatchObject({session_id:'original'});
     store.bind({...binding,conversationId:'other',sessionId:'foreign'});
     expect(await service.inspect({...input,bound_session_id:'foreign'})).toMatchObject({reason_code:'owner_or_session_mismatch'});
-    store.rotateAgentSessions('a','2');
+    const rotated = store.rotateAgentSessions('a','2');
     const session = store.bindingFor('a','chat')!;
+    expect(rotated[0]?.retiredResetSessionIds).toEqual(['original']);
+    expect(store.bindingForSession('original')?.conversationId).toBe('history:original');
     expect(await service.inspect({...input,bound_session_id:'active'})).toMatchObject({
       session_id:session.sessionId,rebound_from_session_id:'active',reason_code:'missing',
+    });
+    expect(await service.inspect(input)).toMatchObject({
+      session_id:session.sessionId,rebound_from_session_id:'original',reason_code:'missing',
     });
   } finally {store.close();}
 });
