@@ -11,8 +11,13 @@ export NANO_IOS_BUILD_REVISION="${1:0:12}" NANO_IOS_JOURNEY="$2"
 export NANO_IOS_BUILD_ROOT="$HOME/mini-ios/DerivedData" GITHUB_ENV="$PWD/session.env"
 mkdir source bin
 # build.sh invokes xcodebuild on PATH. Avoid changing GitHub's parallelism.
-echo '#!/bin/bash
-exec /usr/bin/xcodebuild -jobs 2 "$@"' >bin/xcodebuild
+# macOS rejects nested sandbox_apply for manifests and Swift macros.
+# Keep the outer worker.sb restrictions for the entire build.
+cat >bin/xcodebuild <<'WRAPPER'
+#!/bin/bash
+exec /usr/bin/xcodebuild -jobs 2 -IDEPackageSupportDisableManifestSandbox=1 \
+  'OTHER_SWIFT_FLAGS=$(inherited) -disable-sandbox' "$@"
+WRAPPER
 chmod 700 bin/xcodebuild
 export PATH="$PWD/bin:$PATH"
 cd source
