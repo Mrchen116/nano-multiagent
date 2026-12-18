@@ -128,3 +128,50 @@ Approved · 0 CRITICAL / 0 WARNING
 无。
 
 版本定位补充：推送前仅节选 incident.md 中与需求有关的用户原话。Round 3 与 4 的对应提交分别为 e8571b749、52ed90bc6，受审 design.md 及五份规格内容不变。
+
+## Round 5
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2，比较 `28b1b56d1..ecc896f1b`。
+- review_mode 为 full。mode_reason 为用户在同一 PR 追加独立测试与重启续做，变更人类设置接口、宿主中断与模型输入、双端操作和 M1 退出标准。
+- started_at = 2026-12-18T11:28:11+09:00
+- completed_at = 2026-12-18T11:31:27+09:00
+- duration = 196s
+
+### Verdict
+
+Issues Found · 2 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- **用户目标与实际入口**。incident 末节取代人类设置的验通重连。现行 Web `agent-detail-page.tsx:1694-1705,1923-1932` 与 iOS `AgentConfigView.swift:665-700` 都把验证接到重置。保存配置单独试答、通过后丢弃票据，管理菜单中确认重启，保留停用确认与停用后的启用入口，可分别回答“模型能否回复”和“是否重启、是否已发起续做”。取消、不保存草稿、不承诺恢复健康、保留单线程边界清楚。用户已选定入口和层级，无需另作原型。Web 桌面和窄屏、共享桌面内容与原生模拟器覆盖相称。
+- **权限与契约**。对照 `docs/specs/im/agents-nodes.md:1601-1624` 和 `docs/specs/gateway/global-agent.md:682-695`，MODIFIED 保留验证取消、异常、API 草稿、CLI 断开、隔离交接等既有场景。即使换用其他主轮恢复技术，只要原任务接续且不增加授权，仍能满足新增场景。人类接口取代 `control-routes.ts:199-211` 的重连，PA 工具沿用 `personal-agent-management.ts:981-1116` 的两次授权核验及验证票据，边界可行。无旧版迁移。
+- **宿主与 DSH**。`configuration.ts`（personal-assistant）第 46–53 行可排斥同 Agent 的未完成写操作。`apps/node/src/main.ts:1634-1661` 配合 `global-agent.ts:218-240` 能暂停新唤醒、对账及恢复队列。`dsh-integration/src/index.ts:1172-1220,2093-2166` 已检查工作流、子执行、非聊天输入及 Work stop，并能接受系统 followup。以本次真实中断为准、按原会话和轮次去重、保留 `interrupted-work.ts:99-104` 的原授权和核实副作用提示，符合只续做未完成任务的约束。CLI 的准入与重建缺口见下。
+- **范围与保留项**。`git diff --find-renames` 确认从归档区重开同一 unit。#4 详情、#5 等待、#9 保存失败未被这次追加替换，原三份聊天相关 delta 与上轮相同。仅一个 M1，无并行冲突。Gate 4 已列产品旅程、前端体验和 Agent Context，需补齐新增路径的证据方法。此轮未执行产品验收。
+
+### 历史问题闭环
+
+R1-C1、R1-C2、R3-W1 保持 closed。Round 3 已核实撤回独立内存分类和真实节点要求，Round 4 核实的 iOS 原文复制验收仍在 Runbook 第 4 步。旧版 PA 查询及详情复制证据不覆盖新续做需求。
+
+### Issues
+
+**R5-C1 · CRITICAL · 续做通知缺真实模型端到端验证**（design.md 第 35–36、52–54、68–69、76 行）
+
+新增系统输入直接引导模型继续工作、检查既有结果和避免重复执行。现有补充仅安排可控上游和 CLI 驱动，原真实 PA 查询只验证健康状态。即使模型误认新指令、未完成原任务，或再次执行已经完成的操作，这些记录也无法证明用户目标成立。补一条隔离真实模型旅程，实际聊天下达任务，进行中由管理菜单重启，核对中断前的任务和已完成步骤、恢复后的原始输入、实际动作及回复，确认无须重发、没有重复副作用。保留可控分支测试，把新增操作纳入录屏，替换 Runbook 中已取消的验证后重连例子。
+
+**R5-C2 · CRITICAL · CLI 重建时现有摘要可能完全没有待续任务**（design.md 第 35–36 行）
+
+`packages/cli-runtime/src/runtime/cli-main-runtime.ts:1433-1449,1950-1965` 会在丢失会话时注入近期摘要。但 `ledger/event-ledger.ts:577-605` 跳过 inbox 输入、不选 tool/result，工具调用只留名称。若刚读完原消息尚未输出就被打断，重建后的模型可能只看到工具名和通用“继续”提示，无法判断应继续哪条请求。请明确在原权限内提供本次任务的可回查定位或等效依据，保留真实来源，信息不足时不得猜测。补对应已读、无输出、无法 resume 的重建场景，核对实际输入能找到原任务。无需扩大读取权限或复制全部历史。
+
+**R5-W1 · WARNING · CLI 续做提交时序与来源需要明确**（design.md 第 34–35、76 行）
+
+`cli-main-runtime.ts:403-430,1165` 在 recovering 期间拒绝 session.submit，解除时立即启动既有队列。若照现有释放前顺序直接提交，续做被拒；直接释放全部约束又可能让原队列先启动。第 152–187 行还会将未识别的系统渠道归为 schedule，并在第 1453–1472 行传给模型。请说明能在受保护交接期间接纳本次续做的顺序、保留其他队列及系统来源的方式，按持久受理结果报告 resumed。把需要改动的 cli-runtime、dsh-integration 补入 M1 范围。
+
+### Recommendations
+
+无其他建议。
+
+### Author Resolutions
+
+- R5-C1 · accepted。追加真实 Global 任务、模型消费和回复次数核验，录屏及 M1 范围已更新。
+- R5-C2 · accepted。已读交办以当前轮次及短引用定位，丢失原会话时可按现有权限回查，未读与失权分别处理。
+- R5-W1 · accepted。补充锁内系统输入与非交互来源、队列顺序、持久准入和失败反馈。
