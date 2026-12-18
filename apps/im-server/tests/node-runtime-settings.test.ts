@@ -339,3 +339,18 @@ it('restarts only an owned Global without testing the model or accepting a draft
     expect(request).toHaveBeenCalledExactlyOnceWith('n','agent.runtime.restart',{agent_id:'a',lifecycle_revision:expect.any(Number)});
   } finally {await app.close();}
 });
+
+it('reports a computer update before starting either a test or a restart', async () => {
+  const {app,db,ctx}=setup();
+  db.exec("UPDATE agent_profiles SET work_mode='global' WHERE agent_id='a'");
+  ctx.gateway.request=vi.fn();
+  (ctx as any).updates={gate:()=>({code:'node_updating',message:'Node update in progress'})};
+  try {
+    for (const url of ['/im/v1/agents/a/restart','/im/v1/nodes/n/runtime-verification']) {
+      const result=await app.inject({method:'POST',url,payload:{}});
+      expect(result.statusCode).toBe(409);
+      expect(result.json().detail.code).toBe('node_updating');
+    }
+    expect(ctx.gateway.request).not.toHaveBeenCalled();
+  } finally {await app.close();}
+});

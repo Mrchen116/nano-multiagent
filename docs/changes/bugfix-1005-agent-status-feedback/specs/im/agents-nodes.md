@@ -1,8 +1,13 @@
 # 助手状态反馈增量
 
+## RENAMED Requirements
+
+- FROM: `### Requirement: 管理者可在设置重新连接 Global 与个人助手`
+- TO: `### Requirement: 管理者可独立测试模型及重启 Global 与个人助手`
+
 ## MODIFIED Requirements
 
-### Requirement: 管理者可在设置重新连接 Global 与个人助手
+### Requirement: 管理者可独立测试模型及重启 Global 与个人助手
 
 #### Scenario: 测试与重启分开
 - **WHEN** 管理者在 Web、Desktop 或 iOS 的当前配置行选择「测试模型」

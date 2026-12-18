@@ -204,7 +204,6 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
     if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
     requireSettingsNodeOnline(ctx, profile);
-    if (ctx.updates?.gate(profile.node_id)) fail(409, {code:'node_updating'});
     if (activeConfigOperation(ctx.db, id, u.owner_id)) fail(409, {code:'config_operation_pending'});
     if (!controlHttp.restart.bodySchema.safeParse(req.body).success) fail(422, 'invalid restart request');
     return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
