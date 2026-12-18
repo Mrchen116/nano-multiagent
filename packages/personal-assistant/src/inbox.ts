@@ -9,7 +9,7 @@ import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
 import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
-import { formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { formatAttachmentAnnotationForAgent, formatLocalTime, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { joinThreadTarget, splitThreadTarget, type ToolReferences } from './tool-references.js';
 
 interface Entry { seq: number; agent_id: string; target: string; payload: string; attention: number; consumed: number }
@@ -1115,7 +1115,7 @@ export class InboxStore {
             failed_at: sysNotice.failed_at,
           }
         : undefined;
-      const content = failureNotice
+      const baseContent = failureNotice
         ? [
             ...(parts[fragment.part] ?? []),
             {
@@ -1124,6 +1124,10 @@ export class InboxStore {
             },
           ]
         : parts[fragment.part];
+      const content =
+        fragment.part === 0 && input.message.attachment_annotation
+          ? [{ type: 'text', text: formatAttachmentAnnotationForAgent(input.message.attachment_annotation) }, ...(baseContent ?? [])]
+          : baseContent;
       if (input.message.sender_type === 'system') {
         return { id:input.message.id, type:'system', event:sysNotice?.kind, time, content,
           ...(failureNotice ? {system_notice:failureNotice} : {}) };
@@ -1135,6 +1139,7 @@ export class InboxStore {
         ...(!personal && input.metadata.channel ? {channel:input.metadata.channel} : {}),
         ...(input.metadata.personal_actor_risk ? {actor_risk:personal ? this.actorRisk(input) : input.metadata.personal_actor_risk} : {}),
         ...(input.message.reply_to ? { reply_to: projectChatReplyContext(input.message.reply_to) } : {}),
+        ...(input.message.attachment_annotation ? { attachment_annotation: input.message.attachment_annotation } : {}),
         ...(failureNotice ? { system_notice: failureNotice } : {}),
         content, ...(parts.length > 1 ? { partial: true, part: fragment.part + 1, parts: parts.length } : {}) };
     });

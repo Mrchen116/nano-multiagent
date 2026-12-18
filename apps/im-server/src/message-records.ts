@@ -29,7 +29,7 @@ export interface MessageRecord {
   caller_payload_json:string|null; sender_display_name:string|null; sender_source_id:string|null; timezone:string|null;
   tool_calls_json:string|null; thinking_json:string|null; background_returns_json:string|null; reply_process_json:string|null;
   permission_request_json:string|null; token_usage_json:string|null; system_notice_json:string|null; interaction_reply_json:string|null;
-  reply_to_json:string|null; thread_root_id:string|null;
+  reply_to_json:string|null; attachment_annotation_json:string|null; thread_root_id:string|null;
   elapsed_ms:number|null; kernel_message_id:string|null; awaiting_permission_at:string|null;
 }
 interface MessageDelegation {agent_id:string;authorized_by:string;display_name:string;representation_operation_id:string|null}
@@ -47,6 +47,7 @@ interface HistoryFacts extends MessageUser {
 }
 export interface MessageMetadata {
   reply_to?:ChatMessage['reply_to'];
+  attachment_annotation?:ChatMessage['attachment_annotation'];
   task_cards?:TaskCardRef[];
   thread_root_id?:string;
   skipThreadDelivery?: boolean;
@@ -327,7 +328,7 @@ export class MessageRecords {
       )
       SELECT id,conversation_id,sender_user_id,sender_type,lifecycle_revision,content,attachments_json,task_cards_json,
         delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,
-        token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,thread_root_id,elapsed_ms,kernel_message_id,
+        token_usage_json,system_notice_json,interaction_reply_json,reply_to_json,attachment_annotation_json,thread_root_id,elapsed_ms,kernel_message_id,
         awaiting_permission_at,
         CASE WHEN summarized THEN (
           SELECT json_group_array(json(CASE WHEN permission.value->>'status'='resolved' THEN
@@ -428,6 +429,7 @@ export class MessageRecords {
       ...(updateWait!==undefined?{update_wait:updateWait}:{}),
       ...(delegation?.representation_operation_id?{pa_agent_id:delegation.agent_id}:delegation?{delegation:{agent_id:delegation.agent_id,authorized_by:delegation.authorized_by,display_name:delegation.display_name,label:`${(this.db.prepare('SELECT display_name FROM users WHERE id=?').get(delegation.authorized_by) as MessageAuthorName|undefined)?.display_name??delegation.display_name}的 PA`}}:{}),
       ...(m.reply_to_json?{reply_to:JSON.parse(m.reply_to_json)}:{}),
+      ...(m.attachment_annotation_json?{attachment_annotation:JSON.parse(m.attachment_annotation_json)}:{}),
       ...(m.thread_root_id?{thread_root_message_id:m.thread_root_id}:{}),
       ...(!m.thread_root_id && (!loaded || loaded.has_replies) ? this.threadSummary(m.id) : {}),
       attachments:JSON.parse(m.attachments_json??'[]'),
@@ -588,6 +590,7 @@ export class MessageRecords {
     }
     if (extra.interaction_reply) this.db.prepare('UPDATE messages SET interaction_reply_json=? WHERE id=?').run(JSON.stringify(extra.interaction_reply), id);
     if (extra.reply_to) this.db.prepare('UPDATE messages SET reply_to_json=? WHERE id=?').run(JSON.stringify(extra.reply_to),id);
+    if (extra.attachment_annotation) this.db.prepare('UPDATE messages SET attachment_annotation_json=? WHERE id=?').run(JSON.stringify(extra.attachment_annotation),id);
     if (extra.thread_root_id) {
       this.db.prepare('UPDATE messages SET thread_root_id=? WHERE id=?').run(extra.thread_root_id,id);
       if (isInternalThread && !extra.skipThreadDelivery) recordThreadDelivery(this.db,id);

@@ -68,6 +68,7 @@ export interface RelayInput {
     id: string;
     content: string;
     reply_to?: import('./chat.js').RelayReply;
+    attachment_annotation?: import('./chat.js').AttachmentAnnotationRef;
     interactive?: import('./interactive.js').MessageInteractive;
     interaction_reply?: import('./interactive.js').InteractionSnapshot | null;
     sender_user_id: string;

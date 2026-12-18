@@ -99,10 +99,36 @@ const background = z.object({
   agent_id:text,workflow_run_id:text,result:text,error:text,usage:record.nullish(),tool_use_count:number.nullish(),
   duration_ms:number.nullish(),output_file:text,diagnostics:text,resume_hint:text,seq:number.nullish(),
 });
+const attachmentAnnotationAnchor = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('lines'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+  z.object({ kind: z.literal('md-section'), heading_id: string.min(1).max(200), heading_title: string.min(1).max(200), quote: string.max(400).optional() }),
+  z.object({ kind: z.literal('csv-rows'), start: z.int().min(1), end: z.int().min(1), quote: string.max(400).optional() }),
+  z.object({
+    kind: z.literal('html-region'),
+    x: number.min(0).max(100000),
+    y: number.min(0).max(100000),
+    w: number.positive().max(100000),
+    h: number.positive().max(100000),
+    viewport_width: number.positive().max(100000),
+    viewport_height: number.positive().max(100000),
+    quote: string.max(400).optional(),
+  }),
+  z.object({ kind: z.literal('media-timestamp'), time_sec: number.min(0).max(864000) }),
+]);
+const attachmentAnnotationInput = z.object({
+  attachment_message_id: string.min(1),
+  attachment_url: string.min(1),
+  anchor: attachmentAnnotationAnchor.optional(),
+});
+const attachmentAnnotationRef = attachmentAnnotationInput.extend({
+  file_name: string.min(1),
+  content_type: string.optional(),
+});
 const message = z.object({
   id:string,conversation_id:string,sender:actor,sender_user_id:string,sender_type:string,content:string,attachments:z.array(attachment),
   delivery_status:z.enum(['pending','sent','running','completed','failed']),created_at:string,
-  event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,attachments:z.array(attachment)}).optional(),
+  event_source_proposals:z.array(eventProposal).optional(),credential_requests:z.array(chatCredentialRequestSchema).optional(),permission_requests:z.array(permission),reply_to:z.object({message_id:string,sender:actor,content:string,quoted_text:string.optional(),attachments:z.array(attachment)}).optional(),
+  attachment_annotation:attachmentAnnotationRef.optional(),
   thread_root_message_id:string.optional(),thread:z.object({
     reply_count:number,unread_count:z.int().nonnegative().optional(),recent_replies:z.array(z.object({id:string,sender_user_id:string,display_name:string,preview:string})).optional(),
     latest_preview:string.optional(),latest_at:string.optional(),participants:z.array(z.object({id:string,display_name:string})).optional(),
@@ -126,7 +152,7 @@ const relayActor = actor.extend({represents: paPrincipal.optional()});
 const relayQuote = message.shape.reply_to.unwrap().extend({sender: relayActor}).optional();
 export const observationMessage = message.extend({sender: relayActor, reply_to: relayQuote});
 const relayMessage = message.pick({
-  id:true,content:true,sender_user_id:true,sender_type:true,attachments:true,reply_to:true,interactive:true,interaction_reply:true,
+  id:true,content:true,sender_user_id:true,sender_type:true,attachments:true,reply_to:true,attachment_annotation:true,interactive:true,interaction_reply:true,
   task_cards:true,system_notice:true,pa_agent_id:true,
 }).extend({created_at:string.optional(),timezone:text,reply_to:relayQuote,sender:z.object({display_name:string.optional(),represents:paPrincipal.optional()}).optional()});
 const relayMetadata = z.looseObject({
@@ -259,9 +285,14 @@ export const chatHttp = {
   getMessageDetail:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id','GET',z.object({message,execution_cleanup_revision:number}),none,none),
   reconcileReadHistory:endpoint('/im/v1/conversations/:conversation_id/read-history/reconcile','POST',reconciledHistory,
     z.strictObject({message_ids:z.array(string.min(1).max(100)).max(50)}),none),
+  listAttachmentAnnotations:endpoint('/im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations','GET',
+    z.object({thread_root_message_id:string,items:z.array(message)}),
+    none,z.object({attachment_url:string.min(1)})),
   createMessage:endpoint(messages,'POST',message,z.object({
     sender:z.object({type:z.literal('user'),id:string}).optional(),content:string.optional(),
     attachments:z.array(attachment).nullish(),timezone:string.nullish(),reply_to_message_id:string.optional(),
+    reply_quoted_text:string.max(1200).optional(),
+    attachment_annotation:attachmentAnnotationInput.optional(),
     thread_root_message_id:string.optional(),interaction_reply:interactionReply.optional(),
   }),none),
   lookupMessageAttempt:endpoint('/im/v1/conversations/:conversation_id/message-attempts/:key','GET',message,none,none),

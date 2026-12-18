@@ -43,6 +43,11 @@ export function recordThreadDelivery(db: DatabaseSync, messageId: string): void 
       const user=one(db,'SELECT id FROM users WHERE username=?','agent:'+quoted.id);
       if(user)named.add(user.id);
     }
+    const annotation = m.attachment_annotation_json ? JSON.parse(m.attachment_annotation_json) : null;
+    if (typeof annotation?.attachment_message_id === 'string' && annotation.attachment_message_id) {
+      const host = one(db, 'SELECT sender_user_id FROM messages WHERE id=? AND conversation_id=?', annotation.attachment_message_id, m.conversation_id);
+      if (host?.sender_user_id) named.add(host.sender_user_id);
+    }
     // A root author follows by default only once. Their explicit unfollow survives later replies
     // unless explicitly re-mentioned or quoted, which reactivates follow and records the trigger message.
     const add = db.prepare(`INSERT INTO thread_follows(conversation_id,root_message_id,user_id,following,followed_at)

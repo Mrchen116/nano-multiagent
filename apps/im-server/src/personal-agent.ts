@@ -192,8 +192,12 @@ export class PersonalAgents {
     const ownerRecipient=!sourceId && chat.type==='direct' && !participant && (chat.external_source
       ? !!providerOwner && chat.external_chat_id.endsWith(`:dm:${providerOwner}`)
       : !!one(this.db,'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',message.conversation_id,b.owner_user_id));
+    const annotation = message.attachment_annotation_json ? JSON.parse(message.attachment_annotation_json) : message.attachment_annotation;
+    const annotationHostAuthor = typeof annotation?.attachment_message_id === 'string'
+      ? one(this.db, 'SELECT sender_user_id FROM messages WHERE id=? AND conversation_id=?', annotation.attachment_message_id, message.conversation_id)?.sender_user_id
+      : undefined;
     const addressedOwner=!isOwner && (ownerRecipient || (provider ? provider.mentioned_owner||provider.replied_to_owner
-      : mentioned.some(u=>u.id===b.owner_user_id)||reply?.sender?.user_id===b.owner_user_id));
+      : mentioned.some(u=>u.id===b.owner_user_id)||reply?.sender?.user_id===b.owner_user_id||annotationHostAuthor===b.owner_user_id));
     const threadRoot = message.thread_root_id ?? message.thread_root_message_id;
     const followedThread = !task && !!threadRoot && chat.type==='group' && !!one(this.db, 'SELECT 1 FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=? AND following=1', message.conversation_id, threadRoot, this.ctx.messaging.agentUser(b.agent_id).id);
     const addressedAgent=followedThread || participant && (chat.type==='direct' || (provider ? provider.mentioned_bot||provider.replied_to_bot : this.addressedAgents(message).includes(b.agent_id)));
@@ -224,7 +228,18 @@ export class PersonalAgents {
   private addressedAgents(message:Row):string[] {
     const reply=message.interaction_reply_json?JSON.parse(message.interaction_reply_json):message.interaction_reply;
     const quoted=message.reply_to_json?JSON.parse(message.reply_to_json):message.reply_to;
-    return [...new Set([...this.ctx.messaging.messageMentionedAgents(message),...(reply?.agent_id?[reply.agent_id]:[]),...(quoted?.sender.type==='agent'?[quoted.sender.id]:[])])];
+    const annotation=message.attachment_annotation_json?JSON.parse(message.attachment_annotation_json):message.attachment_annotation;
+    let annotationAgentId:string|undefined;
+    if (typeof annotation?.attachment_message_id === 'string' && annotation.attachment_message_id) {
+      const host = one(
+        this.db,
+        "SELECT u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=? AND m.conversation_id=?",
+        annotation.attachment_message_id,
+        message.conversation_id,
+      );
+      if (host?.username?.startsWith('agent:')) annotationAgentId = host.username.slice(6);
+    }
+    return [...new Set([...this.ctx.messaging.messageMentionedAgents(message),...(reply?.agent_id?[reply.agent_id]:[]),...(quoted?.sender.type==='agent'?[quoted.sender.id]:[]),...(annotationAgentId?[annotationAgentId]:[])])];
   }
   private representedBy(id:string):string|undefined {return one(this.db,'SELECT agent_id FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL',id)?.agent_id;}
   directOwnerMessage(b:Row,message:Row):boolean {

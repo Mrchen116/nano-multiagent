@@ -517,6 +517,17 @@ export class ToolReferences {
     if (typeof out.id === 'string') out.id = this.messageRef(agent, out.id);
     if (out.sender) out.sender = this.projectSender(agent, out.sender);
     if (out.reply_to) out.reply_to = this.projectReplyTo(agent, out.reply_to);
+    if (out.attachment_annotation && typeof out.attachment_annotation === 'object' && !Array.isArray(out.attachment_annotation)) {
+      const ann = { ...(out.attachment_annotation as ObjectValue) };
+      if (typeof ann.attachment_message_id === 'string') {
+        ann.attachment_message_id = this.messageRef(agent, ann.attachment_message_id);
+      }
+      if (typeof ann.attachment_url === 'string') {
+        const ref = this.attachmentRef(agent, ann.attachment_url);
+        if (ref) ann.attachment_id = ref;
+      }
+      out.attachment_annotation = ann;
+    }
     if (Array.isArray(out.content)) {
       out.content = out.content.map(part => {
         if (!part || typeof part !== 'object' || Array.isArray(part)) return part;
