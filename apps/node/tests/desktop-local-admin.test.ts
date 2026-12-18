@@ -673,7 +673,13 @@ process.exit(1);
   const savedEnv = { ...process.env };
   let dummyChild: ReturnType<typeof spawn> | undefined;
   const startDummyRunningState = async () => {
-    dummyChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    // Strip NODE_OPTIONS so the dummy sentinel process never executes probeScript or exits early on Linux/macOS.
+    const cleanEnv = { ...process.env };
+    delete cleanEnv.NODE_OPTIONS;
+    dummyChild = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+      env: cleanEnv,
+    });
     await new Promise<void>(r => dummyChild!.once('spawn', () => r()));
     const birth = await processBirth(dummyChild.pid!);
     await writeFile(
