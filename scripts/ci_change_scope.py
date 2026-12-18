@@ -90,6 +90,7 @@ NODE_CONTRACT_TESTS = frozenset(
 
 # Markdown paths that are runtime assets or test fixtures rather than plain docs.
 NON_DOC_MARKDOWN_PREFIXES = (
+    "src/IM/ios/NanoIM/",
     "tests/",
     "evals/spec_design_alignment/base_repo/",
     "evals/spec_design_alignment/cases/",
@@ -185,6 +186,7 @@ FRONTEND_IOS_ARCHIVE_FILES = frozenset(
 )
 
 IOS_ARCHIVE_PREFIXES = (
+    "src/IM/ios/NanoIM/",
     "src/IM/ios/NanoIM.xcodeproj/",
     "src/IM/ios/scripts/",
     "src/IM/ios/Config/",
@@ -331,6 +333,7 @@ class ScopeDecision:
     ios_archive: bool
     ios_journey: bool
     reasons: tuple[str, ...]
+    unclassified: bool = False
 
     def as_dict(self) -> dict[str, bool]:
         """Return boolean switch mapping for all CI scopes."""
@@ -346,8 +349,10 @@ class ScopeDecision:
         }
 
 
-def _all_true(reason: str) -> ScopeDecision:
-    return ScopeDecision(**dict.fromkeys(SCOPE_KEYS, True), reasons=(reason,))
+def _all_true(reason: str, *, unclassified: bool = False) -> ScopeDecision:
+    return ScopeDecision(
+        **dict.fromkeys(SCOPE_KEYS, True), reasons=(reason,), unclassified=unclassified
+    )
 
 
 def _all_false(reason: str) -> ScopeDecision:
@@ -477,19 +482,11 @@ def classify_changed_paths(
         if not path:
             continue
 
-        # Shared TS affects all clients, but doesn't itself change Release inputs.
-        # Keep scanning: an Xcode or unknown path in the same diff still wins.
-        if path.startswith(
-            ("packages/product-contracts/src/", "scripts/contract-inventory/")
-        ) and path.endswith(".ts"):
-            flags.update({key: True for key in SCOPE_KEYS if key != "ios_archive"})
-            reasons.append(f"shared TypeScript ({path}) -> all tests")
+        if path in FULL_TRIGGER_FILES or path.startswith(FULL_TRIGGER_PREFIXES):
+            # Continue scanning for unclassified inputs that also need all PR packages.
+            flags.update(dict.fromkeys(SCOPE_KEYS, True))
+            reasons.append(f"shared/infrastructure change ({path}) -> full run")
             continue
-
-        if path in FULL_TRIGGER_FILES or any(
-            path.startswith(prefix) for prefix in FULL_TRIGGER_PREFIXES
-        ):
-            return _all_true(f"shared/infrastructure change ({path}) -> full run")
 
         if _is_docs_or_meta(path):
             reasons.append(f"docs/meta ({path}) -> tooling only")
@@ -623,7 +620,9 @@ def classify_changed_paths(
             matched = True
 
         if not matched:
-            return _all_true(f"unclassified path ({path}) -> fail-safe full run")
+            return _all_true(
+                f"unclassified path ({path}) -> fail-safe full run", unclassified=True
+            )
 
         enabled = [k for k in SCOPE_KEYS if flags[k]]
         reasons.append(f"{path} -> {', '.join(enabled)}")
@@ -911,7 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     if pr:
         packages = (
             candidate_packages(package_paths)
-            if package_paths is not None
+            if package_paths is not None and not decision.unclassified
             else dict.fromkeys(packages, True)
         )
     outputs = {**decision.as_dict(), **packages}

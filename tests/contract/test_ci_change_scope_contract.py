@@ -96,7 +96,7 @@ def _collect_runtime_closure(entry: Path) -> set[Path]:
     return visited
 
 
-@pytest.mark.parametrize("event_name", ["push", "merge_group"])
+@pytest.mark.parametrize("event_name", ["push", "merge_group", "workflow_dispatch"])
 def test_non_pr_events_always_run_full_ci(event_name: str) -> None:
     assert _run_scope([], event_name=event_name) == ALL_TRUE
 
@@ -250,7 +250,7 @@ def test_shared_infrastructure_and_unclassified_paths_trigger_full_ci(
         ),
         (
             "src/IM/ios/NanoIM/Features/Chat/ChatView.swift",
-            {"repo_contracts", "ios_test"},
+            {"repo_contracts", "ios_test", "ios_archive"},
         ),
         (
             "src/IM/ios/Config/Release.plist",
@@ -410,7 +410,7 @@ def test_git_z_diff_handles_chinese_docs_renames_and_github_output(
     _git("mv", "packages/product-contracts/src/a.ts", "docs/moved.md")
     _git("commit", "-m", "rename contract out")
     rename_res = _run_scope(None, repo_root=tmp_path, base_ref="develop")
-    assert rename_res == {**ALL_TRUE, "ios_archive": False}
+    assert rename_res == ALL_TRUE
 
 
 def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
@@ -620,10 +620,10 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "packages/dsh-integration/src/personal-security.ts",
     ],
 )
-def test_journey_changes_run_both_clients_without_archiving(path: str) -> None:
+def test_journey_changes_run_both_clients_and_archive_native_inputs(path: str) -> None:
     result = _run_scope([path])
     assert result["ios_journey"] and result["ios_test"] and result["frontend"]
-    assert not result["ios_archive"]
+    assert result["ios_archive"] == path.startswith("src/IM/ios/NanoIM/")
     if "AgentCreate" in path or path.startswith("packages/"):
         assert result["backend_tests"]
 
@@ -632,5 +632,55 @@ def test_journey_changes_run_both_clients_without_archiving(path: str) -> None:
     "path",
     ["packages/product-contracts/src/chat.ts", "scripts/contract-inventory/index.ts"],
 )
-def test_shared_source_keeps_every_test_without_release_build(path):
-    assert _run_scope([path]) == {**ALL_TRUE, "ios_archive": False}
+def test_shared_source_keeps_every_test_and_release_build(path):
+    assert _run_scope([path]) == ALL_TRUE
+
+
+def test_daily_develop_full_check_is_independent():
+    import plistlib
+
+    workflow = yaml.load(
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert "workflow_dispatch" in workflow["on"]
+    assert "github.event_name" in workflow["concurrency"]["group"]
+    assert workflow["jobs"]["changes"]["needs"] == "archive"
+    assert workflow["jobs"]["ios-archive"]["runs-on"] == "macos-26"
+    agent = plistlib.loads(
+        (REPO_ROOT / "scripts/mini_ios/io.nano.daily-ci.plist").read_bytes()
+    )
+    assert agent["StartCalendarInterval"] == {"Hour": 3, "Minute": 17}
+    assert agent["ProgramArguments"] == [
+        "/opt/homebrew/bin/gh",
+        "workflow",
+        "run",
+        "ci.yml",
+        "--repo",
+        "Mrchen116/nano-multiagent",
+        "--ref",
+        "develop",
+    ]
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["future-platform/runtime.bin"],
+        ["packages/product-contracts/src/chat.ts", "future-platform/runtime.bin"],
+        ["future-platform/runtime.bin", "src/IM/ios/NanoIM/Client/Chat.swift"],
+    ],
+)
+def test_unknown_pr_paths_also_build_all_candidates(paths, tmp_path):
+    output = tmp_path / "outputs"
+    assert _run_scope(paths, github_output=output) == ALL_TRUE
+    for key in ("mac", "win", "node"):
+        assert f"package_{key}=true" in output.read_text().splitlines()
+
+
+def test_release_source_and_test_only_paths():
+    assert _run_scope(["src/IM/ios/NanoIM/Resources/Assets.xcassets/Contents.json"])[
+        "ios_archive"
+    ]
+    assert _run_scope(["src/IM/ios/NanoIM/Resources/Help.md"])["ios_archive"]
+    test_only = _run_scope(["src/IM/ios/Tests/Unit.swift"])
+    assert test_only["ios_test"] and not test_only["ios_archive"]

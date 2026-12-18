@@ -115,7 +115,7 @@ def test_develop_batch_and_release_scopes(tmp_path):
         assert develop_diff_base(tmp_path, base, head) is None
 
     contract = "packages/product-contracts/src/chat.ts"
-    assert not classify_changed_paths([contract]).ios_archive
+    assert classify_changed_paths([contract]).ios_archive
     for risk in ["unknown/root", "src/IM/ios/Config/Info.plist", "pnpm-lock.yaml"]:
         assert classify_changed_paths([contract, risk]).ios_archive
         assert classify_changed_paths([risk, contract]).ios_archive
@@ -177,7 +177,7 @@ def test_asset_membership_and_cumulative_push(tmp_path):
         )
 
     result = push(git("rev-parse", "HEAD~2"))
-    assert result["ios_test"] and not result["ios_archive"]
+    assert result["ios_test"] and result["ios_archive"]
     assert not push(git("rev-parse", "HEAD~1"))["ios_test"]
     full = push("")
     assert full["ios_archive"] and full["desktop"]
