@@ -49,9 +49,18 @@ export type ComposerUpload = {
   retryAt?: number;
 };
 
+export type ComposerArtifactQuote = {
+  label: string;
+  excerpt?: string;
+  messageId?: string;
+  sourceConversationId?: string;
+  attachmentUrl?: string;
+};
+
 export type ComposerSnapshot = {
   revision?: string;
   replyTo?: import("../chat-types").ReplyReference;
+  artifactQuote?: ComposerArtifactQuote;
   draft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
@@ -75,6 +84,7 @@ export function cloneComposerSnapshot(live: ComposerSnapshot): ComposerSnapshot 
   return {
     revision: live.revision,
     replyTo: live.replyTo,
+    artifactQuote: live.artifactQuote ? { ...live.artifactQuote } : undefined,
     draft: live.draft,
     draftMentions: [...live.draftMentions],
     draftTaskLinks: [...(live.draftTaskLinks ?? [])],
@@ -128,6 +138,7 @@ function hasPersistedContent(snap: ComposerSnapshot): boolean {
     (snap.draftTaskLinks?.length ?? 0) > 0 ||
     (snap.draftEmojis?.length ?? 0) > 0 ||
     Boolean(snap.replyTo) ||
+    Boolean(snap.artifactQuote) ||
     snap.pending.length > 0
   );
 }
@@ -136,6 +147,7 @@ function toPersistedEntry(snap: ComposerSnapshot): PersistedComposerEntry {
   return {
     revision: snap.revision,
     replyTo: snap.replyTo,
+    artifactQuote: snap.artifactQuote,
     draft: snap.draft,
     draftMentions: snap.draftMentions,
     draftTaskLinks: snap.draftTaskLinks ?? [],
@@ -155,6 +167,8 @@ function snapshotEqualsPersisted(
     existing.draft === incoming.draft &&
     existing.slashDismissed === Boolean(incoming.slashDismissed) &&
     existing.replyTo?.message_id === incoming.replyTo?.message_id &&
+    (existing.replyTo?.quoted_text ?? "") === (incoming.replyTo?.quoted_text ?? "") &&
+    JSON.stringify(existing.artifactQuote ?? null) === JSON.stringify(incoming.artifactQuote ?? null) &&
     JSON.stringify(existing.draftMentions) === JSON.stringify(incoming.draftMentions ?? []) &&
     JSON.stringify(existing.draftTaskLinks ?? []) === JSON.stringify(incoming.draftTaskLinks ?? []) &&
     JSON.stringify(existing.draftEmojis ?? []) === JSON.stringify(incoming.draftEmojis ?? []) &&
@@ -198,6 +212,7 @@ function syncStoreFromExternalStorage(store: DraftStore, incomingRaw: string | n
       store.set(cid, {
         revision: validEntry.revision,
         replyTo: validEntry.replyTo,
+        artifactQuote: validEntry.artifactQuote,
         draft: validEntry.draft,
         draftMentions: Array.isArray(validEntry.draftMentions) ? validEntry.draftMentions : [],
         draftTaskLinks: Array.isArray(validEntry.draftTaskLinks) ? validEntry.draftTaskLinks : [],
@@ -485,7 +500,10 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const current = store.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
   const next = { ...current, ...patch };
   const uploads = current.uploads ?? [];
-  const changed = current.draft !== next.draft || current.replyTo?.message_id !== next.replyTo?.message_id
+  const changed = current.draft !== next.draft
+    || current.replyTo?.message_id !== next.replyTo?.message_id
+    || (current.replyTo?.quoted_text ?? "") !== (next.replyTo?.quoted_text ?? "")
+    || JSON.stringify(current.artifactQuote ?? null) !== JSON.stringify(next.artifactQuote ?? null)
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
     || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
     || (patch.draftEmojis && JSON.stringify(current.draftEmojis ?? []) !== JSON.stringify(next.draftEmojis ?? []))

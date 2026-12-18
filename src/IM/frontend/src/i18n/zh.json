@@ -1472,6 +1472,11 @@
       "attachmentCount": "{{count}} 个附件",
       "openOriginalAria": "查看来自 {{conversation}} 中 {{sender}} 的原消息"
     },
+    "selectionQuote": {
+      "toolbarLabel": "选中文字操作",
+      "copy": "复制",
+      "quote": "引用"
+    },
     "forward": {
       "title": "转发消息",
       "close": "关闭转发弹窗",

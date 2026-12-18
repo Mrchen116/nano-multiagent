@@ -81,6 +81,15 @@ struct LocalTrajectoryTicket {
     expires_at: Instant,
 }
 
+#[derive(Clone)]
+pub(crate) struct LocalWorkspaceHtmlTicket {
+    storage_key: String,
+    epoch: u64,
+    canonical_path: PathBuf,
+    workspace_root: PathBuf,
+    expires_at: Instant,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeedPreparationState {
     Ready,
@@ -144,6 +153,7 @@ pub struct HostSharedState {
     downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
+    pub(crate) workspace_html_tickets: Mutex<HashMap<String, LocalWorkspaceHtmlTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
     pub session_epoch_tx: watch::Sender<u64>,
     pub notification_center: Arc<NotificationCenterState>,
@@ -695,6 +705,7 @@ pub async fn start_host_server_full(
         downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
+        workspace_html_tickets: Mutex::new(HashMap::new()),
         session_tx,
         session_epoch_tx,
         notification_center: notification_center.clone(),
@@ -1396,6 +1407,7 @@ pub fn apply_server_switch(
     *config = next_cfg.clone();
     state.auth_cache.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
+    state.workspace_html_tickets.lock().unwrap().clear();
     let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
 
     let storage_key = next_cfg.storage_key();
@@ -1897,6 +1909,7 @@ async fn handle_put_server(
             };
             state.auth_cache.lock().unwrap().clear();
             state.trajectory_tickets.lock().unwrap().clear();
+            state.workspace_html_tickets.lock().unwrap().clear();
             let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
             let missing_session = !state
                 .sessions
@@ -1971,6 +1984,7 @@ async fn handle_put_server(
         };
         state.auth_cache.lock().unwrap().clear();
         state.trajectory_tickets.lock().unwrap().clear();
+        state.workspace_html_tickets.lock().unwrap().clear();
         let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
         let daemon_session = state
             .sessions
@@ -3336,6 +3350,672 @@ async fn handle_workspace_open(
     }
 }
 
+const WORKSPACE_FILE_READ_DEFAULT_MAX_BYTES: usize = 512 * 1024;
+const WORKSPACE_FILE_READ_HARD_MAX_BYTES: usize = 25 * 1024 * 1024;
+const WORKSPACE_HTML_PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
+const WORKSPACE_HTML_TICKET_TTL_SECS: u64 = 300;
+const WORKSPACE_HTML_TICKET_MAX_ENTRIES: usize = 64;
+const WORKSPACE_HTML_PREVIEW_CSP: &str = "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'; frame-ancestors 'self'";
+
+/// Static untrusted external-link geometry reporter injected into local HTML previews.
+/// Matches `apps/im-server/src/html-preview-bridge.ts` (`nanoHtmlPreviewBridge` v1).
+const LOCAL_HTML_PREVIEW_BRIDGE_SCRIPT: &str = r##"<script>(function(){
+"use strict";
+try{
+if(window.parent===window)return;
+var qs=new URLSearchParams(window.location.search);
+var nonce=qs.get("bridge_nonce");
+var rawOrigin=qs.get("bridge_parent_origin");
+if(!nonce||!rawOrigin)return;
+var parentOrigin="";
+try{
+var u=new URL(rawOrigin);
+if((u.protocol==="http:"||u.protocol==="https:")&&u.origin===rawOrigin)parentOrigin=u.origin;
+}catch(_){return;}
+if(!parentOrigin)return;
+var MARKER="nanoHtmlPreviewBridge";
+var MAX_LINKS=64;
+var MAX_RECTS=8;
+var documentEpoch=null;
+var scheduled=0;
+function normText(s){return (typeof s==="string"?s:"").replace(/\s+/g," ").trim().slice(0,200);}
+function collectLinks(){
+var vw=window.innerWidth||0;
+var vh=window.innerHeight||0;
+if(vw<=0||vh<=0)return[];
+var out=[];
+var anchors=document.querySelectorAll("a[href]");
+for(var i=0;i<anchors.length&&out.length<MAX_LINKS;i++){
+var a=anchors[i];
+var raw=a.getAttribute("href");
+if(!raw)continue;
+var href=raw.trim();
+if(!href||href.charAt(0)==="#"||href.length>4097||/[\x00-\x1f\x7f]/.test(href))continue;
+if(!/^https?:\/\//i.test(href))continue;
+var style=window.getComputedStyle?window.getComputedStyle(a):null;
+if(style&&(style.display==="none"||style.visibility==="hidden"||parseFloat(style.opacity||"1")===0))continue;
+var rawRects=a.getClientRects?a.getClientRects():[];
+var rects=[];
+for(var j=0;j<rawRects.length&&rects.length<MAX_RECTS;j++){
+var r=rawRects[j];
+var x1=Math.max(0,r.left);
+var y1=Math.max(0,r.top);
+var x2=Math.min(vw,r.right);
+var y2=Math.min(vh,r.bottom);
+var w=x2-x1;
+var h=y2-y1;
+if(w>=1&&h>=1)rects.push({x:Math.round(x1*10)/10,y:Math.round(y1*10)/10,w:Math.round(w*10)/10,h:Math.round(h*10)/10});
+}
+if(!rects.length)continue;
+out.push({href:href,text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
+}
+return out;
+}
+function sendLinks(){
+scheduled=0;
+if(!documentEpoch)return;
+var msg={nonce:nonce,documentEpoch:documentEpoch,type:"links",links:collectLinks()};
+msg[MARKER]=1;
+window.parent.postMessage(msg,parentOrigin);
+}
+function scheduleSend(){
+if(!documentEpoch||scheduled)return;
+scheduled=window.requestAnimationFrame?window.requestAnimationFrame(sendLinks):window.setTimeout(sendLinks,16);
+}
+window.addEventListener("message",function(ev){
+if(ev.source!==window.parent)return;
+var d=ev.data;
+if(!d||typeof d!=="object"||d[MARKER]!==1||d.nonce!==nonce)return;
+if(d.type==="activate"&&typeof d.documentEpoch==="string"&&d.documentEpoch){
+documentEpoch=d.documentEpoch;
+sendLinks();
+}
+});
+window.addEventListener("scroll",scheduleSend,true);
+window.addEventListener("resize",scheduleSend);
+window.addEventListener("load",scheduleSend);
+if(typeof MutationObserver==="function"){
+var obs=new MutationObserver(scheduleSend);
+var observeRoot=function(){if(document.documentElement)obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","style","class","hidden"]});};
+if(document.documentElement)observeRoot();else window.addEventListener("DOMContentLoaded",observeRoot);
+}
+}catch(_){}
+})();</script>"##;
+
+const DESKTOP_BLOCKED_OPEN_EXTS: &[&str] = &[
+    ".app", ".exe", ".bat", ".cmd", ".ps1", ".sh", ".command", ".msi", ".vbs", ".com", ".scr",
+];
+
+fn is_blocked_desktop_open_path_rs(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_lowercase();
+    let segments: Vec<&str> = lower
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.iter().any(|s| s.ends_with(".app")) {
+        return true;
+    }
+    let leaf = segments.last().copied().unwrap_or("");
+    DESKTOP_BLOCKED_OPEN_EXTS.iter().any(|ext| leaf.ends_with(ext))
+}
+
+fn infer_workspace_mime_type(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "md" | "markdown" | "mdx" => "text/markdown; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "csv" => "text/csv; charset=utf-8",
+        "tsv" => "text/tab-separated-values; charset=utf-8",
+        "json" | "jsonl" | "ndjson" => "application/json; charset=utf-8",
+        "yaml" | "yml" => "text/yaml; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
+        "toml" => "application/toml; charset=utf-8",
+        "css" | "scss" | "less" => "text/css; charset=utf-8",
+        "js" | "mjs" | "cjs" | "jsx" => "text/javascript; charset=utf-8",
+        "ts" | "tsx" => "text/plain; charset=utf-8",
+        "diff" | "patch" => "text/x-diff; charset=utf-8",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "txt" | "log" | "py" | "rs" | "go" | "java" | "kt" | "swift" | "c" | "cc" | "cpp"
+        | "h" | "hpp" | "cs" | "rb" | "php" | "lua" | "r" | "sql" | "sh" | "bash" | "zsh"
+        | "fish" | "ini" | "env" | "conf" | "cfg" | "properties" | "graphql" | "gql"
+        | "proto" | "dockerfile" | "makefile" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+fn is_workspace_html_file(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("html" | "htm")
+    )
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn find_meta_csp_tag_index(raw: &[u8]) -> Option<usize> {
+    let bytes: Vec<u8> = raw.iter().map(|b| b.to_ascii_lowercase()).collect();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
+            return None;
+        };
+        let lt = i + rel_lt;
+        if bytes[lt..].starts_with(b"<!--") {
+            let Some(end_rel) = find_bytes(&bytes[lt + 4..], b"-->") else {
+                return None;
+            };
+            i = lt + 4 + end_rel + 3;
+            continue;
+        }
+        if bytes[lt..].starts_with(b"<script")
+            && matches!(bytes.get(lt + 7), Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
+        {
+            let Some(end_rel) = find_bytes(&bytes[lt + 7..], b"</script") else {
+                return None;
+            };
+            let end_pos = lt + 7 + end_rel + 8;
+            let Some(gt_rel) = bytes[end_pos..].iter().position(|&b| b == b'>') else {
+                return None;
+            };
+            i = end_pos + gt_rel + 1;
+            continue;
+        }
+        if bytes[lt..].starts_with(b"<style")
+            && matches!(bytes.get(lt + 6), Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
+        {
+            let Some(end_rel) = find_bytes(&bytes[lt + 6..], b"</style") else {
+                return None;
+            };
+            let end_pos = lt + 6 + end_rel + 7;
+            let Some(gt_rel) = bytes[end_pos..].iter().position(|&b| b == b'>') else {
+                return None;
+            };
+            i = end_pos + gt_rel + 1;
+            continue;
+        }
+        if bytes[lt..].starts_with(b"<meta")
+            && matches!(bytes.get(lt + 5), Some(b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
+        {
+            let mut quote: Option<u8> = None;
+            let mut j = lt + 5;
+            while j < len {
+                let ch = bytes[j];
+                if let Some(q) = quote {
+                    if ch == q {
+                        quote = None;
+                    }
+                } else if ch == b'"' || ch == b'\'' {
+                    quote = Some(ch);
+                } else if ch == b'>' {
+                    break;
+                }
+                j += 1;
+            }
+            if j >= len {
+                return None;
+            }
+            let tag = &bytes[lt..=j];
+            if find_bytes(tag, b"http-equiv").is_some()
+                && find_bytes(tag, b"content-security-policy").is_some()
+            {
+                return Some(lt);
+            }
+            i = j + 1;
+            continue;
+        }
+        i = lt + 1;
+    }
+    None
+}
+
+fn inject_local_html_preview_bridge(raw: &[u8]) -> (Vec<u8>, bool) {
+    if raw.len() >= 2 && ((raw[0] == 0xff && raw[1] == 0xfe) || (raw[0] == 0xfe && raw[1] == 0xff)) {
+        return (raw.to_vec(), true);
+    }
+    let scan_len = raw.len().min(64 * 1024);
+    let bridge = LOCAL_HTML_PREVIEW_BRIDGE_SCRIPT.as_bytes();
+    let mut out = Vec::with_capacity(raw.len() + bridge.len());
+    if let Some(idx) = find_meta_csp_tag_index(&raw[..scan_len]) {
+        out.extend_from_slice(&raw[..idx]);
+        out.extend_from_slice(bridge);
+        out.extend_from_slice(&raw[idx..]);
+    } else {
+        out.extend_from_slice(raw);
+        out.extend_from_slice(bridge);
+    }
+    (out, false)
+}
+
+fn metadata_mtime_ms(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+struct AuthorizedWorkspaceTarget {
+    storage_key: String,
+    epoch: u64,
+    canonical_path: PathBuf,
+    workspace_root: PathBuf,
+    is_directory: bool,
+}
+
+async fn authorize_and_resolve_workspace_read(
+    state: &Arc<HostSharedState>,
+    headers: &HeaderMap,
+    agent_id: &str,
+    target_path: &str,
+) -> Result<AuthorizedWorkspaceTarget, Response> {
+    verify_capability_guard(state, headers)?;
+    let (storage_key, im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin(), cfg.context_epoch)
+    };
+    let (access_token, caller) = authenticate_caller(state, headers).await?;
+    if lan::check(&storage_key, &im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch
+    {
+        return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "当前团队连接不可用"));
+    }
+
+    // Fail-closed IM workspace authorization for local file reads.
+    let auth_res = desktop_http::WORKSPACE_AUTHORIZE
+        .with_id(state.im_client(&storage_key), &im_origin, agent_id, &json!({}))
+        .bearer_auth(&access_token)
+        .send()
+        .await
+        .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Unable to verify workspace authorization"))?;
+
+    if auth_res.status() == reqwest::StatusCode::GONE {
+        let bytes = auth_res.bytes().await.unwrap_or_default();
+        return Err(Response::builder()
+            .status(StatusCode::GONE)
+            .header("content-type", "application/json")
+            .body(Body::from(bytes))
+            .unwrap());
+    }
+    if auth_res.status() == reqwest::StatusCode::UNAUTHORIZED
+        || auth_res.status() == reqwest::StatusCode::FORBIDDEN
+        || auth_res.status() == reqwest::StatusCode::NOT_FOUND
+    {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Not authorized to access this Agent workspace",
+        ));
+    }
+    if !auth_res.status().is_success() {
+        return Err(json_error(
+            StatusCode::BAD_GATEWAY,
+            "Workspace authorization failed",
+        ));
+    }
+    let allowed = auth_res
+        .json::<Value>()
+        .await
+        .ok()
+        .is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
+    if !allowed {
+        return Err(json_error(
+            StatusCode::BAD_GATEWAY,
+            "Invalid workspace authorization",
+        ));
+    }
+
+    let paths = state.paths.clone();
+    let dev_root = state.dev_repo_root.clone();
+    let owner_id = caller.owner_id.clone();
+    let agent_owned = agent_id.to_string();
+    let path_owned = target_path.to_string();
+    let storage_owned = storage_key.clone();
+    let state_bg = state.clone();
+
+    let resolved = tokio::task::spawn_blocking(move || {
+        let bundle = resolve_active_bundle(&paths, &storage_owned, dev_root.as_deref())?;
+        let out = run_local_admin_sync(
+            &paths,
+            &bundle,
+            &im_origin,
+            LocalAdminCommand::ResolveWorkspace,
+            Some(&owner_id),
+            None,
+            Some(&json!({
+                "agent_id": agent_owned,
+                "target_path": path_owned,
+                "mode": "read",
+            })),
+            Some(&storage_owned),
+        )?;
+        if !out.ok {
+            return Ok::<_, String>(Err(out));
+        }
+        let cfg = state_bg.host_config.read().unwrap();
+        if cfg.context_epoch != epoch {
+            return Err("团队连接已变更".to_string());
+        }
+        let target_str = out.body["resolved_path"]
+            .as_str()
+            .ok_or_else(|| "Missing resolved_path".to_string())?;
+        let root_str = out.body["workspace_root"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| "Missing workspace_root".to_string())?;
+        let canonical_path = fs::canonicalize(Path::new(target_str))
+            .map_err(|_| "Target file no longer exists on this computer".to_string())?;
+        let canonical_root = fs::canonicalize(Path::new(root_str))
+            .map_err(|_| "Local workspace directory does not exist".to_string())?;
+        if !canonical_path.starts_with(&canonical_root) {
+            return Ok(Err(LocalAdminResult {
+                ok: false,
+                status: 403,
+                body: json!({
+                    "ok": false,
+                    "error_code": "outside_workspace",
+                    "detail": "Target path is outside the Agent workspace",
+                }),
+            }));
+        }
+        let meta = fs::metadata(&canonical_path)
+            .map_err(|_| "Target file no longer exists on this computer".to_string())?;
+        Ok(Ok((canonical_path, canonical_root, meta.is_dir())))
+    })
+    .await
+    .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| json_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    match resolved {
+        Ok((canonical_path, workspace_root, is_directory)) => Ok(AuthorizedWorkspaceTarget {
+            storage_key,
+            epoch,
+            canonical_path,
+            workspace_root,
+            is_directory,
+        }),
+        Err(admin_err) => {
+            let status = StatusCode::from_u16(admin_err.status).unwrap_or(StatusCode::BAD_REQUEST);
+            Err((status, Json(admin_err.body)).into_response())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WorkspaceFileMetaBody {
+    agent_id: String,
+    path: String,
+}
+
+async fn handle_workspace_file_meta(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<WorkspaceFileMetaBody>,
+) -> Response {
+    let target = match authorize_and_resolve_workspace_read(&state, &headers, &body.agent_id, &body.path).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let meta_path = target.canonical_path.clone();
+    let Ok(Ok(meta)) = tokio::task::spawn_blocking(move || fs::metadata(&meta_path)).await else {
+        return json_error(StatusCode::NOT_FOUND, "Target file no longer exists on this computer");
+    };
+    let is_directory = meta.is_dir();
+    let byte_size = if is_directory { 0i64 } else { i64::try_from(meta.len()).unwrap_or(i64::MAX) };
+    let mtime_ms = metadata_mtime_ms(&meta);
+    let file_name = target
+        .canonical_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let relative_path = target
+        .canonical_path
+        .strip_prefix(&target.workspace_root)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| file_name.clone());
+    let mime_type = if is_directory {
+        "inode/directory"
+    } else {
+        infer_workspace_mime_type(&target.canonical_path)
+    };
+    let blocked_external_open = !is_directory && is_blocked_desktop_open_path_rs(&target.canonical_path);
+
+    let mut html_preview_url: Option<String> = None;
+    if !is_directory
+        && meta.is_file()
+        && is_workspace_html_file(&target.canonical_path)
+        && meta.len() <= WORKSPACE_HTML_PREVIEW_MAX_BYTES
+    {
+        let token = random_hex_token(24);
+        let now = Instant::now();
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != target.epoch {
+            return json_error(StatusCode::CONFLICT, "团队连接已变更");
+        }
+        let mut tickets = state.workspace_html_tickets.lock().unwrap();
+        tickets.retain(|_, v| v.expires_at > now);
+        while tickets.len() >= WORKSPACE_HTML_TICKET_MAX_ENTRIES {
+            if let Some(oldest_key) = tickets
+                .iter()
+                .min_by_key(|(_, v)| v.expires_at)
+                .map(|(k, _)| k.clone())
+            {
+                tickets.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+        tickets.insert(
+            token.clone(),
+            LocalWorkspaceHtmlTicket {
+                storage_key: target.storage_key,
+                epoch: target.epoch,
+                canonical_path: target.canonical_path.clone(),
+                workspace_root: target.workspace_root.clone(),
+                expires_at: now + Duration::from_secs(WORKSPACE_HTML_TICKET_TTL_SECS),
+            },
+        );
+        html_preview_url = Some(format!(
+            "/desktop/v1/workspace/html-preview?preview_token={token}"
+        ));
+    }
+
+    let mut payload = json!({
+        "ok": true,
+        "file_name": file_name,
+        "relative_path": relative_path,
+        "resolved_path": target.canonical_path.to_string_lossy(),
+        "is_directory": is_directory,
+        "byte_size": byte_size,
+        "mtime_ms": mtime_ms,
+        "mime_type": mime_type,
+        "blocked_external_open": blocked_external_open,
+    });
+    if let Some(url) = html_preview_url {
+        payload["html_preview_url"] = json!(url);
+    }
+    Json(payload).into_response()
+}
+
+#[derive(Deserialize)]
+struct WorkspaceFileReadBody {
+    agent_id: String,
+    path: String,
+    max_bytes: Option<usize>,
+}
+
+async fn handle_workspace_file_read(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<WorkspaceFileReadBody>,
+) -> Response {
+    let target = match authorize_and_resolve_workspace_read(&state, &headers, &body.agent_id, &body.path).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if target.is_directory {
+        return json_error(StatusCode::BAD_REQUEST, "Target path is a directory");
+    }
+    let limit = body
+        .max_bytes
+        .unwrap_or(WORKSPACE_FILE_READ_DEFAULT_MAX_BYTES)
+        .clamp(1, WORKSPACE_FILE_READ_HARD_MAX_BYTES);
+    let canonical_path = target.canonical_path.clone();
+    let workspace_root = target.workspace_root.clone();
+
+    let read_res = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u64, i64, bool, &'static str), (StatusCode, String)> {
+        let verified_target = fs::canonicalize(&canonical_path)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Target file no longer exists on this computer".to_string()))?;
+        let verified_root = fs::canonicalize(&workspace_root)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Local workspace directory does not exist".to_string()))?;
+        if !verified_target.starts_with(&verified_root) {
+            return Err((StatusCode::FORBIDDEN, "Target path is outside the Agent workspace".to_string()));
+        }
+        let meta = fs::metadata(&verified_target)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Target file no longer exists on this computer".to_string()))?;
+        if !meta.is_file() {
+            return Err((StatusCode::BAD_REQUEST, "Target path is not a regular file".to_string()));
+        }
+        let total_bytes = meta.len();
+        let mtime_ms = metadata_mtime_ms(&meta);
+        let mime_type = infer_workspace_mime_type(&verified_target);
+        let file = fs::File::open(&verified_target)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read file: {e}")))?;
+        let mut buf = Vec::with_capacity((total_bytes as usize).min(limit + 1));
+        use std::io::Read as _;
+        file.take((limit + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read file: {e}")))?;
+        let truncated = buf.len() > limit;
+        if truncated {
+            buf.truncate(limit);
+        }
+        Ok((buf, total_bytes, mtime_ms, truncated, mime_type))
+    })
+    .await;
+
+    match read_res {
+        Ok(Ok((bytes, total_bytes, mtime_ms, truncated, mime_type))) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", mime_type)
+            .header("cache-control", "no-store")
+            .header("x-content-type-options", "nosniff")
+            .header("x-crewden-total-bytes", total_bytes.to_string())
+            .header("x-crewden-mtime-ms", mtime_ms.to_string())
+            .header("x-crewden-truncated", if truncated { "true" } else { "false" })
+            .body(Body::from(bytes))
+            .unwrap(),
+        Ok(Err((status, detail))) => json_error(status, detail),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn handle_workspace_html_preview(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::WorkspaceHtmlPreviewQuery>,
+) -> Response {
+    if let Err(err) = verify_html_preview_origin_guard(&state, &headers) {
+        return err;
+    }
+    let _ = (&query.bridge_nonce, &query.bridge_parent_origin);
+    if query.preview_token.trim().is_empty() {
+        return json_error(StatusCode::UNAUTHORIZED, "Missing preview_token");
+    }
+    let (active_storage_key, active_epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.context_epoch)
+    };
+    let ticket = {
+        let now = Instant::now();
+        let mut tickets = state.workspace_html_tickets.lock().unwrap();
+        tickets.retain(|_, v| v.expires_at > now);
+        tickets.get(&query.preview_token).cloned()
+    };
+    let Some(ticket) = ticket else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or expired HTML preview token");
+    };
+    if ticket.storage_key != active_storage_key || ticket.epoch != active_epoch {
+        return json_error(StatusCode::UNAUTHORIZED, "HTML preview token no longer matches active workspace");
+    }
+
+    let read_res = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, bool), (StatusCode, String)> {
+        let verified_target = fs::canonicalize(&ticket.canonical_path)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Target file no longer exists on this computer".to_string()))?;
+        let verified_root = fs::canonicalize(&ticket.workspace_root)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Local workspace directory does not exist".to_string()))?;
+        if !verified_target.starts_with(&verified_root) {
+            return Err((StatusCode::FORBIDDEN, "Target path is outside the Agent workspace".to_string()));
+        }
+        let meta = fs::metadata(&verified_target)
+            .map_err(|_| (StatusCode::NOT_FOUND, "Target file no longer exists on this computer".to_string()))?;
+        if !meta.is_file() {
+            return Err((StatusCode::BAD_REQUEST, "Target path is not a regular file".to_string()));
+        }
+        if meta.len() > WORKSPACE_HTML_PREVIEW_MAX_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "HTML file exceeds inline preview size limit".to_string()));
+        }
+        let file = fs::File::open(&verified_target)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to open HTML file: {e}")))?;
+        let mut raw = Vec::new();
+        use std::io::Read as _;
+        file.take(WORKSPACE_HTML_PREVIEW_MAX_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to read HTML file: {e}")))?;
+        if (raw.len() as u64) > WORKSPACE_HTML_PREVIEW_MAX_BYTES {
+            return Err((StatusCode::PAYLOAD_TOO_LARGE, "HTML file exceeds inline preview size limit".to_string()));
+        }
+        Ok(inject_local_html_preview_bridge(&raw))
+    })
+    .await;
+
+    match read_res {
+        Ok(Ok((body, is_utf16))) => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", if is_utf16 { "text/html" } else { "text/html; charset=utf-8" })
+            .header("content-security-policy", WORKSPACE_HTML_PREVIEW_CSP)
+            .header("x-content-type-options", "nosniff")
+            .header("referrer-policy", "no-referrer")
+            .header("cache-control", "no-store")
+            .body(Body::from(body))
+            .unwrap(),
+        Ok(Err((status, detail))) => json_error(status, detail),
+        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
 fn urlencoding_segment(raw: &str) -> String {
     let mut u = url::Url::parse("http://localhost").unwrap();
     u.path_segments_mut().unwrap().push(raw);
@@ -3856,6 +4536,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
     }
     state.auth_cache.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
+    state.workspace_html_tickets.lock().unwrap().clear();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
     state.set_notification_session(None);
@@ -5221,13 +5902,20 @@ async fn handle_static_or_spa(
             if candidate.is_file() {
                 if candidate.file_name().and_then(|n| n.to_str()) != Some("index.html") {
                     if let Ok(bytes) = fs::read(&candidate) {
-                        return Response::builder()
+                        let is_artifact_sandbox =
+                            candidate.file_name().and_then(|n| n.to_str()) == Some("artifact-sandbox.html");
+                        let mut builder = Response::builder()
                             .status(StatusCode::OK)
                             .header("content-type", mime_for_path(&candidate))
                             .header("cache-control", "no-store")
-                            .header("x-content-type-options", "nosniff")
-                            .body(Body::from(bytes))
-                            .unwrap();
+                            .header("x-content-type-options", "nosniff");
+                        if is_artifact_sandbox {
+                            builder = builder
+                                .header("content-security-policy", WORKSPACE_HTML_PREVIEW_CSP)
+                                .header("referrer-policy", "no-referrer")
+                                .header("x-frame-options", "SAMEORIGIN");
+                        }
+                        return builder.body(Body::from(bytes)).unwrap();
                     }
                 }
             }
@@ -8820,5 +9508,215 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(extra_param.status(), reqwest::StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn local_html_preview_bridge_injects_before_meta_csp_and_skips_utf16() {
+        let with_csp = b"<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\"></head><body>Hi</body></html>";
+        let (injected, is_utf16) = inject_local_html_preview_bridge(with_csp);
+        assert!(!is_utf16);
+        let text = String::from_utf8(injected).unwrap();
+        let bridge_idx = text.find("nanoHtmlPreviewBridge").unwrap();
+        let meta_idx = text.find("Content-Security-Policy").unwrap();
+        assert!(bridge_idx < meta_idx);
+
+        // Non-ASCII UTF-8 bytes before <meta http-equiv="Content-Security-Policy"> must preserve exact byte offsets.
+        let non_ascii = "<!doctype html><html><head><title>中文标题与产物预览报告</title><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\"></head><body>你好世界</body></html>".as_bytes();
+        let (injected_cn, is_utf16_cn) = inject_local_html_preview_bridge(non_ascii);
+        assert!(!is_utf16_cn);
+        let text_cn = String::from_utf8(injected_cn).unwrap();
+        let bridge_cn = text_cn.find("nanoHtmlPreviewBridge").unwrap();
+        let meta_cn = text_cn.find("<meta http-equiv=\"Content-Security-Policy\"").unwrap();
+        assert!(bridge_cn < meta_cn);
+        assert!(text_cn.contains("中文标题与产物预览报告"));
+        assert!(text_cn.contains("你好世界"));
+
+        let utf16_le = [0xffu8, 0xfe, b'<', 0, b'h', 0];
+        let (untouched, utf16_flag) = inject_local_html_preview_bridge(&utf16_le);
+        assert!(utf16_flag);
+        assert_eq!(untouched, utf16_le);
+    }
+
+    #[tokio::test]
+    async fn workspace_file_endpoints_enforce_fail_closed_auth_and_html_ticket_security() {
+        use axum::{routing::{get, post}, Json, Router};
+        use std::sync::atomic::{AtomicU16, Ordering};
+        use tempfile::tempdir;
+
+        let auth_status = Arc::new(AtomicU16::new(500));
+        let auth_status_route = auth_status.clone();
+        let mock_im = Router::new()
+            .route(
+                "/im/v1/auth/me",
+                get(|| async {
+                    Json(json!({
+                        "id": "u-art-1",
+                        "username": "alice",
+                        "display_name": "Alice",
+                        "owner_id": "owner-art-1",
+                        "locale": "zh-CN",
+                        "default_entry_node_id": null,
+                        "owned_node_ids": [],
+                        "created_at": "2026-12-10T00:00:00Z",
+                        "membership_status": "active",
+                        "team_role": "owner",
+                        "is_company_admin": true
+                    }))
+                }),
+            )
+            .route(
+                "/im/v1/agents/:agent_id/workspace/authorize",
+                post(move || {
+                    let st = auth_status_route.load(Ordering::SeqCst);
+                    async move {
+                        if st == 200 {
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "ok": true,
+                                    "agent_id": "a1",
+                                    "node_id": "n1",
+                                    "owner_id": "owner-art-1"
+                                })),
+                            )
+                                .into_response()
+                        } else {
+                            (
+                                StatusCode::from_u16(st).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                                Json(json!({ "detail": "denied" })),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+        let im_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let im_origin = format!("http://127.0.0.1:{}", im_listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let _ = axum::serve(im_listener, mock_im).await;
+        });
+
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server(paths, Some(&im_origin), None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let client = reqwest::Client::new();
+        let cap_cookie = format!("{CAP_COOKIE_NAME}={}", host.state.cap_token);
+
+        // 1. Fail-closed on 500 from WORKSPACE_AUTHORIZE for both file-meta and file-read.
+        let meta_500 = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "demo.html" }))
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("tok-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(meta_500.status(), reqwest::StatusCode::BAD_GATEWAY);
+
+        let read_500 = desktop_http::WORKSPACE_FILE_READ
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "demo.html" }))
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("tok-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(read_500.status(), reqwest::StatusCode::BAD_GATEWAY);
+
+        // 2. Fail-closed on 403 from WORKSPACE_AUTHORIZE.
+        auth_status.store(403, Ordering::SeqCst);
+        let meta_403 = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "demo.html" }))
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("tok-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(meta_403.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // 3. Valid HTML ticket serves sandboxed CSP + bridge script, rejects unknown/cross-epoch tokens.
+        let ws_root = tmp.path().join("ws");
+        fs::create_dir_all(&ws_root).unwrap();
+        let html_file = ws_root.join("report.html");
+        fs::write(&html_file, "<html><body><a href=\"https://example.com\">Docs</a></body></html>").unwrap();
+        let canonical_file = fs::canonicalize(&html_file).unwrap();
+        let canonical_root = fs::canonicalize(&ws_root).unwrap();
+        let (storage_key, epoch) = {
+            let cfg = host.state.host_config.read().unwrap();
+            (cfg.storage_key(), cfg.context_epoch)
+        };
+        host.state.workspace_html_tickets.lock().unwrap().insert(
+            "tok-valid-html".to_string(),
+            LocalWorkspaceHtmlTicket {
+                storage_key,
+                epoch,
+                canonical_path: canonical_file,
+                workspace_root: canonical_root,
+                expires_at: Instant::now() + Duration::from_secs(60),
+            },
+        );
+
+        let ok_html = client
+            .get(format!(
+                "{}{}?preview_token=tok-valid-html&bridge_nonce=bn1&bridge_parent_origin={}",
+                host_origin,
+                desktop_http::WORKSPACE_HTML_PREVIEW.path,
+                urlencoding_segment(&host_origin)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_html.status(), reqwest::StatusCode::OK);
+        let csp = ok_html
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(csp.contains("sandbox allow-scripts"));
+        assert!(csp.contains("connect-src 'none'"));
+        assert_eq!(
+            ok_html.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        let body_text = ok_html.text().await.unwrap();
+        assert!(body_text.contains("nanoHtmlPreviewBridge"));
+
+        // Reject unknown query param (deny_unknown_fields) and invalid token.
+        let bad_query = client
+            .get(format!(
+                "{}{}?preview_token=tok-valid-html&evil=1",
+                host_origin, desktop_http::WORKSPACE_HTML_PREVIEW.path
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_query.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let bad_tok = client
+            .get(format!(
+                "{}{}?preview_token=wrong",
+                host_origin, desktop_http::WORKSPACE_HTML_PREVIEW.path
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_tok.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Epoch bump immediately invalidates existing ticket.
+        host.state.host_config.write().unwrap().context_epoch += 1;
+        let stale_epoch = client
+            .get(format!(
+                "{}{}?preview_token=tok-valid-html",
+                host_origin, desktop_http::WORKSPACE_HTML_PREVIEW.path
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_epoch.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 }

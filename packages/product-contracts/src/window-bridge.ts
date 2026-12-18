@@ -55,21 +55,44 @@ export const desktopNavigation = text;
 export const htmlFrameMeasure = 'iui-html-view-measure';
 export const htmlFrameHeight = z.object({type:z.literal('iui-html-view-height'),height:number});
 export const htmlPreviewBridgeMarker = 'nanoHtmlPreviewBridge';
-export const htmlPreviewHostMessage = z.object({
-  [htmlPreviewBridgeMarker]: z.literal(1),
-  nonce: text,
-  type: z.literal('activate'),
-  documentEpoch: text,
-});
+export const htmlPreviewHostMessage = z.discriminatedUnion('type', [
+  z.object({
+    [htmlPreviewBridgeMarker]: z.literal(1),
+    nonce: text,
+    type: z.literal('activate'),
+    documentEpoch: text,
+  }),
+  z.object({
+    [htmlPreviewBridgeMarker]: z.literal(1),
+    nonce: text,
+    type: z.literal('describe-region'),
+    documentEpoch: text,
+    requestId: text,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+  }),
+]);
 export const htmlPreviewRect = z.object({x:number, y:number, w:number, h:number});
 export const htmlPreviewExternalLink = z.object({href:text, text:text, rects:z.array(htmlPreviewRect)});
-export const htmlPreviewFrameMessage = z.object({
-  [htmlPreviewBridgeMarker]: z.literal(1),
-  nonce: text,
-  documentEpoch: text,
-  type: z.literal('links'),
-  links: z.array(htmlPreviewExternalLink),
-});
+export const htmlPreviewFrameMessage = z.discriminatedUnion('type', [
+  z.object({
+    [htmlPreviewBridgeMarker]: z.literal(1),
+    nonce: text,
+    documentEpoch: text,
+    type: z.literal('links'),
+    links: z.array(htmlPreviewExternalLink),
+  }),
+  z.object({
+    [htmlPreviewBridgeMarker]: z.literal(1),
+    nonce: text,
+    documentEpoch: text,
+    type: z.literal('region-described'),
+    requestId: text,
+    quote: text,
+  }),
+]);
 
 export const wkHandler = 'intelligentUI';
 export const wkStatusFunction = 'nanoSetStatus';
@@ -207,6 +230,56 @@ function scheduleSend(){
 if(!documentEpoch||scheduled)return;
 scheduled=window.requestAnimationFrame?window.requestAnimationFrame(sendLinks):window.setTimeout(sendLinks,16);
 }
+function describeRegion(rx,ry,rw,rh){
+if(typeof rx!=="number"||typeof ry!=="number"||typeof rw!=="number"||typeof rh!=="number"||rw<=0||rh<=0)return"";
+var rx2=rx+rw,ry2=ry+rh;
+var snippets=[];
+var total=0;
+var visited=0;
+var MAX_VISITED=2000;
+var MAX_CHARS=240;
+function intersects(r){return r&&r.width>0&&r.height>0&&r.right>rx&&r.left<rx2&&r.bottom>ry&&r.top<ry2;}
+try{
+if(document.body&&typeof document.createTreeWalker==="function"){
+var tw=document.createTreeWalker(document.body,4,null);
+var range=document.createRange();
+var node;
+while((node=tw.nextNode())&&visited<MAX_VISITED&&total<MAX_CHARS){
+visited++;
+var raw=node.nodeValue;
+if(!raw||!raw.trim())continue;
+var parent=node.parentElement;
+if(!parent)continue;
+var tag=parent.tagName;
+if(tag==="SCRIPT"||tag==="STYLE"||tag==="NOSCRIPT")continue;
+var st=window.getComputedStyle?window.getComputedStyle(parent):null;
+if(st&&(st.display==="none"||st.visibility==="hidden"||parseFloat(st.opacity||"1")===0))continue;
+range.selectNodeContents(node);
+var rects=range.getClientRects?range.getClientRects():[];
+var hit=false;
+for(var i=0;i<rects.length;i++){if(intersects(rects[i])){hit=true;break;}}
+if(!hit)continue;
+var clean=normText(raw);
+if(!clean)continue;
+if(snippets.length===0||snippets[snippets.length-1]!==clean){
+snippets.push(clean);
+total+=clean.length+1;
+}
+}
+}
+if(snippets.length===0&&document.body){
+var labeled=document.body.querySelectorAll("img[alt],[aria-label]");
+for(var k=0;k<labeled.length&&total<MAX_CHARS;k++){
+var el=labeled[k];
+var br=el.getBoundingClientRect?el.getBoundingClientRect():null;
+if(!intersects(br))continue;
+var lbl=normText(el.getAttribute("alt")||el.getAttribute("aria-label")||"");
+if(lbl&&snippets.indexOf(lbl)===-1){snippets.push(lbl);total+=lbl.length+1;}
+}
+}
+}catch(_){}
+return normText(snippets.join(" ")).slice(0,MAX_CHARS);
+}
 window.addEventListener("message",function(ev){
 if(ev.source!==window.parent)return;
 var d=ev.data;
@@ -214,6 +287,11 @@ if(!d||typeof d!=="object"||d[MARKER]!==1||d.nonce!==nonce)return;
 if(d.type==="activate"&&typeof d.documentEpoch==="string"&&d.documentEpoch){
 documentEpoch=d.documentEpoch;
 sendLinks();
+}else if(d.type==="describe-region"&&documentEpoch&&d.documentEpoch===documentEpoch&&typeof d.requestId==="string"){
+var quote=describeRegion(d.x,d.y,d.w,d.h);
+var reply={nonce:nonce,documentEpoch:documentEpoch,type:"region-described",requestId:d.requestId,quote:quote};
+reply[MARKER]=1;
+window.parent.postMessage(reply,parentOrigin);
 }
 });
 window.addEventListener("scroll",scheduleSend,true);

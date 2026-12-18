@@ -1304,9 +1304,9 @@ export async function resolveLocalWorkspaceTarget(input: {
   ownerId: string;
   agentId: string;
   targetPath: string;
-  mode: 'open' | 'reveal';
+  mode: 'open' | 'reveal' | 'read';
   configPath?: string;
-}): Promise<{ ok: true; resolved_path: string; is_directory: boolean }> {
+}): Promise<{ ok: true; resolved_path: string; is_directory: boolean; workspace_root: string }> {
   const configPath = connectionConfigPathForOrigin(input.origin, input.configPath);
   if (!existsSync(configPath)) {
     throw new LocalAdminHttpError(404, 'not_bound', 'This computer is not connected yet');
@@ -1353,7 +1353,7 @@ export async function resolveLocalWorkspaceTarget(input: {
       'Executable scripts and application bundles can only be revealed in Finder/Explorer, not executed directly',
     );
   }
-  return { ok: true, resolved_path: resolvedTarget, is_directory: isDirectory };
+  return { ok: true, resolved_path: resolvedTarget, is_directory: isDirectory, workspace_root: workspaceRoot };
 }
 
 /** Inspect, open guided setup pages, pair, or disconnect the owner's local daily Chrome extension. */

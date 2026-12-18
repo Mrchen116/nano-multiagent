@@ -37,7 +37,7 @@ import {
 } from "../emoji/composer-emoji";
 import { InlineEmojiIcon } from "../emoji/emoji-art";
 import { EmojiPicker } from "../emoji/emoji-picker";
-import type { ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
+import type { ComposerArtifactQuote, ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
 import {
   applyMentionSelection,
@@ -228,6 +228,7 @@ export interface ChatComposerProps {
   draftTaskLinks?: readonly DraftTaskLink[];
   draftEmojis?: readonly DraftEmoji[];
   replyTo?: ReplyReference;
+  artifactQuote?: ComposerArtifactQuote;
   pending: Attachment[];
   uploads: ComposerUpload[];
   retryClock: number;
@@ -267,6 +268,7 @@ export function ChatComposer({
   draftTaskLinks = EMPTY_TASK_LINKS,
   draftEmojis = EMPTY_DRAFT_EMOJIS,
   replyTo,
+  artifactQuote,
   pending,
   uploads,
   retryClock,
@@ -1149,12 +1151,20 @@ export function ChatComposer({
     <form className="chat-pane-composer" onSubmit={handleFormSubmit}>
       {inRouter && <RoutedTaskLinkBridge onBind={bindRouterOpen} />}
       {replyTo && (
-        <div className="chat-composer-reply" data-testid={replyTestId}>
+        <div
+          className="chat-composer-reply"
+          data-testid={replyTestId}
+          data-quoted-excerpt={replyTo.quoted_text ? "true" : undefined}
+        >
           <div>
             <strong>
-              {zh
-                ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}`
-                : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}
+              {replyTo.quoted_text
+                ? zh
+                  ? `引用 ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                  : `Quoting ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                : zh
+                  ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                  : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}
             </strong>
             <span>{renderReplyPreview(replyTo)}</span>
           </div>
@@ -1164,6 +1174,33 @@ export function ChatComposer({
             aria-label={cancelReplyLabel}
             onClick={() => {
               onDraftPatch({ replyTo: undefined });
+              inputRef.current?.focus();
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {artifactQuote && (
+        <div
+          className="chat-composer-reply"
+          data-testid="composer-artifact-quote"
+          data-quoted-excerpt={artifactQuote.excerpt ? "true" : undefined}
+        >
+          <div>
+            <strong>{zh ? "引用" : "Quoting"}</strong>
+            <span>
+              {artifactQuote.excerpt
+                ? `${artifactQuote.label} · ${artifactQuote.excerpt}`
+                : artifactQuote.label}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={cancelReplyLabel}
+            onClick={() => {
+              onDraftPatch({ artifactQuote: undefined });
               inputRef.current?.focus();
             }}
           >

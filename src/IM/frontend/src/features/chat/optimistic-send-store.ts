@@ -49,6 +49,7 @@ export interface OptimisticSendItem {
   attachments: Attachment[];
   replyTo?: ReplyReference;
   replyToMessageId?: string;
+  replyQuotedText?: string;
   createdAt: string;
   startedAtMs: number;
   enqueueSeq: number;
@@ -89,6 +90,7 @@ export interface EnqueueOptimisticSendInput {
     attachments: Attachment[];
     idempotencyKey: string;
     replyToMessageId?: string;
+    replyQuotedText?: string;
     threadRootMessageId?: string;
     signal: AbortSignal;
   }) => Promise<Message | void>;
@@ -372,6 +374,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
             ...(item.sticker ? { sticker: item.sticker } : {}),
             attachments: item.attachments,
             ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+            ...(item.replyQuotedText ? { replyQuotedText: item.replyQuotedText } : {}),
             ...(item.threadRootMessageId ? { threadRootMessageId: item.threadRootMessageId } : {}),
           },
           {
@@ -433,6 +436,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
         attachments: item.attachments,
         idempotencyKey: item.key,
         replyToMessageId: item.replyToMessageId,
+        replyQuotedText: item.replyQuotedText,
         threadRootMessageId: item.threadRootMessageId,
         signal: controller.signal,
       });
@@ -444,6 +448,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
         attachments: item.attachments,
         idempotencyKey: item.key,
         replyToMessageId: item.replyToMessageId,
+        replyQuotedText: item.replyQuotedText,
         threadRootMessageId: item.threadRootMessageId,
         signal: controller.signal,
       });
@@ -623,7 +628,13 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
     draftTaskLinks: [...(input.draftTaskLinks ?? [])],
     draftEmojis: [...(input.draftEmojis ?? [])],
     attachments: structuredClone(input.attachments),
-    ...(input.replyTo ? { replyTo: input.replyTo, replyToMessageId: input.replyTo.message_id } : {}),
+    ...(input.replyTo
+      ? {
+          replyTo: input.replyTo,
+          replyToMessageId: input.replyTo.message_id,
+          ...(input.replyTo.quoted_text ? { replyQuotedText: input.replyTo.quoted_text } : {}),
+        }
+      : {}),
     createdAt,
     startedAtMs: Date.now(),
     enqueueSeq,
@@ -771,6 +782,9 @@ export async function hydrateOptimisticSends(
         attachments: structuredClone(attempt.attachments ?? []),
         ...(attempt.replyTo ? { replyTo: attempt.replyTo } : attempt.draft?.replyTo ? { replyTo: attempt.draft.replyTo } : {}),
         ...(attempt.replyToMessageId ? { replyToMessageId: attempt.replyToMessageId } : {}),
+        ...((attempt.replyQuotedText ?? attempt.replyTo?.quoted_text ?? attempt.draft?.replyTo?.quoted_text)
+          ? { replyQuotedText: attempt.replyQuotedText ?? attempt.replyTo?.quoted_text ?? attempt.draft?.replyTo?.quoted_text }
+          : {}),
         createdAt: attempt.createdAt ?? new Date().toISOString(),
         startedAtMs: 0,
         enqueueSeq: attempt.enqueueSeq ?? ++globalSeq,

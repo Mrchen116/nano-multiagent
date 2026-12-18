@@ -155,9 +155,11 @@ export function parseHtmlPreviewExternalLinks(
 export function useHtmlPreviewBridge({
   active,
   viewportRef,
+  sandboxHtml,
 }: {
   active: boolean;
   viewportRef: RefObject<HTMLDivElement | null>;
+  sandboxHtml?: string;
 }) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [nonce] = useState(createNonce);
@@ -165,6 +167,14 @@ export function useHtmlPreviewBridge({
   const readyTimerRef = useRef<number | null>(null);
   const loadedOnceRef = useRef(false);
   const prevActiveRef = useRef(active);
+  const describeResolversRef = useRef(
+    new Map<string, { resolve: (quote: string | undefined) => void; timer: number }>(),
+  );
+  const sandboxHtmlRef = useRef<string | undefined>(undefined);
+  sandboxHtmlRef.current =
+    typeof sandboxHtml === "string"
+      ? buildSandboxedHtmlSrcDoc(sandboxHtml, nonce, window.location.origin)
+      : undefined;
   const [linkState, setLinkState] = useState<{
     links: HtmlPreviewExternalLinkCandidate[];
     ready: boolean;
@@ -205,13 +215,39 @@ export function useHtmlPreviewBridge({
       const data = event.data;
       if (!data || typeof data !== "object") return;
       const payload = data as Record<string, unknown>;
+      if (payload.nonce === nonce && payload.type === "crewden:sandbox-ready") {
+        const prepared = sandboxHtmlRef.current;
+        if (typeof prepared === "string") {
+          frameWindow.postMessage(
+            { type: "crewden:sandbox-render", nonce, html: prepared },
+            "*",
+          );
+        }
+        return;
+      }
+      if (payload.nonce === nonce && payload.type === "crewden:sandbox-written") {
+        activateDocument();
+        return;
+      }
       if (
         payload[htmlPreviewBridgeMarker] !== 1 ||
         payload.nonce !== nonce ||
         !activeEpochRef.current ||
-        payload.documentEpoch !== activeEpochRef.current ||
-        payload.type !== "links"
+        payload.documentEpoch !== activeEpochRef.current
       ) {
+        return;
+      }
+      if (payload.type === "region-described" && typeof payload.requestId === "string") {
+        const pending = describeResolversRef.current.get(payload.requestId);
+        if (pending) {
+          describeResolversRef.current.delete(payload.requestId);
+          window.clearTimeout(pending.timer);
+          const text = sanitizeLabel(payload.quote, 240);
+          pending.resolve(text || undefined);
+        }
+        return;
+      }
+      if (payload.type !== "links") {
         return;
       }
       const rect = viewportRef.current?.getBoundingClientRect();
@@ -226,8 +262,13 @@ export function useHtmlPreviewBridge({
     return () => {
       window.removeEventListener("message", onMessage);
       clearReadyTimer();
+      for (const pending of describeResolversRef.current.values()) {
+        window.clearTimeout(pending.timer);
+        pending.resolve(undefined);
+      }
+      describeResolversRef.current.clear();
     };
-  }, [clearReadyTimer, nonce, viewportRef]);
+  }, [activateDocument, clearReadyTimer, nonce, viewportRef]);
 
   useEffect(() => {
     const becameActive = !prevActiveRef.current && active;
@@ -254,6 +295,48 @@ export function useHtmlPreviewBridge({
     [nonce],
   );
 
+  const buildFramedSrcDoc = useCallback(
+    (rawHtml: string) => buildSandboxedHtmlSrcDoc(rawHtml, nonce, window.location.origin),
+    [nonce],
+  );
+
+  const describeRegion = useCallback(
+    (x: number, y: number, w: number, h: number): Promise<string | undefined> => {
+      const frameWindow = iframeRef.current?.contentWindow;
+      const epoch = activeEpochRef.current;
+      if (!frameWindow || !epoch) return Promise.resolve(undefined);
+      return new Promise<string | undefined>((resolve) => {
+        const requestId = createNonce();
+        const timer = window.setTimeout(() => {
+          describeResolversRef.current.delete(requestId);
+          resolve(undefined);
+        }, 220);
+        describeResolversRef.current.set(requestId, { resolve, timer });
+        try {
+          frameWindow.postMessage(
+            {
+              [htmlPreviewBridgeMarker]: 1,
+              nonce,
+              documentEpoch: epoch,
+              type: "describe-region",
+              requestId,
+              x,
+              y,
+              w,
+              h,
+            },
+            "*",
+          );
+        } catch {
+          window.clearTimeout(timer);
+          describeResolversRef.current.delete(requestId);
+          resolve(undefined);
+        }
+      });
+    },
+    [nonce],
+  );
+
   return {
     nonce,
     iframeRef,
@@ -261,5 +344,231 @@ export function useHtmlPreviewBridge({
     ready: linkState.ready,
     activateDocument,
     buildFramedSrc,
+    buildFramedSrcDoc,
+    describeRegion,
   };
+}
+
+const SRCDOC_META_CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">`;
+
+function escapeJsStringForScript(value: string): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function buildInlineSrcDocBridgeScript(nonce: string, parentOrigin: string): string {
+  const safeNonce = escapeJsStringForScript(nonce);
+  const safeOrigin = escapeJsStringForScript(parentOrigin);
+  const safeMarker = escapeJsStringForScript(htmlPreviewBridgeMarker);
+  return `<script>(function(){
+"use strict";
+try{
+if(window.parent===window)return;
+var nonce=${safeNonce};
+var parentOrigin=${safeOrigin};
+if(!nonce||!parentOrigin)return;
+var MARKER=${safeMarker};
+var MAX_LINKS=64;
+var MAX_RECTS=8;
+var documentEpoch=null;
+var scheduled=0;
+function normText(s){return (typeof s==="string"?s:"").replace(/\\s+/g," ").trim().slice(0,200);}
+function collectLinks(){
+var vw=window.innerWidth||0;
+var vh=window.innerHeight||0;
+if(vw<=0||vh<=0)return[];
+var out=[];
+var anchors=document.querySelectorAll("a[href]");
+for(var i=0;i<anchors.length&&out.length<MAX_LINKS;i++){
+var a=anchors[i];
+var raw=a.getAttribute("href");
+if(!raw)continue;
+var href=raw.trim();
+if(!href||href.charAt(0)==="#"||href.length>4097||/[\\x00-\\x1f\\x7f]/.test(href))continue;
+if(!/^https?:\\/\\//i.test(href))continue;
+var style=window.getComputedStyle?window.getComputedStyle(a):null;
+if(style&&(style.display==="none"||style.visibility==="hidden"||parseFloat(style.opacity||"1")===0))continue;
+var rawRects=a.getClientRects?a.getClientRects():[];
+var rects=[];
+for(var j=0;j<rawRects.length&&rects.length<MAX_RECTS;j++){
+var r=rawRects[j];
+var x1=Math.max(0,r.left);
+var y1=Math.max(0,r.top);
+var x2=Math.min(vw,r.right);
+var y2=Math.min(vh,r.bottom);
+var w=x2-x1;
+var h=y2-y1;
+if(w>=1&&h>=1)rects.push({x:Math.round(x1*10)/10,y:Math.round(y1*10)/10,w:Math.round(w*10)/10,h:Math.round(h*10)/10});
+}
+if(!rects.length)continue;
+out.push({href:href,text:normText(a.textContent||a.getAttribute("aria-label")||""),rects:rects});
+}
+return out;
+}
+function sendLinks(){
+scheduled=0;
+if(!documentEpoch)return;
+var msg={nonce:nonce,documentEpoch:documentEpoch,type:"links",links:collectLinks()};
+msg[MARKER]=1;
+window.parent.postMessage(msg,parentOrigin);
+}
+function scheduleSend(){
+if(!documentEpoch||scheduled)return;
+scheduled=window.requestAnimationFrame?window.requestAnimationFrame(sendLinks):window.setTimeout(sendLinks,16);
+}
+function describeRegion(rx,ry,rw,rh){
+if(typeof rx!=="number"||typeof ry!=="number"||typeof rw!=="number"||typeof rh!=="number"||rw<=0||rh<=0)return"";
+var rx2=rx+rw,ry2=ry+rh;
+var snippets=[];
+var total=0;
+var visited=0;
+var MAX_VISITED=2000;
+var MAX_CHARS=240;
+function intersects(r){return r&&r.width>0&&r.height>0&&r.right>rx&&r.left<rx2&&r.bottom>ry&&r.top<ry2;}
+try{
+if(document.body&&typeof document.createTreeWalker==="function"){
+var tw=document.createTreeWalker(document.body,4,null);
+var range=document.createRange();
+var node;
+while((node=tw.nextNode())&&visited<MAX_VISITED&&total<MAX_CHARS){
+visited++;
+var raw=node.nodeValue;
+if(!raw||!raw.trim())continue;
+var parent=node.parentElement;
+if(!parent)continue;
+var tag=parent.tagName;
+if(tag==="SCRIPT"||tag==="STYLE"||tag==="NOSCRIPT")continue;
+var st=window.getComputedStyle?window.getComputedStyle(parent):null;
+if(st&&(st.display==="none"||st.visibility==="hidden"||parseFloat(st.opacity||"1")===0))continue;
+range.selectNodeContents(node);
+var rects=range.getClientRects?range.getClientRects():[];
+var hit=false;
+for(var i=0;i<rects.length;i++){if(intersects(rects[i])){hit=true;break;}}
+if(!hit)continue;
+var clean=normText(raw);
+if(!clean)continue;
+if(snippets.length===0||snippets[snippets.length-1]!==clean){
+snippets.push(clean);
+total+=clean.length+1;
+}
+}
+}
+if(snippets.length===0&&document.body){
+var labeled=document.body.querySelectorAll("img[alt],[aria-label]");
+for(var k=0;k<labeled.length&&total<MAX_CHARS;k++){
+var el=labeled[k];
+var br=el.getBoundingClientRect?el.getBoundingClientRect():null;
+if(!intersects(br))continue;
+var lbl=normText(el.getAttribute("alt")||el.getAttribute("aria-label")||"");
+if(lbl&&snippets.indexOf(lbl)===-1){snippets.push(lbl);total+=lbl.length+1;}
+}
+}
+}catch(_){}
+return normText(snippets.join(" ")).slice(0,MAX_CHARS);
+}
+window.addEventListener("message",function(ev){
+if(ev.source!==window.parent)return;
+var d=ev.data;
+if(!d||typeof d!=="object"||d[MARKER]!==1||d.nonce!==nonce)return;
+if(d.type==="activate"&&typeof d.documentEpoch==="string"&&d.documentEpoch){
+documentEpoch=d.documentEpoch;
+sendLinks();
+}else if(d.type==="describe-region"&&documentEpoch&&d.documentEpoch===documentEpoch&&typeof d.requestId==="string"){
+var quote=describeRegion(d.x,d.y,d.w,d.h);
+var reply={nonce:nonce,documentEpoch:documentEpoch,type:"region-described",requestId:d.requestId,quote:quote};
+reply[MARKER]=1;
+window.parent.postMessage(reply,parentOrigin);
+}
+});
+window.addEventListener("scroll",scheduleSend,true);
+window.addEventListener("resize",scheduleSend);
+window.addEventListener("load",scheduleSend);
+if(typeof MutationObserver==="function"){
+var obs=new MutationObserver(scheduleSend);
+var observeRoot=function(){if(document.documentElement)obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["href","style","class","hidden"]});};
+if(document.documentElement)observeRoot();else window.addEventListener("DOMContentLoaded",observeRoot);
+}
+}catch(_){}
+})();<` + `/script>`;
+}
+
+function findTagEndOutsideComments(
+  rawHtml: string,
+  tagName: "head" | "html",
+): number | null {
+  const lower = rawHtml.toLowerCase();
+  const len = lower.length;
+  const openToken = `<${tagName}`;
+  const openLen = openToken.length;
+  let i = 0;
+
+  while (i < len) {
+    const lt = lower.indexOf("<", i);
+    if (lt < 0) return null;
+    if (lower.startsWith("<!--", lt)) {
+      const end = lower.indexOf("-->", lt + 4);
+      if (end < 0) return null;
+      i = end + 3;
+      continue;
+    }
+    if (lower.startsWith("<script", lt) && /[\s/>]/.test(lower[lt + 7] ?? "")) {
+      const end = lower.indexOf("</script", lt + 7);
+      if (end < 0) return null;
+      const gt = lower.indexOf(">", end + 8);
+      if (gt < 0) return null;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith("<style", lt) && /[\s/>]/.test(lower[lt + 6] ?? "")) {
+      const end = lower.indexOf("</style", lt + 6);
+      if (end < 0) return null;
+      const gt = lower.indexOf(">", end + 7);
+      if (gt < 0) return null;
+      i = gt + 1;
+      continue;
+    }
+    if (lower.startsWith(openToken, lt) && /[\s/>]/.test(lower[lt + openLen] ?? "")) {
+      let quote: string | null = null;
+      let j = lt + openLen;
+      while (j < len) {
+        const ch = lower[j]!;
+        if (quote) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === ">") {
+          return j + 1;
+        }
+        j += 1;
+      }
+      return null;
+    }
+    i = lt + 1;
+  }
+  return null;
+}
+
+/** Build a hardened HTML document with defense-in-depth CSP and external-link reporting.
+ *
+ * Used strictly for local-file or inline-snippet HTML rendered inside `/artifact-sandbox.html`
+ * with `<iframe sandbox="allow-scripts">` (opaque origin + HTTP sandbox CSP).
+ */
+export function buildSandboxedHtmlSrcDoc(rawHtml: string, nonce: string, parentOrigin: string): string {
+  const bridge = buildInlineSrcDocBridgeScript(nonce, parentOrigin);
+  const headEnd = findTagEndOutsideComments(rawHtml, "head");
+  if (headEnd !== null) {
+    return `${rawHtml.slice(0, headEnd)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(headEnd)}`;
+  }
+  const htmlEnd = findTagEndOutsideComments(rawHtml, "html");
+  if (htmlEnd !== null) {
+    return `${rawHtml.slice(0, htmlEnd)}<head>${SRCDOC_META_CSP}${bridge}</head>${rawHtml.slice(htmlEnd)}`;
+  }
+  const trimmed = rawHtml.trim();
+  if (/^<!doctype\s+html/i.test(trimmed)) {
+    const gt = rawHtml.indexOf(">");
+    if (gt >= 0) {
+      return `${rawHtml.slice(0, gt + 1)}${SRCDOC_META_CSP}${bridge}${rawHtml.slice(gt + 1)}`;
+    }
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${SRCDOC_META_CSP}${bridge}</head><body>${rawHtml}</body></html>`;
 }

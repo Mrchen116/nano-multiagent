@@ -729,6 +729,11 @@ PA 的普通与全局 Agent 获得执行环境与用户端可能不同的说明�
 - **WHEN** single_thread Agent 由一条话题回复叫醒并输出自动正文
 - **THEN** 自动正文进入该话题；显式 `send_message` 传该话题 `target` 亦进入该话题，传主时间线 `target` 则发往主时间线
 
+#### Scenario: 局部引用摘录与单条/批量附件锚点批注在多模式上下文中无损透传并支持按 `attachment_id` 下载
+- **GIVEN** 用户向 Single-Thread、Global Inbox、PA 观察通道或委派线程 Worker 发送带 `reply_to.quoted_text` 的局部引用，或带单条 `attachment_annotation` / 原子批量 `attachment_annotations[]` 的附件批注
+- **WHEN** Gateway 与 Personal Assistant 将该消息投影进模型上下文或 `read_messages` 结果
+- **THEN** 局部引用投影为 `reply_to.text = quoted_text` 且标记 `is_excerpt: true`（Single-Thread 标注 `Quoted excerpt`），单条与批量附件批注均经 `ToolReferences` 压缩 `attachment_message_id`（`<= 8` 字符）并附带可下载的 `attachment_id`（`a_...`），同时附可读摘要（单条 `[Attachment annotation on \`file\` · <anchor> (attachment_id=...)]`；批量 `[Attachment review on \`file\` (N annotations, attachment_id=...)]` 且 `inbox.read` 头部去重不复读结构化 `quote`），委派线程 Worker 凭 `attachment_id` 可从宿主话题中安全校验并下载单条或批量批注对应的原附件；宿主作者自动寻址受既有 `owner_only` / `project` 协作范围严格约束且整批批注仅触发一次轮次唤醒
+
 ### Requirement: Agent 可完整读取真人发送的默认贴纸与内置小表情语义，不具备发送贴纸能力
 
 Gateway（`personal_assistant`）在将真人消息送入 `single_thread`、`global` / Personal Agent Inbox、`read_messages`、引用上下文、话题直交 Worker 与 PA 入站审核时，SHALL 对官方默认贴纸消息投影其规范中英文名称与明确语义说明（避免模型收到空正文），并对含内置默认小表情的消息在保留用户原话的前提下提供去重后的情绪/语气说明；普通不含贴纸与内置小表情的消息保持原样不增加冗余上下文。Agent 产品投递工具（`send_message`、`thread_reply`、`send_user_message`）SHALL NOT 提供发送官方贴纸的能力。

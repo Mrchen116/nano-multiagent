@@ -212,6 +212,9 @@ function parseApiErrorDetail(rawText: string): { code?: string; detail: string; 
 
 export interface CreateMessageRequest {
   replyToMessageId?: string;
+  replyQuotedText?: string;
+  attachmentAnnotation?: import("./chat-types").AttachmentAnnotationInput;
+  attachmentAnnotations?: import("./chat-types").AttachmentAnnotationBatchItemInput[];
   threadRootMessageId?: string;
   interactionReply?: InteractionReplyInput;
   idempotencyKey?: string;
@@ -248,6 +251,9 @@ export async function createMessage(req: CreateMessageRequest): Promise<Message>
     content: req.content,
     ...(req.sticker ? { sticker: req.sticker } : {}),
     ...(req.replyToMessageId ? {reply_to_message_id:req.replyToMessageId} : {}),
+    ...(req.replyQuotedText ? {reply_quoted_text:req.replyQuotedText} : {}),
+    ...(req.attachmentAnnotation ? {attachment_annotation:req.attachmentAnnotation} : {}),
+    ...(req.attachmentAnnotations?.length ? {attachment_annotations:req.attachmentAnnotations} : {}),
     ...(req.threadRootMessageId ? {thread_root_message_id:req.threadRootMessageId} : {}),
     attachments: (req.attachments ?? []).map(item => ({...item,content_type:item.content_type ?? undefined,file_name:item.file_name ?? undefined})),
     timezone: browserTimezone(),
@@ -339,6 +345,21 @@ export async function lookupMessageAttempt(
     timeout.cleanup();
     self.release();
   }
+}
+
+/** List annotations anchored to a single attachment inside its host message's Thread. */
+export async function listAttachmentAnnotations(
+  conversationId: string,
+  messageId: string,
+  attachmentUrl: string,
+): Promise<ChatResult<'listAttachmentAnnotations'>> {
+  return readChat(
+    chatRequest('listAttachmentAnnotations', {
+      params: { conversation_id: conversationId, message_id: messageId },
+      query: { attachment_url: attachmentUrl },
+    }),
+    'listAttachmentAnnotations',
+  );
 }
 
 export type CreateConversationRequest = ChatBody<'createConversation'>;

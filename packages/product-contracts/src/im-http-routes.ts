@@ -138,6 +138,7 @@ const routes = {
   '/im/v1/conversations/:conversation_id/message-attempts/:key': read,
   '/im/v1/conversations/:conversation_id/messages': route({ ...get, POST: 'json' }),
   '/im/v1/conversations/:conversation_id/messages/:message_id': read,
+  '/im/v1/conversations/:conversation_id/messages/:message_id/attachment-annotations': read,
   '/im/v1/conversations/:conversation_id/messages/:message_id/context': read,
   '/im/v1/conversations/:conversation_id/messages/:message_id/interaction-state': route({ ...get, PUT: 'json' }),
   '/im/v1/conversations/:conversation_id/messages/:message_id/retry-processing': route({ POST: 'json' }),

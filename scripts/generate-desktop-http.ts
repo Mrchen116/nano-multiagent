@@ -33,7 +33,9 @@ const handlers = {
   localSoloAssets: 'handle_local_solo_assets', localImportSoloModels: 'handle_local_import_solo_models', localCloneSoloAgent: 'handle_local_clone_solo_agent',
   localProbeWorkers: 'handle_local_probe_workers',
   localRefreshWorkers: 'handle_local_refresh_workers', localUpsertAcpWorker: 'handle_local_upsert_acp_worker', localDeleteAcpWorker: 'handle_local_delete_acp_worker', localBrowser: 'handle_local_browser', localConnect: 'handle_local_connect', localLifecycle: 'handle_local_lifecycle',
-  localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open', trajectoryPrepare: 'handle_local_trajectory_prepare',
+  localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open',
+  workspaceFileMeta: 'handle_workspace_file_meta', workspaceFileRead: 'handle_workspace_file_read',
+  workspaceHtmlPreview: 'handle_workspace_html_preview', trajectoryPrepare: 'handle_local_trajectory_prepare',
   trajectorySocket: 'handle_local_trajectory_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
   authSetup: 'handle_im_auth_setup', authPairRedeem: 'handle_im_auth_pair_redeem', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
   imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
@@ -61,7 +63,7 @@ const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
   ...(['usagePreference','setUsagePreference','usageEvent','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
-    'localSoloAssets','localImportSoloModels','localCloneSoloAgent'] as const).map(op => constant(op, desktopHttp[op], true)),
+    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
   if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {

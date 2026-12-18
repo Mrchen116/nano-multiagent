@@ -12,19 +12,25 @@ import {
 
 export interface HtmlPreviewFrameProps {
   previewUrl?: string;
+  srcDocHtml?: string;
   localBytes?: ArrayBuffer;
   fileName: string;
   active: boolean;
   zh: boolean;
+  describeRegionRef?: React.MutableRefObject<
+    ((x: number, y: number, w: number, h: number) => Promise<string | undefined>) | null
+  >;
 }
 
 /** Sandboxed HTML preview iframe with parent-owned native external-link hotspots. */
 export function HtmlPreviewFrame({
   previewUrl,
+  srcDocHtml,
   localBytes,
   fileName,
   active,
   zh,
+  describeRegionRef,
 }: HtmlPreviewFrameProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [failedExternalLink, setFailedExternalLink] = useState<ValidatedExternalLink | null>(null);
@@ -43,6 +49,7 @@ export function HtmlPreviewFrame({
     };
   }, []);
 
+  const isLocalSandboxMode = !previewUrl && localBytes === undefined && typeof srcDocHtml === "string";
   const {
     nonce,
     iframeRef,
@@ -50,9 +57,28 @@ export function HtmlPreviewFrame({
     ready,
     activateDocument,
     buildFramedSrc,
-  } = useHtmlPreviewBridge({ active, viewportRef: stageRef });
+    describeRegion,
+  } = useHtmlPreviewBridge({
+    active,
+    viewportRef: stageRef,
+    sandboxHtml: isLocalSandboxMode ? srcDocHtml : undefined,
+  });
 
-  const framedSrc = useMemo(() => previewUrl ? buildFramedSrc(previewUrl) : undefined, [buildFramedSrc, previewUrl]);
+  useEffect(() => {
+    if (!describeRegionRef) return;
+    describeRegionRef.current = describeRegion;
+    return () => {
+      if (describeRegionRef.current === describeRegion) {
+        describeRegionRef.current = null;
+      }
+    };
+  }, [describeRegion, describeRegionRef]);
+
+  const framedSrc = useMemo(() => {
+    if (previewUrl) return buildFramedSrc(previewUrl);
+    if (isLocalSandboxMode) return buildFramedSrc("/artifact-sandbox.html");
+    return undefined;
+  }, [buildFramedSrc, isLocalSandboxMode, previewUrl]);
   const srcDoc = useMemo(() => {
     if (localBytes === undefined) return undefined;
     // srcDoc has no response headers or query string. Install our restrictions and
@@ -63,10 +89,12 @@ export function HtmlPreviewFrame({
   }, [localBytes, nonce]);
 
   const handleLoad = useCallback(() => {
-    activateDocument();
+    if (!isLocalSandboxMode) {
+      activateDocument();
+    }
     dismissFailedLink();
     lastAttemptAtRef.current = Number.NEGATIVE_INFINITY;
-  }, [activateDocument, dismissFailedLink]);
+  }, [activateDocument, dismissFailedLink, isLocalSandboxMode]);
 
   const hotspots = useMemo(() => {
     if (!active || !ready) return [];

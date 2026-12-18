@@ -15,6 +15,7 @@ import {
   type DesktopSoloDockerExportResponse,
   type DesktopSoloNetworkStatus,
   type DesktopSoloNetworkUpdateInput,
+  type DesktopWorkspaceFileMetaResponse,
   type DesktopWorkspaceItem,
   type DesktopWorkspacesSnapshot,
 } from "@nano/product-contracts/desktop-http";
@@ -44,6 +45,7 @@ export type {
   DesktopSoloDockerExportResponse,
   DesktopSoloNetworkStatus,
   DesktopSoloNetworkUpdateInput,
+  DesktopWorkspaceFileMetaResponse,
   DesktopWorkspaceItem,
   DesktopWorkspacesSnapshot,
 };
@@ -344,6 +346,37 @@ export function openDesktopWorkspacePath(input: {
   action: "open" | "reveal";
 }) {
   return authedDesktopJson(desktopRequest('workspaceOpen', input));
+}
+
+/** Read metadata (and optional sandboxed HTML preview URL) for an authorized local workspace file. */
+export function getDesktopWorkspaceFileMeta(input: {
+  agent_id: string;
+  path: string;
+}): Promise<DesktopWorkspaceFileMetaResponse> {
+  return authedDesktopJson(desktopRequest('workspaceFileMeta', input));
+}
+
+/** Stream bounded raw bytes for an authorized local workspace file through the Desktop loopback host. */
+export async function readDesktopWorkspaceFile(
+  input: {
+    agent_id: string;
+    path: string;
+    max_bytes?: number;
+  },
+  signal?: AbortSignal,
+): Promise<Response> {
+  const { path, init } = desktopRequest('workspaceFileRead', input);
+  const res = await authFetch(path, {
+    ...init,
+    signal,
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (!res.ok) {
+    const err = await readHttpError(res);
+    throw new DesktopApiError(res.status, err.detail || `Request failed (${res.status})`, err.code ?? undefined);
+  }
+  return res;
 }
 
 async function optionalAuthDesktopJson<Result>(request: HostRequest<Result>): Promise<Result> {

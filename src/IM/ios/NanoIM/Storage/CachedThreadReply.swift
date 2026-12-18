@@ -178,11 +178,16 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
     private static func sanitizeReply(_ reply: ChatReply?) -> ChatReply? {
         guard let reply else { return nil }
         let cleanedContent = sanitizeContent(reply.content)
+        let cleanedQuoted: String? = reply.quoted_text.flatMap { raw in
+            let cleaned = sanitizeContent(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return cleaned.isEmpty ? nil : String(cleaned.prefix(1200))
+        }
         return ChatReply(
             message_id: reply.message_id,
             sender: reply.sender,
             content: String(cleanedContent.prefix(180)),
-            attachments: sanitizeAttachments(reply.attachments)
+            attachments: sanitizeAttachments(reply.attachments),
+            quoted_text: cleanedQuoted
         )
     }
 }

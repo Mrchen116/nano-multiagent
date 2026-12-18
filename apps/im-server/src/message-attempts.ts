@@ -18,9 +18,19 @@ import { fail, one, params, type ImContext, type Row } from './context.js';
  * Returns:
  *   Canonical JSON used by the message creation transaction and retry comparison.
  */
-export function messageAttemptPayload(input: Pick<MessageInput,'content'|'sticker'|'attachments'|'task_cards'|'reply_to_message_id'|'thread_root_message_id'|'in_thread_of'>): string {
+export function messageAttemptPayload(input: Pick<MessageInput,'content'|'sticker'|'attachments'|'task_cards'|'reply_to_message_id'|'reply_quoted_text'|'attachment_annotation'|'attachment_annotations'|'thread_root_message_id'|'in_thread_of'>): string {
   const thread = input.thread_root_message_id ?? input.in_thread_of;
-  return sortedJsonAscii({...(input.reply_to_message_id !== undefined ? {reply_to_message_id:input.reply_to_message_id} : {}),...(thread !== undefined ? {thread_root_message_id:thread} : {}),...(input.sticker ? {sticker:{pack_id:input.sticker.pack_id,sticker_id:input.sticker.sticker_id}} : {}),...(input.task_cards?.length ? {task_cards:input.task_cards} : {}),content:input.content ?? '', attachments:input.attachments ?? []});
+  const quoted = typeof input.reply_quoted_text === 'string' && input.reply_quoted_text.trim() ? input.reply_quoted_text.trim() : undefined;
+  return sortedJsonAscii({
+    ...(input.reply_to_message_id !== undefined ? {reply_to_message_id:input.reply_to_message_id} : {}),
+    ...(quoted !== undefined ? {reply_quoted_text:quoted} : {}),
+    ...(input.attachment_annotation !== undefined ? {attachment_annotation:input.attachment_annotation} : {}),
+    ...(input.attachment_annotations !== undefined ? {attachment_annotations:input.attachment_annotations} : {}),
+    ...(thread !== undefined ? {thread_root_message_id:thread} : {}),
+    ...(input.sticker ? {sticker:{pack_id:input.sticker.pack_id,sticker_id:input.sticker.sticker_id}} : {}),
+    ...(input.task_cards?.length ? {task_cards:input.task_cards} : {}),
+    content:input.content ?? '', attachments:input.attachments ?? [],
+  });
 }
 
 /** Reduce a stored payload to the content-deciding fields, whatever else it froze.
@@ -30,7 +40,16 @@ export function messageAttemptPayload(input: Pick<MessageInput,'content'|'sticke
  */
 function contentFields(payload: string): string {
   const parsed = JSON.parse(payload) as Row;
-  return messageAttemptPayload({...(parsed.reply_to_message_id !== undefined ? {reply_to_message_id:parsed.reply_to_message_id} : {}),...(parsed.thread_root_message_id !== undefined ? {thread_root_message_id:String(parsed.thread_root_message_id)} : {}),...(parsed.sticker ? {sticker:parsed.sticker} : {}),...(parsed.task_cards?.length ? {task_cards:parsed.task_cards} : {}),content:parsed.content ?? '', attachments:parsed.attachments ?? []});
+  return messageAttemptPayload({
+    ...(parsed.reply_to_message_id !== undefined ? {reply_to_message_id:parsed.reply_to_message_id} : {}),
+    ...(parsed.reply_quoted_text !== undefined ? {reply_quoted_text:parsed.reply_quoted_text} : {}),
+    ...(parsed.attachment_annotation !== undefined ? {attachment_annotation:parsed.attachment_annotation} : {}),
+    ...(parsed.attachment_annotations !== undefined ? {attachment_annotations:parsed.attachment_annotations} : {}),
+    ...(parsed.thread_root_message_id !== undefined ? {thread_root_message_id:String(parsed.thread_root_message_id)} : {}),
+    ...(parsed.sticker ? {sticker:parsed.sticker} : {}),
+    ...(parsed.task_cards?.length ? {task_cards:parsed.task_cards} : {}),
+    content:parsed.content ?? '', attachments:parsed.attachments ?? [],
+  });
 }
 
 /** Reject key reuse by another sender or with different immutable message data.

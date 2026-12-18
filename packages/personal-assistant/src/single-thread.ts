@@ -10,7 +10,7 @@ import { RelayDeliveryError } from '@nano/channels';
 import { chatDelivery, controlText, isOwnerDirectMessage, needsAttention } from './attention.js';
 import { SessionControls, sessionControl } from './session-controls.js';
 import { NodeStore } from './store.js';
-import { CHAT_BACKGROUND_DELAY_MS, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatInlineEmojiNoteForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, withInteractionContext } from '@nano/product-contracts';
 import { argumentsObject, modelAt, tokenUsage, toolPresentation, logicalEvents } from './presentation.js';
 
 interface RelayPort { readonly ready?:boolean; request(type: string, payload: Record<string, unknown>): Promise<ProtocolFrame> }
@@ -591,7 +591,7 @@ export class SingleThread {
       const quote = projectChatReplyContext(original);
       const shortQuoteId = refs.messageRef(binding.agentId, quote.message_id);
       const name = quote.sender.name.replace(/[\r\n]+/g, ' ');
-      const lines = [`Quoted earlier message from ${name} (${quote.sender.type})${attribution(quote.sender.represents)}, IM message ID ${shortQuoteId}:`];
+      const lines = [`${quote.is_excerpt ? 'Quoted excerpt from' : 'Quoted earlier message from'} ${name} (${quote.sender.type})${attribution(quote.sender.represents)}, IM message ID ${shortQuoteId}:`];
       if (quote.text) lines.push(...quote.text.split(/\r\n?|\n/).map(line => `> ${line}`));
       if (quote.sticker_text) lines.push(`> ${quote.sticker_text}`);
       if (quote.interactive) lines.push('[Interactive UI content from the quoted message]', JSON.stringify(quote.interactive));
@@ -603,6 +603,17 @@ export class SingleThread {
       }
       // Some model adapters concatenate adjacent text parts without separators.
       content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${lines.join('\n')}\n\nCurrent message:\n` });
+    }
+    if (input.message.attachment_annotations?.length) {
+      const scopeBlock = formatAttachmentAnnotationsBatchForAgent(input.message.attachment_annotations, {
+        attachmentIdForUrl: url => refs.attachmentRef(binding.agentId, url),
+      });
+      content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${scopeBlock}\n` });
+    } else if (input.message.attachment_annotation) {
+      const ann = input.message.attachment_annotation;
+      const attId = refs.attachmentRef(binding.agentId, ann.attachment_url);
+      const scopeBlock = formatAttachmentAnnotationForAgent(ann, { attachmentId: attId });
+      content.push({ type: 'text', text: `${content.length ? '\n\n' : ''}${scopeBlock}\n` });
     }
     if (ordered && input.metadata.conversation_type === 'group') content.push({ type: 'text', text: `[${input.metadata.sender_display_name ?? input.message.sender_user_id}] ` });
     let prevWasMessageText = false;

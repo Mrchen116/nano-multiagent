@@ -8,6 +8,8 @@ import { backgroundRead } from "../../auth/background-read";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { isCurrentImOrigin } from "../../navigation/in-app-im-link";
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
+import { parseProtectedAttachmentParams } from "../attachments/attachment-preview";
 import { AttachmentPreviewTrigger } from "../interactive/open-intelligent-ui/attachment-images";
 
 const PENDING_IMAGE = /^nano-image-pending:\d+$/;
@@ -49,11 +51,12 @@ interface MessageImageProps {
   src?: string;
   alt?: string;
   title?: string;
+  messageId?: string;
   onCardVisibility?(visible: boolean): void;
 }
 
 /** Render an inline reply image, binding private bytes to the currently signed-in user. */
-export function MessageImage({ src = "", alt = "", title, onCardVisibility }: MessageImageProps) {
+export function MessageImage({ src = "", alt = "", title, messageId, onCardVisibility }: MessageImageProps) {
   const { t } = useTranslation();
   const userId = useAuthStore((state) => state.accessToken ? state.user?.id : undefined);
   if (PENDING_IMAGE.test(src)) {
@@ -62,7 +65,7 @@ export function MessageImage({ src = "", alt = "", title, onCardVisibility }: Me
   const privateUrl = protectedResourceUrl(src);
   if (privateUrl) {
     // Remount on account/source changes so old bytes and open previews cannot survive a switch.
-    return <PrivateMessageImage key={`${userId ?? ""}:${privateUrl}`} url={privateUrl} signedIn={!!userId} alt={alt} title={title} onCardVisibility={onCardVisibility} />;
+    return <PrivateMessageImage key={`${userId ?? ""}:${privateUrl}`} url={privateUrl} signedIn={!!userId} alt={alt} title={title} messageId={messageId} onCardVisibility={onCardVisibility} />;
   }
   if (!src) {
     return <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}</span>;
@@ -116,8 +119,9 @@ function OriginalImage({url, alt}: {url:string; alt?:string}) {
   return <img src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
 }
 
-function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
+function PrivateMessageImage({ url, signedIn, alt, title, messageId, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
   const { t } = useTranslation();
+  const artifactWorkspace = useOptionalArtifactWorkspace();
   const [loaded, setLoaded] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(false);
@@ -159,6 +163,46 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
     <img key={blobUrl} src={blobUrl!} alt={alt} title={title}
       onLoad={onCardVisibility ? () => setLoaded(blobUrl) : undefined} onError={() => setFailed(true)} />;
   const previewLabel = failed ? t("chat.messagePane.viewOriginalImage") : t("chat.messagePane.imageEnlarge", { name: alt });
+  const openInArtifactPanel = () => {
+    if (!artifactWorkspace) return;
+    const params = parseProtectedAttachmentParams(url);
+    const fileName = alt.trim() || "image";
+    const ext = fileName.includes(".") ? fileName.split(".").pop()?.toLowerCase() : "";
+    const contentType =
+      ext === "jpg" || ext === "jpeg"
+        ? "image/jpeg"
+        : ext === "webp"
+          ? "image/webp"
+          : ext === "gif"
+            ? "image/gif"
+            : ext === "avif"
+              ? "image/avif"
+              : ext === "bmp"
+                ? "image/bmp"
+                : ext === "png"
+                  ? "image/png"
+                  : "image/*";
+    artifactWorkspace.openArtifact({
+      kind: "im_attachment",
+      href: url,
+      fileName,
+      contentType,
+      conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+      ...(messageId ? { messageId } : {}),
+    });
+  };
+  if (artifactWorkspace) {
+    return (
+      <>
+        {failed && <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}
+          <button type="button" onClick={() => setAttempt(value => value + 1)}>{t("chat.messagePane.imageRetry")}</button>
+        </span>}
+        {onCardVisibility
+          ? <AttachmentPreviewTrigger ref={cardTrigger} aria-label={previewLabel} onActivate={openInArtifactPanel}>{image}</AttachmentPreviewTrigger>
+          : <button className="chat-message-image" type="button" aria-label={previewLabel} onClick={openInArtifactPanel}>{image}</button>}
+      </>
+    );
+  }
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       {failed && <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}

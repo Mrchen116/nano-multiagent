@@ -347,6 +347,29 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
       configPath,
     });
     expect(revealedScript.resolved_path).toContain('run.sh');
+
+    const readScript = await resolveLocalWorkspaceTarget({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-alice',
+      agentId: 'e1',
+      targetPath: 'scripts/run.sh',
+      mode: 'read',
+      configPath,
+    });
+    expect(readScript.resolved_path).toContain('run.sh');
+    expect(readScript.is_directory).toBe(false);
+    expect(readScript.workspace_root).toBeTruthy();
+
+    await expect(
+      resolveLocalWorkspaceTarget({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-alice',
+        agentId: 'e1',
+        targetPath: pathToFileURL(join(workspace, 'reports', 'escape-link.txt')).href,
+        mode: 'read',
+        configPath,
+      }),
+    ).rejects.toMatchObject({ status: 403, errorCode: 'outside_workspace' });
   } finally {
     if (prevInstall === undefined) delete process.env.NANO_INSTALL_ROOT;
     else process.env.NANO_INSTALL_ROOT = prevInstall;
