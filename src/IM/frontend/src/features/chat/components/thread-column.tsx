@@ -391,7 +391,7 @@ export function ThreadColumn({
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
-  const { draft, draftMentions: mentions, draftTaskLinks = [], replyTo, slashDismissed = false } = snapshot;
+  const { draft, draftMentions: mentions, draftTaskLinks = [], replyTo, artifactQuote, slashDismissed = false } = snapshot;
   const pending = snapshot.pending ?? EMPTY_COMPOSER_SNAPSHOT.pending;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
@@ -643,6 +643,12 @@ export function ThreadColumn({
     registerThreadComposerBridge({
       conversationId: conversation.id,
       canWrite,
+      setArtifactQuote(quote) {
+        if (!canWrite) return;
+        // Structured banner above the thread composer (matches message quote UX, keeps textarea clean).
+        saveRef.current({ artifactQuote: quote, replyTo: undefined });
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      },
       appendQuote(quoteText: string) {
         if (!canWrite || !quoteText) return;
         const current = readDraftRef.current();
@@ -738,7 +744,33 @@ export function ThreadColumn({
       return;
     }
     const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? []);
-    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    let text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    let effectiveReplyTo = submitted.replyTo;
+    if (!effectiveReplyTo && submitted.artifactQuote) {
+      const aq = submitted.artifactQuote;
+      const zh = i18n.language.startsWith("zh");
+      if (aq.messageId) {
+        const hostMsg = threadMessagesById.get(aq.messageId);
+        const quotedText = aq.excerpt ? `${aq.label} · ${aq.excerpt}` : aq.label;
+        effectiveReplyTo = {
+          message_id: aq.messageId,
+          sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
+          content: hostMsg?.content ?? aq.label,
+          quoted_text: quotedText.slice(0, 1200),
+          attachments: hostMsg?.attachments ?? [],
+        };
+      } else if (text) {
+        const prefix = aq.excerpt
+          ? `${zh ? `关于 \`${aq.label}\`：` : `Regarding \`${aq.label}\`:`}\n${aq.excerpt
+              .split(/\r?\n/)
+              .map((line) => `> ${line}`)
+              .join("\n")}\n\n`
+          : zh
+            ? `关于 \`${aq.label}\`：`
+            : `Regarding \`${aq.label}\`: `;
+        text = `${prefix}${text}`;
+      }
+    }
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
     setError("");
@@ -754,7 +786,7 @@ export function ThreadColumn({
       draftMentions: trimmed.mentions,
       draftTaskLinks: trimmed.taskLinks,
       attachments: submittedAttachments,
-      replyTo: submitted.replyTo,
+      replyTo: effectiveReplyTo,
       draftSnapshot: submitted,
     });
     // Preserve unsubmitted failed uploads when explicitly sending text only (web-chat-ux.md).
@@ -764,6 +796,7 @@ export function ThreadColumn({
       {
         ...submitted,
         replyTo: undefined,
+        artifactQuote: undefined,
         draft: "",
         draftMentions: [],
         draftTaskLinks: [],
@@ -837,6 +870,7 @@ export function ThreadColumn({
       if (!canWrite || !canReplyMessage(message)) return;
       const trimmedQuote = quotedText?.trim();
       save({
+        artifactQuote: undefined,
         replyTo: {
           message_id: message.id,
           sender: message.sender,
@@ -1208,6 +1242,7 @@ export function ThreadColumn({
             draftMentions={mentions}
             draftTaskLinks={draftTaskLinks}
             replyTo={replyTo}
+            artifactQuote={artifactQuote}
             pending={pending}
             uploads={uploads}
             retryClock={retryClock}

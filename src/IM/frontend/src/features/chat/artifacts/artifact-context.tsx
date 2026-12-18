@@ -23,9 +23,19 @@ const DEFAULT_PANEL_WIDTH = 460;
 const MIN_PANEL_WIDTH = 340;
 const MAX_PANEL_WIDTH = 960;
 
+export interface ArtifactQuotePayload {
+  label: string;
+  excerpt?: string;
+  messageId?: string;
+  attachmentUrl?: string;
+}
+
 export interface ConversationComposerBridge {
   conversationId: string;
   canWrite: boolean;
+  /** Preferred structured quote banner above the composer (matches message quote UX). */
+  setArtifactQuote?(quote: ArtifactQuotePayload): void;
+  /** Legacy fallback for tests or simple bridges that append plain text. */
   appendQuote(text: string): void;
   attachFiles(files: File[]): void;
 }
@@ -97,7 +107,7 @@ export interface ArtifactWorkspaceContextValue {
   closeTab(key: string): void;
   setPanelWidth(width: number): void;
   setView(view: "artifact" | "files"): void;
-  quoteToChat(text: string): boolean;
+  quoteToChat(text: string, quote?: ArtifactQuotePayload): boolean;
   attachFileToChat(file: File): boolean;
   registerComposerBridge(bridge: ConversationComposerBridge | null): void;
   registerThreadComposerBridge(bridge: ConversationComposerBridge | null): void;
@@ -532,7 +542,7 @@ export function ArtifactWorkspaceProvider({
   );
 
   const quoteToChat = useCallback(
-    (text: string): boolean => {
+    (text: string, quote?: ArtifactQuotePayload): boolean => {
       const threadBridge = threadComposerBridgeRef.current;
       const bridge =
         threadBridge && conversationId && threadBridge.conversationId === conversationId
@@ -541,7 +551,11 @@ export function ArtifactWorkspaceProvider({
       if (!bridge || !conversationId || bridge.conversationId !== conversationId || !bridge.canWrite) {
         return false;
       }
-      bridge.appendQuote(text);
+      if (quote && bridge.setArtifactQuote) {
+        bridge.setArtifactQuote(quote);
+      } else {
+        bridge.appendQuote(text);
+      }
       return true;
     },
     [conversationId],

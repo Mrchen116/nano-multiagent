@@ -23,7 +23,7 @@ import { AttachmentChip } from "../attachments/attachment-chip";
 import { ComposerAttachmentCard } from "../attachments/composer-attachment-card";
 import { pasteComposerFiles } from "../attachments/use-attachment-upload";
 import type { Attachment, MentionCandidate, ReplyReference } from "../chat-types";
-import type { ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
+import type { ComposerArtifactQuote, ComposerSnapshot, ComposerUpload } from "./composer-draft-store";
 import { ComposerAttachmentButton, handleNativeComposerEnter, useComposerHeight } from "./composer-controls";
 import {
   applyMentionSelection,
@@ -175,6 +175,7 @@ export interface ChatComposerProps {
   draftMentions: DraftMention[];
   draftTaskLinks?: readonly DraftTaskLink[];
   replyTo?: ReplyReference;
+  artifactQuote?: ComposerArtifactQuote;
   pending: Attachment[];
   uploads: ComposerUpload[];
   retryClock: number;
@@ -211,6 +212,7 @@ export function ChatComposer({
   draftMentions,
   draftTaskLinks = EMPTY_TASK_LINKS,
   replyTo,
+  artifactQuote,
   pending,
   uploads,
   retryClock,
@@ -866,6 +868,31 @@ export function ChatComposer({
             aria-label={cancelReplyLabel}
             onClick={() => {
               onDraftPatch({ replyTo: undefined });
+              inputRef.current?.focus();
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {!replyTo && artifactQuote && (
+        <div
+          className="chat-composer-reply"
+          data-testid="composer-artifact-quote"
+          data-quoted-excerpt={artifactQuote.excerpt ? "true" : undefined}
+        >
+          <div>
+            <strong>
+              {zh ? `引用 ${artifactQuote.label}` : `Quoting ${artifactQuote.label}`}
+            </strong>
+            {artifactQuote.excerpt && <span>{artifactQuote.excerpt}</span>}
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-label={cancelReplyLabel}
+            onClick={() => {
+              onDraftPatch({ artifactQuote: undefined });
               inputRef.current?.focus();
             }}
           >

@@ -384,7 +384,7 @@ export function MessagePane({
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, draftTaskLinks = [], replyTo, pending, slashDismissed } = snapshot;
+  const { draft, draftMentions, draftTaskLinks = [], replyTo, artifactQuote, pending, slashDismissed } = snapshot;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
@@ -793,6 +793,7 @@ export function MessagePane({
     closeActionSurface("branch");
     const trimmedQuote = quotedText?.trim();
     editDraft({
+      artifactQuote: undefined,
       replyTo: {
         message_id: message.id,
         sender: message.sender,
@@ -824,7 +825,32 @@ export function MessagePane({
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
     const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? []);
-    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    let wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    let effectiveReplyTo = submittedDraft.replyTo;
+    if (!effectiveReplyTo && submittedDraft.artifactQuote) {
+      const aq = submittedDraft.artifactQuote;
+      if (aq.messageId) {
+        const hostMsg = mainMessagesById.get(aq.messageId);
+        const quotedText = aq.excerpt ? `${aq.label} · ${aq.excerpt}` : aq.label;
+        effectiveReplyTo = {
+          message_id: aq.messageId,
+          sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
+          content: hostMsg?.content ?? aq.label,
+          quoted_text: quotedText.slice(0, 1200),
+          attachments: hostMsg?.attachments ?? [],
+        };
+      } else if (wireContent) {
+        const prefix = aq.excerpt
+          ? `${zh ? `关于 \`${aq.label}\`：` : `Regarding \`${aq.label}\`:`}\n${aq.excerpt
+              .split(/\r?\n/)
+              .map(line => `> ${line}`)
+              .join("\n")}\n\n`
+          : zh
+            ? `关于 \`${aq.label}\`：`
+            : `Regarding \`${aq.label}\`: `;
+        wireContent = `${prefix}${wireContent}`;
+      }
+    }
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
@@ -838,7 +864,7 @@ export function MessagePane({
       draftMentions: trimmed.mentions,
       draftTaskLinks: trimmed.taskLinks,
       attachments: submittedAttachments,
-      replyTo: submittedDraft.replyTo,
+      replyTo: effectiveReplyTo,
       draftSnapshot: submittedDraft,
       ...(useDirectOutbox
         ? {}
@@ -856,6 +882,7 @@ export function MessagePane({
     writeComposerSnapshot(composerSnapshots, sourceConversationId, {
       ...submittedDraft,
       replyTo: undefined,
+      artifactQuote: undefined,
       draft: "",
       draftMentions: [],
       draftTaskLinks: [],
@@ -931,6 +958,12 @@ export function MessagePane({
     registerComposerBridge({
       conversationId: conversation.id,
       canWrite: canWriteConversation,
+      setArtifactQuote(quote) {
+        if (!canWriteConversation) return;
+        // Structured banner above the composer (matches message quote UX, keeps textarea clean).
+        editDraftRef.current({ artifactQuote: quote, replyTo: undefined });
+        window.requestAnimationFrame(() => composerRef.current?.focus());
+      },
       appendQuote(quoteText: string) {
         if (!canWriteConversation || !quoteText) return;
         const current = readDraftRef.current();
@@ -2056,6 +2089,7 @@ export function MessagePane({
           draftMentions={draftMentions}
           draftTaskLinks={draftTaskLinks}
           replyTo={replyTo}
+          artifactQuote={artifactQuote}
           pending={pending}
           uploads={uploads}
           retryClock={retryClock}

@@ -4,7 +4,6 @@ import {
   AlertCircle,
   Check,
   Clock,
-  Copy,
   Crosshair,
   Download,
   ExternalLink,
@@ -49,7 +48,7 @@ import {
 } from "../attachments/attachment-preview";
 import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
 import { protectedResourceUrl } from "../components/message-image";
-import { useOptionalArtifactWorkspace } from "./artifact-context";
+import { useOptionalArtifactWorkspace, type ArtifactQuotePayload } from "./artifact-context";
 import {
   AUDIO_PREVIEW_MAX_BYTES,
   EXCEL_PREVIEW_MAX_BYTES,
@@ -240,7 +239,7 @@ export interface ArtifactContentViewProps {
   isMobile?: boolean;
   canWrite: boolean;
   composerTarget?: "chat" | "thread";
-  onQuoteToChat(text: string): boolean;
+  onQuoteToChat(text: string, quote?: ArtifactQuotePayload): boolean;
   onAttachFileToChat(file: File): boolean;
   onInAppNavigate?(): void;
 }
@@ -282,7 +281,6 @@ export function ArtifactContentView({
   const [imageZoom, setImageZoom] = useState<number | "fit">("fit");
   const [imageNaturalSize, setImageNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [checkerboard, setCheckerboard] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [quoted, setQuoted] = useState(false);
   const [attachedNotice, setAttachedNotice] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -360,7 +358,6 @@ export function ArtifactContentView({
     setImageZoom("fit");
     setImageNaturalSize(null);
     setCheckerboard(tab.artifactKind === "svg");
-    setCopied(false);
     setQuoted(false);
     setAttachedNotice(false);
     setActionError(null);
@@ -1056,17 +1053,6 @@ export function ArtifactContentView({
     (state.status === "svg" && viewMode === "raw") ||
     ((state.status === "html_url" || state.status === "html_srcdoc") && viewMode === "raw");
 
-  const handleCopy = useCallback(async () => {
-    if (!activeText) return;
-    try {
-      await navigator.clipboard.writeText(activeText.text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setActionError(zh ? "无法写入剪贴板" : "Unable to copy to clipboard");
-    }
-  }, [activeText, zh]);
-
   const handleDownload = useCallback(async () => {
     if (downloading) return;
     setActionError(null);
@@ -1144,9 +1130,9 @@ export function ArtifactContentView({
     if (sel && !sel.isCollapsed && bodyRef.current && sel.anchorNode && bodyRef.current.contains(sel.anchorNode)) {
       selected = sel.toString().trim();
     }
+    const clipped = selected ? (selected.length > 600 ? `${selected.slice(0, 600)}…` : selected) : undefined;
     let snippet: string;
-    if (selected) {
-      const clipped = selected.length > 600 ? `${selected.slice(0, 600)}…` : selected;
+    if (clipped) {
       const quotedLines = clipped
         .split(/\r?\n/)
         .map(l => `> ${l}`)
@@ -1157,7 +1143,14 @@ export function ArtifactContentView({
     } else {
       snippet = zh ? `关于 \`${label}\`：` : `Regarding \`${label}\`: `;
     }
-    if (onQuoteToChat(snippet)) {
+    const payload: ArtifactQuotePayload = {
+      label,
+      ...(clipped ? { excerpt: clipped } : {}),
+      ...(tab.source.kind === "im_attachment" && tab.source.messageId
+        ? { messageId: tab.source.messageId, attachmentUrl: tab.source.href }
+        : {}),
+    };
+    if (onQuoteToChat(snippet, payload)) {
       if (isMobile && onInAppNavigate) {
         onInAppNavigate();
         return;
@@ -1982,18 +1975,6 @@ export function ArtifactContentView({
                       ? "发送到聊天"
                       : "Attach"}
               </span>
-            </button>
-          )}
-
-          {activeText && (
-            <button
-              type="button"
-              className="artifact-icon-btn"
-              onClick={() => void handleCopy()}
-              data-tooltip={copied ? (zh ? "已复制内容" : "Copied") : zh ? "复制文件内容" : "Copy content"}
-              aria-label={zh ? "复制内容" : "Copy content"}
-            >
-              {copied ? <Check size={14} strokeWidth={2} /> : <Copy size={14} strokeWidth={1.85} />}
             </button>
           )}
 

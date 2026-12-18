@@ -242,9 +242,9 @@ describe("Artifact Workspace Thread, Mobile & Security", () => {
     await waitFor(() => expect(screen.getByRole("region", { name: /JSON/i })).toBeInTheDocument());
     fireEvent.click(screen.getByTestId("artifact-quote-btn"));
     await waitFor(() => {
-      const value = (composer as HTMLTextAreaElement).value;
-      expect(value).toContain("Please check this:");
-      expect(value).toContain("data.json");
+      // Structured quote banner sits cleanly above the composer without polluting existing draft text.
+      expect((composer as HTMLTextAreaElement).value).toBe("Please check this:");
+      expect(screen.getByTestId("composer-artifact-quote")).toHaveTextContent("data.json");
     });
   });
 
