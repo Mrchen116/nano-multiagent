@@ -24,6 +24,13 @@
 - **Gate 4 R1 可选优化（已关闭）**：`DesktopLocalComputerCard` 副标题重复提及「命令行工具」→ `85bc97d9e` 已精简润色，R2 复验关闭。
 - **当前存活 Findings**：无。
 
+## 桌面原生验收
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 文件粘贴 | macOS WKWebView | 不涉及 | — | — | — | 规则误命中：`src/IM/frontend/src/desktop/desktop-proxy-fields.tsx` 中的 `onPaste` / `clipboardData.getData('text')` 仅用于纯文本输入框解析粘贴的 `http://user:pass@host:port` 代理地址并自动拆分账号密码，不涉及系统文件粘贴或附件上传。 |
+| 文件粘贴 | Windows WebView2 | 不涉及 | — | — | — | 规则误命中：`src/IM/frontend/src/desktop/desktop-proxy-fields.tsx` 中的 `onPaste` / `clipboardData.getData('text')` 仅用于纯文本输入框解析粘贴的 `http://user:pass@host:port` 代理地址并自动拆分账号密码，不涉及系统文件粘贴或附件上传。 |
+
 ## 流程收口
 
 - 重要目标和关键修复覆盖：全面支持企业认证 HTTP/HTTPS 代理，统一 `ModelProxyDialog`（首次引导/日常模型设置）与 `DesktopLocalComputerCard`（本机节点高级设置）表单体验；支持直接粘贴 `http://user:pass@host:port` 自动拆分为脱敏地址 + 账号 + 掩码密码、特殊字符自动 `encodeURIComponent` 编码、只写不回显密码与无关修改免重启热更新沿用、冲突保护、全链路日志/错误凭据脱敏、回滚/停用环境变量清理及清晰提示本地命令行工具继承代理。
