@@ -183,6 +183,44 @@ struct ModelServiceContractsTests {
         #expect(check.issue?.contains("private detail") == false)
     }
 
+    @MainActor @Test func savedModelTestAndRestartAreIndependent() async throws {
+        let transport = ModelServiceTestTransport(responses: [
+            Data(#"{"status":"timeout","ticket":"late"}"#.utf8),
+            Data(#"{"status":"verified","ticket":"discard"}"#.utf8),
+            Data(#"{"ok":true,"resumed":true}"#.utf8),
+            Data(#"{"ok":false,"message":"resume_failed"}"#.utf8)
+        ])
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let client = IMClient(baseURL: origin, session: session)
+        let check = RuntimeCheck()
+        let saved = RuntimeCandidate(node: "node", runtime: "dsh", model: "saved")
+        await check.testModel(client, candidate: saved)
+        #expect(check.issue != nil && !check.canContinue && !check.busy)
+        await check.testModel(client, candidate: saved)
+        #expect(check.testPassed && !check.canContinue && !check.busy)
+        let body = await transport.lastInput
+        #expect(body["default_model"] == .string("saved"))
+        let store = AgentLifecycleStore()
+        let enabled = try JSONDecoder().decode(AgentLifecycleSnapshot.self, from: Data(
+            #"{"agent_id":"a","desired":"enabled","revision":2,"applied_revision":2,"observed":"enabled"}"#.utf8))
+        store.applyBroadcast(enabled, expectedAgentID: "a")
+        await store.restart(client: client, agentID: "a", canManage: false, online: true)
+        await store.restart(client: client, agentID: "a", canManage: true, online: false)
+        #expect(store.restartMessage == nil)
+        await store.restart(client: client, agentID: "a", canManage: true, online: true)
+        #expect(store.restartMessage == L("助手已重启，已提交继续处理未完成工作的请求。", "Assistant restarted. Requested continuation of unfinished work."))
+        let input = await transport.lastInput
+        #expect(input.isEmpty)
+        await store.restart(client: client, agentID: "a", canManage: true, online: true)
+        #expect(store.restartMessage == L("工作已中断，尚未确认能否继续。请先查看工作记录，避免重复操作。", "Work interrupted. Continuation not confirmed. Check work records before retrying."))
+        let paths = await transport.paths
+        #expect(paths == [saved.path, saved.path, "/im/v1/agents/a/restart", "/im/v1/agents/a/restart"])
+        store.bind(agentID: "b")
+        #expect(store.restartMessage == nil)
+    }
+
     @MainActor @Test func customEngineFailureAndTimeoutStayBoundToTheCandidate() async throws {
         let transport = ModelServiceTestTransport(responses: [
             Data(#"{"status":"failed","code":"model_not_found"}"#.utf8),
@@ -358,6 +396,7 @@ struct ModelServiceContractsTests {
 private actor ModelServiceTestTransport: HTTPTransport {
     var responses: [Data]
     var actions: [String] = []
+    var paths: [String] = []
     var lastInput: [String:JSONValue] = [:]
     private var operationID: String?
     let status: Int
@@ -368,6 +407,7 @@ private actor ModelServiceTestTransport: HTTPTransport {
             data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
         } else {
             let input = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody ?? Data())
+            paths.append(request.url!.path)
             actions.append(input["action"]?.stringValue ?? "")
             lastInput = input
             if input["action"] == .string("verify_save") { operationID = input["operation_id"]?.stringValue }

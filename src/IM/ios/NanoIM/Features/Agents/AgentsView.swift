@@ -429,7 +429,7 @@ struct AgentProfileView: View {
             details
         }
             .agentLifecycleSync(store: lifecycle, client: client, agentID: agentID, enabled: owned)
-            .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: owned, displayName: shownContact.display_name)
+            .agentLifecycleDialog(store: lifecycle, client: client, agentID: agentID, canManage: owned, displayName: shownContact.display_name, online: shownContact.deviceConnectivity == .online)
             .navigationTitle(owned ? L("概览", "Overview") : L("智能体资料", "Agent profile"))
             .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
             .toolbar {
@@ -572,7 +572,8 @@ struct AgentProfileView: View {
                             canManage: true,
                             online: online,
                             displayName: shownContact.display_name,
-                            style: .header
+                            style: .header,
+                            supportsRestart: isPersonal || shownContact.work_mode == "global"
                         )
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     }
@@ -590,7 +591,8 @@ struct AgentProfileView: View {
                             canManage: true,
                             online: online,
                             displayName: shownContact.display_name,
-                            style: .header
+                            style: .header,
+                            supportsRestart: isPersonal || shownContact.work_mode == "global"
                         )
                     }
                 }

@@ -12,6 +12,7 @@ import {
   listAgentChannels,
   listNodes,
   nodePromptPreview,
+  restartRuntime,
   reconnectAgentChannel,
   retryAgentChannelRemoval,
   normalizeAgentConfigResponse,
@@ -153,6 +154,14 @@ describe("getAgentConfig source selection", () => {
       expect.objectContaining({method:"GET"}),
     );
   });
+});
+
+it("posts only an empty body to restart the saved assistant", async () => {
+  vi.mocked(authFetch).mockResolvedValueOnce(Response.json({ok:true, resumed:true}));
+  await expect(restartRuntime("agent/a")).resolves.toEqual({ok:true, resumed:true});
+  expect(authFetch).toHaveBeenLastCalledWith("/im/v1/agents/agent%2Fa/restart", expect.objectContaining({
+    method:"POST", body:"{}",
+  }));
 });
 
 describe("workspace creation transport", () => {

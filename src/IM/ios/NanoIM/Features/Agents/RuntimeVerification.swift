@@ -7,9 +7,10 @@ struct RuntimeVerificationReply: IMHTTPReply {
     let code: String?
 }
 
-struct RuntimeReconnectReply: IMHTTPReply {
-    static let imReplies: Set<IMNativeOperation> = [.controlReconnect]
+struct RuntimeRestartReply: IMHTTPReply {
+    static let imReplies: Set<IMNativeOperation> = [.controlRestart]
     let ok: Bool
+    let resumed: Bool?
     let message: String?
 }
 
@@ -51,6 +52,8 @@ struct RuntimeCandidate: Equatable {
 
 func runtimeRecoveryReason(_ code: String?) -> String {
     switch code {
+    case "node_updating": return L("所属电脑正在更新，请等更新完成后重试。", "The computer is updating. Retry when the update finishes.")
+    case "config_operation_pending": return L("正在应用配置，请等配置生效后重试。", "Configuration is being applied. Retry when it finishes.")
     case "agent_disabled": return L("助手未启用，请先启用助手再重试。", "Enable the assistant before retrying.")
     case "agent_node_offline": return L("所属电脑已离线，请等电脑上线后重试。", "The computer is offline. Retry when it reconnects.")
     case "recovery_failed": return L("无法重置当前会话，请检查电脑上的引擎是否正常运行后重试。", "Could not reset the current session. Check that the engine is running on the computer and retry.")
@@ -79,6 +82,7 @@ func runtimeRecoveryReason(_ code: String?) -> String {
     private var active: (id: String, path: String)?
     private var exception: (candidate: RuntimeCandidate, ticket: String)?
     private(set) var issue: String?
+    private(set) var testPassed = false
     private(set) var applying = false
     private(set) var skipped = false
     var checking: Bool { active != nil }
@@ -94,19 +98,13 @@ func runtimeRecoveryReason(_ code: String?) -> String {
                 ])
             }
         }
-        exception = nil; issue = nil
+        exception = nil; issue = nil; testPassed = false
     }
 
     func finish() { applying = false; skipped = false }
 
-    func authorize(_ client: IMClient, candidate: RuntimeCandidate, allow: Bool) async -> JSONValue? {
-        guard !busy else { return nil }
-        if allow {
-            guard let exception, exception.candidate == candidate else { return nil }
-            self.exception = nil; issue = nil; applying = true; skipped = true
-            return .object(["ticket":.string(exception.ticket), "allow_unverified":.bool(true)])
-        }
-        exception = nil; issue = nil
+    private func verify(_ client: IMClient, candidate: RuntimeCandidate) async -> RuntimeVerificationReply? {
+        exception = nil; issue = nil; testPassed = false
         let id = UUID().uuidString
         active = (id, candidate.path)
         let reply: RuntimeVerificationReply
@@ -118,6 +116,28 @@ func runtimeRecoveryReason(_ code: String?) -> String {
         guard active?.id == id else { return nil }
         active = nil
         guard !Task.isCancelled else { return nil }
+        return reply
+    }
+
+    /// A saved-model check cannot authorize a configuration change.
+    func testModel(_ client: IMClient, candidate: RuntimeCandidate) async {
+        guard !busy, let reply = await verify(client, candidate: candidate) else { return }
+        switch reply.status {
+        case "verified": testPassed = true
+        case "unsupported": issue = L("此引擎不支持标准验证，请检查引擎设置。", "This engine cannot verify replies. Check its settings.")
+        case "timeout": issue = runtimeRecoveryReason("verification_timeout")
+        default: issue = runtimeRecoveryReason(reply.code)
+        }
+    }
+
+    func authorize(_ client: IMClient, candidate: RuntimeCandidate, allow: Bool) async -> JSONValue? {
+        guard !busy else { return nil }
+        if allow {
+            guard let exception, exception.candidate == candidate else { return nil }
+            self.exception = nil; issue = nil; applying = true; skipped = true
+            return .object(["ticket":.string(exception.ticket), "allow_unverified":.bool(true)])
+        }
+        guard let reply = await verify(client, candidate: candidate) else { return nil }
         if let ticket = reply.ticket {
             if reply.status == "verified" {
                 applying = true
@@ -135,25 +155,26 @@ func runtimeRecoveryReason(_ code: String?) -> String {
 }
 
 struct RuntimeFeedback: View {
-    enum Intent { case create, change, reconnect }
+    enum Intent { case create, change, test }
     let client: IMClient
     let check: RuntimeCheck
     let intent: Intent
     let target: String
     var current: String? = nil
     var startsNewSession = false
-    let proceed: () -> Void
+    var proceed: (() -> Void)? = nil
 
     private var applying: String {
         switch intent {
         case .create: L("正在创建…","Creating…")
         case .change: L("正在切换…","Switching…")
-        case .reconnect: L("正在重置连接…","Resetting connection…")
+        case .test: ""
         }
     }
 
     private var hint: String {
         let preview = L("将验证 ", "Check that ") + target + L(" 能否回复，可能使用少量额度。", " can reply. This may use a small amount of credit.")
+        if intent == .test { return preview + L("仅测试已保存的配置，不会中断当前工作。", " Only the saved configuration is tested. Work will continue uninterrupted.") }
         let handoff = startsNewSession ? L("新引擎将从近期对话摘要开始，保留历史记录。", "The new engine starts from a recent summary. Your history is preserved.") : ""
         return intent == .create ? preview : preview + handoff + L("通过后可能中断当前处理。", " This may interrupt work in progress.")
     }
@@ -172,21 +193,21 @@ struct RuntimeFeedback: View {
                     Spacer(minLength: 4)
                     Button(L("取消验证","Cancel verification")) { check.cancel(client) }
                 }
+            } else if check.testPassed {
+                Text(L("模型测试通过。", "Model test passed. ") + target)
             } else if check.applying {
                 Text(progress)
             } else if let issue = check.issue {
                 Text(target + " · " + issue).foregroundStyle(.red)
-                if intent == .reconnect {
-                    Text(L("尚未重连，原连接可能仍不可用。","No reset. The connection may still be unavailable."))
-                } else if let current {
+                if let current {
                     Text(L("当前配置仍为 ","Current configuration is still ") + current)
-                } else {
+                } else if intent == .create {
                     Text(L("尚未创建。","Nothing created."))
                 }
-                if check.canContinue {
+                if check.canContinue, let proceed {
                     Text(L("可重试。继续后模型可能无法回复。","Retry or continue knowing the model may not reply.") +
                          (intent == .create ? "" : L("也可能中断当前处理。"," Ongoing work may be interrupted.")))
-                    Button(intent == .create ? L("仍然创建","Create anyway") : intent == .change ? L("仍然切换","Switch anyway") : L("仍然重连","Reconnect anyway"), action: proceed)
+                    Button(intent == .create ? L("仍然创建","Create anyway") : L("仍然切换","Switch anyway"), action: proceed)
                 }
             } else {
                 Text(hint)

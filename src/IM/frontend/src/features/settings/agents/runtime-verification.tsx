@@ -10,10 +10,10 @@ type Candidate = {
   reasoning_effort?: string | null;
   setup_operation_id?: string;
 };
-type Intent = "create" | "switch" | "reconnect";
+type Intent = "create" | "switch" | "test";
 type Apply = (receipt: RuntimeVerification) => void;
 type Status =
-  | { phase: "checking" }
+  | { phase: "checking" | "passed" }
   | { phase: "applying"; skipped: boolean }
   | { phase: "failed"; message: string; proceed?: () => void };
 
@@ -31,6 +31,8 @@ export function runtimeLabel(candidate: Candidate, entries: readonly WorkerRunti
 /** Explain only known rejection codes without exposing runtime diagnostics. */
 export function runtimeRecoveryReason(code?: string | null) {
   switch (code) {
+    case "node_updating": return text("所属电脑正在更新，请等更新完成后重试。", "The computer is updating. Retry when the update finishes.");
+    case "config_operation_pending": return text("正在应用配置，请等配置生效后重试。", "Configuration is being applied. Retry when it finishes.");
     case "agent_disabled": return text("助手未启用，请先启用助手再重试。", "Enable the assistant before retrying.");
     case "agent_node_offline": return text("所属电脑已离线，请等电脑上线后重试。", "The computer is offline. Retry when it reconnects.");
     case "recovery_failed": return text("无法重置当前会话，请检查电脑上的引擎是否正常运行后重试。", "Could not reset the current session. Check that the engine is running on the computer and retry.");
@@ -67,7 +69,7 @@ export function useRuntimeVerification(nodeId: string, draftKey: string) {
   }
   useLayoutEffect(() => cancel, [nodeId, draftKey]);
 
-  async function start(candidate: Candidate, apply: Apply) {
+  async function start(candidate: Candidate, apply?: Apply) {
     if (status?.phase === "applying") return;
     if (active.current && status?.phase === "failed") active.current = null;
     if (active.current) return;
@@ -84,13 +86,22 @@ export function useRuntimeVerification(nodeId: string, draftKey: string) {
       ticket: undefined,
     }));
     if (active.current !== id) return;
+    // A saved-model test never authorizes a write, even with a valid ticket.
+    if (!apply) {
+      active.current = null;
+      if (result.status === "verified") setStatus({phase:"passed"});
+      else setStatus({phase:"failed", message:result.status === "unsupported"
+        ? text("此引擎不支持标准验证，请检查引擎设置。", "This engine cannot verify replies. Check its settings.")
+        : runtimeRecoveryReason(result.status === "timeout" ? "verification_timeout" : result.code)});
+      return;
+    }
     const ticket = result.ticket;
-    function commit(skipped: boolean) {
+    const commit = (skipped: boolean) => {
       if (active.current !== id || !ticket) return;
       active.current = null;
       setStatus({phase:"applying", skipped});
       apply(skipped ? {ticket, allow_unverified:true} : {ticket});
-    }
+    };
     if (result.status === "verified" && ticket) return commit(false);
     if (ticket && (result.status === "timeout" || result.status === "unsupported")) {
       setStatus({phase:"failed", proceed:() => commit(true), message:result.status === "timeout"
@@ -110,14 +121,16 @@ export function RuntimeFeedback({check, intent, target, current}: {
   useTranslation();
   const {status, cancel} = check;
   const creating = intent === "create";
-  const reconnect = intent === "reconnect";
+  const testing = intent === "test";
   const unchanged = creating ? text("尚未创建。", "Nothing created.") :
-    reconnect ? text("尚未重连，原连接可能仍不可用。", "No reset. The connection may still be unavailable.") :
+    testing ? "" :
       text("当前配置仍为 ", "Current configuration is still ") + current + text("。", ".");
-  const action = creating ? text("正在创建…","Creating…") : reconnect ? text("正在重置连接…","Resetting connection…") : text("正在切换…","Switching…");
+  const action = creating ? text("正在创建…","Creating…") : text("正在切换…","Switching…");
   return <div className="min-w-0 text-xs leading-5 text-slate-600 [overflow-wrap:anywhere]" role={!status ? undefined : status.phase === "failed" ? "alert" : "status"}>
     {!status && <>{text("将验证 ", "Check that ")}<strong>{target}</strong>{text(" 能否回复，可能使用少量额度。", " can reply. This may use a small amount of credit.")}
-      {!creating && text("通过后可能中断当前处理。", " This may interrupt work in progress.")}</>}
+      {testing && text("仅测试已保存的配置，不会中断当前工作。", " Only the saved configuration is tested. Work will continue uninterrupted.")}
+      {intent === "switch" && text("通过后可能中断当前处理。", " This may interrupt work in progress.")}</>}
+    {status?.phase === "passed" && <>{text("模型测试通过。", "Model test passed. ")}<strong>{target}</strong></>}
     {status?.phase === "checking" && <>{text("正在验证 ", "Checking ")}<strong>{target}</strong>…
       <button type="button" className="ml-2 text-[var(--im-accent)] hover:underline" onClick={cancel}>{text("取消验证","Cancel verification")}</button></>}
     {status?.phase === "applying" && <>{status.skipped ? text("未验证，","Unverified. ") : text("已验证，","Verified. ")}{action} {target}</>}
@@ -127,7 +140,7 @@ export function RuntimeFeedback({check, intent, target, current}: {
         {text("可重试。继续后模型可能无法回复。", "Retry or continue knowing the model may not reply.")}
         {!creating && text("也可能中断当前处理。", " Ongoing work may be interrupted.")}
         <button type="button" className="ml-2 underline" onClick={status.proceed}>
-          {creating ? text("仍然创建","Create anyway") : reconnect ? text("仍然重连","Reconnect anyway") : text("仍然切换","Switch anyway")}
+          {creating ? text("仍然创建","Create anyway") : text("仍然切换","Switch anyway")}
         </button>
         <button type="button" className="ml-2 text-[var(--im-accent)]" onClick={cancel}>{text("取消","Cancel")}</button>
       </div>}
