@@ -1479,6 +1479,17 @@
       "attachmentCount_one": "1 attachment",
       "openOriginalAria": "View original message from {{sender}} in {{conversation}}"
     },
+    "selectionQuote": {
+      "toolbarLabel": "Selected text actions",
+      "copy": "Copy",
+      "quote": "Quote",
+      "menuAction": "Select text to quote",
+      "drawerTitle": "Select text to quote",
+      "drawerHint": "Drag to select part of the message, or quote the full message",
+      "selectedHint": "{{count}} characters selected",
+      "quoteSelected": "Quote selection",
+      "quoteFull": "Quote full message"
+    },
     "forward": {
       "title": "Forward message",
       "close": "Close forward dialog",

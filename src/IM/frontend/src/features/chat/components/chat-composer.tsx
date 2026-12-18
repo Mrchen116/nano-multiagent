@@ -843,12 +843,20 @@ export function ChatComposer({
     <form className="chat-pane-composer" onSubmit={handleFormSubmit}>
       {inRouter && <RoutedTaskLinkBridge onBind={bindRouterOpen} />}
       {replyTo && (
-        <div className="chat-composer-reply" data-testid={replyTestId}>
+        <div
+          className="chat-composer-reply"
+          data-testid={replyTestId}
+          data-quoted-excerpt={replyTo.quoted_text ? "true" : undefined}
+        >
           <div>
             <strong>
-              {zh
-                ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}`
-                : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}
+              {replyTo.quoted_text
+                ? zh
+                  ? `引用 ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                  : `Quoting ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                : zh
+                  ? `回复 ${replyTo.sender.display_name ?? replyTo.sender.id}`
+                  : `Reply to ${replyTo.sender.display_name ?? replyTo.sender.id}`}
             </strong>
             <span>{renderReplyPreview(replyTo)}</span>
           </div>

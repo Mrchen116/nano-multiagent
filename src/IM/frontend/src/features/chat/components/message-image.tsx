@@ -51,11 +51,12 @@ interface MessageImageProps {
   src?: string;
   alt?: string;
   title?: string;
+  messageId?: string;
   onCardVisibility?(visible: boolean): void;
 }
 
 /** Render an inline reply image, binding private bytes to the currently signed-in user. */
-export function MessageImage({ src = "", alt = "", title, onCardVisibility }: MessageImageProps) {
+export function MessageImage({ src = "", alt = "", title, messageId, onCardVisibility }: MessageImageProps) {
   const { t } = useTranslation();
   const userId = useAuthStore((state) => state.accessToken ? state.user?.id : undefined);
   if (PENDING_IMAGE.test(src)) {
@@ -64,7 +65,7 @@ export function MessageImage({ src = "", alt = "", title, onCardVisibility }: Me
   const privateUrl = protectedResourceUrl(src);
   if (privateUrl) {
     // Remount on account/source changes so old bytes and open previews cannot survive a switch.
-    return <PrivateMessageImage key={`${userId ?? ""}:${privateUrl}`} url={privateUrl} signedIn={!!userId} alt={alt} title={title} onCardVisibility={onCardVisibility} />;
+    return <PrivateMessageImage key={`${userId ?? ""}:${privateUrl}`} url={privateUrl} signedIn={!!userId} alt={alt} title={title} messageId={messageId} onCardVisibility={onCardVisibility} />;
   }
   if (!src) {
     return <span className="chat-message-image-state chat-message-image-state--error" role="status">{t("chat.messagePane.imageFailed")}</span>;
@@ -118,7 +119,7 @@ function OriginalImage({url, alt}: {url:string; alt?:string}) {
   return <img src={blobUrl} alt={alt} onError={() => setFailed(true)} />;
 }
 
-function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
+function PrivateMessageImage({ url, signedIn, alt, title, messageId, onCardVisibility }: MessageImageProps & { url: string; signedIn: boolean; alt: string }) {
   const { t } = useTranslation();
   const artifactWorkspace = useOptionalArtifactWorkspace();
   const [loaded, setLoaded] = useState<string | null>(null);
@@ -187,6 +188,7 @@ function PrivateMessageImage({ url, signedIn, alt, title, onCardVisibility }: Me
       fileName,
       contentType,
       conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+      ...(messageId ? { messageId } : {}),
     });
   };
   if (artifactWorkspace) {

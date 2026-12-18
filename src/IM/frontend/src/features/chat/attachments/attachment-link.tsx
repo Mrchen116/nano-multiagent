@@ -12,6 +12,7 @@ export function AttachmentLink({
   href,
   children,
   fileName,
+  messageId,
   forceDownload = false,
   className = "chat-attachment-name",
   wrapperClassName = "chat-attachment-link-wrap",
@@ -21,6 +22,7 @@ export function AttachmentLink({
   href: string;
   children: ReactNode;
   fileName?: string;
+  messageId?: string;
   forceDownload?: boolean;
   className?: string;
   wrapperClassName?: string;
@@ -82,6 +84,7 @@ export function AttachmentLink({
               fileName: inferredName,
               contentType: null,
               conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+              ...(messageId ? { messageId } : {}),
             });
             return;
           }

@@ -147,6 +147,7 @@ function snapshotEqualsPersisted(
     existing.draft === incoming.draft &&
     existing.slashDismissed === Boolean(incoming.slashDismissed) &&
     existing.replyTo?.message_id === incoming.replyTo?.message_id &&
+    (existing.replyTo?.quoted_text ?? "") === (incoming.replyTo?.quoted_text ?? "") &&
     JSON.stringify(existing.draftMentions) === JSON.stringify(incoming.draftMentions ?? []) &&
     JSON.stringify(existing.draftTaskLinks ?? []) === JSON.stringify(incoming.draftTaskLinks ?? []) &&
     JSON.stringify(existing.pending) === JSON.stringify(incoming.pending ?? [])
@@ -474,7 +475,9 @@ export function editComposerDraft(store: DraftStore, id: string, patch: Partial<
   const current = store.get(id) ?? EMPTY_COMPOSER_SNAPSHOT;
   const next = { ...current, ...patch };
   const uploads = current.uploads ?? [];
-  const changed = current.draft !== next.draft || current.replyTo?.message_id !== next.replyTo?.message_id
+  const changed = current.draft !== next.draft
+    || current.replyTo?.message_id !== next.replyTo?.message_id
+    || (current.replyTo?.quoted_text ?? "") !== (next.replyTo?.quoted_text ?? "")
     || (patch.draftMentions && JSON.stringify(current.draftMentions) !== JSON.stringify(next.draftMentions))
     || (patch.draftTaskLinks && JSON.stringify(current.draftTaskLinks ?? []) !== JSON.stringify(next.draftTaskLinks ?? []))
     || (patch.pending && JSON.stringify(current.pending) !== JSON.stringify(next.pending))

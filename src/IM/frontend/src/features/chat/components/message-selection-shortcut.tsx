@@ -1,0 +1,213 @@
+import { Copy, Quote } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
+
+import { useTranslation } from "../../../i18n";
+import type { Message } from "../chat-types";
+import { canReplyMessage } from "./message-actions";
+import {
+  computeSelectionPillPosition,
+  isDesktopSelectionPillEligible,
+  resolveSingleMessageSelection,
+  type SelectionPillPosition,
+} from "./message-selection-utils";
+
+interface ActiveSelectionState {
+  message: Message;
+  text: string;
+  signature: string;
+  position: SelectionPillPosition;
+}
+
+const ESTIMATED_PILL_WIDTH = 148;
+const ESTIMATED_PILL_HEIGHT = 34;
+
+/**
+ * Non-modal floating `Copy | Quote` shortcut anchored to a single-message text selection.
+ *
+ * Strictly desktop fine-pointer (`>= 768px`), preserves native `Cmd/Ctrl+C` and right-click
+ * context menu, and routes Quote exclusively into the current pane's composer (Plan A).
+ */
+export function MessageSelectionShortcut({
+  surface,
+  containerRef,
+  messagesById,
+  canQuote,
+  onQuote,
+  onCopy,
+}: {
+  surface: "chat" | "thread";
+  containerRef: RefObject<HTMLElement | null>;
+  messagesById: ReadonlyMap<string, Message>;
+  canQuote: boolean;
+  onQuote(message: Message, quotedText: string): void;
+  onCopy(text: string): void;
+}) {
+  const { t } = useTranslation();
+  const [active, setActive] = useState<ActiveSelectionState | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissedSignatureRef = useRef<string | null>(null);
+  const messagesRef = useRef(messagesById);
+  messagesRef.current = messagesById;
+
+  const clearTimer = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
+
+  const evaluateSelection = useCallback(() => {
+    if (!isDesktopSelectionPillEligible()) {
+      setActive(null);
+      return;
+    }
+    const selection = window.getSelection();
+    const resolved = resolveSingleMessageSelection(selection, containerRef.current);
+    if (!resolved) {
+      dismissedSignatureRef.current = null;
+      setActive(null);
+      return;
+    }
+    const message = messagesRef.current.get(resolved.messageId);
+    if (!message) {
+      setActive(null);
+      return;
+    }
+    const signature = `${resolved.messageId}::${resolved.text}`;
+    if (dismissedSignatureRef.current === signature) {
+      return;
+    }
+    const pillWidth = pillRef.current?.offsetWidth || ESTIMATED_PILL_WIDTH;
+    const pillHeight = pillRef.current?.offsetHeight || ESTIMATED_PILL_HEIGHT;
+    const position = computeSelectionPillPosition(resolved.rect, pillWidth, pillHeight, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    setActive({ message, text: resolved.text, signature, position });
+  }, [containerRef]);
+
+  const scheduleEvaluation = useCallback((immediate = false) => {
+    clearTimer();
+    if (immediate) {
+      evaluateSelection();
+      return;
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      evaluateSelection();
+    }, 80);
+  }, [clearTimer, evaluateSelection]);
+
+  const dismissCurrent = useCallback((rememberSignature = true) => {
+    clearTimer();
+    setActive((current) => {
+      if (rememberSignature && current) {
+        dismissedSignatureRef.current = current.signature;
+      }
+      return null;
+    });
+  }, [clearTimer]);
+
+  useEffect(() => {
+    const onSelectionChange = () => scheduleEvaluation(false);
+    const onMouseUp = (event: MouseEvent) => {
+      if (pillRef.current?.contains(event.target as Node)) return;
+      scheduleEvaluation(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") return;
+      scheduleEvaluation(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") dismissCurrent(true);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (pillRef.current?.contains(event.target as Node)) return;
+      // Clear pill when starting a new click/drag anywhere outside the pill.
+      setActive(null);
+    };
+    const onScrollOrResize = () => {
+      dismissCurrent(false);
+    };
+
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("keyup", onKeyUp);
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    window.addEventListener("resize", onScrollOrResize);
+    return () => {
+      clearTimer();
+      document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("keyup", onKeyUp);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+      window.removeEventListener("resize", onScrollOrResize);
+    };
+  }, [clearTimer, dismissCurrent, scheduleEvaluation]);
+
+  if (!active || typeof document === "undefined") return null;
+
+  const quoteAllowed = canQuote && canReplyMessage(active.message);
+
+  function handleCopy() {
+    if (!active) return;
+    const selectedText = active.text;
+    dismissCurrent(true);
+    onCopy(selectedText);
+  }
+
+  function handleQuote() {
+    if (!active || !quoteAllowed) return;
+    const { message, text } = active;
+    dismissCurrent(true);
+    window.getSelection()?.removeAllRanges();
+    onQuote(message, text);
+  }
+
+  return createPortal(
+    <div
+      ref={pillRef}
+      className={`chat-selection-pill chat-selection-pill--${active.position.placement}`}
+      style={{ left: `${active.position.left}px`, top: `${active.position.top}px` }}
+      role="toolbar"
+      aria-label={t("chat.selectionQuote.toolbarLabel", "选中文字操作")}
+      data-testid={`selection-quote-pill-${surface}`}
+      data-selection-ignore="true"
+      onMouseDown={(event) => {
+        // Prevent collapsing the user's text selection before click fires.
+        event.preventDefault();
+      }}
+    >
+      <button
+        type="button"
+        className="chat-selection-pill-btn"
+        data-testid={`selection-pill-copy-${surface}`}
+        onClick={handleCopy}
+      >
+        <Copy size={13} strokeWidth={1.9} aria-hidden="true" />
+        <span>{t("chat.selectionQuote.copy", "复制")}</span>
+      </button>
+      {quoteAllowed && (
+        <>
+          <span className="chat-selection-pill-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="chat-selection-pill-btn chat-selection-pill-btn--primary"
+            data-testid={`selection-pill-quote-${surface}`}
+            onClick={handleQuote}
+          >
+            <Quote size={13} strokeWidth={1.9} aria-hidden="true" />
+            <span>{t("chat.selectionQuote.quote", "引用")}</span>
+          </button>
+        </>
+      )}
+    </div>,
+    document.body,
+  );
+}

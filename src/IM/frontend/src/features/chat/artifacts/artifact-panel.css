@@ -1506,3 +1506,306 @@
   color: var(--im-text-muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* ─── Attachment Anchored Annotations (feat-1011) ─────────────────────────── */
+.artifact-html-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+.artifact-html-stage--hidden {
+  display: none;
+}
+
+.artifact-html-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  pointer-events: none;
+}
+.artifact-html-overlay--selecting {
+  pointer-events: auto;
+  cursor: crosshair;
+  background: rgb(91 74 138 / 0.05);
+}
+.artifact-html-overlay-hint {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--im-accent) 32%, var(--im-border));
+  background: rgb(255 255 255 / 0.94);
+  color: var(--im-text);
+  font-size: 12px;
+  box-shadow: 0 4px 14px rgb(34 25 56 / 0.14);
+  white-space: nowrap;
+}
+.artifact-html-overlay-cancel {
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 7px;
+  background: var(--im-hover);
+  color: var(--im-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.artifact-html-overlay-dragbox {
+  position: absolute;
+  border: 2px dashed var(--im-accent);
+  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
+  border-radius: 4px;
+  pointer-events: none;
+}
+.artifact-html-overlay-highlight {
+  position: absolute;
+  border: 2px solid var(--im-accent);
+  background: color-mix(in srgb, var(--im-accent) 16%, transparent);
+  border-radius: 6px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--im-accent) 18%, transparent);
+  pointer-events: none;
+  animation: artifact-anchor-pulse 1.6s ease-out;
+}
+
+.artifact-anchor-gutter-clickable {
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.artifact-anchor-gutter-clickable:hover {
+  background: color-mix(in srgb, var(--im-accent) 12%, transparent);
+  color: var(--im-accent);
+}
+
+.artifact-anchor--flash {
+  animation: artifact-anchor-flash 1.85s ease-out;
+}
+@keyframes artifact-anchor-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--im-accent) 24%, transparent);
+    outline: 2px solid color-mix(in srgb, var(--im-accent) 60%, transparent);
+  }
+  70% {
+    background-color: color-mix(in srgb, var(--im-accent) 12%, transparent);
+    outline: 2px solid color-mix(in srgb, var(--im-accent) 24%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    outline-color: transparent;
+  }
+}
+@keyframes artifact-anchor-pulse {
+  0% { transform: scale(1.02); opacity: 0.9; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.artifact-annotations-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  max-height: 44%;
+  border-top: 1px solid var(--im-border);
+  background: var(--im-surface, #ffffff);
+}
+.artifact-annotations-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--im-border);
+  background: var(--im-bg-subtle, #f7f5f2);
+}
+.artifact-annotations-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--im-text);
+}
+.artifact-annotations-thread-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border: 1px solid var(--im-border);
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--im-accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.artifact-annotations-thread-link:hover {
+  background: var(--im-hover);
+}
+
+.artifact-annotations-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--im-border);
+  background: color-mix(in srgb, var(--im-accent) 4%, #ffffff);
+}
+.artifact-annotations-draft-anchor {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.artifact-annotation-draft-quote {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+}
+.artifact-annotations-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+}
+.artifact-annotations-clear-btn:hover {
+  background: var(--im-hover);
+  color: var(--im-text);
+}
+.artifact-annotations-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.artifact-annotations-textarea {
+  flex: 1 1 auto;
+  min-height: 44px;
+  max-height: 110px;
+  padding: 7px 9px;
+  border: 1px solid var(--im-border);
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--im-text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.artifact-annotations-textarea:focus {
+  outline: 2px solid color-mix(in srgb, var(--im-accent) 35%, transparent);
+  border-color: var(--im-accent);
+}
+.artifact-annotations-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--im-accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.artifact-annotations-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.artifact-annotations-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: #b42318;
+}
+
+.artifact-annotations-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.artifact-annotations-empty {
+  margin: 4px 2px;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--im-text-muted);
+}
+.artifact-annotation-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--im-border);
+  border-radius: 9px;
+  background: #ffffff;
+  color: var(--im-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 110ms ease, background-color 110ms ease;
+}
+.artifact-annotation-item:hover {
+  border-color: color-mix(in srgb, var(--im-accent) 45%, var(--im-border));
+  background: color-mix(in srgb, var(--im-accent) 4%, #ffffff);
+}
+.artifact-annotation-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.artifact-annotation-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--im-accent) 12%, transparent);
+  color: var(--im-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.artifact-annotation-author {
+  font-size: 11px;
+  color: var(--im-text-muted);
+}
+.artifact-annotation-quote {
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+  border-left: 2px solid color-mix(in srgb, var(--im-accent) 35%, var(--im-border));
+  padding-left: 6px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.artifact-annotation-body {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--im-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

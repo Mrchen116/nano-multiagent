@@ -8,7 +8,17 @@ import { getDesktopImOrigin } from "../../../desktop/desktop-context";
 import { remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import { classifyChatLink } from "../components/message-content-policy";
+import { slugifyMarkdownHeading } from "./attachment-annotations";
 import { highlightCodeLine } from "./code-highlight";
+
+function plainNodeText(node: React.ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainNodeText).join("");
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) {
+    return plainNodeText(node.props.children);
+  }
+  return "";
+}
 
 interface MathSegment {
   kind: "md" | "display-math";
@@ -169,9 +179,34 @@ export function MarkdownArtifactView({
   onInAppNavigate?(): void;
 }) {
   const segments = useMemo(() => splitDisplayMath(text), [text]);
+  const headingSlugCounts = new Map<string, number>();
 
-  const components = useMemo<Components>(
-    () => ({
+  function makeHeadingProps(children: React.ReactNode) {
+    const title = plainNodeText(children).trim();
+    const base = slugifyMarkdownHeading(title);
+    const seen = headingSlugCounts.get(base) ?? 0;
+    headingSlugCounts.set(base, seen + 1);
+    const id = seen === 0 ? base : `${base}-${seen + 1}`;
+    return {
+      id,
+      "data-anchor-heading-id": id,
+      "data-anchor-heading-title": title || id,
+    };
+  }
+
+  const components: Components = {
+      h1({ children, ...props }) {
+        return <h1 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h1>;
+      },
+      h2({ children, ...props }) {
+        return <h2 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h2>;
+      },
+      h3({ children, ...props }) {
+        return <h3 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h3>;
+      },
+      h4({ children, ...props }) {
+        return <h4 {...props} {...makeHeadingProps(children)}>{renderInlineMathChildren(children)}</h4>;
+      },
       a({ href, children, ...props }) {
         const disposition = classifyChatLink(href ?? "", window.location.href, getDesktopImOrigin());
         if (disposition === "unsupported") {
@@ -239,13 +274,11 @@ export function MarkdownArtifactView({
         }
         return <HighlightedMarkdownCode className={className}>{children}</HighlightedMarkdownCode>;
       },
-    }),
-    [onInAppNavigate],
-  );
+    };
 
   return (
     <div className="chat-file-preview-prose-scroll">
-      <article className="im-md chat-file-preview-prose artifact-md-prose">
+      <article className="im-md chat-file-preview-prose artifact-md-prose" data-anchor-md-root="true">
         {segments.map((seg, idx) =>
           seg.kind === "display-math" ? (
             (() => {

@@ -1,12 +1,16 @@
+import type { AttachmentAnnotationAnchor } from "@nano/product-contracts";
 import { mediaHttp } from "@nano/product-contracts/im-media-http";
 import {
   AlertCircle,
   Check,
+  Clock,
   Copy,
+  Crosshair,
   Download,
   ExternalLink,
   FolderOpen,
   Grid,
+  MessageSquarePlus,
   MessageSquareQuote,
   Paperclip,
   RefreshCw,
@@ -43,6 +47,7 @@ import {
 } from "../attachments/attachment-preview";
 import { HtmlPreviewFrame } from "../attachments/html-preview-frame";
 import { protectedResourceUrl } from "../components/message-image";
+import { useOptionalArtifactWorkspace } from "./artifact-context";
 import {
   AUDIO_PREVIEW_MAX_BYTES,
   EXCEL_PREVIEW_MAX_BYTES,
@@ -53,7 +58,17 @@ import {
   type ArtifactKind,
   type ArtifactTab,
 } from "./artifact-types";
+import {
+  captureCodeLineAnchor,
+  captureCsvRowAnchor,
+  captureMarkdownSectionAnchor,
+  flashAnchorElements,
+  formatMediaTimestamp,
+  isAnnotatableArtifactKind,
+} from "./attachment-annotations";
+import { AttachmentAnnotationsPanel } from "./attachment-annotations-panel";
 import { classifyDiffLine, highlightCodeLine } from "./code-highlight";
+import { HtmlRegionOverlay } from "./html-region-overlay";
 import { ImageArtifactView } from "./image-artifact-view";
 import { JsonTreeView } from "./json-tree-view";
 import { MarkdownArtifactView } from "./markdown-artifact-view";
@@ -258,8 +273,26 @@ export function ArtifactContentView({
   const [attachedNotice, setAttachedNotice] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const artifactWorkspace = useOptionalArtifactWorkspace();
+  const [annotationsOpen, setAnnotationsOpen] = useState(false);
+  const [annotationCount, setAnnotationCount] = useState(0);
+  const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
+  const [htmlSelectingRegion, setHtmlSelectingRegion] = useState(false);
+  const [highlightedHtmlRegion, setHighlightedHtmlRegion] = useState<
+    Extract<AttachmentAnnotationAnchor, { kind: "html-region" }> | null
+  >(null);
+  const [mediaCurrentSec, setMediaCurrentSec] = useState(0);
+  const [pendingLocalJump, setPendingLocalJump] = useState<{
+    anchor: AttachmentAnnotationAnchor;
+    nonce: number;
+  } | null>(null);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pendingMediaSeekRef = useRef<number | null>(null);
+  const htmlHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localJumpNonceRef = useRef(0);
   const cachedBlobRef = useRef<Blob | null>(null);
   const htmlSourceLoadedRef = useRef(false);
   const htmlSourceAbortRef = useRef<AbortController | null>(null);
@@ -306,6 +339,18 @@ export function ArtifactContentView({
     htmlSourceAbortRef.current = null;
     htmlSourceLoadedRef.current = false;
     setHtmlSourceState({ status: "idle" });
+    setAnnotationsOpen(false);
+    setAnnotationCount(0);
+    setDraftAnchor(null);
+    setHtmlSelectingRegion(false);
+    setHighlightedHtmlRegion(null);
+    setMediaCurrentSec(0);
+    setPendingLocalJump(null);
+    pendingMediaSeekRef.current = null;
+    if (htmlHighlightTimerRef.current) {
+      clearTimeout(htmlHighlightTimerRef.current);
+      htmlHighlightTimerRef.current = null;
+    }
   }, [tab.key, tab.artifactKind]);
 
   // Default to checkerboard backdrop when an extensionless local file resolves to SVG.
@@ -1089,6 +1134,216 @@ export function ArtifactContentView({
     }
   }, [tab.source, onAttachFileToChat]);
 
+  const annotationTarget = useMemo(() => {
+    if (!artifactWorkspace?.conversationSupportsAnnotations) return null;
+    if (tab.source.kind !== "im_attachment" || !tab.source.messageId) return null;
+    if (!isAnnotatableArtifactKind(effectiveKind, viewMode)) return null;
+    return {
+      conversationId: tab.source.conversationId,
+      messageId: tab.source.messageId,
+      attachmentUrl: tab.source.href,
+    };
+  }, [artifactWorkspace?.conversationSupportsAnnotations, tab.source, effectiveKind, viewMode]);
+
+  const openDraftAnchor = useCallback((anchor: AttachmentAnnotationAnchor) => {
+    setDraftAnchor(anchor);
+    setAnnotationsOpen(true);
+    setHtmlSelectingRegion(false);
+    setActionError(null);
+  }, []);
+
+  const handleAnnotateSelection = useCallback(() => {
+    if (!canWrite || !annotationTarget) return;
+    const sel = window.getSelection();
+    let captured: AttachmentAnnotationAnchor | null = null;
+    if (effectiveKind === "csv" && viewMode === "rich") {
+      captured = captureCsvRowAnchor(bodyRef.current, sel);
+    } else if (effectiveKind === "markdown" && viewMode === "rich") {
+      captured = captureMarkdownSectionAnchor(bodyRef.current, sel, effectiveFileName);
+    } else {
+      captured = captureCodeLineAnchor(bodyRef.current, sel);
+    }
+    if (captured) {
+      sel?.removeAllRanges();
+      openDraftAnchor(captured);
+      return;
+    }
+    setActionError(
+      effectiveKind === "csv" && viewMode === "rich"
+        ? zh
+          ? "请先在表格中选中行，或直接点击左侧行号添加批注。"
+          : "Select table cells or click a row number to annotate."
+        : effectiveKind === "markdown" && viewMode === "rich"
+          ? zh
+            ? "请先在文档中划选一段文字，再点击批注。"
+            : "Select a passage in the Markdown document to annotate."
+          : zh
+            ? "请先选中代码行，或直接点击左侧行号添加批注。"
+            : "Select code lines or click a line number to annotate.",
+    );
+  }, [canWrite, annotationTarget, effectiveKind, viewMode, effectiveFileName, openDraftAnchor, zh]);
+
+  const handleAnnotateMediaTimestamp = useCallback(() => {
+    if (!canWrite || !annotationTarget) return;
+    const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
+    mediaEl?.pause();
+    const sec = Math.max(0, Math.round((mediaEl?.currentTime ?? mediaCurrentSec) * 10) / 10);
+    setMediaCurrentSec(sec);
+    openDraftAnchor({ kind: "media-timestamp", time_sec: sec });
+  }, [canWrite, annotationTarget, state.status, mediaCurrentSec, openDraftAnchor]);
+
+  const executeAnchorJump = useCallback(
+    (anchor: AttachmentAnnotationAnchor) => {
+      if (anchor.kind === "lines") {
+        if ((effectiveKind === "html" || effectiveKind === "svg" || effectiveKind === "markdown" || effectiveKind === "csv" || effectiveKind === "json") && viewMode !== "raw") {
+          setViewMode("raw");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        const root = bodyRef.current;
+        if (!root) return;
+        const rows: HTMLElement[] = [];
+        for (let line = anchor.start; line <= anchor.end; line += 1) {
+          const row = root.querySelector<HTMLElement>(`tr[data-anchor-line="${line}"]`);
+          if (row) rows.push(row);
+        }
+        flashAnchorElements(rows);
+        return;
+      }
+      if (anchor.kind === "csv-rows") {
+        if (viewMode !== "rich" || csvFilter.trim()) {
+          if (viewMode !== "rich") setViewMode("rich");
+          if (csvFilter.trim()) setCsvFilter("");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        const root = bodyRef.current;
+        if (!root) return;
+        const rows: HTMLElement[] = [];
+        for (let rowNum = anchor.start; rowNum <= anchor.end; rowNum += 1) {
+          const row = root.querySelector<HTMLElement>(`tr[data-anchor-row="${rowNum}"]`);
+          if (row) rows.push(row);
+        }
+        flashAnchorElements(rows);
+        return;
+      }
+      if (anchor.kind === "md-section") {
+        if (viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        const root = bodyRef.current;
+        if (!root) return;
+        const headings = Array.from(root.querySelectorAll<HTMLElement>("[data-anchor-heading-id]"));
+        const target =
+          headings.find(h => h.dataset.anchorHeadingId === anchor.heading_id) ??
+          headings.find(h => h.dataset.anchorHeadingTitle === anchor.heading_title) ??
+          root.querySelector<HTMLElement>('[data-anchor-md-root="true"]');
+        if (target) flashAnchorElements([target]);
+        return;
+      }
+      if (anchor.kind === "html-region") {
+        if (viewMode !== "rich") {
+          setViewMode("rich");
+          localJumpNonceRef.current += 1;
+          setPendingLocalJump({ anchor, nonce: localJumpNonceRef.current });
+          return;
+        }
+        setHtmlSelectingRegion(false);
+        setHighlightedHtmlRegion(anchor);
+        if (htmlHighlightTimerRef.current) clearTimeout(htmlHighlightTimerRef.current);
+        htmlHighlightTimerRef.current = setTimeout(() => {
+          setHighlightedHtmlRegion(null);
+          htmlHighlightTimerRef.current = null;
+        }, 3500);
+        return;
+      }
+      if (anchor.kind === "media-timestamp") {
+        const mediaEl = state.status === "video" ? videoRef.current : audioRef.current;
+        pendingMediaSeekRef.current = anchor.time_sec;
+        if (mediaEl) {
+          try {
+            if (mediaEl.readyState >= 1) {
+              mediaEl.currentTime = anchor.time_sec;
+              pendingMediaSeekRef.current = null;
+            }
+          } catch {
+            // Will apply on loadedmetadata.
+          }
+          flashAnchorElements([mediaEl]);
+        }
+        setMediaCurrentSec(anchor.time_sec);
+      }
+    },
+    [effectiveKind, viewMode, csvFilter, state.status],
+  );
+
+  // Execute deferred local jump after viewMode/filter switch settles.
+  useEffect(() => {
+    if (!pendingLocalJump || state.status === "loading") return;
+    const { anchor } = pendingLocalJump;
+    if (anchor.kind === "lines" && state.status === "html_url" && (htmlSourceState.status === "idle" || htmlSourceState.status === "loading")) {
+      return;
+    }
+    setPendingLocalJump(null);
+    requestAnimationFrame(() => executeAnchorJump(anchor));
+  }, [pendingLocalJump, state.status, htmlSourceState.status, executeAnchorJump]);
+
+  // Execute cross-pane jump triggered from Thread `re:` annotation badge.
+  useEffect(() => {
+    const jump = artifactWorkspace?.pendingJump;
+    if (!jump || jump.tabKey !== tab.key || state.status === "loading") return;
+    artifactWorkspace.clearPendingJump();
+    setAnnotationsOpen(true);
+    requestAnimationFrame(() => executeAnchorJump(jump.anchor));
+  }, [artifactWorkspace, tab.key, state.status, executeAnchorJump]);
+
+  const markdownHeadingOrder = useMemo(() => {
+    if (effectiveKind !== "markdown" || state.status !== "text") return undefined;
+    const map = new Map<string, number>();
+    const counts = new Map<string, number>();
+    let idx = 0;
+    for (const line of state.text.split(/\r?\n/)) {
+      const m = /^#{1,4}\s+(.+?)\s*#*$/.exec(line.trim());
+      if (!m) continue;
+      const base = m[1]!
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]+/gu, "")
+        .replace(/\s+/g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^-|-$/g, "") || "section";
+      const seen = counts.get(base) ?? 0;
+      counts.set(base, seen + 1);
+      map.set(seen === 0 ? base : `${base}-${seen + 1}`, idx++);
+    }
+    return map;
+  }, [effectiveKind, state]);
+
+  const showSelectionAnnotateBtn = Boolean(
+    canWrite &&
+      annotationTarget &&
+      state.status !== "loading" &&
+      ((effectiveKind === "markdown" && viewMode === "rich" && state.status === "text") ||
+        (effectiveKind === "csv" && viewMode === "rich" && state.status === "text") ||
+        isCodeViewActive ||
+        (effectiveKind === "diff" && state.status === "text")),
+  );
+  const showHtmlRegionAnnotateBtn = Boolean(
+    canWrite &&
+      annotationTarget &&
+      effectiveKind === "html" &&
+      viewMode === "rich" &&
+      (state.status === "html_url" || state.status === "html_srcdoc"),
+  );
+  const showMediaAnnotateBtn = Boolean(
+    canWrite && annotationTarget && (state.status === "audio" || state.status === "video"),
+  );
+
   const richModeLabel =
     effectiveKind === "csv"
       ? zh
@@ -1231,6 +1486,64 @@ export function ArtifactContentView({
                 <Grid size={14} strokeWidth={1.85} />
               </button>
             </div>
+          )}
+
+          {showSelectionAnnotateBtn && (
+            <button
+              type="button"
+              className="artifact-action-btn"
+              data-testid="artifact-annotate-selection-btn"
+              onMouseDown={e => e.preventDefault()}
+              onClick={handleAnnotateSelection}
+              title={zh ? "为当前选中内容添加批注" : "Annotate current selection"}
+            >
+              <MessageSquarePlus size={14} strokeWidth={1.85} />
+              <span>{zh ? "批注" : "Annotate"}</span>
+            </button>
+          )}
+
+          {showHtmlRegionAnnotateBtn && (
+            <button
+              type="button"
+              className={`artifact-action-btn${htmlSelectingRegion ? " artifact-action-btn--accent" : ""}`}
+              data-testid="artifact-html-annotate-btn"
+              onClick={() => setHtmlSelectingRegion(prev => !prev)}
+              aria-pressed={htmlSelectingRegion}
+              title={zh ? "在页面上框选区域进行批注" : "Select a region on the page to annotate"}
+            >
+              <Crosshair size={14} strokeWidth={1.85} />
+              <span>{htmlSelectingRegion ? (zh ? "取消框选" : "Cancel") : (zh ? "框选批注" : "Annotate region")}</span>
+            </button>
+          )}
+
+          {showMediaAnnotateBtn && (
+            <button
+              type="button"
+              className="artifact-action-btn"
+              data-testid="artifact-media-annotate-btn"
+              onClick={handleAnnotateMediaTimestamp}
+              title={zh ? "在当前播放时间点添加批注" : "Annotate current playback timestamp"}
+            >
+              <Clock size={14} strokeWidth={1.85} />
+              <span>
+                {zh ? `批注 @ ${formatMediaTimestamp(mediaCurrentSec)}` : `Annotate @ ${formatMediaTimestamp(mediaCurrentSec)}`}
+              </span>
+            </button>
+          )}
+
+          {annotationTarget && (
+            <button
+              type="button"
+              className={`artifact-action-btn${annotationsOpen ? " artifact-action-btn--accent" : ""}`}
+              data-testid="artifact-annotations-toggle"
+              aria-expanded={annotationsOpen}
+              onClick={() => setAnnotationsOpen(prev => !prev)}
+              title={zh ? "查看或管理此附件的批注" : "View annotations for this attachment"}
+            >
+              <span>
+                {zh ? `批注 (${annotationCount})` : `Annotations (${annotationCount})`}
+              </span>
+            </button>
           )}
 
           {canWrite && (
@@ -1521,13 +1834,24 @@ export function ArtifactContentView({
           </div>
         ) : state.status === "html_url" || state.status === "html_srcdoc" ? (
           <>
-            <HtmlPreviewFrame
-              previewUrl={state.status === "html_url" ? state.previewUrl : undefined}
-              srcDocHtml={state.status === "html_srcdoc" ? state.html : undefined}
-              fileName={effectiveFileName}
-              active={viewMode === "rich"}
-              zh={zh}
-            />
+            <div className={`artifact-html-stage${viewMode === "rich" ? "" : " artifact-html-stage--hidden"}`}>
+              <HtmlPreviewFrame
+                previewUrl={state.status === "html_url" ? state.previewUrl : undefined}
+                srcDocHtml={state.status === "html_srcdoc" ? state.html : undefined}
+                fileName={effectiveFileName}
+                active={viewMode === "rich"}
+                zh={zh}
+              />
+              {viewMode === "rich" && annotationTarget && (
+                <HtmlRegionOverlay
+                  selecting={htmlSelectingRegion}
+                  highlightedRegion={highlightedHtmlRegion}
+                  zh={zh}
+                  onCancelSelect={() => setHtmlSelectingRegion(false)}
+                  onRegionSelected={anchor => openDraftAnchor(anchor)}
+                />
+              )}
+            </div>
             {viewMode === "raw" && (
               state.status === "html_url" && (htmlSourceState.status === "loading" || htmlSourceState.status === "idle") ? (
                 <div className="chat-file-preview-state" role="status">
@@ -1554,6 +1878,17 @@ export function ArtifactContentView({
                   fileName={effectiveFileName}
                   wordWrap={wordWrap}
                   matchedLines={findMatches}
+                  onSelectLine={
+                    canWrite && annotationTarget
+                      ? (lineNum, lineText) =>
+                          openDraftAnchor({
+                            kind: "lines",
+                            start: lineNum,
+                            end: lineNum,
+                            ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                          })
+                      : undefined
+                  }
                 />
               )
             )}
@@ -1575,6 +1910,17 @@ export function ArtifactContentView({
               fileName={effectiveFileName}
               wordWrap={wordWrap}
               matchedLines={findMatches}
+              onSelectLine={
+                canWrite && annotationTarget
+                  ? (lineNum, lineText) =>
+                      openDraftAnchor({
+                        kind: "lines",
+                        start: lineNum,
+                        end: lineNum,
+                        ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                      })
+                  : undefined
+              }
             />
           )
         ) : state.status === "image" ? (
@@ -1613,17 +1959,40 @@ export function ArtifactContentView({
             <div className="artifact-audio-card">
               <FileTypeBadge fileName={effectiveFileName} contentType={effectiveContentType} />
               <div className="artifact-audio-name">{effectiveFileName}</div>
-              <audio controls src={state.blobUrl} className="artifact-audio-player" aria-label={effectiveFileName} />
+              <audio
+                ref={audioRef}
+                controls
+                src={state.blobUrl}
+                className="artifact-audio-player"
+                aria-label={effectiveFileName}
+                onLoadedMetadata={e => {
+                  if (pendingMediaSeekRef.current !== null) {
+                    e.currentTarget.currentTime = pendingMediaSeekRef.current;
+                    pendingMediaSeekRef.current = null;
+                  }
+                }}
+                onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
+                onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
+              />
             </div>
           </div>
         ) : state.status === "video" ? (
           <div className="artifact-media-stage artifact-media-stage--video">
             <video
+              ref={videoRef}
               controls
               playsInline
               src={state.srcUrl}
               className="artifact-video-player"
               aria-label={effectiveFileName}
+              onLoadedMetadata={e => {
+                if (pendingMediaSeekRef.current !== null) {
+                  e.currentTarget.currentTime = pendingMediaSeekRef.current;
+                  pendingMediaSeekRef.current = null;
+                }
+              }}
+              onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
+              onSeeked={e => setMediaCurrentSec(e.currentTarget.currentTime)}
             />
           </div>
         ) : state.status === "text" && effectiveKind === "markdown" && viewMode === "rich" ? (
@@ -1631,7 +2000,22 @@ export function ArtifactContentView({
         ) : state.status === "text" && effectiveKind === "json" && viewMode === "rich" ? (
           <JsonTreeView text={state.text} zh={zh} />
         ) : state.status === "text" && effectiveKind === "diff" && viewMode === "rich" ? (
-          <DiffLinesTable lines={lines} fileName={effectiveFileName} wordWrap={wordWrap} />
+          <DiffLinesTable
+            lines={lines}
+            fileName={effectiveFileName}
+            wordWrap={wordWrap}
+            onSelectLine={
+              canWrite && annotationTarget
+                ? (lineNum, lineText) =>
+                    openDraftAnchor({
+                      kind: "lines",
+                      start: lineNum,
+                      end: lineNum,
+                      ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                    })
+                : undefined
+            }
+          />
         ) : state.status === "text" && effectiveKind === "csv" && viewMode === "rich" && parsedCsv && parsedCsv.headers.length > 0 ? (
           <div className="chat-file-preview-table-wrap">
             <table className="chat-file-preview-table">
@@ -1645,8 +2029,26 @@ export function ArtifactContentView({
               </thead>
               <tbody>
                 {filteredCsvRows.map(row => (
-                  <tr key={row.rowNum}>
-                    <td className="chat-file-preview-table-rownum">{row.rowNum}</td>
+                  <tr key={row.rowNum} data-anchor-row={row.rowNum}>
+                    <td
+                      className={`chat-file-preview-table-rownum${canWrite && annotationTarget ? " artifact-anchor-gutter-clickable" : ""}`}
+                      onClick={
+                        canWrite && annotationTarget
+                          ? () =>
+                              openDraftAnchor({
+                                kind: "csv-rows",
+                                start: row.rowNum,
+                                end: row.rowNum,
+                                ...(row.cells.join(" | ").trim()
+                                  ? { quote: row.cells.join(" | ").trim().slice(0, 200) }
+                                  : {}),
+                              })
+                          : undefined
+                      }
+                      title={canWrite && annotationTarget ? (zh ? `点击批注第 ${row.rowNum} 行` : `Annotate row ${row.rowNum}`) : undefined}
+                    >
+                      {row.rowNum}
+                    </td>
                     {row.cells.map((cell, colIdx) => (
                       <td key={colIdx}>{cell}</td>
                     ))}
@@ -1669,9 +2071,36 @@ export function ArtifactContentView({
             fileName={effectiveFileName}
             wordWrap={wordWrap}
             matchedLines={findMatches}
+            onSelectLine={
+              canWrite && annotationTarget
+                ? (lineNum, lineText) =>
+                    openDraftAnchor({
+                      kind: "lines",
+                      start: lineNum,
+                      end: lineNum,
+                      ...(lineText.trim() ? { quote: lineText.trim().slice(0, 200) } : {}),
+                    })
+                : undefined
+            }
           />
         )}
       </div>
+      {annotationTarget && (
+        <AttachmentAnnotationsPanel
+          conversationId={annotationTarget.conversationId}
+          messageId={annotationTarget.messageId}
+          attachmentUrl={annotationTarget.attachmentUrl}
+          canWrite={canWrite}
+          zh={zh}
+          expanded={annotationsOpen}
+          draftAnchor={draftAnchor}
+          headingOrder={markdownHeadingOrder}
+          onCountChange={setAnnotationCount}
+          onClearDraftAnchor={() => setDraftAnchor(null)}
+          onJumpToAnchor={executeAnchorJump}
+          onOpenHostThread={artifactWorkspace ? artifactWorkspace.openHostThread : undefined}
+        />
+      )}
     </div>
   );
 }
@@ -1682,12 +2111,14 @@ function CodeLinesTable({
   fileName,
   wordWrap,
   matchedLines,
+  onSelectLine,
 }: {
   lines: string[];
   lang: string;
   fileName: string;
   wordWrap: boolean;
   matchedLines: ReadonlySet<number>;
+  onSelectLine?(lineNum: number, lineText: string): void;
 }) {
   return (
     <div className="chat-file-preview-code-wrap">
@@ -1697,12 +2128,18 @@ function CodeLinesTable({
       >
         <tbody>
           {lines.map((line, idx) => {
+            const lineNum = idx + 1;
             const isMatch = matchedLines.has(idx);
             const tokens = highlightCodeLine(line, lang);
             return (
-              <tr key={idx} className={isMatch ? "artifact-code-row--match" : undefined}>
-                <td className="chat-file-preview-code-ln" aria-hidden="true">
-                  {idx + 1}
+              <tr key={idx} data-anchor-line={lineNum} className={isMatch ? "artifact-code-row--match" : undefined}>
+                <td
+                  className={`chat-file-preview-code-ln${onSelectLine ? " artifact-anchor-gutter-clickable" : ""}`}
+                  aria-hidden={!onSelectLine}
+                  onClick={onSelectLine ? () => onSelectLine(lineNum, line) : undefined}
+                  title={onSelectLine ? `L${lineNum}` : undefined}
+                >
+                  {lineNum}
                 </td>
                 <td className="chat-file-preview-code-line">
                   <code>
@@ -1730,10 +2167,12 @@ function DiffLinesTable({
   lines,
   fileName,
   wordWrap,
+  onSelectLine,
 }: {
   lines: string[];
   fileName: string;
   wordWrap: boolean;
+  onSelectLine?(lineNum: number, lineText: string): void;
 }) {
   return (
     <div className="chat-file-preview-code-wrap">
@@ -1743,11 +2182,17 @@ function DiffLinesTable({
       >
         <tbody>
           {lines.map((line, idx) => {
+            const lineNum = idx + 1;
             const kind = classifyDiffLine(line);
             return (
-              <tr key={idx} className={`artifact-diff-row artifact-diff-row--${kind}`}>
-                <td className="chat-file-preview-code-ln" aria-hidden="true">
-                  {idx + 1}
+              <tr key={idx} data-anchor-line={lineNum} className={`artifact-diff-row artifact-diff-row--${kind}`}>
+                <td
+                  className={`chat-file-preview-code-ln${onSelectLine ? " artifact-anchor-gutter-clickable" : ""}`}
+                  aria-hidden={!onSelectLine}
+                  onClick={onSelectLine ? () => onSelectLine(lineNum, line) : undefined}
+                  title={onSelectLine ? `L${lineNum}` : undefined}
+                >
+                  {lineNum}
                 </td>
                 <td className="chat-file-preview-code-line">
                   <code>{line || " "}</code>

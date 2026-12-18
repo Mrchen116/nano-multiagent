@@ -1,4 +1,4 @@
-import { Copy, Forward, GitFork, Link2, ListTree, MessagesSquare, Reply } from "lucide-react";
+import { Copy, Forward, GitFork, Link2, ListTree, MessagesSquare, Quote, Reply } from "lucide-react";
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject, type TouchEvent as ReactTouchEvent } from "react";
 import { Link } from "react-router-dom";
 
@@ -39,6 +39,7 @@ export function MessageActionList({
   workHref,
   onOpenWork,
   onReply,
+  onSelectTextQuote,
   onOpenThread,
   onCopy,
   onCopyLink,
@@ -57,6 +58,7 @@ export function MessageActionList({
   workHref?: string;
   onOpenWork?: () => void;
   onReply?: () => void;
+  onSelectTextQuote?: () => void;
   onOpenThread?: () => void;
   onCopy: () => void;
   onCopyLink?: () => void;
@@ -111,6 +113,19 @@ export function MessageActionList({
           title={t("chat.messagePane.reply", "回复")}
         >
           {surface === "toolbar" ? <Reply size={16} strokeWidth={1.8} aria-hidden="true" /> : t("chat.messagePane.reply", "回复")}
+        </button>
+      )}
+      {surface === "context-menu" && onSelectTextQuote && (
+        <button
+          type="button"
+          role={itemRole}
+          className="chat-message-action chat-message-action--select-quote"
+          data-testid={`${testIdPrefix}message-select-quote-${message.id}`}
+          onClick={onSelectTextQuote}
+          aria-label={t("chat.selectionQuote.menuAction", "划词引用")}
+          title={t("chat.selectionQuote.menuAction", "划词引用")}
+        >
+          {t("chat.selectionQuote.menuAction", "划词引用")}
         </button>
       )}
       {onOpenThread && !message.thread_root_message_id && (

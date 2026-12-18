@@ -8,6 +8,7 @@ import { openChatDatabase } from '../chat-local-db';
  * the background with the message, so a retry must resend exactly this payload. */
 export interface SendAttemptPayload {
   replyToMessageId?: string;
+  replyQuotedText?: string;
   threadRootMessageId?: string;
   text: string;
   attachments: Attachment[];
@@ -208,6 +209,7 @@ export async function prepareSendAttempt(
       const existing = !options?.key && draft.revision
         ? previous.find(item => item.retryable && item.draft.revision === draft.revision
           && item.replyToMessageId === payload.replyToMessageId
+          && (item.replyQuotedText ?? "") === (payload.replyQuotedText ?? "")
           && item.threadRootMessageId === payload.threadRootMessageId
           && item.text === payload.text
           && JSON.stringify(item.attachments) === JSON.stringify(payload.attachments))

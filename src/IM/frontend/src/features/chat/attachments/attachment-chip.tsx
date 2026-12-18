@@ -22,6 +22,8 @@ import type { Attachment } from "../chat-types";
 
 export interface AttachmentChipProps {
   attachment: Attachment;
+  /** Host IM message id, enabling attachment-anchored Thread annotations inside the Artifact Panel. */
+  messageId?: string;
   /** When provided, renders a remove (×) button — used in the composer.
    *  Omitted in MessageBubble where the chip is read-only. */
   onRemove?(): void;
@@ -101,7 +103,7 @@ export function FileTypeBadge({ fileName, contentType }: { fileName: string; con
   );
 }
 
-export function AttachmentChip({ attachment, onRemove, removeDisabled = false }: AttachmentChipProps) {
+export function AttachmentChip({ attachment, messageId, onRemove, removeDisabled = false }: AttachmentChipProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const artifactWorkspace = useOptionalArtifactWorkspace();
@@ -110,7 +112,7 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
   if (isRasterImageMime(attachment.content_type)) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--image">
-        <MessageImage src={attachment.url} alt={name} />
+        <MessageImage src={attachment.url} alt={name} messageId={messageId} />
         {onRemove && (
           <button
             type="button"
@@ -128,7 +130,7 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
   if (!onRemove && isVideoAttachment(name, attachment.content_type)) {
     return (
       <div className="chat-attachment-chip chat-attachment-chip--video">
-        <MessageVideo attachment={attachment} name={name} />
+        <MessageVideo attachment={attachment} name={name} messageId={messageId} />
       </div>
     );
   }
@@ -153,6 +155,7 @@ export function AttachmentChip({ attachment, onRemove, removeDisabled = false }:
                 fileName: name,
                 contentType: attachment.content_type ?? null,
                 conversationId: params?.conversation_id ?? artifactWorkspace.conversationId ?? "",
+                ...(messageId ? { messageId } : {}),
               });
             } else {
               setPreviewOpen(true);

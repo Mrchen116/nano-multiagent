@@ -5,7 +5,7 @@ import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
 import { randomUuid } from "../../../random-uuid";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, BellRing, PanelRight, X } from "lucide-react";
+import { ArrowLeft, Bell, BellRing, FileText, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
@@ -14,6 +14,7 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../../desktop/use-desktop-local-agents";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { extractConversationArtifacts } from "../artifacts/artifact-inventory";
+import { anchorQuoteText, formatAnchorBadgeLabel } from "../artifacts/attachment-annotations";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
@@ -55,6 +56,7 @@ import {
   useMessageActionTriggers,
   type MessageMenuRequestPayload,
 } from "./message-actions";
+import { MessageSelectionShortcut } from "./message-selection-shortcut";
 import {
   buildReplacedInteractiveIds,
   MessageDeliveryStatus,
@@ -112,9 +114,10 @@ interface ThreadColumnProps {
     bodyElement?: HTMLElement;
     codeElement?: HTMLElement;
   }): void;
+  onCopyPlainText?(text: string): void;
   onCopyLink?(message: Message): void;
   onForward?(message: Message): void;
-  onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message) => void }): void;
+  onMenuRequest?(payload: MessageMenuRequestPayload & { message: Message; onReply?: (message: Message, quotedText?: string) => void }): void;
   quickMentionFor?(message: Message): (() => void) | undefined;
   renderAvatar(message: Message): ReactNode;
   renderBody(
@@ -139,6 +142,7 @@ function ThreadMessageRow({
   avatar,
   receipt,
   quote,
+  annotationBadge,
   availableMessageIds,
   replacedIds,
   onReply,
@@ -158,6 +162,7 @@ function ThreadMessageRow({
   avatar: ReactNode;
   receipt: ReactNode;
   quote: ReactNode;
+  annotationBadge?: ReactNode;
   availableMessageIds: ReadonlySet<string>;
   replacedIds: ReadonlySet<string>;
   onReply?: () => void;
@@ -219,6 +224,7 @@ function ThreadMessageRow({
           {message.delegation && <span>{message.delegation.label}</span>}
       </>}>
         <div ref={cardRef} className="chat-bubble-card" {...cardProps}>
+          {annotationBadge}
           {quote}
           {renderBody({
             bodyRef,
@@ -287,6 +293,7 @@ export function ThreadColumn({
   onPickerOpenChange,
   workHrefFor,
   onCopyRequest,
+  onCopyPlainText,
   onCopyLink,
   onForward,
   onMenuRequest,
@@ -817,13 +824,15 @@ export function ThreadColumn({
   useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
 
   const replyToThreadMessage = useCallback(
-    (message: Message) => {
+    (message: Message, quotedText?: string) => {
       if (!canWrite || !canReplyMessage(message)) return;
+      const trimmedQuote = quotedText?.trim();
       save({
         replyTo: {
           message_id: message.id,
           sender: message.sender,
           content: message.content,
+          ...(trimmedQuote ? { quoted_text: trimmedQuote } : {}),
           attachments: message.attachments,
         },
       });
@@ -831,6 +840,15 @@ export function ThreadColumn({
     },
     [canWrite, inputRef, save],
   );
+
+  const threadMessagesById = useMemo(() => {
+    const map = new Map<string, Message>();
+    if (data?.root) map.set(data.root.id, data.root);
+    for (const item of data?.items ?? []) {
+      map.set(item.message.id, item.message);
+    }
+    return map;
+  }, [data]);
 
   function bubble(message: Message) {
     const renderKey = visualMessageKey(optimisticOwner, message);
@@ -847,10 +865,46 @@ export function ThreadColumn({
         </div>
       );
     }
+    const ann = message.attachment_annotation;
+    const annAnchor = ann?.anchor;
+    const annQuote = annAnchor ? anchorQuoteText(annAnchor) : undefined;
+    const annotationBadge = ann && annAnchor ? (
+      <button
+        type="button"
+        className="chat-thread-annotation-badge"
+        data-testid={`thread-annotation-badge-${message.id}`}
+        data-quote-reply-preview="true"
+        onClick={() => {
+          artifactWorkspace?.openAttachmentAtAnchor(
+            {
+              kind: "im_attachment",
+              href: ann.attachment_url,
+              fileName: ann.file_name,
+              contentType: ann.content_type ?? null,
+              conversationId: conversation.id,
+              messageId: ann.attachment_message_id,
+            },
+            annAnchor,
+          );
+        }}
+      >
+        <span className="chat-thread-annotation-badge-head">
+          <FileText size={12} strokeWidth={2} aria-hidden="true" />
+          <span>
+            re: {ann.file_name} · {formatAnchorBadgeLabel(annAnchor, i18n.language.startsWith("zh"))}
+          </span>
+        </span>
+        {annQuote && (
+          <span className="chat-thread-annotation-badge-quote">“{annQuote.slice(0, 120)}”</span>
+        )}
+      </button>
+    ) : null;
+
     const quote = message.reply_to ? (
       <button
         type="button"
         className="chat-message-quote"
+        data-quote-reply-preview="true"
         onClick={() => {
           const id = message.reply_to!.message_id;
           if (!locate(id)) {
@@ -876,6 +930,7 @@ export function ThreadColumn({
         avatar={renderAvatar(message)}
         receipt={renderReceipt?.(message)}
         quote={quote}
+        annotationBadge={annotationBadge}
         availableMessageIds={availableMessageIds}
         replacedIds={replacedIds}
         onReply={canWrite ? () => replyToThreadMessage(message) : undefined}
@@ -915,6 +970,7 @@ export function ThreadColumn({
             <button
               type="button"
               className="chat-message-quote"
+              data-quote-reply-preview="true"
               onClick={() => {
                 const id = projected.reply_to!.message_id;
                 if (!locate(id)) {
@@ -1107,6 +1163,20 @@ export function ThreadColumn({
             );
           })()}
         <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
+        <MessageSelectionShortcut
+          surface="thread"
+          containerRef={scrollerRef}
+          messagesById={threadMessagesById}
+          canQuote={canWrite}
+          onQuote={replyToThreadMessage}
+          onCopy={(text) => {
+            if (onCopyPlainText) {
+              onCopyPlainText(text);
+            } else {
+              void navigator.clipboard?.writeText?.(text).catch(() => {});
+            }
+          }}
+        />
       </AttachmentDropzone>
     </AvatarIdentities>
   );
