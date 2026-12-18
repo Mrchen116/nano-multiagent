@@ -661,7 +661,9 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())
@@ -1057,7 +1059,9 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
-        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_none_or(|v| v.is_boolean())))
         && obj.get("tool_approval_model").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("registered_models").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("name").is_some_and(|v| v.is_string())

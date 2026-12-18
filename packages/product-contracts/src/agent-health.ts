@@ -80,9 +80,22 @@ const UNAVAILABLE_TEXT_RE =
 const NETWORK_TEXT_RE =
   /econnrefused|etimedout|enotfound|econnreset|ehostunreach|fetch failed|socket hang up|timed?\s*out|network error|connection refused|连接超时|网络错误|无法连接/i;
 
+const SECRET_URL_CREDENTIALS_RE = /(https?:\/\/[^\s/'"`<>:]*:)[^\s/'"`<>]*@/gi;
 const SECRET_BEARER_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
 const SECRET_KEY_RE = /\b(?:sk-[A-Za-z0-9_-]{8,}|api[_-]?key\s*[:=]\s*[^\s,"'}{]+)/gi;
 const MAX_FAILURE_DETAIL_LENGTH = 240;
+
+/**
+ * Redact password segments inside `http://` or `https://` URL userinfo without altering non-credential `@` paths.
+ *
+ * Args:
+ *   text: Raw log line, error message, or diagnostic excerpt.
+ * Returns:
+ *   String with every HTTP(S) URL password replaced by `[redacted]`.
+ */
+export function redactUrlCredentials(text: string): string {
+  return text.replace(SECRET_URL_CREDENTIALS_RE, '$1[redacted]@');
+}
 
 /**
  * Strip credential-like tokens and bound length before persisting or returning owner diagnostic text.
@@ -94,7 +107,7 @@ const MAX_FAILURE_DETAIL_LENGTH = 240;
  */
 export function sanitizeFailureDetail(raw?: string | null): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const cleaned = raw
+  const cleaned = redactUrlCredentials(raw)
     .replace(SECRET_BEARER_RE, '[redacted-auth]')
     .replace(SECRET_KEY_RE, '[redacted-key]')
     .replace(/\s+/g, ' ')

@@ -1,32 +1,28 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
-import { validateDesktopProxyUrl, type DesktopLocalInspectResponse, type DesktopProxySettings } from '@nano/product-contracts/desktop-local';
+import type { DesktopLocalInspectResponse } from '@nano/product-contracts/desktop-local';
 import { DesktopApiError, inspectDesktopLocalNode, saveDesktopLocalNodeConfig } from '../../../desktop/desktop-api';
 import { isDesktopClient } from '../../../desktop/desktop-context';
+import {
+  buildProxyConfigPayload,
+  DesktopProxyFields,
+  isProxyDraftChanged,
+  localizeProxyErrorCode,
+  proxyDraftFromInspect,
+  sameInspectProxy,
+  type DesktopProxyFormDraft,
+} from '../../../desktop/desktop-proxy-fields';
 import { getCurrentLanguage } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
 import type { OnboardingNode } from '../../onboarding/onboarding-api';
 
-const text = (zh: string, en: string) => getCurrentLanguage() === 'zh' ? zh : en;
+const text = (zh: string, en: string) => (getCurrentLanguage() === 'zh' ? zh : en);
 
 function editableProxy(local: DesktopLocalInspectResponse, nodeId: string, owner: string) {
   return local.node_id === nodeId && local.owner_id === owner && local.desktop_managed &&
     local.ownership === 'managed_online' && local.running && local.environment &&
     local.worker_runtimes?.length && local.tool_approval_model !== undefined ? local.proxy : undefined;
-}
-
-function sameProxy(a: DesktopProxySettings, b: DesktopProxySettings) {
-  return a.enabled === b.enabled && a.url === b.url && a.no_proxy === b.no_proxy;
-}
-
-function safeAddress(value: string) {
-  try {
-    const url = new URL(validateDesktopProxyUrl(value));
-    return !url.username && !url.password && !url.search && !url.hash && url.pathname === '/';
-  } catch {
-    return false;
-  }
 }
 
 /** Edit only the selected managed node, without passing model credentials into the dialog. */
@@ -40,7 +36,7 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
   const owner = useAuthStore(s => s.user!.owner_id);
   const desktop = isDesktopClient();
   const setup = Boolean(container);
-  const addressId = useId();
+  const zh = getCurrentLanguage() === 'zh';
   const bypassId = useId();
   const name = node.alias || node.node_name;
   const inspect = useQuery({
@@ -48,29 +44,40 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
     queryFn: () => inspectDesktopLocalNode(),
     enabled: desktop, retry: false, gcTime: 0, refetchOnWindowFocus: false,
   });
-  const [draft, setDraft] = useState<DesktopProxySettings>();
+  const [draft, setDraft] = useState<DesktopProxyFormDraft>();
+  const [splitNotice, setSplitNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState('');
   const local = inspect.data;
   const initial = local && editableProxy(local, node.node_id, owner);
-  const proxy = draft ?? initial;
+  const proxy = draft ?? (initial ? proxyDraftFromInspect(initial) : undefined);
   const guide = text(
     `请在「${name}」上打开 Crewden 桌面端，点击头像 → 节点 → 本机节点 → 高级运行设置。若由他人维护，请联系节点管理员。`,
     `On “${name}”, open Crewden Desktop → profile → Nodes → Local node → Advanced runtime settings, or contact the node administrator.`,
   );
 
-  function change(patch: Partial<DesktopProxySettings>) {
-    setDraft({ ...proxy!, ...patch });
+  function updateDraft(next: DesktopProxyFormDraft, meta?: { split?: boolean }) {
+    setDraft(next);
     setError('');
     setConfirm(false);
+    setSplitNotice(
+      meta?.split
+        ? text('已自动拆分代理地址与认证凭据。', 'Automatically split proxy address and credentials.')
+        : '',
+    );
   }
 
   async function save() {
     if (!initial || !proxy || saving) return;
-    if (proxy.enabled && !safeAddress(proxy.url)) {
-      setError(text('请只填 HTTP/HTTPS 地址和端口，例如 http://127.0.0.1:7890。请勿包含账号或密码。', 'Use an HTTP/HTTPS host and port, e.g. http://127.0.0.1:7890. Omit credentials.'));
+    const built = buildProxyConfigPayload(proxy, initial, zh);
+    if (!built.ok) {
+      setError(built.error);
+      setConfirm(false);
       return;
+    }
+    if (built.normalizedDraft) {
+      setDraft(built.normalizedDraft);
     }
     setSaving(true);
     setError('');
@@ -78,7 +85,7 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
       // The desktop endpoint replaces all runtime settings. Carry forward unrelated edits.
       const latest = await inspectDesktopLocalNode();
       const current = editableProxy(latest, node.node_id, owner);
-      if (!current || !sameProxy(initial, current)) {
+      if (!current || !sameInspectProxy(initial, current)) {
         setConfirm(false);
         setError(setup
           ? text('这台电脑的设置已变化，请返回后重新打开核对。', 'Settings on this computer changed. Go back and reopen to review.')
@@ -92,7 +99,7 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
       await saveDesktopLocalNodeConfig({
         worker_runtimes: latest.worker_runtimes, worker_runtime: latest.worker_runtime,
         tool_approval_model: latest.tool_approval_model!, environment: latest.environment!,
-        proxy: proxy.enabled ? proxy : { ...proxy, url: '' },
+        proxy: built.payload,
         confirm_restart: confirm,
       });
       onSaved();
@@ -101,9 +108,16 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
         setConfirm(true);
       } else {
         setConfirm(false);
-        setError(err instanceof DesktopApiError && err.code === 'restart_rolled_back'
-          ? text('未能重新连接，已恢复原设置。请检查代理地址后重试。', 'Could not reconnect. Previous settings were restored. Check the address and retry.')
-          : text('未能确认代理设置已生效。请检查网络和代理地址后重试。', 'Could not confirm the change. Check the network and proxy URL, then retry.'));
+        if (
+          err instanceof DesktopApiError &&
+          (err.code === 'invalid_proxy_scheme' || err.code === 'invalid_proxy_credentials' || err.code === 'invalid_proxy_url')
+        ) {
+          setError(localizeProxyErrorCode(err.code, zh));
+        } else {
+          setError(err instanceof DesktopApiError && err.code === 'restart_rolled_back'
+            ? text('未能重新连接，已恢复原设置。请检查代理地址与凭据后重试。', 'Could not reconnect. Previous settings were restored. Check the proxy address and credentials, then retry.')
+            : text('未能确认代理设置已生效。请检查网络和代理设置后重试。', 'Could not confirm the change. Check the network and proxy settings, then retry.'));
+        }
       }
     } finally {
       setSaving(false);
@@ -116,12 +130,12 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
     if (inspect.isPending) description = text('正在读取代理设置…', 'Loading proxy settings…');
     else if (inspect.isError) description = text('无法读取代理设置，请重试。', 'Could not read proxy settings. Try again.');
     else if (setup && canEdit) description = text(
-      '填写公司或代理软件提供的 HTTP 或 HTTPS 代理地址。',
-      'Enter the HTTP or HTTPS proxy address from your organization or proxy app.',
+      '填写公司或代理软件提供的 HTTP 或 HTTPS 代理地址，可直接粘贴带账号密码的链接。',
+      'Enter the HTTP or HTTPS proxy address from your organization or proxy app, or paste a URL with credentials.',
     );
     else if (canEdit) description = text(
-      `保存后会重启本机节点「${name}」，影响该节点上的所有助手和命令行工具。`,
-      `Saving restarts the local node “${name}” and affects all its assistants and CLI tools.`,
+      `保存后会重启本机节点「${name}」，本节点上的所有助手和本机命令行工具都会继承该代理设置。`,
+      `Saving restarts the local node “${name}”. All assistants and local command-line tools on this computer will inherit this proxy.`,
     );
     else if (local?.node_id === node.node_id && local.ownership === 'managed_stopped') {
       description = text(`请先在「节点」中启动本机节点「${name}」，再回来重试。`, `Start “${name}” under Nodes, then try again.`);
@@ -138,7 +152,13 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
     : setup ? text('保存并返回', 'Save and return') : text('保存并重启', 'Save and restart');
   const exceptions = proxy && <div className="model-field">
     <label htmlFor={bypassId}>{setup ? text('不走代理的地址', 'Addresses to bypass') : text('直连排除地址 (NO_PROXY)', 'Bypass hosts (NO_PROXY)')}</label>
-    <input id={bypassId} autoComplete="off" disabled={!setup && !proxy.enabled} value={proxy.no_proxy} onChange={e => change({no_proxy:e.target.value})} />
+    <input
+      id={bypassId}
+      autoComplete="off"
+      disabled={!setup && !proxy.enabled}
+      value={proxy.no_proxy}
+      onChange={e => updateDraft({ ...proxy, no_proxy: e.target.value })}
+    />
   </div>;
 
   return <Dialog.Root open modal={!setup} onOpenChange={open => { if (!open && !saving) onClose(); }}>
@@ -155,18 +175,23 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
           restoreFocus();
         }}
       >
-        <div className={setup ? 'onboarding-card-body' : undefined}>
+        <div className={setup ? 'onboarding-card-body' : 'model-proxy-dialog-body'}>
           <Dialog.Title>{text('网络代理', 'Network proxy')}</Dialog.Title>
           <Dialog.Description className={setup ? 'onboarding-sub' : 'model-hint'}>{description}</Dialog.Description>
           {initial && proxy && <fieldset className="model-fields model-services" disabled={saving}>
-            {!setup && <label className="model-checkbox"><input type="checkbox" checked={proxy.enabled} onChange={e => change({enabled:e.target.checked})} />
+            {!setup && <label className="model-checkbox"><input type="checkbox" checked={proxy.enabled} onChange={e => updateDraft({ ...proxy, enabled: e.target.checked })} />
               {text('启用 HTTP/HTTPS 代理', 'Enable HTTP/HTTPS proxy')}</label>}
-            <div className="model-field">
-              <label htmlFor={addressId}>{text('代理地址', 'Proxy URL')}</label>
-              <input id={addressId} autoComplete="off" spellCheck={false} autoFocus={setup} disabled={!setup && !proxy.enabled} placeholder="http://127.0.0.1:7890"
-                type={/[@?#]/.test(proxy.url) ? 'password' : 'text'} value={proxy.url}
-                onChange={e => change({url:e.target.value, enabled:setup ? Boolean(e.target.value.trim()) : proxy.enabled})} />
-            </div>
+            <DesktopProxyFields
+              draft={proxy}
+              initial={initial}
+              disabled={saving}
+              autoEnable={setup}
+              autoFocusUrl={setup}
+              zh={zh}
+              variant="dialog"
+              splitNotice={splitNotice}
+              onChange={updateDraft}
+            />
             {setup && initial.enabled && <p className="model-hint">{text('清空地址并保存即可关闭代理。', 'Clear the address and save to turn off the proxy.')}</p>}
             {setup ? <details>
               <summary>{text('高级设置', 'Advanced settings')}</summary>
@@ -177,7 +202,10 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
           </fieldset>}
         </div>
         {setup && canEdit && !confirm && <p className="onboarding-detail">
-          {text('保存后，这台电脑上的 Crewden 会自动重连，已填内容会保留。', 'Crewden will reconnect on this computer. Your entries will be kept.')}
+          {text(
+            '保存后，这台电脑上的 Crewden 及本机命令行工具都会使用此代理；电脑会自动重连，已填内容会保留。',
+            'Crewden and local command-line tools on this computer will use this proxy. It will reconnect and keep your entries.',
+          )}
         </p>}
         <div className={setup ? 'onboarding-footer' : 'model-footer'}>
           <Dialog.Close className={setup ? 'onboarding-link' : undefined} disabled={saving}>
@@ -185,7 +213,7 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
           </Dialog.Close>
           {inspect.isError && <button type="button" className={setup ? 'onboarding-primary' : undefined} onClick={() => void inspect.refetch()}>{text('重试', 'Retry')}</button>}
           {initial && proxy && <button type="button" className={setup ? 'onboarding-primary' : 'model-primary'}
-            disabled={saving || sameProxy(initial, proxy) || (setup && !proxy.enabled && !initial.enabled)} onClick={() => void save()}>
+            disabled={saving || !isProxyDraftChanged(initial, proxy) || (setup && !proxy.enabled && !initial.enabled)} onClick={() => void save()}>
             {saveLabel}
           </button>}
         </div>

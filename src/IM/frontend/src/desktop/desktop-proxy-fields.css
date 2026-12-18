@@ -1,0 +1,101 @@
+.desktop-proxy-fields {
+  container-type: inline-size;
+}
+
+.desktop-proxy-fields .local-field {
+  margin-bottom: 10px;
+}
+
+.desktop-proxy-fields .model-field {
+  margin: 10px 0;
+}
+
+.desktop-proxy-cred-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+.desktop-proxy-fields .desktop-proxy-cred-grid > .model-field,
+.desktop-proxy-fields .desktop-proxy-cred-grid > .local-field {
+  margin: 0;
+  min-width: 0;
+}
+
+@container (max-width: 390px) {
+  .desktop-proxy-cred-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.desktop-proxy-field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--im-text-muted, #68736b);
+}
+
+.desktop-proxy-split-notice {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #e7f5ec;
+  border: 1px solid #c5e6d1;
+  color: #286744;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.desktop-proxy-password-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--im-surface-2, #f2f4f0);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.desktop-proxy-password-state {
+  color: var(--im-text-muted, #68736b);
+}
+
+.desktop-proxy-password-state.warn {
+  color: #95601a;
+  font-weight: 500;
+}
+
+.desktop-proxy-fields .desktop-proxy-inline-btn,
+.model-services button.desktop-proxy-inline-btn {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  min-height: auto;
+  height: auto;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--im-accent, #6b43d8);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.desktop-proxy-fields .desktop-proxy-inline-btn.danger,
+.model-services button.desktop-proxy-inline-btn.danger {
+  color: #b42318;
+}
+
+.desktop-proxy-fields .desktop-proxy-inline-btn:hover:not(:disabled),
+.model-services button.desktop-proxy-inline-btn:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+}

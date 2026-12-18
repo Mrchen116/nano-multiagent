@@ -10,7 +10,21 @@ import {
 
 const str = z.string(), bool = z.boolean(), int = z.number().int();
 const strings = z.array(str);
-const proxy = z.object({enabled:bool, url:str, no_proxy:str});
+const proxyInspect = z.object({
+  enabled: bool,
+  url: str,
+  no_proxy: str,
+  username: str.optional(),
+  has_password: bool.optional(),
+});
+const proxyInput = z.object({
+  enabled: bool,
+  url: str,
+  no_proxy: str,
+  username: str.optional(),
+  password: str.optional(),
+  clear_password: bool.optional(),
+});
 const worker = workerRuntimeCatalogItemSchema.omit({enabled:true}).partial({
   model_probe_status:true, default_model:true, models:true, checked_at:true,
 }).extend({
@@ -41,12 +55,12 @@ const inspect = z.object({
   running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
-  proxy:proxy.optional(), tool_approval_model:str.nullable().optional(),
+  proxy:proxyInspect.optional(), tool_approval_model:str.nullable().optional(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
 const config = z.object({
-  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
+  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
 });
 const empty = z.object({});
 const ok = z.literal(true);
@@ -144,7 +158,8 @@ export function findLocalAdminCommand(words: readonly string[]): LocalAdminComma
   return undefined;
 }
 
-export type DesktopProxySettings = z.output<typeof proxy>;
+export type DesktopProxySettings = z.output<typeof proxyInspect>;
+export type DesktopProxyConfigInput = z.output<typeof proxyInput>;
 export type DesktopLocalOwnership = z.output<typeof ownership>;
 export type DesktopWorkerProbeItem = z.output<typeof worker>;
 export type DesktopBrowserPairingState = z.output<typeof browserState>;

@@ -42,9 +42,11 @@ describe('agent-health contracts and failure classification', () => {
     expect(classifyAgentFailure({ message: 'port 4020 closed' }).category).toBe('execution_failed');
   });
 
-  it('redacts bearer tokens and API keys from failure detail and bounds length', () => {
-    const raw = `Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret sk-ant-api03-abcdef123456 ${'x'.repeat(300)}`;
+  it('redacts bearer tokens, API keys, and proxy URL credentials from failure detail and bounds length', () => {
+    const raw = `Proxy http://w00123:TopSecret@123@proxy.corp:8080 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret sk-ant-api03-abcdef123456 ${'x'.repeat(300)}`;
     const detail = sanitizeFailureDetail(raw)!;
+    expect(detail).not.toContain('TopSecret');
+    expect(detail).toContain('http://w00123:[redacted]@proxy.corp:8080');
     expect(detail).not.toContain('eyJhbGci');
     expect(detail).not.toContain('sk-ant-api03');
     expect(detail).toContain('[redacted-auth]');
