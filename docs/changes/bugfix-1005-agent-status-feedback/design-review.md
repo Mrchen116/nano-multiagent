@@ -231,3 +231,32 @@ R5-C2 保持 closed。此前 Author Resolution 的短引用可回查能力仍适
 ### Recommendations
 
 R7-R1 建议在既定真实模型旅程中加入一条与当前计划无关的已读消息，核对恢复后模型实际执行的目标与授权来源。
+
+## Round 8
+
+- reviewer target 为独立 reviewer `/root/design_gate`，Gate 2，冻结 `fe6bdd13d`。核对上次交付 `86ba477ca`、与 `a4f71dd23` 合并后的 `c43042bb7` 及本轮增量。
+- review_mode 为 delta。mode_reason 为同一手动重启入口补充模型可见来源和空闲通知，沿用原有恢复、权限与交互边界，定向复核两种引擎的首轮消费、无绑定、重建和验证安排。
+- started_at = 2026-12-18T15:32:25+09:00
+- completed_at = 2026-12-18T15:33:33+09:00
+- duration = 68s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+retained_from: Round 7。对比上次交付及合并提交，表情和贴纸改变部分聊天内容投影，未替换恢复入口。重开的 unit 仅在 incident、design 和 gateway/global-agent 增补来源要求。沿用已有用户操作、前台和主动主轮区分、停止优先与双端界面判断。交集回归列入 M1，未增加数据迁移。
+
+- **工作中**。核对 `apps/node/src/main.ts:990,1601-1621,1639-1675`，人类重启和 PA 工具重连在节点可区分，当前仅确认中断后才提交续做。`packages/personal-assistant/src/global-agent.ts:238-266` 原文告知发生重启，未明确操作者。design.md 第 87–88 行将用户主动重启写入本次系统输入，首轮直接可读，无需从历史推断，保留原触发约束与核实外部结果的必要提醒。自动恢复继续走 `dsh-integration/src/interrupted-work.ts`，不引入人为来源。
+- **空闲与首次使用**。当前无绑定及未中断时提前返回，新增分支可复用 `global-agent.ts:318-342,379` 建立原有根绑定。第 89 行明确仅在手动恢复确认后留下事实，拒绝、测试或切换不触发。DSH 的 `index.ts:2160-2190` 支持被动注入及持久确认。事实应与当前轮续做区分，避免 `input-source.ts:26-28`、`policy/approval.ts:91,191` 和 `task-execution.ts:13-15` 将正常唤醒误判为无人值守或新任务。第 89–90 行已把来源、权限、忙碌判定和零额外工作列为约束。
+- **CLI 重建**。`cli-runtime/src/ledger/event-ledger.ts:514-547` 按本地会话保存待投递项，`runtime/cli-main-runtime.ts:1448-1493,1967-1984` 在建立或重建驱动前读取，和历史摘要分开组装，发送后移除。工作中由当轮输入传递，空闲由 pending_context 传递，两者均不依赖远端保留旧会话。当前 CLI 普通提交会启动执行，沿用独立被动队列的职责划分合理。
+- **契约与证据**。对照 `a4f71dd23:docs/specs/gateway/global-agent.md:682-695`，delta 保留实际验证、外部失联和隔离恢复场景，只补充助手可见事实及时机，未锁定英文模板或指定存储结构。M1 第 90 行结合既有隔离真实模型旅程，要求对照工作中与下次唤醒的实际输入、来源、动作和负例，CLI 补充 resume 与丢失会话后的协议记录。沿用产品旅程与 Agent Context 专项。本轮未验证实施结果。
+
+### 历史问题闭环
+
+R5-C2 保持 closed。此前 Author Resolution 的丢失会话后回查能力与 Round 7 的已读线索限制均保留。人工重启事实独立交付，不以消息引用充当任务或授权。
+
+### Issues 与 Recommendations
+
+无。
