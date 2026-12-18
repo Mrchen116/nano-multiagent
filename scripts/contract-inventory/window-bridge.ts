@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import {desktopWindowEvents, htmlFrameHeight, htmlFrameMeasure, htmlPreviewBridgeMarker, htmlPreviewFrameMessage, htmlPreviewHostMessage, sessionChanges, viewerFrameMessage, viewerHostMessage, viewerRequest, wkOperations, wkStatusFunction} from '../../packages/product-contracts/src/window-bridge.js';
+import {desktopWindowEvents, htmlFrameHeight, htmlFrameMeasure, htmlPreviewFrameMessage, htmlPreviewHostMessage, sessionChanges, viewerFrameMessage, viewerHostMessage, viewerRequest, wkOperations, wkStatusFunction} from '../../packages/product-contracts/src/window-bridge.js';
 import type {SourceFinding} from './source.js';
 
 const viewers = [...viewerFrameMessage.options, ...viewerHostMessage.options].map(s=>s.shape.type.value);
@@ -44,7 +44,7 @@ export function recordWindowBridge(node:ts.Node, checker:ts.TypeChecker, add:Emi
       if (key==='postMessage' && first?.getText()==='htmlFrameMeasure') record('consumer',htmlFrameMeasure);
       if (key==='safeParse' && ts.isPropertyAccessExpression(expr) && expr.expression.getText()==='htmlFrameHeight') record('provider',htmlFrameHeight.shape.type.value);
     } else if (file.endsWith('/im-server/src/html-preview-bridge.ts')) {
-      if (key==='stringify' && first?.getText()==='htmlPreviewBridgeMarker') {
+      if (key==='htmlPreviewBridgeScript') {
         record('provider','html-preview '+htmlPreviewHostMessage.shape.type.value);
         record('consumer','html-preview '+htmlPreviewFrameMessage.shape.type.value);
       }

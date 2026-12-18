@@ -1,0 +1,133 @@
+.desktop-download-spinner {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  box-sizing: border-box;
+  color: inherit;
+}
+
+.desktop-download-spinner::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 2px solid transparent;
+  border-top-color: var(--im-surface);
+  border-radius: 50%;
+  animation: download-spin 1s linear infinite;
+}
+
+@keyframes download-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-download-spinner::after { animation: none; }
+}
+
+.chat-attachment-card-wrap[data-busy] .chat-attachment-card-action:has(.desktop-download-spinner) .chat-attachment-download-icon {
+  display: none;
+}
+
+.chat-attachment-chip.desktop-file-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-right: 8px;
+  box-sizing: border-box;
+}
+
+.desktop-file-card progress {
+  position: absolute;
+  left: 10px;
+  bottom: 1px;
+  width: calc(100% - 20px);
+  height: 3px;
+  accent-color: var(--im-accent);
+  appearance: none;
+  border: none;
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+.desktop-file-card progress::-webkit-progress-bar {
+  background: var(--im-accent-soft);
+}
+
+.desktop-file-card progress::-webkit-progress-value {
+  background: var(--im-accent);
+}
+
+.desktop-file-state {
+  display: flex;
+  align-items: center;
+  color: var(--im-text-muted);
+  font-size: 11px;
+  line-height: 14px;
+  min-height: 14px;
+}
+
+.desktop-download-actions,
+.desktop-download-actions button,
+.desktop-download-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.desktop-download-done {
+  color: var(--im-success);
+}
+
+.desktop-download-actions {
+  flex-wrap: wrap;
+  max-width: min(320px, 45vw);
+}
+
+.chat-message-video-actions .desktop-download-actions {
+  max-width: 180px;
+}
+
+.desktop-download-actions button {
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  padding: 5px;
+  cursor: pointer;
+}
+
+.desktop-download-actions button:hover {
+  background: var(--im-accent-soft);
+  color: var(--im-accent);
+}
+
+.desktop-file-card [role="alert"],
+.desktop-download-actions [role="alert"] {
+  color: var(--im-danger);
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.desktop-file-card [role="alert"] {
+  grid-column: 1 / -1;
+  padding: 0 4px 8px 12px;
+}
+
+.chat-video-modal .desktop-download-done {
+  color: #9ce6bf;
+}
+
+.chat-message-video-dl-wrap[data-busy] .chat-message-video-icon-btn {
+  width: auto;
+  gap: 4px;
+  padding-inline: 5px;
+  font-size: 12px;
+  white-space: nowrap;
+}

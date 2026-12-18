@@ -6,10 +6,10 @@ import { InteractionSubmissionError } from './submission-error';
 import { listMessages, readInteractionDraft, saveInteractionDraft } from '../chat-api';
 import type { Message } from '../chat-types';
 import { resetInteractionBackground } from '../interaction-background';
-import { openDesktopExternal } from '../../../desktop/desktop-api';
+import { openDesktopExternal, openDesktopMail } from '../../../desktop/desktop-api';
 import { getDesktopImOrigin, isDesktopClient } from '../../../desktop/desktop-context';
 vi.mock('../chat-api', () => ({listMessages:vi.fn(),readInteractionDraft: vi.fn(), saveInteractionDraft: vi.fn()}));
-vi.mock('../../../desktop/desktop-api', () => ({ openDesktopExternal: vi.fn(() => Promise.resolve()) }));
+vi.mock('../../../desktop/desktop-api', () => ({ openDesktopMail: vi.fn(), openDesktopExternal: vi.fn(() => Promise.resolve()) }));
 vi.mock('../../../desktop/desktop-context', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../desktop/desktop-context')>();
   return { ...actual, isDesktopClient: vi.fn(() => false), getDesktopImOrigin: vi.fn(() => null) };
@@ -189,6 +189,21 @@ it('keeps a Pressable drawing unchanged inside a read-only historical card', asy
   expect(await screen.findByText('数量 1')).toBeVisible();
   expect(send).not.toHaveBeenCalled();
   expect(saveInteractionDraft).not.toHaveBeenCalled();
+});
+
+it('uses only the dedicated desktop mail handler for card Link and Markdown', async () => {
+  vi.mocked(isDesktopClient).mockReturnValue(true);
+  vi.mocked(openDesktopMail).mockResolvedValue();
+  const source = 'root = Col([Link("Support", "mailto:team@example.org"), Markdown("[Ask](mailto:ask@example.org)")])';
+  try {
+    render(<InteractiveCard message={{...message, interactive:{...message.interactive!,source}}} onSend={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('link', {name:'Support'}));
+    fireEvent.click(screen.getByRole('link', {name:'Ask'}));
+    expect(vi.mocked(openDesktopMail).mock.calls).toEqual([['mailto:team@example.org'], ['mailto:ask@example.org']]);
+    expect(openDesktopExternal).not.toHaveBeenCalled();
+  } finally {
+    vi.mocked(isDesktopClient).mockReturnValue(false);
+  }
 });
 
 it('routes @OpenUrl actions through openDesktopExternal when running inside Crewden Desktop', async () => {

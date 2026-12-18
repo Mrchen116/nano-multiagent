@@ -104,6 +104,13 @@ jobs:
           GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 scripts/check_platform_parity.py --base-ref "$GITHUB_BASE_REF" --head-ref "$GITHUB_HEAD_REF"
 
+      - name: Desktop native acceptance records
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/check_desktop_acceptance.py --head-sha "$PR_HEAD"
+
       - name: Standalone helper and Python contract tests
         env:
           NANO_TEST_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.merge_group.base_sha || format('origin/{0}', github.ref_name) }}
