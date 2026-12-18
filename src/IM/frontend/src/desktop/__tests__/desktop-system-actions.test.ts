@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAuthStore } from "../../features/auth/auth-store";
-import { openDesktopMail, saveDesktopAttachment } from "../desktop-api";
+import { openDesktopMail, previewDesktopAttachment, saveDesktopAttachment } from "../desktop-api";
 import { setDesktopBootContextForTest } from "../desktop-context";
 
 const origin = "https://team.example.org";
@@ -40,4 +40,17 @@ it("never posts after the host switches service or the account changes during th
   useAuthStore.setState((state) => ({ revision: state.revision + 1 }));
   await expect(mail).rejects.toMatchObject({ code: "desktop_session_changed" });
   expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/desktop/v1/context", "/desktop/v1/context"]);
+});
+
+it("validates the local preview response and preserves missing file status for fallback", async () => {
+  const preview = () => previewDesktopAttachment(request.path, "receipt", "text", new AbortController().signal);
+  const local = new Response("saved", {
+    headers: { "content-type": "application/octet-stream", "x-crewden-file-size": "5" },
+  });
+  fetchMock.mockResolvedValueOnce(Response.json(context)).mockResolvedValueOnce(local);
+  expect(await (await preview()).text()).toBe("saved");
+  fetchMock.mockResolvedValueOnce(Response.json(context)).mockResolvedValueOnce(Response.json({ ok: true }));
+  await expect(preview()).rejects.toThrow();
+  fetchMock.mockResolvedValueOnce(Response.json(context)).mockResolvedValueOnce(new Response(null, {status:409}));
+  expect((await preview()).status).toBe(409);
 });

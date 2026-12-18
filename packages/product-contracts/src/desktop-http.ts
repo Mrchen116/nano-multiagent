@@ -139,6 +139,14 @@ export type DesktopHistoryWrite = {generation:string} & (
   | {action:'clear'|'forget_origin'}
 );
 
+// Preserve the response stream so the preview can cancel at its own byte limit.
+const previewBytes = z.custom<Response>(value => {
+  if (!(value instanceof Response) || value.status !== 200 ||
+      value.headers.get('content-type') !== 'application/octet-stream') return false;
+  const size = value.headers.get('x-crewden-file-size');
+  return size !== null && /^\d+$/.test(size) && Number.isSafeInteger(Number(size));
+});
+
 const savedAttachment = z.object({
   download_id: z.string().min(1), file_name: z.string().min(1), path: z.string().min(1),
   can_open: z.boolean(), remembered: z.boolean().optional(),
@@ -199,7 +207,9 @@ export const desktopHttp = {
     })),
   })),
   // The response is the bounded original byte stream, not a JSON envelope.
-  attachmentPreview: {method: 'POST', path: '/desktop/v1/attachment/preview', body: 'json'} as const,
+  attachmentPreview: {
+    method: 'POST', path: '/desktop/v1/attachment/preview', body: 'json', responseType: 'bytes', response: previewBytes,
+  } as const,
   attachmentCancel: jsonRoute('POST', '/desktop/v1/attachment/cancel', 'json', ok),
   attachmentAction: jsonRoute('POST', '/desktop/v1/attachment/action', 'json', ok),
   localInspect: jsonRoute('GET', '/desktop/v1/local-node/inspect', 'none', inspect),
@@ -337,12 +347,13 @@ type BodyArgs<K extends FixedOperation> = K extends JsonOperation
   ? Operations[K]['body'] extends 'optional-json' ? [body?: Bodies[K]] : [body: Bodies[K]]
   : [];
 
-export type DesktopJsonOperation = {[K in FixedOperation]: Operations[K] extends {response:z.ZodType} ? K : never}[FixedOperation];
+type DecodedOperation = {[K in FixedOperation]: Operations[K] extends {response:z.ZodType} ? K : never}[FixedOperation];
+export type DesktopJsonOperation = {[K in DecodedOperation]: Operations[K] extends {responseType:'bytes'} ? never : K}[DecodedOperation];
 export type DesktopReply<K extends DesktopJsonOperation> = z.output<Operations[K]['response']>;
 type RequestParts<K extends FixedOperation> = {path: Operations[K]['path']; init: RequestInit};
 
 /** Build the loopback request using its declared method and operation-specific JSON input. */
-export function desktopRequest<K extends DesktopJsonOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K> & {response:Operations[K]['response']};
+export function desktopRequest<K extends DecodedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K> & {response:Operations[K]['response']};
 export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>): RequestParts<K>;
 export function desktopRequest<K extends FixedOperation>(operation: K, ...args: BodyArgs<NoInfer<K>>) {
   const route = desktopHttp[operation];

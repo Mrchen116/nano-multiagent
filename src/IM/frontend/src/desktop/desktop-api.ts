@@ -264,7 +264,8 @@ export async function previewDesktopAttachment(
   const request = desktopRequest("attachmentPreview", {
     context_epoch: await systemActionEpoch(), path, download_id: downloadId, kind,
   });
-  return authFetch(request.path, { ...request.init, signal, cache: "no-store", redirect: "error" });
+  const response = await authFetch(request.path, { ...request.init, signal, cache: "no-store", redirect: "error" });
+  return response.ok ? request.response.parse(response) : response;
 }
 
 /** Request cancellation. Only the original save response determines the final outcome. */

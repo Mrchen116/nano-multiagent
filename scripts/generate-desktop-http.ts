@@ -45,7 +45,8 @@ const mounts = operations.map(op => {
   const route = desktopHttp[op];
   const {method, path} = route;
   let handler = `${method.toLowerCase()}(${handlers[op]})`;
-  if ('response' in route) {
+  // The preview handler returns bounded bytes directly. JSON validation would consume them.
+  if ('response' in route && !('responseType' in route && route.responseType === 'bytes')) {
     const name = replySchemas.get(route.response) ?? 'valid_' + op.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase() + '_reply';
     replySchemas.set(route.response, name);
     handler += `.layer(axum::middleware::map_response(|response: Response| checked_json_response(response, ${name})))`;
