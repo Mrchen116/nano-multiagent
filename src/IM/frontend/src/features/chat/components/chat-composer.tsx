@@ -882,10 +882,12 @@ export function ChatComposer({
           data-quoted-excerpt={artifactQuote.excerpt ? "true" : undefined}
         >
           <div>
-            <strong>
-              {zh ? `引用 ${artifactQuote.label}` : `Quoting ${artifactQuote.label}`}
-            </strong>
-            {artifactQuote.excerpt && <span>{artifactQuote.excerpt}</span>}
+            <strong>{zh ? "引用" : "Quoting"}</strong>
+            <span>
+              {artifactQuote.excerpt
+                ? `${artifactQuote.label} · ${artifactQuote.excerpt}`
+                : artifactQuote.label}
+            </span>
           </div>
           <button
             type="button"

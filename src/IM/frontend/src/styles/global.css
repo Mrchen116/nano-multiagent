@@ -7244,6 +7244,10 @@ a.im-md-link--in-app:hover {
   color: #544b61;
 }
 .chat-composer-reply > div > strong { color: var(--im-text); }
+.chat-composer-reply > div > strong:only-child {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
 .chat-composer-reply > div > span,
 .chat-message-quote > span {
   flex: 1;
