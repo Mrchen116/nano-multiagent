@@ -39,7 +39,7 @@ export interface LedgerInputReceipt {
 export interface PendingContextItem {
   inputId: string;
   sessionId: string;
-  kind: 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
+  kind: 'manual_restart' | 'passive_task_context' | 'queued_message' | 'memory_notice' | 'schedule_notice' | 'schedule_deleted' | 'worker_return';
   conversationId: string | null;
   payload: Record<string, unknown>;
   createdAt: number;
@@ -283,6 +283,22 @@ export class HostEventLedger {
       max_seq: number;
     };
     return Number(row.max_seq);
+  }
+
+  /** Protect mixed external or worker callbacks even when another input in the turn was interactive. */
+  restartChannel(sessionId: string, turn: number): string | undefined {
+    const inputs = this.db.prepare(`SELECT json_extract(payload_json,'$.source.channel') AS channel
+      FROM events WHERE session_id=? AND turn=? AND type='user/message' ORDER BY seq`).all(sessionId, turn);
+    const channels = ['inbox', 'proactive_review', 'proactive_nightly', 'schedule', 'cron', 'heartbeat', 'runtime-recovery'];
+    return inputs.length && inputs.every(input => channels.includes(String(input.channel)))
+      ? String(inputs[0].channel) : undefined;
+  }
+
+  /** Only restart the turn whose driver we actually interrupted. */
+  turnCancelled(sessionId: string, turn: number): boolean {
+    const row = this.db.prepare(`SELECT json_extract(payload_json,'$.reason.kind') AS kind FROM events
+      WHERE session_id=? AND turn=? AND type='turn/end' ORDER BY seq DESC LIMIT 1`).get(sessionId, turn);
+    return row?.kind === 'cancelled';
   }
 
   /** Return the highest turn number for a session (0 if empty). */
@@ -715,9 +731,11 @@ export class HostEventLedger {
     for (const r of rows) {
       const data = JSON.parse(r.payload_json) as Record<string, unknown>;
       if (r.type === 'user/message') {
-        if ((data.source as {channel?:string}|undefined)?.channel === 'inbox') continue;
+        const source = data.source as {channel?:string;kind?:string}|undefined;
+        if (source?.channel === 'inbox') continue;
         const text = extractTextFromBlocks(data.content);
-        if (text) lines.push(`[user] ${text.slice(0, 400)}`);
+        const role = source?.kind === 'system' ? `system:${source.channel}` : 'user';
+        if (text) lines.push(`[${role}] ${text.slice(0, 400)}`);
       } else if (r.type === 'assistant/message') {
         const msg = data.message as { content?: unknown } | undefined;
         const text = extractTextFromBlocks(msg?.content);

@@ -187,8 +187,8 @@ struct AgentConfigView: View {
     @State private var confirmScopeWiden = false
     @State private var confirmRuntimeSwitch = false
     @State private var runtimeCheck = RuntimeCheck()
-    @State private var reconnecting = false
-    @State private var resetMessage: String?
+    @State private var testingModel = false
+    @State private var modelTest = RuntimeCheck()
     @State private var switchMessage: String?
     private var global: Bool { personal || config?.work_mode == "global" }
     private var changesEngine: Bool {
@@ -220,8 +220,10 @@ struct AgentConfigView: View {
             != config.draft.editableValues(capabilities: capabilities, personal: personal)
     }
 
-    // Reconnecting uses the saved route even if the independent capability refresh failed.
-    private var reconnectDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting || runtimeNode.isEmpty }
+    private var testDisabled: Bool {
+        basicDisabled || runtimeNode.isEmpty || runtimeCheck.busy ||
+        config?.lifecycle_disabled == true || config?.lifecycle_stopping == true
+    }
     private var basicDisabled: Bool { !nodeOnline || pending || busy || conflicted || deleting }
     private var configurationDisabled: Bool { !ready || pending || busy || conflicted || deleting }
     private var modelCapabilities: AgentCapabilities? {
@@ -245,7 +247,7 @@ struct AgentConfigView: View {
         if draft.main_runtime != (config?.main_runtime ?? "dsh"), !catalog.allows(draft.main_runtime) { return false }
         let workerPolicyInvalid = draft.workerPolicyValidationError(capabilities: modelCapabilities, personal: personal, serverRevoked: serverRevokedRuntimes) != nil
         let gateOpen = hasCapabilityOrEnvironmentDiff ? ready : (nodeOnline && (ready || liveModels != nil || config != nil))
-        return gateOpen && !busy && !runtimeCheck.busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return gateOpen && !busy && !runtimeCheck.busy && !modelTest.busy && !pending && !conflicted && !deleting && dirty && !workerPolicyInvalid && draft.signatureIsValid && !checkingCapability && !draft.display_name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var isExternalCli: Bool { draft.main_runtime != "dsh" }
@@ -343,11 +345,12 @@ struct AgentConfigView: View {
             .onChange(of: pending) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
             .onChange(of: saved) { _, value in if value { proxy.scrollTo("configuration-status", anchor: .top) } }
         }
-        .onChange(of: draft) { runtimeCheck.cancel(client); reconnecting = false; resetMessage = nil }
-        .onChange(of: config?.profile_version) { runtimeCheck.cancel(client) }
+        .onChange(of: draft) { runtimeCheck.cancel(client) }
+        .onChange(of: config?.profile_version) { runtimeCheck.cancel(client); modelTest.cancel(client); testingModel = false }
         .onDisappear {
             timeoutRetryTask?.cancel()
             runtimeCheck.cancel(client)
+            modelTest.cancel(client)
         }
         .onChange(of: teamDiscoveryEnabled) { _, enabled in
             if !enabled, let config { draft.collaboration_scope = config.collaboration_scope }
@@ -662,44 +665,30 @@ struct AgentConfigView: View {
             HStack {
                 Text(L("当前配置 · ", "Current · ") + currentEngine).font(.footnote).foregroundStyle(NanoTheme.muted)
                 Spacer()
-                if !reconnecting && !changesEngine {
-                    Button(L("重新连接", "Reconnect")) { resetMessage = nil; reconnecting = true }
-                        .disabled(reconnectDisabled)
+                if !testingModel && lifecycleUserID != nil && config.owner_id == lifecycleUserID {
+                    Button(L("测试模型", "Test model")) { testingModel = true }
+                        .accessibilityIdentifier("agent-test-model")
+                        .disabled(testDisabled)
                 }
             }
-            if reconnecting && !changesEngine {
-                RuntimeFeedback(client: client, check: runtimeCheck, intent: .reconnect, target: currentEngine) {
-                    Task { await reconnect(config, allow: true) }
-                }
-                if !runtimeCheck.busy {
+            if testingModel {
+                RuntimeFeedback(client: client, check: modelTest, intent: .test, target: currentEngine)
+                if !modelTest.busy {
                     HStack {
-                        Button(L("验证并重新连接", "Verify and reconnect")) { Task { await reconnect(config) } }
-                            .disabled(reconnectDisabled)
-                        Button(L("取消", "Cancel")) { runtimeCheck.cancel(client); reconnecting = false }
+                        Button(L("开始测试", "Start test")) {
+                            let current = RuntimeCandidate(node: runtimeNode, draft: config.draft)
+                            Task { await modelTest.testModel(client, candidate: current) }
+                        }
+                        .accessibilityIdentifier("agent-start-model-test")
+                        .disabled(testDisabled)
+                        Button(modelTest.issue != nil || modelTest.testPassed ? L("关闭", "Close") : L("取消", "Cancel")) {
+                            modelTest.cancel(client)
+                            testingModel = false
+                        }
                     }
                 }
             }
-            if let resetMessage { Text(resetMessage).foregroundStyle(NanoTheme.ink) }
         }.font(.footnote).buttonStyle(.borderless).padding(14)
-    }
-
-    private func reconnect(_ config: AgentConfig, allow: Bool = false) async {
-        let current = RuntimeCandidate(node: runtimeNode, draft: config.draft)
-        guard !reconnectDisabled, let receipt = await runtimeCheck.authorize(client, candidate: current, allow: allow) else { return }
-        busy = true
-        defer { busy = false; runtimeCheck.finish(); reconnecting = false }
-        do {
-            let result: RuntimeReconnectReply = try await client.send(agentPath(agentID) + "/reconnect", body: ["runtime_verification":receipt])
-            resetMessage = result.ok
-                ? L("连接已重置，下次收到消息时将重新连接。","Connection reset. The next message will reconnect.")
-                : L("未能重置连接。","Could not reset the connection. ") + runtimeRecoveryReason(result.message)
-        } catch {
-            if let api = error as? APIError, api.status < 500 {
-                resetMessage = L("未能重置连接。","Could not reset the connection. ") + runtimeRecoveryReason(api.code)
-            } else {
-                resetMessage = L("尚未确认重连结果，请刷新设置并检查连接。","Reset not confirmed. Refresh settings and check the connection.")
-            }
-        }
     }
 
     private func modelAndEngineSection(_ config: AgentConfig) -> some View {

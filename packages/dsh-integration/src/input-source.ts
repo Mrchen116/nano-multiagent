@@ -22,6 +22,17 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+// A human operator may restart the process without authorizing any new task.
+export function isRestartContinuation(source: MessageSource | undefined): boolean {
+  return source?.kind === 'nano-system' && source.channel === 'runtime-recovery' &&
+    source.messageId.startsWith('runtime-recovery:restart:');
+}
+
+export function isIdleRestartNotice(source: MessageSource): boolean {
+  return source.kind === 'nano-system' && source.channel === 'runtime-recovery' &&
+    source.messageId.startsWith('runtime-recovery:idle:');
+}
+
 /** Identify host-attested humans; native child task prompts also use `user`. */
 export function isHumanSource(source: MessageSource): source is MessageSourceMap['nano-user' | 'nano-human'] {
   return source.kind === 'nano-human' || source.kind === 'user'

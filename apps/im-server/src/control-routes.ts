@@ -25,7 +25,7 @@ import {profileResponse, fromProfile, optionalText, stringList, normalizeMainRun
 import {captureContactChanges} from './contact-changes.js';
 import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import {configurationOperations} from './configuration-assembly.js';
-import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
+import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
 import {gatewayRequest} from './node-rpc-request.js';
 import {deleteNodeAcpWorker, refreshNodeWorkers, updateNodeRuntimeSettings, upsertNodeAcpWorker} from './node-control-helpers.js';
@@ -198,17 +198,18 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (!input.success) fail(422, 'invalid verification request');
     return controlHttp.verifyRuntime.response.parse(await ctx.gateway.request(nodeId, 'node.runtime.verify', input.data));
   }});
-  app.route({ ...jsonRouteOptions(controlHttp.reconnect), handler: async req => {
+  app.route({ ...jsonRouteOptions(controlHttp.restart), handler: async req => {
     const u = await user(req);
     const id = controlRouteId(req, 'agent_id');
     const profile = requireProfile(ctx, id, u.owner_id);
     const state = lifecycle(ctx.db,id);
-    if (!profile.node_id || profile.work_mode !== 'global' || state.desired !== 'enabled' || profile.is_stale) fail(409,'agent_unavailable');
+    if (!profile.node_id || profile.work_mode !== 'global' || profile.is_stale) fail(409, {code:'agent_unavailable'});
+    if (state.desired !== 'enabled') fail(409, {code:'agent_disabled'});
     requireSettingsNodeOnline(ctx, profile);
-    const input = controlHttp.reconnect.bodySchema.safeParse(req.body);
-    if (!input.success) fail(422, 'invalid verification request');
-    return controlHttp.reconnect.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.reconnect', {
-      ...input.data, agent_id:id, lifecycle_revision:state.revision,
+    if (activeConfigOperation(ctx.db, id, u.owner_id)) fail(409, {code:'config_operation_pending'});
+    if (!controlHttp.restart.bodySchema.safeParse(req.body).success) fail(422, 'invalid restart request');
+    return controlHttp.restart.response.parse(await ctx.gateway.request(profile.node_id, 'agent.runtime.restart', {
+      agent_id:id, lifecycle_revision:state.revision,
     }));
   }});
   app.route({ ...jsonRouteOptions(controlHttp.updateRuntimeSettings), handler: async (req, reply) => {

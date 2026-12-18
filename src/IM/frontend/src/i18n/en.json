@@ -1680,7 +1680,10 @@
         "retryDone": "Request completed",
         "interrupted": "Retry interrupted. Check the work record first to avoid repeating actions.",
         "retryFailed": "Retry request failed. Please try again.",
-        "detailsToggle": "Technical details",
+        "detailsToggle": "View error details",
+        "detailsTitle": "Error details",
+        "copy": "Copy error",
+        "noDetails": "No error details were returned.",
         "modelLabel": "Model",
         "turnLabel": "Turn",
         "more": "More actions"

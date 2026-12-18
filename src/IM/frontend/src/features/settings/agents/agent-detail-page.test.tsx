@@ -10,7 +10,7 @@ import { afterEach, vi } from "vitest";
 
 const apiMocks = vi.hoisted(() => ({
   verify: vi.fn(),
-  reconnect: vi.fn(),
+  restart: vi.fn(),
   getAgentDetailStateMock: vi.fn(),
   isMobileMock: vi.fn(() => false),
   updateAgentConfigMock: vi.fn(),
@@ -57,7 +57,7 @@ vi.mock("./im-agent-config-api", async () => ({
   ...await vi.importActual<typeof import("./im-agent-config-api")>("./im-agent-config-api"),
   getAgentCapabilityUsage: vi.fn().mockResolvedValue({ checked_at: "now", active_tasks: 0, active_schedules: 0, busy: [] }),
   verifyRuntime: apiMocks.verify,
-  reconnectRuntime: apiMocks.reconnect,
+  restartRuntime: apiMocks.restart,
   getAgentDetailState: apiMocks.getAgentDetailStateMock,
   updateAgentConfig: apiMocks.updateAgentConfigMock,
   getAgentRole: apiMocks.getAgentRoleMock,
@@ -112,7 +112,7 @@ afterEach(() => {
 // Default listAgentSummaries/listNodes so the desktop rail (R12-bis-1) doesn't break tests.
 beforeEach(() => {
   apiMocks.verify.mockReset().mockResolvedValue({status:"verified",ticket:"ok"});
-  apiMocks.reconnect.mockReset();
+  apiMocks.restart.mockReset();
   apiMocks.isMobileMock.mockReturnValue(false);
   apiMocks.listAgentChannelsMock.mockResolvedValue([]);
   apiMocks.listNodesMock.mockResolvedValue([]);
@@ -748,32 +748,101 @@ describe("agent behavior settings", () => {
     expect(screen.getByRole("button", { name: /Preview stable system prompt/i })).toBeDisabled();
   });
 
-  it("checks the saved engine before reconnecting and ignores late replies after cancellation", async ({ onTestFinished }) => {
+  it("tests the saved model without applying or restarting and ignores late replies after cancellation", async ({ onTestFinished }) => {
     const original = useAuthStore.getState().user;
     useAuthStore.setState({user: {id: "owner-1"} as never});
     onTestFinished(() => act(() => useAuthStore.setState({user: original})));
     const user = userEvent.setup();
     const state = makeDetailState();
-    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, config:{...state.config, work_mode:"global"}});
+    const runtime = {runtime:"acp:office",display_name:"Office",ready_for_main:true,enabled:true,models:[{id:"chat"}]};
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({
+      ...state, config:{...state.config, work_mode:"global", main_runtime:"dsh", default_model:"saved"},
+      capabilities:{...state.capabilities,main_runtimes:[runtime]},
+    });
     let resolve!: (value: unknown) => void;
     apiMocks.verify.mockReturnValueOnce(new Promise(done => { resolve = done; }));
     renderDetailPage();
-    await user.click(await screen.findByRole("button", { name: "Reconnect" }));
+    await user.click(await screen.findByRole("button", { name: "Test model" }));
     expect(apiMocks.verify).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
+    expect(screen.getByText(/small amount of credit/i)).toBeVisible();
+    expect(screen.queryByText(/interrupt work in progress/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start test" }));
     await user.click(await screen.findByRole("button", { name: "Cancel verification" }));
     expect(apiMocks.verify).toHaveBeenLastCalledWith("node-1", {action:"cancel", verification_id:apiMocks.verify.mock.calls[0][1].verification_id});
     await act(async () => resolve({status:"verified", ticket:"stale"}));
-    expect(apiMocks.reconnect).not.toHaveBeenCalled();
+    expect(apiMocks.restart).not.toHaveBeenCalled();
+    apiMocks.verify.mockRejectedValueOnce(new AgentConfigRequestError({
+      status:409, code:"agent_node_offline", detail:"private detail", method:"POST", path:"/runtime-verification",
+    }));
+    await user.click(screen.getByRole("button", { name: "Start test" }));
+    expect(await screen.findByText(/computer is offline/i)).toBeVisible();
+    expect(screen.queryByText(/private detail/i)).toBeNull();
+    expect(apiMocks.restart).not.toHaveBeenCalled();
     apiMocks.verify.mockResolvedValueOnce({status:"failed",code:"model_not_found"});
-    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
+    await user.click(screen.getByRole("button", { name: "Start test" }));
     expect(await screen.findByText(/Model not found/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Reconnect anyway/i)).toBeNull();
+    expect(screen.queryByRole("button", {name:/anyway/i})).toBeNull();
     apiMocks.verify.mockResolvedValueOnce({status:"timeout",ticket:"slow"});
-    apiMocks.reconnect.mockResolvedValueOnce({ok:true});
-    await user.click(screen.getByRole("button", { name: "Verify and reconnect" }));
-    await user.click(await screen.findByRole("button", {name:"Reconnect anyway"}));
-    await waitFor(() => expect(apiMocks.reconnect).toHaveBeenCalledWith("agent-core-1", {ticket:"slow",allow_unverified:true}));
+    await user.click(screen.getByRole("button", { name: "Start test" }));
+    expect(await screen.findByText(/Verification timed out/)).toBeVisible();
+    expect(screen.queryByRole("button", { name:/anyway/i })).toBeNull();
+    const selector = screen.getByTestId("main-runtime-select");
+    await user.selectOptions(selector, "acp:office");
+    await user.click(screen.getByRole("button", { name: "Start test" }));
+    expect(await screen.findByText(/Model test passed/)).toBeVisible();
+    expect(apiMocks.verify).toHaveBeenLastCalledWith("node-1", expect.objectContaining({
+      action:"verify", main_runtime:"dsh", default_model:"saved",
+    }));
+    expect(selector).toHaveValue("acp:office");
+    expect(apiMocks.restart).not.toHaveBeenCalled();
+    expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
+  });
+
+  it("confirms restart separately from testing and keeps drafts and the actual outcome", async ({ onTestFinished }) => {
+    const original = useAuthStore.getState().user;
+    useAuthStore.setState({user: {id: "owner-1"} as never});
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(lifecycleFixture("agent-core-1"))));
+    onTestFinished(() => { vi.unstubAllGlobals(); act(() => useAuthStore.setState({user: original})); });
+    const user = userEvent.setup();
+    const state = makeDetailState();
+    apiMocks.getAgentDetailStateMock.mockResolvedValue({...state, config:{...state.config, work_mode:"global"}});
+    renderDetailPage();
+    const name = await screen.findByDisplayValue("Core Planner");
+    await user.type(name, " draft");
+    const openRestart = async () => {
+      await user.click(screen.getByRole("button", {name:"Manage Core Planner"}));
+      await user.click(screen.getByRole("button", {name:"Restart assistant"}));
+    };
+    await openRestart();
+    expect(screen.getByRole("dialog")).toHaveTextContent(/interrupt/i);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", {name:"Cancel"}));
+    expect(apiMocks.restart).not.toHaveBeenCalled();
+    let complete!: (value: unknown) => void;
+    apiMocks.restart.mockReturnValueOnce(new Promise(done => { complete = done; }));
+    await openRestart();
+    await user.click(screen.getByRole("button", {name:"Confirm restart"}));
+    expect(await screen.findByText("Restarting assistant…")).toBeVisible();
+    await user.click(screen.getByRole("button", {name:"Manage Core Planner"}));
+    expect(screen.getByRole("button", {name:"Restart assistant"})).toBeDisabled();
+    await user.keyboard("{Escape}");
+    expect(apiMocks.restart).toHaveBeenCalledExactlyOnceWith("agent-core-1");
+    await act(async () => complete({ok:true, resumed:true}));
+    expect(await screen.findByText(/requested continuation/i)).toBeVisible();
+    for (const [result, message] of [
+      [{ok:true, resumed:false}, /no work to resume/i],
+      [{ok:false, message:"agent_busy"}, /still working/i],
+      [{ok:false, message:"resume_failed"}, /continuation not confirmed/i],
+      [new Error("sensitive"), /restart not confirmed/i],
+    ] as const) {
+      if (result instanceof Error) apiMocks.restart.mockRejectedValueOnce(result);
+      else apiMocks.restart.mockResolvedValueOnce(result);
+      await openRestart();
+      await user.click(screen.getByRole("button", {name:"Confirm restart"}));
+      expect(await screen.findByText(message)).toBeVisible();
+    }
+    expect(name).toHaveValue("Core Planner draft");
+    expect(apiMocks.verify).not.toHaveBeenCalled();
+    expect(apiMocks.updateAgentConfigMock).not.toHaveBeenCalled();
   });
 
   it("refreshes the prompt preview with the unsaved execution mode", async () => {

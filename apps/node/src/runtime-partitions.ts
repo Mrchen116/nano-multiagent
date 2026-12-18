@@ -398,7 +398,13 @@ export class RuntimePartitions {
   private async route(method: string, params: unknown, decode: (raw: unknown) => unknown): Promise<unknown> {
     const value = object(params);
     const owner=this.agentId(value);
-    if (owner && method === 'session.submit' && this.options.recovering?.(owner)) throw new Error('Agent is reconnecting');
+    if (owner && method === 'session.submit' && this.options.recovering?.(owner)) {
+      // The continuation must enter the held root before any new inbox wake.
+      const source = object(value.source);
+      if (source.kind !== 'system' || source.channel !== 'runtime-recovery' || source.actorId !== owner ||
+          !this.options.bindings().some(b => b.agentId === owner && b.conversationId === `global:${owner}` && b.sessionId === value.sessionId))
+        throw new Error('Agent is reconnecting');
+    }
     if (owner && this.options.retired?.(owner)) throw new Error('agent_deletion_requested');
     if (['knowledge.facts', 'knowledge.acknowledge', 'workflow.pending', 'workflow.acknowledge'].includes(method)) throw new Error('Collection operations require a scoped runtime port');
     if (method === 'update.prepare') {

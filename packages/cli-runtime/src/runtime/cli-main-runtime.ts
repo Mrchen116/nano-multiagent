@@ -165,6 +165,9 @@ function classifyInputSource(source: Record<string, unknown> | undefined): {
   if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
     return { inputSource: 'external_event', interactive: false, isExternalEvent: true };
   }
+  if (kind === 'system' && channel === 'runtime-recovery') {
+    return { inputSource: 'runtime-recovery', interactive: false, isExternalEvent: false };
+  }
   if (channel === 'inbox') {
     // Global/PA human chat wakes arrive via channel='inbox'; verified owner message IDs are harvested on inbox(action="read").
     return { inputSource: 'user', interactive: true, isExternalEvent: false };
@@ -455,12 +458,19 @@ export class CliMainRuntime {
    *   agentId: Global or personal Agent already held by the Inbox coordinator.
    *   idleOnly: Refuse an architecture change before interrupting any active turn.
    *   switching: True when leaving this engine and its worker/session bindings.
+   *   restartRoot: Restrict a manual restart to this foreground session.
+   * Returns:
+   *   The turn interrupted by this restart, if any.
    * Raises:
    *   Error: Background work cannot migrate, or teardown was not confirmed.
    */
-  async recoverAgent(agentId: string, switching: boolean, idleOnly = false): Promise<void> {
-    const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId);
-    if (slots.some(slot => slot.activeTurn?.hasBackgroundInput ||
+  async recoverAgent(agentId: string, switching: boolean, idleOnly = false, restartRoot?: string): Promise<{turn:number;channel:string} | undefined> {
+    const slots = [...this.sessions.values()].filter(slot => slot.agentId === agentId && (!restartRoot || slot.sessionId === restartRoot));
+    const restartChannel = restartRoot && slots[0]?.activeTurn
+      ? this.ledgerFor(agentId).restartChannel(restartRoot, slots[0].activeTurnNumber) : undefined;
+    let interruptedTurn: {turn:number;channel:string} | undefined;
+    if (slots.some(slot => (slot.activeTurn?.hasBackgroundInput &&
+        !restartChannel) ||
         (idleOnly && (slot.activeTurn || slot.state === 'running' || slot.queuedInputs.length || slot.workers?.hasActiveWorkers())) ||
         (switching && (slot.workers?.hasActiveWorkers() ||
           slot.queuedInputs.some(item => item.source.channel !== 'inbox'))))) {
@@ -471,11 +481,16 @@ export class CliMainRuntime {
       if (slot.activeTurnPromise) {
         await acknowledged(slot.activeTurnPromise, 'current turn to finish', 150).catch(() => {});
       }
+      const turn = restartRoot && slot.activeTurn && !slot.interrupting ? slot.activeTurnNumber : undefined;
       await this.interruptMain(slot);
+      if (turn !== undefined && this.ledgerFor(agentId).turnCancelled(slot.sessionId, turn)) {
+        interruptedTurn = {turn, channel:restartChannel ?? 'user'};
+      }
       // Only the host knows which of the queued notifications have since been consumed.
       this.ledgerFor(agentId).withdrawQueuedInbox(slot.sessionId);
       slot.queuedInputs = slot.queuedInputs.filter(item => item.source.channel !== 'inbox');
     }));
+    return interruptedTurn;
   }
 
   /** Resume this Agent's local queue after the host has settled the old attempt and applied or rejected the change. */
@@ -1286,8 +1301,17 @@ export class CliMainRuntime {
       return { ...existing, durable: true };
     }
 
-    if (this.recovering.has(slot.agentId) || slot.interrupting || (onlyIfIdle && slot.state === 'running')) {
+    // The host submits the continuation before releasing the ordinary queue.
+    const continuation = source.kind === 'system' && source.channel === 'runtime-recovery';
+    if ((this.recovering.has(slot.agentId) && !continuation) || slot.interrupting || (onlyIfIdle && slot.state === 'running')) {
       return { accepted: false, busy: true };
+    }
+
+    if (continuation && mode === 'inject') {
+      // This survives loss of the provider session and is removed after the next driver send.
+      ledger.enqueuePendingContext({inputId,sessionId,kind:'manual_restart',conversationId:null,
+        payload:{text:content[0].text},createdAt:this.nowMs()});
+      return {accepted:true,pending:true,durable:true};
     }
 
     // Stage inbound images locally under `<agentHome>/downloads/inbox/` with bounded LRU GC.
