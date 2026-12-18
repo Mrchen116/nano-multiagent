@@ -372,7 +372,7 @@ export function ThreadColumn({
   const store = composerStore ?? composerStoreFor(selfUserId ?? null);
   const draftKey = threadDraftKey(conversation.id, rootId);
   const { snapshot, readDraft } = useComposerDraft(store, draftKey, conversation.id);
-  const { draft, draftMentions: mentions, draftTaskLinks = [], replyTo, slashDismissed = false } = snapshot;
+  const { draft, draftMentions: mentions, draftTaskLinks = [], draftEmojis = [], replyTo, slashDismissed = false } = snapshot;
   const pending = snapshot.pending ?? EMPTY_COMPOSER_SNAPSHOT.pending;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
@@ -654,8 +654,8 @@ export function ThreadColumn({
     if (files.some((file) => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) {
       return;
     }
-    const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? []);
-    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    const trimmed = trimDraftWithEntities(submitted.draft, submitted.draftMentions, submitted.draftTaskLinks ?? [], submitted.draftEmojis ?? []);
+    const text = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
     const submittedAttachments = onlyText ? [] : submitted.pending;
     if (!text && !submittedAttachments.length) return;
     setError("");
@@ -670,6 +670,7 @@ export function ThreadColumn({
       displayDraft: trimmed.draft,
       draftMentions: trimmed.mentions,
       draftTaskLinks: trimmed.taskLinks,
+      draftEmojis: trimmed.emojis,
       attachments: submittedAttachments,
       replyTo: submitted.replyTo,
       draftSnapshot: submitted,
@@ -684,6 +685,7 @@ export function ThreadColumn({
         draft: "",
         draftMentions: [],
         draftTaskLinks: [],
+        draftEmojis: [],
         slashDismissed: false,
         revision: randomUuid(),
         pending: submitted.pending.filter((item) => !submittedUrls.has(item.url)),
@@ -708,6 +710,7 @@ export function ThreadColumn({
       displayDraft: "",
       draftMentions: [],
       draftTaskLinks: [],
+      draftEmojis: [],
       attachments: [],
       replyTo: current.replyTo,
       draftSnapshot: {
@@ -715,6 +718,7 @@ export function ThreadColumn({
         draft: "",
         draftMentions: [],
         draftTaskLinks: [],
+        draftEmojis: [],
         pending: [],
         uploads: [],
       },
@@ -1039,6 +1043,7 @@ export function ThreadColumn({
             draft={draft}
             draftMentions={mentions}
             draftTaskLinks={draftTaskLinks}
+            draftEmojis={draftEmojis}
             replyTo={replyTo}
             pending={pending}
             uploads={uploads}

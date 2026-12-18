@@ -3,6 +3,7 @@ import {
   resolveMentionSpans,
   type DraftMention,
 } from "./composer-mentions";
+import type { DraftEmoji } from "../emoji/composer-emoji";
 
 /**
  * Width-matched icon slot (`EM SPACE` + `WORD JOINER`) stored at the start of an inline composer task tag.
@@ -373,20 +374,30 @@ export function reconcileDraftTaskLinks(
 }
 
 /**
- * Trim leading and trailing whitespace while shifting both mention and task link offsets.
+ * Trim leading and trailing whitespace while shifting mention, task link, and WYSIWYG emoji offsets.
  */
 export function trimDraftWithEntities(
   draft: string,
   mentions: readonly DraftMention[],
   taskLinks: readonly DraftTaskLink[] = [],
+  emojis: readonly DraftEmoji[] = [],
 ): {
   draft: string;
   mentions: DraftMention[];
   taskLinks: DraftTaskLink[];
+  emojis: DraftEmoji[];
 } {
   const resolvedMentions = resolveMentionSpans(draft, mentions);
   const resolvedLinks = resolveTaskLinkSpans(draft, taskLinks);
-  const allSpans = [...resolvedMentions, ...resolvedLinks];
+  const resolvedEmojis = emojis.filter(
+    (span) =>
+      span.start >= 0 &&
+      span.end === span.start + 1 &&
+      span.end <= draft.length &&
+      draft[span.start] === "\u2003" &&
+      !resolvedLinks.some((link) => span.start < link.end && span.end > link.start),
+  );
+  const allSpans = [...resolvedMentions, ...resolvedLinks, ...resolvedEmojis];
 
   let leadingTrim = draft.length - draft.trimStart().length;
   let trailingEnd = draft.trimEnd().length;
@@ -428,5 +439,19 @@ export function trimDraftWithEntities(
     }
   }
 
-  return { draft: trimmed, mentions: nextMentions, taskLinks: nextLinks };
+  const nextEmojis: DraftEmoji[] = [];
+  for (const span of resolvedEmojis) {
+    const start = span.start - leadingTrim;
+    const end = span.end - leadingTrim;
+    if (start >= 0 && end <= trimmed.length && trimmed[start] === "\u2003") {
+      nextEmojis.push({
+        id: span.id,
+        token: span.token,
+        start,
+        end,
+      });
+    }
+  }
+
+  return { draft: trimmed, mentions: nextMentions, taskLinks: nextLinks, emojis: nextEmojis };
 }

@@ -7,6 +7,10 @@ import {
   type DraftMention,
 } from "./composer-mentions";
 import {
+  resolveDraftEmojiSpans,
+  type DraftEmoji,
+} from "../emoji/composer-emoji";
+import {
   formatTaskLinkMarkdown,
   getTaskLinkCanonicalTitle,
   resolveTaskLinkSpans,
@@ -115,16 +119,21 @@ export function reconstructWireContent(
   draftText: string,
   mentions: readonly DraftMention[],
   taskLinks: readonly DraftTaskLink[] = [],
+  emojis: readonly DraftEmoji[] = [],
 ): string {
   const linkSpans = resolveTaskLinkSpans(draftText, taskLinks);
+  const emojiSpans = resolveDraftEmojiSpans(draftText, emojis, linkSpans);
   const mentionSpans = resolveMentionSpans(draftText, mentions).filter(
-    (m) => !linkSpans.some((l) => m.start < l.end && m.end > l.start),
+    (m) =>
+      !linkSpans.some((l) => m.start < l.end && m.end > l.start) &&
+      !emojiSpans.some((e) => m.start < e.end && m.end > e.start),
   );
-  if (mentionSpans.length === 0 && linkSpans.length === 0) return draftText;
+  if (mentionSpans.length === 0 && linkSpans.length === 0 && emojiSpans.length === 0) return draftText;
 
   type WireToken =
     | { kind: "mention"; start: number; end: number; wire: string }
-    | { kind: "task_link"; start: number; end: number; wire: string };
+    | { kind: "task_link"; start: number; end: number; wire: string }
+    | { kind: "emoji"; start: number; end: number; wire: string };
 
   const tokens: WireToken[] = [
     ...mentionSpans.map((m) => ({
@@ -138,6 +147,12 @@ export function reconstructWireContent(
       start: l.start,
       end: l.end,
       wire: formatTaskLinkMarkdown(getTaskLinkCanonicalTitle(l), l.url),
+    })),
+    ...emojiSpans.map((e) => ({
+      kind: "emoji" as const,
+      start: e.start,
+      end: e.end,
+      wire: e.token,
     })),
   ];
   tokens.sort((a, b) => a.start - b.start);

@@ -270,6 +270,7 @@ export function useOptimisticReedit({
         draft: payload.displayDraft,
         draftMentions: payload.draftMentions,
         draftTaskLinks: payload.draftTaskLinks,
+        draftEmojis: payload.draftEmojis,
         pending: payload.attachments,
         uploads: [],
         replyTo: payload.replyTo,
@@ -286,6 +287,7 @@ export function useOptimisticReedit({
       const current = readDraft();
       const hasConflict = Boolean(
         current.draft.trim() ||
+          (current.draftEmojis?.length ?? 0) > 0 ||
           current.pending.length > 0 ||
           (current.uploads?.length ?? 0) > 0 ||
           current.replyTo,

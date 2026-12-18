@@ -11,6 +11,7 @@ import {
 import type { Attachment, Message, MessageSticker, ReplyReference } from "./chat-types";
 import {
   registerComposerCleanupHooks,
+  type ComposerDraftEmoji,
   type ComposerDraftMention,
   type ComposerDraftTaskLink,
   type ComposerSnapshot,
@@ -44,6 +45,7 @@ export interface OptimisticSendItem {
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
+  draftEmojis?: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
   replyToMessageId?: string;
@@ -76,6 +78,7 @@ export interface EnqueueOptimisticSendInput {
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks?: ComposerDraftTaskLink[];
+  draftEmojis?: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
   draftSnapshot: ComposerSnapshot;
@@ -358,6 +361,7 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
             draft: item.displayDraft,
             draftMentions: item.draftMentions,
             draftTaskLinks: item.draftTaskLinks ?? [],
+            draftEmojis: item.draftEmojis ?? [],
             pending: item.attachments,
             uploads: [],
             replyTo: item.replyTo,
@@ -617,6 +621,7 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
     displayDraft: input.displayDraft,
     draftMentions: [...input.draftMentions],
     draftTaskLinks: [...(input.draftTaskLinks ?? [])],
+    draftEmojis: [...(input.draftEmojis ?? [])],
     attachments: structuredClone(input.attachments),
     ...(input.replyTo ? { replyTo: input.replyTo, replyToMessageId: input.replyTo.message_id } : {}),
     createdAt,
@@ -679,6 +684,7 @@ export interface ReeditDraftPayload {
   displayDraft: string;
   draftMentions: ComposerDraftMention[];
   draftTaskLinks: ComposerDraftTaskLink[];
+  draftEmojis: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
   errorCode?: string;
@@ -693,6 +699,7 @@ export function consumeOptimisticForReedit(userId: string, key: string): ReeditD
     displayDraft: item.displayDraft,
     draftMentions: [...item.draftMentions],
     draftTaskLinks: [...(item.draftTaskLinks ?? [])],
+    draftEmojis: [...(item.draftEmojis ?? [])],
     attachments: item.errorCode === "resource_not_found" ? [] : structuredClone(item.attachments),
     replyTo: item.errorCode === "reply_target_not_found" ? undefined : item.replyTo,
     errorCode: item.errorCode,
@@ -760,6 +767,7 @@ export async function hydrateOptimisticSends(
         displayDraft: attempt.draft?.draft ?? attempt.text,
         draftMentions: attempt.draft?.draftMentions ?? [],
         draftTaskLinks: attempt.draft?.draftTaskLinks ?? [],
+        draftEmojis: attempt.draft?.draftEmojis ?? [],
         attachments: structuredClone(attempt.attachments ?? []),
         ...(attempt.replyTo ? { replyTo: attempt.replyTo } : attempt.draft?.replyTo ? { replyTo: attempt.draft.replyTo } : {}),
         ...(attempt.replyToMessageId ? { replyToMessageId: attempt.replyToMessageId } : {}),

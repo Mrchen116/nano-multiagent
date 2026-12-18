@@ -52,7 +52,7 @@ struct ChatListView: View {
         if !isSearching,
            let conversationID,
            let draft = Self.draftSummary(
-               text: store.drafts[conversationID],
+               text: store.draftPreviewText(conversationID),
                photoCount: store.draftPhotos[conversationID]?.count ?? 0,
                fileCount: readyAttachments.count + activeUploads.count,
                videoCount: videoCount

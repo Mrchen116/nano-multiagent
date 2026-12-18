@@ -391,7 +391,7 @@ export function MessagePane({
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, draftTaskLinks = [], replyTo, pending, slashDismissed } = snapshot;
+  const { draft, draftMentions, draftTaskLinks = [], draftEmojis = [], replyTo, pending, slashDismissed } = snapshot;
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
@@ -492,12 +492,13 @@ export function MessagePane({
     const nextDraft = `${prefix}${label} `;
     const existingMentions = resolveMentionSpans(base.draft, base.draftMentions);
     const existingTaskLinks = resolveTaskLinkSpans(base.draft, base.draftTaskLinks ?? []);
+    const existingEmojis = base.draftEmojis ?? [];
     const nextMentions = [
       ...existingMentions,
       { label, type: "user" as const, target_id: target.userId, start, end: start + label.length },
     ];
-    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, revision: randomUuid() }, conversation.id);
-    else editDraft({ draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, slashDismissed: false });
+    if (rootId) writeComposerSnapshot(composerSnapshots, id, { ...base, draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, draftEmojis: existingEmojis, revision: randomUuid() }, conversation.id);
+    else editDraft({ draft: nextDraft, draftMentions: nextMentions, draftTaskLinks: existingTaskLinks, draftEmojis: existingEmojis, slashDismissed: false });
     requestAnimationFrame(() => {
       const el = rootId ? threadInputRef.current : composerRef.current;
       el?.focus();
@@ -509,7 +510,7 @@ export function MessagePane({
     if (!draftSeed) return;
     if (draftSeed.conversationId && draftSeed.conversationId !== conversation.id) return;
     if (!draftSeed.focusOnly) {
-      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
+      editDraft({ draft: draftSeed.text, draftMentions: [], draftTaskLinks: [], draftEmojis: [], slashDismissed: false, ...(draftSeed.replace ? { pending: [], uploads: [] } : {}) });
     }
     const el = composerRef.current;
     if (el) {
@@ -795,8 +796,8 @@ export function MessagePane({
     const submittedDraft = readDraft();
     const files = submittedDraft.uploads ?? [];
     if (files.some(file => file.status === "queued" || file.status === "uploading" || (!onlyText && file.status === "failed"))) return;
-    const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? []);
-    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks);
+    const trimmed = trimDraftWithEntities(submittedDraft.draft, submittedDraft.draftMentions, submittedDraft.draftTaskLinks ?? [], submittedDraft.draftEmojis ?? []);
+    const wireContent = reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis);
     const submittedAttachments = onlyText ? [] : submittedDraft.pending;
     if (!wireContent && !submittedAttachments.length) return;
     forceScrollToBottomRef.current = true;
@@ -809,6 +810,7 @@ export function MessagePane({
       displayDraft: trimmed.draft,
       draftMentions: trimmed.mentions,
       draftTaskLinks: trimmed.taskLinks,
+      draftEmojis: trimmed.emojis,
       attachments: submittedAttachments,
       replyTo: submittedDraft.replyTo,
       draftSnapshot: submittedDraft,
@@ -830,6 +832,7 @@ export function MessagePane({
       draft: "",
       draftMentions: [],
       draftTaskLinks: [],
+      draftEmojis: [],
       slashDismissed: false,
       revision: randomUuid(),
       pending: submittedDraft.pending.filter(item => !submittedUrls.has(item.url)),
@@ -851,6 +854,7 @@ export function MessagePane({
       displayDraft: "",
       draftMentions: [],
       draftTaskLinks: [],
+      draftEmojis: [],
       attachments: [],
       replyTo: currentDraft.replyTo,
       draftSnapshot: {
@@ -858,6 +862,7 @@ export function MessagePane({
         draft: "",
         draftMentions: [],
         draftTaskLinks: [],
+        draftEmojis: [],
         pending: [],
         uploads: [],
       },
@@ -1992,6 +1997,7 @@ export function MessagePane({
           draft={draft}
           draftMentions={draftMentions}
           draftTaskLinks={draftTaskLinks}
+          draftEmojis={draftEmojis}
           replyTo={replyTo}
           pending={pending}
           uploads={uploads}

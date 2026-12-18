@@ -41,8 +41,10 @@ final class ChatStore {
     var olderNeedsNetwork: Set<String> = []
     var drafts: [String: String] = [:]
     var draftTaskLinks: [String: [DraftTaskLink]] = [:]
+    var draftEmojis: [String: [DraftEmoji]] = [:]
     var threadDrafts: [String: String] = [:]
     var threadDraftTaskLinks: [String: [DraftTaskLink]] = [:]
+    var threadDraftEmojis: [String: [DraftEmoji]] = [:]
     private(set) var replies: [String: ChatReply] = [:]
     var messageLocation: ChatMessageLocation?
     struct CachedMessagePreview: Equatable {
@@ -515,9 +517,11 @@ final class ChatStore {
                 }
                 continue
             }
-            let decoded = ComposerTaskLink.decodeStoredDraft(body, origin: client.baseURL)
-            drafts[id] = decoded.text
-            draftTaskLinks[id] = decoded.links.isEmpty ? nil : decoded.links
+            let decodedLinks = ComposerTaskLink.decodeStoredDraft(body, origin: client.baseURL)
+            let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
+            drafts[id] = hydrated.text
+            draftTaskLinks[id] = hydrated.links.isEmpty ? nil : hydrated.links
+            draftEmojis[id] = hydrated.emojis.isEmpty ? nil : hydrated.emojis
             replies[id] = seed.replies[id]
         }
         for id in readOnlyIDs {
@@ -679,19 +683,28 @@ final class ChatStore {
     func serializedDraftForStorage(_ id: String) -> String {
         let text = drafts[id] ?? ""
         let links = draftTaskLinks[id] ?? []
-        return ComposerTaskLink.markdownStorageText(text, links: links)
+        let emojis = draftEmojis[id] ?? []
+        let materialized = ComposerInlineEmoji.serializeForWire(text, links: links, emojis: emojis)
+        return ComposerTaskLink.markdownStorageText(materialized.text, links: materialized.links)
+    }
+
+    /// Returns a readable single-line draft preview (materializing WYSIWYG emojis to tokens while preserving task-link stripping).
+    func draftPreviewText(_ id: String) -> String? {
+        guard let text = drafts[id] else { return nil }
+        return ComposerInlineEmoji.plainText(text, emojis: draftEmojis[id] ?? [], taskLinks: draftTaskLinks[id] ?? [])
     }
 
     /// Composer edits land in memory only; the flush points below persist the newest text.
     func setReply(_ id: String, _ reply: ChatReply?) {
         guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
         replies[id] = reply
-        setDraft(id, drafts[id] ?? "", taskLinks: draftTaskLinks[id] ?? [])
+        setDraft(id, drafts[id] ?? "", taskLinks: draftTaskLinks[id] ?? [], emojis: draftEmojis[id] ?? [])
     }
 
-    func setDraft(_ id: String, _ text: String, taskLinks: [DraftTaskLink]? = nil) {
+    func setDraft(_ id: String, _ text: String, taskLinks: [DraftTaskLink]? = nil, emojis: [DraftEmoji]? = nil) {
         let previousText = drafts[id] ?? ""
         let existingLinks = draftTaskLinks[id] ?? []
+        let existingEmojis = draftEmojis[id] ?? []
         let nextLinks: [DraftTaskLink]
         if let explicit = taskLinks {
             nextLinks = ComposerTaskLink.resolve(text, links: explicit)
@@ -700,8 +713,17 @@ final class ChatStore {
         } else {
             nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
         }
+        let nextEmojis: [DraftEmoji]
+        if let explicit = emojis {
+            nextEmojis = ComposerInlineEmoji.resolve(text, emojis: explicit, taskLinks: nextLinks)
+        } else if text.isEmpty {
+            nextEmojis = []
+        } else {
+            nextEmojis = ComposerInlineEmoji.reconcile(previousText: previousText, nextText: text, emojis: existingEmojis, nextTaskLinks: nextLinks)
+        }
         drafts[id] = text
         draftTaskLinks[id] = nextLinks.isEmpty ? nil : nextLinks
+        draftEmojis[id] = nextEmojis.isEmpty ? nil : nextEmojis
         // One serial writer keeps "last text wins": a fire-and-forget task per keystroke could
         // commit an older snapshot after a newer one.
         queuedDrafts[id] = serializedDraftForStorage(id)
@@ -806,7 +828,7 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
+        timelines = [:]; unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; draftEmojis = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; threadDraftEmojis = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
         threadDraftPhotos = [:]; threadUploadedFiles = [:]; threadUploadDrafts = [:]; threadReplies = [:]
         optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
@@ -1095,13 +1117,14 @@ final class ChatStore {
     /// conversation enters read-only state (`can_write == false` or `dissolved_at != nil`). Uses
     /// `setDraft(id, "")` so `flushDrafts()` erases the persisted SQLite row instead of letting it resurrect on cold restart.
     func clearReadOnlyDrafts(for id: String) {
-        let hadMainText = !(drafts[id] ?? "").isEmpty || !(draftTaskLinks[id] ?? []).isEmpty || queuedDrafts[id] != nil || dirtyDraftIDs.contains(id)
+        let hadMainText = !(drafts[id] ?? "").isEmpty || !(draftTaskLinks[id] ?? []).isEmpty || !(draftEmojis[id] ?? []).isEmpty || queuedDrafts[id] != nil || dirtyDraftIDs.contains(id)
         let hadMainReply = replies[id] != nil
         if hadMainText || hadMainReply {
             replies[id] = nil
-            setDraft(id, "", taskLinks: [])
+            setDraft(id, "", taskLinks: [], emojis: [])
         }
         draftTaskLinks[id] = nil
+        draftEmojis[id] = nil
         cancelDraftPhotoUploads(for: id)
         draftPhotos[id] = nil
         attachments[id] = nil
@@ -1112,6 +1135,9 @@ final class ChatStore {
         }
         for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
             threadDraftTaskLinks[key] = nil
+        }
+        for key in threadDraftEmojis.keys where key.hasPrefix(threadPrefix) {
+            threadDraftEmojis[key] = nil
         }
         let scopePrefix = "\(id)::"
         for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {
@@ -1216,15 +1242,21 @@ final class ChatStore {
         threadDraftTaskLinks[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
     }
 
+    func threadEmojis(conversationID: String, rootMessageID: String) -> [DraftEmoji] {
+        threadDraftEmojis[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
+    }
+
     func setThreadDraft(
         conversationID: String,
         rootMessageID: String,
         text: String,
-        taskLinks: [DraftTaskLink]? = nil
+        taskLinks: [DraftTaskLink]? = nil,
+        emojis: [DraftEmoji]? = nil
     ) {
         let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)
         let previousText = threadDrafts[key] ?? ""
         let existingLinks = threadDraftTaskLinks[key] ?? []
+        let existingEmojis = threadDraftEmojis[key] ?? []
         let nextLinks: [DraftTaskLink]
         if let explicit = taskLinks {
             nextLinks = ComposerTaskLink.resolve(text, links: explicit)
@@ -1233,12 +1265,22 @@ final class ChatStore {
         } else {
             nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
         }
+        let nextEmojis: [DraftEmoji]
+        if let explicit = emojis {
+            nextEmojis = ComposerInlineEmoji.resolve(text, emojis: explicit, taskLinks: nextLinks)
+        } else if text.isEmpty {
+            nextEmojis = []
+        } else {
+            nextEmojis = ComposerInlineEmoji.reconcile(previousText: previousText, nextText: text, emojis: existingEmojis, nextTaskLinks: nextLinks)
+        }
         if text.isEmpty {
             threadDrafts[key] = nil
             threadDraftTaskLinks[key] = nil
+            threadDraftEmojis[key] = nil
         } else {
             threadDrafts[key] = text
             threadDraftTaskLinks[key] = nextLinks.isEmpty ? nil : nextLinks
+            threadDraftEmojis[key] = nextEmojis.isEmpty ? nil : nextEmojis
         }
     }
 
@@ -2819,6 +2861,7 @@ final class ChatStore {
               textOnly || (uploadDrafts[id] ?? []).isEmpty else { return nil }
         let visibleContent = drafts[id] ?? ""
         let visibleLinks = ComposerTaskLink.resolve(visibleContent, links: draftTaskLinks[id] ?? [])
+        let visibleEmojis = ComposerInlineEmoji.resolve(visibleContent, emojis: draftEmojis[id] ?? [], taskLinks: visibleLinks)
         let existingFiles = textOnly ? [] : (attachments[id] ?? [])
         let photos = textOnly ? [] : (draftPhotos[id] ?? [])
         guard !visibleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
@@ -2828,10 +2871,11 @@ final class ChatStore {
         let isDirect = !isGroupConversation(id)
         let needsPhotoUpload = photos.contains { $0.uploaded == nil }
         let readyAttachments = needsPhotoUpload ? existingFiles : (existingFiles + photos.compactMap(\.uploaded))
-        let displayContent = ComposerTaskLink.markdownStorageText(visibleContent, links: visibleLinks)
-        let frozenWire = visibleLinks.isEmpty
+        let materialized = ComposerInlineEmoji.serializeForWire(visibleContent, links: visibleLinks, emojis: visibleEmojis)
+        let displayContent = ComposerTaskLink.markdownStorageText(materialized.text, links: materialized.links)
+        let frozenWire = materialized.links.isEmpty
             ? nil
-            : ComposerTaskLink.wireContent(visibleContent, links: visibleLinks, participants: chat?.participants ?? [])
+            : ComposerTaskLink.wireContent(materialized.text, links: materialized.links, participants: chat?.participants ?? [])
         let rawDraft = PendingSend(
             content: displayContent,
             wireContent: frozenWire,
@@ -2865,7 +2909,7 @@ final class ChatStore {
         errors[id] = nil
         // 0ms composer release: clear draft, quote, and sent media immediately so user can keep typing.
         replies[id] = nil
-        setDraft(id, "", taskLinks: [])
+        setDraft(id, "", taskLinks: [], emojis: [])
         if !textOnly {
             attachments[id] = []
             draftPhotos[id] = nil
@@ -2972,11 +3016,13 @@ final class ChatStore {
         rootID: String,
         text: String,
         taskLinks: [DraftTaskLink] = [],
+        emojis: [DraftEmoji] = [],
         reply: ChatReply? = nil,
         photos: [DraftPhoto] = [],
         attachments: [ChatAttachment] = []
     ) -> String? {
-        let trimmed = ComposerTaskLink.trim(text, links: taskLinks)
+        let materialized = ComposerInlineEmoji.serializeForWire(text, links: taskLinks, emojis: emojis)
+        let trimmed = ComposerTaskLink.trim(materialized.text, links: materialized.links)
         guard !trimmed.text.isEmpty || !photos.isEmpty || !attachments.isEmpty else { return nil }
         let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
         guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
@@ -3109,8 +3155,9 @@ final class ChatStore {
         let cid = item.conversationID
         guard let payload = consumeOptimisticForReedit(key) else { return }
         cancelDraftPhotoUploads(for: cid)
-        let decoded = ComposerTaskLink.decodeStoredDraft(payload.content, origin: client.baseURL)
-        setDraft(cid, decoded.text, taskLinks: decoded.links)
+        let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: client.baseURL)
+        let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
+        setDraft(cid, hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
         replies[cid] = payload.reply
         attachments[cid] = payload.attachments
         draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos

@@ -3,7 +3,16 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { DEFAULT_STICKER_PACK_ID } from "@nano/product-contracts/default-emojis";
 import { i18n } from "../../../i18n";
-import { insertInlineEmojiAtSelection, tryAtomicEmojiBackspace } from "./composer-emoji";
+import {
+  COMPOSER_EMOJI_PLACEHOLDER,
+  insertHydratedPasteAtSelection,
+  insertInlineEmojiAtSelection,
+  reconcileDraftEmojis,
+  serializeDraftSelectionForClipboard,
+  tryAtomicEmojiBackspace,
+} from "./composer-emoji";
+import { buildMirrorNodes } from "../components/chat-composer";
+import { reconstructWireContent, trimDraftWithEntities } from "../components/mention-parser";
 import { EmojiPicker } from "./emoji-picker";
 import { renderInlineEmojiTextSlice, shouldEnlargeInlineEmojis, StickerMessageBody } from "./inline-emoji-text";
 import { serializeMessageBody } from "../components/message-content-policy";
@@ -91,28 +100,86 @@ describe("Web default emoji & Crewden Buddies sticker system", () => {
     );
   });
 
-  it("inserts inline emojis while shifting @mentions and task links, and supports atomic backspace", () => {
+  it("inserts WYSIWYG inline emoji atoms in composer mirror, serializes wire/clipboard tokens, hydrates paste, and supports atomic backspace", () => {
     const inserted = insertInlineEmojiAtSelection({
       draft: "@Alice 检查一下",
       draftMentions: [{ label: "@Alice", type: "user", target_id: "u-alice", start: 0, end: 6 }],
       draftTaskLinks: [],
+      draftEmojis: [],
       selectionStart: 11,
       selectionEnd: 11,
+      emojiId: "smile",
       token: "[微笑]",
     });
-    expect(inserted.draft).toBe("@Alice 检查一下[微笑]");
+    expect(inserted.draft).toBe(`@Alice 检查一下${COMPOSER_EMOJI_PLACEHOLDER}`);
     expect(inserted.mentions[0]).toMatchObject({ start: 0, end: 6, target_id: "u-alice" });
-    expect(inserted.cursor).toBe(15);
+    expect(inserted.emojis).toEqual([{ id: "smile", token: "[微笑]", start: 11, end: 12 }]);
+    expect(inserted.cursor).toBe(12);
 
+    // Mirror renders an inline graphic icon (not literal "[微笑]" characters)
+    const { container: mirrorContainer } = render(
+      <div>{buildMirrorNodes(inserted.draft, inserted.mentions, true, inserted.taskLinks, null, inserted.emojis)}</div>,
+    );
+    expect(mirrorContainer.querySelectorAll(".chat-composer-emoji-slot")).toHaveLength(1);
+    expect(mirrorContainer.querySelectorAll(".chat-composer-emoji-art img")).toHaveLength(1);
+    expect(mirrorContainer.textContent).not.toContain("[微笑]");
+
+    // Wire serialization turns placeholder back into canonical token and protects emoji-only drafts from trim
+    const trimmed = trimDraftWithEntities(inserted.draft, inserted.mentions, inserted.taskLinks, inserted.emojis);
+    expect(reconstructWireContent(trimmed.draft, trimmed.mentions, trimmed.taskLinks, trimmed.emojis)).toBe(
+      '<mention type="user" target_id="u-alice"/> 检查一下[微笑]',
+    );
+
+    const emojiOnly = insertInlineEmojiAtSelection({
+      draft: "  ",
+      draftMentions: [],
+      draftTaskLinks: [],
+      draftEmojis: [],
+      selectionStart: 1,
+      selectionEnd: 1,
+      emojiId: "doge",
+      token: "[狗头]",
+    });
+    const trimmedEmojiOnly = trimDraftWithEntities(emojiOnly.draft, [], [], emojiOnly.emojis);
+    expect(reconstructWireContent(trimmedEmojiOnly.draft, [], [], trimmedEmojiOnly.emojis)).toBe("[狗头]");
+
+    // Clipboard copy serializes WYSIWYG atom to canonical "[微笑]"
+    expect(
+      serializeDraftSelectionForClipboard(inserted.draft, inserted.emojis, inserted.taskLinks, 7, 12),
+    ).toBe("检查一下[微笑]");
+
+    // Typing before the emoji shifts its offset cleanly via reconcileDraftEmojis
+    const editedDraft = `嗨 ${inserted.draft}`;
+    const reconciled = reconcileDraftEmojis(inserted.draft, editedDraft, inserted.emojis, 2);
+    expect(reconciled).toEqual([{ id: "smile", token: "[微笑]", start: 13, end: 14 }]);
+
+    // Paste hydrates [撒花] into WYSIWYG atom while skipping inline code `[微笑]`
+    const pasted = insertHydratedPasteAtSelection({
+      draft: "",
+      draftMentions: [],
+      draftTaskLinks: [],
+      draftEmojis: [],
+      selectionStart: 0,
+      selectionEnd: 0,
+      pastedText: "太棒了 [撒花] 代码 `[微笑]`",
+    });
+    expect(pasted).not.toBeNull();
+    expect(pasted!.emojis).toHaveLength(1);
+    expect(pasted!.emojis[0]).toMatchObject({ id: "celebrate", token: "[撒花]" });
+    expect(reconstructWireContent(pasted!.draft, [], [], pasted!.emojis)).toBe("太棒了 [撒花] 代码 `[微笑]`");
+
+    // Backspace deletes the WYSIWYG atom in one step
     const removed = tryAtomicEmojiBackspace({
       draft: inserted.draft,
       draftMentions: inserted.mentions,
       draftTaskLinks: inserted.taskLinks,
+      draftEmojis: inserted.emojis,
       selectionStart: inserted.cursor,
       selectionEnd: inserted.cursor,
     });
     expect(removed).not.toBeNull();
     expect(removed!.draft).toBe("@Alice 检查一下");
+    expect(removed!.emojis).toEqual([]);
     expect(removed!.cursor).toBe(11);
     expect(removed!.mentions[0]).toMatchObject({ start: 0, end: 6 });
 
@@ -122,6 +189,7 @@ describe("Web default emoji & Crewden Buddies sticker system", () => {
         draft: "状态 [OK]",
         draftMentions: [],
         draftTaskLinks: [],
+        draftEmojis: [],
         selectionStart: 7,
         selectionEnd: 7,
       }),

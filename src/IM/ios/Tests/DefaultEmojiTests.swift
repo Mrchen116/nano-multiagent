@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 @testable import NanoIM
 
@@ -108,5 +109,72 @@ final class DefaultEmojiTests: XCTestCase {
         try await repo.upsertPending(SendAttempt(conversationID: "c1", sourceMessageID: nil, draft: pendingDraft), write: writeCtx)
         let pending = try await repo.pendingAttempts()
         XCTAssertEqual(pending.first?.draft.sticker, sticker)
+    }
+
+    @MainActor
+    func testComposerInlineEmojiWYSIWYGAttachmentsSerializationAndHydration() {
+        let taskURL = URL(string: "https://im.example.com/tasks/tg_1?scope=n1&node=n1")!
+        let appended = ComposerTaskLink.append(
+            to: "你好 ",
+            existingLinks: [],
+            payload: TaskReferencePayload(title: "复核发布", url: taskURL)
+        )
+        let inserted = ComposerInlineEmoji.insert(
+            emojiID: "smile",
+            token: "[微笑]",
+            into: appended.text,
+            replacing: NSRange(location: 3, length: 0),
+            taskLinks: appended.links,
+            emojis: []
+        )
+        XCTAssertEqual(inserted.emojis, [DraftEmoji(id: "smile", token: "[微笑]", start: 3)])
+        XCTAssertEqual(inserted.selection, NSRange(location: 4, length: 0))
+
+        // Attributed string attaches InlineEmojiTextAttachment on the emoji slot while preserving the task link
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let base = ComposerTaskLink.attributedString(
+            for: inserted.text,
+            links: inserted.links,
+            font: font,
+            inkColor: .label,
+            linkColor: .tintColor
+        )
+        let mutable = NSMutableAttributedString(attributedString: base)
+        ComposerInlineEmoji.applyAttachments(
+            to: mutable,
+            text: inserted.text,
+            emojis: inserted.emojis,
+            taskLinks: inserted.links,
+            font: font
+        )
+        let attachment = mutable.attribute(.attachment, at: 3, effectiveRange: nil) as? InlineEmojiTextAttachment
+        XCTAssertEqual(attachment?.emojiID, "smile")
+        XCTAssertEqual(attachment?.token, "[微笑]")
+
+        // Wire serialization restores `[微笑]` and shifts task link offsets cleanly
+        let serialized = ComposerInlineEmoji.serializeForWire(inserted.text, links: inserted.links, emojis: inserted.emojis)
+        XCTAssertTrue(serialized.text.hasPrefix("你好 [微笑]"))
+        XCTAssertEqual(serialized.links.count, 1)
+        let md = ComposerTaskLink.markdownStorageText(serialized.text, links: serialized.links)
+        XCTAssertTrue(md.contains("[微笑]"))
+        XCTAssertTrue(md.contains("[复核发布](https://im.example.com/tasks/tg_1?scope=n1&node=n1)"))
+
+        // Clipboard selection text exports canonical token rather than `\u{FFFC}`
+        let copied = ComposerInlineEmoji.selectionClipboardText(
+            in: inserted.text,
+            range: NSRange(location: 0, length: 4),
+            emojis: inserted.emojis,
+            taskLinks: inserted.links
+        )
+        XCTAssertEqual(copied, "你好 [微笑]")
+
+        // Hydration restores visual emoji atoms while skipping inline code spans
+        let hydrated = ComposerInlineEmoji.hydrate(text: "太棒了 [撒花] 代码 `[微笑]`")
+        XCTAssertEqual(hydrated.emojis.count, 1)
+        XCTAssertEqual(hydrated.emojis.first?.id, "celebrate")
+        XCTAssertEqual(
+            ComposerInlineEmoji.plainText(hydrated.text, emojis: hydrated.emojis),
+            "太棒了 [撒花] 代码 `[微笑]`"
+        )
     }
 }

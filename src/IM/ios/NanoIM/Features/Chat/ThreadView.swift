@@ -103,6 +103,7 @@ struct ThreadView: View {
     @State private var composing = false
     private var draftText: String { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
     private var draftTaskLinksValue: [DraftTaskLink] { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftEmojisValue: [DraftEmoji] { store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) }
     private var draftBinding: Binding<String> {
         Binding(
             get: { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) },
@@ -112,7 +113,29 @@ struct ThreadView: View {
     private var draftTaskLinksBinding: Binding<[DraftTaskLink]> {
         Binding(
             get: { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) },
-            set: { store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id), taskLinks: $0) }
+            set: {
+                store.setThreadDraft(
+                    conversationID: conversation.id,
+                    rootMessageID: root.id,
+                    text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
+                    taskLinks: $0,
+                    emojis: store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id)
+                )
+            }
+        )
+    }
+    private var draftEmojisBinding: Binding<[DraftEmoji]> {
+        Binding(
+            get: { store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) },
+            set: {
+                store.setThreadDraft(
+                    conversationID: conversation.id,
+                    rootMessageID: root.id,
+                    text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
+                    taskLinks: store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id),
+                    emojis: $0
+                )
+            }
         )
     }
     @State private var selection = NSRange(location: 0, length: 0)
@@ -737,6 +760,7 @@ struct ThreadView: View {
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
         let previous = draftText
         let existingLinks = draftTaskLinksValue
+        let existingEmojis = draftEmojisValue
         let result = ChatText.replacing(previous, completion: completion, with: value)
         let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
         let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
@@ -747,7 +771,15 @@ struct ThreadView: View {
             with: replacement,
             nextText: result.text
         )
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks)
+        let shiftedEmojis = ComposerInlineEmoji.shift(
+            existingEmojis,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text,
+            nextTaskLinks: shiftedLinks
+        )
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
         selection = result.selection
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
@@ -755,8 +787,8 @@ struct ThreadView: View {
     private var emojiPickerSheetContent: some View {
         EmojiPickerSheet(
             userID: store.user.id,
-            onSelectInlineEmoji: { _, token in
-                insertInlineEmoji(token)
+            onSelectInlineEmoji: { emoji, token in
+                insertInlineEmoji(emojiID: emoji.id, token: token)
             },
             onSelectSticker: { sticker in
                 voice.clearNotice()
@@ -771,24 +803,18 @@ struct ThreadView: View {
         .presentationDragIndicator(.visible)
     }
 
-    private func insertInlineEmoji(_ token: String) {
-        let previous = draftText
-        let ns = previous as NSString
-        let clampedLoc = max(0, min(selection.location, ns.length))
-        let clampedLen = max(0, min(selection.length, ns.length - clampedLoc))
-        let replaceRange = NSRange(location: clampedLoc, length: clampedLen)
-        let nextText = ns.replacingCharacters(in: replaceRange, with: token)
-        let shiftedLinks = ComposerTaskLink.shift(
-            draftTaskLinksValue,
-            in: previous,
-            replacing: replaceRange,
-            with: token,
-            nextText: nextText
+    private func insertInlineEmoji(emojiID: String, token: String) {
+        let inserted = ComposerInlineEmoji.insert(
+            emojiID: emojiID,
+            token: token,
+            into: draftText,
+            replacing: selection,
+            taskLinks: draftTaskLinksValue,
+            emojis: draftEmojisValue
         )
-        let nextCaret = clampedLoc + (token as NSString).length
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: nextText, taskLinks: shiftedLinks)
-        selection = NSRange(location: nextCaret, length: 0)
-        focusRequest = ComposerFocusRequest(selection: selection)
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
+        selection = inserted.selection
+        focusRequest = ComposerFocusRequest(selection: inserted.selection)
     }
 
     private func completionPanel(_ completion: ChatText.Completion) -> some View {
@@ -961,6 +987,7 @@ struct ThreadView: View {
                         ComposerTextView(
                             text: draftBinding,
                             taskLinks: draftTaskLinksBinding,
+                            emojis: draftEmojisBinding,
                             selection: $selection,
                             editing: $editing,
                             composing: $composing,
@@ -968,8 +995,8 @@ struct ThreadView: View {
                             enabled: !voice.isRecording,
                             accessibilityName: L("写在话题里", "Reply in thread"),
                             pastedImage: { image in addDraftImage(image) },
-                            onUpdateDraft: { text, links in
-                                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links)
+                            onUpdateRichDraft: { text, links, emojis in
+                                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links, emojis: emojis)
                             },
                             onOpenTaskLink: { url in openURL(url) }
                         )
@@ -1327,32 +1354,34 @@ struct ThreadView: View {
     private func send(textOnly: Bool = false) {
         let text = draftText
         let links = draftTaskLinksValue
+        let emojis = draftEmojisValue
         let photos = textOnly ? [] : draftPhotos
         let files = textOnly ? [] : uploadedFiles
         guard canCompose, !uploadingFiles, (textOnly || threadUploads.isEmpty),
               (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty || !files.isEmpty) else { return }
         let selectedQuote = quote
-        guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, taskLinks: links, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
+        guard store.enqueueThreadSend(conversation.id, rootID: root.id, text: text, taskLinks: links, emojis: emojis, reply: selectedQuote, photos: photos, attachments: files) != nil else { return }
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
         voice.clearNotice()
         if !textOnly {
             store.threadDraftPhotos[threadScopeKey] = nil
             store.threadUploadedFiles[threadScopeKey] = nil
         }
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [])
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
         quote = nil
         followsTail = true
     }
 
     private func applyReedit(_ key: String) {
         guard let payload = store.consumeOptimisticForReedit(key) else { return }
-        let decoded = ComposerTaskLink.decodeStoredDraft(payload.content, origin: store.client.baseURL)
+        let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: store.client.baseURL)
+        let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
         store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
         store.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
         store.threadUploadDrafts[threadScopeKey] = nil
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: decoded.text, taskLinks: decoded.links)
+        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
         quote = payload.reply
-        let end = (decoded.text as NSString).length
+        let end = (hydrated.text as NSString).length
         selection = NSRange(location: end, length: 0)
         focusRequest = ComposerFocusRequest(selection: selection)
     }
