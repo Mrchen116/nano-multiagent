@@ -4,6 +4,12 @@ desktopRequest('internalReload');
 desktopRequest('updaterCheck');
 desktopRequest('updaterCheck', {manual:true});
 desktopRequest('workspaceOpen', {agent_id:'a', path:'.', action:'reveal'});
+desktopRequest('attachmentSave', {context_epoch: 1, request_id: 'r', path: '/im/v1/conversations/c/images/i', file_name: 'a.jpg'});
+desktopRequest('attachmentAction', {context_epoch: 1, download_id: 'd', action: 'open'});
+// @ts-expect-error an arbitrary path cannot be opened by the attachment API
+desktopRequest('attachmentAction', {context_epoch: 1, path: '/file', action: 'open'});
+// @ts-expect-error cancellation must identify the active workspace generation
+desktopRequest('attachmentCancel', {request_id: 'r'});
 // @ts-expect-error lifecycle requires a JSON command
 desktopRequest('localLifecycle');
 // @ts-expect-error an unrecognized lifecycle action is not a wire operation

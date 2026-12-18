@@ -100,7 +100,7 @@ async function authedDesktopJson<Result>({path, init, response}: HostRequest<Res
   return response.parse(await res.json());
 }
 
-import { updateDesktopBootContext } from "./desktop-context";
+import { getDesktopBootContext, updateDesktopBootContext } from "./desktop-context";
 
 /** Read current loopback host context (`im_origin`, `context_epoch`, `workspace_mode`, `storage_key`, `platform`). */
 export function getDesktopContext(): Promise<DesktopHostContextResponse> {
@@ -219,6 +219,63 @@ export function dismissPendingDesktopServerSwitch() {
 /** Open an external `http(s)://` URL in the OS default browser without IM credentials. */
 export async function openDesktopExternal(url: string): Promise<void> {
   await hostFetchJson(desktopRequest('openExternal', { url }));
+}
+
+// Signing out and back in changes the host epoch without reloading the WebView.
+async function systemActionEpoch(): Promise<number> {
+  const boot = getDesktopBootContext();
+  const revision = useAuthStore.getState().revision;
+  const host = await hostFetchJson(desktopRequest("context"), { cache: "no-store" });
+  const current = getDesktopBootContext();
+  if (!boot || !current || current.contextEpoch !== boot.contextEpoch ||
+      current.storageKey !== boot.storageKey || current.imOrigin !== boot.imOrigin ||
+      host.storage_key !== boot.storageKey || host.im_origin !== boot.imOrigin ||
+      revision !== useAuthStore.getState().revision) {
+    throw new DesktopApiError(409, "Desktop session changed", "desktop_session_changed");
+  }
+  return host.context_epoch;
+}
+
+async function systemAction<Result>(request: (epoch: number) => HostRequest<Result>): Promise<Result> {
+  return authedDesktopJson(request(await systemActionEpoch()));
+}
+
+/** Ask the host to open a validated mail draft with the system mail application. */
+export async function openDesktopMail(url: string): Promise<void> {
+  await systemAction((context_epoch) => desktopRequest("openMail", { url, context_epoch }));
+}
+
+/** Resolve only after the host has committed a complete, uniquely named download. */
+export async function saveDesktopAttachment(
+  input: { request_id: string; path: string; file_name: string },
+): Promise<DesktopReply<"attachmentSave">> {
+  return systemAction((context_epoch) => desktopRequest("attachmentSave", { ...input, context_epoch }));
+}
+
+/** Resolve local file receipts and active transfer progress for visible IM resources. */
+export function desktopAttachmentStatus(paths: string[]): Promise<DesktopReply<"attachmentStatus">> {
+  return systemAction((context_epoch) => desktopRequest("attachmentStatus", { paths, context_epoch }));
+}
+
+/** Read a previously committed IM download by receipt without exposing a local path API. */
+export async function previewDesktopAttachment(
+  path: string, downloadId: string, kind: "text" | "pdf" | "html", signal: AbortSignal,
+): Promise<Response> {
+  const request = desktopRequest("attachmentPreview", {
+    context_epoch: await systemActionEpoch(), path, download_id: downloadId, kind,
+  });
+  const response = await authFetch(request.path, { ...request.init, signal, cache: "no-store", redirect: "error" });
+  return response.ok ? request.response.parse(response) : response;
+}
+
+/** Request cancellation. Only the original save response determines the final outcome. */
+export async function cancelDesktopAttachment(requestId: string): Promise<void> {
+  await systemAction((context_epoch) => desktopRequest("attachmentCancel", { request_id: requestId, context_epoch }));
+}
+
+/** Use an account-scoped receipt instead of supplying a local file path. */
+export async function actOnDesktopAttachment(downloadId: string, action: "open" | "reveal"): Promise<void> {
+  await systemAction((context_epoch) => desktopRequest("attachmentAction", { download_id: downloadId, action, context_epoch }));
 }
 
 /** Inspect local node ownership, live status, proxy/env config, workers, and logs. */

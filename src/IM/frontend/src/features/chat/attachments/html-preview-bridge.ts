@@ -255,6 +255,7 @@ export function useHtmlPreviewBridge({
   );
 
   return {
+    nonce,
     iframeRef,
     externalLinks: linkState.links,
     ready: linkState.ready,

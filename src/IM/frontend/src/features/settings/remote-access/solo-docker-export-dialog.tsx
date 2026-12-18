@@ -1,3 +1,4 @@
+import { ManualCopy, useClipboardWrite } from "../../../hooks/use-clipboard-write";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -56,7 +57,7 @@ export function SoloDockerExportDialog({
   const [result, setResult] = useState<DesktopSoloDockerExportResponse | null>(
     null,
   );
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const { copyText, copiedKey, failed, reset } = useClipboardWrite();
   const [revealError, setRevealError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -68,9 +69,9 @@ export function SoloDockerExportDialog({
     setExporting(false);
     setError(null);
     setResult(null);
-    setCopiedCmd(false);
+    reset();
     setRevealError(null);
-  }, [open, prefilledUsername, prefilledPublicUrl]);
+  }, [open, prefilledUsername, prefilledPublicUrl, reset]);
 
   useEffect(() => {
     if (!open) return;
@@ -361,19 +362,12 @@ export function SoloDockerExportDialog({
                   type="button"
                   className="desktop-btn compact"
                   data-testid="docker-export-copy-cmd-btn"
-                  onClick={() => {
-                    if (
-                      typeof navigator !== "undefined" &&
-                      navigator.clipboard?.writeText
-                    ) {
-                      void navigator.clipboard.writeText(commandText);
-                    }
-                    setCopiedCmd(true);
-                  }}
+                  onClick={() => copyText("command", commandText)}
                 >
-                  {copiedCmd ? text("已复制", "Copied") : text("复制命令", "Copy")}
+                  {copiedKey ? text("已复制", "Copied") : text("复制命令", "Copy")}
                 </button>
               </div>
+              {failed && <ManualCopy value={failed.value} />}
             </div>
 
             <div className="desktop-bridge-privacy-note">
