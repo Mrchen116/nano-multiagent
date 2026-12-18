@@ -152,7 +152,9 @@ export class NodeConfiguration {
       agent.workspace_root=resolve(agent.workspace_root??config.defaultWorkspace(agent.agent_id));
       if (!deletions.has(agent.agent_id)) await mkdir(agent.workspace_root,{recursive:true});
       agent.knowledge=normalizeKnowledge(agent.knowledge, agent.features);
-      agent.features={dreaming:true,...canonicalAgentConfiguration(agent).features};
+      // Strip retired feature keys without synthesizing dreaming:true into canonical config;
+      // runtime() defaults dreaming to true so fingerprints remain symmetric with IM mirrors.
+      agent.features=canonicalAgentConfiguration(agent).features;
     }
     return config;
   }

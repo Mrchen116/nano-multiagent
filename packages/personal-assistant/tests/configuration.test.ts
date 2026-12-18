@@ -194,3 +194,62 @@ it('retains the old root identity during a persisted architecture change until r
     expect(operations.status('mode').status).toBe('applied');
   } finally { await operations.close(); await rm(dir,{recursive:true,force:true}); }
 });
+
+it('reports safe non-secret differing canonical field names on operation_conflict without leaking values', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-config-conflict-diag-'));
+  const current = canonicalAgentConfiguration({
+    agent_id: 'a',
+    workspace_root: dir,
+    work_mode: 'global',
+    main_runtime: 'claude',
+    display_name: 'SecretLocalNameValue',
+    features: { dreaming: true, heartbeat: false },
+  });
+  const staleExpected = canonicalAgentConfiguration({
+    agent_id: 'a',
+    workspace_root: dir,
+    work_mode: 'global',
+    main_runtime: 'dsh',
+    display_name: 'OldNameValue',
+    features: { heartbeat: false },
+  });
+  const candidate = canonicalAgentConfiguration({
+    ...staleExpected,
+    display_name: 'CandidateNameValue',
+    features: { heartbeat: true },
+  });
+  const conflicts: Array<{ agent_id: string; operation_id: string; differing_fields: string[] }> = [];
+  const operations = new ConfigurationOperations(join(dir, 'ops.sqlite3'), {
+    current: () => current,
+    resolve: async value => value,
+    persist: async () => { throw new Error('must not persist on conflict'); },
+    apply: async () => { throw new Error('must not apply on conflict'); },
+    onConflict: diagnostic => { conflicts.push(diagnostic); },
+  });
+  try {
+    const reply = await operations.handle('apply', {
+      operation_id: 'conflict-diag-op',
+      expected_previous_fingerprint: agentConfigurationFingerprint(staleExpected),
+      candidate_fingerprint: agentConfigurationFingerprint(candidate),
+      agent: candidate,
+    });
+    expect(reply).toMatchObject({ status: 'rejected', error_code: 'operation_conflict' });
+    expect(reply.message).toContain('Node configuration no longer matches the expected previous state');
+    expect(reply.message).toContain('display_name');
+    expect(reply.message).toContain('features.dreaming');
+    expect(reply.message).toContain('features.heartbeat');
+    expect(reply.message).toContain('main_runtime');
+    expect(reply.message).not.toContain('SecretLocalNameValue');
+    expect(reply.message).not.toContain('CandidateNameValue');
+    expect(reply.message).not.toContain('claude');
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toMatchObject({
+      agent_id: 'a',
+      operation_id: 'conflict-diag-op',
+      differing_fields: ['display_name', 'features.dreaming', 'features.heartbeat', 'main_runtime'],
+    });
+  } finally {
+    await operations.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

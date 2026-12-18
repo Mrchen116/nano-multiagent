@@ -48,8 +48,9 @@ it("transports configuration receipts, encrypted channel manifests and global Wo
   expect(applied.body.display_name).toBe("Configured");
   expect(applied.body.approval_mode).toBe("codex");
   expect(applied.body.profile_version).toBe(mirror.body.profile_version + 1);
-  await g.frames.send("node.register", {node_id: g.node, agents: ["assistant", "global"], agent_configurations: {assistant: {display_name: "Outdated local", approval_mode: "cc"}}});
-  expect((await f.http("GET", "/im/v1/agents/assistant/config?source=mirror", undefined, f.tokens.alice)).body.display_name).toBe("Configured");
+  await g.frames.send("node.register", {node_id: g.node, agents: ["assistant", "global"], agent_configurations: {assistant: {display_name: "Local override", approval_mode: "cc"}}});
+  const afterReconnect = await f.http("GET", "/im/v1/agents/assistant/config?source=mirror", undefined, f.tokens.alice);
+  expect(afterReconnect.body).toMatchObject({display_name: "Local override", approval_mode: "cc", profile_version: applied.body.profile_version + 1});
   const liveRequest = f.http("GET", "/im/v1/agents/assistant/config", undefined, f.tokens.alice);
   const get = await g.frames.next((p) => p.type === "agent.config.get");
   await g.frames.send("agent.config", {
@@ -57,7 +58,7 @@ it("transports configuration receipts, encrypted channel manifests and global Wo
     request_id: get.payload.request_id,
     agent: result.agent,
   });
-  expect((await liveRequest).body).toMatchObject({display_name: "Configured", approval_mode: "codex"});
+  expect((await liveRequest).body).toMatchObject({display_name: "Configured", approval_mode: "codex", profile_version: applied.body.profile_version + 2});
 
   expect(
     (

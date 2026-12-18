@@ -1656,6 +1656,9 @@ async function recoverRoot(current:AgentConfiguration,switching:boolean,expires?
 }
 operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
   current: agentId => configuration.current(agentId),
+  onConflict: diagnostic => {
+    process.stderr.write(`${JSON.stringify({ component: 'configuration_operations', event: 'operation_conflict', node_id: config.node.node_id, agent_id: diagnostic.agent_id, operation_id: diagnostic.operation_id, differing_fields: diagnostic.differing_fields })}\n`);
+  },
   resolve: async (candidate, creating) => {
     if (deletionLedger.read(candidate.agent_id)) throw new Error('Agent deletion requested');
     const workerCatalog = await workerModelCatalog.snapshot().catch(() => undefined);
