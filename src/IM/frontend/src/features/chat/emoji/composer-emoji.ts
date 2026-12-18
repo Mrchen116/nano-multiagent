@@ -14,15 +14,14 @@ import {
 } from "../components/composer-task-links";
 
 /**
- * Single UTF-16 width-matched placeholder (`EM SPACE`, `1em` wide) hosting a WYSIWYG inline
- * Crewden emoji graphic inside the composer textarea + highlight-mirror overlay.
+ * Single UTF-16 width-matched placeholder (`IDEOGRAPHIC SPACE`, exact full-width CJK `1em` square)
+ * hosting a WYSIWYG inline Crewden emoji graphic inside the composer textarea + highlight-mirror overlay.
  *
- * Using 1 UTF-16 code unit guarantees:
- * - Zero caret drift between `<textarea>` and `.chat-composer-highlight-mirror`.
- * - Native 1-key `ArrowLeft` / `ArrowRight` / `Backspace` / `Delete` atomic navigation & removal.
- * - Caret can never land inside an emoji atom.
+ * Unlike `U+2003` (which Helvetica Neue renders narrower at ~0.83em), `U+3000` renders at a true
+ * `1.00em` advance width matching CJK characters so adjacent `1em` emoji icons never overlap and
+ * caret geometry stays 100% aligned with `.chat-composer-highlight-mirror`.
  */
-export const COMPOSER_EMOJI_PLACEHOLDER = "\u2003";
+export const COMPOSER_EMOJI_PLACEHOLDER = "\u3000";
 
 export type DraftEmoji = {
   /** Canonical built-in inline emoji id, e.g. `"smile"`. */

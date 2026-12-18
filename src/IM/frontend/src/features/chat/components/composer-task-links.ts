@@ -394,7 +394,7 @@ export function trimDraftWithEntities(
       span.start >= 0 &&
       span.end === span.start + 1 &&
       span.end <= draft.length &&
-      draft[span.start] === "\u2003" &&
+      draft[span.start] === "\u3000" &&
       !resolvedLinks.some((link) => span.start < link.end && span.end > link.start),
   );
   const allSpans = [...resolvedMentions, ...resolvedLinks, ...resolvedEmojis];
@@ -443,7 +443,7 @@ export function trimDraftWithEntities(
   for (const span of resolvedEmojis) {
     const start = span.start - leadingTrim;
     const end = span.end - leadingTrim;
-    if (start >= 0 && end <= trimmed.length && trimmed[start] === "\u2003") {
+    if (start >= 0 && end <= trimmed.length && trimmed[start] === "\u3000") {
       nextEmojis.push({
         id: span.id,
         token: span.token,
