@@ -21,7 +21,9 @@ import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
 import {registerChannelRoutes} from './channels.js';
 import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, settingsConnection, settingsBindingCurrent, settingsReadCurrent,
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
-import {profileResponse, fromProfile, gatewayKeys, optionalText, stringList, copyConfigurationField, normalizeMainRuntimeTransition} from './control.js';
+import {profileResponse, fromProfile, optionalText, stringList, normalizeMainRuntimeTransition, convergeAgentProfileFromNode} from './control.js';
+import {captureContactChanges} from './contact-changes.js';
+import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
 import {parseConfigurationInput, controlRouteId, configurationSource, type ConfigurationCandidate} from './configuration-input.js';
@@ -455,25 +457,32 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     if (source !== "live" && source !== "mirror") fail(422, "source must be live or mirror");
     return ops.serialized(id, async () => {
       await ops.recover(id, u.owner_id);
-      const p = requireProfile(ctx, id, u.owner_id),
-        r = profileResponse(p, source === "mirror");
+      let p = requireProfile(ctx, id, u.owner_id);
       if (source === "live" && p.node_id) {
         const response = await gatewayRequest(ctx, p.node_id, "agent.config.get", { agent_id: id });
         const live = response?.agent ?? response;
-        if (live && (!live.agent_id || live.agent_id === id))
-          for (const k of gatewayKeys)
-            if (
-              k in live &&
-              ![
-                "agent_id",
-                "workspace_root",
-                "features",
-                "heartbeat_json",
-                "work_mode",
-              ].includes(k)
-            )
-              copyConfigurationField(r, live, k);
+        if (live && (!live.agent_id || live.agent_id === id)) {
+          const publishContacts = captureContactChanges(ctx, { agentIds: [id] });
+          const converged = convergeAgentProfileFromNode(ctx.db, p, live as Record<string, unknown>, {
+            queueTaskNotice: message => ctx.messaging?.queueTaskNotice(message),
+          });
+          if (converged.changed) {
+            p = converged.profile;
+            publishContacts();
+            if (converged.scopeEffects) {
+              publishCollaborationScopeTransitionEffects(
+                ctx,
+                id,
+                `live:${p.profile_version}`,
+                converged.scopeEffects,
+              );
+            }
+          }
+          const r = profileResponse(p, false);
+          return {...r,...signatureView(ctx.db,p)};
+        }
       }
+      const r = profileResponse(p, source === "mirror");
       return {...r,...signatureView(ctx.db,p)};
     });
   }});
