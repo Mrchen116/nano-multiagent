@@ -1,16 +1,6 @@
 ---
 name: nano-ecosystem
-description: |
-  Unified official third-party ecosystem directory for Global and Personal Assistant root Agents (progressive disclosure, zero pre-installation).
-  Use when the user asks to connect or use supported official external ecosystems, including:
-  (1) Feishu / Lark official CLI (`lark-cli`: docs, sheets, base, calendar, mail, IM, minutes, wiki, approval, OKR, tasks, contacts, events),
-  (2) Amap / 高德地图 (routes, nearby POI search, weather, navigation links),
-  (3) Fliggy FlyAI / 飞猪 or (4) Ctrip Wendao / 携程问道 (flights, hotels, trains, attractions, tickets, itineraries),
-  (5) Douyin official CLI / 抖音官方 CLI（查自己作品、查自己收藏、读取指定作品官方文本；不支持全站关键词搜索）,
-  (6) Didi / 滴滴打车 (ride estimate, hailing, trip status),
-  (7) Meituan Errands / 美团跑腿 (errand fee preview and official errand delivery).
-  Also consult this directory to honestly decline unsupported external domains (generic food delivery / 外卖 / 美团外卖, full Dianping / 大众点评, unofficial 12306, express aggregation) instead of pretending they are connected.
-  Do NOT trigger for ordinary daily chat, general programming/knowledge Q&A, single public Douyin video URLs (handled independently by nano-social-tools), or global web search.
+description: "Official ecosystem directory (zero pre-install): Feishu/Lark (lark-cli), Amap/高德, Fliggy/飞猪, Ctrip/携程, Douyin/抖音 CLI, Didi/滴滴, Meituan Errands/美团跑腿. Also consult to decline unsupported domains (外卖/大众点评/12306). Do NOT trigger for daily chat, coding Q&A, or single Douyin URLs (nano-social-tools)."
 ---
 
 # 官方外部生态目录（Global / PA 根主 Agent 共用 · 按需分层披露）

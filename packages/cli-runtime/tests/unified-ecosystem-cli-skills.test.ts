@@ -172,6 +172,27 @@ describe('feat-1020 cli-runtime unified ecosystem, agentHome/skills, and legacy 
       });
       expect(built.prompt).toContain(`Agent private skills directory: ${agentSkills}`);
       expect(built.prompt).toContain(`Shared ecosystem tools directory: ${sharedToolsRoot}`);
+
+      // Real packaged nano-ecosystem/SKILL.md must retain all 7 ecosystems within external CLI's 160-char description clip.
+      const realSkillsRoot = join(import.meta.dirname, '../../personal-assistant/assets/skills');
+      const realCodexMain = await buildCliSkillContext(
+        {
+          mode: 'global',
+          mainRuntime: 'codex',
+          skillRoots: [{ path: realSkillsRoot, source: 'builtin', audience: 'root_only' }],
+          skillSelection: { mode: 'explicit_denylist', names: [] },
+        },
+        'codex',
+        { includeRootOnly: true },
+      );
+      const ecoLine = realCodexMain.instructionsSuffix.split('\n').find(line => line.startsWith('- nano-ecosystem:')) ?? '';
+      expect(ecoLine).toContain('Feishu/Lark');
+      expect(ecoLine).toContain('Amap/高德');
+      expect(ecoLine).toContain('Fliggy/飞猪');
+      expect(ecoLine).toContain('Ctrip/携程');
+      expect(ecoLine).toContain('Douyin/抖音 CLI');
+      expect(ecoLine).toContain('Didi/滴滴');
+      expect(ecoLine).toContain('Meituan Errands/美团跑腿');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

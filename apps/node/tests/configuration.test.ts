@@ -50,7 +50,7 @@ it('persists the local Workflow guideline without losing other Agent fields', as
   const home = await mkdtemp(join(tmpdir(), 'nano-guideline-'));
   try {
     const path = join(home, 'node.json');
-    await writeFile(path, JSON.stringify({node: {}, agents: [{agent_id: 'a', workspace_root: home, skills: [], skills_selection_mode: 'explicit_denylist', custom_local: 'keep'}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
+    await writeFile(path, JSON.stringify({node: {}, gateway: { environment: { NANO_OWNER_CONFIG_ROOT: join(home, 'owner') } }, agents: [{agent_id: 'a', workspace_root: home, skills: [], skills_selection_mode: 'explicit_denylist', custom_local: 'keep'}], llm: {default_model: 'test', providers: [{name: 'test', models: [{name: 'test'}]}]}}));
     const config = await NodeConfiguration.read(path);
     expect((await config.setWorkflowGuideline('a', 'large')).workflow?.sizeGuideline).toBe('large');
     const restored = await NodeConfiguration.read(path);
@@ -114,7 +114,7 @@ it('serializes Agent saves against model removal and rejects stale model edits',
   try {
     const path = join(home, 'node.json');
     const llm = {default_model: 'base', providers: [{name: 'p', models: [{name: 'base'}, {name: 'extra'}]}]};
-    await writeFile(path, JSON.stringify({node: {}, agents: [], llm}));
+    await writeFile(path, JSON.stringify({node: {}, gateway: { environment: { NANO_OWNER_CONFIG_ROOT: join(home, 'owner') } }, agents: [], llm}));
     const config = await NodeConfiguration.read(path);
     const changed = vi.fn();
     config.onModelsChanged = changed;

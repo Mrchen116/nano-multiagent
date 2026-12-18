@@ -150,7 +150,10 @@ export class NodeConfiguration {
         throw new Error(`Unmigrated skills_selection_mode (${String(agent.skills_selection_mode)}) for agent ${agent.agent_id} in ${path}; run refactor-881 one-time migration`);
       }
       agent.workspace_root=resolve(agent.workspace_root??config.defaultWorkspace(agent.agent_id));
-      if (!deletions.has(agent.agent_id)) await mkdir(agent.workspace_root,{recursive:true});
+      if (!deletions.has(agent.agent_id)) {
+        await mkdir(agent.workspace_root,{recursive:true});
+        await mkdir(config.agentSkillsDir(agent.agent_id),{recursive:true});
+      }
       agent.knowledge=normalizeKnowledge(agent.knowledge, agent.features);
       // Strip retired feature keys without synthesizing dreaming:true into canonical config;
       // runtime() defaults dreaming to true so fingerprints remain symmetric with IM mirrors.
@@ -1100,6 +1103,7 @@ export class NodeConfiguration {
     else if (previous?.workspace_root!==agent.workspace_root) delete agent.workspace_deletion_identity;
     const agents = this.value.agents.filter(item => item.agent_id !== candidate.agent_id).concat(agent);
     await mkdir(agent.workspace_root, { recursive: true });
+    await mkdir(this.agentSkillsDir(agent.agent_id), { recursive: true });
     await this.writeFile({ ...this.value, agents });
     this.value.agents = agents;
   }

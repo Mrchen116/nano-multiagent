@@ -228,8 +228,14 @@ it('exposes unified nano-ecosystem to Global and PA roots, isolates agentHome/sk
     const reqST = textOf('sess-st');
     const workerReq = JSON.stringify(requests.find(r => !['sess-a', 'sess-b', 'sess-pa', 'sess-st'].includes(r.session))!.body.messages);
 
-    // Agent A (Global root): sees nano-ecosystem, private lark-doc, and static nano-agent-paths; hides PA-only & distiller.
+    // Agent A (Global root): sees nano-ecosystem (untruncated, all 7 ecosystems + exclusions), private lark-doc, and static nano-agent-paths; hides PA-only & distiller.
     expect(reqA).toContain('`nano-ecosystem`');
+    expect(reqA).toContain('Feishu/Lark');
+    expect(reqA).toContain('Douyin/抖音 CLI');
+    expect(reqA).toContain('Didi/滴滴');
+    expect(reqA).toContain('Meituan Errands/美团跑腿');
+    expect(reqA).toContain('外卖/大众点评/12306');
+    expect(reqA).toContain('Do NOT trigger for daily chat');
     expect(reqA).toContain('`lark-doc`');
     expect(reqA).toContain(`Agent private skills directory: ${agentASkills}`);
     expect(reqA).toContain(`Shared ecosystem tools directory: ${sharedToolsRoot}`);
