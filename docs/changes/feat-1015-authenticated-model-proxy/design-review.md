@@ -119,3 +119,55 @@
    - `R1-R1`：`splitDesktopProxyUrl` 使用大小写不敏感 `/^(https?):\/\/(.*)$/i` 并归一化协议，增加标准 `new URL` 无 userinfo 且含 path/query/hash 的前置拒绝守卫（拦截 `http://proxy.corp/foo@bar`、`http://proxy.corp:8080/foo@bar`、`http://proxy.corp?email=a@b.com`、`http://proxy.corp#a@b`）以及 `rawUser` 禁止 `/`、`?`、`#` 的校验。
    - `R1-R2`：在接口 §2 注 2 与风险 4 明确记录实测确认的 `undici` / `node:https` / CLI 对双侧凭据与单侧凭据（`user@` / `:tok@`）的运行时认证头边界。
    - `R1-R3`：在决策 2 与风险 4 注明存量带尾斜杠代理 URL 在升级后首次保存时一次性规范化为 canonical origin（触发一次平滑重启，后续无关编辑稳定命中免重启热更新）。
+
+
+---
+
+## Round 2
+
+- **Reviewer**: independent Gate 2 `change-design-reviewer` (subagent `cefed419-76f9-42b5-8412-2eb8ad4a43fd`)
+- **Target**: `docs/changes/feat-1015-authenticated-model-proxy/` (`design.md` diff `0e7faf16b..cd2d70411`) @ commit `cd2d70411be6784691200186a7cda6508b171b6e`
+- **review_mode**: `closure`（含修改段落 `delta` 核验）
+- **mode_reason**: 仅 `design.md` 针对 Round 1 提出的 3 项 WARNING 与 3 项 Recommendation 做了有界修订，需求、共享契约结构、delta-spec、五端对齐矩阵与审查安排未发生变化；核实全部历史问题闭环并验证新修订段落无新增缺陷。
+- **started_at**: `2026-12-18T15:08:18+09:00`
+- **completed_at**: `2026-12-18T15:09:05+09:00`
+- **duration**: `47s`
+
+### Verdict
+
+**Approved**（0 CRITICAL / 0 WARNING / 0 Recommendations）
+
+Round 1 全部 3 项阻断 WARNING 与 3 项 Recommendation 均已在 commit `cd2d70411` 的 `design.md` 中完整收口，经实测校验新脱敏正则与粘贴拆分守卫逻辑无回归，满足 Gate 2 放行标准。
+
+---
+
+### Coverage 与证据
+
+- **变更范围**：`git diff 0e7faf16b..cd2d70411 --stat` 仅触及 `docs/changes/feat-1015-authenticated-model-proxy/design.md`（+42/-12 净增行）与 `design-review.md`（仅追加 `Author Resolutions`）。
+- **未受影响项**：`retained_from: Round 1`（`spec.md`、`specs/im/agents-nodes.md`、`specs/im/desktop-client.md`、`M1-authenticated-proxy/.gitkeep`、五端对齐矩阵、审查安排、关键旅程录屏、Runbook 与契约代码生成管线验证均未变动，沿用 Round 1 全量核查证据）。
+- **新增修订实测核验**：
+  - 使用 Node.js 实测 `design.md` L140 的 `/(https?:\/\/[^\s/'"`<>:]*:)[^\s/'"`<>]*@/gi` → `$1[redacted]@`：验证 `http://user:pass@proxy.corp:8080`、`http://:tok@proxy.corp:8080`、`http://u:P@ss:1@proxy.corp:8080`、`http://user@corp.com:P@ss@proxy.corp:8080`、大写 `HTTP://USER:SECRET@PROXY:8080` 及同行多 URL 均正确脱敏，且 `http://proxy.corp:8080/api?email=a@b.com` 不误伤。
+  - 使用 Node.js 实测 `design.md` L117-120 的 `splitDesktopProxyUrl` Step 2 前置守卫：验证 `http://proxy.corp/foo@bar`、`http://proxy.corp:8080/foo@bar`、`http://proxy.corp?email=a@b.com`、`http://proxy.corp#a@b` 均被正确拒绝为 `invalid_proxy_url`，而 `http://w00123:P@ss:123@proxyhk.huawei.com:8080`、`http://w00123:pass#123@proxyhk.huawei.com:8080`、`http://w00123:pass?123@proxyhk.huawei.com:8080`、`http://w00123:pass/123@proxyhk.huawei.com:8080` 均正常进入拆分。
+
+---
+
+### 历史问题闭环
+
+| 原 Issue ID | Author Resolution | 本轮核实证据 | 状态 |
+|---|---|---|---|
+| `R1-W1` | 修正 `redactUrlCredentials` 捕获组与正则；明确 `readLogTail` 先脱敏再过滤；明确错误出口与前端兜底脱敏 | `design.md` L140、L144-146、L291 + Node.js 正则实测（覆盖 `u:p@`、`:tok@`、`u:P@ss:1@`、`user@corp:P@ss@`）；`M1-authenticated-proxy` 已纳入 `readLogTail` 先脱敏再过滤回归测试 | `closed` |
+| `R1-W2` | 在 `updateLocalNodeConfig` 引入 `previousEnv` 快照恢复与已移除 `DESKTOP_PROXY_MANAGED_KEYS`/用户键清理，并补 M1 回归测试 | `design.md` L147-150、L194、L268、L291 明确重启前清理与失败回滚严格恢复快照再应用 `restored.value`，覆盖无代理→坏代理回滚及停用代理两类残留场景 | `closed` |
+| `R1-W3` | 细化前端 `onPaste` / `onBlur` / 保存的拆分与冲突拦截边界；明确后端 `hasSeparateCredentialIntent` 与空 userinfo 拒绝 | `design.md` L132-134（`onPaste` 仅在为空或未偏离初始已保存态时拆分，`onBlur`/保存仅在独立凭据全空且未勾选清除时兜底拆分，否则保留草稿阻断）、L191-193、L196、L209、L291 全部一致收口 | `closed` |
+| `R1-R1` | 大小写不敏感协议匹配 + Step 2 `new URL` 防误拆守卫 + `rawUser` 禁 `/`/`?`/`#` | `design.md` L117-120 + Node.js 实测核验 | `closed` |
+| `R1-R2` | 在接口注 2 与风险 4 记录 `undici` / `node:https` / CLI 单侧凭据认证头边界 | `design.md` L197、L269 | `closed` |
+| `R1-R3` | 在决策 2 与风险 4 注明历史带尾斜杠代理 URL 升级后首次保存一次性规范化预期 | `design.md` L104、L269 | `closed` |
+
+---
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
