@@ -112,6 +112,7 @@ interface LiveSessionSlot {
   activeTurnId?: string;
   activeStreamChunkIndex?: number;
   activeStreamStarted?: boolean;
+  lastPersistedAssistantText?: string;
   activeTurnDone?: PromiseWithResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>;
   activeTurnPromise?: Promise<void>;
   activeMediaPaths: Set<string>;
@@ -1487,6 +1488,7 @@ export class CliMainRuntime {
     slot.activeTurnId = turnId;
     slot.activeStreamChunkIndex = 0;
     slot.activeStreamStarted = false;
+    slot.lastPersistedAssistantText = undefined;
     slot.activeTurn = {
       // Authority still comes from the first input. Recovery must protect the entire batch.
       hasBackgroundInput: turnInput.hasBackgroundInput ?? (turnInput.inputSource !== 'user'),
@@ -1627,26 +1629,36 @@ export class CliMainRuntime {
       if (outcome.state === 'completed') {
         const safeText = this.redaction.redactText(outcome.text);
         const normalizedUsage = normalizeTurnUsage(outcome.usage);
-        ledger.appendEvent(
-          slot.sessionId,
-          turnInput.turnNumber,
-          'assistant/message',
-          {
-            turn: turnInput.turnNumber,
-            ...(normalizedUsage ? { usage: normalizedUsage } : {}),
-            message: {
-              id: randomUUID(),
-              content: [{ type: 'text', text: safeText }],
+        const alreadyPersistedFinal =
+          cfg.mode === 'global' &&
+          safeText.length > 0 &&
+          slot.lastPersistedAssistantText === safeText;
+        if (!alreadyPersistedFinal) {
+          ledger.appendEvent(
+            slot.sessionId,
+            turnInput.turnNumber,
+            'assistant/message',
+            {
+              turn: turnInput.turnNumber,
               ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+              message: {
+                id: randomUUID(),
+                content: [{ type: 'text', text: safeText }],
+                ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+              },
             },
-          },
-          this.nowMs(),
-        );
+            this.nowMs(),
+          );
+        }
         ledger.appendEvent(
           slot.sessionId,
           turnInput.turnNumber,
           'turn/end',
-          { turn: turnInput.turnNumber, reason: { kind: 'completed' } },
+          {
+            turn: turnInput.turnNumber,
+            reason: { kind: 'completed' },
+            ...(normalizedUsage ? { usage: normalizedUsage } : {}),
+          },
           this.nowMs(),
         );
         ledger.upsertModelRun(slot.sessionId, {
@@ -2000,7 +2012,7 @@ export class CliMainRuntime {
         streamPartial: true,
         executableOverride: this.options.executableOverrides?.[runtime],
         onStreamDelta: (turnId, delta) => {
-          if (!current() || !slot.activeTurn || cfg.mode === 'global') return;
+          if (!current() || !slot.activeTurn) return;
           const clean = this.redaction.redactText(delta);
           const attemptId = slot.activeTurnId ?? turnId;
           if (!slot.activeStreamStarted) {
@@ -2016,6 +2028,26 @@ export class CliMainRuntime {
           this.emit('session.stream', {
             sessionId: slot.sessionId,
             frame: { type: 'chunk', attemptId, index: idx, chunk: { type: 'text-delta', text: clean } },
+          });
+        },
+        onReasoningDelta: (turnId, delta) => {
+          if (!current() || !slot.activeTurn || cfg.mode !== 'global') return;
+          const clean = this.redaction.redactText(delta);
+          if (!clean) return;
+          const attemptId = slot.activeTurnId ?? turnId;
+          if (!slot.activeStreamStarted) {
+            slot.activeStreamStarted = true;
+            slot.activeStreamChunkIndex = 0;
+            this.emit('session.stream', {
+              sessionId: slot.sessionId,
+              frame: { type: 'start', attemptId, turn: slot.activeTurnNumber || 1 },
+            });
+          }
+          const idx = (slot.activeStreamChunkIndex ?? 0) + 1;
+          slot.activeStreamChunkIndex = idx;
+          this.emit('session.stream', {
+            sessionId: slot.sessionId,
+            frame: { type: 'chunk', attemptId, index: idx, chunk: { type: 'reasoning-delta', text: clean } },
           });
         },
         onPermission: async (action, permissionSignal) => current() && slot.activeTurn
@@ -2086,6 +2118,38 @@ export class CliMainRuntime {
               },
               this.nowMs(),
             );
+            this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
+          } else if (fact.type === 'message' && cfg.mode === 'global') {
+            const p = fact.payload as {
+              message_id?: string;
+              role?: string;
+              text?: string;
+              reasoning_content?: string;
+            };
+            if (p.role !== 'assistant') return;
+            const safeText = typeof p.text === 'string' && p.text ? this.redaction.redactText(p.text) : '';
+            const safeReasoning =
+              typeof p.reasoning_content === 'string' && p.reasoning_content
+                ? this.redaction.redactText(p.reasoning_content)
+                : '';
+            const content: { type: string; text: string }[] = [];
+            if (safeReasoning) content.push({ type: 'reasoning', text: safeReasoning });
+            if (safeText) content.push({ type: 'text', text: safeText });
+            if (content.length === 0) return;
+            ledger.appendEvent(
+              slot.sessionId,
+              turnNum,
+              'assistant/message',
+              {
+                turn: turnNum,
+                message: {
+                  id: typeof p.message_id === 'string' && p.message_id ? p.message_id : randomUUID(),
+                  content,
+                },
+              },
+              this.nowMs(),
+            );
+            if (safeText) slot.lastPersistedAssistantText = safeText;
             this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
           }
         },

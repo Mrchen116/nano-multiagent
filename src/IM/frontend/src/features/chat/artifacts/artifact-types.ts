@@ -14,6 +14,7 @@ export type ArtifactKind =
   | "code"
   | "audio"
   | "video"
+  | "agent_work"
   | "unsupported";
 
 export type ArtifactSource =
@@ -47,6 +48,14 @@ export type ArtifactSource =
       file: File;
       fileName: string;
       contentType?: string | null;
+    }
+  | {
+      kind: "agent_work";
+      agentId: string;
+      agentName: string;
+      sessionId?: string;
+      waitTurnId?: string;
+      workHref?: string;
     };
 
 export interface ArtifactTab {
@@ -213,6 +222,8 @@ export function canonicalArtifactKey(source: ArtifactSource): string {
       return `snippet:${source.id}`;
     case "local_file":
       return `local:${source.id}`;
+    case "agent_work":
+      return `agent_work:${source.agentId}`;
   }
 }
 

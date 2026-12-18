@@ -70,7 +70,7 @@ impl LocalAdminCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalBridgeMethod { Ping, HoldLanMove, Prepare, AttachmentSources, Request, Close }
+pub enum LocalBridgeMethod { Ping, HoldLanMove, Prepare, AttachmentSources, Request, Close, WorkCheck, WorkPrepare, WorkRequest, WorkClose }
 impl LocalBridgeMethod {
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -80,6 +80,10 @@ impl LocalBridgeMethod {
             Self::AttachmentSources => "local.trajectory.attachment_sources",
             Self::Request => "local.trajectory.request",
             Self::Close => "local.trajectory.close",
+            Self::WorkCheck => "local.work.check",
+            Self::WorkPrepare => "local.work.prepare",
+            Self::WorkRequest => "local.work.request",
+            Self::WorkClose => "local.work.close",
         }
     }
     pub(crate) fn valid(self, v: &Value) -> bool {
@@ -90,12 +94,16 @@ impl LocalBridgeMethod {
             Self::AttachmentSources => ipc_attachment_sources(v),
             Self::Request => ipc_request(v),
             Self::Close => ipc_close(v),
+            Self::WorkCheck => ipc_work_check(v),
+            Self::WorkPrepare => ipc_work_prepare(v),
+            Self::WorkRequest => ipc_work_request(v),
+            Self::WorkClose => ipc_work_close(v),
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalBridgeReply { Ping, Closed, Failure, Sources, Ready, Failed, Result, Error, TransportError, Fragment }
+pub enum LocalBridgeReply { Ping, Closed, Failure, Sources, Ready, Failed, Result, Error, TransportError, Fragment, WorkCheck, WorkReady, WorkEvent, WorkResult, WorkError }
 impl LocalBridgeReply {
     pub(crate) fn valid(self, v: &Value) -> bool {
         match self {
@@ -109,6 +117,11 @@ impl LocalBridgeReply {
             Self::Error => reply_error(v),
             Self::TransportError => reply_transport_error(v),
             Self::Fragment => reply_fragment(v),
+            Self::WorkCheck => reply_work_check(v),
+            Self::WorkReady => reply_work_ready(v),
+            Self::WorkEvent => reply_work_event(v),
+            Self::WorkResult => reply_work_result(v),
+            Self::WorkError => reply_work_error(v),
         }
     }
 }
@@ -121,6 +134,11 @@ pub(crate) fn valid_local_bridge_reply(v: &Value) -> bool {
         Some("error") => LocalBridgeReply::Error,
         Some("bridge_error") => LocalBridgeReply::TransportError,
         Some("trajectory-fragment") => LocalBridgeReply::Fragment,
+        Some("work_check") => LocalBridgeReply::WorkCheck,
+        Some("work_ready") => LocalBridgeReply::WorkReady,
+        Some("work_event") => LocalBridgeReply::WorkEvent,
+        Some("work_result") => LocalBridgeReply::WorkResult,
+        Some("work_error") => LocalBridgeReply::WorkError,
         Some(_) => return false,
         None if v["ok"] == false => LocalBridgeReply::Failure,
         None if v.get("sources").is_some() => LocalBridgeReply::Sources,
@@ -802,6 +820,44 @@ fn ipc_close(v: &Value) -> bool {
         && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
 }
 
+fn ipc_work_check(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.check"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("agentId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("ownerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+fn ipc_work_prepare(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.prepare"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("agentId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("ownerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+fn ipc_work_request(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.request"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("requestId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("action").is_some_and(|v| matches!(v.as_str(), Some("turns" | "item")))
+        && obj.get("sessionId").is_none_or(|v| v.is_string())
+        && obj.get("turnId").is_none_or(|v| v.is_string())
+        && obj.get("itemId").is_none_or(|v| v.is_string())
+        && obj.get("beforeTurn").is_none_or(|v| v.is_string())
+        && obj.get("limit").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991)))
+}
+
+fn ipc_work_close(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("method").is_some_and(|v| v.as_str() == Some("local.work.close"))
+        && obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
 fn reply_ping(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("id").is_none_or(|v| v.is_string())
@@ -883,4 +939,46 @@ fn reply_fragment(v: &Value) -> bool {
         && obj.get("data").is_some_and(|v| v.is_string())
         && obj.get("observerId").is_none_or(|v| v.is_string())
         && obj.get("requestId").is_none_or(|v| v.is_string()))
+}
+
+fn reply_work_check(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("id").is_none_or(|v| v.is_string())
+        && obj.get("type").is_some_and(|v| v.as_str() == Some("work_check"))
+        && obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("result").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("available").is_some_and(|v| v.is_boolean())
+        && obj.get("node_id").is_some_and(|v| v.is_string())
+        && obj.get("main_session_id").is_none_or(|v| v.is_string() || v.is_null()))))
+}
+
+fn reply_work_ready(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_ready"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.contains_key("snapshot"))
+}
+
+fn reply_work_event(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_event"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.contains_key("event"))
+}
+
+fn reply_work_result(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_result"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("requestId").is_some_and(|v| v.is_string())
+        && obj.contains_key("value"))
+}
+
+fn reply_work_error(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("type").is_some_and(|v| v.as_str() == Some("work_error"))
+        && obj.get("observerId").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("requestId").is_none_or(|v| v.is_string())
+        && obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string()))
 }

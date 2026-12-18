@@ -456,6 +456,9 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     }
     if (!events.active) return;
     switch (upd.sessionUpdate) {
+      case 'agent_thought_chunk':
+        // ACP agent_thought_chunk is private internal reasoning; keep it activity-only without persisting or streaming.
+        break;
       case 'agent_message_chunk': {
         const chunk = upd.content?.text;
         if (typeof chunk === 'string' && chunk.length > 0) {
