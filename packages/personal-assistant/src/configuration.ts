@@ -142,20 +142,24 @@ export class ConfigurationOperations {
     const desired = agentConfigurationFingerprint(receipt.candidate);
     if (fingerprint !== desired && fingerprint !== receipt.intent.expected_previous_fingerprint) {
       const differingFields = diffCanonicalConfigurationFields(current, receipt.candidate);
-      this.options.onConflict?.({
-        operation_id: receipt.intent.operation_id,
-        agent_id: receipt.candidate.agent_id,
-        current_fingerprint: fingerprint,
-        expected_previous_fingerprint: receipt.intent.expected_previous_fingerprint ?? null,
-        candidate_fingerprint: desired,
-        differing_fields: differingFields,
-      });
       receipt.status = 'rejected';
       receipt.error_code = 'operation_conflict';
       receipt.message = differingFields.length
         ? `Node configuration no longer matches the expected previous state (differing fields: ${differingFields.join(', ')})`
         : 'Node configuration no longer matches the expected previous state';
       this.save(receipt);
+      try {
+        this.options.onConflict?.({
+          operation_id: receipt.intent.operation_id,
+          agent_id: receipt.candidate.agent_id,
+          current_fingerprint: fingerprint,
+          expected_previous_fingerprint: receipt.intent.expected_previous_fingerprint ?? null,
+          candidate_fingerprint: desired,
+          differing_fields: differingFields,
+        });
+      } catch {
+        // Diagnostic hooks are best-effort and must never interfere with conflict persistence.
+      }
       return this.result(receipt);
     }
     const preparation = await this.options.prepare?.(receipt.candidate, receipt.intent, fingerprint === desired ? receipt.transition : undefined);

@@ -253,3 +253,30 @@ it('reports safe non-secret differing canonical field names on operation_conflic
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('persists rejected operation_conflict receipt even if the onConflict diagnostic hook throws', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-config-conflict-throw-'));
+  const current = canonicalAgentConfiguration({ agent_id: 'a', workspace_root: dir, display_name: 'Current' });
+  const stale = canonicalAgentConfiguration({ agent_id: 'a', workspace_root: dir, display_name: 'Stale' });
+  const candidate = canonicalAgentConfiguration({ agent_id: 'a', workspace_root: dir, display_name: 'Next' });
+  const operations = new ConfigurationOperations(join(dir, 'ops.sqlite3'), {
+    current: () => current,
+    resolve: async value => value,
+    persist: async () => { throw new Error('must not persist'); },
+    apply: async () => { throw new Error('must not apply'); },
+    onConflict: () => { throw new Error('diagnostic sink unavailable'); },
+  });
+  try {
+    const reply = await operations.handle('apply', {
+      operation_id: 'conflict-throw-op',
+      expected_previous_fingerprint: agentConfigurationFingerprint(stale),
+      candidate_fingerprint: agentConfigurationFingerprint(candidate),
+      agent: candidate,
+    });
+    expect(reply).toMatchObject({ status: 'rejected', error_code: 'operation_conflict' });
+    expect(operations.status('conflict-throw-op')).toMatchObject({ status: 'rejected', error_code: 'operation_conflict' });
+  } finally {
+    await operations.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

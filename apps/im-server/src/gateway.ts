@@ -710,7 +710,13 @@ export class Gateway {
       if(!c.agent_lifecycle_v1&&lifecycle(db,id).desired==='disabled')db.prepare("UPDATE agent_lifecycle SET observed='stop_unconfirmed',error_code='node_upgrade_required',error_detail='Update this node to confirm all managed execution has stopped' WHERE agent_id=?").run(id);
       this.ctx.messaging.agentUser(id);
     }
-    withdrawals=revokeLostTaskContextAccess(db,before,c.owner_id,m=>this.ctx.messaging.queueTaskNotice(m));
+    const scopeHandled = new Set(scopeTransitions.map(transition => transition.agentId));
+    withdrawals = revokeLostTaskContextAccess(
+      db,
+      before.filter(source => !scopeHandled.has(source.agent_id)),
+      c.owner_id,
+      m => this.ctx.messaging.queueTaskNotice(m),
+    );
     });
     publishContacts();
     for (const transition of scopeTransitions) {

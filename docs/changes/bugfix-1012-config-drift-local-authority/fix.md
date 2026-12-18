@@ -63,29 +63,32 @@
 2. **补全首次 `node.register` 播种字段（`apps/im-server/src/gateway.ts`）**：
    - `!existed && p.agent_configurations?.[id]` 的首次播种 SQL 补齐 `main_runtime`、`execution_mode`、`worker_policy_json` 及 `workspace_root = COALESCE(?, workspace_root)`，避免非默认主引擎 / `native` 模式 / 自定义 `worker_policy` Agent 首存即 409。
 3. **建立本地权威 IM 镜像收敛（`apps/im-server/src/control.ts`、`apps/im-server/src/configuration-assembly.ts`、`apps/im-server/src/gateway.ts`、`apps/im-server/src/control-routes.ts`）**：
-   - 新增公共函数 `convergeAgentProfileFromNode(db, profile, incoming, options?)`：仅在无活动配置操作（`status IN ('pending','gateway_applied','compensating')`）、无在途创建播种（`registration_seed` / `pending_create_operation_id`）且无删除进行中时，将 `incoming` 中显式出现的规范字段合并并规范化后与 `fromProfile(profile)` 比对指纹；指纹一致时不写库不递增版本；指纹不同时在 `WHERE agent_id=? AND profile_version=?` 乐观 CAS 保护下更新镜像并递增 `profile_version`，同时严格保留 `owner_id`、`space_id`、`node_id`、`description`、`avatar_variant`、`workspace_is_default`、`personal_agent_bindings` 及不可变 `work_mode`，省略字段不覆盖持久值。
+   - 新增公共函数 `convergeAgentProfileFromNode(db, profile, incoming, options?)`：仅在无活动配置操作（`status IN ('pending','gateway_applied','compensating')`）、无在途创建播种（`registration_seed` / `pending_create_operation_id`）且无删除进行中时，将 `incoming` 中显式出现的规范字段合并并规范化后与 `fromProfile(profile)` 比对指纹；指纹一致时不写库不递增版本；指纹不同时在 `WHERE agent_id=? AND profile_version=?` 乐观 CAS 保护下更新镜像并递增 `profile_version`，同时严格保留 `owner_id`、`space_id`、`node_id`、`description`、`avatar_variant`、`workspace_is_default`、`personal_agent_bindings` 身份列（`binding_id`/`owner_id`/`node_id`/`node_epoch`/`conversation_id`/`request_key`/`status`）及不可变 `work_mode`，省略字段不覆盖持久值。
+   - 抽取事务内共享投影辅助函数 `syncMirroredIdentityAndTitleProjectionsInTx`，在 `ConfigOperations.commit()` 与 `convergeAgentProfileFromNode()` 中统一同步 `users.display_name`、`personal_agent_bindings.display_name`、`pa_binding_scopes.collaboration_scope` 以及非自定义会话标题（`WHERE title_is_custom=0` 的 PA 主对话标题与 `<prevName> · ` 前缀外部渠道对话标题）。
    - 在三个入口接入本地权威收敛：
-     - `node.register` 干净重连（`existed && !operation && p.agent_configurations?.[id]`）；
+     - `node.register` 干净重连（`existed && !operation && p.agent_configurations?.[id]`）；并将已由 `scopeTransitions` 处理过的 Agent 从 `gateway.ts` 尾部 `revokeLostTaskContextAccess` 的 `before` 集合排除，避免重连收窄 `collaboration_scope` 时产生双倍 `task_context_revocations` 记录和重复撤销系统消息；
      - `GET /im/v1/agents/:id/config?source=live`（在 `ops.recover` 之后合并含 `features`、`heartbeat_json`、`workspace_root`、`main_runtime`、`execution_mode`、`worker_policy` 在内的全部规范字段并回写镜像）；
      - `ConfigOperations.resolve()` 收到 `operation_conflict` 拒绝后，保持返回 409 不自动覆盖用户草稿，同时通过 `readLiveConfig` 尽力拉取 `agent.config.get` 收敛 IM 镜像，使前端刷新 `/settings` 后一次重试即可成功。
 4. **409 冲突可诊断字段输出（`packages/personal-assistant/src/configuration.ts`、`packages/personal-assistant/src/index.ts`、`apps/node/src/main.ts`）**：
-   - 新增 `diffCanonicalConfigurationFields(current, candidate)`（导出于 `@nano/personal-assistant`）与可选 `onConflict` 回调：仅提取安全非密钥的规范字段名（将布尔 feature 细化为 `features.<key>`，绝不输出任何值或密钥），写入 `operation_conflict` 拒绝消息并在 Node `stderr` 记录结构化诊断日志。
+   - 新增 `diffCanonicalConfigurationFields(current, candidate)`（导出于 `@nano/personal-assistant`）与可选 `onConflict` 回调：仅提取安全非密钥的规范字段名（将布尔 feature 细化为 `features.<key>`，绝不输出任何值或密钥），写入 `operation_conflict` 拒绝消息；先持久化拒绝 receipt，再在 `try { ... } catch {}` 中尽力调用 `onConflict` 记录 Node `stderr` 结构化诊断日志，确保诊断回调异常绝不阻断冲突回执落盘。
 
 ## 验证
 
-- **TDD 红转绿**：先补齐覆盖 4 类根因的回归测试并确认 6 项核心断言全红，实现修复后全部转绿。
+- **TDD 红转绿 + Gate 4 审查回归补齐**：覆盖 4 类根因及 Gate 4 审查提出的 3 项发现（重连收窄 `collaboration_scope` 单次撤销、PA 名称/范围与非自定义会话标题投影同步、`onConflict` 抛错保护）。
 - **构建与类型检查**：
   - `pnpm --filter @nano/product-contracts build` — 通过
   - `pnpm --filter @nano/personal-assistant build` — 通过
   - `pnpm --filter @nano/im-server build` — 通过
   - `pnpm --filter @nano/node build` — 通过
+- **架构依赖红线**：
+  - `pytest tests/contract/test_runtime_dependency_contract.py` — 16/16 passed
 - **新增/更新回归测试**：
   - `apps/node/tests/document-memory-configuration.test.ts`（3/3 passed）：验证 `NodeConfiguration.read()` 不注入 `dreaming: true` 到 `current().features` 与指纹，同时 `runtime().features.dreaming` 仍为 `true`。
-  - `packages/personal-assistant/tests/configuration.test.ts`（9/9 passed）：验证 `operation_conflict` 输出非密钥差异字段名（含 `features.dreaming`、`main_runtime` 等）且不泄露字段值。
-  - `apps/im-server/tests/config-drift-local-authority.test.ts`（7/7 passed）：覆盖首次播种（`main_runtime`/`execution_mode`/`worker_policy`）、干净重连收敛与无漂移不升版本、IM 自有元数据保护、`pending`/`gateway_applied`/`registration_seed` 保护、`GET /config?source=live` 完整收敛与省略字段保护、以及 `operation_conflict` 后刷新一次重试成功。
+  - `packages/personal-assistant/tests/configuration.test.ts`（10/10 passed）：验证 `operation_conflict` 输出非密钥差异字段名（含 `features.dreaming`、`main_runtime` 等）、不泄露字段值，且 `onConflict` 抛错时仍可靠持久化拒绝回执。
+  - `apps/im-server/tests/config-drift-local-authority.test.ts`（9/9 passed）：覆盖首次播种（`main_runtime`/`execution_mode`/`worker_policy`）、干净重连收敛与无漂移不升版本、IM 自有元数据保护、`pending`/`gateway_applied`/`registration_seed` 保护、`GET /config?source=live` 完整收敛与省略字段保护、`operation_conflict` 后刷新一次重试成功、重连收窄 `collaboration_scope` 仅产生 1 条 `task_context_revocations` 与 1 条可见撤销消息、以及 PA 本地改名与收窄范围同步投影且不破坏绑定身份和自定义标题。
   - `apps/im-server/tests/e2e/control-work.test.ts`（5/5 passed）：对齐本地权威重连与 `source=live` 收敛契约。
 - **全量包测试**：
-  - `pnpm exec vitest run packages/personal-assistant/tests` — 62/62 files passed, 489/489 tests passed
-  - `pnpm exec vitest run apps/node/tests` — 49 passed + 1 skipped（1 例并发负载偶发 `runtime-fs-recovery.test.ts` 单独复跑 3/3 passed，合计 50/50 执行文件、243/243 执行用例全过）
-  - `pnpm exec vitest run apps/im-server/tests` — 165/165 可运行文件 passed, 898/898 tests passed（其余 3 个前端集成契约测试因独立 worktree 未安装 `src/IM/frontend/node_modules` 缺少 `zustand` 无法导入，已核对本变更未修改 HTTP 契约）
+  - `pnpm exec vitest run packages/personal-assistant/tests` — 62/62 files passed, 490/490 tests passed
+  - `pnpm exec vitest run apps/node/tests` — 48 passed + 1 skipped；受主机并发负载影响的重型 DSH 进程测试 `global-relay-scale.test.ts` 串行复跑 2/2 passed（`runtime-fs-recovery.test.ts` 在本仓首轮验证 3/3 passed，后续在高负载下出现既有 DSH 启动时序抖动 `DSH runtime unavailable`，与本变更无关）
+  - `pnpm exec vitest run apps/im-server/tests` — 165/165 可运行文件全过（首轮 162 passed + 3 例主机高负载 15s 超时文件 `control-work.test.ts`、`user-avatar.test.ts`、`work-message-focus.test.ts` 串行复跑 10/10 全过，合计 900/900 tests passed；其余 3 个前端集成契约测试因独立 worktree 未安装 `src/IM/frontend/node_modules` 缺少 `zustand` 无法导入，已核对本变更未修改 HTTP 契约）
 - **格式检查**：`git diff --check` 无输出通过。

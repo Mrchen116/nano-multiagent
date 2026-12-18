@@ -281,6 +281,38 @@ export interface NodeConvergenceResult {
   scopeEffects?: ScopeTransitionEffects;
 }
 
+function syncMirroredIdentityAndTitleProjectionsInTx(
+  db: DatabaseSync,
+  params: {
+    agentId: string;
+    ownerId: string;
+    previousDisplayName?: string | null;
+    nextDisplayName: string;
+    collaborationScope: string;
+    syncDisplayName: boolean;
+    syncScope: boolean;
+  },
+): void {
+  const { agentId, ownerId, previousDisplayName, nextDisplayName, collaborationScope, syncDisplayName, syncScope } = params;
+  if (syncDisplayName) {
+    db.prepare('UPDATE users SET display_name=? WHERE username=?').run(nextDisplayName, `agent:${agentId}`);
+    db.prepare('UPDATE personal_agent_bindings SET display_name=? WHERE agent_id=? AND owner_id=?').run(nextDisplayName, agentId, ownerId);
+    db.prepare('UPDATE conversations SET title=? WHERE title_is_custom=0 AND id IN (SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?)').run(nextDisplayName, agentId, ownerId);
+    for (const prevName of new Set([agentId, previousDisplayName].filter((v): v is string => typeof v === 'string' && v.length > 0 && v !== nextDisplayName))) {
+      const oldLead = `${prevName} · `;
+      for (const row of db.prepare('SELECT id, title FROM conversations WHERE title_is_custom=0 AND external_source IS NOT NULL AND config_agent_id=? AND owner_id=?').all(agentId, ownerId) as { id: string; title: string }[]) {
+        if (typeof row.title === 'string' && row.title.startsWith(oldLead)) {
+          db.prepare('UPDATE conversations SET title=? WHERE id=?').run(`${nextDisplayName} · ${row.title.slice(oldLead.length)}`, row.id);
+        }
+      }
+    }
+  }
+  if (syncScope) {
+    const paScope = collaborationScope === 'owner_only' ? 'owner_only' : 'team';
+    db.prepare('INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) SELECT binding_id,? FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?').run(paScope, agentId, ownerId);
+  }
+}
+
 /** Converge IM's agent_profiles mirror toward the node's authoritative local configuration.
  *
  * Args:
@@ -409,9 +441,15 @@ export function convergeAgentProfileFromNode(
     if (!result.changes) return;
     updated = true;
     const nextDisplayName = converged.display_name || profile.agent_id;
-    if (nextDisplayName !== fresh.display_name) {
-      db.prepare('UPDATE users SET display_name=? WHERE username=?').run(nextDisplayName, `agent:${profile.agent_id}`);
-    }
+    syncMirroredIdentityAndTitleProjectionsInTx(db, {
+      agentId: profile.agent_id,
+      ownerId: fresh.owner_id,
+      previousDisplayName: fresh.display_name,
+      nextDisplayName,
+      collaborationScope: converged.collaboration_scope,
+      syncDisplayName: nextDisplayName !== fresh.display_name,
+      syncScope: scopeChanged,
+    });
     if (scopeChanged) {
       const actorUserId = ownerAccount(db, fresh.owner_id)?.id ?? fresh.owner_id;
       scopeEffects = applyCollaborationScopeTransitionInTx(
@@ -816,27 +854,19 @@ export class ConfigOperations {
       db.prepare(
         "INSERT OR IGNORE INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",
       ).run(chatId("u_"), `agent:${op.agent_id}`, c.display_name || op.agent_id, op.owner_id, now());
-      db.prepare("UPDATE users SET display_name=? WHERE username=?").run(
-        c.display_name || op.agent_id,
-        `agent:${op.agent_id}`,
-      );
       if (op.operation_kind!=='restore') storeSignatureChoice(db,c,op.owner_id,op.operation_kind==='create');
       // Appearance is center-owned metadata, never sent to the execution runtime.
       if (c.avatar_variant !== undefined) db.prepare('UPDATE agent_profiles SET avatar_variant=? WHERE agent_id=?').run(c.avatar_variant, op.agent_id);
       // All configuration entry points and delayed recovery commit the same PA identity.
-      const nextDisplayName = c.display_name || op.agent_id;
-      db.prepare("UPDATE personal_agent_bindings SET display_name=? WHERE agent_id=? AND owner_id=?").run(nextDisplayName, op.agent_id, op.owner_id);
-      const paScope = c.collaboration_scope === "owner_only" ? "owner_only" : "team";
-      db.prepare("INSERT OR REPLACE INTO pa_binding_scopes(binding_id,collaboration_scope) SELECT binding_id,? FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?").run(paScope, op.agent_id, op.owner_id);
-      db.prepare("UPDATE conversations SET title=? WHERE title_is_custom=0 AND id IN (SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=? AND owner_id=?)").run(nextDisplayName, op.agent_id, op.owner_id);
-      for (const prevName of new Set([op.agent_id, existing?.display_name].filter((v): v is string => typeof v === 'string' && v.length > 0 && v !== nextDisplayName))) {
-        const oldLead = `${prevName} · `;
-        for (const row of db.prepare("SELECT id, title FROM conversations WHERE title_is_custom=0 AND external_source IS NOT NULL AND config_agent_id=? AND owner_id=?").all(op.agent_id, op.owner_id) as { id: string; title: string }[]) {
-          if (typeof row.title === 'string' && row.title.startsWith(oldLead)) {
-            db.prepare("UPDATE conversations SET title=? WHERE id=?").run(`${nextDisplayName} · ${row.title.slice(oldLead.length)}`, row.id);
-          }
-        }
-      }
+      syncMirroredIdentityAndTitleProjectionsInTx(db, {
+        agentId: op.agent_id,
+        ownerId: op.owner_id,
+        previousDisplayName: existing?.display_name,
+        nextDisplayName: c.display_name || op.agent_id,
+        collaborationScope: c.collaboration_scope ?? "team",
+        syncDisplayName: true,
+        syncScope: true,
+      });
       markCommitted();
     });
     publishContacts?.();
