@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../chat-types";
 import { composerStoreFor, editComposerDraft } from "./composer-draft-store";
-import { MessageSelectTextDrawer } from "./message-select-text-drawer";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
 import {
   computeSelectionPillPosition,
@@ -186,8 +185,12 @@ describe("MessageSelectionShortcut", () => {
     expect(onQuote).toHaveBeenCalledWith(msg, "verify TLS and cache prefix");
     expect(screen.queryByTestId("selection-quote-pill-chat")).toBeNull();
 
-    // Mobile width (< 768px) suppresses floating pill completely.
+    // Mobile width (< 768px) suppresses desktop floating pill and shows composer-docked in-place bar.
     Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+    const onReplyFull = vi.fn();
+    const onOpenThread = vi.fn();
+    const mobileSel = mockSelectionOverText(textNode, 0, textNode, 16, "Deploy checklist");
+    vi.spyOn(window, "getSelection").mockReturnValue(mobileSel);
     rerender(
       <div>
         <div
@@ -205,44 +208,32 @@ describe("MessageSelectionShortcut", () => {
           messagesById={messagesById}
           canQuote
           onQuote={onQuote}
+          onReplyFull={onReplyFull}
+          onOpenThread={onOpenThread}
           onCopy={onCopy}
         />
       </div>,
     );
     fireEvent.mouseUp(document);
     expect(screen.queryByTestId("selection-quote-pill-chat")).toBeNull();
-  });
-});
+    expect(screen.getByTestId("mobile-selection-quote-bar-chat")).toBeTruthy();
 
-describe("MessageSelectTextDrawer", () => {
-  it("captures selected slice before tap and falls back to full message when unselected", () => {
-    const msg = makeMessage("m2", "First sentence. Second crucial detail.");
-    const onQuote = vi.fn();
-    const onCopy = vi.fn();
-    const onClose = vi.fn();
+    fireEvent.click(screen.getByTestId("mobile-selection-quote-btn-chat"));
+    expect(onQuote).toHaveBeenCalledWith(msg, "Deploy checklist");
+    expect(screen.queryByTestId("mobile-selection-quote-bar-chat")).toBeNull();
 
-    render(
-      <MessageSelectTextDrawer
-        message={msg}
-        readableText={msg.content}
-        canQuote
-        onClose={onClose}
-        onCopy={onCopy}
-        onQuote={onQuote}
-      />,
-    );
+    // Re-selecting a different phrase on mobile enables Reply full and Thread shortcuts too.
+    const mobileSel2 = mockSelectionOverText(textNode, 18, textNode, 28, "verify TLS");
+    vi.spyOn(window, "getSelection").mockReturnValue(mobileSel2);
+    fireEvent.mouseUp(document);
+    fireEvent.click(screen.getByTestId("mobile-selection-reply-full-btn-chat"));
+    expect(onReplyFull).toHaveBeenCalledWith(msg);
 
-    const textarea = screen.getByTestId("message-select-text-textarea") as HTMLTextAreaElement;
-    textarea.setSelectionRange(16, 37);
-    fireEvent.select(textarea);
-    fireEvent.click(screen.getByTestId("select-drawer-quote-btn"));
-    expect(onQuote).toHaveBeenCalledWith(msg, "Second crucial detail");
-
-    onQuote.mockClear();
-    textarea.setSelectionRange(0, 0);
-    fireEvent.select(textarea);
-    fireEvent.click(screen.getByTestId("select-drawer-quote-btn"));
-    expect(onQuote).toHaveBeenCalledWith(msg, undefined);
+    const mobileSel3 = mockSelectionOverText(textNode, 33, textNode, 45, "cache prefix");
+    vi.spyOn(window, "getSelection").mockReturnValue(mobileSel3);
+    fireEvent.mouseUp(document);
+    fireEvent.click(screen.getByTestId("mobile-selection-thread-btn-chat"));
+    expect(onOpenThread).toHaveBeenCalledWith(msg);
   });
 });
 

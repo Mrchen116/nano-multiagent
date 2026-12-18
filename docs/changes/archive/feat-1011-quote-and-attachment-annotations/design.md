@@ -26,7 +26,7 @@
   - `tool-references.ts`：`projectMessageRecord` 对 `attachment_annotation.attachment_message_id` 执行 `messageRef` 8 字符短 ID 压缩，并通过 `attachmentRef` 附加 `attachment_id`（便于模型直接调用 `download_attachment` 读取源文件）。
   - `single-thread.ts`、`inbox.ts`、`global-agent.ts`：Single-Thread 入站提示词、Global 收件箱、委派线程 Worker 以及 `global-agent.ts` 的 PA 观察消息白名单（`obsInput.message`）统一透传并格式化 `reply_to.quoted_text` 与 `attachment_annotation`。
 - **Web / Desktop 共享前端（`src/IM/frontend/src/features/chat/`）**：
-  - 局部划词引用：`message-selection-shortcut.tsx`、`message-selection-utils.ts`、`message-select-text-drawer.tsx`，并更新 `chat-types.ts`、`chat-api.ts`、`composer-draft-store.ts`（`quoted_text` 纳入相等比较与 `revision` 更新）、`optimistic-send-store.ts`、`send-attempt-store.ts`、`chat-workspace-page.tsx`、`chat-composer.tsx`、`message-pane.tsx`、`thread-column.tsx`。
+  - 局部划词引用：`message-selection-shortcut.tsx`（统一承载桌面悬浮 `Copy | Quote` 浮窗与移动端贴合输入框顶部的原位选中操作条）、`message-selection-utils.ts`，并更新 `message-actions.tsx`（消息正文内长按让位给系统原生选词，选区变化自动取消挂起长按）、`chat-types.ts`、`chat-api.ts`、`composer-draft-store.ts`（`quoted_text` 纳入相等比较与 `revision` 更新）、`optimistic-send-store.ts`、`send-attempt-store.ts`、`chat-workspace-page.tsx`、`chat-composer.tsx`、`message-pane.tsx`、`thread-column.tsx`。
   - 附件精准锚点批注：`artifacts/attachment-annotations.ts`、`artifacts/attachment-annotations-panel.tsx`、`artifacts/html-region-overlay.tsx`，更新 `attachments/{attachment-chip,attachment-link,message-video}.tsx`、`components/message-image.tsx`（透传 `messageId`）、`artifacts/{artifact-context,artifact-content-view,markdown-artifact-view,artifact-panel,artifact-panel.css}` 与 `thread-column.tsx`（`re: 文件名 · 锚点` 双向跳转徽章）。
 
 ### 既有约束
@@ -52,7 +52,7 @@
 ```mermaid
 flowchart LR
   subgraph Web["Web / Desktop WebView (src/IM/frontend)"]
-    Sel["MessageSelectionShortcut &<br/>Mobile SelectTextDrawer"] -->|Plan A: 当前栏 setReplyTo(quoted_text)| Comp["Main / Thread Composer<br/>+ Draft/Optimistic/Retry Store"]
+    Sel["MessageSelectionShortcut<br/>(Desktop Pill & Mobile Composer Bar)"] -->|Plan A: 当前栏 setReplyTo(quoted_text)| Comp["Main / Thread Composer<br/>+ Draft/Optimistic/Retry Store"]
     Art["ArtifactContentView<br/>(Lines / MD / CSV / HTML Overlay / Media)"] -->|捕获 5 类封闭 Anchor| AnnPanel["AttachmentAnnotationsPanel"]
     ThreadCol["ThreadColumn<br/>(re: file · anchor 跳转徽章)"] -->|openAttachmentAtAnchor| Art
   end
@@ -172,7 +172,7 @@ export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
 
 | 平台 | 处置方式 | 同步范围与验证投影 |
 |---|---|---|
-| `Web` | `native-sync` | `src/IM/frontend/src/features/chat/` 实现桌面划词浮窗、移动端划词抽屉、局部引用草稿/重试透传、5 类附件锚点批注面板与话题双向跳转徽章；通过 Vitest 单测与真实 Chromium 隔离 E2E 验证。 |
+| `Web` | `native-sync` | `src/IM/frontend/src/features/chat/` 实现桌面划词浮窗、移动端原位原生划词 + 输入框顶部操作条、局部引用草稿/重试透传、5 类附件锚点批注面板与话题双向跳转徽章；通过 Vitest 单测与真实 Chromium 隔离 E2E 验证。 |
 | `Desktop (macOS)` | `shared` | 主窗口 WebView 共享 `src/IM/frontend` 构建产物，无 `apps/desktop/` 原生宿主变更，完整继承 Web 能力。 |
 | `Desktop (Windows)` | `shared` | 同上，主窗口 WebView 共享 `src/IM/frontend` 构建产物，无 Windows 专属宿主差异。 |
 | `iOS` | `platform-exempt` | 原生 SwiftUI 客户端非 WebView 复用；新增的 `reply_to.quoted_text`、`attachment_annotation` 及只读批注查询端点均为向后兼容增量（自动同步 `GeneratedContracts.swift`），iOS 保持既有整条引用与话题消息渲染不回归，原生划词与批注交互按后续原生需求单排期。 |
@@ -185,10 +185,10 @@ export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
 | 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
 | 编组 1（代码 + 契约 + Agent Context 独立审查） | 路由/Query 登记、Zod/Relay/幂等指纹、5 类锚点校验与防伪、话题自动寻址与范围过滤、HTML 沙箱隔离、`ToolReferences` 短 ID 投影、PA 观察透传、Single-Thread/Global/`read_messages` 模型可见输出及最终 delta-spec 对齐 | `change-code-review` + `agent-context-review`（合并派发，M1 完成后） | 审阅 `origin/unit/feat-1010-artifact-viewer..HEAD` 完整 diff；核实 `check:client-contracts`、`inventory:contracts`、`docs_check.py`、`check_platform_parity.py` 及 IM/PA/前端单测；核实模型上下文投影与 `forkConversation` 回归实测输出 |
-| 编组 2（前端体验 + 真实产品旅程独立审查） | 桌面划词浮窗定位与原生复制/右键共存、方案 A 路由（主聊天 vs 话题、不新开话题）、移动端 `< 768px` 底部划词抽屉、5 类附件（Code/MD/CSV/HTML/Media）批注建话题与仅本附件过滤列表、点击定位高亮以及话题 `re: 文件名 · 锚点` 双向回跳 | `frontend-experience-review` + `product-journey-review`（合并派发，共享隔离 E2E 活栈） | 在隔离 worktree E2E 实栈（`./scripts/e2e-up.sh`）使用真实 Chromium 覆盖 `1360×860` 桌面与 `390×844` 移动端全场景操作并目视核对截图 |
+| 编组 2（前端体验 + 真实产品旅程独立审查） | 桌面划词浮窗定位与原生复制/右键共存、方案 A 路由（主聊天 vs 话题、不新开话题）、移动端 `< 768px` 原位原生划词与输入框顶部操作条、5 类附件（Code/MD/CSV/HTML/Media）批注建话题与仅本附件过滤列表、点击定位高亮以及话题 `re: 文件名 · 锚点` 双向回跳 | `frontend-experience-review` + `product-journey-review`（合并派发，共享隔离 E2E 活栈） | 在隔离 worktree E2E 实栈（`./scripts/e2e-up.sh`）使用真实 Chromium 覆盖 `1360×860` 桌面与 `390×844` 移动端全场景操作并目视核对截图 |
 
 **关键旅程录屏**：适用。在最终受审版本的隔离 E2E 现场按 `journey-recording.md` 录制 2 段原速（×1）带红点指针的 H.264 MP4 与关键帧总览图，存档于 `~/.cache/nano-evidence/journeys/feat-1011/`：
-1. `01-selection-quote-desktop-and-mobile.mp4`（`1360×860` 主聊天 & 话题划词浮窗 `Copy | Quote`、方案 A 路由、发送与点击跳回 + `390×844` 移动端底部划词引用抽屉）；
+1. `01-selection-quote-desktop-and-mobile.mp4`（`1360×860` 主聊天 & 话题划词浮窗 `Copy | Quote`、方案 A 路由、发送与点击跳回 + `390×844` 移动端原位原生划词与输入框顶部操作条）；
 2. `02-attachment-anchored-annotations.mp4`（`1360×860` 代码行号 / Markdown 章节 / CSV 行 / HTML 区域框选 / 视频时间戳批注、自动建话题、右侧仅本附件列表定位高亮，以及话题 `re: 文件名 · 锚点` 徽章双向回跳）。
 
 ## 契约层增量 (delta-spec)
@@ -197,15 +197,15 @@ export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
   - `MODIFIED` 既有消息引用回复与话题投递条款：支持可选局部摘录 `reply_quoted_text` 冻结写入 `reply_to.quoted_text`（纳入幂等指纹与 `forkConversation` 保留）。
   - `ADDED` **`### Requirement: 聊天附件支持复用原消息话题的五类结构化锚点批注`**（`Conversations and Messages` 计数 `52 -> 53`，同步更新 `docs/specs/im/spec.md`）：定义 `lines` / `md-section` / `csv-rows` / `html-region` / `media-timestamp` 封闭校验、服务端权威派生文件名、自动建话题/复用宿主话题（禁止嵌套话题与外部影子会话拒写）、按附件过滤查询端点，以及遵守既有协作范围的宿主作者自动寻址。
 - **`docs/specs/im/web-chat-ux.md`**：
-  - `MODIFIED` **`### Requirement: Web IM 消息气泡支持复制与长按/右键菜单`** 与 **`### Requirement: Web IM 聊天支持右侧并行 Artifact 工作台与多格式文件查看`**：明确桌面划词浮窗为浏览器原生复制与右键菜单的轻量非模态补充（不拦截 `Cmd/Ctrl+C` 和选区右键菜单），移动端不弹浮条改在消息操作菜单提供「划词引用」抽屉；明确主聊天与话题的局部引用均按方案 A 路由至当前栏输入框并支持点击回跳；明确仅原生非外部会话的 IM 附件在右侧 Artifact 面板提供五类锚点批注、仅本附件批注列表与话题 `re: 文件名 · 锚点` 双向跳转。
-  - `ADDED` **`### Requirement: Web 聊天与话题支持桌面划词浮窗局部引用与附件精准锚点批注`**（`Web Chat UX` 计数 `62 -> 63`，同步更新 `docs/specs/im/spec.md`）。
+  - `MODIFIED` **`### Requirement: Web IM 消息气泡支持复制与长按/右键菜单`** 与 **`### Requirement: Web IM 聊天支持右侧并行 Artifact 工作台与多格式文件查看`**：明确桌面划词浮窗为浏览器原生复制与右键菜单的轻量非模态补充（不拦截 `Cmd/Ctrl+C` 和选区右键菜单），移动端在原消息正文长按自动让位给系统原生选词，不在选区上方叠加冲突浮条，改为贴合输入框顶部的选中文字操作条；明确主聊天与话题的局部引用均按方案 A 路由至当前栏输入框并支持点击回跳；明确仅原生非外部会话的 IM 附件在右侧 Artifact 面板提供五类锚点批注、仅本附件批注列表与话题 `re: 文件名 · 锚点` 双向跳转。
+  - `ADDED` **`### Requirement: Web 聊天与话题支持桌面划词浮窗与移动原位划词局部引用及附件精准锚点批注`**（`Web Chat UX` 计数 `62 -> 63`，同步更新 `docs/specs/im/spec.md`）。
 - **`docs/specs/gateway/routing-delivery.md`**：
   - `MODIFIED` 既有入站话题/引用上下文投递条款（同步核对 `docs/specs/gateway/spec.md` 计数，如不新增独立 Requirement 则保持原计数不变）：明确局部引用摘录（`quoted_text` / `is_excerpt`）与附件锚点批注（含短 `attachment_message_id` 与 `attachment_id` 及 `[Attachment annotation on ...]` 摘要）透传至 Single-Thread、Global Inbox、PA 观察通道、委派线程 Worker 与 `read_messages`，且附件宿主作者自动寻址受既有协作范围约束。
 
 ## 风险与回退
 
 - **HTML 框选坐标与滚动边界**：父页覆盖层在 `sandbox="allow-scripts"` 下基于容器视口坐标记录 `(x, y, w, h, viewport_width, viewport_height)`，高亮渲染按当前容器宽高比缩放；若长页面内部已滚动，高亮位置对应当时视口相对坐标，零沙箱放宽。
-- **桌面选区与原生交互防冲突**：排除输入区、按钮/链接、引用预览块及跨消息选区；常规拖选 80ms 防抖、三击立即响应；不拦截右键菜单与 `Cmd/Ctrl+C`；移动端严格禁用浮条走底部划词抽屉。
+- **桌面与移动选区原生交互防冲突**：排除输入区、按钮/链接、引用预览块及跨消息选区；常规拖选 80ms 防抖、三击立即响应；不拦截右键菜单与 `Cmd/Ctrl+C`；移动端在消息正文长按直接让位给系统原生选区手柄，选区操作条固定贴合输入框顶部，完全避开系统选区上方浮条。
 - **回退方案**：新增协议字段与 DB 列均可空且向后兼容，回滚本 PR 即可无损恢复至 `feat-1010` 基线。
 
 ## 一次性部署迁移
@@ -235,4 +235,4 @@ export interface AttachmentAnnotationRef extends AttachmentAnnotationInput {
 
 | ID | 依赖 | 并行组 | 文件范围 | 退出标准 |
 |---|---|---|---|---|
-| `M1` | 无 | `G1` | `packages/product-contracts`、`apps/im-server`、`packages/personal-assistant`、`src/IM/frontend/src/features/chat/` | `[reviewer]` 桌面主聊天与话题划词浮窗及移动端划词抽屉按方案 A 路由并支持局部引用回跳、草稿不丢与重试保真；右侧代码/MD/CSV/HTML/音视频五类附件均可发起精准锚点批注并复用原消息话题双向定位（外部影子会话与非 IM 附件隐藏批注提交）；Agent 在 Single-Thread / Global Inbox / PA 观察 / `read_messages` 中清晰获得文件名、短 ID、`attachment_id`、锚点与摘录。<br>`[worker]` `check:client-contracts`、`inventory:contracts`、`docs_check.py`、`check_platform_parity.py` 与 400 行单测门禁全通过；IM/PA/前端单测与前端构建全绿；真实 Chromium 隔离 E2E 全绿并交付 2 段原速 H.264 MP4 录屏与关键帧总览。 |
+| `M1` | 无 | `G1` | `packages/product-contracts`、`apps/im-server`、`packages/personal-assistant`、`src/IM/frontend/src/features/chat/` | `[reviewer]` 桌面主聊天与话题划词浮窗及移动端原位划词底部操作条按方案 A 路由并支持局部引用回跳、草稿不丢与重试保真；右侧代码/MD/CSV/HTML/音视频五类附件均可发起精准锚点批注并复用原消息话题双向定位（外部影子会话与非 IM 附件隐藏批注提交）；Agent 在 Single-Thread / Global Inbox / PA 观察 / `read_messages` 中清晰获得文件名、短 ID、`attachment_id`、锚点与摘录。<br>`[worker]` `check:client-contracts`、`inventory:contracts`、`docs_check.py`、`check_platform_parity.py` 与 400 行单测门禁全通过；IM/PA/前端单测与前端构建全绿；真实 Chromium 隔离 E2E 全绿并交付 2 段原速 H.264 MP4 录屏与关键帧总览。 |

@@ -89,6 +89,7 @@ function selectionRect(range: Range): DOMRect | null {
 export function resolveSingleMessageSelection(
   selection: Selection | null,
   container: HTMLElement | null,
+  options?: { requireRect?: boolean },
 ): SingleMessageSelection | null {
   if (!selection || !container || selection.isCollapsed || selection.rangeCount === 0) {
     return null;
@@ -124,7 +125,14 @@ export function resolveSingleMessageSelection(
   if (!text) return null;
 
   const rect = selectionRect(range);
-  if (!rect) return null;
+  if (!rect) {
+    if (options?.requireRect !== false) return null;
+    const fallbackRect =
+      typeof startBody.getBoundingClientRect === "function"
+        ? startBody.getBoundingClientRect()
+        : ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+    return { messageId, text, rect: fallbackRect };
+  }
 
   return { messageId, text, rect };
 }

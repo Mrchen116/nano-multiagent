@@ -99,8 +99,6 @@ import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
-import { isDesktopSelectionPillEligible } from "./message-selection-utils";
-import { MessageSelectTextDrawer } from "./message-select-text-drawer";
 import {
   editComposerDraft,
   useComposerDraft,
@@ -470,12 +468,6 @@ export function MessagePane({
   };
 
   const [activeMessageAction, setActiveMessageAction] = useState<ActiveMessageAction | null>(null);
-  const [selectTextDrawerState, setSelectTextDrawerState] = useState<{
-    message: Message;
-    readableText: string;
-    canQuote: boolean;
-    onQuote: (message: Message, quotedText?: string) => void;
-  } | null>(null);
   // Mirror the latest active surface so async callbacks read current state, not a closure snapshot.
   const activeMessageActionRef = useRef<ActiveMessageAction | null>(null);
   const mountedRef = useRef(true);
@@ -2026,6 +2018,18 @@ export function MessagePane({
       })()}
 
       {readOnlyBanner}
+      <MessageSelectionShortcut
+        surface="chat"
+        containerRef={messagesContainerRef}
+        messagesById={mainMessagesById}
+        canQuote={conversation.can_write !== false && !composerBusy}
+        onQuote={replyToMessage}
+        onReplyFull={(msg) => replyToMessage(msg)}
+        onOpenThread={(msg) => {
+          if (canStartThread(msg)) openThread(msg.id);
+        }}
+        onCopy={requestCopyPlainText}
+      />
       {conversation.can_write !== false && (
         <ChatComposer
           draftScopeKey={conversation.id}
@@ -2224,27 +2228,6 @@ export function MessagePane({
                   ? () => replyToMessage(activeMessage)
                   : undefined
             }
-            onSelectTextQuote={
-              (isMobile || !isDesktopSelectionPillEligible()) && activeSurface.bodyElement && canReplyMessage(activeMessage) && (
-                activeSurface.source === "thread"
-                  ? Boolean(activeSurface.onReply)
-                  : conversation.can_write !== false && !composerBusy
-              )
-                ? () => {
-                    const bodyText = serializeMessageBody(activeSurface.bodyElement!) || plainQuoteText(activeMessage.content, conversation.participants, zh, directory);
-                    const targetQuote = activeSurface.source === "thread"
-                      ? activeSurface.onReply!
-                      : replyToMessage;
-                    closeActionSurface("branch");
-                    setSelectTextDrawerState({
-                      message: activeMessage,
-                      readableText: bodyText,
-                      canQuote: true,
-                      onQuote: targetQuote,
-                    });
-                  }
-                : undefined
-            }
             onOpenThread={
               activeSurface.source === "timeline" && canStartThread(activeMessage)
                 ? () => { openThread(activeMessage.id); closeActionSurface("branch"); }
@@ -2283,22 +2266,6 @@ export function MessagePane({
           />
         </ContextMenu>
       )}
-      <MessageSelectionShortcut
-        surface="chat"
-        containerRef={messagesContainerRef}
-        messagesById={mainMessagesById}
-        canQuote={conversation.can_write !== false && !composerBusy}
-        onQuote={replyToMessage}
-        onCopy={requestCopyPlainText}
-      />
-      <MessageSelectTextDrawer
-        message={selectTextDrawerState?.message ?? null}
-        readableText={selectTextDrawerState?.readableText ?? ""}
-        canQuote={selectTextDrawerState?.canQuote ?? false}
-        onClose={() => setSelectTextDrawerState(null)}
-        onCopy={requestCopyPlainText}
-        onQuote={(msg, quotedText) => selectTextDrawerState?.onQuote(msg, quotedText)}
-      />
     </section>
     </AvatarIdentities>
   );

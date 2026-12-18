@@ -15,7 +15,7 @@
 | `change-code-review` | Round 2 | `pass` | 独立审阅完整 diff 与 Round 1 修复（`ba9d1f637`），全部 2 CRITICAL、5 WARNING、2 INFO 均关闭；契约、服务端路由/校验、PA 投影与前端状态流转完整一致。 |
 | `agent-context-review` | Round 2 | `pass` | 实读隔离 E2E 栈上真实模型（Single-Thread 与 Global Inbox）完整会话轨迹，确认模型可见局部引用 `Quoted excerpt` 与附件批注 `[Attachment annotation on ... (attachment_id=...)]` 语义清晰、无重复冗余、短 ID 严格压缩且可自主调用 `download_attachment` + `read` 并精确回写宿主话题，Prompt Cache 前缀稳定命中。 |
 | `frontend-experience-review` | Round 2 | `pass` | 在隔离活栈实测桌面 `1360×860` 与移动 `390×844` 全界面交互；Round 1 发现的缓存切标签计数失步、Markdown 回跳高亮闪失、悬停工具栏碰撞与移动端聚焦态样式均已闭环，零水平溢出。 |
-| `product-journey-review` | Round 2 | `pass` | 完整走通主聊天/话题划词局部引用（方案 A、非破坏性保留草稿、点击回跳）、移动端底部划词抽屉、5 类附件（Code/MD/CSV/HTML/Audio）批注与仅本附件过滤列表、以及话题 `re: 文件名 · 锚点` 双向定位回跳，全部 19/19 活栈校验通过且零页面异常。 |
+| `product-journey-review` | Round 2 + Follow-up | `pass` | 完整走通主聊天/话题划词局部引用（方案 A、非破坏性保留草稿、点击回跳）、移动端原位原生划词 + 输入框顶部操作条、5 类附件（Code/MD/CSV/HTML/Audio）批注与仅本附件过滤列表、以及话题 `re: 文件名 · 锚点` 双向定位回跳，全部活栈校验通过且零页面异常。 |
 
 ## 关键场景保留复核（平台一致性门禁）
 
@@ -42,6 +42,7 @@
 | G2-W3 | `frontend-experience-review` | WARNING | 桌面悬停消息工具栏与划词浮窗及紧凑引用块中心点击碰撞 | closed | `ba9d1f637`：浮窗显示期隐藏悬停工具栏，带引用气泡工具栏抬升至 `top: -28px`，实测中心点击直达原消息。 |
 | G2-W4 | `frontend-experience-review` | WARNING | 移动端划词框默认橙色聚焦框且缺少 `selectionchange` 同步 | closed | `ba9d1f637`：统一 Crewden 紫色聚焦环、绑定 `selectionchange` 并基于最终提交重录全量视觉证据。 |
 | G2-I5 | `frontend-experience-review` | INFO | HTML 框选提示条遮挡页面顶部标题 | closed | `ba9d1f637`：将提示条移至覆盖层底部居中。 |
+| U-UX1 | 用户体验验收反馈 | WARNING | 移动端使用半屏底部 `<textarea>` 抽屉进行划词引用不符合原生触屏习惯 | closed | 移除 `MessageSelectTextDrawer` 与菜单项，改为直接在原消息气泡长按唤起系统原生选区手柄（正文触控长按自动让位、选区启动取消挂起长按），选区生效后在输入框正上方呈现紧凑底部操作条（摘录预览 + 「引用选中内容 / 复制 / 回复整条 / 话题」），并重跑单测与真机视口 `390×844` 录屏验收。 |
 
 ## 自动化与实测验证清单
 

@@ -1114,6 +1114,21 @@ export function ThreadColumn({
           </p>
         )}
         {!canWrite && Boolean(data) && !denied && readOnlyNotice}
+        <MessageSelectionShortcut
+          surface="thread"
+          containerRef={scrollerRef}
+          messagesById={threadMessagesById}
+          canQuote={canWrite}
+          onQuote={replyToThreadMessage}
+          onReplyFull={(msg) => replyToThreadMessage(msg)}
+          onCopy={(text) => {
+            if (onCopyPlainText) {
+              onCopyPlainText(text);
+            } else {
+              void navigator.clipboard?.writeText?.(text).catch(() => {});
+            }
+          }}
+        />
         {composerVisible && (
           <ChatComposer
             draftScopeKey={draftKey}
@@ -1163,20 +1178,6 @@ export function ThreadColumn({
             );
           })()}
         <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
-        <MessageSelectionShortcut
-          surface="thread"
-          containerRef={scrollerRef}
-          messagesById={threadMessagesById}
-          canQuote={canWrite}
-          onQuote={replyToThreadMessage}
-          onCopy={(text) => {
-            if (onCopyPlainText) {
-              onCopyPlainText(text);
-            } else {
-              void navigator.clipboard?.writeText?.(text).catch(() => {});
-            }
-          }}
-        />
       </AttachmentDropzone>
     </AvatarIdentities>
   );

@@ -7319,104 +7319,87 @@ html[data-im-selection-pill-open="true"] .chat-message-toolbar {
   background: var(--im-border);
 }
 
-/* Mobile bottom drawer for selecting partial text to quote */
-.chat-select-drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  background: rgb(24 18 36 / 0.42);
-}
-.chat-select-drawer {
-  width: 100%;
-  max-width: 560px;
-  max-height: 75vh;
+/* Mobile in-place native selection action bar docked cleanly above composer */
+.chat-mobile-selection-bar {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
-  border-radius: 16px 16px 0 0;
-  background: var(--im-surface, #ffffff);
-  box-shadow: 0 -10px 30px rgb(24 18 36 / 0.18);
+  gap: 8px;
+  padding: 9px 12px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--im-accent) 22%, var(--im-border));
+  background: color-mix(in srgb, var(--im-accent) 5%, var(--im-surface, #ffffff));
+  animation: chat-selection-pill-in 120ms ease-out;
 }
-.chat-select-drawer-header {
+.chat-mobile-selection-preview-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
 }
-.chat-select-drawer-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--im-text);
+.chat-mobile-selection-icon {
+  flex: 0 0 auto;
+  color: var(--im-accent);
 }
-.chat-select-drawer-close {
+.chat-mobile-selection-preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--im-text-muted);
+}
+.chat-mobile-selection-close {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: var(--im-text-muted);
   cursor: pointer;
 }
-.chat-select-drawer-close:hover { background: var(--im-hover); color: var(--im-text); }
-.chat-select-drawer-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--im-text-muted);
-}
-.chat-select-drawer-textarea {
-  width: 100%;
-  min-height: 150px;
-  max-height: 40vh;
-  padding: 12px;
-  border: 1px solid var(--im-border);
-  border-radius: 10px;
-  background: var(--im-bg-subtle, #f7f5f2);
+.chat-mobile-selection-close:hover {
+  background: var(--im-hover);
   color: var(--im-text);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.55;
-  resize: none;
-  user-select: text;
-  -webkit-user-select: text;
 }
-.chat-select-drawer-textarea:focus,
-.chat-select-drawer-textarea:focus-visible {
-  outline: none;
-  border-color: var(--im-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--im-accent) 18%, transparent);
-}
-.chat-select-drawer-footer {
+.chat-mobile-selection-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
-.chat-select-drawer-btn {
+.chat-mobile-selection-actions::-webkit-scrollbar {
+  display: none;
+}
+.chat-mobile-selection-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  flex-shrink: 0;
+  gap: 5px;
+  height: 31px;
+  padding: 0 11px;
   border: 1px solid var(--im-border);
-  border-radius: 9px;
+  border-radius: 999px;
   background: var(--im-surface, #ffffff);
   color: var(--im-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
-.chat-select-drawer-btn--primary {
+.chat-mobile-selection-btn--primary {
   border-color: var(--im-accent);
   background: var(--im-accent);
   color: #ffffff;
+  font-weight: 600;
 }
 
 /* Thread attachment annotation jump badge */

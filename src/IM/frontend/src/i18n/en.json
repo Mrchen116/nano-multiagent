@@ -1483,12 +1483,9 @@
       "toolbarLabel": "Selected text actions",
       "copy": "Copy",
       "quote": "Quote",
-      "menuAction": "Select text to quote",
-      "drawerTitle": "Select text to quote",
-      "drawerHint": "Drag to select part of the message, or quote the full message",
-      "selectedHint": "{{count}} characters selected",
-      "quoteSelected": "Quote selection",
-      "quoteFull": "Quote full message"
+      "quoteSelected": "Quote",
+      "replyFull": "Reply full",
+      "thread": "Thread"
     },
     "forward": {
       "title": "Forward message",

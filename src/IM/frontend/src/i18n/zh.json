@@ -1474,12 +1474,9 @@
       "toolbarLabel": "选中文字操作",
       "copy": "复制",
       "quote": "引用",
-      "menuAction": "划词引用",
-      "drawerTitle": "划词引用",
-      "drawerHint": "拖动选中部分文字，或直接引用整条消息",
-      "selectedHint": "已选 {{count}} 字",
-      "quoteSelected": "引用选中内容",
-      "quoteFull": "引用整条消息"
+      "quoteSelected": "引用选中",
+      "replyFull": "回复整条",
+      "thread": "话题"
     },
     "forward": {
       "title": "转发消息",
