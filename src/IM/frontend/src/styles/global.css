@@ -2098,6 +2098,33 @@ body {
   opacity: 0.84;
 }
 
+.chat-composer-emoji-slot {
+  position: relative;
+  display: inline;
+  color: transparent;
+}
+
+.chat-composer-emoji-slot .chat-composer-emoji-art {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  height: 1em;
+  transform: translate(-50%, -48%);
+  pointer-events: none;
+}
+
+.chat-composer-emoji-slot .chat-composer-emoji-art .chat-inline-emoji,
+.chat-composer-emoji-slot .chat-composer-emoji-art .chat-inline-emoji img {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  vertical-align: 0;
+}
+
 .chat-composer-task-link-prefix {
   color: oklch(0.52 0.04 255);
 }
@@ -7820,4 +7847,416 @@ a.chat-ref-card--available:hover {
 
 .chat-forward-toast-link:hover {
   text-decoration: underline;
+}
+
+/* ─── Default Emoji & Crewden Buddies Sticker System (feat-1009) ─── */
+
+.chat-composer-emoji-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  align-self: flex-end;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--im-text-muted);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.chat-composer-emoji-btn:hover {
+  background: var(--im-surface-2);
+  color: var(--im-text);
+}
+
+.chat-composer-emoji-btn--active {
+  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
+  color: var(--im-accent);
+}
+
+.chat-composer-emoji-btn:focus-visible {
+  outline: 2px solid var(--im-accent);
+  outline-offset: -2px;
+}
+
+.chat-composer-emoji-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .chat-composer-emoji-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+.chat-emoji-picker {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  z-index: 60;
+  width: min(404px, calc(100vw - 24px));
+  max-height: min(420px, 60vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  box-shadow: 0 14px 36px rgb(15 23 42 / 0.16), 0 2px 8px rgb(15 23 42 / 0.08);
+  overflow: hidden;
+  user-select: none;
+}
+
+.chat-emoji-picker--mobile {
+  left: -4px;
+  right: -4px;
+  width: auto;
+  max-width: calc(100vw - 12px);
+  max-height: min(370px, 52vh);
+  bottom: calc(100% + 8px);
+  border-radius: 16px;
+}
+
+.chat-emoji-picker--mobile .chat-emoji-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.chat-emoji-picker--mobile .chat-sticker-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.chat-emoji-picker-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--im-border) 72%, transparent);
+  background: var(--im-surface);
+}
+
+.chat-emoji-picker-search-icon {
+  flex: none;
+  color: var(--im-text-muted);
+}
+
+.chat-emoji-picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: var(--im-surface-2);
+  color: var(--im-text);
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.chat-emoji-picker-search input::placeholder {
+  color: var(--im-text-muted);
+}
+
+.chat-emoji-picker-search input:focus {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--im-accent) 28%, transparent);
+}
+
+.chat-emoji-picker-search input::-webkit-search-cancel-button,
+.chat-emoji-picker-search input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.chat-emoji-picker-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+}
+
+.chat-emoji-picker-search-clear:hover {
+  background: var(--im-surface-2);
+  color: var(--im-text);
+}
+
+.chat-emoji-picker-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-emoji-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-emoji-section-title {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--im-text-muted);
+}
+
+.chat-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.chat-emoji-cell {
+  display: inline-grid;
+  place-items: center;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+
+.chat-emoji-cell:hover {
+  background: var(--im-surface-2);
+  transform: scale(1.12);
+}
+
+.chat-emoji-cell:active {
+  transform: scale(0.96);
+}
+
+.chat-emoji-cell:focus-visible {
+  outline: 2px solid var(--im-accent);
+  outline-offset: -2px;
+}
+
+.chat-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chat-sticker-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px 6px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--im-text);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.chat-sticker-cell:hover {
+  background: var(--im-surface-2);
+  border-color: color-mix(in srgb, var(--im-border) 85%, transparent);
+  transform: translateY(-2px);
+}
+
+.chat-sticker-cell:active {
+  transform: scale(0.97);
+}
+
+.chat-sticker-cell:focus-visible {
+  outline: 2px solid var(--im-accent);
+  outline-offset: -2px;
+}
+
+.chat-sticker-cell-label {
+  font-size: 0.72rem;
+  line-height: 1.25;
+  color: var(--im-text-muted);
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-emoji-picker-empty {
+  padding: 32px 12px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--im-text-muted);
+}
+
+.chat-emoji-picker-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--im-border) 72%, transparent);
+  background: color-mix(in srgb, var(--im-surface-2) 60%, var(--im-surface));
+}
+
+.chat-emoji-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--im-text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.chat-emoji-tab:hover {
+  background: color-mix(in srgb, var(--im-surface) 70%, transparent);
+  color: var(--im-text);
+}
+
+.chat-emoji-tab--active {
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 0.08);
+}
+
+/* Inline emoji artwork */
+.chat-inline-emoji {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.24em;
+  line-height: 1;
+  margin: 0 1px;
+}
+
+.chat-inline-emoji img {
+  display: block;
+  object-fit: contain;
+}
+
+.chat-inline-emoji--inline,
+.chat-inline-emoji--inline img {
+  width: 22px;
+  height: 22px;
+}
+
+.chat-inline-emoji--large,
+.chat-inline-emoji--large img {
+  width: 38px;
+  height: 38px;
+  vertical-align: middle;
+}
+
+.chat-message-body--emoji-large {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  line-height: 1.15;
+}
+
+.chat-inline-emoji--picker,
+.chat-inline-emoji--picker img {
+  width: 30px;
+  height: 30px;
+}
+
+.chat-inline-emoji--mini,
+.chat-inline-emoji--mini img {
+  width: 18px;
+  height: 18px;
+}
+
+/* Frameless Crewden Buddies sticker bubbles */
+.chat-bubble-card.chat-bubble-card--sticker,
+.chat-bubble--user .chat-bubble-card.chat-bubble-card--sticker,
+.chat-bubble--agent .chat-bubble-card.chat-bubble-card--sticker,
+.chat-thread-message .chat-bubble-card.chat-bubble-card--sticker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 2px 0;
+}
+
+.chat-bubble--user .chat-bubble-card.chat-bubble-card--sticker {
+  align-items: flex-end;
+}
+
+.chat-bubble-card--sticker .chat-message-quote {
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--im-surface-2);
+  border: 1px solid var(--im-border);
+  padding: 5px 9px;
+}
+
+.chat-sticker-figure {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.chat-sticker-art {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.chat-sticker-art img {
+  display: block;
+  object-fit: contain;
+}
+
+.chat-sticker-art--message,
+.chat-sticker-art--message img {
+  width: 128px;
+  height: 128px;
+}
+
+.chat-sticker-art--picker,
+.chat-sticker-art--picker img {
+  width: 64px;
+  height: 64px;
+}
+
+.chat-sticker-art--mini,
+.chat-sticker-art--mini img {
+  width: 22px;
+  height: 22px;
+}
+
+.chat-sticker-art--fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+  font-size: 0.82rem;
+}
+
+.chat-quote-sticker-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
 }

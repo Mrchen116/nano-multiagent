@@ -1983,6 +1983,18 @@
       "invalidatedAgentDisabled": "Permission expired · Agent disabled",
       "invalidatedScopeRestricted": "Permission expired · Collaboration scope changed"
     },
+    "emoji": {
+      "buttonLabel": "Emoji & Stickers",
+      "pickerTitle": "Emoji & Stickers",
+      "searchPlaceholder": "Search emojis or stickers...",
+      "clearSearch": "Clear search",
+      "emptySearch": "No matching emojis found",
+      "recent": "Recently Used",
+      "categoryDaily": "Daily",
+      "categoryWork": "Work",
+      "tabInline": "Emojis",
+      "tabStickers": "Crewden Buddies"
+    },
     "slash": {
       "header": "Select a slash command or skill",
       "commands": "Commands",

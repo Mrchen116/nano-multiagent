@@ -446,6 +446,7 @@ struct MessagePreviewItem: Decodable, Sendable, Equatable {
     let thread_root_message_id: String?
     let sender: ActorRef?
     let content_excerpt: String?
+    let sticker: MessageSticker?
     let created_at: String?
     let attachments: [MessagePreviewAttachment]?
     let is_interactive: Bool?
@@ -506,7 +507,14 @@ struct MessageReferenceCardsView: View {
         let sourceTitle = item.conversation_title ?? ""
         let threadRoot = item.thread_root_message_id ?? fallbackRef.threadRootMessageID
         let timeString = Self.shortTime(item.created_at)
-        let excerpt = MessageReferenceParser.formatPreviewText(item.content_excerpt ?? "", origin: client.baseURL)
+        let excerpt: String = {
+            if let sticker = item.sticker {
+                return DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+            }
+            return DefaultEmojiCatalog.shared.localizeInlineEmojiPreview(
+                MessageReferenceParser.formatPreviewText(item.content_excerpt ?? "", origin: client.baseURL)
+            )
+        }()
         let attachments = item.attachments ?? []
         let imageAttachments = attachments.filter(\.is_image).prefix(2)
         let hasOtherAttachments = attachments.count > imageAttachments.count
@@ -699,6 +707,9 @@ struct ForwardMessageSheet: View {
     }
 
     private var sourceExcerpt: String {
+        if let sticker = sourceMessage.sticker {
+            return DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+        }
         let readable = ChatText.plainPreview(sourceMessage.content, participants: sourceConversation.participants)
         let formatted = MessageReferenceParser.formatPreviewText(readable, origin: store.client.baseURL)
         if !formatted.isEmpty { return String(formatted.prefix(120)) }

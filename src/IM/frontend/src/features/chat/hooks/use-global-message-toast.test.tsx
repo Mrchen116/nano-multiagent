@@ -677,6 +677,7 @@ describe("useGlobalMessageToast", () => {
         last_message_preview: "my own message",
         last_message_sender_name: "Self",
         last_message_card: null,
+        last_message_sticker: null,
         last_message_at: "2026-03-26T00:01:00Z"
       })
     ]);

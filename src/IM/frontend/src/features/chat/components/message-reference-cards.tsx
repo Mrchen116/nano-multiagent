@@ -1,3 +1,4 @@
+import { formatStickerPreview, localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { ChevronRight, Film, Lock, MessageSquareOff, Paperclip } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -66,10 +67,16 @@ function AvailableReferenceCard({
     : "";
   const inAppPath = `/chat/${encodeURIComponent(item.conversation_id)}?${threadParam}message_id=${encodeURIComponent(item.message_id)}`;
   const timeText = formatShortTime(item.created_at);
-  const excerpt = formatMessagePreviewText(
-    item.content_excerpt,
-    t("chat.messageReference.linkPlaceholder"),
-  );
+  const lang: "zh" | "en" = zh ? "zh" : "en";
+  const excerpt = item.sticker
+    ? formatStickerPreview(item.sticker, lang)
+    : localizeInlineEmojiPreview(
+        formatMessagePreviewText(
+          item.content_excerpt,
+          t("chat.messageReference.linkPlaceholder"),
+        ),
+        lang,
+      );
   const imageAttachments = item.attachments.filter((att) => att.is_image).slice(0, 2);
   const videoAttachments = item.attachments.filter(
     (att) => !att.is_image && isVideoAttachment(att.file_name ?? att.url, att.content_type),
