@@ -1,10 +1,15 @@
 # 实施与独立评审总结：`refactor-1025-edge-first-work-storage-and-relay`
 
-## 评审结论
+- **受审版本（Reviewed HEAD）**：`7404b20a0`（基于 `origin/develop` `5b20eeaa4`）
+- **Delta-Spec 核对**：`aligned`（已归并至 [docs/specs/im/agent-work.md](../../../specs/im/agent-work.md)，共 22 条需求，同步更新 [docs/specs/im/spec.md](../../../specs/im/spec.md) 与五端客户端契约生成产物）
 
-- **代码、架构与容量独立复审（Round 2）**：**`APPROVE`**（`0 CRITICAL / 0 WARNING`，Delta-Spec 状态：`aligned`）
-- **产品旅程与多端 UX 独立复审（Round 2）**：**`APPROVE`**（`0 CRITICAL / 0 WARNING`）
-- **Canonical Spec 归并**：已将批准后的 Delta-Spec 归并至 [docs/specs/im/agent-work.md](../../../specs/im/agent-work.md)（共 22 条需求），同步更新 [docs/specs/im/spec.md](../../../specs/im/spec.md) 与五端客户端契约生成产物。
+## 独立评审结果汇总
+
+| 评审专项 | 对应能力 | 轮次 | 判断（Verdict） | 发现统计 | 核心核验依据 |
+|---|---|---|---|---|---|
+| 代码、架构、契约与容量评审 | `change-code-review` | Round 2 | PASS | `0 CRITICAL / 0 WARNING` | 逐项闭环 Round 1 `C1`–`C6`、`W1`–`W4`；独立复跑 `docs_check.py`、`check_platform_parity.py`、核心与 E2E Vitest（44/44）及 4,000 Agent 逻辑/物理容量基准 |
+| 真实隔离栈端到端旅程评审 | `product-journey-review` | Round 2 | PASS | `0 CRITICAL / 0 WARNING` | 独立查验 18.52s H.264 录像与 6 张互异关键帧（在线 16 KB 详情、顶部 32 KiB 截断提示、>20 轮深历史翻页、断节点离线骨架兜底、重连节点免刷新实时恢复） |
+| 多端体验、文案与交互评审 | `frontend-experience-review` | Round 2 | PASS | `0 CRITICAL / 0 WARNING` | 独立核验 Web/iOS 双语参数化提示、截断提示置顶与间距样式、Web/iOS 离线→在线自动重拉逻辑与前端单测（`agent-work-offline-hints` 4/4、`presenters` 9/9、`panel` 56/56） |
 
 ## 4,000 Agent 稳态容量实测结果
 
