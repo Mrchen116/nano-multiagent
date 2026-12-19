@@ -76,9 +76,12 @@ Before calling `propose_event_source`, run a bounded local dry-run of your scrip
 ## 6. Proposing Activation & Diagnosing Issues
 
 1. Call `propose_event_source` with:
-   - `action: "create"`
+   - `action: "create"` (or `"update"` / `"disable"` / `"delete"`, supplying `target_source_id`)
    - `request_key`: stable idempotency key for this proposal
    - `source_message_id`: the owner's original message ID requesting this listener
-   - `draft`: `{ source_type: "local_plugin", display_name: "...", local_plugin: { command: "python3", args: ["./event-plugins/<name>.py"], cwd: "<workspace>" }, summary_note: "..." }`
+   - `draft`: `{ source_type: "local_plugin" | "webhook" | "gmail", display_name: "...", summary_note?: "..." }` plus the matching strict config block:
+     - `local_plugin`: `{ command: "python3", args?: ["./event-plugins/<name>.py"], cwd?: "<workspace>", summary_note?: "..." }`
+     - `webhook`: `{ default_delivery?: "silent_inbox" | "immediate_wake", override_delivery?: "silent_inbox" | "immediate_wake" | null, note?: "..." }`
+     - `gmail`: `{ poll_interval_seconds?: 15..3600, wake_keywords?: string[], wake_senders?: string[], ignore_categories?: string[], account_email?: string }` (emits `gmail_message_id`, `thread_id`, `snippet` pointers; unmatched inbox mail defaults to `silent_inbox`; verify live mail state/bodies via Gmail MCP/Skill/CLI when available)
 2. Wait for the owner to confirm on the private chat card — nothing runs until the owner clicks confirm.
 3. After activation (or if the owner reports missing events), call `events({ action: "sources" })` to inspect read-only runtime status, `last_activity_at`, and sanitized `error_code`/`error_message`, then fix any script defect directly.

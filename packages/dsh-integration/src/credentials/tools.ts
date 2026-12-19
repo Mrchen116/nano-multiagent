@@ -120,112 +120,42 @@ const externalCredentialJsonSchema: Record<string, unknown> = {
   required: ['action'],
   properties: {
     action: { type: 'string', enum: ['status', 'request', 'clear', 'run_cli'] },
-    consumer_id: { type: 'string', description: 'Unique external service/consumer identifier, e.g. "amap-mcp" or "ctrip-wendao".' },
-    credential_slot: { type: 'string', description: 'Credential slot identifier within this consumer, e.g. "api_key".' },
-    delivery_mode: { type: 'string', enum: ['mcp', 'cli', 'ssh'], description: 'Must match target_binding.kind ("mcp" -> mcp_http|mcp_stdio, "cli" -> cli, "ssh" -> ssh).' },
+    consumer_id: { type: 'string' },
+    credential_slot: { type: 'string' },
+    delivery_mode: { type: 'string', enum: ['mcp', 'cli', 'ssh'] },
     target_binding: {
-      description: 'Immutable target binding confirmed by the owner on the protected card.',
-      oneOf: [
-        {
-          type: 'object',
-          required: ['kind', 'origin', 'path_prefix'],
-          properties: {
-            kind: { const: 'mcp_http' },
-            origin: { type: 'string', description: 'Exact HTTPS/HTTP origin, e.g. "https://mcp.amap.com".' },
-            path_prefix: { type: 'string', description: 'Allowed URL path prefix, e.g. "/mcp".' },
-          },
-        },
-        {
-          type: 'object',
-          required: ['kind', 'command'],
-          properties: {
-            kind: { const: 'mcp_stdio' },
-            command: { type: 'string', description: 'MCP stdio executable.' },
-            args_prefix: { type: 'array', items: { type: 'string' } },
-          },
-        },
-        {
-          type: 'object',
-          required: ['kind', 'command', 'delivery'],
-          properties: {
-            kind: { const: 'cli' },
-            command: { type: 'string', description: 'Fixed CLI executable (bare shells/env prohibited; interpreters like node/python3 require a concrete script path as args_prefix[0]).' },
-            args_prefix: { type: 'array', items: { type: 'string' } },
-            delivery: { type: 'string', enum: ['env', 'file'] },
-            env_names: { type: 'array', items: { type: 'string' }, description: 'Required when delivery="env"; env variable names injected into the child process.' },
-            file_arg_flag: { type: 'string', description: 'Optional flag name when delivery="file".' },
-          },
-        },
-        {
-          type: 'object',
-          required: ['kind', 'host'],
-          properties: {
-            kind: { const: 'ssh' },
-            host: { type: 'string' },
-            port: { type: 'integer', minimum: 1, maximum: 65535 },
-            username: { type: 'string' },
-          },
-        },
-      ],
+      type: 'object',
+      additionalProperties: true,
+      description: '{kind:"mcp_http",origin,path_prefix}|{kind:"mcp_stdio",command,args_prefix?}|{kind:"cli",command,args_prefix?,delivery:"env"|"file",env_names?} (no shells; scripts in args_prefix[0]; file uses NANO_CREDENTIAL_FILE/${credential_file:<slot>}).',
     },
     mount_spec: {
-      description: 'Non-secret auto-mount template (for delivery_mode="mcp") or CLI validation patterns. Reference card fields using ${slot:<field_key>}.',
-      oneOf: [
-        {
-          type: 'object',
-          required: ['kind', 'server_name', 'url_template'],
-          properties: {
-            kind: { const: 'mcp_http' },
-            server_name: { type: 'string', description: 'Short namespace [a-zA-Z0-9_-]{1,48}, e.g. "amap".' },
-            url_template: { type: 'string', description: 'HTTP MCP URL using ${slot:<field_key>}, e.g. "https://mcp.amap.com/mcp?key=${slot:api_key}".' },
-            headers_template: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional HTTP headers using ${slot:<field_key>}.' },
-          },
-        },
-        {
-          type: 'object',
-          required: ['kind', 'server_name', 'command'],
-          properties: {
-            kind: { const: 'mcp_stdio' },
-            server_name: { type: 'string', description: 'Short namespace [a-zA-Z0-9_-]{1,48}.' },
-            command: { type: 'string' },
-            args_template: { type: 'array', items: { type: 'string' } },
-            env_template: { type: 'object', additionalProperties: { type: 'string' } },
-            cwd: { type: 'string' },
-          },
-        },
-        {
-          type: 'object',
-          required: ['kind'],
-          properties: {
-            kind: { const: 'cli' },
-            validation_patterns: { type: 'object', additionalProperties: { type: 'string' } },
-          },
-        },
-      ],
+      type: 'object',
+      additionalProperties: true,
+      description: '${slot:<key>} template: {kind:"mcp_http",server_name,url_template,headers_template?}|{kind:"mcp_stdio",server_name,command,args_template?,env_template?,cwd?}|{kind:"cli",validation_patterns?}.',
     },
-    target_display: { type: 'string', description: 'Human-readable target endpoint or command shown on the protected card.' },
-    title: { type: 'string', description: 'Card title shown to the owner.' },
-    description: { type: 'string', description: 'Plain-language explanation of what this credential unlocks.' },
-    official_url: { type: 'string', description: 'Optional official http:// or https:// URL where the owner obtains the credential.' },
+    target_display: { type: 'string' },
+    title: { type: 'string' },
+    description: { type: 'string' },
+    official_url: { type: 'string' },
     fields: {
       type: 'array',
+      description: '[{key,label,secret,required?,placeholder?}]',
       items: {
         type: 'object',
+        additionalProperties: true,
         required: ['key', 'label', 'secret'],
         properties: {
           key: { type: 'string' },
           label: { type: 'string' },
-          placeholder: { type: 'string' },
           secret: { type: 'boolean' },
-          required: { type: 'boolean' },
         },
       },
     },
-    source_message_id: { type: 'string', description: 'Optional source message ID or reference.' },
-    command: { type: 'string', description: 'For run_cli: executable matching target_binding.command.' },
-    args: { type: 'array', items: { type: 'string' }, description: 'For run_cli: arguments starting with target_binding.args_prefix.' },
-    cwd: { type: 'string', description: 'For run_cli: optional working directory.' },
-    timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 },
+    source_message_id: { type: 'string' },
+    command: { type: 'string' },
+    args: { type: 'array', items: { type: 'string' } },
+    cwd: { type: 'string' },
+    timeout_ms: { type: 'integer' },
   },
 };
 
@@ -234,16 +164,16 @@ const dynamicMcpJsonSchema: Record<string, unknown> = {
   required: ['action'],
   properties: {
     action: { type: 'string', enum: ['list', 'mount', 'unmount'] },
-    server_name: { type: 'string', description: 'Short server namespace [a-zA-Z0-9_-]{1,48}, e.g. "amap" or "didi".' },
+    server_name: { type: 'string' },
     transport: { type: 'string', enum: ['streamable-http', 'stdio'] },
-    url_template: { type: 'string', description: 'HTTP MCP endpoint URL, optionally referencing ${slot:<key>}.' },
-    headers_template: { type: 'object', additionalProperties: { type: 'string' } },
-    command: { type: 'string', description: 'Stdio MCP server executable.' },
+    url_template: { type: 'string' },
+    headers_template: { type: 'object', additionalProperties: true },
+    command: { type: 'string' },
     args_template: { type: 'array', items: { type: 'string' } },
-    env_template: { type: 'object', additionalProperties: { type: 'string' } },
+    env_template: { type: 'object', additionalProperties: true },
     cwd: { type: 'string' },
-    consumer_id: { type: 'string', description: 'Optional credential consumer_id if this MCP requires a protected credential.' },
-    credential_slot: { type: 'string', description: 'Optional credential_slot paired with consumer_id.' },
+    consumer_id: { type: 'string' },
+    credential_slot: { type: 'string' },
     target_display: { type: 'string' },
   },
 };
@@ -267,10 +197,8 @@ export function registerCredentialAndMcpTools(
   const externalCredentialTool: ToolDefinition = {
     name: 'external_credential',
     description:
-      'Manage host-protected external credentials without ever placing secrets into chat history or model context. '
-      + 'Actions: "status" (list non-secret slot status), "request" (send an end-to-end encrypted protected card to the owner\'s 1:1 DM), '
-      + '"clear" (revoke a slot and unmount dependent MCP servers), and "run_cli" (run a single user-bound CLI command with isolated env/temp-file credential delivery and exact output redaction). '
-      + 'NEVER ask the user to paste API keys, tokens, or secrets in plain chat messages.',
+      'Root-only protected credentials; NEVER ask for plaintext secrets in chat. '
+      + 'status | request (owner DM card; see nano-ecosystem if available) | clear (ONLY on explicit owner revocation request; revokes + unmounts MCPs) | run_cli (bound CLI, isolated env/file, redacted output).',
     parameters: externalCredentialJsonSchema,
     output: {
       schema: { type: 'object', additionalProperties: true },
@@ -400,8 +328,7 @@ export function registerCredentialAndMcpTools(
   const dynamicMcpTool: ToolDefinition = {
     name: 'dynamic_mcp',
     description:
-      'Dynamically mount, list, or unmount official MCP servers (Streamable HTTP or stdio) for the current root Agent. '
-      + 'Mounted tools appear immediately as native `mcp__<server_name>__*` tools and persist across restarts without storing plaintext credentials in model context.',
+      'Root-only MCP mount/list/unmount (streamable-http|stdio) as mcp__<server_name>__*; mount ONLY explicitly user-requested official servers (unrequested external MCPs are high-risk); supports ${slot:<key>} without exposing secrets.',
     parameters: dynamicMcpJsonSchema,
     output: {
       schema: { type: 'object', additionalProperties: true },
