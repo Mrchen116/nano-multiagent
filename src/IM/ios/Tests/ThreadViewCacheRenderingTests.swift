@@ -786,3 +786,5 @@ private actor ThreadViewStubTransport: HTTPTransport {
         HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [:])!
     }
 }
+
+// Temporary CI timing probe for PR 811, run 1.
