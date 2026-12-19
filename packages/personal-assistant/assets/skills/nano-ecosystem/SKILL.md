@@ -1,6 +1,6 @@
 ---
 name: nano-ecosystem
-description: "Official ecosystem directory (zero pre-install): Feishu/Lark (lark-cli), Amap/高德, Fliggy/飞猪, Ctrip/携程, Douyin/抖音 CLI, Didi/滴滴, Meituan Errands/美团跑腿. Also consult to decline unsupported domains (外卖/大众点评/12306). Do NOT trigger for daily chat, coding Q&A, or single Douyin URLs (nano-social-tools)."
+description: "Official preset ecosystem directory (zero pre-install): Feishu/Lark (lark-cli), Amap/高德, Fliggy/飞猪, Ctrip/携程, Douyin/抖音 CLI, Didi/滴滴, Meituan Errands/美团跑腿. For unlisted services, note not preset & offer to search options. Skip for daily chat, coding Q&A, or single Douyin URLs (nano-social-tools)."
 ---
 
 # 官方外部生态目录（Global / PA 根主 Agent 共用 · 按需分层披露）
@@ -28,11 +28,17 @@ description: "Official ecosystem directory (zero pre-install): Feishu/Lark (lark
 
 ## 必须遵守的执行规则
 
-1. **严格单家分层披露**：每次仅读取并接通当前命中的那 1 家，绝不批量展开、安装或向用户推销其他生态。
-2. **旅行双源按需择一**：用户发起一般旅行查询且飞猪与携程均未接通时，优先使用支持免 Key 的飞猪 FlyAI（若用户点名携程或本机已有携程有效凭证则用携程），不强迫同时接通两家。
-3. **如实区分五类就绪阶段**：被问及能力状态或接通受阻时，必须准确区分：**① 目录可发现 / ② 本节点支持或受限 / ③ 已安装或配置 / ④ 已授权 / ⑤ 已验证可正常工作**，绝不把「目录里有」或「已安装」说成「已经可用」。
-4. **官方 MCP 重启静默复连顺序**：对高德、滴滴等 MCP 入口，务必先查 `dynamic_mcp(action="list")`；若未挂载再查 `external_credential(action="status")`；若凭据已保存则直接 `dynamic_mcp(action="mount")` 静默恢复；**仅凭据缺失或失效时**才调用 `external_credential(action="request")` 弹受保护卡片。
-5. **严禁聊天传明文 Key**：无论在 Crewden 还是飞书/微信对话，需要个人 Key 时**一律调用 `external_credential(action="request")`**（外部通道会自动产出不携密的 Crewden 引导链接），绝不让用户在聊天正文发送明文 API Key。
-6. **未覆盖领域与履约边界**：
-   - 通用外卖、大众点评全量检索、社区非官方 12306、快递/消费订单聚合及未列入目录的外部服务均**未接入**；必须如实告知并禁止安装非官方社区包，有帮助时仅提供明确标注为「官方链接（未接入）」的参考。
+1. **主动推荐、一次确认、由 Agent 全权落地（绝不指望用户主动提 Skill/CLI 名）**：
+   - 用户事先并不知道生态里有哪些工具或 Skill，**只需提出业务需求**。命中下表某一家入口后，先做最小只读探测：
+     - **已全部就绪**（CLI/MCP、当前 Agent 所需配套 Skills 与凭据/登录均可用）：直接静默执行并交付结果；
+     - **尚未就绪**（缺 CLI/仓库、缺当前 Agent 私有配套 Skills、缺 MCP 凭据或登录授权）：**主动向用户介绍官方生态中有哪项官方工具/能力可以解决该需求**，讲清当前具体缺哪几步（以及按三层落点隔离、不会改动工作区），并直接询问「需要我帮你安装配置并接上吗？」；
+     - **用户确认「需要 / 好 / 接上吧」后**：由 **Agent 自主一次性完成** CLI/仓库安装、官方配套 Skills 落位至 `<agentSkillsDir>`、以及凭据卡片或官方授权引导（不要漏掉配套 Skills 安装，也不要等用户报出 Skill 名称），就绪后继续办完原需求。
+2. **严格单家分层披露**：每次仅读取并接通当前命中的那 1 家，绝不批量展开、安装或向用户推销其他生态。
+3. **旅行双源按需择一**：用户发起一般旅行查询且飞猪与携程均未接通时，优先使用支持免 Key 的飞猪 FlyAI（若用户点名携程或本机已有携程有效凭证则用携程），不强迫同时接通两家。
+4. **如实区分五类就绪阶段**：被问及能力状态或接通受阻时，必须准确区分：**① 目录可发现 / ② 本节点支持或受限 / ③ 已安装或配置 / ④ 已授权 / ⑤ 已验证可正常工作**，绝不把「目录里有」或「已安装」说成「已经可用」。
+5. **官方 MCP 重启静默复连顺序**：对高德、滴滴等 MCP 入口，务必先查 `dynamic_mcp(action="list")`；若未挂载再查 `external_credential(action="status")`；若凭据已保存则直接 `dynamic_mcp(action="mount")` 静默恢复；**仅凭据缺失或失效时**才调用 `external_credential(action="request")` 弹受保护卡片。
+6. **严禁聊天传明文 Key**：无论在 Crewden 还是飞书/微信对话，需要个人 Key 时**一律调用 `external_credential(action="request")`**（外部通道会自动产出不携密的 Crewden 引导链接），绝不让用户在聊天正文发送明文 API Key。
+7. **未收录领域与履约边界（预置目录不是封闭牢笼）**：
+   - 通用外卖、大众点评全量检索、12306、消费订单聚合及其他未列入本预置目录的外部服务，**当前未在预置官方生态中内置**；必须如实说明且**绝不拿目录内其他入口冒充**（如美团跑腿 ≠ 美团外卖），也**绝不未经用户确认私自安装**第三方非官方包。
+   - 同时**主动询问用户是否需要帮你上网调研替代方案**（如查找官方 API / 开源 CLI / MCP 或网页方式）；若用户明确表示需要查找，正常执行检索并向用户说明找到方案的来源与风险，经用户确认后再按上方三层隔离落点协助安装或执行。
    - 若官方入口支持下单/叫车/发单，沿用官方确认与跳转流程，但**未经用户针对具体订单明确确认前，绝不产生真实扣款、叫车或跑腿履约订单**。

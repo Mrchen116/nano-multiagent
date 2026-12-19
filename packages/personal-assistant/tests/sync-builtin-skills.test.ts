@@ -58,6 +58,7 @@ it('syncs builtin skills into isolated root, shared, computer, single-thread, an
     const refsDir = join(dest, 'root', 'nano-ecosystem', 'references');
     const larkRef = await readFile(join(refsDir, 'lark.md'), 'utf8');
     expect(larkRef).toContain('@larksuite/cli');
+    expect(larkRef).toContain('https://github.com/larksuite/cli.git');
     expect(larkRef).toContain('npx -y skills add larksuite/cli -y');
     expect(larkRef).toContain('<agentSkillsDir>');
     expect(larkRef).toContain('lark-cli auth status --json');

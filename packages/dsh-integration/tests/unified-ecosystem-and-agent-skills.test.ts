@@ -234,8 +234,8 @@ it('exposes unified nano-ecosystem to Global and PA roots, isolates agentHome/sk
     expect(reqA).toContain('Douyin/抖音 CLI');
     expect(reqA).toContain('Didi/滴滴');
     expect(reqA).toContain('Meituan Errands/美团跑腿');
-    expect(reqA).toContain('外卖/大众点评/12306');
-    expect(reqA).toContain('Do NOT trigger for daily chat');
+    expect(reqA).toContain('offer to search options');
+    expect(reqA).toContain('Skip for daily chat');
     expect(reqA).toContain('`lark-doc`');
     expect(reqA).toContain(`Agent private skills directory: ${agentASkills}`);
     expect(reqA).toContain(`Shared ecosystem tools directory: ${sharedToolsRoot}`);
