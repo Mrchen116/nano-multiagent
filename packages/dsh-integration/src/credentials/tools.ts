@@ -328,7 +328,7 @@ export function registerCredentialAndMcpTools(
   const dynamicMcpTool: ToolDefinition = {
     name: 'dynamic_mcp',
     description:
-      'Root-only MCP mount/list/unmount (streamable-http|stdio) as mcp__<server_name>__*; mount ONLY explicitly user-requested official servers (unrequested external MCPs are high-risk); supports ${slot:<key>} without exposing secrets.',
+      'Root-only MCP mount/list/unmount (streamable-http|stdio) as mcp__<server_name>__*; mount ONLY user-requested official or user-owned servers (unrequested external MCPs are high-risk); supports ${slot:<key>} without exposing secrets.',
     parameters: dynamicMcpJsonSchema,
     output: {
       schema: { type: 'object', additionalProperties: true },

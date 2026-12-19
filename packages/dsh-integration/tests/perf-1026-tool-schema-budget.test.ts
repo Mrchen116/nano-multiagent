@@ -139,7 +139,7 @@ describe('perf-1026 Group A low-freq product tool schema slimming', () => {
 
     const serializedChars = (tool: CapturedTool) => JSON.stringify(tool).length;
 
-    // Group A serialized JSON char caps (calibrated tightly to achieved cl100k savings: Global -2,184 tok, PA -3,267 tok)
+    // Group A serialized JSON char caps (calibrated tightly to achieved cl100k savings: Global -2,182 tok, PA -3,265 tok)
     const maxChars: Record<string, number> = {
       external_credential: 1_960,
       agent_management: 2_250,
@@ -188,6 +188,7 @@ describe('perf-1026 Group A low-freq product tool schema slimming', () => {
     expect(paMap.get('plugin_manager')!.description).toContain('trusted local code, not an OS sandbox');
     expect(paMap.get('plugin_manager')!.description).toContain('approvedBuilds');
     expect(paMap.get('external_credential')!.description).toContain('NEVER ask for plaintext secrets');
+    expect(paMap.get('dynamic_mcp')!.description).toContain('official or user-owned');
     expect(paMap.get('agent_management')!.description).toContain('explicit denylist');
     expect(paMap.get('agent_management')!.description).toContain('force_unverified');
     expect(paMap.get('agent_management')!.description).toContain('failure_category');
