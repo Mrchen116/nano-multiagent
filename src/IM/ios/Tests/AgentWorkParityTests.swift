@@ -102,7 +102,8 @@ struct AgentWorkParityTests {
         #expect(page.next_cursor == "child")
     }
 
-    @Test func activityHeadlineReflectsConfirmedBackgroundWorkInsteadOfIdle() throws {
+    // Keep the process-wide nano.locale override synchronous on MainActor across suites.
+    @Test @MainActor func activityHeadlineReflectsConfirmedBackgroundWorkInsteadOfIdle() throws {
         let previousLocale = UserDefaults.standard.string(forKey: "nano.locale")
         UserDefaults.standard.set("en", forKey: "nano.locale")
         defer {

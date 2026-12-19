@@ -18,3 +18,18 @@
 | 单测 | 同步执行区间能否交错，是否保留所有断言 | change-code-review | 两处函数 diff、原始失败与真实 Mini 同批用例 |
 
 不涉及产品改动，无需录屏、规格变更或迁移。
+
+## 修复
+65a5f209f 将两处修改语言的同步测试函数标记为 @MainActor。两段代码中均无挂起点，离开函数前 defer 恢复现场。其他用例并行度不变。
+
+## 验证
+xcrun swiftc -frontend -parse 两文件通过，diff 仅含两处标注及说明。真实 Mini 执行见本单元 PR。独立审查见同目录 review.md。
+
+## 五端对齐矩阵
+| 平台 | 处置方式 | 理由与验证投影 |
+|---|---|---|
+| Web | platform-exempt | 无产品修改 |
+| Desktop (macOS) | platform-exempt | 无产品修改 |
+| Desktop (Windows) | platform-exempt | 无产品修改 |
+| iOS | platform-exempt | 仅测试隔离 |
+| Node (macOS / Windows / Linux) | platform-exempt | 无产品修改 |
