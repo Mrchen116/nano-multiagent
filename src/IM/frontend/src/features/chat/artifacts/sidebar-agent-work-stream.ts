@@ -50,13 +50,18 @@ export interface UseSidebarAgentWorkResult {
   error: SidebarWorkError | null;
   /** Live status indicator for tab chrome & header. */
   isWorking: boolean;
+  /** Monotonic counter incremented when node transitions offline -> online so open details re-fetch. */
+  recoveryNonce: number;
   refresh(): void;
   loadEarlier(): Promise<void>;
+  hydrateTurn(turn: WorkTurn): void;
   openSubExecution(sessionId: string): void;
   backToParentExecution(): void;
   backToMainExecution(): void;
   loadItemDetail(target: WorkItemTarget, itemId: string, revision?: number): Promise<WorkItem | null>;
 }
+
+const PRIORITY_HYDRATE_TURNS = 5;
 
 function mergeTurnsNewestFirst(existing: WorkTurn[], incoming: WorkTurn[]): WorkTurn[] {
   const byKey = new Map<string, WorkTurn>();
@@ -244,10 +249,14 @@ export function useSidebarAgentWork(params: {
   const [liveStream, setLiveStream] = useState<SidebarLiveStreamState | null>(null);
   const [error, setError] = useState<SidebarWorkError | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [recoveryNonce, setRecoveryNonce] = useState(0);
 
   const localHandleRef = useRef<DesktopLocalWorkStreamHandle | null>(null);
   const itemCacheRef = useRef<Map<string, WorkItem>>(new Map());
   const hydratedSessionsRef = useRef<Set<string>>(new Set());
+  const hydratingTurnsRef = useRef<Set<string>>(new Set());
+  const forceRefreshRef = useRef(false);
+  const prevConnectionStateRef = useRef<string | undefined>(undefined);
   const prevInitialSessionRef = useRef<string | undefined>(initialSessionId);
   const revokedRef = useRef(false);
   const activeSessionRef = useRef<string | null>(initialSessionId ?? null);
@@ -267,6 +276,8 @@ export function useSidebarAgentWork(params: {
   useEffect(() => {
     itemCacheRef.current.clear();
     hydratedSessionsRef.current.clear();
+    hydratingTurnsRef.current.clear();
+    prevConnectionStateRef.current = undefined;
     revokedRef.current = false;
     setView(null);
     setTurnsBySession({});
@@ -283,15 +294,23 @@ export function useSidebarAgentWork(params: {
   activeSessionRef.current = activeSessionId;
 
   const hydrateDeferredTurnsIm = useCallback(
-    async (turns: WorkTurn[], signal: AbortSignal) => {
-      const deferred = turns.filter(t => t.items_deferred && t.items.length === 0);
+    async (turns: WorkTurn[], signal: AbortSignal, force = false) => {
+      const deferred = turns.filter(t => {
+        const key = `${t.session_id}:${t.turn_id}`;
+        if (!force && hydratingTurnsRef.current.has(key)) return false;
+        return force || (t.items_deferred && t.items.length === 0);
+      });
       if (deferred.length === 0) return;
-      const concurrency = 4;
+      for (const turn of deferred) {
+        hydratingTurnsRef.current.add(`${turn.session_id}:${turn.turn_id}`);
+      }
+      const concurrency = PRIORITY_HYDRATE_TURNS;
       for (let i = 0; i < deferred.length; i += concurrency) {
         if (signal.aborted) return;
         const batch = deferred.slice(i, i + concurrency);
         await Promise.all(
           batch.map(async turn => {
+            const key = `${turn.session_id}:${turn.turn_id}`;
             try {
               const page = await workRequest(
                 workReads.items(
@@ -301,9 +320,11 @@ export function useSidebarAgentWork(params: {
                 signal,
               );
               if (signal.aborted) return;
+              let applied = false;
               setTurnsBySession(prev => {
                 const list = prev[turn.session_id];
                 if (!list) return prev;
+                applied = true;
                 const next = list.map(candidate =>
                   candidate.turn_id === turn.turn_id
                     ? { ...candidate, items: page.items, items_deferred: false, next_items_cursor: page.next_cursor }
@@ -311,14 +332,23 @@ export function useSidebarAgentWork(params: {
                 );
                 return { ...prev, [turn.session_id]: next };
               });
+              if (!applied) hydratingTurnsRef.current.delete(key);
             } catch {
-              // Keep turn header visible even if preview hydration fails transiently.
+              hydratingTurnsRef.current.delete(key);
             }
           }),
         );
       }
     },
     [agentId],
+  );
+
+  const hydrateTurn = useCallback(
+    (turn: WorkTurn) => {
+      if (transport !== "im" || !turn.items_deferred || turn.items.length > 0) return;
+      void hydrateDeferredTurnsIm([turn], new AbortController().signal);
+    },
+    [transport, hydrateDeferredTurnsIm],
   );
 
   // Primary connection effect: Desktop local-direct first, falling back to IM.
@@ -536,6 +566,19 @@ export function useSidebarAgentWork(params: {
           controller.signal,
         );
         if (disposed) return;
+        const prevConn = prevConnectionStateRef.current;
+        const nextConn = nextView.node_connection_state;
+        const recoveredOnline = Boolean(prevConn && prevConn !== "online" && nextConn === "online");
+        const manualRefresh = forceRefreshRef.current;
+        forceRefreshRef.current = false;
+        const forceRehydrate = recoveredOnline || manualRefresh;
+        if (nextConn) prevConnectionStateRef.current = nextConn;
+        if (forceRehydrate) {
+          itemCacheRef.current.clear();
+          hydratingTurnsRef.current.clear();
+          setRecoveryNonce(n => n + 1);
+        }
+
         setView(nextView);
         setError(null);
         setLoading(false);
@@ -546,14 +589,20 @@ export function useSidebarAgentWork(params: {
           const allInitial = mainTurns.length > 0 ? mainTurns : nextView.turns;
           setTurnsBySession(prev => ({
             ...prev,
-            [nextView.main_session_id!]: mergeTurnsNewestFirst(prev[nextView.main_session_id!] ?? [], allInitial),
+            [nextView.main_session_id!]: manualRefresh
+              ? [...allInitial].sort((a, b) => b.seq - a.seq)
+              : mergeTurnsNewestFirst(prev[nextView.main_session_id!] ?? [], allInitial),
           }));
           setCursorBySession(prev => ({
             ...prev,
             [nextView.main_session_id!]:
-              nextView.main_session_id! in prev ? prev[nextView.main_session_id!] : nextView.next_cursor,
+              !forceRehydrate && nextView.main_session_id! in prev
+                ? prev[nextView.main_session_id!]
+                : nextView.next_cursor,
           }));
-          void hydrateDeferredTurnsIm(allInitial, controller.signal);
+          // Fast first paint for 100-day continuous history: hydrate only the newest visible viewport turns upfront;
+          // older turns hydrate lazily via IntersectionObserver or on click.
+          void hydrateDeferredTurnsIm(allInitial.slice(0, PRIORITY_HYDRATE_TURNS), controller.signal, forceRehydrate);
         }
 
         if (targetSession && targetSession !== nextView.main_session_id) {
@@ -564,13 +613,15 @@ export function useSidebarAgentWork(params: {
           if (disposed) return;
           setTurnsBySession(prev => ({
             ...prev,
-            [targetSession]: mergeTurnsNewestFirst(prev[targetSession] ?? [], childPage.turns),
+            [targetSession]: manualRefresh
+              ? [...childPage.turns].sort((a, b) => b.seq - a.seq)
+              : mergeTurnsNewestFirst(prev[targetSession] ?? [], childPage.turns),
           }));
           setCursorBySession(prev => ({
             ...prev,
-            [targetSession]: targetSession in prev ? prev[targetSession] : childPage.next_cursor,
+            [targetSession]: !forceRehydrate && targetSession in prev ? prev[targetSession] : childPage.next_cursor,
           }));
-          void hydrateDeferredTurnsIm(childPage.turns, controller.signal);
+          void hydrateDeferredTurnsIm(childPage.turns.slice(0, PRIORITY_HYDRATE_TURNS), controller.signal, forceRehydrate);
         }
       } catch (err) {
         if (disposed || controller.signal.aborted) return;
@@ -654,15 +705,23 @@ export function useSidebarAgentWork(params: {
         }));
         setCursorBySession(prev => ({ ...prev, [activeSessionId]: page.next_cursor }));
       } else {
-        const page = await workRequest(
-          workReads.turns(agentId, activeSessionId, { before_turn: cursor, view: "summary", catalog: "separate", limit: 20 }),
-        );
+        const isCombinedMain = view?.timeline === "combined" && activeSessionId === view.main_session_id;
+        const page = isCombinedMain
+          ? await workRequest(
+              workReads.view(agentId, { before_seq: cursor, view: "summary", catalog: "separate", timeline: "combined" }),
+            )
+          : await workRequest(
+              workReads.turns(agentId, activeSessionId, { before_turn: cursor, view: "summary", catalog: "separate", limit: 20 }),
+            );
+        const pageTurns = isCombinedMain
+          ? page.turns.filter(t => t.session_id === activeSessionId || t.origin === "dreaming")
+          : page.turns;
         setTurnsBySession(prev => ({
           ...prev,
-          [activeSessionId]: mergeTurnsNewestFirst(prev[activeSessionId] ?? [], page.turns),
+          [activeSessionId]: mergeTurnsNewestFirst(prev[activeSessionId] ?? [], pageTurns),
         }));
         setCursorBySession(prev => ({ ...prev, [activeSessionId]: page.next_cursor }));
-        void hydrateDeferredTurnsIm(page.turns, new AbortController().signal);
+        void hydrateDeferredTurnsIm(pageTurns.slice(0, PRIORITY_HYDRATE_TURNS), new AbortController().signal);
       }
     } finally {
       setLoadingEarlier(false);
@@ -706,6 +765,7 @@ export function useSidebarAgentWork(params: {
 
   const refresh = useCallback(() => {
     revokedRef.current = false;
+    forceRefreshRef.current = true;
     setError(null);
     setRefreshNonce(n => n + 1);
   }, []);
@@ -736,8 +796,10 @@ export function useSidebarAgentWork(params: {
     liveStream: liveStream && (!activeSessionId || liveStream.sessionId === activeSessionId) ? liveStream : null,
     error,
     isWorking,
+    recoveryNonce,
     refresh,
     loadEarlier,
+    hydrateTurn,
     openSubExecution,
     backToParentExecution,
     backToMainExecution,

@@ -1152,9 +1152,9 @@ describe("main turn wait", () => {
     fireEvent.click(await screen.findByRole("button",{name:/查看详情/}));
     const stop = await screen.findByText("停止本轮");
     fireEvent.click(stop);
-    expect(screen.getByRole("dialog")).toHaveTextContent(/各个可写聊天.*进行中和等待中任务.*本轮未处理的任务/);
-    expect(screen.getByText("继续等待")).toHaveFocus();
-    fireEvent.click(screen.getByText("继续等待"));
+    expect(screen.getByRole("dialog")).toHaveTextContent(/立即中断.*排队等待的其他消息.*不会.*撤销/);
+    expect(screen.getByText("继续运行")).toHaveFocus();
+    fireEvent.click(screen.getByText("继续运行"));
     expect(mocks.fetch.mock.calls.some(([url])=>url.endsWith("/stop"))).toBe(false);
     fireEvent.click(screen.getByText("停止本轮"));
     expect(screen.getByRole("dialog")).toBeVisible();

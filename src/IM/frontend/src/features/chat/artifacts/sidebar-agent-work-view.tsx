@@ -46,7 +46,7 @@ import {
   type WorkTurn,
 } from "../../settings/agents/agent-work-api";
 import { WorkNavigationContext } from "../components/work-thread-link";
-import { withVisibleReasoning } from "../../settings/agents/agent-work-presenters";
+import { WorkItemOmissionHint, withVisibleReasoning } from "../../settings/agents/agent-work-presenters";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import type { Conversation, ToolCall } from "../chat-types";
 import { ConversationToolCard } from "../components/conversation-tool-card";
@@ -60,6 +60,34 @@ type AgentWorkSource = Extract<ArtifactSource, { kind: "agent_work" }>;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rec = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+
+function formatDayDividerLabel(iso: string | null | undefined, zh: boolean): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (sameDay(date, now)) return zh ? "今天" : "Today";
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (sameDay(date, yesterday)) return zh ? "昨天" : "Yesterday";
+  if (date.getFullYear() === now.getFullYear()) {
+    return zh
+      ? `${date.getMonth() + 1}月${date.getDate()}日`
+      : date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+  return zh
+    ? `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+    : date.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+}
+
+function dayKeyForTurn(turn: WorkTurn): string {
+  const iso = turn.started_at ?? turn.finished_at;
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
 
 function formatWorkedDuration(ms: number | undefined | null, zh: boolean): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
@@ -290,8 +318,8 @@ function buildTurnSegments(items: WorkItem[]): {
     }
     if (["thinking", "thinking_delta", "reasoning"].includes(item.kind)) {
       const text = str(p.text) || str(p.content) || str(p.reasoning_content);
-      if (text.trim() || item.detail_deferred) {
-        units.push({ kind: "reasoning", key: item.item_id, item, text, deferred: Boolean(item.detail_deferred) });
+      if (text.trim() || item.detail_deferred || item.offline_detail_omitted || p.truncated === true) {
+        units.push({ kind: "reasoning", key: item.item_id, item, text, deferred: Boolean(item.detail_deferred && !item.offline_detail_omitted) });
       }
       continue;
     }
@@ -300,16 +328,16 @@ function buildTurnSegments(items: WorkItem[]): {
       const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
       const sourceSession = str(p.source_session_id);
       if (reasoning) {
-        units.push({ kind: "reasoning", key: `${item.item_id}::reasoning`, text: reasoning });
+        units.push({ kind: "reasoning", key: `${item.item_id}::reasoning`, item, text: reasoning });
       }
-      if (body || sourceSession || item.detail_deferred) {
+      if (body || sourceSession || item.detail_deferred || item.offline_detail_omitted || p.truncated === true) {
         units.push({
           kind: "prose",
           key: `${item.item_id}::prose`,
           item,
           text: body,
           sourceSession: sourceSession || undefined,
-          deferred: Boolean(item.detail_deferred && !body),
+          deferred: Boolean(item.detail_deferred && !body && !item.offline_detail_omitted),
         });
       }
       continue;
@@ -480,6 +508,7 @@ function SidebarToolRow({
   names,
   people,
   zh,
+  recoveryNonce,
   onOpenSubExecution,
   loadItemDetail,
 }: {
@@ -490,6 +519,7 @@ function SidebarToolRow({
   names: Record<string, string>;
   people: Record<string, string>;
   zh: boolean;
+  recoveryNonce: number;
   onOpenSubExecution(sessionId: string): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
@@ -498,12 +528,22 @@ function SidebarToolRow({
   ): Promise<WorkItem | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [fullState, setFullState] = useState<{ revision: number | undefined; item: WorkItem } | null>(null);
+  const [fullState, setFullState] = useState<{ revision: number | undefined; recoveryNonce: number; item: WorkItem } | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
 
-  const validFullItem = item.detail_deferred && fullState && fullState.revision === item.revision ? fullState.item : null;
+  const validFullItem =
+    item.detail_deferred &&
+    !item.offline_detail_omitted &&
+    fullState &&
+    fullState.revision === item.revision &&
+    fullState.recoveryNonce === recoveryNonce
+      ? fullState.item
+      : null;
   const effective = validFullItem ?? item;
   const p = effective.payload;
+  const offlineOmitted = effective.offline_detail_omitted === true;
+  const truncated = p.truncated === true;
+  const originalBytes = typeof p.original_bytes === "number" ? p.original_bytes : undefined;
   const call = {
     ...p,
     name: str(p.name) || str(p.tool_name) || "tool",
@@ -528,14 +568,14 @@ function SidebarToolRow({
       : (item.execution_links ?? []);
 
   useEffect(() => {
-    if (!expanded || !item.detail_deferred) return;
-    if (fullState && fullState.revision === item.revision) return;
+    if (!expanded || !item.detail_deferred || item.offline_detail_omitted) return;
+    if (fullState && fullState.revision === item.revision && fullState.recoveryNonce === recoveryNonce) return;
     let cancelled = false;
     setLoadingDetail(true);
     void loadItemDetail({ agent_id: agentId, session_id: sessionId, turn_id: turnId }, item.item_id, item.revision)
       .then(loaded => {
         if (!cancelled && loaded) {
-          setFullState({ revision: item.revision, item: loaded });
+          setFullState({ revision: item.revision, recoveryNonce, item: loaded });
         }
       })
       .finally(() => {
@@ -544,7 +584,7 @@ function SidebarToolRow({
     return () => {
       cancelled = true;
     };
-  }, [expanded, item.detail_deferred, item.revision, item.item_id, agentId, sessionId, turnId, fullState, loadItemDetail]);
+  }, [expanded, item.detail_deferred, item.offline_detail_omitted, item.revision, item.item_id, agentId, sessionId, turnId, fullState, recoveryNonce, loadItemDetail]);
 
   const inputEntries = Object.entries(inputObj).filter(([, val]) => val !== undefined && val !== null && val !== "");
   const outputPath = str(detail.output_file) || str(inputObj.file_path) || str(inputObj.path);
@@ -627,6 +667,7 @@ function SidebarToolRow({
                 </div>
               )}
               <div className="saw-flat-output">
+                <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
                 {call.name === "inbox" ? (
                   <ConversationToolCard call={call} compact />
                 ) : (
@@ -657,11 +698,17 @@ function SidebarReasoningRow({
   streaming = false,
   zh,
   defaultOpen = false,
+  offlineOmitted,
+  truncated,
+  originalBytes,
 }: {
   text: string;
   streaming?: boolean;
   zh: boolean;
   defaultOpen?: boolean;
+  offlineOmitted?: boolean;
+  truncated?: boolean;
+  originalBytes?: number;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const preview = text.trim().split("\n", 1)[0]?.slice(0, 120) ?? "";
@@ -701,7 +748,12 @@ function SidebarReasoningRow({
           )}
         </span>
       </button>
-      {open && <div className="saw-reasoning-prose">{text}</div>}
+      {open && (
+        <div className="saw-reasoning-prose">
+          <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
+          {text}
+        </div>
+      )}
     </div>
   );
 }
@@ -714,6 +766,7 @@ function SidebarDeferredUnit({
   item,
   mode,
   zh,
+  recoveryNonce,
   onOpenSubExecution,
   loadItemDetail,
 }: {
@@ -723,6 +776,7 @@ function SidebarDeferredUnit({
   item: WorkItem;
   mode: "reasoning" | "prose";
   zh: boolean;
+  recoveryNonce: number;
   onOpenSubExecution(sessionId: string): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
@@ -730,35 +784,53 @@ function SidebarDeferredUnit({
     revision?: number,
   ): Promise<WorkItem | null>;
 }) {
-  const [fullState, setFullState] = useState<{ revision: number | undefined; item: WorkItem } | null>(null);
-  const validFull = item.detail_deferred && fullState && fullState.revision === item.revision ? fullState.item : null;
+  const [fullState, setFullState] = useState<{ revision: number | undefined; recoveryNonce: number; item: WorkItem } | null>(null);
+  const validFull =
+    item.detail_deferred &&
+    !item.offline_detail_omitted &&
+    fullState &&
+    fullState.revision === item.revision &&
+    fullState.recoveryNonce === recoveryNonce
+      ? fullState.item
+      : null;
 
   useEffect(() => {
-    if (!item.detail_deferred || validFull) return;
+    if (!item.detail_deferred || item.offline_detail_omitted || validFull) return;
     let cancelled = false;
     void loadItemDetail({ agent_id: agentId, session_id: sessionId, turn_id: turnId }, item.item_id, item.revision).then(
       loaded => {
         if (!cancelled && loaded) {
-          setFullState({ revision: item.revision, item: loaded });
+          setFullState({ revision: item.revision, recoveryNonce, item: loaded });
         }
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [agentId, sessionId, turnId, item.item_id, item.detail_deferred, item.revision, validFull, loadItemDetail]);
+  }, [agentId, sessionId, turnId, item.item_id, item.detail_deferred, item.offline_detail_omitted, item.revision, validFull, recoveryNonce, loadItemDetail]);
 
   const effective = validFull ?? item;
   const p = effective.payload;
+  const offlineOmitted = effective.offline_detail_omitted === true;
+  const truncated = p.truncated === true;
+  const originalBytes = typeof p.original_bytes === "number" ? p.original_bytes : undefined;
   if (mode === "reasoning") {
     const content = str(p.text) || str(p.content) || str(p.reasoning_content);
-    if (!content.trim() && !item.detail_deferred) return null;
-    return <SidebarReasoningRow text={content || (zh ? "正在加载思考内容…" : "Loading thought process…")} zh={zh} />;
+    if (!content.trim() && !item.detail_deferred && !offlineOmitted && !truncated) return null;
+    return (
+      <SidebarReasoningRow
+        text={content || (offlineOmitted ? "" : zh ? "正在加载思考内容…" : "Loading thought process…")}
+        zh={zh}
+        offlineOmitted={offlineOmitted}
+        truncated={truncated}
+        originalBytes={originalBytes}
+      />
+    );
   }
   const reasoning = str(p.reasoning_content).trim();
   const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
   const sourceSession = str(p.source_session_id);
-  if (!reasoning && !body && !sourceSession && !item.detail_deferred) return null;
+  if (!reasoning && !body && !sourceSession && !item.detail_deferred && !offlineOmitted && !truncated) return null;
   return (
     <div className="saw-message-block">
       {reasoning && <SidebarReasoningRow text={reasoning} zh={zh} />}
@@ -769,6 +841,7 @@ function SidebarDeferredUnit({
         </button>
       )}
       {body && <SidebarMarkdown text={body} />}
+      <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
     </div>
   );
 }
@@ -806,6 +879,7 @@ function SidebarActivityGroup({
   people,
   isDrawer,
   zh,
+  recoveryNonce,
   onOpenSubExecution,
   loadItemDetail,
 }: {
@@ -817,6 +891,7 @@ function SidebarActivityGroup({
   people: Record<string, string>;
   isDrawer: boolean;
   zh: boolean;
+  recoveryNonce: number;
   onOpenSubExecution(sessionId: string): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
@@ -840,6 +915,7 @@ function SidebarActivityGroup({
           names={names}
           people={people}
           zh={zh}
+          recoveryNonce={recoveryNonce}
           onOpenSubExecution={onOpenSubExecution}
           loadItemDetail={loadItemDetail}
         />
@@ -856,12 +932,23 @@ function SidebarActivityGroup({
             item={unit.item}
             mode="reasoning"
             zh={zh}
+            recoveryNonce={recoveryNonce}
             onOpenSubExecution={onOpenSubExecution}
             loadItemDetail={loadItemDetail}
           />
         );
       }
-      return <SidebarReasoningRow key={unit.key} text={unit.text} zh={zh} />;
+      const p = unit.item?.payload;
+      return (
+        <SidebarReasoningRow
+          key={unit.key}
+          text={unit.text}
+          zh={zh}
+          offlineOmitted={unit.item?.offline_detail_omitted === true}
+          truncated={p?.truncated === true}
+          originalBytes={typeof p?.original_bytes === "number" ? p.original_bytes : undefined}
+        />
+      );
     }
     const p = unit.item.payload;
     if (unit.item.kind === "permission") {
@@ -921,6 +1008,9 @@ function SidebarTurnSection({
   people,
   isDrawer,
   zh,
+  recoveryNonce,
+  scrollRootRef,
+  onHydrateTurn,
   onOpenSubExecution,
   loadItemDetail,
 }: {
@@ -931,6 +1021,9 @@ function SidebarTurnSection({
   people: Record<string, string>;
   isDrawer: boolean;
   zh: boolean;
+  recoveryNonce: number;
+  scrollRootRef: React.RefObject<HTMLDivElement | null>;
+  onHydrateTurn(turn: WorkTurn): void;
   onOpenSubExecution(sessionId: string): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
@@ -938,6 +1031,7 @@ function SidebarTurnSection({
     revision?: number,
   ): Promise<WorkItem | null>;
 }) {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const turnIsRunning = turn.status === "running" || turn.status === "waiting_permission";
   const [workOpen, setWorkOpen] = useState<boolean>(isLatestTurn || turnIsRunning);
 
@@ -945,6 +1039,28 @@ function SidebarTurnSection({
   useEffect(() => {
     if (turnIsRunning) setWorkOpen(true);
   }, [turnIsRunning]);
+
+  // Lazily hydrate older off-screen turns only when they approach the scroll viewport.
+  useEffect(() => {
+    if (!turn.items_deferred || turn.items.length > 0) return;
+    if (workOpen || isLatestTurn || typeof IntersectionObserver === "undefined") {
+      onHydrateTurn(turn);
+      return;
+    }
+    const el = sectionRef.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(e => e.isIntersecting)) {
+          observer.disconnect();
+          onHydrateTurn(turn);
+        }
+      },
+      { root: scrollRootRef.current, rootMargin: "240px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [turn, workOpen, isLatestTurn, scrollRootRef, onHydrateTurn]);
 
   const visibleItems = useMemo(() => withVisibleReasoning(turn.items), [turn.items]);
   const { workSegments, finalProse, allActivityUnits } = useMemo(
@@ -977,11 +1093,13 @@ function SidebarTurnSection({
           item={unit.item}
           mode="prose"
           zh={zh}
+          recoveryNonce={recoveryNonce}
           onOpenSubExecution={onOpenSubExecution}
           loadItemDetail={loadItemDetail}
         />
       );
     }
+    const p = unit.item?.payload;
     return (
       <div key={unit.key} className="saw-message-block">
         {unit.sourceSession && (
@@ -991,12 +1109,18 @@ function SidebarTurnSection({
           </button>
         )}
         {unit.text && <SidebarMarkdown text={unit.text} />}
+        <WorkItemOmissionHint
+          offlineOmitted={unit.item?.offline_detail_omitted === true}
+          truncated={p?.truncated === true}
+          originalBytes={typeof p?.original_bytes === "number" ? p.original_bytes : undefined}
+        />
       </div>
     );
   };
 
   return (
     <section
+      ref={sectionRef}
       className={`saw-turn${turnIsRunning ? " is-running" : ""}`}
       data-testid="sidebar-work-turn"
     >
@@ -1007,7 +1131,10 @@ function SidebarTurnSection({
             className="saw-turn-fold-btn"
             data-testid="sidebar-work-turn-toggle"
             aria-expanded={workOpen}
-            onClick={() => setWorkOpen(prev => !prev)}
+            onClick={() => {
+              onHydrateTurn(turn);
+              setWorkOpen(prev => !prev);
+            }}
           >
             {turnIsRunning && <LoaderCircle size={12} className="saw-spin saw-turn-fold-spin" aria-hidden="true" />}
             <span className="saw-turn-fold-label">{turnHeadingLabel}</span>
@@ -1040,6 +1167,7 @@ function SidebarTurnSection({
                     people={people}
                     isDrawer={isDrawer}
                     zh={zh}
+                    recoveryNonce={recoveryNonce}
                     onOpenSubExecution={onOpenSubExecution}
                     loadItemDetail={loadItemDetail}
                   />
@@ -1093,7 +1221,9 @@ export function SidebarAgentWorkView({
   const zh = i18n.language.startsWith("zh");
   const inRouter = useInRouterContext();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const pinnedRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const [showJumpBottom, setShowJumpBottom] = useState(false);
 
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
@@ -1115,8 +1245,10 @@ export function SidebarAgentWorkView({
     liveStream,
     error,
     isWorking,
+    recoveryNonce,
     refresh,
     loadEarlier,
+    hydrateTurn,
     openSubExecution,
     backToParentExecution,
     backToMainExecution,
@@ -1136,6 +1268,7 @@ export function SidebarAgentWorkView({
     } else {
       el.scrollTop = el.scrollHeight;
     }
+    lastScrollTopRef.current = el.scrollTop;
   }, []);
 
   const handleScroll = useCallback(() => {
@@ -1143,9 +1276,29 @@ export function SidebarAgentWorkView({
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distance <= 48;
-    pinnedRef.current = nearBottom;
-    setShowJumpBottom(!nearBottom);
+    // Only unpin when the user actually scrolled upward; content hydration growing scrollHeight must stay pinned!
+    if (nearBottom) {
+      pinnedRef.current = true;
+      setShowJumpBottom(false);
+    } else if (el.scrollTop < lastScrollTopRef.current - 4) {
+      pinnedRef.current = false;
+      setShowJumpBottom(true);
+    }
+    lastScrollTopRef.current = el.scrollTop;
   }, []);
+
+  // Keep pinned at bottom while lazy/priority turns hydrate or stream grows content height.
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (pinnedRef.current) {
+        scrollToBottom(false);
+      }
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [scrollToBottom]);
 
   const latestItemSignature = useMemo(() => {
     const lastTurn = turns.at(-1);
@@ -1364,6 +1517,7 @@ export function SidebarAgentWorkView({
             aria-label={zh ? `${source.agentName} 只读工作流` : `${source.agentName} read-only work stream`}
             onScroll={handleScroll}
           >
+            <div ref={contentRef} className="saw-stream-content">
             {loading && !view && !error && (
               <div className="saw-center-state" role="status">
                 <LoaderCircle size={18} className="saw-spin" aria-hidden="true" />
@@ -1421,20 +1575,34 @@ export function SidebarAgentWorkView({
               </div>
             )}
 
-            {turns.map((turn, index) => (
-              <SidebarTurnSection
-                key={`${turn.session_id}:${turn.turn_id}`}
-                agentId={source.agentId}
-                turn={turn}
-                isLatestTurn={index === turns.length - 1}
-                names={names}
-                people={people}
-                isDrawer={isDrawer}
-                zh={zh}
-                onOpenSubExecution={openSubExecution}
-                loadItemDetail={loadItemDetail}
-              />
-            ))}
+            {turns.map((turn, index) => {
+              const curDay = dayKeyForTurn(turn);
+              const prevDay = index > 0 ? dayKeyForTurn(turns[index - 1]!) : "";
+              const dayLabel = curDay && curDay !== prevDay ? formatDayDividerLabel(turn.started_at ?? turn.finished_at, zh) : "";
+              return (
+                <div key={`${turn.session_id}:${turn.turn_id}`} className="saw-turn-wrap">
+                  {dayLabel && (
+                    <div className="saw-day-divider" data-testid="sidebar-work-day-divider">
+                      <span>{dayLabel}</span>
+                    </div>
+                  )}
+                  <SidebarTurnSection
+                    agentId={source.agentId}
+                    turn={turn}
+                    isLatestTurn={index === turns.length - 1}
+                    names={names}
+                    people={people}
+                    isDrawer={isDrawer}
+                    zh={zh}
+                    recoveryNonce={recoveryNonce}
+                    scrollRootRef={scrollRef}
+                    onHydrateTurn={hydrateTurn}
+                    onOpenSubExecution={openSubExecution}
+                    loadItemDetail={loadItemDetail}
+                  />
+                </div>
+              );
+            })}
 
             {liveStream && (liveStream.active || liveStream.text || liveStream.reasoning) && (
               <div className="saw-live-tail" data-testid="sidebar-work-live-stream">
@@ -1444,6 +1612,7 @@ export function SidebarAgentWorkView({
                 {liveStream.text && <SidebarMarkdown text={liveStream.text} streaming={liveStream.active} />}
               </div>
             )}
+            </div>
 
             {showJumpBottom && (
               <button
@@ -1495,20 +1664,20 @@ export function SidebarAgentWorkView({
                 <Dialog.Content className="chat-modal" data-testid="sidebar-work-stop-dialog">
                   <header className="chat-modal-header">
                     <Dialog.Title>
-                      {zh ? `停止 ${source.agentName} 的本轮工作？` : `Stop this turn for ${source.agentName}?`}
+                      {zh ? `停止 ${source.agentName} 当前工作？` : `Stop ${source.agentName}'s current work?`}
                     </Dialog.Title>
                   </header>
                   <div className="chat-modal-body">
                     <Dialog.Description>
                       {zh
-                        ? `本轮正在处理的工作将中断。${source.agentName} 在各个可写聊天中负责的进行中和等待中任务也会暂缓，包括本轮未处理的任务。已完成的操作不会撤销。`
-                        : `This interrupts the current turn. All in-progress and waiting tasks assigned to ${source.agentName} across writable chats will also be paused, including tasks untouched in this turn. Completed actions will remain in effect.`}
+                        ? `将立即中断 ${source.agentName} 正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。`
+                        : `This will interrupt what ${source.agentName} is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone.`}
                     </Dialog.Description>
                   </div>
                   <footer className="chat-modal-footer">
                     <Dialog.Close asChild>
                       <button type="button" className="chat-modal-btn-ghost">
-                        {zh ? "继续等待" : "Keep waiting"}
+                        {zh ? "继续运行" : "Keep running"}
                       </button>
                     </Dialog.Close>
                     <button

@@ -99,13 +99,13 @@ export function TurnStop({target, agentId, name, stoppedInHistory, close, refres
     <Dialog.Portal>
       <Dialog.Overlay className="chat-modal-backdrop">
         <Dialog.Content className="chat-modal">
-          <header className="chat-modal-header"><Dialog.Title>{zh ? `停止${name}的本轮工作？` : `Stop this turn for ${name}?`}</Dialog.Title></header>
+          <header className="chat-modal-header"><Dialog.Title>{zh ? `停止 ${name} 当前工作？` : `Stop ${name}'s current work?`}</Dialog.Title></header>
           <div className="chat-modal-body"><Dialog.Description>
-            {zh ? `本轮正在处理的工作将中断。${name}在各个可写聊天中负责的进行中和等待中任务也会暂缓，包括本轮未处理的任务。已完成的操作不会撤销。`
-              : `This interrupts the current turn. All in-progress and waiting tasks assigned to ${name} across writable chats will also be paused, including tasks untouched in this turn. Completed actions will remain in effect.`}
+            {zh ? `将立即中断 ${name} 正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。`
+              : `This will interrupt what ${name} is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone.`}
           </Dialog.Description></div>
           <footer className="chat-modal-footer">
-            <Dialog.Close asChild><button type="button" className="chat-modal-btn-ghost">{zh ? "继续等待" : "Keep waiting"}</button></Dialog.Close>
+            <Dialog.Close asChild><button type="button" className="chat-modal-btn-ghost">{zh ? "继续运行" : "Keep running"}</button></Dialog.Close>
             <button type="button" className="chat-modal-btn-primary im-work-confirm-stop" onClick={submit}>{zh ? "确认停止" : "Confirm stop"}</button>
           </footer>
         </Dialog.Content>

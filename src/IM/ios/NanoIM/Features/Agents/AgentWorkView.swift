@@ -529,16 +529,16 @@ struct AgentWorkTurnView: View {
             Divider()
         }
         .foregroundStyle(NanoTheme.ink)
-        .alert(L("停止本轮工作？", "Stop this turn?"), isPresented: Binding(
+        .alert(L("停止当前工作？", "Stop current work?"), isPresented: Binding(
             get: { stopTarget != nil }, set: { if !$0 { stopTarget = nil } }
         ), presenting: stopTarget) { target in
-            Button(L("继续等待", "Keep waiting"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L("继续运行", "Keep running"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L("确认停止", "Confirm stop"), role: .destructive) {
                 Task { await stop(target) }
             }
         } message: { _ in
-            Text(L("本轮正在处理的工作将中断。该助手在各个可写聊天中负责的进行中和等待中任务也会暂缓，包括本轮未处理的任务。已完成的操作不会撤销。",
-                   "This interrupts the current turn. All in-progress and waiting tasks assigned to this assistant across writable chats will be paused, including tasks untouched this turn. Completed actions will remain in effect."))
+            Text(L("将立即中断该助手正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。",
+                   "This will interrupt what this assistant is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone."))
         }
         .task { if separate && !didLoad { await loadMore() } }
         .task(id: previewLatest ? delivery : nil) {

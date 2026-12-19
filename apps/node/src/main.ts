@@ -30,7 +30,7 @@ import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { LocalWorkHub } from './local-work-hub.js';
-import { projectLocalWork } from './local-work-projection.js';
+import type { WorkItem, WorkTurnPage, WorkView } from '@nano/product-contracts/im-work-http';
 import { createDaemonModelImporter } from './solo-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
 import { configuredWorkerPath } from './service-path.js';
@@ -2247,49 +2247,96 @@ const localBridge = new LocalNodeBridge({
       if (!agent) return null;
       const life = store.lifecycle.snapshot(agentId);
       const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
-      const metaEvents = inbox.agentSessionMetaJournal(agentId);
-      const tailEvents = inbox.agentJournal(agentId, { tail: true, limit: 3000 });
-      const projected = projectLocalWork([...metaEvents, ...tailEvents], {
-        rootAgentId: agentId,
-        mainRuntime: agent.mainRuntime ?? 'dsh',
-        fallbackMainSessionId: mainBinding?.sessionId ?? null,
-        progress: localWorkHub.latestProgress(agentId) ?? null,
-        lifecycleDisabled: life?.desired === 'disabled' && life.observed === 'disabled',
-        lifecycleStopping: life?.desired === 'disabled' && life.observed !== 'disabled',
-        health: cliDegradedAgents.has(agentId) ? { state: 'degraded' } : { state: 'healthy' },
-        online: !stopping,
+      const res = inbox.workStore.query({
+        agent_id: agentId,
+        owner_id: ownerId,
+        action: 'view',
+        view_mode: 'full',
+        catalog: 'inline',
+        limit: 20,
       });
-      return projected.buildView(25);
+      if (!res.ok) return null;
+      const data = res.data as Record<string, unknown>;
+      const mainSessionId = (data.main_session_id as string | null) ?? mainBinding?.sessionId ?? null;
+      const turns = Array.isArray(data.turns) ? (data.turns as WorkView['turns']) : [];
+      const otherExecutions: WorkView['other_executions'] = inbox.workStore
+        .allRegisteredSessions()
+        .filter(s => s.root_agent_id === agentId && s.session_id !== mainSessionId)
+        .map(s => {
+          const parsed = JSON.parse(s.payload) as Record<string, unknown>;
+          return {
+            session_id: s.session_id,
+            scope: s.scope as WorkView['other_executions'][number]['scope'],
+            title: typeof parsed.title === 'string' ? parsed.title : null,
+            description: typeof parsed.description === 'string' ? parsed.description : null,
+            status: typeof parsed.status === 'string' ? parsed.status : null,
+            parent_session_id: s.parent_session_id,
+            parent_tool_call_id: typeof parsed.parent_tool_call_id === 'string' ? parsed.parent_tool_call_id : null,
+            ...(s.runtime ? { runtime: s.runtime as WorkView['other_executions'][number]['runtime'] } : {}),
+            ...(s.runtime_display_name ? { runtime_display_name: s.runtime_display_name } : {}),
+            retired: s.retired === 1,
+            has_work_records: true,
+          };
+        });
+      const mainRunning = turns.some(t => t.session_id === mainSessionId && (t.status === 'running' || t.status === 'waiting_permission'));
+      return {
+        root_agent_id: agentId,
+        main_session_id: mainSessionId,
+        main_runtime: agent.mainRuntime ?? 'dsh',
+        main_execution: mainRunning ? 'running' : 'idle',
+        node_connection_state: stopping ? 'offline' : 'online',
+        record_sync_state: 'current',
+        revision: inbox.journalSeq,
+        latest_main_usage: (data.latest_main_usage as WorkView['latest_main_usage']) ?? null,
+        turns,
+        other_executions: otherExecutions,
+        next_cursor: (data.next_cursor as string | null) ?? null,
+        next_turn_id: (data.next_turn_id as string | null) ?? null,
+        next_turn_seq: (data.next_turn_seq as number | null) ?? null,
+        detail_source: 'node',
+        progress: localWorkHub.latestProgress(agentId) ?? undefined,
+        lifecycle_disabled: life?.desired === 'disabled' && life.observed === 'disabled',
+        lifecycle_stopping: life?.desired === 'disabled' && life.observed !== 'disabled',
+        health: cliDegradedAgents.has(agentId) ? { state: 'degraded' } : { state: 'healthy' },
+      };
     },
     turns: (agentId, ownerId, params) => {
       if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
       const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
       if (!agent) return null;
-      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
-      const metaEvents = inbox.agentSessionMetaJournal(agentId);
-      const sessionEvents = inbox.sessionJournal(agentId, params.sessionId, { limit: 20_000 });
-      const projected = projectLocalWork([...metaEvents, ...sessionEvents], {
-        rootAgentId: agentId,
-        mainRuntime: agent.mainRuntime ?? 'dsh',
-        fallbackMainSessionId: mainBinding?.sessionId ?? null,
-        online: !stopping,
+      const res = inbox.workStore.query({
+        agent_id: agentId,
+        owner_id: ownerId,
+        action: 'turns',
+        session_id: params.sessionId,
+        ...(params.beforeTurn ? { before_turn: params.beforeTurn } : {}),
+        limit: params.limit ?? 20,
+        view_mode: 'full',
+        catalog: 'inline',
       });
-      return projected.buildTurnsPage(params.sessionId, { beforeTurn: params.beforeTurn, limit: params.limit });
+      if (!res.ok) return null;
+      const data = res.data as Record<string, unknown>;
+      return {
+        turns: Array.isArray(data.turns) ? (data.turns as WorkTurnPage['turns']) : [],
+        next_cursor: (data.next_cursor as string | null) ?? null,
+        next_turn_id: (data.next_turn_id as string | null) ?? null,
+        next_turn_seq: (data.next_turn_seq as number | null) ?? null,
+        detail_source: 'node',
+      };
     },
     item: (agentId, ownerId, params) => {
       if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
       const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
       if (!agent) return null;
-      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
-      const metaEvents = inbox.agentSessionMetaJournal(agentId);
-      const sessionEvents = inbox.sessionJournal(agentId, params.sessionId, { limit: 20_000 });
-      const projected = projectLocalWork([...metaEvents, ...sessionEvents], {
-        rootAgentId: agentId,
-        mainRuntime: agent.mainRuntime ?? 'dsh',
-        fallbackMainSessionId: mainBinding?.sessionId ?? null,
-        online: !stopping,
+      const res = inbox.workStore.query({
+        agent_id: agentId,
+        owner_id: ownerId,
+        action: 'item',
+        session_id: params.sessionId,
+        turn_id: params.turnId,
+        item_id: params.itemId,
       });
-      return projected.getItem(params.sessionId, params.turnId, params.itemId);
+      return res.ok ? (res.data as WorkItem) : null;
     },
     subscribe: (observerId, agentId, send) => localWorkHub.subscribe(observerId, agentId, send),
   },

@@ -53,9 +53,19 @@
 | 侧边栏本机直连实时 Work 流 | macOS WKWebView | 缺口 | — | 未在打包 `Crewden.app` WKWebView 窗口实测；同源路由、票据安全、只读拦截与 Unix Socket 桥接已由 `cargo test --lib`（86/86）与 `local-work-direct.test.ts` 覆盖，共享前端已由 Chromium 隔离实栈实测通过。 |
 | 侧边栏本机直连实时 Work 流 | Windows WebView2 | 缺口 | — | 无本机 Windows WebView2 宿主环境；复用跨平台 `host_server.rs` 与 `connect_local_bridge_ipc`（Named Pipe）及共享契约校验。 |
 
+## 联合合入验证（`feat-1022` + `refactor-1025` 同分支合测）
+
+- **合入内容**：将 `refactor-1025-edge-first-work-storage-and-relay` 合并至本分支，并在统一分支上完成：
+  1. `apps/node/src/main.ts` Desktop 本机直连 `localWork` 统一改走 `NodeWorkStore` SQLite 索引表（O(1) 倒序分页、跨 3 天原始日志清理保留最近 500 轮）。
+  2. `sidebar-agent-work-stream.ts` / `sidebar-agent-work-view.tsx` 首屏仅优先水合最底部最新 5 轮（其余旧轮通过 `IntersectionObserver` 按需懒加载）、修复 `timeline=combined` 向前翻页游标、增加跨天日期分隔与 `ResizeObserver` 贴底锁定、接入工具/思考/正文离线与 32 KiB 截断提示、以及节点上线免刷新自动恢复与手动刷新原子重拉。
+  3. 同步 Web 侧边栏、Web 工作记录页与 iOS 原生端停止确认弹窗文案为通俗用户侧语言（移除“可写聊天”等内部术语）。
+- **100 天历史（120 轮 / 484 事件）隔离实栈实测与录屏**：
+  - 节点 SQLite `NodeWorkStore` 首屏查询：**`0.87 ms`**；IM → Gateway → 在线节点 RPC 透传：**`10.6 ms`**；点击「工作记录」到侧边栏首屏出字：**`114.4 ms`**。
+  - 完整 7 帧与 26.8s H.264 合并体验录屏：`~/.cache/nano-evidence/journeys/feat-1022-combined/01-combined-100day-sidebar-and-edge-relay.mp4`（覆盖 100 天秒开贴底 → 新版停止确认弹窗 → T3 两级折叠与 16 KB 在线日志 → 顶部 32 KiB 截断提示 → 翻看 11 月多月前历史 → 断节点离线轻量预览 → 重启节点免刷新自动恢复完整 16 KB 日志）。
+
 ## 流程收口
 
-- **归档状态**: 已归档至 `docs/changes/archive/feat-1022-sidebar-agent-work-live-stream/`
-- **交付录屏**: `~/.cache/nano-evidence/journeys/feat-1022/02-sidebar-t3-folding-and-stop.mp4`（`1:48`，`1440×900`，中文两级折叠 + 对话名解析 + Owner 停止中断实测；附 `01-sidebar-agent-work-live-stream.mp4`、`02-contact-sheet.png` 与 `shots-v2/`）
+- **归档状态**: 本 PR 包含两个均已归档的 Change Units：`docs/changes/archive/feat-1022-sidebar-agent-work-live-stream/` 与 `docs/changes/archive/refactor-1025-edge-first-work-storage-and-relay/`
+- **交付录屏**: `~/.cache/nano-evidence/journeys/feat-1022-combined/01-combined-100day-sidebar-and-edge-relay.mp4`（`26.8s`，`1440×900`，100 天历史合测完整旅程）；原单阶段录屏保留在 `~/.cache/nano-evidence/journeys/feat-1022/` 与 `~/.cache/nano-evidence/journeys/refactor-1025/`
 - **开放问题**: 无
 - **E2E 临时资源**: 已通过 `./scripts/e2e-down.sh` 停止隔离服务并清理临时运行文件
