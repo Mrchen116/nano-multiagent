@@ -26,7 +26,7 @@ const knowledge = z.object({enabled:bool.optional(),globalSkillRoot:text.optiona
 const approval = z.object({enabled:bool,rules:z.enum(['cc','codex','dsh']),dangerouslySkipPermissions:bool,alwaysAllowTools:ids,
   denyLimit:count,totalDenyLimit:count,askTimeoutSec:z.number(),unattendedFallback:z.enum(['allow','deny']),
   allow:ids,softDeny:ids,hardDeny:ids,environment:ids,globalRoot:text,reviewer:z.object({provider:id,model:id}).optional()}).partial();
-const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),
+const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerRuntimeSchema.optional(),displayName:text.optional(),workspace:text.optional(),agentHome:text.optional(),sharedToolsRoot:text.optional(),
   mode:z.enum(['global','single_thread']).optional(),workerRuntime:workerRuntimeSchema.optional(),workerRuntimes:z.array(workerRuntimeSchema).optional(),
   executionMode:z.enum(['native','super']).optional(),workerPolicy:agentWorkerPolicySchema.nullish(),features:z.record(text,bool).optional(),
   skillRoots:z.array(z.object({path:id,source:id,audience:z.enum(['root_only','shared','computer_use']).optional()})).optional(),

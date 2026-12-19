@@ -262,7 +262,7 @@ JOURNEYS = {
             CONTRACT + "personal-agent.ts",
             IM + "agent-creation.ts",
             IM + "personal-agent-creation.ts",
-            SKILLS + "skills/nano-agent-creation/SKILL.md",
+            SKILLS + "personal-skills/nano-agent-creation/SKILL.md",
         ),
         AGENTS + "cli-main-runtime.test.tsx",
         "src/IM/ios/Tests/AssistantCreationRecoveryTests.swift",

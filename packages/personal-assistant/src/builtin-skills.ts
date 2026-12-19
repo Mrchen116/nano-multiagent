@@ -19,12 +19,12 @@ export const personalSkillsRoot = fileURLToPath(
   new URL("../assets/personal-skills/", import.meta.url),
 );
 
-/** Packaged root-only governance/assistant skills hidden from all workers. */
+/** Packaged root-only governance/assistant/ecosystem skills hidden from all workers. */
 export const ROOT_ONLY_BUILTIN_SKILLS: ReadonlySet<string> = new Set([
+  "nano-ecosystem",
   "nano-memory",
   "nano-proactive-care",
   "nano-role-agreement",
-  "nano-agent-creation",
   "nano-event-source-development",
   "nano-ongoing-work",
   "nanoassistant-docs",
@@ -35,15 +35,22 @@ export const COMPUTER_USE_BUILTIN_SKILLS: ReadonlySet<string> = new Set([
   "nano-computer-use",
 ]);
 
+/** Packaged legacy single-thread-only skills physically excluded from Global mode and Global workers. */
+export const SINGLE_THREAD_ONLY_BUILTIN_SKILLS: ReadonlySet<string> = new Set([
+  "conversation-skill-distiller",
+]);
+
 export interface SyncedBuiltinSkills {
   rootDir: string;
   sharedDir: string;
   personalDir: string;
   computerDir: string;
+  singleThreadDir: string;
   root: string[];
   shared: string[];
   personal: string[];
   computer: string[];
+  singleThread: string[];
 }
 
 /** Enumerate packaged builtin skill directory names across main and personal bundles. */
@@ -156,7 +163,7 @@ async function pruneStaleManagedEntries(
 
 /**
  * Atomically sync packaged builtin skills into a dedicated managed directory
- * partitioned by consumption audience: `root/`, `shared/`, and `personal/`.
+ * partitioned by consumption audience: `root/`, `shared/`, `personal/`, `computer/`, and `single-thread/`.
  *
  * Args:
  *   destination: Managed builtin skills root (e.g. ~/.nanoassistant/builtin-skills).
@@ -174,6 +181,7 @@ export async function syncBuiltinSkills(
   const sharedDir = join(destination, "shared");
   const personalDir = join(destination, "personal");
   const computerDir = join(destination, "computer");
+  const singleThreadDir = join(destination, "single-thread");
 
   await mkdir(destination, { recursive: true });
   const release = await lockfile.lock(destination, {
@@ -185,12 +193,14 @@ export async function syncBuiltinSkills(
       mkdir(sharedDir, { recursive: true }),
       mkdir(personalDir, { recursive: true }),
       mkdir(computerDir, { recursive: true }),
+      mkdir(singleThreadDir, { recursive: true }),
     ]);
 
     const root: string[] = [];
     const shared: string[] = [];
     const personal: string[] = [];
     const computer: string[] = [];
+    const singleThread: string[] = [];
 
     for (const entry of await readdir(source, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
@@ -202,6 +212,9 @@ export async function syncBuiltinSkills(
       } else if (COMPUTER_USE_BUILTIN_SKILLS.has(entry.name)) {
         await replaceSkillDirectory(computerDir, entry.name, origin);
         computer.push(entry.name);
+      } else if (SINGLE_THREAD_ONLY_BUILTIN_SKILLS.has(entry.name)) {
+        await replaceSkillDirectory(singleThreadDir, entry.name, origin);
+        singleThread.push(entry.name);
       } else {
         await replaceSkillDirectory(sharedDir, entry.name, origin);
         shared.push(entry.name);
@@ -227,9 +240,10 @@ export async function syncBuiltinSkills(
       pruneStaleManagedEntries(sharedDir, new Set(shared)),
       pruneStaleManagedEntries(personalDir, new Set(personal)),
       pruneStaleManagedEntries(computerDir, new Set(computer)),
+      pruneStaleManagedEntries(singleThreadDir, new Set(singleThread)),
     ]);
 
-    return { rootDir, sharedDir, personalDir, computerDir, root, shared, personal, computer };
+    return { rootDir, sharedDir, personalDir, computerDir, singleThreadDir, root, shared, personal, computer, singleThread };
   } finally {
     await release();
   }

@@ -64,6 +64,13 @@ export async function buildCliMainSystemPrompt(input: BuildCliMainPromptInput): 
   if (config.systemPrompt?.trim()) {
     identityLines.push('', config.systemPrompt.trim());
   }
+  const agentSkillsRoot = config.skillRoots?.find(root => root.source === 'agent')?.path;
+  if (agentSkillsRoot && config.sharedToolsRoot) {
+    identityLines.push(
+      `- Agent private skills directory: ${agentSkillsRoot}`,
+      `- Shared ecosystem tools directory: ${config.sharedToolsRoot}`,
+    );
+  }
   sections.push(identityLines.join('\n'));
 
   // 2. Runtime & Tool Boundaries

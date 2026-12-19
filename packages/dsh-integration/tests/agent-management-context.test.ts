@@ -171,7 +171,7 @@ it('exposes static agent_management tool and personal Skill only to root PA, pre
     expect(handbook).toContain('可配置主引擎');
     expect(handbook).toMatch(/审批策略，策略只读/);
     expect(handbook).toContain('只可新建全局助手');
-    const creation = await readFile(join(sharedSkillsDir, 'nano-agent-creation/SKILL.md'), 'utf8');
+    const creation = await readFile(join(personalSkillsDir, 'nano-agent-creation/SKILL.md'), 'utf8');
     expect(creation).toContain('defaults.main_runtime=null');
     expect(creation).toContain('ready_for_main=true');
     expect(creation).toContain('signature_mode');

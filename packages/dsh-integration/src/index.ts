@@ -88,7 +88,7 @@ import { DynamicMcpService } from './mcp/dynamic-mcp.js';
 
 /** Configuration accepted by the runtime, including partial inspection presets. */
 export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
-  | 'executionMode' | 'agentId' | 'agentHome' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
+  | 'executionMode' | 'agentId' | 'agentHome' | 'sharedToolsRoot' | 'displayName' | 'revision' | 'workerRuntime' | 'workerRuntimes' | 'workerPolicy'
   | 'provider' | 'model' | 'reasoningEffort' | 'maxTokens' | 'modelFallbacks'
   | 'features' | 'workflow' | 'toolAllowlist' | 'skillSelection' | 'skillRoots'
   | 'extensions' | 'approval' | 'collaborationScope'

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { load } from 'js-yaml';
-import { isCustomAcpWorkerRuntime, type AgentConfiguration, type WorkerRuntime } from '@nano/product-contracts';
+import { isCustomAcpWorkerRuntime, normalizeSkillDenylist, type AgentConfiguration, type WorkerRuntime } from '@nano/product-contracts';
 import { definitionsForRole, isComputerUseSkillActive } from '@nano/product-contracts/capabilities';
 
 export type CliSkillConfig = Partial<
@@ -64,12 +64,22 @@ function clipDescription(raw: string): string {
   return `${collapsed.slice(0, MAX_DESCRIPTION_CHARS - 1)}…`;
 }
 
-function isSkillAllowed(config: CliSkillConfig | undefined, name: string, source: string): boolean {
+function isSkillAllowed(
+  config: CliSkillConfig | undefined,
+  name: string,
+  source: string,
+  deniedNames: readonly string[],
+  includeRootOnly: boolean,
+): boolean {
   if (name === 'skill-creator') return false;
   if (name === 'nano-plugin-development' && config?.mainRuntime && config.mainRuntime !== 'dsh') return false;
+  if (name === 'nano-ecosystem') {
+    return source === 'builtin' && config?.mode === 'global' && includeRootOnly && !deniedNames.includes('nano-ecosystem');
+  }
+  if (name === 'conversation-skill-distiller' && config?.mode === 'global') return false;
   if (name === 'nano-computer-use') return source === 'builtin' && allowsComputerUseSkill(config);
   if (name === 'nano-interactive-ui' && config?.features?.intelligent_ui === false) return false;
-  return !config?.skillSelection?.names.includes(name);
+  return !deniedNames.includes(name);
 }
 
 async function scanRoot(rootPath: string, source: string): Promise<CliSkillEntry[]> {
@@ -141,29 +151,30 @@ export async function buildCliSkillContext(
   if (runtime === 'claude') {
     const seenDirs = new Set<string>();
     for (const root of roots) {
-      if (!['project', 'global', 'builtin', 'workspace'].includes(root.source)) continue;
+      if (!['project', 'agent', 'global', 'builtin', 'workspace'].includes(root.source)) continue;
       if (!root.path || seenDirs.has(root.path) || !existsSync(root.path)) continue;
       seenDirs.add(root.path);
       addDirs.push(root.path);
     }
   }
 
-  // Resolve in configured priority order so project/global skills shadow builtin copies cleanly.
+  const normalizedDenied = normalizeSkillDenylist(config?.skillSelection?.names ?? []);
+  // Resolve in configured priority order so project/agent/global skills shadow builtin copies cleanly.
   const resolved = new Map<string, CliSkillEntry>();
   for (const root of roots) {
     const entries = await scanRoot(root.path, root.source);
     for (const entry of entries) {
-      if (!isSkillAllowed(config, entry.name, entry.source)) continue;
+      if (!isSkillAllowed(config, entry.name, entry.source, normalizedDenied, options.includeRootOnly === true)) continue;
       if (!resolved.has(entry.name)) resolved.set(entry.name, entry);
     }
   }
 
   // Build Disabled Skills directive first so it is never truncated by catalog overflow.
   let disabledSection = '';
-  if (config?.skillSelection?.mode === 'explicit_denylist' && config.skillSelection.names.length > 0) {
+  if (config?.skillSelection?.mode === 'explicit_denylist' && normalizedDenied.length > 0) {
     // Exclude Feature-gated `nano-computer-use` when computer_use is off: its managed `computer/` root
     // is physically excluded from `roots` and Claude `--add-dir`, so mentioning it adds prompt noise.
-    const deniedNames = [...new Set(config.skillSelection.names)]
+    const deniedNames = [...new Set(normalizedDenied)]
       .filter(name => computerSkillAllowed || name !== 'nano-computer-use')
       .sort();
     if (deniedNames.length > 0) {
@@ -188,7 +199,7 @@ export async function buildCliSkillContext(
         ? 2
         : 1;
   const catalogEntries = [...resolved.values()]
-    .filter(entry => includeFullIndex || entry.source === 'builtin')
+    .filter(entry => includeFullIndex || entry.source === 'builtin' || entry.source === 'agent')
     .sort((a, b) => priority(a.name) - priority(b.name) || a.name.localeCompare(b.name));
 
   const disabledOverhead = disabledSection ? Buffer.byteLength(`\n\n${disabledSection}`, 'utf8') : 0;
@@ -201,7 +212,7 @@ export async function buildCliSkillContext(
     const header =
       includeFullIndex
         ? 'Available Skills (read the referenced SKILL.md when a task matches):'
-        : 'Additional shared builtin Skills (read the referenced SKILL.md when a task matches):';
+        : 'Additional Agent-installed and shared builtin Skills (read the referenced SKILL.md when a task matches):';
     const lines: string[] = [header];
     let usedBytes = Buffer.byteLength(header, 'utf8');
     const overflowDirs = new Set<string>();
