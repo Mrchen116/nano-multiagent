@@ -123,7 +123,7 @@ These examples illustrate options, not a required structure. Choose the organiza
 
 Adapt the work to the request. Creating a complex new skill may involve understanding realistic use cases, choosing supporting resources, initializing files, writing instructions, and validating the result. A narrow update to an existing skill may require only a focused edit and validation.
 
-Ask clarifying questions only when the missing information matters and cannot be reasonably inferred. Nano creates skills in the current agent scope by default. Use global scope only when the request and existing authorization permit sharing the skill. Preserve user intent: ordinary task experience, preferences, project facts and feedback belong in role memory; promote only mature reusable methods into a Skill. Do not create one after every task.
+Ask clarifying questions only when the missing information matters and cannot be reasonably inferred. Nano creates skills in `project` scope (`<workspace>/.agents/skills`) by default. Use `global` scope (`~/.agents/skills`) only when the request and existing authorization permit sharing the skill. Preserve user intent: ordinary task experience, preferences, project facts and feedback belong in role memory; promote only mature reusable methods into a Skill. Do not create one after every task.
 
 Use the available `skill_manage` tool for creation and updates, including supporting files. Do not write directly to shared skill directories or overwrite packaged skills. If `skill_manage` is unavailable or disallowed, explain the limitation and provide a proposal; do not claim that it was saved. A restricted child can prepare guidance for an authorized root to publish.
 
@@ -146,7 +146,9 @@ Create those resources only when their concrete benefit justifies them. If the u
 
 Use `skill_manage` with `action="list"` to inspect existing skills and avoid duplicates. Use `skill` to load relevant guidance and `read` to inspect the complete existing SKILL.md before replacing it. Prefer a focused `patch` for a local correction; `edit` replaces the whole entrypoint.
 
-For a new skill, call `skill_manage` with `action="create"`, `scope="agent"` (the default), its `name`, and the complete `content`, including matching YAML `name` and `description`. Add only needed supporting resources with `action="write_file"`, a relative `file_path` under `references/`, `templates/`, `scripts/` or `assets/`, and `file_content`. Read relevant resources before changing them. Use `remove_file` only for an intended removal.
+For a new skill, call `skill_manage` with `action="create"`, `scope="project"` (the default, `<workspace>/.agents/skills`; or `"global"` for `~/.agents/skills`), its `name`, and the complete `content`, including matching YAML `name` and `description`. Add only needed supporting resources with `action="write_file"`, a relative `file_path` under `references/`, `templates/`, `scripts/` or `assets/`, and `file_content`. Read relevant resources before changing them. Use `remove_file` only for an intended removal. `skill_manage` cannot delete a whole Skill, and separate calls do not form a transaction (a later failure does not undo an earlier successful call).
+
+Write lessons, not logs: state imperative rule + why, avoid PR numbers/dates/incident narration, keep one rule per lesson, and name `references/` by topic (extend existing topic files before adding new ones).
 
 The tool validates the document and returns the actual scope, path and result. Report success only after that receipt; if a resource operation fails, report what was saved and what remains incomplete.
 

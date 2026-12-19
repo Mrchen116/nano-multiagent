@@ -10,7 +10,6 @@ import {
   chatCredentialRequestSchema, credentialDeliveryModeSchema, credentialMountSpecSchema,
   credentialTargetBindingSchema, type CredentialTargetBinding,
 } from '@nano/product-contracts/credential-requests';
-import { eventRequests } from '@nano/product-contracts/event-sources';
 import { MAX_TASK_CARDS_PER_MESSAGE } from '@nano/product-contracts/task-graphs';
 import { z } from 'zod';
 import { taskGraphArgumentError, taskGraphInputSchema } from './task-graph-schema.js';
@@ -84,6 +83,14 @@ export interface HostMcpGatewayOptions {
   dynamicMcp?: HostDynamicMcpProxy;
   onMemoryMaintenance?: (action: 'run' | 'status', signal: AbortSignal, requestRef?: string) => Promise<unknown>;
   redaction: SecretRedactionCore;
+}
+
+const mcpMountSpecSchema = z.union(credentialMountSpecSchema.options.slice(0, 2));
+
+function formatZodIssues(error: z.ZodError): string {
+  return error.issues
+    .map(issue => `${issue.path.length ? issue.path.join('.') : '(root)'}: ${issue.message}`)
+    .join('; ');
 }
 
 function inputField(schema: z.ZodType) {
@@ -273,7 +280,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'propose_event_source',
-    description: 'Use the original owner source_message_id and a stable request_key for a confirmation card. Include target_source_id except for create. No secrets. Load nano-event-source-development before authoring local plugins. Pending does not mean active.',
+    description: 'Propose create/update/disable/delete event source on owner request (stable request_key, owner source_message_id, target_source_id except create; no secrets). Load nano-event-source-development first for local_plugin. Sends owner confirmation card.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -281,7 +288,31 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         request_key: { type: 'string' },
         source_message_id: { type: 'string' },
         target_source_id: { type: 'string' },
-        draft: inputField(eventRequests['event_source.proposal.create'].shape.draft),
+        draft: {
+          type: 'object',
+          properties: {
+            source_type: { type: 'string', enum: ['webhook', 'local_plugin', 'gmail'] },
+            display_name: { type: 'string', minLength: 1 },
+            webhook: {
+              type: 'object',
+              additionalProperties: true,
+              description: '{default_delivery?,override_delivery?,note?} (silent_inbox|immediate_wake|null)',
+            },
+            local_plugin: {
+              type: 'object',
+              additionalProperties: true,
+              description: '{command,args?,cwd?,summary_note?}',
+            },
+            gmail: {
+              type: 'object',
+              additionalProperties: true,
+              description: 'gmail_message_id pointers; {poll_interval_seconds?,wake_keywords?,wake_senders?,ignore_categories?(Gmail label IDs; non-empty replaces default CATEGORY_PROMOTIONS/SPAM/TRASH),account_email?}',
+            },
+            summary_note: { type: 'string' },
+          },
+          required: ['source_type', 'display_name'],
+          additionalProperties: false,
+        },
       },
       required: ['action', 'request_key', 'source_message_id', 'draft'],
       additionalProperties: false,
@@ -442,22 +473,26 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'agent_management',
-    description: 'PA only. Load nano-agent-management when available. Call list, get, or get_role ONLY for an explicit owner management query or a prerequisite lookup strictly needed for an explicit owner request—never patrol proactively or query during background/scheduled/heartbeat/external-event/group-observation/non-owner turns. Prerequisite lookups need no extra confirmation. Writes (update, update_role, set_enabled, reconnect) require explicit owner authorization and owner source_message_id (plus expected_profile_version for update, expected_role_version for update_role, expected_lifecycle_revision for set_enabled unless retry_stop=true). For reconnect, never pass force_unverified=true first; only retry with force_unverified=true after verification_uncertain and explicit owner confirmation using the new confirmation message ID. Reload to verify uncertain changes.',
+    description: 'Main PA only. Load nano-agent-management first. Call list/get/get_role ONLY for an explicit owner query or strict prerequisite—never patrol or query in background/scheduled/heartbeat/external-event/observer/non-owner turns. Writes require explicit owner authorization + source_message_id + expected version/revision (retry_stop=true skips expected_lifecycle_revision). changes.skills is an explicit denylist. Never pass force_unverified=true on first reconnect; only after verification_uncertain + explicit new owner confirmation (new confirmation message ID as source_message_id; never bypasses verification_failed).',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'get', 'update', 'get_role', 'update_role', 'set_enabled', 'reconnect'] },
         agent_id: { type: 'string' },
         source_message_id: { type: 'string' },
-        expected_profile_version: { type: 'integer', minimum: 1 },
-        changes: { type: 'object', properties: { execution_mode: { type: 'string', enum: ['native', 'super'], description: 'Global only. Native uses the main engine directly (default for new Agents). Super enables background Workers. Switching requires idle work and starts a new context.' } }, description: 'Partial configuration patch including main_runtime. Check target readiness with get. Switching resets omitted model and effort. Approval strategy, workspace_root and work_mode are read-only.', additionalProperties: true },
+        expected_profile_version: { type: 'integer' },
+        changes: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Approval strategy is read-only. Partial patch (null clears). Allowed keys: display_name, description, main_runtime, default_model, model_fallbacks, reasoning_effort, collaboration_scope, skills, tool_allowlist, features, execution_mode (native|super), worker_policy, heartbeat.',
+        },
         expected_role_version: { type: ['string', 'null'] },
         content: { type: 'string' },
         enabled: { type: 'boolean' },
-        expected_lifecycle_revision: { type: 'integer', minimum: 1 },
+        expected_lifecycle_revision: { type: 'integer' },
         request_id: { type: 'string' },
         retry_stop: { type: 'boolean' },
-        force_unverified: { type: 'boolean' },
+        force_unverified: { type: 'boolean', description: 'Default false. High-risk safeguard bypass: ONLY after verification_uncertain + explicit new owner confirmation.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -465,7 +500,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'node_management',
-    description: 'PA only. Load nano-node-management when available. Call list or get ONLY for an explicit owner management query or a prerequisite lookup strictly needed for an explicit owner request—never patrol proactively or query during background/scheduled/heartbeat/external-event/group-observation/non-owner turns. Prerequisite lookups need no extra confirmation. Writes (rename, refresh_workers, update_runtime_settings, upsert_acp_worker, delete_acp_worker) require explicit owner authorization and owner source_message_id. Never triggers/cancels node updates/reboots, never binds/revokes nodes, and never touches API keys or passwords. upsert_acp_worker replaces display_name/command/args/mode as a complete definition (load via get and preserve mode; omit env_updates to keep existing env vars). Report errors and degraded failure_category only in owner-only chats.',
+    description: 'Main PA only. Load nano-node-management first. Call list/get ONLY for an explicit owner query or strict prerequisite—never patrol or query in background/scheduled/heartbeat/external-event/observer/non-owner turns. Writes require explicit owner authorization + source_message_id. Never updates/reboots, bind/revoke, or secrets. Report errors/degraded failure_category only in owner-only chats.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -478,27 +513,8 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         runtime_id: { type: 'string' },
         acp_worker: {
           type: 'object',
-          properties: {
-            display_name: { type: 'string' },
-            command: { type: 'string' },
-            args: { type: 'array', items: { type: 'string' } },
-            mode: { type: ['string', 'null'] },
-            env_updates: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  key: { type: 'string' },
-                  value: { type: ['string', 'null'] },
-                },
-                required: ['key', 'value'],
-                additionalProperties: false,
-              },
-            },
-            enable: { type: 'boolean' },
-          },
-          required: ['display_name', 'command', 'args'],
-          additionalProperties: false,
+          additionalProperties: true,
+          description: 'Full replacement (get first; preserve mode; omit env_updates to keep; no secrets): {display_name,command,args,mode?,env_updates?:[{key,value}],enable?}.',
         },
       },
       required: ['action'],
@@ -507,7 +523,7 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'external_credential',
-    description: 'List slots. Request a protected owner card with consumer_id, credential_slot, delivery_mode, target_display, target_binding, title, description and fields (PA requires owner source_message_id). Never include secret values. Clear or run_cli using a bound slot. run_cli requires command.',
+    description: 'Host-protected credentials (NEVER ask for plaintext secrets in chat). list slots; request encrypted owner card (requires consumer_id, credential_slot, delivery_mode, target_display, target_binding, title, description, fields; PA requires owner source_message_id); clear; run_cli (requires bound command).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -516,8 +532,16 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
         credential_slot: { type: 'string' },
         delivery_mode: inputField(credentialDeliveryModeSchema),
         target_display: { type: 'string' },
-        target_binding: inputField(credentialTargetBindingSchema),
-        mount_spec: inputField(credentialMountSpecSchema),
+        target_binding: {
+          type: 'object',
+          additionalProperties: true,
+          description: '{kind:"mcp_http",origin,path_prefix} | {kind:"mcp_stdio",command,args_prefix?} | {kind:"cli",command,args_prefix?,delivery:"env"|"file",env_names?}',
+        },
+        mount_spec: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Uses ${credential:<field>} placeholders: {kind:"mcp_http",server_name,url_template,headers_template?} | {kind:"mcp_stdio",server_name,command,args_template?,env_template?,cwd?} | {kind:"cli",validation_patterns?}',
+        },
         title: { type: 'string' },
         description: { type: 'string' },
         official_url: { type: 'string' },
@@ -534,14 +558,22 @@ const CORE_HOST_TOOL_SCHEMAS: readonly HostMcpToolSchema[] = [
   },
   {
     name: 'dynamic_mcp',
-    description: 'Use status to find qualified tool names. Describe by tool, call with tool and arguments. Mount with mount_spec and optional credential slot. Use ${credential:field} placeholders only, never raw secrets. Unmount by server_name.',
+    description: 'status lists qualified tool names; describe/call by tool (+ arguments); mount with mount_spec (use ${credential:<field>} placeholders only, never raw secrets) and optional target_binding/credential slot; unmount by server_name.',
     inputSchema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['status', 'mount', 'unmount', 'describe', 'call'] },
         server_name: { type: 'string' },
-        mount_spec: inputField(z.union(credentialMountSpecSchema.options.slice(0, 2))),
-        target_binding: inputField(credentialTargetBindingSchema),
+        mount_spec: {
+          type: 'object',
+          additionalProperties: true,
+          description: '{kind:"mcp_http",server_name,url_template,headers_template?} | {kind:"mcp_stdio",server_name,command,args_template?,env_template?,cwd?} (use ${credential:<field>} placeholders)',
+        },
+        target_binding: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Optional binding: {kind:"mcp_http",origin,path_prefix} | {kind:"mcp_stdio",command,args_prefix?}',
+        },
         target_display: { type: 'string' },
         consumer_id: { type: 'string' },
         credential_slot: { type: 'string' },
@@ -941,11 +973,23 @@ export class HostMcpGateway {
         return this.options.dynamicMcp.callTool(this.options.agentId, name, toolArgs);
       }
       if (action === 'mount') {
-        const mountSpec = args.mount_spec as McpMountSpec;
+        const parsedMountSpec = mcpMountSpecSchema.safeParse(args.mount_spec);
+        if (!parsedMountSpec.success) {
+          throw new Error(`Invalid dynamic_mcp.mount_spec: ${formatZodIssues(parsedMountSpec.error)}`);
+        }
+        let targetBinding: CredentialTargetBinding | undefined;
+        if (args.target_binding !== undefined) {
+          const parsedBinding = credentialTargetBindingSchema.safeParse(args.target_binding);
+          if (!parsedBinding.success) {
+            throw new Error(`Invalid dynamic_mcp.target_binding: ${formatZodIssues(parsedBinding.error)}`);
+          }
+          targetBinding = parsedBinding.data;
+        }
+        const mountSpec = parsedMountSpec.data as McpMountSpec;
         const mounted = await this.options.dynamicMcp.mount({
           agentId: this.options.agentId,
           mountSpec,
-          targetBinding: args.target_binding as CredentialTargetBinding | undefined,
+          targetBinding,
           targetDisplay: typeof args.target_display === 'string' ? args.target_display : undefined,
           consumerId: typeof args.consumer_id === 'string' ? args.consumer_id : undefined,
           slotId: typeof args.credential_slot === 'string' ? args.credential_slot : undefined,

@@ -67,7 +67,7 @@ description: "仅主 PA：当主人明确要求查看或管理自己名下其他
 ## 局部修改规则与硬边界
 
 - 内置引擎新建时固定 Codex 审批策略，暂时不可修改，即使主人确认也不要提交或清空 `approval_mode`。这不影响切换主运行引擎。
-- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。
+- **只传有变化的字段（`changes` 局部 patch）**：省略未改动的字段；仅在明确要清除可空字段（如把 `default_model`、`reasoning_effort`、`worker_policy` 或 `heartbeat` 恢复为默认/空）时显式传 `null`。可修改字段清单（与服务端 `ALLOWED_CHANGE_KEYS` 对齐）：`display_name`、`description`（私人简介）、`main_runtime`、`default_model`、`model_fallbacks`、`reasoning_effort`、`collaboration_scope`、`skills`（禁用名单）、`tool_allowlist`、`features`、`execution_mode`（Global 专属：`native` | `super`，切换需无活跃任务并开启新上下文）、`worker_policy`、`heartbeat`（`approval_mode` 为只读不可修改，`skills_selection_mode` 固定为 `explicit_denylist`）。
 - **`skills` 是禁用名单（`explicit_denylist`）**：`changes.skills` **只列要禁用的 Skill 名称**，`[]` 表示启用全部已发现 Skill。切勿把全部已启用 Skill 填入 `changes.skills`。
 - **Feature 静态依赖须同次满足**：参考 `get` 返回的 `capabilities.features[].requires`。开启带依赖的 Feature（例如开启 `cron_scheduling` 需同时在 `tool_allowlist` 包含 `schedule_create`/`schedule_list`/`schedule_view`/`schedule_edit`；开启 `computer_use` 需包含 `computer_use` 工具且不禁用 `nano-computer-use`；开启 `task_graph` 需同时开启 `cron_scheduling` 并包含 `task_graph` 工具）时，在同一 `changes` 中补齐所需 `features`/`tool_allowlist` 并确保依赖 Skill 未被禁用。
 - **职责约定（`update_role`）**：遵循 `nano-role-agreement` 的统一角色标准（克制正面、不复制无关私人历史或密钥），长度不超过 2,000 个 UTF-16 码元；传入空字符串 `""` 表示清空。始终携带从 `get` / `get_role` 取得的 `expected_role_version`（未设置时传 `null`）。

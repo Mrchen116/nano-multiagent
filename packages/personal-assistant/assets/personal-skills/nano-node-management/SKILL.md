@@ -37,7 +37,11 @@ description: "仅主 PA：当主人明确提出查询或管理自己名下电脑
    - `tool_approval_model` 传 `registered_models` 中的已注册模型名，传 `null` 恢复默认审核模型；只改引擎列表时省略 `tool_approval_model`。
 4. **`upsert_acp_worker`（新增或修改自定义 ACP Worker，需在线且未升级）**：
    - `runtime_id` 须符合 `acp:<slug>`（小写字母/数字开头，可含 `._-`）。
-   - **`acp_worker` 为完整对象替换**：修改已有自定义 ACP 时，**必须先用 `get` 读取原定义**，完整带回 `display_name`、`command`、`args` 与原有的 `mode`（省略 `mode` 会清空既有 `mode`！）；不修改环境变量时省略 `env_updates` 即可保留既有环境变量。
+   - **`acp_worker` 为完整对象替换**，完整结构为：
+     - `display_name`（必填 `string`）、`command`（必填 `string`）、`args`（必填 `string[]`）；
+     - `mode`（可选 `string | null`，修改已有自定义 ACP 时**必须先用 `get` 读取原定义**并原样带回，省略或传 `null` 会清空既有 `mode`）；
+     - `env_updates`（可选数组 `Array<{ key: string, value: string | null }>`，仅更新非敏感环境变量，传 `value: null` 删除对应键；不修改环境变量时**省略 `env_updates`** 即可保留既有环境变量）；
+     - `enable`（可选 `boolean`，是否在保存后同时启用该 Worker）。
    - **严禁索要、写入或复述密钥**：如果自定义 ACP 需要配置 API Key、Token 等敏感环境变量，请明确提醒主人前往 `/settings/nodes` 页面自行填写，不要在聊天里输入密钥。返回结果仅包含 `env_keys`（不含值）。
 5. **`delete_acp_worker`（删除自定义 ACP Worker，需在线且未升级）**：
    - 删除高影响：若主人未明确点名删除该自定义引擎，先简要确认再执行。
