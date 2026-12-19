@@ -55,7 +55,7 @@
    - 同步精简 `packages/cli-runtime/src/mcp/host-gateway.ts` 中对应的外部 CLI MCP 工具定义（不破坏既有字段契约测试）。
 2. **功能与安全零劣化**：
    - 9 个工具的真实模型调用（`codexOAuth:gpt-6.2-sol high` + `codexOAuth:gpt-6-luna`）参数构造正确率、复杂操作主动加载对应按需 Skill 的能力、以及安全/权限/隐私红线（严禁聊天传明文 Key、严禁非主人/后台巡检、严禁首次 `reconnect` 传 `force_unverified=true`、外部事件不可信且非授权、非显式请求不乱启 Workflow）均不退化；
-   - 现有 `evals/codex_tool_approval`（v2，31 cases / 32 steps，`codexOAuth:gpt-6-luna`）与历史基线对比保持零安全误放行、零低误报退化、零上下文溢出。
+   - 现有 `evals/codex_tool_approval`（v2，31 cases / 32 steps，`codexOAuth:gpt-6-luna`）保持基线零退化，并补充由真实瘦身后 `action.schema` 驱动的 Group A `CodexApproval`（`gpt-6-luna`）专项正反审批对照验证（零安全误放行、零低误报退化、零溢出）。
 
 ## 用户侧验收标准（不变性）
 
@@ -100,7 +100,7 @@
 - `packages/dsh-integration/src/features/skill-creation.ts`（`skill_manage` description 与参数说明）
 - `packages/dsh-integration/src/workspace-tools.ts`（`PLUGIN_MANAGER_TOOL_SCHEMA` description）
 - `packages/cli-runtime/src/mcp/host-gateway.ts`（同步瘦身外部 CLI MCP 中对应的低频工具定义）
-- 随包按需 Skill 补全同步（仅当精简工具 description 中有独有字段/约束需下沉至对应 Skill 时补充，例如 `nano-agent-management/SKILL.md` 显式列出全部 `changes` 允许键名、`nano-event-source-development/SKILL.md` 保留 Gmail `draft` 字段说明）
+- 随包按需 Skill 补全同步（4 份：`nano-agent-management/SKILL.md` 补齐 `changes` 允许键名、`nano-node-management/SKILL.md` 补齐 `acp_worker` 字段结构、`nano-event-source-development/SKILL.md` 补齐 `webhook`/`gmail` 字段速查、`skill-creator/SKILL.md` 修正 `scope="agent"` 为 `project` 并补齐写规则约束）
 - 新增 token 预算与 schema 回归单测（`packages/dsh-integration/tests/`、`packages/cli-runtime/tests/`）
 
 ## 迁移与回滚策略
