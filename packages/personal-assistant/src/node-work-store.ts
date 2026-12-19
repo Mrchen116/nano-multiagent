@@ -815,7 +815,15 @@ export class NodeWorkStore {
       return { ok: true, data: formatItem(row, false) };
     }
 
+    const hasSession = (sessionId: string) =>
+      Boolean(
+        this.db
+          .prepare('SELECT 1 FROM node_work_sessions WHERE root_agent_id=? AND session_id=?')
+          .get(agentId, sessionId),
+      );
+
     if (request.action === 'items') {
+      if (!hasSession(request.session_id)) return { ok: false, error: 'not_found' };
       const limit = request.limit ?? 50;
       const previewOnly = request.view_mode === 'preview';
       let rows: ItemRow[];
@@ -866,6 +874,7 @@ export class NodeWorkStore {
     }
 
     if (request.action === 'controls') {
+      if (!hasSession(request.session_id)) return { ok: false, error: 'not_found' };
       const limit = request.limit ?? 50;
       const afterLocalSeq = request.after_seq !== undefined ? toLocal(request.after_seq) : 0;
       const rows = this.db
@@ -943,6 +952,7 @@ export class NodeWorkStore {
     }
 
     if (request.action === 'turns') {
+      if (!hasSession(request.session_id)) return { ok: false, error: 'not_found' };
       const limit = request.limit ?? 20;
       const summaryOnly = request.view_mode === 'summary';
       const separate = request.catalog === 'separate';
@@ -1003,6 +1013,7 @@ export class NodeWorkStore {
       ? (this.db.prepare('SELECT * FROM node_work_sessions WHERE root_agent_id=? AND session_id=?').get(agentId, request.session_id) as SessionRow | undefined)
       : mainSession();
     if (!main) {
+      if (request.session_id) return { ok: false, error: 'not_found' };
       return {
         ok: true,
         data: {

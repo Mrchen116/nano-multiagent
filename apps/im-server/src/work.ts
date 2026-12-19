@@ -356,6 +356,11 @@ export class Work {
         : Array.isArray(data.control_items)
           ? (data.control_items as WorkItemView[]).map(item => this.records.enrichNodeItem(root, sessionId, '', registered.scope, item, false))
           : [];
+      // If an online node does not carry an IM-historical session (e.g. uploaded historical journal or rebuilt disk), fall back to IM rows.
+      if (!before && turns.length === 0 && control_items.length === 0) {
+        const imFallback = this.turns(root, sessionId, before, limit, summary, separate, owner);
+        if (imFallback.turns.length > 0 || imFallback.control_items.length > 0) return imFallback;
+      }
       const page: WorkTurnsPage & { progress?: unknown } = {
         turns,
         control_items,
@@ -416,6 +421,10 @@ export class Work {
           : Array.isArray(data.control_items) && resolvedMainId
             ? (data.control_items as WorkItemView[]).map(item => this.records.enrichNodeItem(root, resolvedMainId, '', 'global_main', item, false))
             : imBase.control_items;
+        // Fall back to IM when the online node has no local turns for an IM-retained session.
+        if (!before && combinedBefore === undefined && turns.length === 0 && control_items.length === 0 && imBase.turns.length > 0) {
+          return this.view(root, before, limit, summary, messageId, separate, combinedBefore, isOwner);
+        }
         const nodeFocus = data.focus && typeof data.focus === 'object'
           ? (data.focus as { session_id: string; turn_id: string })
           : anchor ? { session_id: anchor.session_id, turn_id: anchor.turn_id } : imBase.focus;

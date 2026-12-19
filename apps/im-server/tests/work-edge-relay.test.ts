@@ -313,4 +313,25 @@ describe('M3 Gateway node.work.query online proxy, multi-node routing & offline 
     expect(res.body.offline_detail_omitted).toBe(true);
     expect(res.body.detail_source).toBe('im_skeleton');
   }, 20_000);
+
+  test('falls back to IM turns for an IM-only historical session when online Node does not have that session', async () => {
+    const center = await start();
+    const inbox = new InboxStore(':memory:');
+    cleanups.push(() => inbox.close());
+    const node = await registerEdgeRelayNode(center, 'hist-node', ['global'], payload =>
+      inbox.workStore.query(payload as any),
+    );
+    await node.frames.send('agent.work.append', {
+      node_id: node.node, journal_id: 'historical', from_seq: 1,
+      events: [
+        { seq: 1, event_id: 'h-1', root_agent_id: 'global', session_id: 'hist-sess', type: 'session_registered', payload: { scope: 'global_main' } },
+        { seq: 2, event_id: 'h-2', root_agent_id: 'global', session_id: 'hist-sess', turn_id: 't-hist', type: 'turn_started', payload: { origin: 'inbox' } },
+        { seq: 3, event_id: 'h-3', root_agent_id: 'global', session_id: 'hist-sess', turn_id: 't-hist', type: 'permission_request', payload: { request_id: 'p1', options: [{ id: 'allow_once' }] } },
+      ],
+    });
+    const res = await center.http('GET', '/im/v1/agents/global/work/sessions/hist-sess/turns', undefined, center.tokens.alice);
+    expect(res.status).toBe(200);
+    expect(res.body.turns).toHaveLength(1);
+    expect(res.body.turns[0].items[0].item_id).toBe('permission:p1');
+  }, 20_000);
 });
