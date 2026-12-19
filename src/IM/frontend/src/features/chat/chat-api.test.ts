@@ -226,6 +226,28 @@ describe("chat-api", () => {
     ]);
   });
 
+  it("createConversation omits title when creating an unnamed dynamic group", async () => {
+    const f = fetch as unknown as ReturnType<typeof vi.fn>;
+    f.mockResolvedValueOnce(jsonResponse(testConversation("g2", "张三、李四、王五", "user-1", {
+      type: "group",
+      direct_kind: null,
+    }), 201));
+
+    const conv = await createConversation({
+      type: "group",
+      participants: [{ type: "user", id: "u2" }, { type: "user", id: "u3" }],
+      visibility: "public",
+    });
+    expect(conv.title).toBe("张三、李四、王五");
+    const body = JSON.parse((f.mock.calls[0]![1] as RequestInit).body as string);
+    expect(body).not.toHaveProperty("title");
+    expect(body.participants).toEqual([
+      { type: "user", id: "user-1" },
+      { type: "user", id: "u2" },
+      { type: "user", id: "u3" },
+    ]);
+  });
+
   it.each(["private", "public"] as const)("preserves an explicit %s group choice", async visibility => {
     const f = vi.mocked(fetch);
     f.mockResolvedValueOnce(jsonResponse(groupBody(), 201));

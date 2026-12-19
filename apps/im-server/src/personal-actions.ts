@@ -11,6 +11,7 @@ import { agentAvailable } from './identity.js';
 import { isPureOwnerPrivateConversation } from './collaboration.js';
 import { resolveRecipientDeliveryStatus } from './agent-health.js';
 import { conversationAccess } from './conversation-access.js';
+import { conversationName } from './conversation-name.js';
 import { MAX_MESSAGE_ATTACHMENTS } from './message-input.js';
 import { decodePersonalImages } from './personal-images.js';
 import type { PersonalAgents } from './personal-agent.js';
@@ -294,11 +295,12 @@ export class PersonalActions {
       ...(payload.task_card_summaries?.map(s => String(s.conversation_id)) ?? []),
     ]);
     const sources = [...sourceIds].sort().map(conversation_id => ({ conversation_id, allowed: this.pa.sourceAllowed(b, conversation_id) }));
-    const chat=one(this.db,'SELECT id,title,type,external_source,space_id,visibility FROM conversations WHERE id=?',args.conversation_id)!;
+    const chat=one(this.db,'SELECT id,title,title_is_custom,type,external_source,config_agent_id,creator_id,space_id,visibility FROM conversations WHERE id=?',args.conversation_id)!;
+    const chatTitle=conversationName(chat,this.pa.ctx.messaging.members(chat.id),this.pa.ctx.messaging.agentUser(b.agent_id).id);
     const evidence={lifecycle_revision:lifecycle(this.db,b.agent_id).revision,agent_profile_version:one(this.db,'SELECT profile_version FROM agent_profiles WHERE agent_id=?',b.agent_id)!.profile_version,
       owner_guard:this.pa.authorizationGuard(b),policy:this.pa.policy(b.binding_id),
       owner_user_id:b.owner_user_id,
-      recipient:{conversation_id:chat.id,name:chat.title,conversation_type:chat.type,channel:chat.external_source??'web',
+      recipient:{conversation_id:chat.id,name:chatTitle,conversation_type:chat.type,channel:chat.external_source??'web',
         members:this.recipientMembers(chat.id),
         additional_readers:additionalGroupReaders(chat)},
       ...(args.task&&args.task.action!=='create'?{task_revision:one(this.db,'SELECT revision FROM task_graphs WHERE graph_id=?',args.task.arguments.graph_id)?.revision}:{}),

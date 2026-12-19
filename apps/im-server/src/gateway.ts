@@ -1,6 +1,7 @@
 import {SignatureJobs} from './agent-signatures.js';
 import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
+import {captureDynamicGroupTitles} from './conversation-name.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
 import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, publishCollaborationScopeTransitionEffects, reconcileMessageDeliveryStatus, type ScopeTransitionEffects } from './collaboration.js';
@@ -606,6 +607,11 @@ export class Gateway {
     ).run(c.node_id, c.owner_id, p.node_name ?? c.node_id, now(), p.agents.length, p.version ?? "", now());
     this.ctx.updates?.register(c, p.release);
     const publishContacts = captureContactChanges(this.ctx, {nodeId:c.node_id});
+    const nodeAgentIds = [...new Set([
+      ...all(db, 'SELECT agent_id FROM agent_profiles WHERE node_id=?', c.node_id).map(profile => String(profile.agent_id)),
+      ...p.agents,
+    ])];
+    const publishDynamicTitles = captureDynamicGroupTitles(this.ctx, { agentIds: nodeAgentIds });
     let withdrawals:ChatMessage[]=[];
     const scopeTransitions: Array<{ agentId: string; operationId: string; effects: ScopeTransitionEffects }> = [];
     transaction(db,()=>{
@@ -726,6 +732,7 @@ export class Gateway {
     for (const transition of scopeTransitions) {
       publishCollaborationScopeTransitionEffects(this.ctx, transition.agentId, transition.operationId, transition.effects);
     }
+    publishDynamicTitles();
     this.ctx.messaging.publishMessages(withdrawals);
     this.publishNodeStatus(c, "online", { last_heartbeat_at: now(), last_error: null });
     return {

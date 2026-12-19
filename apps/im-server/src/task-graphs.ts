@@ -23,6 +23,7 @@ import type { FastifyInstance } from "fastify";
 import type { ImContext } from "./context.js";
 import type { Messaging } from "./messaging.js";
 import { conversationAccess, qualifiedUser } from "./conversation-access.js";
+import { conversationName, listConversationTitleMembers } from "./conversation-name.js";
 import { taskContextEligible } from "./task-context-access.js";
 import { taskNotices } from "./task-notifications.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
@@ -650,20 +651,29 @@ export class TaskGraphService {
   private canDelete(node: Obj, actor: Obj, user: string): boolean {
     return sameActor(node.created_by, actor) || (actor.type === "user" && !!this.row("SELECT is_company_admin FROM users WHERE id=?", user)?.is_company_admin);
   }
-  private projection(doc: Obj, user: string, c = this.chat(doc.conversation_id, user)): Obj {
+  private chatTitle(chat: Obj, user: string, cache?: Map<string, string>): string {
+    const readerId = this.personalRead ? this.personalRead.agentUserId : user;
+    const key = `${chat.id}\0${readerId}`;
+    if (cache?.has(key)) return cache.get(key)!;
+    const resolved = conversationName(chat, listConversationTitleMembers(this.db, String(chat.id)), readerId);
+    cache?.set(key, resolved);
+    return resolved;
+  }
+  private projection(doc: Obj, user: string, c = this.chat(doc.conversation_id, user), titleCache?: Map<string, string>): Obj {
     if (!c) forbidden();
     // Query mode does not revoke mutation rights; shared PA writes still use reviewed delivery.
     const canWrite = c.can_write || (!!this.personalRead && !!conversationAccess(this.db, doc.conversation_id, this.personalRead.agentUserId)?.can_write);
-    return {id:c.id,title:c.title,visibility:c.visibility,dissolved_at:c.dissolved_at,is_member:c.is_member,can_write:canWrite};
+    return {id:c.id,title:this.chatTitle(c, user, titleCache),visibility:c.visibility,dissolved_at:c.dissolved_at,is_member:c.is_member,can_write:canWrite};
   }
 
   private conversationReader(user: string) {
     const cache = new Map<string, Obj | null>();
+    const titleCache = new Map<string, string>();
     return (doc: Obj) => {
       const id = doc.conversation_id;
       if (!cache.has(id)) {
         const chat = this.chat(id, user);
-        cache.set(id, chat ? this.projection(doc, user, chat) : null);
+        cache.set(id, chat ? this.projection(doc, user, chat, titleCache) : null);
       }
       return cache.get(id);
     };
@@ -2011,7 +2021,8 @@ export class TaskGraphService {
     const liveRoot = this.liveThreadRoot(doc);
     const { owner_id: _owner, ...projected } = doc;
     projected.thread_root_id = liveRoot;
-    projected.conversation = this.projection(doc,user);
+    const titleCache = new Map<string, string>();
+    projected.conversation = this.projection(doc, user, undefined, titleCache);
     const nodes = new Map<string, Obj>();
     projected.nodes = doc.nodes.map((n: Obj) => {
       const chat = this.chat(n.last_chat_id, user),
@@ -2039,7 +2050,7 @@ export class TaskGraphService {
           return !match || !!this.chat(match[1], user);
         }),
         last_chat_id: chat?.id ?? null,
-        last_chat_title: chat?.title ?? null,
+        last_chat_title: chat ? this.chatTitle(chat, user, titleCache) : null,
       };
       nodes.set(n.id, projectedNode);
       return projectedNode;

@@ -2208,6 +2208,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "conversation.updated", let chat, let nextTitle = data["title"].stringValue, !nextTitle.isEmpty {
+            invalidateMessagePreviews(conversationID: chat)
             if let index = conversations.firstIndex(where: { $0.id == chat }) {
                 conversations[index].title = nextTitle
                 let updated = conversations[index]

@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-20 (M1): 成员名称投影改为 `COALESCE(NULLIF(u.display_name, ''), ap.display_name, u.display_name)`，保持 `users.display_name` 主权威（与 `syncMirroredIdentityAndTitleProjectionsInTx` 及既有 `conversation-query-hot-path` / `conversation-search` 回归测试一致），仅在 `users.display_name` 为空时兜底回退 `agent_profiles.display_name`。
+
 ## 现状分析
 
 ### 涉及范围

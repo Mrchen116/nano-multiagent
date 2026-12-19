@@ -30,6 +30,15 @@ struct ChatInfoView: View {
     @State private var peer: Contact?
     @State private var pendingMemberTap: ActorRef?
     private var dirtyTitle: Bool { chat != nil && title != chat?.title }
+    private var syncedStoreTitle: String? {
+        if let listed = store.conversations.first(where: { $0.id == conversationID })?.title {
+            return listed
+        }
+        if store.inspectedConversation?.id == conversationID {
+            return store.inspectedConversation?.title
+        }
+        return nil
+    }
     private var groupHasPrivateAgent: Bool {
         guard let chat, chat.type == "group" else { return false }
         return chat.participants.contains { actor in
@@ -146,7 +155,13 @@ struct ChatInfoView: View {
                 }
             }
         }
-        .sheet(isPresented: $editingName, onDismiss: { title = chat?.title ?? ""; renameError = nil }) {
+        .sheet(isPresented: $editingName, onDismiss: {
+            if let synced = syncedStoreTitle, !synced.isEmpty, chat?.title != synced {
+                chat?.title = synced
+            }
+            title = chat?.title ?? ""
+            renameError = nil
+        }) {
             NavigationStack {
                 CrewdenFormPage {
                     CrewdenSection(L("名称", "Name")) {
@@ -234,6 +249,12 @@ struct ChatInfoView: View {
             }
             .modifier(ChatWorkDestinations(navigation: work, store: store, conversation: chat, openChat: openChat))
             .modifier(ConversationContacts(store: store, conversation: chat, openChat: openChat, card: $card, peer: $peer))
+            .onChange(of: syncedStoreTitle) { _, nextTitle in
+                guard let nextTitle, !nextTitle.isEmpty, var current = chat, current.title != nextTitle else { return }
+                current.title = nextTitle
+                chat = current
+                if !editingName { title = nextTitle }
+            }
             .task { await load() }
             .sheet(isPresented: $addingMembers, onDismiss: { selected = []; memberSearch = ""; memberError = nil }) {
                 NavigationStack {

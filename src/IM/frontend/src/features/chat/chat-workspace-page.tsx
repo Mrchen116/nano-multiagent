@@ -1896,21 +1896,21 @@ export function ChatWorkspacePage() {
   // Auto-scroll is handled inside MessagePane via a ref on the messages container.
 
   const [pendingProjectContextShare, setPendingProjectContextShare] = useState<
-    | { kind: "create"; payload: { agentIds: string[]; userIds: string[]; name: string; visibility: "public" | "private" } }
+    | { kind: "create"; payload: { agentIds: string[]; userIds: string[]; name?: string; visibility: "public" | "private" } }
     | { kind: "add"; conversationId: string; actors: Actor[] }
     | null
   >(null);
 
   const createGroupMutation = useMutation({
-    mutationFn: (payload: { agentIds: string[]; userIds: string[]; name: string; visibility: "public" | "private"; confirmProjectContextShare?: boolean }) =>
+    mutationFn: (payload: { agentIds: string[]; userIds: string[]; name?: string; visibility: "public" | "private"; confirmProjectContextShare?: boolean }) =>
       createConversation({
-        title: payload.name,
+        ...(payload.name ? { title: payload.name } : {}),
         type: "group",
         visibility: payload.visibility,
         confirm_project_context_share: payload.confirmProjectContextShare,
         participants: [
-          ...payload.agentIds.map(id => ({ type: "agent" as const, id })),
           ...payload.userIds.map(id => ({ type: "user" as const, id })),
+          ...payload.agentIds.map(id => ({ type: "agent" as const, id })),
         ],
       }),
     onSuccess: (conv) => {

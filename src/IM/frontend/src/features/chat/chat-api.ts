@@ -371,7 +371,8 @@ export async function createConversation(req: CreateConversationRequest): Promis
     ...req.participants.filter((actor) => !(actor.type === "user" && actor.id === self.id))
   ];
   return readChat(chatRequest('createConversation',{body:{
-    title:req.title, type:req.type, participants,
+    ...(req.title !== undefined ? { title: req.title } : {}),
+    type:req.type, participants,
     ...(req.type === "group" && req.visibility ? { visibility: req.visibility } : {}),
     ...(req.confirm_project_context_share ? { confirm_project_context_share: true } : {}),
   }}), 'createConversation');

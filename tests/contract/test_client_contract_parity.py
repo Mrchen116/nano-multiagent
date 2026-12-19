@@ -201,6 +201,7 @@ def test_shared_golden_vectors_are_symlinked_into_ios_tests() -> None:
     for name in (
         "avatar-test-cases.json",
         "agent-status-vectors.json",
+        "group-title-vectors.json",
         "unread-badge-test-cases.json",
         "timeline-divider-test-cases.json",
     ):

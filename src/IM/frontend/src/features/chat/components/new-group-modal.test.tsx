@@ -1,6 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { formatUnnamedGroupTitle, type UnnamedGroupMemberName } from "@nano/product-contracts/client-parity";
+import groupTitleVectors from "../../../../../shared/group-title-vectors.json";
 
 import { useAuthStore } from "../../auth/auth-store";
 import { testAuthUser } from "../../../test/auth-user";
@@ -24,10 +26,10 @@ describe("NewGroupModal", () => {
     expect(screen.getByLabelText("Visibility")).toHaveValue("private");
     expect(screen.getByLabelText("Visibility")).toBeEnabled();
     await user.click(screen.getByRole("button", { name: /Create group/ }));
-    expect(onCreate).toHaveBeenCalledWith({ agentIds: ["personal"], userIds: [], name: "My assistant", visibility: "private" });
+    expect(onCreate).toHaveBeenCalledWith({ agentIds: ["personal"], userIds: [], visibility: "private" });
     await user.selectOptions(screen.getByLabelText("Visibility"), "public");
     await user.click(screen.getByRole("button", { name: /Create group/ }));
-    expect(onCreate).toHaveBeenLastCalledWith({agentIds:["personal"],userIds:[],name:"My assistant",visibility:"public"});
+    expect(onCreate).toHaveBeenLastCalledWith({ agentIds: ["personal"], userIds: [], visibility: "public" });
   });
   it.each(["en", "zh"])("shows machine identity and translated presence in %s", async (locale) => {
     await act(async () => { await i18n.changeLanguage(locale); });
@@ -66,15 +68,57 @@ describe("NewGroupModal", () => {
     expect(onCreate).toHaveBeenCalledWith({ agentIds: ["agent-a", "agent-b"], userIds: [], visibility: "private", name: "Sprint" });
   });
 
-  it("falls back to a comma-joined participant name when no group name is given", async () => {
+  it("previews dynamic unnamed group titles with creator first, truncates 4+ members with 等, and omits name when blank or whitespace-only", async () => {
     const user = userEvent.setup();
     const onCreate = vi.fn();
-    render(<NewGroupModal agents={AGENTS} onClose={() => {}} onCreate={onCreate} />);
-    await user.click(screen.getByLabelText(/Planner/));
-    await user.click(screen.getByLabelText(/Reviewer/));
-    expect(screen.getByLabelText(/Group name/)).toHaveAttribute("placeholder", "Planner, Reviewer");
+    useAuthStore.getState().setSession({ access_token: "test", user: testAuthUser("u-self", "zhangsan", "张三") });
+    render(
+      <NewGroupModal
+        agents={[
+          { agent_id: "u-b", display_name: "李四", username: "lisi", kind: "human" },
+          { agent_id: "u-c", display_name: "王五", username: "wangwu", kind: "human" },
+          { agent_id: "agent-a", display_name: "规划助手", kind: "agent", status: "online" },
+        ]}
+        onClose={() => {}}
+        onCreate={onCreate}
+      />
+    );
+    const input = screen.getByLabelText(/Group name/);
+    expect(input).toHaveAttribute("placeholder", "Auto-generated from participants");
+    await user.click(screen.getByLabelText("规划助手"));
+    expect(input).toHaveAttribute("placeholder", "张三、规划助手");
+    await user.click(screen.getByLabelText("李四"));
+    // Humans are ordered before agents so preview and submitted participants match.
+    expect(input).toHaveAttribute("placeholder", "张三、李四、规划助手");
+    await user.click(screen.getByLabelText("王五"));
+    expect(input).toHaveAttribute("placeholder", "张三、李四、王五等");
+    await user.type(input, "   ");
     await user.click(screen.getByRole("button", { name: /Create group/ }));
-    expect(onCreate).toHaveBeenCalledWith({ agentIds: ["agent-b", "agent-c"], userIds: [], visibility: "public", name: "Planner, Reviewer" });
+    expect(onCreate).toHaveBeenCalledWith({
+      agentIds: ["agent-a"],
+      userIds: ["u-b", "u-c"],
+      visibility: "public",
+    });
+  });
+
+  it("matches all shared group-title golden vectors via browser-safe client-parity subpath", () => {
+    const cases = groupTitleVectors.cases as Array<{
+      id: string;
+      creator_id: string | null;
+      fallback?: string;
+      members: UnnamedGroupMemberName[];
+      expected: string;
+    }>;
+    expect(cases.length).toBeGreaterThanOrEqual(8);
+    for (const tc of cases) {
+      expect(
+        formatUnnamedGroupTitle(tc.members, {
+          creatorId: tc.creator_id,
+          ...(tc.fallback !== undefined ? { fallback: tc.fallback } : {}),
+        }),
+        tc.id,
+      ).toBe(tc.expected);
+    }
   });
 
   it("invokes onClose when Cancel is clicked", async () => {
@@ -141,7 +185,6 @@ describe("NewGroupModal", () => {
       agentIds: ["team-agent"],
       userIds: ["u-colleague"],
       visibility: "public",
-      name: "Lin Xia, Public Planner"
     });
   });
 
@@ -171,7 +214,6 @@ describe("NewGroupModal", () => {
       agentIds: ["proj-agent"],
       userIds: ["u-colleague"],
       visibility: "private",
-      name: "Lin Xia, Alpha Analyst"
     });
   });
 });

@@ -1,0 +1,99 @@
+{
+  "cases": [
+    {
+      "id": "empty-members-default-fallback",
+      "creator_id": null,
+      "members": [],
+      "expected": "群聊"
+    },
+    {
+      "id": "empty-members-custom-fallback",
+      "creator_id": null,
+      "fallback": "临时群",
+      "members": [],
+      "expected": "临时群"
+    },
+    {
+      "id": "single-member-remaining",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "张三", "username": "zhangsan" }
+      ],
+      "expected": "张三"
+    },
+    {
+      "id": "two-member-group",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "张三", "username": "zhangsan" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "李四", "username": "lisi" }
+      ],
+      "expected": "张三、李四"
+    },
+    {
+      "id": "three-member-group",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "张三", "username": "zhangsan" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "李四", "username": "lisi" },
+        { "id": "u_c", "user_id": "u_c", "display_name": "王五", "username": "wangwu" }
+      ],
+      "expected": "张三、李四、王五"
+    },
+    {
+      "id": "four-member-group-truncates-with-suffix",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "张三", "username": "zhangsan" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "李四", "username": "lisi" },
+        { "id": "u_c", "user_id": "u_c", "display_name": "王五", "username": "wangwu" },
+        { "id": "u_d", "user_id": "u_d", "display_name": "赵六", "username": "zhaoliu" }
+      ],
+      "expected": "张三、李四、王五等"
+    },
+    {
+      "id": "five-member-group-truncates-with-suffix",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "张三", "username": "zhangsan" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "李四", "username": "lisi" },
+        { "id": "u_c", "user_id": "u_c", "display_name": "王五", "username": "wangwu" },
+        { "id": "u_d", "user_id": "u_d", "display_name": "赵六", "username": "zhaoliu" },
+        { "id": "u_e", "user_id": "u_e", "display_name": "钱七", "username": "qianqi" }
+      ],
+      "expected": "张三、李四、王五等"
+    },
+    {
+      "id": "creator-not-first-pinned-to-front",
+      "creator_id": "u_c",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "张三", "username": "zhangsan" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "李四", "username": "lisi" },
+        { "id": "u_c", "user_id": "u_c", "display_name": "王五", "username": "wangwu" },
+        { "id": "u_d", "user_id": "u_d", "display_name": "赵六", "username": "zhaoliu" }
+      ],
+      "expected": "王五、张三、李四等"
+    },
+    {
+      "id": "blank-display-name-falls-back-to-username-then-id",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "   ", "username": "alice_u" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "", "username": "  " },
+        { "id": "agent_x", "user_id": "u_x", "display_name": "  助手X  ", "username": "agent:agent_x" }
+      ],
+      "expected": "alice_u、u_b、助手X"
+    },
+    {
+      "id": "mixed-cjk-english-and-emoji-preserved",
+      "creator_id": "u_a",
+      "members": [
+        { "id": "u_a", "user_id": "u_a", "display_name": "Alice 🚀", "username": "alice" },
+        { "id": "u_b", "user_id": "u_b", "display_name": "林夏", "username": "linxia" },
+        { "id": "agent_p", "user_id": "u_p", "display_name": "Planner", "username": "agent:agent_p" },
+        { "id": "u_d", "user_id": "u_d", "display_name": "Bob", "username": "bob" }
+      ],
+      "expected": "Alice 🚀、林夏、Planner等"
+    }
+  ]
+}

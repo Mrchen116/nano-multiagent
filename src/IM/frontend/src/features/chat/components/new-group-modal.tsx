@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
+import { formatUnnamedGroupTitle } from "@nano/product-contracts/client-parity";
 
 import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
@@ -24,7 +25,7 @@ export interface NewGroupModalProps {
   isBusy?: boolean;
   error?: boolean;
   onClose(): void;
-  onCreate(payload: { agentIds: string[]; userIds: string[]; name: string; visibility: "public" | "private" }): void;
+  onCreate(payload: { agentIds: string[]; userIds: string[]; name?: string; visibility: "public" | "private" }): void;
 }
 
 export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error = false }: NewGroupModalProps) {
@@ -87,13 +88,21 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
   function handleCreate() {
     if (selected.length === 0) return;
     const trimmed = name.trim();
-    onCreate({ visibility: effectiveVisibility, agentIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind !== "human").map(a => a.agent_id), userIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind === "human").map(a => a.agent_id), name: trimmed || selectedNames });
+    onCreate({
+      visibility: effectiveVisibility,
+      agentIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind !== "human").map(a => a.agent_id),
+      userIds: orderedAgents.filter(a => selected.includes(a.agent_id) && a.kind === "human").map(a => a.agent_id),
+      ...(trimmed ? { name: trimmed } : {}),
+    });
   }
 
-  const selectedNames = orderedAgents
-    .filter((a) => selected.includes(a.agent_id))
-    .map((a) => a.display_name)
-    .join(", ");
+  const selectedMembers = orderedAgents.filter((a) => selected.includes(a.agent_id));
+  const previewGroupName = selectedMembers.length > 0
+    ? formatUnnamedGroupTitle([
+        ...(user?.display_name?.trim() ? [user.display_name] : []),
+        ...selectedMembers.map((a) => a.display_name),
+      ])
+    : "";
 
   function renderCandidateRow(a: AgentRow) {
     const on = selected.includes(a.agent_id);
@@ -253,7 +262,7 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder={selectedNames || t("chat.newGroup.groupNamePlaceholder")}
+          placeholder={previewGroupName || t("chat.newGroup.groupNamePlaceholder")}
           className="chat-modal-name-input"
         />
       </div>

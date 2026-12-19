@@ -24,6 +24,7 @@ export interface ConfigurationDependencies {
   deliverLifecycle(agentId: string): void;
   observeCommitted?(agentId:string, created:boolean,at:string):void;
   captureContacts?(agentId: string): () => void;
+  captureDynamicGroupTitles?(agentId: string): () => void;
   queueTaskNotice?(message:ChatMessage): void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
 }
@@ -636,6 +637,7 @@ export class ConfigOperations {
           const currentProfile = live ? readAgentProfile(this.dependencies.db, op.agent_id, op.owner_id) : undefined;
           if (live && currentProfile) {
             const publishContacts = this.dependencies.captureContacts?.(op.agent_id);
+            const publishDynamicTitles = this.dependencies.captureDynamicGroupTitles?.(op.agent_id);
             const converged = convergeAgentProfileFromNode(this.dependencies.db, currentProfile, live as Record<string, unknown>, {
               queueTaskNotice: this.dependencies.queueTaskNotice,
             });
@@ -644,6 +646,7 @@ export class ConfigOperations {
               if (converged.scopeEffects) {
                 this.dependencies.publishScopeTransition?.(op.agent_id, op.operation_id, converged.scopeEffects);
               }
+              publishDynamicTitles?.();
             }
           }
         } catch {
@@ -801,6 +804,7 @@ export class ConfigOperations {
       }
     }
     const publishContacts = this.dependencies.captureContacts?.(op.agent_id);
+    const publishDynamicTitles = this.dependencies.captureDynamicGroupTitles?.(op.agent_id);
     let scopeEffects: ScopeTransitionEffects | undefined;
     transaction(db, () => {
       if(op.operation_kind==='restore') {
@@ -873,6 +877,7 @@ export class ConfigOperations {
     });
     publishContacts?.();
     if (scopeEffects) this.dependencies.publishScopeTransition?.(op.agent_id, op.operation_id, scopeEffects);
+    publishDynamicTitles?.();
     this.dependencies.deliverLifecycle(op.agent_id);
     this.dependencies.observeCommitted?.(op.agent_id, op.operation_kind === "create",op.created_at);
     return profileResponse(readAgentProfile(db, op.agent_id)!);
