@@ -61,6 +61,7 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/channels",
         "@nano/product-contracts/im-chat-http",
+        "@nano/product-contracts/work-payload-bounds",
     },
     "packages/cli-runtime": {
         "@nano/product-contracts",
@@ -129,6 +130,7 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/node-update",
         "@nano/product-contracts/default-emojis",
+        "@nano/product-contracts/trajectory-wire",
     },
     "apps/desktop": {
         "@nano/product-contracts",
@@ -166,6 +168,7 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/product-contracts",
         "@nano/product-contracts/capabilities",
+        "@nano/product-contracts/work-payload-bounds",
     },
     "apps/node": {
         "@nano/product-contracts/im-chat-http",
@@ -177,6 +180,7 @@ ALLOWED = {
         "@nano/product-contracts/im-media-http",
         "@nano/product-contracts/im-settings-http",
         "@nano/product-contracts/im-trajectory-http",
+        "@nano/product-contracts/im-work-http",
         "@nano/product-contracts/desktop-http",
         "@nano/product-contracts/desktop-local-wire",
         "@nano/channels/channel-credentials",

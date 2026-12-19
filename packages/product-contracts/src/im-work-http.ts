@@ -10,9 +10,11 @@ import type { WorkUsage } from './work-events.js';
 const str = z.string(), num = z.number(), flag = z.boolean(), text = str.nullish();
 const payload = z.custom<Record<string,unknown>>(workObject);
 const link = z.object({kind:z.enum(['child','related']),session_id:str,title:str.optional(),turn_id:str.optional()});
+const detailSource = z.enum(['node','im_skeleton']);
 const item = z.looseObject({
   item_id:str, seq:num, kind:str, payload, revision:num.optional(), observed_at:text,
   execution_links:z.array(link).optional(), execution_links_pending:flag.optional(), detail_deferred:z.literal(true).optional(),
+  offline_detail_omitted:z.literal(true).optional(), detail_source:detailSource.optional(),
 });
 const usage = z.looseObject({
   context_used:num.optional(),context_window:num.optional(),output:num.optional(),total:num.optional(),total_tokens:num.optional(),
@@ -30,12 +32,13 @@ const session = z.looseObject({
   session_id:str,scope:str,...worker,retired:flag.optional(),title:text,status:text,description:text,parent_session_id:text,parent_tool_call_id:text,
   child_agent_id:text,trigger:text,job_id:text,
 });
-const items = z.looseObject({items:z.array(item),next_cursor:str.nullable(),revision:num.optional()});
+const items = z.looseObject({items:z.array(item),next_cursor:str.nullable(),revision:num.optional(),detail_source:detailSource.optional()});
 const turns = z.looseObject({
   progress:workProgress.optional(),
   turns:z.array(turn),next_cursor:str.nullable(),next_turn_id:text,next_turn_seq:num.nullish(),control_items:z.array(item).optional(),
+  detail_source:detailSource.optional(),
 });
-const focus = z.looseObject({turn,newer_turn_id:str.nullable(),older_turn_id:text});
+const focus = z.looseObject({turn,newer_turn_id:str.nullable(),older_turn_id:text,detail_source:detailSource.optional()});
 const sync = z.enum(['current','catching_up','unknown']);
 const view = turns.extend({
   root_agent_id:str,main_session_id:str.nullable(),main_runtime:workerRuntimeSchema.optional(),main_runtime_display_name:text,native_trajectory_supported:flag.optional(),
@@ -78,6 +81,9 @@ export const workHttp = {
   stop: imJsonOperation(`${root}/stop`,'POST',
     z.object({status:z.enum(['stopped','stale','ended','pending']),paused:z.int().nonnegative().optional()}),
     z.strictObject({operation_id:str.trim().min(1).max(128),target:workStopTarget})),
+  cancel: imJsonOperation(`${root}/cancel`,'POST',
+    z.object({status:z.enum(['stopped','idle','stale','pending']),paused:z.int().nonnegative().optional()}),
+    z.strictObject({operation_id:str.trim().min(1).max(128),session_id:str.trim().min(1).optional(),turn_id:str.trim().min(1).optional()})),
   permission: imJsonOperation(`${root}/permissions/:request_id`,'POST',z.object({ok:z.literal(true),request_id:str}),z.object({decision:str,reason:str.optional()})),
 };
 export type WorkExecutionLink = z.output<typeof link>;

@@ -529,16 +529,16 @@ struct AgentWorkTurnView: View {
             Divider()
         }
         .foregroundStyle(NanoTheme.ink)
-        .alert(L("停止本轮工作？", "Stop this turn?"), isPresented: Binding(
+        .alert(L("停止当前工作？", "Stop current work?"), isPresented: Binding(
             get: { stopTarget != nil }, set: { if !$0 { stopTarget = nil } }
         ), presenting: stopTarget) { target in
-            Button(L("继续等待", "Keep waiting"), role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button(L("继续运行", "Keep running"), role: .cancel) {}.keyboardShortcut(.defaultAction)
             Button(L("确认停止", "Confirm stop"), role: .destructive) {
                 Task { await stop(target) }
             }
         } message: { _ in
-            Text(L("本轮正在处理的工作将中断。该助手在各个可写聊天中负责的进行中和等待中任务也会暂缓，包括本轮未处理的任务。已完成的操作不会撤销。",
-                   "This interrupts the current turn. All in-progress and waiting tasks assigned to this assistant across writable chats will be paused, including tasks untouched this turn. Completed actions will remain in effect."))
+            Text(L("将立即中断该助手正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。",
+                   "This will interrupt what this assistant is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone."))
         }
         .task { if separate && !didLoad { await loadMore() } }
         .task(id: previewLatest ? delivery : nil) {
@@ -554,6 +554,15 @@ struct AgentWorkTurnView: View {
         }
         .onChange(of: headUpdate) { _, _ in
             if separate && (active || wasActive || moreChanges) { Task { await refreshItems() } }
+        }
+        .onChange(of: online) { wasOnline, isOnline in
+            // Re-fetch full authoritative node details when recovering from an offline skeleton view.
+            if !wasOnline && isOnline && separate && didLoad && extra.values.contains(where: { $0.offline_detail_omitted == true || $0.detail_source == "im_skeleton" }) {
+                didLoad = false
+                extraCursor = nil
+                extra.removeAll()
+                Task { await loadMore() }
+            }
         }
     }
     private func workItem(_ item: AgentWorkItem, previewSource: WorkDelivery?) -> some View {
@@ -734,6 +743,23 @@ struct AgentWorkItemView: View {
         DisclosureGroup(L("原始数据", "Raw data")) {
             JSONDetailView(value: .object(p))
         }.disclosureGroupStyle(WorkInlineDisclosure())
+        omissionHint
+    }
+    @ViewBuilder private var omissionHint: some View {
+        if item.offline_detail_omitted == true {
+            Label(
+                L("节点当前离线，仅展示轻量预览；节点上线后可查看完整内容", "Node is offline. Showing a lightweight preview; full details are available once the node is online."),
+                systemImage: "icloud.slash"
+            )
+            .font(.caption)
+            .foregroundStyle(NanoTheme.muted)
+        }
+        if p["truncated"]?.boolValue == true {
+            let kb = p["original_bytes"]?.doubleValue.map { max(1, Int(($0 / 1024.0).rounded())) }
+            Text(kb.map { L("内容已截断（原大小 \($0) KB）", "Content truncated (original \($0) KB)") } ?? L("内容已截断", "Content truncated"))
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+        }
     }
     @ViewBuilder private func relatedExecution(_ id: String) -> some View {
         if !id.isEmpty {
@@ -792,17 +818,32 @@ struct AgentWorkItemView: View {
             if item.kind == "permission" {
                 AgentWorkPermissionView(payload: p)
             } else if ["message", "message_delta", "text_delta", "assistant_message", "thinking", "thinking_delta", "reasoning"].contains(item.kind) {
-                if !text("reasoning_content").isEmpty { DisclosureGroup(L("思考", "Reasoning")) { Text(text("reasoning_content")).textSelection(.enabled) } }
+                let isThinkingOnly = ["thinking", "thinking_delta", "reasoning"].contains(item.kind)
+                if !text("reasoning_content").isEmpty {
+                    DisclosureGroup(L("思考", "Reasoning")) {
+                        Text(text("reasoning_content")).textSelection(.enabled)
+                        if isThinkingOnly { omissionHint }
+                    }
+                }
                 let body = [text("text"), text("content"), text("delta")].first { !$0.isEmpty } ?? ""
                 if !body.isEmpty {
-                    if ["thinking", "thinking_delta", "reasoning"].contains(item.kind) { DisclosureGroup(L("思考", "Reasoning")) { Text(body).textSelection(.enabled) } }
-                    else {
+                    if isThinkingOnly {
+                        DisclosureGroup(L("思考", "Reasoning")) {
+                            Text(body).textSelection(.enabled)
+                            omissionHint
+                        }
+                    } else {
                         VStack(alignment: .leading, spacing: 4) {
                             if text("role") == "assistant" { Text(L("助手记录", "Assistant note")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted) }
                             MarkdownView(text: body, client: client)
+                            omissionHint
                         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10))
                     }
+                } else if isThinkingOnly && text("reasoning_content").isEmpty {
+                    DisclosureGroup(L("思考", "Reasoning")) { omissionHint }
+                } else if !isThinkingOnly {
+                    omissionHint
                 }
                 relatedExecution(text("source_session_id"))
                 backgroundReturns

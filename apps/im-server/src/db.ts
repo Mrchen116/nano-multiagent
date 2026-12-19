@@ -39,6 +39,10 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
   if (tables.has("pa_source_events")) {
     addColumn("pa_source_events", "dedupe_key", "TEXT");
   }
+  if (tables.has("agent_work_events")) {
+    addColumn("agent_work_events", "canonical_seq", "INTEGER");
+    addColumn("agent_work_events", "identity_sha256", "TEXT");
+  }
   db.exec("DROP TRIGGER IF EXISTS personal_observation_event; DROP TRIGGER IF EXISTS personal_membership_revoked; DROP VIEW IF EXISTS owner_direct_agent_messages");
   db.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
 

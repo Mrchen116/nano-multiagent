@@ -172,6 +172,8 @@ export interface WorkJournalEvent extends WorkIdentity {
   seq: number;
   type: string;
   payload: WorkCommonFields & Record<string, unknown>;
+  content_sha256?: string;
+  skeleton?: boolean;
 }
 /** Older senders may omit optional display data; the decoder validates present fields. */
 type ReceivedWorkPayload<K extends WorkEventType> = K extends 'worker_state' | 'session_registered' | 'session_linked'

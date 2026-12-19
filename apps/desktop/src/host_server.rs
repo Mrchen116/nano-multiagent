@@ -82,6 +82,16 @@ struct LocalTrajectoryTicket {
 }
 
 #[derive(Clone)]
+pub(crate) struct LocalWorkTicket {
+    storage_key: String,
+    epoch: u64,
+    agent_id: String,
+    owner_id: String,
+    bridge_endpoint: String,
+    expires_at: Instant,
+}
+
+#[derive(Clone)]
 pub(crate) struct LocalWorkspaceHtmlTicket {
     storage_key: String,
     epoch: u64,
@@ -153,6 +163,7 @@ pub struct HostSharedState {
     downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
+    pub(crate) work_tickets: Mutex<HashMap<String, LocalWorkTicket>>,
     pub(crate) workspace_html_tickets: Mutex<HashMap<String, LocalWorkspaceHtmlTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
     pub session_epoch_tx: watch::Sender<u64>,
@@ -705,6 +716,7 @@ pub async fn start_host_server_full(
         downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
         trajectory_tickets: Mutex::new(HashMap::new()),
+        work_tickets: Mutex::new(HashMap::new()),
         workspace_html_tickets: Mutex::new(HashMap::new()),
         session_tx,
         session_epoch_tx,
@@ -1407,6 +1419,7 @@ pub fn apply_server_switch(
     *config = next_cfg.clone();
     state.auth_cache.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
+    state.work_tickets.lock().unwrap().clear();
     state.workspace_html_tickets.lock().unwrap().clear();
     let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
 
@@ -1909,6 +1922,7 @@ async fn handle_put_server(
             };
             state.auth_cache.lock().unwrap().clear();
             state.trajectory_tickets.lock().unwrap().clear();
+            state.work_tickets.lock().unwrap().clear();
             state.workspace_html_tickets.lock().unwrap().clear();
             let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
             let missing_session = !state
@@ -1984,6 +1998,7 @@ async fn handle_put_server(
         };
         state.auth_cache.lock().unwrap().clear();
         state.trajectory_tickets.lock().unwrap().clear();
+        state.work_tickets.lock().unwrap().clear();
         state.workspace_html_tickets.lock().unwrap().clear();
         let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
         let daemon_session = state
@@ -4385,6 +4400,241 @@ async fn forward_local_trajectory(
     let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::Close, json!({"observerId":observer_id})).await;
 }
 
+#[derive(Deserialize)]
+struct WorkPrepareBody {
+    agent_id: String,
+}
+
+async fn check_local_work_bridge(
+    endpoint: &str,
+    agent_id: &str,
+    owner_id: &str,
+) -> Option<Value> {
+    let timeout_dur = Duration::from_millis(600);
+    let Ok(Ok((reader, mut writer))) =
+        tokio::time::timeout(timeout_dur, connect_local_bridge_ipc(endpoint)).await
+    else {
+        return None;
+    };
+    write_local_bridge(
+        &mut writer,
+        LocalBridgeMethod::WorkCheck,
+        json!({ "id": "work-check", "agentId": agent_id, "ownerId": owner_id }),
+    )
+    .await
+    .ok()?;
+    let mut lines = BufReader::new(reader).lines();
+    let line = tokio::time::timeout(timeout_dur, lines.next_line())
+        .await
+        .ok()?
+        .ok()??;
+    let parsed: Value = serde_json::from_str(&line).ok()?;
+    if parsed["id"] == "work-check" && LocalBridgeReply::WorkCheck.valid(&parsed) {
+        Some(parsed["result"].clone())
+    } else {
+        None
+    }
+}
+
+async fn handle_local_work_prepare(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<WorkPrepareBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    if body.agent_id.trim().is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "Missing agent_id");
+    }
+    let (storage_key, im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        (cfg.storage_key(), cfg.runtime_im_origin(), cfg.context_epoch)
+    };
+    let (_access_token, caller) = match authenticate_caller(&state, &headers).await {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if lan::check(&storage_key, &im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch
+    {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "当前团队连接不可用");
+    }
+
+    let Ok(config_path) = state.paths.connection_config_path(&storage_key) else {
+        return Json(json!({ "mode": "remote" })).into_response();
+    };
+    if !config_path.is_file() {
+        return Json(json!({ "mode": "remote" })).into_response();
+    }
+    let endpoint = local_node_bridge_endpoint(&config_path);
+    let Some(check) = check_local_work_bridge(&endpoint, &body.agent_id, &caller.owner_id).await else {
+        return Json(json!({ "mode": "remote" })).into_response();
+    };
+    let available = check["available"].as_bool().unwrap_or(false);
+    let node_id = check["node_id"].as_str().unwrap_or("").to_string();
+    if !available || node_id.is_empty() {
+        return Json(json!({ "mode": "remote" })).into_response();
+    }
+
+    let ticket = random_hex_token(24);
+    {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != epoch {
+            return json_error(StatusCode::CONFLICT, "团队连接已变更");
+        }
+        let mut tickets = state.work_tickets.lock().unwrap();
+        tickets.retain(|_, v| v.expires_at > Instant::now());
+        tickets.insert(
+            ticket.clone(),
+            LocalWorkTicket {
+                storage_key,
+                epoch,
+                agent_id: body.agent_id,
+                owner_id: caller.owner_id,
+                bridge_endpoint: endpoint,
+                expires_at: Instant::now() + Duration::from_secs(20),
+            },
+        );
+    }
+    Json(json!({ "mode": "local", "ticket": ticket, "node_id": node_id })).into_response()
+}
+
+async fn handle_local_work_ws(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::WorkSocketQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let ticket_entry = {
+        let mut guard = state.work_tickets.lock().unwrap();
+        guard.remove(&query.ticket)
+    };
+    let Some(entry) = ticket_entry else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or expired local work ticket");
+    };
+    if entry.expires_at <= Instant::now() || entry.agent_id != query.agent_id {
+        return json_error(StatusCode::UNAUTHORIZED, "Local work ticket mismatch");
+    }
+
+    let epoch_rx = {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != entry.epoch || cfg.storage_key() != entry.storage_key {
+            return json_error(StatusCode::CONFLICT, "团队连接已变更");
+        }
+        state.session_epoch_tx.subscribe()
+    };
+    ws.on_upgrade(move |socket| run_local_work_ws_bridge(socket, entry, epoch_rx))
+}
+
+async fn run_local_work_ws_bridge(
+    mut ws_socket: WebSocket,
+    ticket: LocalWorkTicket,
+    mut epoch_rx: watch::Receiver<u64>,
+) {
+    tokio::select! {
+        biased;
+        _ = epoch_rx.changed() => {},
+        _ = forward_local_work(&mut ws_socket, ticket) => {}
+    }
+}
+
+async fn forward_local_work(ws_socket: &mut WebSocket, ticket: LocalWorkTicket) {
+    let Ok((ipc_read, mut ipc_write)) = connect_local_bridge_ipc(&ticket.bridge_endpoint).await else {
+        let _ = ws_socket
+            .send(AxumWsMessage::Text(
+                json!({ "type": "work_error", "observerId": "", "code": "bridge_unavailable", "message": "无法连接本机节点 IPC 通道" }).to_string(),
+            ))
+            .await;
+        let _ = ws_socket.close().await;
+        return;
+    };
+
+    let observer_id = format!("desktop-work-{}", random_hex_token(10));
+    let prepare = json!({
+        "id": "work-prep",
+        "observerId": observer_id,
+        "agentId": ticket.agent_id,
+        "ownerId": ticket.owner_id,
+    });
+    if write_local_bridge(&mut ipc_write, LocalBridgeMethod::WorkPrepare, prepare).await.is_err() {
+        let _ = ws_socket.close().await;
+        return;
+    }
+
+    let mut ipc_lines = BufReader::new(ipc_read).lines();
+
+    loop {
+        tokio::select! {
+            ipc_line = ipc_lines.next_line() => {
+                match ipc_line {
+                    Ok(Some(line)) => {
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let Ok(parsed) = serde_json::from_str::<Value>(&line) else { break; };
+                        if !generated_desktop_local::valid_local_bridge_reply(&parsed) { break; }
+                        if parsed["ok"].as_bool() == Some(false) && parsed["id"].as_str() == Some("work-prep") {
+                            let code = parsed["code"].as_str().unwrap_or("work_unavailable");
+                            let msg = parsed["message"].as_str().unwrap_or("该助手工作记录不可访问");
+                            let _ = ws_socket
+                                .send(AxumWsMessage::Text(
+                                    json!({ "type": "work_error", "observerId": observer_id, "code": code, "message": msg }).to_string(),
+                                ))
+                                .await;
+                            break;
+                        }
+                        if ws_socket.send(AxumWsMessage::Text(line)).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            ws_msg = ws_socket.recv() => {
+                match ws_msg {
+                    Some(Ok(AxumWsMessage::Text(text))) => {
+                        let Ok(req_val) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let Some(req_id) = req_val["requestId"].as_str().filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        let Some(action) = req_val["action"].as_str().filter(|a| matches!(*a, "turns" | "item")) else {
+                            let _ = ws_socket
+                                .send(AxumWsMessage::Text(
+                                    json!({ "type": "work_error", "observerId": observer_id, "requestId": req_id, "code": "read_only", "message": "只允许读取工作记录" }).to_string(),
+                                ))
+                                .await;
+                            continue;
+                        };
+                        let mut rpc = json!({
+                            "observerId": observer_id,
+                            "requestId": req_id,
+                            "action": action,
+                        });
+                        if let Some(v) = req_val["sessionId"].as_str() { rpc["sessionId"] = json!(v); }
+                        if let Some(v) = req_val["turnId"].as_str() { rpc["turnId"] = json!(v); }
+                        if let Some(v) = req_val["itemId"].as_str() { rpc["itemId"] = json!(v); }
+                        if let Some(v) = req_val["beforeTurn"].as_str() { rpc["beforeTurn"] = json!(v); }
+                        if let Some(v) = req_val["limit"].as_i64() { rpc["limit"] = json!(v); }
+                        if write_local_bridge(&mut ipc_write, LocalBridgeMethod::WorkRequest, rpc).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(AxumWsMessage::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let _ = write_local_bridge(&mut ipc_write, LocalBridgeMethod::WorkClose, json!({ "observerId": observer_id })).await;
+}
+
 async fn authorize_chat_attachment(
     state: &HostSharedState,
     ticket: &LocalTrajectoryTicket,
@@ -4481,6 +4731,7 @@ pub(crate) fn persist_auth_session_from_im(
     *sessions = updated;
     if user["membership_status"] != "active" { state.usage.invalidate(storage_key); }
     if replaces_active {
+        state.work_tickets.lock().unwrap().clear();
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
     }
@@ -4536,6 +4787,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
     }
     state.auth_cache.lock().unwrap().clear();
     state.trajectory_tickets.lock().unwrap().clear();
+    state.work_tickets.lock().unwrap().clear();
     state.workspace_html_tickets.lock().unwrap().clear();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
@@ -9718,5 +9970,205 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(stale_epoch.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_work_prepare_and_ws_enforce_read_only_and_remote_fallback() {
+        use axum::{routing::get, Json, Router};
+        use futures_util::{SinkExt, StreamExt};
+        use tempfile::tempdir;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as TungMessage};
+
+        let mock_im = Router::new().route(
+            "/im/v1/auth/me",
+            get(|| async {
+                Json(json!({
+                    "id": "u-work-1",
+                    "username": "alice",
+                    "display_name": "Alice",
+                    "owner_id": "owner-work-1",
+                    "locale": "zh-CN",
+                    "default_entry_node_id": null,
+                    "owned_node_ids": [],
+                    "created_at": "2026-12-10T00:00:00Z",
+                    "membership_status": "active",
+                    "team_role": "owner",
+                    "is_company_admin": true
+                }))
+            }),
+        );
+        let im_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let im_origin = format!("http://127.0.0.1:{}", im_listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let _ = axum::serve(im_listener, mock_im).await;
+        });
+
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server(paths.clone(), Some(&im_origin), None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let client = reqwest::Client::new();
+        let cap_cookie = format!("{CAP_COOKIE_NAME}={}", host.state.cap_token);
+
+        // 1. Without a local connection config, prepare falls back cleanly to remote mode.
+        let remote_res: Value = desktop_http::WORK_PREPARE
+            .request(&client, &host_origin, &json!({ "agent_id": "pa-1" }))
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("tok-work")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(remote_res, json!({ "mode": "remote" }));
+
+        // 2. Stand up a mock local-node Unix bridge for this workspace.
+        let storage_key = host.state.host_config.read().unwrap().storage_key();
+        let conn_dir = paths.connection_dir(&storage_key).unwrap();
+        fs::create_dir_all(&conn_dir).unwrap();
+        let config_path = paths.connection_config_path(&storage_key).unwrap();
+        fs::write(&config_path, "node_id: node-local-1\n").unwrap();
+        let endpoint = local_node_bridge_endpoint(&config_path);
+        let _ = fs::remove_file(&endpoint);
+        let ipc_listener = UnixListener::bind(&endpoint).unwrap();
+        let _ipc_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = ipc_listener.accept().await {
+                tokio::spawn(async move {
+                    let (rd, mut wr) = stream.into_split();
+                    let mut lines = BufReader::new(rd).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let Ok(req) = serde_json::from_str::<Value>(&line) else {
+                            continue;
+                        };
+                        let method = req["method"].as_str().unwrap_or("");
+                        if method == "local.work.check" {
+                            let id = req["id"].as_str().unwrap_or("");
+                            let available = req["agentId"].as_str() == Some("pa-1")
+                                && req["ownerId"].as_str() == Some("owner-work-1");
+                            let reply = json!({
+                                "id": id,
+                                "type": "work_check",
+                                "ok": true,
+                                "result": {
+                                    "available": available,
+                                    "node_id": "node-local-1",
+                                    "main_session_id": "main-1"
+                                }
+                            });
+                            let _ = wr.write_all(format!("{reply}\n").as_bytes()).await;
+                        } else if method == "local.work.prepare" {
+                            let observer_id = req["observerId"].as_str().unwrap_or("");
+                            let ready = json!({
+                                "type": "work_ready",
+                                "observerId": observer_id,
+                                "snapshot": {
+                                    "agent_id": "pa-1",
+                                    "main_session_id": "main-1",
+                                    "sessions": [],
+                                    "turns": [],
+                                    "has_more_turns": false
+                                }
+                            });
+                            let _ = wr.write_all(format!("{ready}\n").as_bytes()).await;
+                            let live = json!({
+                                "type": "work_event",
+                                "observerId": observer_id,
+                                "event": { "kind": "stream", "session_id": "main-1", "phase": "start" }
+                            });
+                            let _ = wr.write_all(format!("{live}\n").as_bytes()).await;
+                        } else if method == "local.work.request" {
+                            let observer_id = req["observerId"].as_str().unwrap_or("");
+                            let request_id = req["requestId"].as_str().unwrap_or("");
+                            let reply = json!({
+                                "type": "work_result",
+                                "observerId": observer_id,
+                                "requestId": request_id,
+                                "value": { "item_id": "tool:c1", "kind": "tool", "payload": { "tool_name": "bash" } }
+                            });
+                            let _ = wr.write_all(format!("{reply}\n").as_bytes()).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        // 3. Unknown/remote agent returns remote fallback; owned local agent returns local + ticket.
+        let remote_agent: Value = desktop_http::WORK_PREPARE
+            .request(&client, &host_origin, &json!({ "agent_id": "other-agent" }))
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("tok-work")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(remote_agent, json!({ "mode": "remote" }));
+
+        let local_res: Value = desktop_http::WORK_PREPARE
+            .request(&client, &host_origin, &json!({ "agent_id": "pa-1" }))
+            .header("Cookie", &cap_cookie)
+            .bearer_auth("tok-work")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(local_res["mode"], json!("local"));
+        assert_eq!(local_res["node_id"], json!("node-local-1"));
+        let ticket = local_res["ticket"].as_str().unwrap().to_string();
+        assert!(!ticket.is_empty());
+
+        // 4. Open WS with ticket, receive work_ready + work_event, allow read item, reject write action.
+        let ws_url = format!(
+            "ws://127.0.0.1:{}/desktop/ws/work?agent_id=pa-1&ticket={ticket}",
+            host.port
+        );
+        let mut ws_req = ws_url.into_client_request().unwrap();
+        ws_req.headers_mut().insert("Cookie", cap_cookie.parse().unwrap());
+        ws_req.headers_mut().insert("Origin", host_origin.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+        let first = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let first_json: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first_json["type"], json!("work_ready"));
+
+        let second = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let second_json: Value = serde_json::from_str(&second).unwrap();
+        assert_eq!(second_json["type"], json!("work_event"));
+
+        // Non-read-only action is rejected by Desktop host before IPC.
+        ws.send(TungMessage::Text(
+            json!({ "requestId": "req-write", "action": "send", "text": "hello" }).to_string(),
+        ))
+        .await
+        .unwrap();
+        let denied = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let denied_json: Value = serde_json::from_str(&denied).unwrap();
+        assert_eq!(denied_json["type"], json!("work_error"));
+        assert_eq!(denied_json["code"], json!("read_only"));
+
+        // Allowed read-only item action succeeds via IPC.
+        ws.send(TungMessage::Text(
+            json!({ "requestId": "req-item", "action": "item", "sessionId": "main-1", "turnId": "t1", "itemId": "tool:c1" })
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+        let item_msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        let item_json: Value = serde_json::from_str(&item_msg).unwrap();
+        assert_eq!(item_json["type"], json!("work_result"));
+        assert_eq!(item_json["requestId"], json!("req-item"));
     }
 }

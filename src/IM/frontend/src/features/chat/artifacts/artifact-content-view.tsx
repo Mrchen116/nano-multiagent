@@ -733,6 +733,7 @@ export function ArtifactContentView({
         }
 
         // 4. IM protected attachment / media
+        if (src.kind !== "im_attachment") return;
         const privateUrl = protectedResourceUrl(src.href);
         const attachmentParams = parseProtectedAttachmentParams(src.href);
         const kind = classifyArtifactKind(src.fileName, src.contentType);

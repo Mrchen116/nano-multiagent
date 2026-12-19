@@ -568,6 +568,7 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         *cfg = next;
         state.auth_cache.lock().unwrap().clear();
         state.trajectory_tickets.lock().unwrap().clear();
+        state.work_tickets.lock().unwrap().clear();
         state.workspace_html_tickets.lock().unwrap().clear();
         state.session_epoch_tx.send_replace(cfg.context_epoch);
         state.set_notification_session(Some(ActiveDaemonSession {

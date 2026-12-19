@@ -16,10 +16,10 @@ const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const json = (response: ServerResponse, data: unknown) => { response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(data)); };
 const event = (index: number, text = 'small'): WorkDraft => ({ event_id: `event-${index}`, root_agent_id: 'root', session_id: 'session', type: 'recording_degraded', payload: { text } });
 
-async function fixture(handler: (call: Call, response: ServerResponse) => void | Promise<void>, options: { available?: () => boolean } = {}) {
+async function fixture(handler: (call: Call, response: ServerResponse) => void | Promise<void>, options: { available?: () => boolean; edgeRelay?: () => boolean; boundPayloads?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'work-uploader-')), path = join(dir, 'inbox.db');
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const inbox = new InboxStore(path); cleanups.push(() => inbox.close());
+  const inbox = new InboxStore(path, undefined, { boundPayloads: options.boundPayloads ?? false }); cleanups.push(() => inbox.close());
   const calls: Call[] = [], errors: unknown[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -32,7 +32,7 @@ async function fixture(handler: (call: Call, response: ServerResponse) => void |
   cleanups.push(() => new Promise<void>((resolve, reject) => { server.closeAllConnections(); server.close(error => error ? reject(error) : resolve()); }));
   const address = server.address() as { port: number };
   const make = () => new WorkSync({ nodeId: 'node', inbox, url: `http://127.0.0.1:${address.port}`, credentials: () => 'persistent-runtime-secret',
-    available: options.available, onError: error => errors.push(error) });
+    available: options.available, edgeRelay: options.edgeRelay, onError: error => errors.push(error) });
   const sync = make(); cleanups.push(() => sync.stop());
   return { inbox, sync, make, calls, errors, path };
 }

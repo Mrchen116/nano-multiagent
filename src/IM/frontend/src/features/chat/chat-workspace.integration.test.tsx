@@ -662,7 +662,10 @@ describe("ChatWorkspacePage — integration", () => {
       await user.click(avatar);
       const card = await screen.findByRole("dialog", { name: "Planner" });
       expect(await within(card).findByText("Running")).toBeVisible();
-      expect(within(card).getByRole("link", { name: "Work records" })).toHaveAttribute("href", "/settings/agents/a-planner?view=work");
+      expect(within(card).getByRole("button", { name: "Work records" })).toHaveAttribute(
+        "data-testid",
+        "identity-card-open-work-sidebar",
+      );
       expect(avatar).toHaveAttribute("aria-expanded", "true");
       expect(timelineAvatar).toHaveAttribute("aria-expanded", "false");
 

@@ -32,6 +32,7 @@ import { readHttpError } from "../features/auth/http-error";
 export type DesktopHostContextResponse = DesktopReply<'context'>;
 export type DesktopConnectResponse = DesktopReply<'localConnect'>;
 export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
+export type DesktopWorkPrepareResponse = DesktopReply<'workPrepare'>;
 export type {
   DesktopCloneSoloAgentInput,
   DesktopCloneSoloAgentResponse,
@@ -477,3 +478,13 @@ export const desktopLan = {
   verify: (storage_key: string, origin: string) => hostFetchJson(desktopRequest("lanVerify", {storage_key, origin})),
   commit: (storage_key: string, ticket: string) => hostFetchJson(desktopRequest("lanCommit", {storage_key, ticket})),
 };
+
+/** Prepare local-direct Work WebSocket access for an Agent hosted on this machine's bound node. */
+export function prepareDesktopLocalWork(agentId: string): Promise<DesktopWorkPrepareResponse> {
+  return authedDesktopJson(desktopRequest("workPrepare", { agent_id: agentId }));
+}
+
+/** Build the same-origin loopback WebSocket path for a prepared Desktop local-direct Work stream. */
+export function desktopWorkSocketPath(params: { ticket: string; agent_id: string }): string {
+  return desktopQueryPath("workSocket", params);
+}

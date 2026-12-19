@@ -345,6 +345,7 @@ extension IMHTTPRoute {
         .init("/im/v1/agents/:agent_id/work/delegation", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/focus", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/work/stop", ["POST": .json]),
+        .init("/im/v1/agents/:agent_id/work/cancel", ["POST": .json]),
         .init("/im/v1/agents/:agent_id/work/sessions", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/agents/:agent_id/workspace/authorize", ["POST": .json]),
         .init("/im/v1/conversations/:conversation_id/interaction-background/discard", ["POST": .json]),

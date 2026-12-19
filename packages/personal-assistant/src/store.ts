@@ -10,7 +10,19 @@ import { ToolReferences } from './tool-references.js';
 import { AgentLifecycleAuthority } from './agent-lifecycle.js';
 import { ThreadDelegationStore } from './thread-delegations.js';
 
-export type WorkStopClaim = NodeParams<'agent.work.stop'> & {stoppedAt:string;settled?:boolean;paused?:number};
+export type WorkCancelClaim = {
+  kind: 'active_turn';
+  agent_id: string;
+  owner_id: string;
+  lifecycle_revision: number;
+  operation_id: string;
+  node_epoch: number;
+  session_id: string;
+  target: { kind: 'active_turn'; node_epoch: number; session_id: string | null; turn_id: string | null };
+  stoppedAt: string;
+  paused?: number;
+};
+export type WorkStopClaim = (NodeParams<'agent.work.stop'> & { kind?: 'retry'; stoppedAt: string; settled?: boolean; paused?: number }) | WorkCancelClaim;
 interface RecoveryCandidate { binding: SessionBinding; generation: string | null | undefined }
 const receiptIdentity = "coalesce(json_extract(payload,'$.metadata.runtime_input_id'),input_id)";
 const inputReceiptIdentity = "coalesce(json_extract(i.payload,'$.metadata.runtime_input_id'),i.input_id)";
@@ -246,8 +258,9 @@ export class NodeStore {
 
   /** Only a successful synchronous runtime claim can create a recoverable Work stop. */
   saveWorkStop(claim: WorkStopClaim):void {
+    const sessionId = claim.kind === 'active_turn' ? claim.session_id : claim.target.session_id;
     this.db.prepare('INSERT INTO work_stop_claims VALUES(?,?,?) ON CONFLICT(operation_id) DO UPDATE SET claim=excluded.claim')
-      .run(claim.operation_id,claim.target.session_id,JSON.stringify(claim));
+      .run(claim.operation_id,sessionId,JSON.stringify(claim));
   }
   /** Recover only the exact operation, never a cancellation by session alone. */
   workStop(operationId:string):WorkStopClaim|undefined {
@@ -815,6 +828,29 @@ export class NodeStore {
   }
   cursor(sessionId: string): number {
     return (this.db.prepare('SELECT coalesce(max(seq),-1) AS seq FROM runtime_events WHERE session_id=?').get(sessionId) as { seq: number }).seq;
+  }
+
+  /**
+   * Safely prune old runtime_events for global sessions past checkpoint.replayFrom & tail window,
+   * never deleting sessionMaxSeq (preserving cursor()), never touching single_thread sessions,
+   * and skipping sessions with unsourced pendingPublications.
+   */
+  pruneGlobalRuntimeEvents(
+    sessionId: string,
+    checkpointReplayFrom: number,
+    checkpointThroughSeq: number,
+    tail = 200,
+    hasUnsourcedPendingPublications = false,
+  ): number {
+    if (hasUnsourcedPendingPublications) return 0;
+    const binding = this.db.prepare('SELECT conversation_id FROM sessions WHERE session_id=?').get(sessionId) as { conversation_id: string } | undefined;
+    if (!binding || !binding.conversation_id.startsWith('global:')) return 0;
+    const maxSeq = this.cursor(sessionId);
+    if (maxSeq <= 0) return 0;
+    const ceiling = Math.min(checkpointReplayFrom, Math.max(0, checkpointThroughSeq - tail), maxSeq);
+    if (ceiling <= 0) return 0;
+    const res = this.db.prepare('DELETE FROM runtime_events WHERE session_id=? AND seq<?').run(sessionId, ceiling);
+    return Number(res.changes ?? 0);
   }
 
   prepareDelivery(sessionId: string, turn: number): Delivery {

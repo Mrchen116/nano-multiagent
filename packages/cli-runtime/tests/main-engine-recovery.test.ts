@@ -231,7 +231,12 @@ describe.each(engines)('%s main engine', runtime => {
     const events = await f.observe();
     expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['error', 'completed']);
     expect(f.wire().filter(m => m.type === 'user' || ['turn/start', 'session/prompt'].includes(m.method))).toHaveLength(2);
-    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+    const replyTexts = events
+      .filter(e => e.type === 'assistant/message')
+      .flatMap(e => ((e.data as { message?: { content?: Array<{ type: string; text?: string }> } }).message?.content ?? [])
+        .filter(c => c.type === 'text')
+        .map(c => c.text ?? ''));
+    expect(replyTexts.join('\n')).not.toContain('PRIVATE_THOUGHT');
   });
 
   it('requires real reply text, passing the candidate in a disposable session', async () => {
@@ -320,7 +325,18 @@ describe('Global ACP recovery', () => {
     const events = await f.observe();
     expect(events.map(e => e.type)).toContain('tool/result');
     expect(events.at(-1)?.data.reason.kind).toBe('completed');
-    expect(JSON.stringify(events)).not.toContain('PRIVATE_THOUGHT');
+    const replyTexts = events
+      .filter(e => e.type === 'assistant/message')
+      .flatMap(e => ((e.data as { message?: { content?: Array<{ type: string; text?: string }> } }).message?.content ?? [])
+        .filter(c => c.type === 'text')
+        .map(c => c.text ?? ''));
+    expect(replyTexts.join('\n')).not.toContain('PRIVATE_THOUGHT');
+    const reasoningTexts = events
+      .filter(e => e.type === 'assistant/message')
+      .flatMap(e => ((e.data as { message?: { content?: Array<{ type: string; text?: string }> } }).message?.content ?? [])
+        .filter(c => c.type === 'reasoning')
+        .map(c => c.text ?? ''));
+    expect(reasoningTexts.join('\n')).toContain('PRIVATE_THOUGHT');
   });
 
   it('revokes pending approvals and forcibly reaps a CLI ignoring cancel', async () => {

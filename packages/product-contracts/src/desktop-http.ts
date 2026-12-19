@@ -131,6 +131,10 @@ const connect = localAdminCommands.connect.output.extend({ownership: z.literal('
 const trajectory = z.discriminatedUnion('mode', [
   z.object({mode:z.literal('remote')}), z.object({mode:z.literal('local'), ticket:z.string().min(1)}),
 ]);
+const localWorkPrepare = z.discriminatedUnion('mode', [
+  z.object({mode:z.literal('remote')}),
+  z.object({mode:z.literal('local'), ticket:z.string().min(1), node_id:z.string().min(1)}),
+]);
 
 const historyRole = z.enum(['member','visitor','observer']);
 const historyTopic = z.object({root_id:z.string(), preview:z.string(), created_at:z.string()});
@@ -248,6 +252,8 @@ export const desktopHttp = {
   workspaceHtmlPreview: rawRoute('GET', '/desktop/v1/workspace/html-preview', 'none'),
   trajectoryPrepare: jsonRoute('POST', '/desktop/v1/trajectory/prepare', 'json', trajectory),
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
+  workPrepare: jsonRoute('POST', '/desktop/v1/work/prepare', 'json', localWorkPrepare),
+  workSocket: route('GET', '/desktop/ws/work', 'none'),
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
   authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
   authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
@@ -265,6 +271,7 @@ export const desktopQueries = {
   localInspect: {required:[], optional:['log_query']},
   workspaceHtmlPreview: {required:['preview_token'], optional:['bridge_nonce','bridge_parent_origin']},
   trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
+  workSocket: {required:['ticket','agent_id'], optional:[]},
 } as const satisfies Partial<Record<keyof typeof desktopHttp, HttpQueryFields>>;
 
 type QueryOperation = keyof typeof desktopQueries;
@@ -355,6 +362,7 @@ interface Bodies {
   workspaceFileMeta: {agent_id: string; path: string};
   workspaceFileRead: {agent_id: string; path: string; max_bytes?: number};
   trajectoryPrepare: {agent_id: string; session_id: string};
+  workPrepare: {agent_id: string};
   authLogin: LoginInput;
   authRegister: RegisterInput;
   authSetup: SetupInput;

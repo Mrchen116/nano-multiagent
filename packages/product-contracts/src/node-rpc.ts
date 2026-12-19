@@ -287,6 +287,45 @@ export const nodeCommands = {
   'agent.work.stop':command('agent.work.stop.result',agent.extend({
     owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,target:workStopTarget,check_only:z.boolean(),
   }),z.object({status:z.enum(['stopped','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
+  'agent.work.cancel':command('agent.work.cancel.result',agent.extend({
+    owner_id:id,lifecycle_revision:z.int().positive(),operation_id:id,node_epoch:z.int().nonnegative().optional(),session_id:id.optional(),turn_id:id.optional(),check_only:z.boolean().optional(),
+  }),z.object({status:z.enum(['stopped','idle','stale','pending']),paused:z.int().nonnegative().optional()}),{status:'pending'}),
+  'node.work.query':command(
+    'node.work.query.result',
+    z.discriminatedUnion('action',[
+      agent.extend({
+        owner_id:id,action:z.literal('view'),session_id:id.optional(),message_id:id.optional(),
+        before_turn:id.optional(),before_seq:z.int().nonnegative().optional(),
+        timeline:z.enum(['main','combined']).optional(),limit:z.int().min(1).max(100).optional(),
+        view_mode:z.enum(['full','summary']).optional(),catalog:z.enum(['inline','separate']).optional(),
+        im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({
+        owner_id:id,action:z.literal('turns'),session_id:id,before_turn:id.optional(),
+        limit:z.int().min(1).max(100).optional(),view_mode:z.enum(['full','summary']).optional(),
+        catalog:z.enum(['inline','separate']).optional(),im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({owner_id:id,action:z.literal('turn'),session_id:id,turn_id:id,im_seq_offset:z.int().nonnegative().optional()}),
+      agent.extend({
+        owner_id:id,action:z.literal('items'),session_id:id,turn_id:id,
+        after_seq:z.int().nonnegative().optional(),after_revision:z.int().nonnegative().optional(),
+        limit:z.int().min(1).max(200).optional(),view_mode:z.enum(['full','preview']).optional(),
+        im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({owner_id:id,action:z.literal('item'),session_id:id,turn_id:id,item_id:id,im_seq_offset:z.int().nonnegative().optional()}),
+      agent.extend({
+        owner_id:id,action:z.literal('focus'),session_id:id.optional(),turn_id:id.optional(),
+        message_id:id.optional(),timeline:z.enum(['main','combined']).optional(),
+        catalog:z.enum(['inline','separate']).optional(),im_seq_offset:z.int().nonnegative().optional(),
+      }),
+      agent.extend({owner_id:id,action:z.literal('controls'),session_id:id,after_seq:z.int().nonnegative().optional(),limit:z.int().min(1).max(200).optional(),im_seq_offset:z.int().nonnegative().optional()}),
+    ]),
+    z.discriminatedUnion('ok',[
+      z.object({ok:z.literal(true),data:record}),
+      z.object({ok:z.literal(false),error:z.enum(['deleted','not_found','unauthorized','unavailable'])}),
+    ]),
+    {ok:false,error:'unavailable'},
+  ),
   'agent.work.permission':command('agent.work.permission.result',z.object({root_agent_id:id,lifecycle_revision:z.int().optional(),
     session_id:id,decision:id,reason:text}),permission,{ok:false,error:'request_ended'}),
   'agent.deletion.preview':command('agent.deletion.preview.result',agent,z.object({workspace:z.object({path:text,witness:text}).optional()})),

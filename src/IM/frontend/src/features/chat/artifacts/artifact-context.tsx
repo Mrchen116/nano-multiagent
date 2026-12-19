@@ -91,6 +91,7 @@ export interface ArtifactWorkspaceContextValue {
   conversationSupportsAnnotations: boolean;
   pendingJump: PendingArtifactJump | null;
   openArtifact(source: ArtifactSource): void;
+  openAgentWork(source: Omit<Extract<ArtifactSource, { kind: "agent_work" }>, "kind">): void;
   openAttachmentAtAnchor(
     source: Extract<ArtifactSource, { kind: "im_attachment" }>,
     anchor: AttachmentAnnotationAnchor,
@@ -127,6 +128,8 @@ function titleForSource(source: ArtifactSource): string {
       return snippetFileName(source.language, source.title);
     case "local_file":
       return source.fileName || source.file.name || "file";
+    case "agent_work":
+      return source.agentName || source.agentId;
   }
 }
 
@@ -140,6 +143,8 @@ function artifactKindForSource(source: ArtifactSource) {
       return classifyArtifactKind(snippetFileName(source.language, source.title), null, source.language);
     case "local_file":
       return classifyArtifactKind(source.fileName || source.file.name, source.contentType || source.file.type);
+    case "agent_work":
+      return "agent_work" as const;
   }
 }
 
@@ -312,10 +317,22 @@ export function ArtifactWorkspaceProvider({
             mergedSource.kind === "inline_snippet" &&
             existing.source.content === mergedSource.content &&
             existing.source.language === mergedSource.language;
-          const sameNonInline = existing.source.kind === mergedSource.kind && mergedSource.kind !== "inline_snippet" && !needsMetaBackfill;
+          const sameAgentWork =
+            existing.source.kind === "agent_work" &&
+            mergedSource.kind === "agent_work" &&
+            existing.source.agentName === mergedSource.agentName &&
+            existing.source.sessionId === mergedSource.sessionId &&
+            existing.source.waitTurnId === mergedSource.waitTurnId &&
+            existing.source.workHref === mergedSource.workHref &&
+            existing.source.canManage === mergedSource.canManage;
+          const sameNonInline =
+            existing.source.kind === mergedSource.kind &&
+            mergedSource.kind !== "inline_snippet" &&
+            mergedSource.kind !== "agent_work" &&
+            !needsMetaBackfill;
           // Preserve existing tab object identity on dedupe clicks so active viewers do not re-fetch/reset.
           nextTabs =
-            existing.title === title && existing.artifactKind === artifactKind && (sameInline || sameNonInline)
+            existing.title === title && existing.artifactKind === artifactKind && (sameInline || sameAgentWork || sameNonInline)
               ? current.tabs
               : current.tabs.map((tab, idx) =>
                   idx === existingIdx ? { ...tab, title, source: mergedSource, artifactKind } : tab,
@@ -345,6 +362,13 @@ export function ArtifactWorkspaceProvider({
       onPanelOpenRef.current?.();
     },
     [activeConvKey],
+  );
+
+  const openAgentWork = useCallback(
+    (source: Omit<Extract<ArtifactSource, { kind: "agent_work" }>, "kind">) => {
+      openArtifact({ kind: "agent_work", ...source });
+    },
+    [openArtifact],
   );
 
   const openAttachmentAtAnchor = useCallback(
@@ -598,6 +622,7 @@ export function ArtifactWorkspaceProvider({
       conversationSupportsAnnotations,
       pendingJump,
       openArtifact,
+      openAgentWork,
       openAttachmentAtAnchor,
       clearPendingJump,
       openHostThread,
@@ -632,6 +657,7 @@ export function ArtifactWorkspaceProvider({
       conversationSupportsAnnotations,
       pendingJump,
       openArtifact,
+      openAgentWork,
       openAttachmentAtAnchor,
       clearPendingJump,
       openHostThread,

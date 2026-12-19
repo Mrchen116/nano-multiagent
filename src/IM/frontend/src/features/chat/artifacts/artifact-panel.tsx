@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowLeft,
   Files,
   FolderUp,
@@ -13,6 +14,7 @@ import { FileTypeBadge } from "../attachments/attachment-chip";
 import { ArtifactContentView } from "./artifact-content-view";
 import { ArtifactHoverTooltip } from "./artifact-hover-tooltip";
 import { useArtifactWorkspace } from "./artifact-context";
+import { SidebarAgentWorkView } from "./sidebar-agent-work-view";
 import "./artifact-panel.css";
 
 const MIN_CHAT_WIDTH = 360;
@@ -216,7 +218,7 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
                 : activeTab?.title}
             </span>
           </div>
-          {!showingFilesView && inventory.length > 0 ? (
+          {!showingFilesView && activeTab?.source.kind !== "agent_work" && inventory.length > 0 ? (
             <button
               type="button"
               className="artifact-mobile-nav-btn"
@@ -278,9 +280,14 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
                     role="tab"
                     aria-selected={selected}
                     className="artifact-tab-select"
-                    title={tab.title}
+                    title={tab.source.kind === "agent_work" ? `${zh ? "工作记录" : "Work"} · ${tab.title}` : tab.title}
                     onClick={() => selectTab(tab.key)}
                   >
+                    {tab.source.kind === "agent_work" && (
+                      <span className="artifact-tab-work-icon" aria-hidden="true">
+                        <Activity size={11} strokeWidth={2.2} />
+                      </span>
+                    )}
                     <span className="artifact-tab-label">{tab.title}</span>
                   </button>
                   <button
@@ -458,6 +465,13 @@ export function ArtifactPanel({ asDrawer, isMobile = false, availableRowWidth }:
             </ul>
           )}
         </div>
+      ) : activeTab.source.kind === "agent_work" ? (
+        <SidebarAgentWorkView
+          key={activeTab.key}
+          source={activeTab.source}
+          isDrawer={asDrawer}
+          onNavigateFullWork={asDrawer ? closePanel : undefined}
+        />
       ) : (
         <ArtifactContentView
           key={activeTab.key}

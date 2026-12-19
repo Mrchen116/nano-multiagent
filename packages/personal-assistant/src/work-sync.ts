@@ -1,6 +1,7 @@
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash } from 'node:crypto';
 import { workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
+import { skeletonizeWorkEventForSync } from '@nano/product-contracts/work-payload-bounds';
 import type { InboxStore } from './inbox.js';
 
 interface Options {
@@ -11,6 +12,7 @@ interface Options {
   authorize?: () => Promise<AbortSignal>;
   readyAgents?: () => Record<string, WorkReadyCut>;
   available?: () => boolean;
+  edgeRelay?: () => boolean;
   onError: (error: unknown) => void;
 }
 class SyncError extends Error {
@@ -145,16 +147,32 @@ export class WorkSync {
     if (cursor.through_seq > this.options.inbox.throughSeq) this.options.inbox.acknowledge(cursor.through_seq);
   }
 
+  private prepareWireEvent(event: WorkJournalEvent): WorkJournalEvent {
+    if (event.type === workRedactedType) return event;
+    const contentSha = sha(Buffer.from(JSON.stringify(event.payload)));
+    if (this.options.edgeRelay?.()) {
+      return skeletonizeWorkEventForSync(event, contentSha);
+    }
+    return event;
+  }
+
   private async synchronize(): Promise<void> {
     const inbox = this.options.inbox;
     if (!Number.isSafeInteger(inbox.throughSeq) || inbox.throughSeq < 0 || inbox.throughSeq > inbox.journalSeq) throw new SyncError('work_sync_invalid_local_cursor', true);
-    const params = { journal_id: inbox.journalId };
+    let params = { journal_id: inbox.journalId };
     let cursor = await this.request(workSyncHttp.cursor.request({ params }));
+    // If IM was restored behind our 3-day pruned journal_floor, roll over cleanly to a fresh journal_id.
+    if (cursor.through_seq < inbox.journalFloor) {
+      inbox.rolloverJournal();
+      params = { journal_id: inbox.journalId };
+      cursor = await this.request(workSyncHttp.cursor.request({ params }));
+    }
     if (cursor.through_seq > inbox.throughSeq) this.backoff = 1_000;
     this.acknowledge(cursor);
     while (this.started && (this.options.available?.() ?? true) && cursor.through_seq < inbox.journalSeq) {
-      const first = inbox.journal(cursor.through_seq, 1)[0];
-      if (!first || first.seq !== cursor.through_seq + 1) throw new SyncError('work_sync_local_journal_gap', true);
+      const firstRaw = inbox.journal(cursor.through_seq, 1)[0];
+      if (!firstRaw || firstRaw.seq !== cursor.through_seq + 1) throw new SyncError('work_sync_local_journal_gap', true);
+      const first = this.prepareWireEvent(firstRaw);
       if (first.type === workRedactedType && cursor.pending_event?.event_id === first.event_id) {
         // A response issued before the redaction may still advertise the old partial.
         const previous = cursor.through_seq;
@@ -169,9 +187,10 @@ export class WorkSync {
         cursor = await this.uploadEvent(first, cursor);
       } else {
         while (events.length < limits.batchEvents) {
-          const next = inbox.journal(Number(events.at(-1)!.seq), 1)[0];
-          if (!next) break;
-          if (next.seq !== from + events.length) throw new SyncError('work_sync_local_journal_gap', true);
+          const nextRaw = inbox.journal(Number(events.at(-1)!.seq), 1)[0];
+          if (!nextRaw) break;
+          if (nextRaw.seq !== from + events.length) throw new SyncError('work_sync_local_journal_gap', true);
+          const next = this.prepareWireEvent(nextRaw);
           if (Buffer.byteLength(JSON.stringify({ from_seq: from, events: [...events, next] })) > limits.batchTargetBytes) break;
           events.push(next);
         }

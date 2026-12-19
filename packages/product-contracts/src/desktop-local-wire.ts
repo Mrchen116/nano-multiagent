@@ -208,6 +208,14 @@ export const desktopBridgeRequests = {
   attachmentSources:localRequest('local.trajectory.attachment_sources', {observerId, params:z.json()}),
   request:localRequest('local.trajectory.request', {observerId, hostAttachmentAuthorized:bool.optional(), request:viewerRequest}),
   close:localRequest('local.trajectory.close', {observerId}),
+  workCheck:localRequest('local.work.check', {agentId:str.min(1), ownerId:str.min(1)}),
+  workPrepare:localRequest('local.work.prepare', {observerId, agentId:str.min(1), ownerId:str.min(1)}),
+  workRequest:localRequest('local.work.request', {
+    observerId, requestId:str.min(1), action:z.enum(['turns','item']),
+    sessionId:str.optional(), turnId:str.optional(), itemId:str.optional(),
+    beforeTurn:str.optional(), limit:int.optional(),
+  }),
+  workClose:localRequest('local.work.close', {observerId}),
 };
 export const nodeAdminBridgeRequests = {
   workerSnapshot:localRequest('local.workers.snapshot', {ownerId:str}),
@@ -235,6 +243,14 @@ export const desktopBridgeReplies = {
   error:z.object({type:z.literal('error'),observerId,requestId:str,code:str,message:str}),
   transportError:z.object({type:z.literal('bridge_error'),message:str}),
   fragment:viewerFragment,
+  workCheck:z.object({
+    id, type:z.literal('work_check'), ok,
+    result:z.object({available:bool, node_id:str, main_session_id:str.nullable().optional()}),
+  }),
+  workReady:z.object({type:z.literal('work_ready'), observerId, snapshot:z.json()}),
+  workEvent:z.object({type:z.literal('work_event'), observerId, event:z.json()}),
+  workResult:z.object({type:z.literal('work_result'), observerId, requestId:str, value:z.json()}),
+  workError:z.object({type:z.literal('work_error'), observerId, requestId:str.optional(), code:str, message:str}),
 };
 
 export const localBridgeReplies = {
