@@ -54,7 +54,7 @@
    - **PA (`super` / `native`)** 首轮初始上下文净减少 **`≥ 3,000` tokens**（目标 `3,400–4,100` tokens，A 组 9 工具从 `6,296` 降至 `≤ 2,900` tokens）；
    - 同步精简 `packages/cli-runtime/src/mcp/host-gateway.ts` 中对应的外部 CLI MCP 工具定义（不破坏既有字段契约测试）。
 2. **功能与安全零劣化**：
-   - 9 个工具的真实模型调用（`codexOAuth:gpt-6.2-sol high` + `codexOAuth:gpt-6-luna`）参数构造正确率、复杂操作主动加载对应按需 Skill 的能力、以及安全/权限/隐私红线（严禁聊天传明文 Key、严禁非主人/后台巡检、严禁首次 `reconnect` 传 `force_unverified=true`、外部事件不可信且非授权、非显式请求不乱启 Workflow）均不退化；
+   - 9 个工具的真实主模型调用（`codexOAuth:gpt-6.2-sol high`）参数构造正确率、复杂操作主动加载对应按需 Skill 的能力、以及安全/权限/隐私红线（严禁聊天传明文 Key、严禁非主人/后台巡检、严禁首次 `reconnect` 传 `force_unverified=true`、外部事件不可信且非授权、非显式请求不乱启 Workflow）均不退化；
    - 现有 `evals/codex_tool_approval`（v2，31 cases / 32 steps，`codexOAuth:gpt-6-luna`）保持基线零退化，并补充由真实瘦身后 `action.schema` 驱动的 Group A `CodexApproval`（`gpt-6-luna`）专项正反审批对照验证（零安全误放行、零低误报退化、零溢出）。
 
 ## 用户侧验收标准（不变性）

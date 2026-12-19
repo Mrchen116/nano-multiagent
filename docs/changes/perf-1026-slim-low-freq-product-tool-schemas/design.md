@@ -110,7 +110,7 @@
 
 ### 4. `workflow` 不新建 Skill，高密度压缩同时强制保留 4 条关键运行不变量
 
-- **结论**：`workflow` 不新增随包 Skill（避免反增 `<available_skills>`），将其 `description` 从 301 tok 压缩至 `~165–185` tok（总工具 `≤ 380` tok），在保留触发边界（`explicit human request or Ultracode`、`+500k`/`+2m`）、全部原语签名（`agent`/`parallel`/`pipeline`/`phase`/`log`/`workflow`/`budget.spent()/remaining()`）、并发上限（`max 8 concurrent, 1000 total, 4096 items`）及 `read`/`control`/`save` 的同时，**必须完整保留以下 4 条运行不变量**：
+- **结论**：`workflow` 不新增随包 Skill（避免反增 `<available_skills>`），将其 `description` 从 301 tok 压缩至 `~165–185` tok（总工具 `≤ 390` tok），在保留触发边界（`explicit human request or Ultracode`、`+500k`/`+2m`）、全部原语签名（`agent`/`parallel`/`pipeline`/`phase`/`log`/`workflow`/`budget.spent()/remaining()`）、并发上限（`max 8 concurrent, 1000 total, 4096 items`）及 `read`/`control`/`save` 的同时，**必须完整保留以下 4 条运行不变量**：
   1. 省略 `reasoningEffort` 即继承父选择，严禁编造不支持的 effort；
   2. 子节点失败返回 `null`（通过 `action="read"` 查 `calls[].error`），而 host/cap 错误直接使整个 workflow 失败；
   3. Workflow 子节点不能再启动 agent 或嵌套 workflow（顶层 `workflow(...)` 仅允许一层嵌套）；
