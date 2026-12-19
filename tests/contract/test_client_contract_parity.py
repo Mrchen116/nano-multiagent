@@ -344,7 +344,9 @@ def test_journey_gate_checks_each_missing_consumer_before_exemptions(
     assert any(
         "creation/iOS" in e
         for e in missing(
-            ["packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md"]
+            [
+                "packages/personal-assistant/assets/personal-skills/nano-agent-creation/SKILL.md"
+            ]
         )
     )
 
