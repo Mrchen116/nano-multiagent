@@ -54,6 +54,7 @@ export interface CliWorkerOptions {
   runtimeEnv?: Record<string, string | undefined>;
   executableOverride?: string;
   onStreamDelta?: (turnId: string, delta: string) => void;
+  onReasoningDelta?: (turnId: string, delta: string) => void;
   onPermission?: WorkerPermissionHandler;
   onModelsObserved?: (models: WorkerModelOption[], defaultModel: string | null) => void;
   onReport(id: string, message: string): Promise<void>;
@@ -376,6 +377,13 @@ async function codex(options: CliWorkerOptions, executable: string) {
     if (params.turnId && events.active && params.turnId === events.active) {
       if (method === 'item/agentMessage/delta' && typeof params.delta === 'string' && params.delta.length > 0) {
         options.onStreamDelta?.(events.active, params.delta);
+      }
+      if (
+        (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') &&
+        typeof params.delta === 'string' &&
+        params.delta.length > 0
+      ) {
+        options.onReasoningDelta?.(events.active, params.delta);
       }
       if (method === 'item/started' || method === 'item/completed')
         codexItem(events.details, params.item, method === 'item/completed');
@@ -749,12 +757,24 @@ async function claude(options: CliWorkerOptions, executable: string) {
       options.onStreamDelta?.(events.active, message.event.delta.text);
       return;
     }
+    if (
+      message.type === 'stream_event' &&
+      message.event?.type === 'content_block_delta' &&
+      message.event?.delta?.type === 'thinking_delta' &&
+      typeof message.event?.delta?.thinking === 'string' &&
+      message.event.delta.thinking.length > 0
+    ) {
+      options.onReasoningDelta?.(events.active, message.event.delta.thinking);
+      return;
+    }
     if (message.type === 'user' && message.isReplay) consume(message.uuid);
     if (message.type === 'assistant' || message.type === 'user') {
       for (const [i, block] of (Array.isArray(message.message?.content)
         ? message.message.content
         : []
       ).entries()) {
+        if (message.type === 'assistant' && block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim())
+          events.details.message(`${message.uuid ?? message.message.id}:${i}:thinking`, 'assistant', '', block.thinking);
         if (message.type === 'assistant' && block.type === 'text')
           events.details.message(`${message.uuid ?? message.message.id}:${i}`, 'assistant', block.text);
         if (message.type === 'assistant' && block.type === 'tool_use')

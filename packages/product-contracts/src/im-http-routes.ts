@@ -75,6 +75,7 @@ const routes = {
   '/im/v1/agents/:agent_id/work/delegation': read,
   '/im/v1/agents/:agent_id/work/focus': read,
   '/im/v1/agents/:agent_id/work/stop': route({ POST: 'json' }),
+  '/im/v1/agents/:agent_id/work/cancel': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/work/permissions/:request_id': route({ POST: 'json' }),
   '/im/v1/agents/:agent_id/work/sessions': read,
   '/im/v1/agents/:agent_id/work/sessions/:session_id': read,

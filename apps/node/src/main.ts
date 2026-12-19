@@ -29,6 +29,8 @@ import { ModelSetup } from './model-setup.js';
 import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
+import { LocalWorkHub } from './local-work-hub.js';
+import { projectLocalWork } from './local-work-projection.js';
 import { createDaemonModelImporter } from './solo-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
 import { configuredWorkerPath } from './service-path.js';
@@ -638,7 +640,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
             return ids;
           }), lifecycle: states, taskStopFences:[
             ...stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})),
-            ...workStops.map(i=>({sessionId:i.target.session_id,stoppedAt:i.stoppedAt,workOperationId:i.paused===undefined?i.operation_id:undefined})),
+            ...workStops.map(i=>({sessionId:i.kind==='active_turn'?i.session_id:i.target.session_id,stoppedAt:i.stoppedAt,workOperationId:i.paused===undefined?i.operation_id:undefined})),
           ], taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
           workerCatalog,
           registeredDshModels: registeredDshModelDescriptors(config),
@@ -1133,6 +1135,7 @@ const handlers:NodeHandlers = {
   'node.distill.prompt.request':input=>history.distill(input).catch(error=>({error_code:'runtime_unavailable',message:String(error)})),
   'session.fork.request':input=>history.fork(input),
   'agent.work.stop':input=>tasks.stopWork(input).catch(()=>({status:'pending' as const})),
+  'agent.work.cancel':input=>tasks.cancelActiveWork(input).catch(()=>({status:'pending' as const})),
   'agent.work.permission':()=>({ok:false,error:'request_ended'}),
   'agent.deletion.preview':async input=>{
     const workspace = await configuration.deletionWorkspace(input.agent_id,operations.pending().map(row=>row.candidate));
@@ -1462,6 +1465,8 @@ managed.seed((config.channels ?? []).filter(channel => channel.name.startsWith('
 let workAvailable=false;
 const progressPublisher=new ProgressPublisher(()=>workAvailable && relay.ready,
   (agent_id,progress)=>relay.request('node.work.progress',{node_id:config.node.node_id,agent_id,progress}));
+const localWorkHub = new LocalWorkHub();
+inbox.onJournalAppended(event => localWorkHub.publishJournalEvent(event));
 const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,authorize:authorizeLan,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
   readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
     session => store.bindingForSession(session)?.agentId),
@@ -1482,7 +1487,10 @@ paRuntime = assemblePersonalAssistantRuntime({
   downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
   onError: error => reportError(error),
   onWork: () => workSync.signal(),
-  onProgress: (id,state) => progressPublisher.update(id,state),
+  onProgress: (id,state) => {
+    progressPublisher.update(id,state);
+    localWorkHub.publishProgress(id, state ? { ...state, server_ms: Date.now(), quiet: false } : null);
+  },
   authorityEpoch: () => relay.registration?.node_epoch,
   drain: async sessionId => { await Promise.allSettled([...productCalls.values()].filter(c => c.sessionId === sessionId).map(c => c.promise)); },
   eventSources: { eventInbox, managedEventSources },
@@ -1992,6 +2000,16 @@ if (logicalClock) {
   cliDreamingRunner.useClock(readLogicalNow);
 }
 runtime.onNotification((method, value) => {
+  if (method === 'session.stream') {
+    const data = value as { sessionId?: string; frame?: unknown } | undefined;
+    if (data?.sessionId) {
+      const binding = store.bindingForSession(data.sessionId);
+      if (binding?.agentId) {
+        localWorkHub.publishStreamFrame(binding.agentId, data.sessionId, data.frame);
+      }
+    }
+    return;
+  }
   if (method === 'configuration.catalog.changed') {
     const agentId = typeof (value as { agentId?: unknown } | undefined)?.agentId === 'string'
       ? (value as { agentId: string }).agentId
@@ -2038,6 +2056,7 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
     if (!agents.some(agent=>agent.agentId===intent.agent_id && !agent.personal)) throw new Error('Unknown deletable Agent');
   },
   plan: async intent => {
+    localWorkHub.revokeAgent(intent.agent_id, 'deleted');
     const workspace=intent.workspace;
     if (workspace) {
       const current=await configuration.deletionWorkspace(intent.agent_id,operations.pending().map(row=>row.candidate));
@@ -2054,6 +2073,7 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
     return { version: 1, agentId: intent.agent_id, revision: intent.revision, sessionIds: knownSessionIds, entries: [] };
   },
   purge: async (intent,plan) => {
+    localWorkHub.revokeAgent(intent.agent_id, 'deleted');
     // Always purge CLI-side host state & ledgers (never touching external CLI global config dirs).
     if (cliMainRuntime) {
       await cliMainRuntime.request('agent.deletion.purge', {
@@ -2074,6 +2094,7 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
   },
   finalize: async (intent,plan) => {
     const agentId=intent.agent_id;
+    localWorkHub.revokeAgent(agentId, 'deleted');
     cliDegradedAgents.delete(agentId);
     const manifest=inbox.deletionWork(agentId);
     for (let i=0;i<manifest.entries.length;i+=250) {
@@ -2194,6 +2215,74 @@ const localBridge = new LocalNodeBridge({
   },
   upsertAcpWorker: applyNodeAcpWorkerUpsert,
   deleteAcpWorker: applyNodeAcpWorkerDelete,
+  work: {
+    check: (agentId, ownerId) => {
+      if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) {
+        return { available: false, node_id: config.node.node_id, main_session_id: null };
+      }
+      const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
+      if (!agent) {
+        return { available: false, node_id: config.node.node_id, main_session_id: null };
+      }
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      return {
+        available: true,
+        node_id: config.node.node_id,
+        main_session_id: mainBinding?.sessionId ?? null,
+      };
+    },
+    snapshot: (agentId, ownerId) => {
+      if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
+      const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
+      if (!agent) return null;
+      const life = store.lifecycle.snapshot(agentId);
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      const metaEvents = inbox.agentSessionMetaJournal(agentId);
+      const tailEvents = inbox.agentJournal(agentId, { tail: true, limit: 3000 });
+      const projected = projectLocalWork([...metaEvents, ...tailEvents], {
+        rootAgentId: agentId,
+        mainRuntime: agent.mainRuntime ?? 'dsh',
+        fallbackMainSessionId: mainBinding?.sessionId ?? null,
+        progress: localWorkHub.latestProgress(agentId) ?? null,
+        lifecycleDisabled: life?.desired === 'disabled' && life.observed === 'disabled',
+        lifecycleStopping: life?.desired === 'disabled' && life.observed !== 'disabled',
+        health: cliDegradedAgents.has(agentId) ? { state: 'degraded' } : { state: 'healthy' },
+        online: !stopping,
+      });
+      return projected.buildView(25);
+    },
+    turns: (agentId, ownerId, params) => {
+      if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
+      const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
+      if (!agent) return null;
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      const metaEvents = inbox.agentSessionMetaJournal(agentId);
+      const sessionEvents = inbox.sessionJournal(agentId, params.sessionId, { limit: 20_000 });
+      const projected = projectLocalWork([...metaEvents, ...sessionEvents], {
+        rootAgentId: agentId,
+        mainRuntime: agent.mainRuntime ?? 'dsh',
+        fallbackMainSessionId: mainBinding?.sessionId ?? null,
+        online: !stopping,
+      });
+      return projected.buildTurnsPage(params.sessionId, { beforeTurn: params.beforeTurn, limit: params.limit });
+    },
+    item: (agentId, ownerId, params) => {
+      if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) return null;
+      const agent = agents.find(item => item.agentId === agentId && item.mode === 'global');
+      if (!agent) return null;
+      const mainBinding = store.bindings().find(b => b.agentId === agentId && b.conversationId === `global:${agentId}`);
+      const metaEvents = inbox.agentSessionMetaJournal(agentId);
+      const sessionEvents = inbox.sessionJournal(agentId, params.sessionId, { limit: 20_000 });
+      const projected = projectLocalWork([...metaEvents, ...sessionEvents], {
+        rootAgentId: agentId,
+        mainRuntime: agent.mainRuntime ?? 'dsh',
+        fallbackMainSessionId: mainBinding?.sessionId ?? null,
+        online: !stopping,
+      });
+      return projected.getItem(params.sessionId, params.turnId, params.itemId);
+    },
+    subscribe: (observerId, agentId, send) => localWorkHub.subscribe(observerId, agentId, send),
+  },
   holdLanMove: async () => {
     if (!lan || updateHolding || stopping) return;
     const operationId = randomUUID();
@@ -2279,7 +2368,7 @@ async function stop() {
   await finish(() => localBridge.close());
   for (const close of [
     ()=>logicalClock?.close(), ()=>capabilityRequests.cancelAll(), ()=>deletions.close(), ()=>inspector.close(),
-    ()=>progressPublisher.stop(), ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
+    ()=>progressPublisher.stop(), ()=>localWorkHub.close(), ()=>workSync.stop(), ()=>updater.close(), ()=>wechatLogin?.stop(), ()=>modelSetup.stop(), ()=>managed.stop(), ()=>managedEventSources.stop(),
     ()=>paRuntime.stopWatchers(), ()=>heartbeat.stop(), ()=>Promise.resolve(hostScheduler.stop()), ()=>knowledge.stop(), ()=>workflows.stop(),
     ()=>drain, ()=>hostComputer.close(), ()=>hostDynamicMcp.closeAll(), ()=>Promise.resolve(hostCredentialVault.close()), ()=>Promise.resolve(handoffStore.close()), ()=>workerApprovals.stop(),
   ]) await finish(close);

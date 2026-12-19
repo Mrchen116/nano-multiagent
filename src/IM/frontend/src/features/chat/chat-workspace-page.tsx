@@ -1278,6 +1278,8 @@ export function ChatWorkspacePage() {
     if (!isMobile && desktopTasksOpen) {
       updateDesktopTasksOpen(false);
     }
+    setShowGroupSettings(false);
+    setGroupIdentityAnchor(null);
   }, [isMobile, desktopTasksOpen]);
   const visibleLocatorNotice = sourceNotice || (contextMissing || contextPageMissing ? "聊天已打开，但原消息已不可定位"
     : contextEnabled && context.isError ? (contextForbidden ? "无法读取此聊天" : "无法定位原消息，请重试")

@@ -59,10 +59,18 @@ export class WorkerTurnDetails {
     this.emit(item, { turnId: this.turnId, fact });
   }
 
-  message(id: string, role: 'user' | 'assistant' | 'system', text: string) {
-    if (!text) return;
-    this.fact(id, { type: 'message', payload: { message_id: id, role, text } });
-    if (role === 'assistant') this.lastAssistant = text;
+  message(id: string, role: 'user' | 'assistant' | 'system', text: string, reasoningContent?: string) {
+    if (!text && !reasoningContent) return;
+    this.fact(id, {
+      type: 'message',
+      payload: {
+        message_id: id,
+        role,
+        ...(text ? { text } : {}),
+        ...(reasoningContent ? { reasoning_content: reasoningContent } : {}),
+      },
+    });
+    if (role === 'assistant' && text) this.lastAssistant = text;
   }
 
   finalMessage(id: string, text: string) {
@@ -170,6 +178,23 @@ export interface CodexItem {
   path?: string;
   name?: string;
   output?: unknown;
+  summary?: unknown[];
+  content?: unknown[];
+}
+
+function extractCodexReasoning(item: CodexItem): string {
+  const parts: string[] = [];
+  for (const list of [item.summary, item.content]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (typeof entry === 'string' && entry.trim()) parts.push(entry.trim());
+      else if (entry && typeof entry === 'object' && 'text' in entry && typeof (entry as { text?: unknown }).text === 'string') {
+        const text = (entry as { text: string }).text.trim();
+        if (text) parts.push(text);
+      }
+    }
+  }
+  return parts.join('\n').trim();
 }
 
 /** Read v2 item variants. A terminal snapshot may contain items already delivered live. */
@@ -177,6 +202,13 @@ export function codexItem(details: WorkerTurnDetails, item: CodexItem, completed
   const { id, type } = item;
   if (type === 'agentMessage' || type === 'plan') {
     if (completed && item.text) details.message(id, 'assistant', item.text);
+    return;
+  }
+  if (type === 'reasoning') {
+    if (completed) {
+      const reasoning = extractCodexReasoning(item);
+      if (reasoning) details.message(`${id}:reasoning`, 'assistant', '', reasoning);
+    }
     return;
   }
   let name: string, input: unknown, output: unknown;

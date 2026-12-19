@@ -1,0 +1,883 @@
+/* T3 Code–inspired compact two-level folding live Agent Work stream inside the right chat sidebar. */
+
+.saw-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--im-surface);
+  color: var(--im-text);
+}
+
+.saw-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.saw-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--im-border);
+  background: var(--im-surface);
+  flex-shrink: 0;
+}
+
+.saw-header-identity {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.saw-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #22c55e;
+  flex-shrink: 0;
+}
+
+.saw-status-dot.is-working {
+  background: var(--im-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--im-accent) 22%, transparent);
+  animation: saw-pulse 1.6s ease-in-out infinite;
+}
+
+.saw-status-dot.is-warn {
+  background: #d97706;
+}
+
+@keyframes saw-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(0.92);
+  }
+}
+
+.saw-agent-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--im-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saw-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.saw-pill--runtime {
+  background: var(--im-surface-2);
+  color: var(--im-text-muted);
+  border: 1px solid var(--im-border);
+}
+
+.saw-pill--local {
+  background: color-mix(in srgb, #10b981 12%, transparent);
+  color: #047857;
+  border: 1px solid color-mix(in srgb, #10b981 30%, transparent);
+}
+
+.saw-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.saw-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--im-text-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.saw-icon-btn:hover {
+  background: var(--im-surface-2);
+  color: var(--im-text);
+}
+
+.saw-full-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.saw-full-link:hover {
+  background: var(--im-surface-2);
+  border-color: color-mix(in srgb, var(--im-accent) 45%, var(--im-border));
+}
+
+.saw-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--im-surface-2);
+  border-bottom: 1px solid var(--im-border);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.saw-back-btn,
+.saw-back-main-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.saw-back-btn:hover,
+.saw-back-main-btn:hover {
+  background: color-mix(in srgb, var(--im-accent) 8%, var(--im-surface));
+}
+
+.saw-breadcrumb-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--im-text-muted);
+  font-weight: 500;
+}
+
+.saw-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--im-border);
+  flex-shrink: 0;
+}
+
+.saw-banner--warn {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.saw-banner--error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.saw-banner--info {
+  background: color-mix(in srgb, var(--im-accent) 8%, var(--im-surface));
+  color: var(--im-text);
+}
+
+.saw-banner-action {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.saw-stream {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.saw-center-state {
+  margin: auto;
+  max-width: 280px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--im-text-muted);
+  font-size: 13px;
+  padding: 24px 12px;
+}
+
+.saw-center-state--error {
+  color: #b91c1c;
+}
+
+.saw-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--im-text);
+}
+
+.saw-empty-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--im-text-muted);
+}
+
+.saw-retry-btn,
+.saw-load-earlier-btn {
+  padding: 5px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.saw-retry-btn:hover,
+.saw-load-earlier-btn:hover:not(:disabled) {
+  background: var(--im-surface-2);
+}
+
+.saw-load-earlier-wrap {
+  display: flex;
+  justify-content: center;
+}
+
+/* Turn section */
+.saw-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.saw-turn + .saw-turn {
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--im-border) 65%, transparent);
+}
+
+/* Level 1: Outer Turn Work Accordion (T3 Code "工作了 1 分 34 秒 v") */
+.saw-turn-work {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.saw-turn-fold-btn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 2px 0 7px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--im-border) 72%, transparent);
+  background: transparent;
+  color: var(--im-text-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.saw-turn-fold-btn:hover {
+  color: var(--im-text);
+}
+
+.saw-turn-status-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  color: var(--im-text-muted);
+  font-size: 12px;
+}
+
+.saw-turn-fold-spin {
+  color: var(--im-accent);
+  flex-shrink: 0;
+}
+
+.saw-turn-fold-label {
+  font-weight: 500;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.saw-turn-fold-status {
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.saw-turn-fold-status--failed {
+  color: #dc2626;
+}
+
+.saw-turn-fold-status--interrupted,
+.saw-turn-fold-status--cancelled {
+  color: #b45309;
+}
+
+.saw-turn-fold-chevron {
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.saw-turn-fold-summary {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.78;
+  font-size: 11.5px;
+  margin-left: 4px;
+}
+
+.saw-turn-work-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Level 1b: Activity Group Summary Row ("🔨 已运行 3 条命令，已读取 1 项内容") */
+.saw-activity-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.saw-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 2px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--im-text-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.saw-group-summary:hover {
+  background: color-mix(in srgb, var(--im-surface-2) 75%, transparent);
+  color: var(--im-text);
+}
+
+.saw-group-icon {
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.saw-group-summary-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saw-group-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* Level 2: Ultra-compact borderless flat rows for Thinking & Tools */
+.saw-flat-row {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.saw-tool-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.saw-flat-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 25px;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--im-text-muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.saw-flat-trigger:hover {
+  background: color-mix(in srgb, var(--im-surface-2) 85%, transparent);
+  color: var(--im-text);
+}
+
+.saw-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  color: var(--im-text-muted);
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+.saw-tool-row.is-running .saw-row-icon,
+.saw-reasoning-row.is-streaming .saw-row-icon {
+  color: var(--im-accent);
+  opacity: 1;
+}
+
+.saw-tool-row.is-error .saw-row-icon {
+  color: #dc2626;
+  opacity: 1;
+}
+
+.saw-row-primary {
+  min-width: 0;
+  color: var(--im-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saw-tool-row.is-expanded .saw-row-primary,
+.saw-reasoning-row.is-expanded .saw-row-primary,
+.saw-flat-trigger:hover .saw-row-primary {
+  color: var(--im-text);
+}
+
+.saw-row-primary--mono {
+  flex: 1 1 auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.saw-row-secondary {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--im-text-muted);
+  opacity: 0.85;
+  font-size: 12px;
+}
+
+.saw-reasoning-preview-line {
+  flex: 1 1 auto;
+}
+
+.saw-reasoning-heading {
+  font-weight: 500;
+  flex: 1 1 auto;
+}
+
+.saw-reasoning-row.is-streaming .saw-row-primary {
+  color: var(--im-accent);
+}
+
+.saw-row-trailing {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.saw-row-duration {
+  color: var(--im-text-muted);
+  opacity: 0.72;
+}
+
+.saw-row-state--running {
+  color: var(--im-accent);
+  font-weight: 500;
+}
+
+.saw-row-state--error {
+  color: #dc2626;
+  font-weight: 500;
+}
+
+.saw-row-chevron {
+  color: var(--im-text-muted);
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+/* Expanded flat Thinking prose (no heavy box!) */
+.saw-reasoning-prose {
+  margin: 2px 0 8px 22px;
+  color: var(--im-text);
+  font-size: 12.5px;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Expanded flat Tool detail (T3 Code key-value + lightweight output) */
+.saw-flat-detail {
+  margin: 3px 0 8px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.saw-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.saw-kv-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.saw-kv-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+.saw-kv-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--im-text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.saw-flat-output {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.saw-output-pre {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--im-surface-2) 78%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.saw-tool-detail-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--im-text-muted);
+}
+
+.saw-tool-links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.saw-sub-exec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--im-accent) 30%, var(--im-border));
+  background: color-mix(in srgb, var(--im-accent) 7%, var(--im-surface));
+  color: var(--im-accent);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.saw-sub-exec-pill:hover {
+  background: color-mix(in srgb, var(--im-accent) 15%, var(--im-surface));
+}
+
+.saw-tool-path-actions {
+  margin-top: 2px;
+}
+
+/* Inline intermediate & final Assistant text */
+.saw-message-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.saw-prose {
+  padding: 2px 0;
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--im-text);
+  word-break: break-word;
+}
+
+.saw-prose p {
+  margin: 0 0 8px;
+}
+
+.saw-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.saw-prose ul,
+.saw-prose ol {
+  margin: 4px 0 8px;
+  padding-left: 18px;
+}
+
+.saw-prose pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--im-surface-2);
+  border: 1px solid var(--im-border);
+  overflow-x: auto;
+  font-size: 12px;
+}
+
+.saw-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+}
+
+.saw-live-caret {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--im-accent);
+  animation: saw-blink 1s step-end infinite;
+}
+
+@keyframes saw-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.saw-live-tail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.saw-readonly-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--im-surface-2) 72%, transparent);
+  color: var(--im-text-muted);
+  font-size: 12px;
+}
+
+.saw-turn-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+.saw-jump-bottom {
+  position: sticky;
+  bottom: 8px;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  color: var(--im-text);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 4px 12px rgb(15 23 42 / 0.12);
+  cursor: pointer;
+  z-index: 4;
+}
+
+.saw-jump-bottom:hover {
+  background: var(--im-surface-2);
+}
+
+/* Strict read-only footer strip + Owner Stop button */
+.saw-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--im-border);
+  background: var(--im-surface-2);
+  font-size: 11.5px;
+  color: var(--im-text-muted);
+  flex-shrink: 0;
+}
+
+.saw-footer-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saw-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.saw-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, #dc2626 35%, var(--im-border));
+  background: color-mix(in srgb, #dc2626 8%, var(--im-surface));
+  color: #dc2626;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.saw-stop-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, #dc2626 15%, var(--im-surface));
+  border-color: color-mix(in srgb, #dc2626 55%, var(--im-border));
+}
+
+.saw-stop-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.saw-footer-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saw-spin {
+  animation: saw-rotate 1s linear infinite;
+}
+
+@keyframes saw-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* Work tab icon inside ArtifactPanel tabstrip */
+.artifact-tab-work-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--im-accent) 14%, transparent);
+  color: var(--im-accent);
+  flex-shrink: 0;
+  margin-right: 5px;
+}

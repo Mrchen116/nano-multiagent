@@ -5,7 +5,7 @@ import type { AgentConfiguration, RelayInput, RuntimePort, SessionBinding, TaskE
 import type { ProtocolFrame } from '@nano/channels';
 import { isDeepStrictEqual } from 'node:util';
 import type { NodeParams, NodeReply } from '@nano/product-contracts/node-rpc';
-import type { NodeStore, WorkStopClaim } from './store.js';
+import type { NodeStore, WorkCancelClaim, WorkStopClaim } from './store.js';
 
 interface Options {
   authorityEpoch?:()=>number|undefined;
@@ -143,6 +143,71 @@ export class TaskExecution {
   }
 
   private readonly activeStops=new Map<string,Promise<NodeReply<'agent.work.stop'>>>();
+  private readonly activeCancels=new Map<string,Promise<NodeReply<'agent.work.cancel'>>>();
+  /** Interrupt any running main turn for an owned Global Agent with durable claim + scoped stop fence. */
+  async cancelActiveWork(request:NodeParams<'agent.work.cancel'>):Promise<NodeReply<'agent.work.cancel'>> {
+    const {agent_id,owner_id,lifecycle_revision,operation_id,node_epoch,session_id,turn_id,check_only}=request;
+    const {store,agents,authorityEpoch}=this.options;
+    const binding=store.bindingFor(agent_id,'global:'+agent_id);
+    const config=agents.find(a=>a.agentId===agent_id);
+    if(config?.mode!=='global'||!binding||binding.ownerId!==owner_id||
+       owner_id!==this.options.ownerId||!store.lifecycle.allowed(agent_id,lifecycle_revision))
+      return {status:'stale'};
+    if(node_epoch!==undefined&&authorityEpoch&&authorityEpoch()!==node_epoch)return {status:'stale'};
+    if(session_id&&session_id!==binding.sessionId)return {status:'stale'};
+    const target={kind:'active_turn' as const,node_epoch:node_epoch??authorityEpoch?.()??0,session_id:session_id??null,turn_id:turn_id??null};
+    const existing=store.workStop(operation_id);
+    if(existing) {
+      if(existing.kind!=='active_turn'||existing.agent_id!==agent_id||existing.lifecycle_revision!==lifecycle_revision||
+         !isDeepStrictEqual(existing.target,target))
+        return {status:'stale'};
+      if(existing.paused!==undefined)return {status:'stopped',paused:existing.paused};
+    }
+    const inFlight=this.activeCancels.get(operation_id);
+    if(inFlight)return inFlight;
+    if(check_only&&!existing)return {status:'pending'};
+    const task=store.lifecycle.run(agent_id,lifecycle_revision,()=>this.finishWorkCancel(binding,config,request,target,existing?.kind==='active_turn'?existing:undefined));
+    this.activeCancels.set(operation_id,task);
+    try{return await task;}finally{this.activeCancels.delete(operation_id);}
+  }
+  private async finishWorkCancel(
+    binding:SessionBinding,
+    config:AgentConfiguration,
+    request:NodeParams<'agent.work.cancel'>,
+    target:WorkCancelClaim['target'],
+    claim?:WorkCancelClaim,
+  ):Promise<NodeReply<'agent.work.cancel'>> {
+    const {runtime,store}=this.options;
+    const {sessionId,agentId}=binding;
+    const {operation_id:operationId,lifecycle_revision,owner_id}=request;
+    if(!claim) {
+      const stoppedAt=new Date(this.now()).toISOString();
+      await runtime.request('task.execution.block',{sessionId,blocked:true,workOperationId:operationId});
+      let cancelled:{wasRunning:boolean};
+      try {
+        // session.cancel interrupts the bound main session's active turn; turn_id scopes operation_id idempotency.
+        cancelled=await runtime.request('session.cancel',{sessionId,stoppedAt});
+      } catch(error) {
+        await runtime.request('task.execution.block',{sessionId,blocked:false,workOperationId:operationId}).catch(()=>{});
+        throw error;
+      }
+      if(!cancelled.wasRunning) {
+        await runtime.request('task.execution.block',{sessionId,blocked:false,workOperationId:operationId}).catch(()=>{});
+        return {status:'idle',paused:0};
+      }
+      store.lifecycle.assert(agentId,lifecycle_revision);
+      claim={kind:'active_turn',agent_id:agentId,owner_id,lifecycle_revision,operation_id:operationId,node_epoch:target.node_epoch,session_id:sessionId,target,stoppedAt};
+      store.saveWorkStop(claim);
+    } else {
+      await runtime.request('task.execution.block',{sessionId,blocked:true,workOperationId:operationId});
+    }
+    const disabled=config.features?.task_graph===false||!!(config.toolAllowlist&&!config.toolAllowlist.includes('task_graph'));
+    claim.paused=await this.pause(binding,disabled,{lifecycle_revision,work_stop:{operation_id:operationId,target:claim.target,claimed:true}});
+    await runtime.request('task.execution.block',{sessionId,blocked:false,workOperationId:operationId});
+    store.lifecycle.assert(agentId,lifecycle_revision);
+    store.saveWorkStop(claim);
+    return {status:'stopped',paused:claim.paused};
+  }
   /** Match the current authorized main session and resume only claims already held by this node. */
   async stopWork(request:NodeParams<'agent.work.stop'>):Promise<NodeReply<'agent.work.stop'>> {
     const {agent_id,owner_id,lifecycle_revision,target,operation_id}=request;
@@ -153,7 +218,7 @@ export class TaskExecution {
        owner_id!==this.options.ownerId||authorityEpoch?.()!==target.node_epoch||!store.lifecycle.allowed(agent_id,lifecycle_revision))
       return {status:'stale'};
     const claim=store.workStop(operation_id);
-    if(claim&&(!isDeepStrictEqual(claim.target,target)||claim.agent_id!==agent_id||claim.lifecycle_revision!==lifecycle_revision))
+    if(claim&&(claim.kind==='active_turn'||!isDeepStrictEqual(claim.target,target)||claim.agent_id!==agent_id||claim.lifecycle_revision!==lifecycle_revision))
       return {status:'stale'};
     const active=this.activeStops.get(operation_id);
     if(active)return active;
@@ -163,7 +228,7 @@ export class TaskExecution {
     this.activeStops.set(operation_id,task);
     try{return await task;}finally{this.activeStops.delete(operation_id);}
   }
-  private async finishWorkStop(binding:SessionBinding,config:AgentConfiguration,request:NodeParams<'agent.work.stop'>,claim?:WorkStopClaim):Promise<NodeReply<'agent.work.stop'>> {
+  private async finishWorkStop(binding:SessionBinding,config:AgentConfiguration,request:NodeParams<'agent.work.stop'>,claim?:Exclude<WorkStopClaim,WorkCancelClaim>):Promise<NodeReply<'agent.work.stop'>> {
     const {runtime,store}=this.options;
     const {sessionId,agentId}=binding;
     const {target,operation_id:operationId,lifecycle_revision}=request;
@@ -190,8 +255,23 @@ export class TaskExecution {
   }
   /** Restore pending stop fences before any runtime session is recovered. */
   async recoverStops(agentIds?:string[]):Promise<void> {
-    for(const claim of this.options.store.workStops(true))
-      if(!agentIds||agentIds.includes(claim.agent_id))await this.stopWork({...claim,check_only:true});
+    for(const claim of this.options.store.workStops(true)) {
+      if(agentIds&&!agentIds.includes(claim.agent_id))continue;
+      if(claim.kind==='active_turn') {
+        await this.cancelActiveWork({
+          agent_id:claim.agent_id,
+          owner_id:claim.owner_id,
+          lifecycle_revision:claim.lifecycle_revision,
+          operation_id:claim.operation_id,
+          node_epoch:claim.node_epoch,
+          ...(claim.target.session_id?{session_id:claim.target.session_id}:{}),
+          ...(claim.target.turn_id?{turn_id:claim.target.turn_id}:{}),
+          check_only:true,
+        });
+      } else {
+        await this.stopWork({...claim,check_only:true});
+      }
+    }
     const intents=agentIds ? agentIds.flatMap(id=>this.options.store.pendingControls(id)) : this.options.store.pendingControls();
     for(const intent of intents)
       if(this.options.store.lifecycle.allowed(intent.binding.agentId,intent.input.lifecycle_revision??1)&&intent.action==='task-stop'&&!intent.text)

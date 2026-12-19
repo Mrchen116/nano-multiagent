@@ -129,6 +129,7 @@ ALLOWED = {
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/node-update",
         "@nano/product-contracts/default-emojis",
+        "@nano/product-contracts/trajectory-wire",
     },
     "apps/desktop": {
         "@nano/product-contracts",
@@ -177,6 +178,7 @@ ALLOWED = {
         "@nano/product-contracts/im-media-http",
         "@nano/product-contracts/im-settings-http",
         "@nano/product-contracts/im-trajectory-http",
+        "@nano/product-contracts/im-work-http",
         "@nano/product-contracts/desktop-http",
         "@nano/product-contracts/desktop-local-wire",
         "@nano/channels/channel-credentials",
