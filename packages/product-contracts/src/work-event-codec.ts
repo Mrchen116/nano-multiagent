@@ -35,6 +35,8 @@ export function decodeWorkEvent(value: unknown): DecodedWorkEvent {
       !['event_id', 'root_agent_id', 'session_id', 'type'].every(key => typeof value[key] === 'string' && !!value[key]) || !workObject(value.payload))
     throw new WorkEventError('invalid_sequence');
   fields(value, ['turn_id', 'observed_at'], nullable(text));
+  fields(value, ['content_sha256'], v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v));
+  fields(value, ['skeleton'], boolean);
   const known = validateWorkPayload(value.type as string, value.payload);
   return {event: value as unknown as WorkJournalEvent, fact: known ? value as unknown as ReceivedWorkFact : undefined};
 }

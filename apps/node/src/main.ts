@@ -766,7 +766,7 @@ const relay = new WebRelayConnection({
       agent_skills: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.skills ?? []])),
       agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, 'explicit_denylist'])),
       agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
-      ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true },
+      ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true, work_edge_relay: true },
     } };
   },
   heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version, signature_roles: signatures.snapshot() }),
@@ -780,7 +780,7 @@ const relay = new WebRelayConnection({
       void deletions.apply(nodeNotices['agent.deletion.apply'].parse(payload)).catch(reportError);
       return;
     }
-    if (command === 'agent.deletion.preview') {await dispatch(command,payload);return;}
+    if (command === 'agent.deletion.preview' || command === 'node.work.query') {await dispatch(command,payload);return;}
     if (frame.type === 'agent.lifecycle.apply') { await agentLifecycle.apply(nodeNotices['agent.lifecycle.apply'].parse(payload)); return; }
     if (frame.type === 'relay.message' && agentLifecycle.synchronized && typeof payload.agent_id === 'string')
       await agentLifecycle.waitFor(payload.agent_id);
@@ -1134,6 +1134,14 @@ const handlers:NodeHandlers = {
   'node.distill.prompt.request':input=>history.distill(input).catch(error=>({error_code:'runtime_unavailable',message:String(error)})),
   'session.fork.request':input=>history.fork(input),
   'agent.work.stop':input=>tasks.stopWork(input).catch(()=>({status:'pending' as const})),
+  'node.work.query':async input=>{
+    if (input.owner_id !== config.node.user_id) return { ok: false as const, error: 'unauthorized' as const };
+    try {
+      return inbox.workStore.query(input);
+    } catch {
+      return { ok: false as const, error: 'unavailable' as const };
+    }
+  },
   'agent.work.permission':()=>({ok:false,error:'request_ended'}),
   'agent.deletion.preview':async input=>{
     const workspace = await configuration.deletionWorkspace(input.agent_id,operations.pending().map(row=>row.candidate));
@@ -1464,6 +1472,7 @@ let workAvailable=false;
 const progressPublisher=new ProgressPublisher(()=>workAvailable && relay.ready,
   (agent_id,progress)=>relay.request('node.work.progress',{node_id:config.node.node_id,agent_id,progress}));
 const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,authorize:authorizeLan,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
+  edgeRelay: () => relay.registration?.work_edge_relay === 1,
   readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
     session => store.bindingForSession(session)?.agentId),
 });
@@ -2260,6 +2269,15 @@ const signatureWatch = setInterval(() => {
   if (relay.ready && !updateHolding) void signatures.refresh().catch(reportError);
 }, 10_000);
 signatureWatch.unref();
+const workStoragePruneWatch = setInterval(() => {
+  if (stopping) return;
+  try {
+    inbox.pruneWorkStorage();
+  } catch (error) {
+    reportError(error);
+  }
+}, 10 * 60_000);
+workStoragePruneWatch.unref();
 process.stdout.write(`Node ${config.node.node_id} ready; DSH hosts=${runtime.partitions.size}\n`);
 async function stop() {
   if (stopping) return;
@@ -2269,6 +2287,7 @@ async function stop() {
   for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
   clearInterval(signatureWatch);
   clearInterval(cliDreamingWatch);
+  clearInterval(workStoragePruneWatch);
   trajectory.closeAll();
   const finish = async (close:()=>unknown) => {
     try { await close(); } catch (error) { reportError(error); process.exitCode=1; }

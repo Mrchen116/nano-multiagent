@@ -1,12 +1,23 @@
+import { createHash } from 'node:crypto';
 import { workTerminalStatus } from './work-terminal.js';
 import { workExecutionLinks } from './work-execution-links.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
+import { WORK_STORAGE_BOUNDS, skeletonizeWorkItemPayload } from '@nano/product-contracts/work-payload-bounds';
 import { all, one, now, fail, transaction } from './context.js';
 import { agentAvailable } from './identity.js';
 import { updateWorkLifetimeUsage } from './work-lifetime-usage.js';
 import { standaloneCompaction, standaloneCompactions, WorkSummaries } from './work-summaries.js';
 import type { WorkSessionRecord, WorkEventRecord, WorkTurnRecord, WorkItemRecord, WorkItemView, WorkSessionView, WorkTurnData, WorkItemData, WorkItemsPage, WorkTurnsPage, WorkTurnView, WorkFocus, WorkRecordView, WorkCatalogFilter, WorkCatalogPage } from './work-record-types.js';
+
+const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/** Compute the canonical content fingerprint shared between full and skeleton event deliveries. */
+export function workEventIdentityHash(event: { payload: Record<string, unknown>; content_sha256?: string }): string {
+  return typeof event.content_sha256 === 'string' && /^[a-f0-9]{64}$/.test(event.content_sha256)
+    ? event.content_sha256
+    : sha256Hex(JSON.stringify(event.payload));
+}
 
 // The planner can otherwise favor a broader root index before fresh statistics exist.
 const currentMainSql = `SELECT session_id FROM agent_work_sessions INDEXED BY agent_work_sessions_current_main
@@ -14,8 +25,21 @@ const currentMainSql = `SELECT session_id FROM agent_work_sessions INDEXED BY ag
 
 const detailedWorker = "scope='worker' AND json_extract(payload,'$.worker_records_revision') IS NOT NULL";
 const readableSession = `(scope!='worker' OR (${detailedWorker}))`;
-type SessionMetadata = Partial<WorkSessionFields & Omit<WorkWorkerFields, 'parent_session_id'>> & {worker_records_revision?: number; parent_tool_call_id?: string};
+type SessionProjectionMeta = {
+  has_turns?: boolean;
+  evicted_turns?: boolean;
+  latest_turn_id?: string;
+  latest_turn_status?: string;
+  latest_turn_seq?: number;
+  latest_active_at?: string;
+};
+type SessionMetadata = Partial<WorkSessionFields & Omit<WorkWorkerFields, 'parent_session_id'>> & SessionProjectionMeta & {worker_records_revision?: number; parent_tool_call_id?: string};
 const workerDetailEvents = new Set(['turn_started', 'message', 'tool_start', 'tool_end', 'turn_end']);
+const skeletonizableEventTypes = new Set(['tool_start', 'tool_end', 'message', 'message_delta', 'text_delta', 'thinking']);
+const launchRevisionEventTypes = new Set(['session_linked', 'turn_started', 'turn_start', 'session_registered']);
+const permanentEventTypesSql = "'message_sent','session_linked','session_registered'";
+const retainedIndexEventTypesSql = "'message_sent','session_linked','session_registered','turn_started','turn_start','turn_end','run_completed','run_failed','run_cancelled','worker_state'";
+const activeTurnStatuses = new Set(['running', 'waiting_permission', 'unknown']);
 
 const workItemPreviewBytes = 4 * 1024;
 const previewIdentityFields = ['id', 'call_id', 'tool_call_id', 'message_id', 'source_session_id', 'source_worker_id', 'target_worker_id', 'child_session_id', 'created_agent_id'] as const;
@@ -72,7 +96,41 @@ export class WorkRecords {
     db.exec(`CREATE TABLE IF NOT EXISTS work_sync_redactions (
       node_id TEXT NOT NULL, journal_id TEXT NOT NULL, seq INTEGER NOT NULL,
       event_id TEXT NOT NULL UNIQUE, root_agent_id TEXT NOT NULL, operation_id TEXT NOT NULL,
-      PRIMARY KEY(node_id,journal_id,seq));`);
+      PRIMARY KEY(node_id,journal_id,seq));
+      CREATE TABLE IF NOT EXISTS agent_work_revisions (
+        root_agent_id TEXT PRIMARY KEY,
+        max_revision INTEGER NOT NULL DEFAULT 0,
+        max_launch_revision INTEGER NOT NULL DEFAULT 0,
+        max_worker_revision INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS agent_work_journal_offsets (
+        root_agent_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        journal_id TEXT NOT NULL,
+        seq_offset INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(root_agent_id,node_id,journal_id)
+      );
+      CREATE TABLE IF NOT EXISTS work_sync_identities (
+        node_id TEXT NOT NULL,
+        journal_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        event_id TEXT NOT NULL,
+        identity_sha256 TEXT NOT NULL,
+        was_skeleton INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(node_id,journal_id,seq)
+      );`);
+    const idCols = new Set((db.prepare('PRAGMA table_info(work_sync_identities)').all() as { name: string }[]).map(c => c.name));
+    if (!idCols.has('was_skeleton')) db.exec('ALTER TABLE work_sync_identities ADD COLUMN was_skeleton INTEGER NOT NULL DEFAULT 0');
+    const cols = new Set((db.prepare('PRAGMA table_info(agent_work_events)').all() as { name: string }[]).map(c => c.name));
+    if (!cols.has('canonical_seq')) db.exec('ALTER TABLE agent_work_events ADD COLUMN canonical_seq INTEGER');
+    if (!cols.has('identity_sha256')) db.exec('ALTER TABLE agent_work_events ADD COLUMN identity_sha256 TEXT');
+    db.exec(`CREATE INDEX IF NOT EXISTS agent_work_events_dreaming_canonical
+      ON agent_work_events(root_agent_id,COALESCE(canonical_seq,revision) DESC,session_id,turn_id)
+      WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+      CREATE INDEX IF NOT EXISTS agent_work_events_root_type_observed
+      ON agent_work_events(root_agent_id,type,observed_at);
+      CREATE INDEX IF NOT EXISTS agent_work_events_session_turn
+      ON agent_work_events(session_id,turn_id) WHERE turn_id IS NOT NULL;`);
     db.exec(`UPDATE agent_work_turns INDEXED BY agent_work_turns_active_status
       SET payload=json_set(payload,'$.status','unknown')
       WHERE json_extract(payload,'$.status') IN ('running','waiting_permission','unknown')
@@ -104,9 +162,55 @@ export class WorkRecords {
   }
 
   private sessionView({payload, ...identity}: WorkSessionRecord) {
-    const metadata = JSON.parse(payload) as SessionMetadata;
+    const {
+      has_turns: _ht,
+      evicted_turns: _et,
+      latest_turn_id: _ltid,
+      latest_turn_status: _lts,
+      latest_turn_seq: _ltq,
+      latest_active_at: _laa,
+      ...metadata
+    } = JSON.parse(payload) as SessionMetadata;
     const has_work_records = identity.scope === 'worker' && metadata.worker_records_revision ? true : undefined;
     return {...metadata, ...identity, has_work_records};
+  }
+
+  /** Return the current journal sequence offset for an Agent on a given node. */
+  currentSeqOffset(root: string, node: string, journalId?: string): number {
+    if (journalId) {
+      const exact = one(this.db, 'SELECT seq_offset FROM agent_work_journal_offsets WHERE root_agent_id=? AND node_id=? AND journal_id=?', root, node, journalId);
+      if (exact) return Number(exact.seq_offset);
+    }
+    const latest = one(this.db, 'SELECT seq_offset FROM agent_work_journal_offsets WHERE root_agent_id=? AND node_id=? ORDER BY seq_offset DESC LIMIT 1', root, node);
+    return latest ? Number(latest.seq_offset) : 0;
+  }
+
+  private resolveSeqOffset(root: string, node: string, journalId: string, eventSeq: number): number {
+    const existing = one(this.db, 'SELECT seq_offset FROM agent_work_journal_offsets WHERE root_agent_id=? AND node_id=? AND journal_id=?', root, node, journalId);
+    if (existing) return Number(existing.seq_offset);
+    const maxRev = one(this.db, 'SELECT max_revision AS n FROM agent_work_revisions WHERE root_agent_id=?', root)?.n ?? 0;
+    const maxEvent = one(this.db, 'SELECT COALESCE(MAX(COALESCE(canonical_seq,revision)),0) AS n FROM agent_work_events WHERE root_agent_id=?', root)?.n ?? 0;
+    const maxTurn = one(this.db, `SELECT COALESCE(MAX(t.seq),0) AS n FROM agent_work_turns t
+      JOIN agent_work_sessions s ON s.session_id=t.session_id WHERE s.root_agent_id=?`, root)?.n ?? 0;
+    const maxItem = one(this.db, `SELECT COALESCE(MAX(CASE WHEN i.revision>i.seq THEN i.revision ELSE i.seq END),0) AS n FROM agent_work_items i
+      JOIN agent_work_sessions s ON s.session_id=i.session_id WHERE s.root_agent_id=?`, root)?.n ?? 0;
+    const existingMax = Math.max(Number(maxRev), Number(maxEvent), Number(maxTurn), Number(maxItem));
+    const seqOffset = Math.max(0, existingMax - (eventSeq - 1));
+    this.db
+      .prepare('INSERT INTO agent_work_journal_offsets(root_agent_id,node_id,journal_id,seq_offset) VALUES(?,?,?,?)')
+      .run(root, node, journalId, seqOffset);
+    return seqOffset;
+  }
+
+  private bumpRevisionWatermark(root: string, canonicalSeq: number, isLaunch: boolean, isFirstWorker: boolean) {
+    this.db
+      .prepare(`INSERT INTO agent_work_revisions(root_agent_id,max_revision,max_launch_revision,max_worker_revision)
+        VALUES(?,?,?,?)
+        ON CONFLICT(root_agent_id) DO UPDATE SET
+          max_revision=MAX(max_revision,excluded.max_revision),
+          max_launch_revision=MAX(max_launch_revision,excluded.max_launch_revision),
+          max_worker_revision=MAX(max_worker_revision,excluded.max_worker_revision)`)
+      .run(root, canonicalSeq, isLaunch ? canonicalSeq : 0, isFirstWorker ? canonicalSeq : 0);
   }
 
   /** Page a catalog or the matching executions for one legacy link.
@@ -210,18 +314,30 @@ export class WorkRecords {
       }
     }
     let mergedPayload = p;
-    if (!metadataOnly && old && p.scope === "global_main") {
+    if (!metadataOnly && old) {
       const oldPayload = JSON.parse(old.payload) as SessionMetadata;
-      const preservedSupersedes =
-        typeof oldPayload.supersedes_session_id === "string" && !p.supersedes_session_id
-          ? { supersedes_session_id: oldPayload.supersedes_session_id }
-          : {};
-      const sameRuntime = !p.runtime || !oldPayload.runtime || p.runtime === oldPayload.runtime;
-      const preservedDisplayName =
-        typeof oldPayload.runtime_display_name === "string" && !p.runtime_display_name && sameRuntime
-          ? { runtime_display_name: oldPayload.runtime_display_name }
-          : {};
-      mergedPayload = { ...(oldPayload.runtime ? {runtime:oldPayload.runtime} : {}), ...preservedSupersedes, ...preservedDisplayName, ...p };
+      const preservedProjection: SessionProjectionMeta = {
+        ...(oldPayload.has_turns ? { has_turns: true } : {}),
+        ...(oldPayload.evicted_turns ? { evicted_turns: true } : {}),
+        ...(oldPayload.latest_turn_id !== undefined ? { latest_turn_id: oldPayload.latest_turn_id } : {}),
+        ...(oldPayload.latest_turn_status !== undefined ? { latest_turn_status: oldPayload.latest_turn_status } : {}),
+        ...(oldPayload.latest_turn_seq !== undefined ? { latest_turn_seq: oldPayload.latest_turn_seq } : {}),
+        ...(oldPayload.latest_active_at !== undefined ? { latest_active_at: oldPayload.latest_active_at } : {}),
+      };
+      if (p.scope === "global_main") {
+        const preservedSupersedes =
+          typeof oldPayload.supersedes_session_id === "string" && !p.supersedes_session_id
+            ? { supersedes_session_id: oldPayload.supersedes_session_id }
+            : {};
+        const sameRuntime = !p.runtime || !oldPayload.runtime || p.runtime === oldPayload.runtime;
+        const preservedDisplayName =
+          typeof oldPayload.runtime_display_name === "string" && !p.runtime_display_name && sameRuntime
+            ? { runtime_display_name: oldPayload.runtime_display_name }
+            : {};
+        mergedPayload = { ...(oldPayload.runtime ? {runtime:oldPayload.runtime} : {}), ...preservedProjection, ...preservedSupersedes, ...preservedDisplayName, ...p };
+      } else {
+        mergedPayload = { ...preservedProjection, ...p };
+      }
     }
     this.db
       .prepare(
@@ -240,7 +356,7 @@ export class WorkRecords {
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false, liveSince = Infinity): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
+  append(node: string, p: WorkAppendBatch, historical = false, liveSince = Infinity, edgeRelay = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
     let through =
       one(
         this.db,
@@ -273,6 +389,7 @@ export class WorkRecords {
           node,
         );
         if (!profile) fail(403, "scope_not_allowed");
+        const identityHash = workEventIdentityHash(e);
         const old = one(
           this.db,
           "SELECT * FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?",
@@ -281,19 +398,32 @@ export class WorkRecords {
           e.seq,
         ) as WorkEventRecord | undefined;
         if (old) {
+          const payloadMatches = old.identity_sha256
+            ? old.identity_sha256 === identityHash
+            : old.payload === JSON.stringify(e.payload) || sha256Hex(old.payload) === identityHash;
           if (
             old.event_id !== e.event_id ||
             old.root_agent_id !== e.root_agent_id ||
             old.session_id !== e.session_id ||
             old.type !== e.type || old.turn_id !== (e.turn_id ?? null) ||
-            (e.observed_at !== undefined && old.observed_at !== e.observed_at) || old.payload !== JSON.stringify(e.payload)
+            (e.observed_at !== undefined && old.observed_at !== e.observed_at) || !payloadMatches
           )
             fail(409, "event_identity_conflict");
           continue;
         }
-        // Revoked content is never replayed. Keep only session identities so a
-        // later authorized owner can continue the same shared journal.
-        if (e.seq <= through) continue;
+        // Revoked or pruned content is never replayed. Verify identity if a receipt remains.
+        if (e.seq <= through) {
+          const idReceipt = one(
+            this.db,
+            'SELECT event_id,identity_sha256 FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?',
+            node,
+            p.journal_id,
+            e.seq,
+          );
+          if (idReceipt && (idReceipt.event_id !== e.event_id || idReceipt.identity_sha256 !== identityHash))
+            fail(409, 'event_identity_conflict');
+          continue;
+        }
         if (e.seq !== through + 1) fail(400, "invalid_sequence");
         const available = agentAvailable(this.db, profile);
         const fact = decodeWorkEvent(e).fact;
@@ -367,9 +497,15 @@ export class WorkRecords {
           }
         }
         if (!available) { through = e.seq; continue; }
-        const result = this.db
+        const seqOffset = this.resolveSeqOffset(e.root_agent_id, node, p.journal_id, e.seq);
+        const canonicalSeq = seqOffset + e.seq;
+        const useSkeleton = edgeRelay || e.skeleton === true;
+        const storedEventPayload = useSkeleton && e.skeleton !== true && skeletonizableEventTypes.has(e.type)
+          ? skeletonizeWorkItemPayload(e.type.startsWith('tool_') ? 'tool' : e.type, e.payload).payload
+          : e.payload;
+        this.db
           .prepare(
-            "INSERT INTO agent_work_events(node_id,journal_id,seq,event_id,root_agent_id,session_id,turn_id,type,observed_at,payload) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO agent_work_events(node_id,journal_id,seq,event_id,root_agent_id,session_id,turn_id,type,observed_at,payload,canonical_seq,identity_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
           )
           .run(
             node,
@@ -381,12 +517,15 @@ export class WorkRecords {
             e.turn_id ?? null,
             e.type,
             observedAt,
-            JSON.stringify(e.payload),
+            JSON.stringify(storedEventPayload),
+            canonicalSeq,
+            identityHash,
           );
-        const revision = Number(result.lastInsertRowid);
+        const revision = canonicalSeq;
+        this.bumpRevisionWatermark(e.root_agent_id, revision, launchRevisionEventTypes.has(e.type), firstWorkerRecord);
         if (firstWorkerRecord)
           this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.worker_records_revision',?) WHERE session_id=?").run(revision, e.session_id);
-        this.project({event: e, fact}, revision, observedAt);
+        this.project({event: e, fact}, revision, observedAt, useSkeleton);
         if (e.turn_id && fact?.type === 'inbox_read_committed') {
           // Work sources may include other chats, partial reads and PA observations.
           // Match only the actual recipient of a still-open human DM.
@@ -429,7 +568,7 @@ export class WorkRecords {
     });
     return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, changedChats, appliedEvents };
   }
-  private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string) {
+  private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string, useSkeleton = false) {
     const p = e.payload,
       kind = e.type,
       session = e.session_id;
@@ -557,11 +696,22 @@ export class WorkRecords {
         : "running";
     }
     if (p.source_refs) turn.source_refs = p.source_refs;
+    const turnSeq = prior?.seq ?? revision;
     this.db
       .prepare(
         "INSERT INTO agent_work_turns VALUES(?,?,?,?) ON CONFLICT(session_id,turn_id) DO UPDATE SET payload=excluded.payload",
       )
-      .run(session, turnId, prior?.seq ?? revision, JSON.stringify(turn));
+      .run(session, turnId, turnSeq, JSON.stringify(turn));
+    const activeAt = turn.finished_at ?? turn.started_at ?? observedAt;
+    this.db
+      .prepare(`UPDATE agent_work_sessions
+        SET payload=CASE
+          WHEN json_extract(payload,'$.latest_turn_seq') IS NULL OR ? >= json_extract(payload,'$.latest_turn_seq')
+          THEN json_set(payload,'$.has_turns',json('true'),'$.latest_turn_id',?,'$.latest_turn_status',?,'$.latest_turn_seq',?,'$.latest_active_at',?)
+          ELSE json_set(payload,'$.has_turns',json('true'))
+        END
+        WHERE session_id=?`)
+      .run(turnSeq, turnId, turn.status, turnSeq, activeAt, session);
     if (ended || workerUsage || terminalWorker) updateWorkLifetimeUsage(this.db, session, wasEnded, previousTokens, turn.usage?.total_tokens);
     if (workerUsage || terminalWorker) return;
     if (
@@ -629,7 +779,10 @@ export class WorkRecords {
       payload.text = (payload.text ?? "") + (fact.payload.text ?? fact.payload.delta ?? "");
     else Object.assign(payload, p);
     payload.seq = old?.seq ?? revision;
-    const serialized = JSON.stringify(payload);
+    const finalPayload = useSkeleton
+      ? { ...skeletonizeWorkItemPayload(itemKind, payload).payload, seq: payload.seq }
+      : payload;
+    const serialized = JSON.stringify(finalPayload);
     this.db
       .prepare(
         "INSERT INTO agent_work_items VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(session_id,turn_id,item_id) DO UPDATE SET payload=excluded.payload,revision=excluded.revision",
@@ -647,7 +800,7 @@ export class WorkRecords {
     if (Buffer.byteLength(serialized) > workItemPreviewBytes) {
       this.db.prepare(`INSERT INTO agent_work_item_previews VALUES(?,?,?,?,?)
         ON CONFLICT(session_id,turn_id,item_id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload`)
-        .run(session, turnId, id, revision, JSON.stringify(previewPayload(payload)));
+        .run(session, turnId, id, revision, JSON.stringify(previewPayload(finalPayload)));
     } else if (old && Buffer.byteLength(old.payload) > workItemPreviewBytes) {
       this.db.prepare('DELETE FROM agent_work_item_previews WHERE session_id=? AND turn_id=? AND item_id=?')
         .run(session, turnId, id);
@@ -756,17 +909,19 @@ export class WorkRecords {
         }
       }
     }
+    const stripped = payload.detail_stripped === true;
     const execution = scope !== 'worker' && row.kind === 'tool' && row.item_id.startsWith('tool:')
-      ? workExecutionLinks(this.db, root, row, payload, !!row.detail_deferred) : {};
+      ? workExecutionLinks(this.db, root, row, payload, !!row.detail_deferred && !stripped) : {};
     const linked = includeLink && row.kind === 'tool' && typeof call === 'string' && this.exactChild(root, row.session_id, call);
     const item: WorkItemView = {
       item_id: row.item_id, seq: row.seq, kind: row.kind, observed_at: row.observed_at, revision: row.revision, payload,
       ...execution,
       ...(linked ? {has_exact_child: true} : {}),
-      ...(row.detail_deferred ? {detail_deferred: true} : {}),
+      ...(stripped ? {offline_detail_omitted: true as const, detail_source: 'im_skeleton' as const}
+        : row.detail_deferred ? {detail_deferred: true as const} : {}),
     };
     if (preview && Buffer.byteLength(JSON.stringify(item)) > workItemPreviewBytes) {
-      item.detail_deferred = true;
+      if (!stripped) item.detail_deferred = true;
       item.payload = {};
       // Leave room for the tool header. Large parallel launches keep all links
       // on the exact item and only complete, usable targets in its preview.
@@ -780,9 +935,58 @@ export class WorkRecords {
       }
       const budget = workItemPreviewBytes - Buffer.byteLength(JSON.stringify(item)) + 2;
       item.payload = previewPayload(payload, budget);
+      if (stripped) item.payload.detail_stripped = true;
     }
     return item;
   }
+  /** Enrich an authoritative item fetched from an online Node with IM-indexed execution links and worker relations. */
+  enrichNodeItem(root: string, sessionId: string, turnId: string, scope: string, raw: WorkItemView, includeLink = true): WorkItemView {
+    const payload: WorkItemData = raw.payload && typeof raw.payload === 'object' ? { ...raw.payload } : {};
+    const call = payload.id ?? payload.call_id ?? payload.tool_call_id ??
+      (raw.item_id.startsWith('tool:') ? raw.item_id.slice('tool:'.length) : undefined);
+    if (raw.kind === 'tool' && (payload.name === 'delegate_worker' || payload.name === 'send_message')) {
+      const target = workerToolTarget(payload);
+      let worker;
+      if (target) worker = this.childWorker(root, sessionId, target);
+      else if (payload.name === 'delegate_worker' && typeof call === 'string')
+        worker = one(this.db, `SELECT session_id,json_extract(payload,'$.worker_records_revision') AS detailed
+          FROM agent_work_sessions WHERE root_agent_id=? AND parent_session_id=? AND scope='worker'
+          AND json_extract(payload,'$.parent_tool_call_id')=? LIMIT 1`, root, sessionId, call);
+      delete payload.target_worker_id;
+      if (worker || payload.name === 'delegate_worker') {
+        if (worker?.detailed) {
+          payload.child_session_id = worker.session_id;
+          delete payload.worker_relation;
+        } else {
+          delete payload.child_session_id;
+          payload.worker_relation = true;
+        }
+      }
+    }
+    if (raw.kind === 'message') {
+      const source = payload.source_worker_id ?? payload.source_session_id;
+      if (typeof source === 'string') {
+        const worker = this.childWorker(root, sessionId, source);
+        if (worker) {
+          payload.source_worker_id = source;
+          if (worker.detailed) payload.source_session_id = source;
+          else delete payload.source_session_id;
+        }
+      }
+    }
+    const execution = scope !== 'worker' && raw.kind === 'tool' && raw.item_id.startsWith('tool:')
+      ? workExecutionLinks(this.db, root, { session_id: sessionId, turn_id: turnId, item_id: raw.item_id }, payload, false)
+      : {};
+    const linked = includeLink && raw.kind === 'tool' && typeof call === 'string' && this.exactChild(root, sessionId, call);
+    return {
+      ...raw,
+      payload,
+      detail_source: 'node',
+      ...execution,
+      ...(linked ? { has_exact_child: true } : {}),
+    };
+  }
+
   private childWorker(root: string, parent: string, target: string) {
     return one(this.db, `SELECT session_id,json_extract(payload,'$.worker_records_revision') AS detailed
       FROM agent_work_sessions WHERE root_agent_id=? AND parent_session_id=? AND session_id=? AND scope='worker'`, root, parent, target);
@@ -845,15 +1049,32 @@ export class WorkRecords {
       has_background_returns: Boolean(background), background_task_type: background?.task_type ?? null};
   }
 
-  private replyTurn(root: string, messageId: string): (WorkTurnRecord & {scope: string}) | undefined {
-    // Only a committed delivery fact can identify a reply's actual wake.
-    return one(this.db,
-      `SELECT t.*,s.scope FROM agent_work_events e
+  /** Resolve a reply's permanent message_sent anchor without requiring its turn to remain in IM. */
+  replyAnchor(root: string, messageId: string): { session_id: string; turn_id: string; node_id: string; scope: string; seq: number } | null {
+    const row = one(this.db,
+      `SELECT e.session_id, e.turn_id, s.node_id, s.scope, COALESCE(e.canonical_seq,e.revision) AS seq
+       FROM agent_work_events e
        JOIN agent_work_sessions s ON s.session_id=e.session_id
-       JOIN agent_work_turns t ON t.session_id=e.session_id AND t.turn_id=e.turn_id
        WHERE e.root_agent_id=? AND s.root_agent_id=? AND s.scope='global_main'
        AND e.type='message_sent' AND json_extract(e.payload,'$.message_id')=?
-       ORDER BY e.revision LIMIT 1`, root, root, messageId) as (WorkTurnRecord & {scope: string}) | undefined;
+       AND e.turn_id IS NOT NULL
+       ORDER BY COALESCE(e.canonical_seq,e.revision) LIMIT 1`, root, root, messageId);
+    if (!row) return null;
+    return { session_id: String(row.session_id), turn_id: String(row.turn_id), node_id: String(row.node_id), scope: String(row.scope), seq: Number(row.seq) };
+  }
+
+  private replyTurn(root: string, messageId: string): (WorkTurnRecord & {scope: string}) | undefined {
+    // Always resolve the earliest committed delivery anchor first so a later duplicate
+    // message_sent can never hijack focus if the original turn was evicted.
+    const anchor = this.replyAnchor(root, messageId);
+    if (!anchor) return undefined;
+    const turn = one(
+      this.db,
+      'SELECT * FROM agent_work_turns WHERE session_id=? AND turn_id=?',
+      anchor.session_id,
+      anchor.turn_id,
+    ) as WorkTurnRecord | undefined;
+    return turn ? { ...turn, scope: anchor.scope } : undefined;
   }
 
   /** Read one reply's durable turn summary and its nearest neighbors.
@@ -890,21 +1111,299 @@ export class WorkRecords {
    *   The latest stored event revision, or zero.
    */
   revision(root: string): number {
+    const watermark = one(
+      this.db,
+      'SELECT max_revision AS n FROM agent_work_revisions WHERE root_agent_id=?',
+      root,
+    )?.n ?? 0;
     const row = one(
       this.db,
-      "SELECT COALESCE(MAX(revision),0) n FROM agent_work_events WHERE root_agent_id=?",
+      'SELECT COALESCE(MAX(COALESCE(canonical_seq,revision)),0) n FROM agent_work_events WHERE root_agent_id=?',
       root,
     ) as {n: number};
-    return row.n;
+    return Math.max(Number(watermark), Number(row.n));
   }
   /** Return indexed watermarks for new native launches, child turns and first worker detail. */
   linkRevisions(root: string) {
-    const worker = one(this.db, `SELECT json_extract(payload,'$.worker_records_revision') AS revision
+    const watermark = one(
+      this.db,
+      'SELECT max_launch_revision,max_worker_revision FROM agent_work_revisions WHERE root_agent_id=?',
+      root,
+    );
+    const workerSession = one(this.db, `SELECT json_extract(payload,'$.worker_records_revision') AS revision
       FROM agent_work_sessions WHERE root_agent_id=? AND ${detailedWorker}
       ORDER BY json_extract(payload,'$.worker_records_revision') DESC LIMIT 1`, root)?.revision ?? 0;
-    const launch = one(this.db, `SELECT revision FROM agent_work_events WHERE root_agent_id=?
+    const launchEvent = one(this.db, `SELECT COALESCE(canonical_seq,revision) AS revision FROM agent_work_events WHERE root_agent_id=?
       AND type IN ('session_linked','turn_started','turn_start','session_registered') ORDER BY revision DESC LIMIT 1`, root)?.revision ?? 0;
+    const worker = Math.max(Number(watermark?.max_worker_revision ?? 0), Number(workerSession));
+    const launch = Math.max(Number(watermark?.max_launch_revision ?? 0), Number(launchEvent));
     return {worker_records_revision:worker, execution_links_revision:Math.max(worker, launch)};
+  }
+
+  /** Enforce IM Tier 2 offline skeleton ring buffer and non-index event pruning for one Agent.
+   *
+   * Must be called AFTER usageFacts.work() so token/cost accounting always observes raw events.
+   */
+  pruneAgentRingBuffer(
+    root: string,
+    options?: {
+      mainTurns?: number;
+      childTurns?: number;
+      maxTurns?: number;
+      eventWindowMs?: number;
+      nowMs?: number;
+      pruneCompletedNonIndexEvents?: boolean;
+    },
+  ): { evictedTurns: number; prunedEvents: number } {
+    const mainTurnsCap = options?.mainTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMainTurns;
+    const childTurnsCap = options?.childTurns ?? WORK_STORAGE_BOUNDS.imSkeletonChildTurns;
+    const maxTurnsCap = options?.maxTurns ?? WORK_STORAGE_BOUNDS.imSkeletonMaxTurnsPerAgent;
+    const eventWindowMs = options?.eventWindowMs ?? WORK_STORAGE_BOUNDS.imWorkEventsWindowMs;
+    const nowMs = options?.nowMs ?? Date.now();
+    const pruneCompletedNonIndexEvents = options?.pruneCompletedNonIndexEvents ?? true;
+    const cutoffIso = new Date(nowMs - eventWindowMs).toISOString();
+
+    let evictedTurns = 0;
+    let prunedEvents = 0;
+
+    transaction(this.db, () => {
+      // Preserve monotonic watermarks before deleting any rows.
+      const currentRev = this.revision(root);
+      const { worker_records_revision, execution_links_revision } = this.linkRevisions(root);
+      if (currentRev > 0 || worker_records_revision > 0 || execution_links_revision > 0) {
+        this.db
+          .prepare(`INSERT INTO agent_work_revisions(root_agent_id,max_revision,max_launch_revision,max_worker_revision)
+            VALUES(?,?,?,?)
+            ON CONFLICT(root_agent_id) DO UPDATE SET
+              max_revision=MAX(max_revision,excluded.max_revision),
+              max_launch_revision=MAX(max_launch_revision,excluded.max_launch_revision),
+              max_worker_revision=MAX(max_worker_revision,excluded.max_worker_revision)`)
+          .run(root, currentRev, execution_links_revision, worker_records_revision);
+      }
+
+      // Collect protected turns: active turns, unreplied direct-message turns, and latest main usage turn.
+      const protectedKeys = new Set<string>();
+      const turnKey = (sessionId: string, turnId: string) => `${sessionId}\0${turnId}`;
+
+      for (const row of all(
+        this.db,
+        `SELECT d.session_id, d.turn_id FROM direct_message_turns d
+         JOIN agent_work_sessions s ON s.session_id=d.session_id
+         WHERE s.root_agent_id=? AND d.replied=0`,
+        root,
+      )) {
+        protectedKeys.add(turnKey(String(row.session_id), String(row.turn_id)));
+      }
+
+      const mainSession = this.mainSessionId(root);
+      if (mainSession) {
+        const latestUsageTurn = one(
+          this.db,
+          "SELECT turn_id FROM agent_work_turns WHERE session_id=? AND json_type(payload,'$.usage')='object' ORDER BY seq DESC LIMIT 1",
+          mainSession,
+        );
+        if (latestUsageTurn) protectedKeys.add(turnKey(mainSession, String(latestUsageTurn.turn_id)));
+      }
+
+      const turns = all(
+        this.db,
+        `SELECT t.session_id, t.turn_id, t.seq, s.scope, json_extract(t.payload,'$.status') AS status
+         FROM agent_work_turns t
+         JOIN agent_work_sessions s ON s.session_id=t.session_id
+         WHERE s.root_agent_id=?
+         ORDER BY t.seq DESC`,
+        root,
+      ) as Array<{ session_id: string; turn_id: string; seq: number; scope: string; status: string | null }>;
+
+      const keepKeys = new Set<string>();
+      for (const t of turns) {
+        const key = turnKey(t.session_id, t.turn_id);
+        if (protectedKeys.has(key) || (t.status !== null && activeTurnStatuses.has(t.status))) {
+          keepKeys.add(key);
+        }
+      }
+
+      let remainingBudget = Math.max(0, maxTurnsCap - keepKeys.size);
+      let mainKept = 0;
+      for (const t of turns) {
+        if (t.scope === 'global_main' && keepKeys.has(turnKey(t.session_id, t.turn_id))) mainKept++;
+      }
+
+      // First allocate budget to newest global_main turns up to mainTurnsCap.
+      for (const t of turns) {
+        if (t.scope !== 'global_main') continue;
+        const key = turnKey(t.session_id, t.turn_id);
+        if (keepKeys.has(key)) continue;
+        if (mainKept < mainTurnsCap && remainingBudget > 0) {
+          keepKeys.add(key);
+          mainKept++;
+          remainingBudget--;
+        }
+      }
+
+      // Next allocate remaining budget to newest child session turns (up to childTurnsCap per child).
+      const childKeptBySession = new Map<string, number>();
+      for (const t of turns) {
+        if (t.scope !== 'global_main' && keepKeys.has(turnKey(t.session_id, t.turn_id))) {
+          childKeptBySession.set(t.session_id, (childKeptBySession.get(t.session_id) ?? 0) + 1);
+        }
+      }
+      for (const t of turns) {
+        if (t.scope === 'global_main') continue;
+        const key = turnKey(t.session_id, t.turn_id);
+        if (keepKeys.has(key)) continue;
+        const keptForSession = childKeptBySession.get(t.session_id) ?? 0;
+        if (keptForSession < childTurnsCap && remainingBudget > 0) {
+          keepKeys.add(key);
+          childKeptBySession.set(t.session_id, keptForSession + 1);
+          remainingBudget--;
+        }
+      }
+
+      const evictedSessions = new Set<string>();
+      const latestTurnBySession = new Map<string, { turn_id: string; status: string; seq: number; active_at: string | null }>();
+      for (const t of turns) {
+        if (!latestTurnBySession.has(t.session_id)) {
+          const row = one(this.db, "SELECT COALESCE(json_extract(payload,'$.finished_at'),json_extract(payload,'$.started_at')) AS active_at FROM agent_work_turns WHERE session_id=? AND turn_id=?", t.session_id, t.turn_id);
+          latestTurnBySession.set(t.session_id, {
+            turn_id: t.turn_id,
+            status: t.status ?? 'unknown',
+            seq: t.seq,
+            active_at: typeof row?.active_at === 'string' ? row.active_at : null,
+          });
+        }
+      }
+      const deleteItems = this.db.prepare('DELETE FROM agent_work_items WHERE session_id=? AND turn_id=?');
+      const deleteTurn = this.db.prepare('DELETE FROM agent_work_turns WHERE session_id=? AND turn_id=?');
+      for (const t of turns) {
+        if (keepKeys.has(turnKey(t.session_id, t.turn_id))) continue;
+        deleteItems.run(t.session_id, t.turn_id);
+        deleteTurn.run(t.session_id, t.turn_id);
+        evictedSessions.add(t.session_id);
+        evictedTurns++;
+      }
+
+      // Backfill has_turns/latest_turn_* for upgraded legacy sessions before marking evicted_turns.
+      const markEvicted = this.db.prepare(
+        `UPDATE agent_work_sessions SET payload=json_set(
+          payload,
+          '$.evicted_turns', json('true'),
+          '$.has_turns', json('true'),
+          '$.latest_turn_id', COALESCE(json_extract(payload,'$.latest_turn_id'), ?),
+          '$.latest_turn_status', COALESCE(json_extract(payload,'$.latest_turn_status'), ?),
+          '$.latest_turn_seq', COALESCE(json_extract(payload,'$.latest_turn_seq'), ?),
+          '$.latest_active_at', COALESCE(json_extract(payload,'$.latest_active_at'), ?)
+        ) WHERE session_id=?`,
+      );
+      for (const sessionId of evictedSessions) {
+        const latest = latestTurnBySession.get(sessionId);
+        markEvicted.run(
+          latest?.turn_id ?? null,
+          latest?.status ?? 'unknown',
+          latest?.seq ?? null,
+          latest?.active_at ?? null,
+          sessionId,
+        );
+      }
+
+      // Prune non-index process events for completed turns (edge-relay/skeleton mode)
+      // or evicted turns (legacy compatibility mode).
+      const nonIndexRes = pruneCompletedNonIndexEvents
+        ? this.db
+            .prepare(`DELETE FROM agent_work_events
+              WHERE root_agent_id=?
+                AND turn_id IS NOT NULL
+                AND type NOT IN (${retainedIndexEventTypesSql})
+                AND event_id NOT LIKE '%:retry:%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM agent_work_active_turns a
+                  WHERE a.session_id=agent_work_events.session_id AND a.turn_id=agent_work_events.turn_id
+                )`)
+            .run(root)
+        : this.db
+            .prepare(`DELETE FROM agent_work_events
+              WHERE root_agent_id=?
+                AND turn_id IS NOT NULL
+                AND type NOT IN (${retainedIndexEventTypesSql})
+                AND event_id NOT LIKE '%:retry:%'
+                AND NOT EXISTS (
+                  SELECT 1 FROM agent_work_turns t
+                  WHERE t.session_id=agent_work_events.session_id AND t.turn_id=agent_work_events.turn_id
+                )`)
+            .run(root);
+      prunedEvents += Number(nonIndexRes.changes ?? 0);
+
+      // Prune window-expired non-permanent events older than 3 days (skip active turns).
+      const expiredRes = this.db
+        .prepare(`DELETE FROM agent_work_events
+          WHERE root_agent_id=?
+            AND type NOT IN (${permanentEventTypesSql})
+            AND observed_at IS NOT NULL AND observed_at < ?
+            AND (turn_id IS NULL OR NOT EXISTS (
+              SELECT 1 FROM agent_work_active_turns a
+              WHERE a.session_id=agent_work_events.session_id AND a.turn_id=agent_work_events.turn_id
+            ))`)
+        .run(root, cutoffIso);
+      prunedEvents += Number(expiredRes.changes ?? 0);
+    });
+
+    return { evictedTurns, prunedEvents };
+  }
+
+  /** Incrementally slim legacy databases in small batches without blocking or touching deleting Agents. */
+  slimLegacyBatch(maxAgents = 10, itemBatchLimit = 200): number {
+    const candidates = all(
+      this.db,
+      `SELECT DISTINCT s.root_agent_id FROM agent_work_sessions s
+       WHERE NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=s.root_agent_id)
+         AND (
+           (SELECT COUNT(*) FROM agent_work_turns t JOIN agent_work_sessions s2 ON s2.session_id=t.session_id WHERE s2.root_agent_id=s.root_agent_id) > ?
+           OR EXISTS (
+             SELECT 1 FROM agent_work_events e
+             WHERE e.root_agent_id=s.root_agent_id
+               AND e.turn_id IS NOT NULL
+               AND e.type NOT IN (${retainedIndexEventTypesSql})
+               AND e.event_id NOT LIKE '%:retry:%'
+               AND NOT EXISTS (SELECT 1 FROM agent_work_active_turns a WHERE a.session_id=e.session_id AND a.turn_id=e.turn_id)
+           )
+         )
+       LIMIT ?`,
+      WORK_STORAGE_BOUNDS.imSkeletonMaxTurnsPerAgent,
+      maxAgents,
+    );
+    let processed = 0;
+    for (const row of candidates) {
+      this.pruneAgentRingBuffer(String(row.root_agent_id));
+      processed++;
+    }
+    // Also skeletonize legacy oversized (>4 KiB) non-exempt agent_work_items rows in bounded 200-row batches.
+    const oversized = all(
+      this.db,
+      `SELECT i.session_id, i.turn_id, i.item_id, i.kind, i.seq, i.payload
+       FROM agent_work_items i
+       JOIN agent_work_sessions s ON s.session_id=i.session_id
+       WHERE octet_length(i.payload) > ?
+         AND i.kind NOT IN ('permission','control_result','retry_summary','cron_trigger','cron_delivery','recording_degraded','model_fallback')
+         AND NOT EXISTS (SELECT 1 FROM agent_deletions d WHERE d.agent_id=s.root_agent_id)
+         AND NOT EXISTS (SELECT 1 FROM agent_work_active_turns a WHERE a.session_id=i.session_id AND a.turn_id=i.turn_id)
+       LIMIT ?`,
+      workItemPreviewBytes,
+      itemBatchLimit,
+    ) as Array<{ session_id: string; turn_id: string; item_id: string; kind: string; seq: number; payload: string }>;
+    if (oversized.length > 0) {
+      transaction(this.db, () => {
+        const updateItem = this.db.prepare('UPDATE agent_work_items SET payload=? WHERE session_id=? AND turn_id=? AND item_id=?');
+        const deletePreview = this.db.prepare('DELETE FROM agent_work_item_previews WHERE session_id=? AND turn_id=? AND item_id=?');
+        for (const row of oversized) {
+          const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+          const slimmed = { ...skeletonizeWorkItemPayload(row.kind, parsed).payload, seq: row.seq };
+          updateItem.run(JSON.stringify(slimmed), row.session_id, row.turn_id, row.item_id);
+          deletePreview.run(row.session_id, row.turn_id, row.item_id);
+          processed++;
+        }
+      });
+    }
+    return processed;
   }
   /** Assemble stored Work without inferring live connection or synchronization state.
    * Args:

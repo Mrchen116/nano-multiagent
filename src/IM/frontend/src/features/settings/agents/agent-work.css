@@ -379,3 +379,4 @@ button.im-work-graph-node:hover, .im-work-graph-node:focus-visible,
 .chat-modal-btn-primary.im-work-confirm-stop { background: var(--im-danger); }
 .im-work-wait dd { overflow-wrap: anywhere; margin: 0; color: var(--im-text); font-variant-numeric: tabular-nums; }
 .im-work-stop { min-height: 36px; padding: 5px 12px; border: 1px solid var(--im-border); border-radius: 7px; }
+.im-work-omission-hint { margin-top: 8px; margin-bottom: 6px; font-size: 12px; }

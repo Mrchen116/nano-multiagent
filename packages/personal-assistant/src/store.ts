@@ -817,6 +817,29 @@ export class NodeStore {
     return (this.db.prepare('SELECT coalesce(max(seq),-1) AS seq FROM runtime_events WHERE session_id=?').get(sessionId) as { seq: number }).seq;
   }
 
+  /**
+   * Safely prune old runtime_events for global sessions past checkpoint.replayFrom & tail window,
+   * never deleting sessionMaxSeq (preserving cursor()), never touching single_thread sessions,
+   * and skipping sessions with unsourced pendingPublications.
+   */
+  pruneGlobalRuntimeEvents(
+    sessionId: string,
+    checkpointReplayFrom: number,
+    checkpointThroughSeq: number,
+    tail = 200,
+    hasUnsourcedPendingPublications = false,
+  ): number {
+    if (hasUnsourcedPendingPublications) return 0;
+    const binding = this.db.prepare('SELECT conversation_id FROM sessions WHERE session_id=?').get(sessionId) as { conversation_id: string } | undefined;
+    if (!binding || !binding.conversation_id.startsWith('global:')) return 0;
+    const maxSeq = this.cursor(sessionId);
+    if (maxSeq <= 0) return 0;
+    const ceiling = Math.min(checkpointReplayFrom, Math.max(0, checkpointThroughSeq - tail), maxSeq);
+    if (ceiling <= 0) return 0;
+    const res = this.db.prepare('DELETE FROM runtime_events WHERE session_id=? AND seq<?').run(sessionId, ceiling);
+    return Number(res.changes ?? 0);
+  }
+
   prepareDelivery(sessionId: string, turn: number): Delivery {
     const operationId = `nano:${sessionId}:${turn}`;
     this.db.prepare("INSERT OR IGNORE INTO deliveries(operation_id,session_id,turn,state) VALUES(?,?,?,'prepared')").run(operationId, sessionId, turn);

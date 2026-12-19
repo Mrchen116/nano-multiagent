@@ -36,6 +36,10 @@
       "types": "./lib/im-work-http.d.ts",
       "default": "./lib/im-work-http.js"
     },
+    "./work-payload-bounds": {
+      "types": "./lib/work-payload-bounds.d.ts",
+      "default": "./lib/work-payload-bounds.js"
+    },
     "./im-task-http": {
       "types": "./lib/im-task-http.d.ts",
       "default": "./lib/im-task-http.js"

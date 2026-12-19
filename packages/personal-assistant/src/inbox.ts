@@ -9,6 +9,8 @@ import type { WorkCheckpoint } from './work-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { CHAT_BACKGROUND_DELAY_MS, decodeWorkEvent, workRedactedType } from '@nano/product-contracts';
 import type { WorkReadyCut, WorkDraft, WorkJournalEvent, RelayInput, WorkRedactionManifest, RuntimeEvent } from '@nano/product-contracts';
+import { boundWorkEventForStorage } from '@nano/product-contracts/work-payload-bounds';
+import { NodeWorkStore, type NodeWorkPruneStats } from './node-work-store.js';
 import { formatAttachmentAnnotationForAgent, formatAttachmentAnnotationsBatchForAgent, formatLocalTime, formatStickerForAgent, isRasterImageMime, projectChatReplyContext, projectInlineEmojisForAgent, projectStickerForAgent, withInteractionContext, type MessageSticker } from '@nano/product-contracts';
 import { joinThreadTarget, splitThreadTarget, type ToolReferences } from './tool-references.js';
 
@@ -32,15 +34,18 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
 /** Durable cross-chat inbox; a read does not itself advance consumption. */
 export class InboxStore {
-  readonly journalId: string;
+  journalId: string;
   readonly reviews: InboxReviews;
+  readonly workStore: NodeWorkStore;
   // A restart must re-confirm the main execution before exposing partial readiness.
   private readonly childOnlyRecovery = new Set<string>();
   private readonly db: DatabaseSync;
   private toolReferences?: ToolReferences;
   private clockNow: () => number;
-  constructor(path: string, clockNow: () => number = () => Date.now()) {
+  private readonly boundPayloads: boolean;
+  constructor(path: string, clockNow: () => number = () => Date.now(), options?: { boundPayloads?: boolean }) {
     this.clockNow = clockNow;
+    this.boundPayloads = options?.boundPayloads ?? true;
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS inbox(seq INTEGER PRIMARY KEY,agent_id TEXT,target TEXT,message_id TEXT,payload TEXT,attention INTEGER,consumed INTEGER DEFAULT 0,UNIQUE(agent_id,message_id));
@@ -98,6 +103,7 @@ export class InboxStore {
     if (!publicationColumns.includes('source')) this.db.exec('ALTER TABLE publications ADD COLUMN source TEXT');
     this.db.prepare('INSERT OR IGNORE INTO metadata VALUES(?,?)').run('journal', randomUUID());
     this.journalId = (this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal') as { value: string }).value;
+    this.workStore = new NodeWorkStore(this.db, () => this.clockNow());
   }
   /** Switch the clock used by Inbox scheduling and review backoff queries. */
   useClock(clockNow: () => number): void {
@@ -281,7 +287,9 @@ export class InboxStore {
         AND json_extract(event,'$.payload.runtime') IS NOT NULL
         AND json_extract(event,'$.payload.runtime') != 'dsh'`)
       .all(agentId, workRedactedType, agentId, agentId);
-    return rows.flatMap(({ id }) => typeof id === 'string' && id ? [id] : []);
+    const ids = new Set<string>(rows.flatMap(({ id }) => (typeof id === 'string' && id ? [id] : [])));
+    for (const id of this.workStore.deletionSessionIds(agentId)) ids.add(id);
+    return [...ids];
   }
 
   /** Remove private Inbox data after the center has recorded every redaction receipt.
@@ -320,6 +328,7 @@ export class InboxStore {
       this.db.prepare(`UPDATE journal SET event=json_object('seq',seq,'event_id',event_id,'root_agent_id',?,
         'session_id','redacted','type',?,'payload',json('{}')) WHERE json_extract(event,'$.root_agent_id')=?
         AND json_extract(event,'$.type')!=?`).run(agentId, workRedactedType, agentId, workRedactedType);
+      this.workStore.purgeAgent(agentId, sessionIds);
     });
   }
 
@@ -1617,15 +1626,25 @@ export class InboxStore {
     else this.db.prepare('INSERT OR IGNORE INTO work_waiting_facts VALUES(?,?,?,?)').run(event.session_id, seq, event.event_id, JSON.stringify(event));
   }
   append(event: WorkDraft): void {
-    if (this.deletedAgent(event.root_agent_id)) return;
-    if (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id)) return;
-    const seq = (this.db.prepare('SELECT coalesce(max(seq),0)+1 AS seq FROM journal').get() as { seq: number }).seq;
-    const body = JSON.stringify({ ...event, seq });
-    decodeWorkEvent(JSON.parse(body));
-    this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, body);
+    writeTransaction(this.db, () => {
+      if (this.deletedAgent(event.root_agent_id)) return;
+      if (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id) || this.workStore.hasDedupEvent(event.event_id)) return;
+      const bounded = this.boundPayloads ? boundWorkEventForStorage(event) : event;
+      const seq = this.journalSeq + 1;
+      const full = { ...bounded, seq };
+      const decoded = decodeWorkEvent(full);
+      const body = JSON.stringify(full);
+      this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, body);
+      this.db
+        .prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=max(CAST(metadata.value AS INTEGER),CAST(excluded.value AS INTEGER))')
+        .run('journal_seq', String(seq));
+      this.workStore.project(decoded, this.workStore.nextProjectionSeq(seq));
+    });
   }
-  /** Follow explicit main-session switches. A journal ACK alone does not prove the center made a session current. */
+  /** Follow explicit main-session switches. Backed by permanent node_work_sessions + journal. */
   runtimePredecessors(sessionId: string): string[] {
+    const fromStore = this.workStore.runtimePredecessors(sessionId);
+    if (fromStore.length > 0) return fromStore;
     const result: string[] = [];
     const registration = this.db.prepare("SELECT json_extract(event,'$.payload.supersedes_session_id') predecessor FROM journal WHERE event_id=?");
     for (let id = sessionId; ; ) {
@@ -1646,9 +1665,60 @@ export class InboxStore {
       }
     });
   }
-  get journalSeq(): number {return Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as {seq:number}).seq);}
+  get journalSeq(): number {
+    const rawMax = Number((this.db.prepare('SELECT coalesce(max(seq),0) seq FROM journal').get() as { seq: number }).seq);
+    const metaMax = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal_seq') as { value: string } | undefined)?.value ?? 0);
+    return Math.max(rawMax, metaMax);
+  }
+  get journalFloor(): number {
+    return Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('journal_floor') as { value: string } | undefined)?.value ?? 0);
+  }
   get throughSeq(): number { return Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('through') as { value: string } | undefined)?.value ?? 0); }
   acknowledge(seq: number): void { this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', String(seq)); }
+  /** Enforce per-agent projection quotas (500 turns / 25 MiB) and 3-day acked raw journal pruning. */
+  pruneWorkStorage(options?: Parameters<NodeWorkStore['prune']>[1]): NodeWorkPruneStats {
+    return writeTransaction(this.db, () => this.workStore.prune(this.throughSeq, options));
+  }
+  /**
+   * Recover cleanly when a restored IM center's cursor falls behind our pruned journal_floor:
+   * mints a fresh journal_id & transport seq starting at 1 while preserving monotonic node_work_* local_seq.
+   */
+  rolloverJournal(): string {
+    return writeTransaction(this.db, () => {
+      const nextJournalId = randomUUID();
+      this.db.prepare('DELETE FROM journal').run();
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal', nextJournalId);
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', '0');
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', '0');
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_floor', '0');
+      this.journalId = nextJournalId;
+      // Re-seed durable session registrations so IM knows all active/retired sessions on the new journal.
+      const sessions = this.workStore.allRegisteredSessions();
+      let seq = 0;
+      for (const s of sessions) {
+        if (this.deletedAgent(s.root_agent_id)) continue;
+        if (!['global_main', 'subagent', 'workflow', 'cron'].includes(s.scope)) continue;
+        seq += 1;
+        const payload = JSON.parse(s.payload) as Record<string, unknown>;
+        const ev: WorkJournalEvent = {
+          seq,
+          event_id: `${s.session_id}:registered:${nextJournalId.slice(0, 8)}`,
+          root_agent_id: s.root_agent_id,
+          session_id: s.session_id,
+          type: 'session_registered',
+          observed_at: s.updated_at,
+          payload: { ...payload, scope: s.scope },
+        };
+        this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, ev.event_id, JSON.stringify(ev));
+      }
+      if (seq > 0) {
+        this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', String(seq));
+      }
+      const projSeq = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('projection_seq') as { value: string } | undefined)?.value ?? 0);
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('projection_seq_base', String(Math.max(0, projSeq - seq)));
+      return nextJournalId;
+    });
+  }
   publication(id: string): { target: string; body: string; state: string; result: string | null; source: string | null } | undefined { return this.db.prepare('SELECT target,body,state,result,source FROM publications WHERE id=?').get(id) as { target: string; body: string; state: string; result: string | null; source: string | null } | undefined; }
   /** Read uncertain sends owned by this execution session without replaying them. */
   /** Find the current incident attempt, preserving uncertain delivery across wording changes. */

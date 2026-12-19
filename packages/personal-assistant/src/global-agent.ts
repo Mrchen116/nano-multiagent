@@ -2375,6 +2375,8 @@ export class GlobalAgent {
     const checkpoint=workCheckpoint(binding.sessionId,throughSeq,events,result.modelVersion);
     if(retries?.next)checkpoint.retryState=retries.next;
     inbox.commitWork(binding.sessionId,checkpoint,facts,undefined,positioned);
+    const hasUnsourcedPending = inbox.pendingPublications(binding.sessionId).some(pub => pub.source === null);
+    store.pruneGlobalRuntimeEvents(binding.sessionId, checkpoint.replayFrom, checkpoint.throughSeq, undefined, hasUnsourcedPending);
     publishProgress();
     if (result.workerChanges?.length) await read('session.work.workers.confirm',{
       sessionId:binding.sessionId, stoppedRevision, changes:result.workerChanges.map(({workerId,id})=>({workerId,id})),

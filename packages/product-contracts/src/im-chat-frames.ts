@@ -201,16 +201,18 @@ export const nodeRegistration = z.looseObject({
   agent_skills:z.record(text,z.array(text)).optional(),agent_tool_allowlist:z.record(text,z.array(text)).optional(),
   credential_key_id:text.optional(),credential_public_key:text.optional(),
   capabilities:z.looseObject({model_setup:z.boolean().optional(),channel_bootstrap:z.boolean().optional(),
-    agent_lifecycle_v1:z.boolean().optional(),agent_deletion_v1:z.boolean().optional()}).optional(),
+    agent_lifecycle_v1:z.boolean().optional(),agent_deletion_v1:z.boolean().optional(),
+    work_edge_relay:z.boolean().optional()}).optional(),
 });
 const registerAck = z.looseObject({
   message_type:z.literal('node.register'),node_id:text.min(1),gateway_access_token:text.min(1),node_epoch:z.int().nonnegative(),
-  relay_request_ids:z.literal(1),work_sync_http:z.literal(1),agent_lifecycle_v1:z.literal(1),
+  relay_request_ids:z.literal(1),work_sync_http:z.literal(1),agent_lifecycle_v1:z.literal(1),work_edge_relay:z.literal(1),
   agent_lifecycles:z.array(nodeNotices['agent.lifecycle.apply']),agent_deletions:z.array(nodeNotices['agent.deletion.apply']).optional(),
   owner_timezone:text.nullish(),
 });
 const receivedRegistration=registerAck.partial().extend({
   relay_request_ids:z.number().optional(),work_sync_http:z.number().optional(),agent_lifecycle_v1:z.number().optional(),
+  work_edge_relay:z.number().optional(),
 });
 export const nodeRegistrationAck = {
   // A legacy IM can omit negotiated fields. The client still reports its dedicated upgrade-required state.
