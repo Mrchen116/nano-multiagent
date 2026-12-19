@@ -84,7 +84,10 @@ export function workExecutionLinks(db: DatabaseSync, root: string, row: ToolItem
     if (candidate.kind === 'related' && candidates.some(link => link.kind === 'child' && link.session === candidate.session)) continue;
     const {session, turn, kind} = candidate;
     const target = one(db, `SELECT scope, parent_session_id, json_extract(payload,'$.title') AS title,
-      json_extract(payload,'$.worker_records_revision') AS workerRevision FROM agent_work_sessions
+      json_extract(payload,'$.worker_records_revision') AS workerRevision,
+      json_extract(payload,'$.has_turns') AS hasTurns,
+      json_extract(payload,'$.evicted_turns') AS evictedTurns,
+      json_extract(payload,'$.latest_turn_id') AS latestTurnId FROM agent_work_sessions
       WHERE root_agent_id=? AND session_id=?`, root, session);
     if (!target) { pending = true; continue; }
     if (session === row.session_id || candidate.workerOnly && target.scope !== 'worker') continue;
@@ -95,7 +98,16 @@ export function workExecutionLinks(db: DatabaseSync, root: string, row: ToolItem
     const turnQuery = "SELECT turn_id,json_extract(payload,'$.status') AS status,json_extract(payload,'$.started_at') AS started FROM agent_work_turns WHERE session_id=?";
     const trace = turn ? one(db, turnQuery+' AND turn_id=?', session, turn)
       : one(db, turnQuery+' ORDER BY seq LIMIT 1', session);
-    if (!trace) { pending = true; continue; }
+    if (!trace) {
+      if (!target.hasTurns || (turn && !target.evictedTurns)) {
+        pending = true;
+        continue;
+      }
+      const evictedFocus = turn ?? (kind === 'child' && target.scope === 'worker' && typeof target.latestTurnId === 'string' ? target.latestTurnId : undefined);
+      if (!links.some(link => link.session_id === session && link.turn_id === evictedFocus))
+        links.push({kind, session_id:session, ...(evictedFocus && {turn_id:evictedFocus}), ...(target.title && {title:target.title})});
+      continue;
+    }
     const focus = turn ?? (kind === 'child' && target.scope === 'worker' ? trace.turn_id : undefined);
     // A later wake can make this worker readable while the original dispatch still has only a usage receipt.
     if (focus && target.scope === 'worker' && trace.status === 'ended' && !trace.started &&

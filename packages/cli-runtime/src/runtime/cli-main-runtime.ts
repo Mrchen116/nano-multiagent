@@ -1968,6 +1968,11 @@ export class CliMainRuntime {
 
     const cwd = cfg.workspace ?? process.cwd();
     mkdirSync(cwd, { recursive: true });
+    for (const root of cfg.skillRoots ?? []) {
+      if (root.source === 'agent' && root.path) {
+        try { mkdirSync(root.path, { recursive: true }); } catch { /* Best-effort pre-create for Claude --add-dir. */ }
+      }
+    }
     const acpLaunch = this.resolveAcpLaunch(runtime);
     if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
       throw new Error(`Custom ACP main runtime "${runtime}" is not configured on this node.`);

@@ -102,7 +102,8 @@ struct AgentWorkParityTests {
         #expect(page.next_cursor == "child")
     }
 
-    @Test func activityHeadlineReflectsConfirmedBackgroundWorkInsteadOfIdle() throws {
+    // Keep the process-wide nano.locale override synchronous on MainActor across suites.
+    @Test @MainActor func activityHeadlineReflectsConfirmedBackgroundWorkInsteadOfIdle() throws {
         let previousLocale = UserDefaults.standard.string(forKey: "nano.locale")
         UserDefaults.standard.set("en", forKey: "nano.locale")
         defer {
@@ -266,5 +267,14 @@ extension AgentWorkParityTests {
         let wait: ChatAgentWait = try decode(#"{"kind":"quiet","since_ms":0,"server_ms":61000}"#)
         #expect(wait.label(now: wait.server_ms + 60000) == L("仍在处理，已等待 2 分钟", "Still working. Waited 2 min"))
         #expect(wait.session_id == nil && wait.turn_id == nil)
+    }
+
+    @Test func decodesOfflineSkeletonFieldsAndRetainsEmptyOmittedMessageItems() throws {
+        let omitted: AgentWorkItem = try decode(#"{"item_id":"m-1","seq":1,"kind":"message","offline_detail_omitted":true,"detail_source":"im_skeleton","payload":{"role":"assistant"}}"#)
+        #expect(omitted.offline_detail_omitted == true)
+        #expect(omitted.detail_source == "im_skeleton")
+        let visible = agentVisibleWorkItems([omitted])
+        #expect(visible.count == 1)
+        #expect(visible[0].item_id == "m-1")
     }
 }

@@ -11,7 +11,7 @@ export * from './worker-runtimes.js';
 export { BUILTIN_MODEL_CATALOG, type BuiltinModelCatalogEntry, type BuiltinModelCatalogModel } from './builtin-model-catalog.js';
 export interface SkillRoot {
   path: string;
-  source: 'project' | 'global' | 'compat' | 'builtin' | 'workspace';
+  source: 'project' | 'agent' | 'global' | 'compat' | 'builtin' | 'workspace';
   audience?: 'root_only' | 'shared' | 'computer_use';
 }
 export interface AgentConfiguration {
@@ -30,6 +30,8 @@ export interface AgentConfiguration {
   workspace: string;
   /** Dedicated per-Agent home directory (e.g. ~/.nanoassistant/agents/<agentId>) decoupled from workspace. */
   agentHome?: string;
+  /** Node-managed shared directory for third-party ecosystem CLI tools and repositories (e.g. ~/.nanoassistant/tools). */
+  sharedToolsRoot?: string;
   mode: 'single_thread' | 'global';
   collaborationScope?: import('./collaboration.js').CollaborationScope;
   provider: string;
@@ -219,5 +221,6 @@ export * from './event-sources.js';
 export { intelligentUICatalog, interactiveTools } from './intelligent-ui-catalog.js';
 export { definitionsForRole, effectiveFeatures } from './capabilities.js';
 export {normalizeKnowledge, DEFAULT_DREAMING_SCHEDULE, type KnowledgeConfiguration} from './knowledge.js';
+export {normalizeSkillDenylist, normalizeSkillDenylistName} from './configuration.js';
 
 export type * from './memory-evaluation.js';

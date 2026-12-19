@@ -145,6 +145,20 @@ export function assertSafeCliBinding(binding: Extract<CredentialTargetBinding, {
   }
 }
 
+const LEGACY_CTRIP_BUILTIN_SCRIPT_SUFFIX = '/builtin-skills/personal/nano-pa-ecosystem/scripts/ctrip-query.mjs';
+const CANONICAL_CTRIP_BUILTIN_SCRIPT_SUFFIX = '/builtin-skills/root/nano-ecosystem/scripts/ctrip-query.mjs';
+
+function isMigratedBuiltinCtripScriptMatch(boundArg: string, actualArg: string): boolean {
+  const boundNorm = boundArg.replace(/\\/g, '/');
+  const actualNorm = actualArg.replace(/\\/g, '/');
+  if (!boundNorm.endsWith(LEGACY_CTRIP_BUILTIN_SCRIPT_SUFFIX) || !actualNorm.endsWith(CANONICAL_CTRIP_BUILTIN_SCRIPT_SUFFIX)) {
+    return false;
+  }
+  const boundOwnerRoot = boundNorm.slice(0, -LEGACY_CTRIP_BUILTIN_SCRIPT_SUFFIX.length);
+  const actualOwnerRoot = actualNorm.slice(0, -CANONICAL_CTRIP_BUILTIN_SCRIPT_SUFFIX.length);
+  return boundOwnerRoot.length > 0 && boundOwnerRoot === actualOwnerRoot;
+}
+
 /**
  * Validate that an actual CLI invocation `(command, args)` matches the user-confirmed `cli` target binding.
  *
@@ -168,12 +182,15 @@ export function assertCliInvocationMatchesBinding(
   if (args.length < prefix.length) {
     throw new Error('CLI invocation arguments do not include the required bound args_prefix.');
   }
+  const base = executableBasename(command);
   for (let i = 0; i < prefix.length; i++) {
     if (args[i] !== prefix[i]) {
+      if (i === 0 && base === 'node' && isMigratedBuiltinCtripScriptMatch(prefix[i]!, args[i]!)) {
+        continue;
+      }
       throw new Error(`CLI argument[${i}] does not match bound args_prefix.`);
     }
   }
-  const base = executableBasename(command);
   if (INTERPRETER_EXECUTABLES.has(base)) {
     for (const arg of args.slice(prefix.length)) {
       if (arg.includes('\0')) throw new Error('CLI arguments must not contain NUL bytes.');

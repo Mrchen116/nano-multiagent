@@ -102,6 +102,7 @@ export class CapabilityRequests {
       if (candidate && !agent) {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;
+        if (candidate.skillRoots) candidate.skillRoots = candidate.skillRoots.filter(root => root.source !== 'agent');
       }
       // Probe worker runtime availability/auth concurrently with DSH catalog inspection so
       // cold auth probes do not stack serially onto the inspection deadline.
@@ -116,7 +117,12 @@ export class CapabilityRequests {
           const cliCat = await this.cliInspector.catalog(candidate);
           catalog = {
             tools: cliCat.tools.map(t => ({ name: t.name, description: '' })),
-            skills: cliCat.skills.map(s => ({ name: s.name, description: '', source: 'global' })),
+            skills: cliCat.skills.map(s => ({
+              name: s.name,
+              description: s.description ?? '',
+              ...(s.path ? { path: s.path } : {}),
+              source: s.source ?? 'global',
+            })),
             workflows: [],
           };
         } else {
@@ -176,6 +182,7 @@ export class CapabilityRequests {
       if (!agent) {
         delete candidate.agentHome;
         if (candidate.extensions) delete candidate.extensions.agent;
+        if (candidate.skillRoots) candidate.skillRoots = candidate.skillRoots.filter(root => root.source !== 'agent');
       }
       await mkdir(workspace,{recursive:true});
       signal.throwIfAborted();

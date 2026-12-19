@@ -57,6 +57,7 @@ export type Connection = {
   managedWindows?: boolean;
   agent_lifecycle_v1?: boolean;
   agent_deletion_v1?: boolean;
+  workEdgeRelay?: boolean;
 };
 type Browser = {
   socket: WebSocket;
@@ -597,6 +598,7 @@ export class Gateway {
     c.managedWindows=p.release?.kind==='managed' && (p.release.platform==='win32-x64' || p.release.platform==='desktop-win32-x64');
     c.agent_lifecycle_v1=p.capabilities?.agent_lifecycle_v1===true;
     c.agent_deletion_v1=p.capabilities?.agent_deletion_v1===true;
+    c.workEdgeRelay=p.capabilities?.work_edge_relay===true;
     this.nodes.set(c.node_id, c);
     if (old && old!==c) this.work.disconnect(old);
     db.prepare(
@@ -728,7 +730,7 @@ export class Gateway {
     this.publishNodeStatus(c, "online", { last_heartbeat_at: now(), last_error: null });
     return {
       message_type: "node.register",
-      relay_request_ids:1, work_sync_http:1,
+      relay_request_ids:1, work_sync_http:1, work_edge_relay:1,
       agent_lifecycle_v1:1, agent_lifecycles:p.agents.map((id:string)=>lifecycle(db,id)),
       ...(c.agent_deletion_v1 ? {agent_deletions:resumableAgentDeletions(this.ctx,c.node_id,c.owner_id,c.node_epoch)} : {}),
       im_user_url: this.ctx.publicUrl,
@@ -894,7 +896,7 @@ export class Gateway {
     if (type === "agent.work.append")
       return {
         type: "agent.work.ack",
-        payload: this.work.append(c.node_id, p),
+        payload: this.work.append(c.node_id, p, false, c),
       };
     if(type==='task.context.sync') {
       this.requireAgent(c,p.agent_id);

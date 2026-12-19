@@ -298,8 +298,8 @@ if (mode === 'env') {
     ).rejects.toThrow(/sandboxPolicy service is unavailable/i);
   });
 
-  it('validates every JSON tool example in nano-pa-ecosystem references against live Zod schemas', () => {
-    const refsDir = resolve(import.meta.dirname, '../../personal-assistant/assets/personal-skills/nano-pa-ecosystem/references');
+  it('validates every JSON tool example in nano-ecosystem references against live Zod schemas', () => {
+    const refsDir = resolve(import.meta.dirname, '../../personal-assistant/assets/skills/nano-ecosystem/references');
     let validatedCount = 0;
     for (const file of ['amap.md', 'didi.md', 'ctrip.md']) {
       const md = readFileSync(join(refsDir, file), 'utf8');

@@ -463,7 +463,30 @@ CREATE TABLE IF NOT EXISTS agent_work_events (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, node_id TEXT, journal_id TEXT, seq INTEGER,
  event_id TEXT UNIQUE NOT NULL, root_agent_id TEXT NOT NULL, session_id TEXT NOT NULL,
  turn_id TEXT, type TEXT NOT NULL, observed_at TEXT, payload TEXT NOT NULL,
+ canonical_seq INTEGER, identity_sha256 TEXT,
  UNIQUE(node_id,journal_id,seq));
+CREATE TABLE IF NOT EXISTS agent_work_revisions (
+ root_agent_id TEXT PRIMARY KEY,
+ max_revision INTEGER NOT NULL DEFAULT 0,
+ max_launch_revision INTEGER NOT NULL DEFAULT 0,
+ max_worker_revision INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS agent_work_journal_offsets (
+ root_agent_id TEXT NOT NULL,
+ node_id TEXT NOT NULL,
+ journal_id TEXT NOT NULL,
+ seq_offset INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(root_agent_id,node_id,journal_id)
+);
+CREATE TABLE IF NOT EXISTS work_sync_identities (
+ node_id TEXT NOT NULL,
+ journal_id TEXT NOT NULL,
+ seq INTEGER NOT NULL,
+ event_id TEXT NOT NULL,
+ identity_sha256 TEXT NOT NULL,
+ was_skeleton INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(node_id,journal_id,seq)
+);
 CREATE TABLE IF NOT EXISTS agent_work_sessions (
  session_id TEXT PRIMARY KEY, root_agent_id TEXT NOT NULL, node_id TEXT NOT NULL,
  scope TEXT NOT NULL, parent_session_id TEXT, payload TEXT NOT NULL);
@@ -833,6 +856,13 @@ CREATE INDEX IF NOT EXISTS agent_work_items_latest_tool
 CREATE INDEX IF NOT EXISTS agent_work_events_dreaming
   ON agent_work_events(root_agent_id,revision DESC,session_id,turn_id)
   WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_events_dreaming_canonical
+  ON agent_work_events(root_agent_id,COALESCE(canonical_seq,revision) DESC,session_id,turn_id)
+  WHERE type IN ('turn_started','turn_start') AND json_extract(payload,'$.origin')='dreaming';
+CREATE INDEX IF NOT EXISTS agent_work_events_root_type_observed
+  ON agent_work_events(root_agent_id,type,observed_at);
+CREATE INDEX IF NOT EXISTS agent_work_events_session_turn
+  ON agent_work_events(session_id,turn_id) WHERE turn_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS agent_work_launch_call ON agent_work_events(root_agent_id,session_id,json_extract(payload,'$.parent_tool_call_id'),revision) WHERE type='session_linked';
 CREATE INDEX IF NOT EXISTS agent_work_link_readiness ON agent_work_events(root_agent_id,revision DESC)
   WHERE type IN ('session_linked','turn_started','turn_start','session_registered');

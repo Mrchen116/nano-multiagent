@@ -5,12 +5,13 @@ import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseSync } from 'node:sqlite';
 import { workSyncLimits as limits, workSyncHttp, workRedactedType, type WorkRedactionManifest, type WorkReadyCut, type WorkSyncCursor, workObject } from '@nano/product-contracts';
+import { WORK_STORAGE_BOUNDS } from '@nano/product-contracts/work-payload-bounds';
 import { all, one, fail, transaction, type ImContext, type Row } from './context.js';
 import type { RuntimeIdentity } from './identity.js';
 import { jsonRouteOptions } from './json-response.js';
 import { readWorkBatch } from './work.js';
 import type { Connection } from './gateway.js';
-import { workRedaction } from './work-records.js';
+import { workEventIdentityHash, workRedaction } from './work-records.js';
 
 const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
@@ -63,6 +64,7 @@ export async function registerWorkRedactions(
       if (uploads.some(row => row.seq !== seq || row.event_id !== event || row.owner_id !== owner)) fail(409, 'event_identity_conflict');
 
       db.prepare('INSERT OR IGNORE INTO work_sync_redactions VALUES(?,?,?,?,?,?)').run(node, journal, seq, event, operation.agent_id, operation.operation_id);
+      db.prepare('DELETE FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?').run(node, journal, seq);
       for (const upload of uploads) {
         // Release the pending slot immediately but retain the file identity for retries.
         db.prepare('UPDATE work_sync_uploads SET committed=1 WHERE id=?').run(upload.id);
@@ -104,6 +106,10 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     CREATE TABLE IF NOT EXISTS work_sync_parts (
       upload_id TEXT NOT NULL REFERENCES work_sync_uploads(id) ON DELETE CASCADE,
       part INTEGER NOT NULL, sha256 TEXT NOT NULL, PRIMARY KEY(upload_id,part));
+    CREATE TABLE IF NOT EXISTS work_sync_identities (
+      node_id TEXT NOT NULL, journal_id TEXT NOT NULL, seq INTEGER NOT NULL,
+      event_id TEXT NOT NULL, identity_sha256 TEXT NOT NULL, was_skeleton INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(node_id,journal_id,seq));
     DROP TRIGGER IF EXISTS work_sync_commit_insert;
     DROP TRIGGER IF EXISTS work_sync_commit_update;
     CREATE TRIGGER work_sync_commit_insert AFTER INSERT ON agent_work_journals BEGIN
@@ -217,18 +223,41 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     const payload = readWorkBatch({...(workObject(request.body) ? request.body : {}), journal_id: journal});
     for (const event of payload.events) {
       if (workRedaction(db, identity.node_id, journal, event.seq, event.event_id, event.root_agent_id)) continue;
+      const idHash = workEventIdentityHash(event);
+      const idReceipt = one(db, 'SELECT event_id,identity_sha256 FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, event.seq);
+      if (idReceipt) {
+        if (idReceipt.event_id !== event.event_id || idReceipt.identity_sha256 !== idHash) fail(409, 'event_identity_conflict');
+        continue;
+      }
       const receipt = one(db, 'SELECT event_id,sha256 FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND seq=? LIMIT 1', identity.node_id, journal, event.seq);
-      if (receipt && (receipt.event_id !== event.event_id || receipt.sha256 !== hash(JSON.stringify(event)))) fail(409, 'event_identity_conflict');
+      if (receipt) {
+        if (receipt.event_id !== event.event_id) fail(409, 'event_identity_conflict');
+        if (receipt.sha256 !== hash(JSON.stringify(event))) {
+          // Allow seamless full<->skeleton retry if the committed event's content fingerprint matches.
+          const committedEvent = one(db, 'SELECT payload,identity_sha256 FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, event.seq);
+          const committedHash = committedEvent
+            ? (committedEvent.identity_sha256 ?? hash(String(committedEvent.payload)))
+            : null;
+          if (!committedHash || committedHash !== idHash) fail(409, 'event_identity_conflict');
+        }
+      }
     }
     const result = ctx.gateway.work.append(identity.node_id, { ...payload, journal_id: journal }, true, connections.get(request));
     // Hash receipts keep chunk and batch retries on the same immutable event identity.
     transaction(db, () => {
       for (const event of payload.events.filter((event) => event.seq <= result.through_seq)) {
         if (workRedaction(db, identity.node_id, journal, event.seq, event.event_id, event.root_agent_id)) continue;
-        const raw = JSON.stringify(event), digest = hash(raw);
+        const raw = JSON.stringify(event), digest = hash(raw), idHash = workEventIdentityHash(event);
         const id = hash(JSON.stringify([identity.owner_id, identity.node_id, identity.node_epoch, journal, event.seq, event.event_id, digest]));
         db.prepare('INSERT OR IGNORE INTO work_sync_uploads VALUES(?,?,?,?,?,?,?,?,?,?,?,1)').run(id, identity.owner_id, identity.node_id, identity.node_epoch,
           journal, event.seq, event.event_id, digest, Buffer.byteLength(raw), Math.ceil(Buffer.byteLength(raw) / limits.chunkBytes), Date.now());
+        db.prepare('INSERT OR IGNORE INTO work_sync_identities(node_id,journal_id,seq,event_id,identity_sha256,was_skeleton) VALUES(?,?,?,?,?,?)')
+          .run(identity.node_id, journal, event.seq, event.event_id, idHash, event.skeleton === true ? 1 : 0);
+      }
+      const pruneFloor = result.through_seq - WORK_STORAGE_BOUNDS.imWorkSyncReceiptsKeep;
+      if (pruneFloor > 0) {
+        db.prepare('DELETE FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND committed=1 AND seq<=?').run(identity.node_id, journal, pruneFloor);
+        db.prepare('DELETE FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq<=?').run(identity.node_id, journal, pruneFloor);
       }
     });
     cleanup(); await new Promise<void>(resolve => setImmediate(resolve));
@@ -264,7 +293,11 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     if (removed) return removed;
     const committed = one(db, 'SELECT * FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND seq=? AND committed=1 LIMIT 1', identity.node_id, journal, seq);
     if (committed) {
-      if (committed.event_id !== payload.event_id || committed.sha256 !== payload.sha256 || committed.total_bytes !== payload.total_bytes || committed.total_parts !== payload.total_parts)
+      if (committed.event_id !== payload.event_id) fail(409, 'event_identity_conflict');
+      const idRow = one(db, 'SELECT was_skeleton FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, seq);
+      // A previously skeleton-committed event may be retried as a full chunked upload when edgeRelay is off.
+      if (idRow?.was_skeleton === 1) return cursor(identity, journal);
+      if (committed.sha256 !== payload.sha256 || committed.total_bytes !== payload.total_bytes || committed.total_parts !== payload.total_parts)
         fail(409, 'event_identity_conflict');
       return cursor(identity, journal);
     }
@@ -273,6 +306,8 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     if (seq <= previous) {
       const event = one(db, 'SELECT event_id FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, seq);
       if (event && event.event_id !== payload.event_id) fail(409, 'event_identity_conflict');
+      const idReceipt = one(db, 'SELECT event_id FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, seq);
+      if (idReceipt && idReceipt.event_id !== payload.event_id) fail(409, 'event_identity_conflict');
       return cursor(identity, journal);
     }
     const id = hash(JSON.stringify([identity.owner_id, identity.node_id, identity.node_epoch, journal, seq, payload.event_id, payload.sha256]));
@@ -333,7 +368,17 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
         try { event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { fail(400, 'invalid_event'); }
         if (!workObject(event) || event.seq !== seq || event.event_id !== payload.event_id) fail(409, 'event_identity_conflict');
         currentBinding();
-        ctx.gateway.work.append(identity.node_id, { journal_id: journal, from_seq: seq, events: [event] }, true, connections.get(request));
+        const committedAck = ctx.gateway.work.append(identity.node_id, { journal_id: journal, from_seq: seq, events: [event] }, true, connections.get(request));
+        transaction(db, () => {
+          const idHash = workEventIdentityHash(event as { payload: Record<string, unknown>; content_sha256?: string });
+          db.prepare('INSERT OR IGNORE INTO work_sync_identities(node_id,journal_id,seq,event_id,identity_sha256,was_skeleton) VALUES(?,?,?,?,?,0)')
+            .run(identity.node_id, journal, seq, payload.event_id, idHash);
+          const pruneFloor = committedAck.through_seq - WORK_STORAGE_BOUNDS.imWorkSyncReceiptsKeep;
+          if (pruneFloor > 0) {
+            db.prepare('DELETE FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND committed=1 AND seq<=?').run(identity.node_id, journal, pruneFloor);
+            db.prepare('DELETE FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq<=?').run(identity.node_id, journal, pruneFloor);
+          }
+        });
         cleanup();
       }
       return cursor(identity, journal);

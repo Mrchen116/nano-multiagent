@@ -274,7 +274,10 @@ it('loads creation guidance on demand while preserving the actual serialized too
   client.rpc.handle('product.call',value=>{const call=value as any;calls.push(call);return call.args.action==='options'?{node_id:'node',configuration_fields:{agent_id:'Stable ID'},defaults:{work_mode:'single_thread'}}:{status:'created',agent:{agent_id:'coach'}};});
   const config={agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'fixture',model:'fixture',
    personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1},toolAllowlist:['skill','agent_creation'],
-   skillRoots:[{path:fileURLToPath(new URL('../../personal-assistant/assets/skills/',import.meta.url)),source:'builtin'}],
+   skillRoots:[
+    {path:fileURLToPath(new URL('../../personal-assistant/assets/skills/',import.meta.url)),source:'builtin'},
+    {path:fileURLToPath(new URL('../../personal-assistant/assets/personal-skills/',import.meta.url)),source:'builtin',audience:'root_only'},
+   ],
    skillSelection:{mode:'explicit_denylist',names:[]},
    features:{intelligent_ui:false,task_graph:false,dreaming:false,cron_scheduling:false,heartbeat:false},approval:{dangerouslySkipPermissions:true}};
   await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});

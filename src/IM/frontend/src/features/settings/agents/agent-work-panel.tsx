@@ -17,7 +17,7 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { subscribeUserStream } from "../../../realtime/user-stream";
 import type { BackgroundReturn, PermissionRequest, TokenUsage, ToolCall } from "../../chat/chat-types";
 import { formatDuration } from "../../chat/components/tool-calls-panel";
-import { WorkTool, WorkBackground, WorkUsage, withVisibleReasoning } from "./agent-work-presenters";
+import { WorkTool, WorkBackground, WorkItemOmissionHint, WorkUsage, withVisibleReasoning } from "./agent-work-presenters";
 import { formatWorkDuration, tr, WorkEventTime } from "./agent-work-text";
 import { agentStatusLabel, resolveAgentStatus, type AgentDisplayStatus } from "../../chat/agent-presence";
 import { i18n, useTranslation } from "../../../i18n";
@@ -359,7 +359,18 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
   const currentNativeTitle = activeNative?.base === nativeSession && activeNative.sessionId !== nativeSession
     ? activeNative.label || tr("子执行") : nativeTitle;
   const confirmed = useProgressConfirmed(viewQuery);
-  const online = view?.node_connection_state === "online";
+  const connectionState = view?.node_connection_state;
+  const online = connectionState === "online";
+  const prevConnectionState = useRef<string | undefined>(connectionState);
+  useEffect(() => {
+    if (prevConnectionState.current && prevConnectionState.current !== "online" && connectionState === "online") {
+      // Re-fetch any skeleton-backed turn items and exact item details once the node reconnects.
+      client.removeQueries({ queryKey: ["work-item-changes", agentId] });
+      void client.invalidateQueries({ queryKey: ["agent-work", agentId, "items"] }, { cancelRefetch: false });
+      void client.invalidateQueries({ queryKey: ["work-item-detail", agentId] }, { cancelRefetch: false });
+    }
+    if (connectionState) prevConnectionState.current = connectionState;
+  }, [connectionState, agentId, client]);
   const mainHistory = useWorkHistory(agentId, separate ? view?.main_session_id ?? (continuous ? "combined" : null) : null, separate ? view : undefined,continuous);
   const childHistory = useWorkHistory(agentId, separate ? saved.selected : null, separate ? childQuery.data?.pages[0] : undefined);
   const mainTurns = separate ? mainHistory.history.turns : viewQuery.data?.pages.flatMap(p => p.turns) ?? [];
@@ -786,7 +797,10 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
         if (item.kind === "retry_summary") return renderRetry(p as unknown as WorkRetrySummary);
         const linkUpdate = refreshedLinks.get(item.item_id);
         const eventTime = preview && item.observed_at && <WorkEventTime value={item.observed_at} />;
-        if (!item.detail_deferred && ["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind) && !str(p.reasoning_content) && !str(p.text) && !str(p.content) && !str(p.delta) && !str(linkUpdate?.payload.source_session_id || p.source_session_id) && !(Array.isArray(p.background_returns) && p.background_returns.length)) return null;
+        if (!item.detail_deferred && !item.offline_detail_omitted && ["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind) && !str(p.reasoning_content) && !str(p.text) && !str(p.content) && !str(p.delta) && !str(linkUpdate?.payload.source_session_id || p.source_session_id) && !(Array.isArray(p.background_returns) && p.background_returns.length)) return null;
+        const offlineOmitted = item.offline_detail_omitted === true;
+        const truncated = p.truncated === true;
+        const originalBytes = typeof p.original_bytes === "number" ? p.original_bytes : undefined;
         const itemKey = `${key}:${item.item_id}`;
         if (item.kind === "tool" && str(p.name)) {
           const call = { ...p, input: p.input ?? p.arguments ?? {}, output: p.output ?? p.summary } as unknown as ToolCall;
@@ -813,7 +827,7 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
             {facts.length > 0 && <WorkFacts facts={facts} rowOriginals={originals} displayedText={[str(obj(call.input).text), str(obj(call.input).message), str(obj(call.detail).text), str(call.output)]} />}
           </> : undefined;
           return <WorkTool key={item.item_id} itemRef={detailRef} call={call} workerTool={turn.scope === "worker"} observedAt={item.observed_at ?? undefined} timeline={Boolean(preview)}
-            previewOnly={Boolean(item.detail_deferred)} expanded={expanded[itemKey] ?? false}
+            previewOnly={Boolean(item.detail_deferred)} offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} expanded={expanded[itemKey] ?? false}
             onExpandedChange={open => expand(itemKey, open)} detailFooter={sources} childLink={link} originalLinks={[...originals.values()]} />;
         }
         if (item.detail_deferred && deferredDetail) return <li ref={detailRef} className="im-work-deferred-item" key={item.item_id}>
@@ -863,10 +877,11 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
                   ),
               }}
             >{bodyText}</ReactMarkdown></div>}
+            <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
             {backgroundRows(p.background_returns, itemKey)}
           </li>;
         }
-        if (["thinking", "thinking_delta", "reasoning"].includes(item.kind)) return <li ref={detailRef} key={item.item_id}>{eventTime}<details open={expanded[itemKey] ?? false} onToggle={event => { if (event.target === event.currentTarget) expand(itemKey,event.currentTarget.open); }}><summary>{tr("思考")}</summary><p className="whitespace-pre-wrap">{str(p.text) || str(p.content) || str(p.reasoning_content)}</p></details></li>;
+        if (["thinking", "thinking_delta", "reasoning"].includes(item.kind)) return <li ref={detailRef} key={item.item_id}>{eventTime}<details open={expanded[itemKey] ?? false} onToggle={event => { if (event.target === event.currentTarget) expand(itemKey,event.currentTarget.open); }}><summary>{tr("思考")}</summary><p className="whitespace-pre-wrap">{str(p.text) || str(p.content) || str(p.reasoning_content)}</p><WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} /></details></li>;
         if (item.kind === "cron_delivery" || item.kind === "cron_trigger") return <li ref={detailRef} key={item.item_id}>{eventTime}<SessionFacts items={[item]} /></li>;
         if (item.kind === "injection_consumed" && (str(p.source_session_id) || Array.isArray(p.background_returns) && p.background_returns.length > 0)) return <li ref={detailRef} key={item.item_id}>{eventTime}{str(p.source_session_id) && <WorkLink id={str(p.source_session_id)} label="查看关联执行" onChild={onChild} />}{backgroundRows(p.background_returns, itemKey)}</li>;
         if (item.kind === "background_return") return <li ref={detailRef} key={item.item_id}>{eventTime}{backgroundRows([p], itemKey)}</li>;

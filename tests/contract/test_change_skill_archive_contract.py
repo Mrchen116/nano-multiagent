@@ -627,9 +627,18 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
     # BaseLoader preserves GitHub's YAML `on` key instead of parsing it as boolean.
     workflow = yaml.load(_read(".github/workflows/ci.yml"), Loader=yaml.BaseLoader)
     assert "pull_request" in workflow["on"]
-    job = workflow["jobs"]["archive"]
+    job = workflow["jobs"]["changes"]
     assert "needs" not in job
-    assert workflow["jobs"]["changes"]["needs"] == "archive"
+    assert (
+        len(
+            [
+                s
+                for s in job["steps"]
+                if s.get("uses", "").startswith("actions/checkout")
+            ]
+        )
+        == 1
+    )
     assert job.get("continue-on-error", "false") == "false"
     checkout = next(
         item
@@ -637,9 +646,17 @@ def test_ci_runs_archive_check_for_pull_requests() -> None:
         if item.get("uses", "").startswith("actions/checkout")
     )
     assert checkout["with"]["fetch-depth"] == "0"
-    assert checkout["if"] == "github.event_name == 'pull_request'"
+    assert "if" not in checkout
     step = next(item for item in job["steps"] if "run" in item)
-    assert step["if"] == checkout["if"]
+    assert step["if"] == "github.event_name == 'pull_request'"
+    assert "continue-on-error" not in step
+    scope = next(s for s in job["steps"] if s.get("id") == "scope")
+    assert (
+        job["steps"].index(checkout)
+        < job["steps"].index(step)
+        < job["steps"].index(scope)
+    )
+    assert "if" not in scope
     assert shlex.split(step["run"]) == [
         "python3",
         "scripts/check_change_unit_archived.py",

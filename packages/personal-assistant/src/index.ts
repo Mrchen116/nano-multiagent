@@ -11,6 +11,7 @@ export { WorkerApprovals } from './worker-approvals.js';
 export { SingleThread } from './single-thread.js';
 export { GlobalAgent, type ProductCall } from './global-agent.js';
 export { InboxStore } from './inbox.js';
+export { NodeWorkStore, type NodeWorkPruneStats } from './node-work-store.js';
 export { TaskContext, type PendingTaskContextItem } from './task-context.js';
 export {ScheduleDeletions,type ScheduleDeletionIntent} from './schedule-deletions.js';
 export { ConfigurationOperations, diffCanonicalConfigurationFields, type ConfigurationConflictDiagnostic } from './configuration.js';
@@ -30,6 +31,7 @@ export {
   packagedBuiltinSkillNames,
   ROOT_ONLY_BUILTIN_SKILLS,
   COMPUTER_USE_BUILTIN_SKILLS,
+  SINGLE_THREAD_ONLY_BUILTIN_SKILLS,
   builtinSkillsRoot,
   personalSkillsRoot,
   type SyncedBuiltinSkills,

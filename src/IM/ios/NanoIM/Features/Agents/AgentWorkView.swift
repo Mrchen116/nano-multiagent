@@ -555,6 +555,15 @@ struct AgentWorkTurnView: View {
         .onChange(of: headUpdate) { _, _ in
             if separate && (active || wasActive || moreChanges) { Task { await refreshItems() } }
         }
+        .onChange(of: online) { wasOnline, isOnline in
+            // Re-fetch full authoritative node details when recovering from an offline skeleton view.
+            if !wasOnline && isOnline && separate && didLoad && extra.values.contains(where: { $0.offline_detail_omitted == true || $0.detail_source == "im_skeleton" }) {
+                didLoad = false
+                extraCursor = nil
+                extra.removeAll()
+                Task { await loadMore() }
+            }
+        }
     }
     private func workItem(_ item: AgentWorkItem, previewSource: WorkDelivery?) -> some View {
         AgentWorkItemView(client: client, agentID: agentID, item: item, sessions: sessions, online: online, canManage: canManage, onOpenChat: onOpenChat,
@@ -734,6 +743,23 @@ struct AgentWorkItemView: View {
         DisclosureGroup(L("原始数据", "Raw data")) {
             JSONDetailView(value: .object(p))
         }.disclosureGroupStyle(WorkInlineDisclosure())
+        omissionHint
+    }
+    @ViewBuilder private var omissionHint: some View {
+        if item.offline_detail_omitted == true {
+            Label(
+                L("节点当前离线，仅展示轻量预览；节点上线后可查看完整内容", "Node is offline. Showing a lightweight preview; full details are available once the node is online."),
+                systemImage: "icloud.slash"
+            )
+            .font(.caption)
+            .foregroundStyle(NanoTheme.muted)
+        }
+        if p["truncated"]?.boolValue == true {
+            let kb = p["original_bytes"]?.doubleValue.map { max(1, Int(($0 / 1024.0).rounded())) }
+            Text(kb.map { L("内容已截断（原大小 \($0) KB）", "Content truncated (original \($0) KB)") } ?? L("内容已截断", "Content truncated"))
+                .font(.caption)
+                .foregroundStyle(NanoTheme.muted)
+        }
     }
     @ViewBuilder private func relatedExecution(_ id: String) -> some View {
         if !id.isEmpty {
@@ -792,17 +818,32 @@ struct AgentWorkItemView: View {
             if item.kind == "permission" {
                 AgentWorkPermissionView(payload: p)
             } else if ["message", "message_delta", "text_delta", "assistant_message", "thinking", "thinking_delta", "reasoning"].contains(item.kind) {
-                if !text("reasoning_content").isEmpty { DisclosureGroup(L("思考", "Reasoning")) { Text(text("reasoning_content")).textSelection(.enabled) } }
+                let isThinkingOnly = ["thinking", "thinking_delta", "reasoning"].contains(item.kind)
+                if !text("reasoning_content").isEmpty {
+                    DisclosureGroup(L("思考", "Reasoning")) {
+                        Text(text("reasoning_content")).textSelection(.enabled)
+                        if isThinkingOnly { omissionHint }
+                    }
+                }
                 let body = [text("text"), text("content"), text("delta")].first { !$0.isEmpty } ?? ""
                 if !body.isEmpty {
-                    if ["thinking", "thinking_delta", "reasoning"].contains(item.kind) { DisclosureGroup(L("思考", "Reasoning")) { Text(body).textSelection(.enabled) } }
-                    else {
+                    if isThinkingOnly {
+                        DisclosureGroup(L("思考", "Reasoning")) {
+                            Text(body).textSelection(.enabled)
+                            omissionHint
+                        }
+                    } else {
                         VStack(alignment: .leading, spacing: 4) {
                             if text("role") == "assistant" { Text(L("助手记录", "Assistant note")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted) }
                             MarkdownView(text: body, client: client)
+                            omissionHint
                         }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
                             .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 10))
                     }
+                } else if isThinkingOnly && text("reasoning_content").isEmpty {
+                    DisclosureGroup(L("思考", "Reasoning")) { omissionHint }
+                } else if !isThinkingOnly {
+                    omissionHint
                 }
                 relatedExecution(text("source_session_id"))
                 backgroundReturns

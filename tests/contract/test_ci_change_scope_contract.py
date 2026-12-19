@@ -423,7 +423,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     )
     jobs = workflow["jobs"]
     lookup = next(
-        step for step in jobs["archive"]["steps"] if step.get("id") == "green"
+        step for step in jobs["changes"]["steps"] if step.get("id") == "green"
     )
     assert (
         lookup["if"]
@@ -432,7 +432,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
     assert "branch=develop&event=push&status=success" in lookup["run"]
     assert (
         jobs["changes"]["steps"][-1]["env"]["DEVELOP_BASE"]
-        == "${{ needs.archive.outputs.base }}"
+        == "${{ steps.green.outputs.base }}"
     )
     assert set(jobs["changes"]["outputs"]) == set(ALL_TRUE) | {
         "package_mac",
@@ -644,7 +644,7 @@ def test_daily_develop_full_check_is_independent():
     )
     assert "workflow_dispatch" in workflow["on"]
     assert "github.event_name" in workflow["concurrency"]["group"]
-    assert workflow["jobs"]["changes"]["needs"] == "archive"
+    assert "needs" not in workflow["jobs"]["changes"]
     assert workflow["jobs"]["ios-archive"]["runs-on"] == "macos-26"
     agent = plistlib.loads(
         (REPO_ROOT / "scripts/mini_ios/io.nano.daily-ci.plist").read_bytes()

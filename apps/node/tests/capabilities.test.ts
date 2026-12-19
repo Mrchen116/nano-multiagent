@@ -5,8 +5,11 @@ it("exposes selectable effort and native Workflow commands without a duplicate s
   const catalog = {
     tools: [{ name: "workflow", description: "workflow" }, {name: "expense_summary", description: "Expenses", source_group: "workspace" as const, enabled: true}],
     skills: [
-      {name: 'nano-pa-ecosystem', description: 'PA 国内生活生态目录', source: 'builtin'},
+      {name: 'nano-ecosystem', description: '统一官方外部生态目录', source: 'builtin'},
+      {name: 'nano-agent-creation', description: '仅主 PA 创建长期 Agent', source: 'builtin'},
       {name: 'nano-agent-management', description: 'PA 管理名下独立 Agent', source: 'builtin'},
+      {name: 'conversation-skill-distiller', description: 'Legacy single-thread distiller', source: 'builtin'},
+      {name: 'agent-private-skill', description: 'Agent private ecosystem skill', source: 'agent'},
       {name: 'other-skill', description: 'Optional', source: 'builtin'},
     ],
     workflows: [{ name: "saved", description: "Saved workflow" }],
@@ -30,14 +33,30 @@ it("exposes selectable effort and native Workflow commands without a duplicate s
     toolAllowlist: ["workflow"],
   };
   const capabilities = projectCapabilities(catalog, node, agent);
-  expect(capabilities.skills.find(skill => skill.name === 'nano-pa-ecosystem')).toMatchObject({source_group: 'global', default_on: false});
+  // SingleThread hides nano-ecosystem and keeps conversation-skill-distiller; non-PA hides PA-only default_on.
+  expect(capabilities.skills.find(skill => skill.name === 'nano-ecosystem')).toBeUndefined();
+  expect(capabilities.skills.find(skill => skill.name === 'conversation-skill-distiller')).toMatchObject({source_group: 'global', default_on: true});
+  expect(capabilities.skills.find(skill => skill.name === 'nano-agent-creation')).toMatchObject({source_group: 'global', default_on: false});
   expect(capabilities.skills.find(skill => skill.name === 'nano-agent-management')).toMatchObject({source_group: 'global', default_on: false});
-  expect(projectCapabilities(catalog, node, {...agent, mode:'global'}).skills.find(skill => skill.name === 'nano-pa-ecosystem')?.default_on).toBe(false);
-  expect(projectCapabilities(catalog, node, {...agent, mode:'global'}).skills.find(skill => skill.name === 'nano-agent-management')?.default_on).toBe(false);
-  expect(projectCapabilities(catalog, node).skills.find(skill => skill.name === 'nano-pa-ecosystem')?.default_on).toBe(false);
-  expect(projectCapabilities(catalog, node).skills.find(skill => skill.name === 'nano-agent-management')?.default_on).toBe(false);
-  expect(projectCapabilities(catalog, node, {...agent, mode:'global', personal:{bindingId:'b',ownerId:'owner',conversationId:'dm',epoch:1}}).skills.find(skill => skill.name === 'nano-pa-ecosystem')?.default_on).toBe(true);
-  expect(projectCapabilities(catalog, node, {...agent, mode:'global', personal:{bindingId:'b',ownerId:'owner',conversationId:'dm',epoch:1}}).skills.find(skill => skill.name === 'nano-agent-management')?.default_on).toBe(true);
+  expect(capabilities.skills.find(skill => skill.name === 'agent-private-skill')).toMatchObject({source_group: 'workspace', default_on: true});
+  // Global non-PA enables nano-ecosystem, hides conversation-skill-distiller, keeps PA-only skills default_on=false.
+  const globalCaps = projectCapabilities(catalog, node, {...agent, mode:'global'});
+  expect(globalCaps.skills.find(skill => skill.name === 'nano-ecosystem')).toMatchObject({source_group: 'global', default_on: true});
+  expect(globalCaps.skills.find(skill => skill.name === 'conversation-skill-distiller')).toBeUndefined();
+  expect(globalCaps.skills.find(skill => skill.name === 'nano-agent-creation')?.default_on).toBe(false);
+  expect(globalCaps.skills.find(skill => skill.name === 'nano-agent-management')?.default_on).toBe(false);
+  // Node-level creation catalog defaults to Global: enables nano-ecosystem, hides conversation-skill-distiller.
+  const nodeCaps = projectCapabilities(catalog, node);
+  expect(nodeCaps.skills.find(skill => skill.name === 'nano-ecosystem')?.default_on).toBe(true);
+  expect(nodeCaps.skills.find(skill => skill.name === 'conversation-skill-distiller')).toBeUndefined();
+  expect(nodeCaps.skills.find(skill => skill.name === 'nano-agent-creation')?.default_on).toBe(false);
+  expect(nodeCaps.skills.find(skill => skill.name === 'nano-agent-management')?.default_on).toBe(false);
+  // PA root enables nano-ecosystem and PA-only skills, hides conversation-skill-distiller.
+  const paCaps = projectCapabilities(catalog, node, {...agent, mode:'global', personal:{bindingId:'b',ownerId:'owner',conversationId:'dm',epoch:1}});
+  expect(paCaps.skills.find(skill => skill.name === 'nano-ecosystem')?.default_on).toBe(true);
+  expect(paCaps.skills.find(skill => skill.name === 'nano-agent-creation')?.default_on).toBe(true);
+  expect(paCaps.skills.find(skill => skill.name === 'nano-agent-management')?.default_on).toBe(true);
+  expect(paCaps.skills.find(skill => skill.name === 'conversation-skill-distiller')).toBeUndefined();
   expect(capabilities.skills.find(skill => skill.name === 'other-skill')).toMatchObject({source_group: 'global', default_on: true});
   expect(capabilities.tools.find(tool => tool.name === "expense_summary")).toMatchObject({source_group: "workspace", enabled: true, default_on: false});
   expect(capabilities.features.find(feature => feature.key === "intelligent_ui")).toMatchObject({default_on: true, requires: {features: [], tools: ["send_message", "skill"], skills: ["nano-interactive-ui"]}, available: false});

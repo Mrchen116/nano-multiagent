@@ -61,6 +61,7 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/channels",
         "@nano/product-contracts/im-chat-http",
+        "@nano/product-contracts/work-payload-bounds",
     },
     "packages/cli-runtime": {
         "@nano/product-contracts",
@@ -167,6 +168,7 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/product-contracts",
         "@nano/product-contracts/capabilities",
+        "@nano/product-contracts/work-payload-bounds",
     },
     "apps/node": {
         "@nano/product-contracts/im-chat-http",
