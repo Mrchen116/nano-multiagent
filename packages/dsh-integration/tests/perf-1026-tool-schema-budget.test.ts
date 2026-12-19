@@ -139,7 +139,7 @@ describe('perf-1026 Group A low-freq product tool schema slimming', () => {
 
     const serializedChars = (tool: CapturedTool) => JSON.stringify(tool).length;
 
-    // Group A serialized JSON char caps (calibrated tightly to achieved cl100k savings: Global -2,203 tok, PA -3,291 tok)
+    // Group A serialized JSON char caps (calibrated tightly to achieved cl100k savings: Global -2,184 tok, PA -3,267 tok)
     const maxChars: Record<string, number> = {
       external_credential: 1_960,
       agent_management: 2_250,
@@ -176,6 +176,8 @@ describe('perf-1026 Group A low-freq product tool schema slimming', () => {
       expect(proposeDraft.properties[sub]).toMatchObject({ type: 'object', additionalProperties: true });
     }
     expect(proposeDraft.properties.gmail.description).toContain('gmail_message_id');
+    expect(proposeDraft.properties.gmail.description).toContain('CATEGORY_PROMOTIONS');
+    expect(proposeDraft.properties.gmail.description).toContain('replaces default');
 
     const acpWorker = paMap.get('node_management')!.input_schema.properties.acp_worker;
     expect(acpWorker).toMatchObject({ type: 'object', additionalProperties: true });

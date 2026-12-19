@@ -325,6 +325,9 @@ describe('Host tools/list', () => {
     const acp = (byName.get('node_management')!.inputSchema.properties as any).acp_worker;
     expect(acp).toMatchObject({ type: 'object', additionalProperties: true });
     expect(acp.description).toContain('env_updates');
+    const gmailDesc = (byName.get('propose_event_source')!.inputSchema.properties as any).draft.properties.gmail.description;
+    expect(gmailDesc).toContain('CATEGORY_PROMOTIONS');
+    expect(gmailDesc).toContain('replaces default');
 
     // Invalid mount_spec: kind="cli" must be rejected by narrowed mcp_http|mcp_stdio Zod validation
     const cliMountErr = await call('dynamic_mcp', {

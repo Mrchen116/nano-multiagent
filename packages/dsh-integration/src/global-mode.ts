@@ -293,7 +293,7 @@ External events (from Gmail, webhooks, or custom local listeners) are arrival-ti
             gmail: {
               type: 'object',
               additionalProperties: true,
-              description: 'gmail_message_id pointers; {poll_interval_seconds?,wake_keywords?,wake_senders?,ignore_categories?,account_email?}',
+              description: 'gmail_message_id pointers; {poll_interval_seconds?,wake_keywords?,wake_senders?,ignore_categories?(Gmail label IDs; non-empty replaces default CATEGORY_PROMOTIONS/SPAM/TRASH),account_email?}',
             },
             summary_note: { type: 'string' },
           },
