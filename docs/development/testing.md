@@ -69,6 +69,8 @@ IM JSON 操作在现有领域定义方法、路径、编码、输入与返回分
 
 CI 由 [`scripts/ci_change_scope.py`](../../scripts/ci_change_scope.py) 与 [CI 工作流](../../.github/workflows/ci.yml) 按变更影响面精准触发：`Change unit is archived`（PR）与轻量 `Documentation, parity and Python tooling` 永不跳过；非运行资产 `.md` 文档（如 `docs/**`、`evals/**/runs/*.md`、各包 `README.md`，严格排除随包 `assets/**`、测试与评测夹具）及白名单纯 Python/数据评测仅运行轻量 `tooling`；非跨包共享的 `evals/` TypeScript/夹具改动复用 `backend-checks` 内联执行 `pnpm exec vitest run evals/`；全仓静态契约（`backend-checks`）与 6 分片 `backend-tests`、Web（带 Playwright 浏览器缓存）、Desktop、iOS（带 SwiftPM 源码缓存）按真实跨包依赖解耦触发，未知路径和基础设施变更全量兜底。共享契约源码（product-contracts/src、contract-inventory 下的 TS）保留全部测试、原生旅程和 iOS Release archive。src/IM/ios/NanoIM 下应用源码和资源均触发 archive。PR 存在未分类路径或差异不可用时还会构建全部三项候选包。内置 nanoassistant-docs 的 references 下现有 Markdown 原地编辑保留原生契约检查，单独不触发安装包，新增、删除、改名仍打包。
 
+归档门禁成功后同一作业计算影响面。仅同仓、目标 develop、只涉及普通 iOS Tests Swift 文件和可选 docs/changes Markdown 的 PR，可复用 [类型检查成功记录](../../scripts/ci_typecheck.py)。必须匹配合并树其他全部条目及运行镜像、架构和工具版本，核验本仓 develop push 对应 CI 的类型检查步骤和作业成功。查不到时照常执行。构建、契约与适用测试仍在本次运行中执行。
+
 develop 在同一并发组串行验证，等待中的旧批次可由更新提交替代。用最近一次成功的同工作流 develop push 到当前提交的累计净差异分流，跨越每 10 个第一父提交的边界、基线缺失或不在第一父链、无法取得差异时全量。main 和 merge_group 始终全量。非 PR 没有候选包，因此由原生契约任务承担安装包任务中的平台检查。iOS test 保留真实 im-server，Xcode 工程、配置、构建脚本等发行输入并行运行 Release archive。当前 iOS UI 测试覆盖仍以合同测试与模拟器校验为主，完整真实服务端体验需按需单独验收。
 
 每日全量检查由 Mini 主账号的 [launchd 配置](../../scripts/mini_ios/io.nano.daily-ci.plist) 于当地 03:17（东京 04:17）调用 GitHub 的 `ci.yml`，固定 `develop`。与 push 分组独立，执行完整主干测试及 iOS Release archive，不触发 PR 候选包、Mini 接单或发布。默认分支为 main，单在 develop 添加 schedule 不会生效。安装到主账号 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载，依赖主账号登录、联网和 gh 授权。按 workflow_dispatch 事件检查当天的运行记录，缺失时用 `gh workflow run ci.yml --repo Mrchen116/nano-multiagent --ref develop` 补跑。
@@ -153,6 +155,8 @@ TDD 过程里产生两种东西，去向不同：
 ### Mini iOS 测试
 
 仓库变量 `MINI_IOS_ENABLED=true` 仅为个人同仓 develop PR 开启接单。仅迁移 iOS 测试，其他来源、约 50 秒无人领取或机器资源触发保护时走原 GitHub 托管环境。领取后的测试失败或失联阻断 CI。查看 Actions 的 Mini iOS 作业判定测试结果，Mini dispatch 仅为调度通信。关闭变量、重新发起 CI 可回退。
+
+Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通过测试的构建会提交时间清单。输入删除、工程或工具链变化、上次未完成时重建。观察 out/last.log 中 Mini 阶段时间和 restored 计数。手动升级先安装 sync_inputs.py，再替换 run.sh，回滚时先还原 run.sh。
 
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 

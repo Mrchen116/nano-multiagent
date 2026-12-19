@@ -15,17 +15,26 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  archive:
+  changes:
     name: Change unit is archived
     runs-on: ubuntu-latest
     permissions:
       contents: read
       actions: read
     outputs:
-      base: ${{ steps.green.outputs.base }}
+      repo_contracts: ${{ steps.scope.outputs.repo_contracts }}
+      backend_tests: ${{ steps.scope.outputs.backend_tests }}
+      eval_tests: ${{ steps.scope.outputs.eval_tests }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      desktop: ${{ steps.scope.outputs.desktop }}
+      package_mac: ${{ steps.scope.outputs.package_mac }}
+      package_win: ${{ steps.scope.outputs.package_win }}
+      package_node: ${{ steps.scope.outputs.package_node }}
+      ios_test: ${{ steps.scope.outputs.ios_test }}
+      ios_archive: ${{ steps.scope.outputs.ios_archive }}
+      ios_journey: ${{ steps.scope.outputs.ios_journey }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
       - name: Check change unit
@@ -47,33 +56,12 @@ jobs:
           else
             echo "::warning::Cannot read successful develop history, running full CI"
           fi
-
-  changes:
-    needs: archive
-    name: Detect affected CI scopes
-    runs-on: ubuntu-latest
-    outputs:
-      repo_contracts: ${{ steps.scope.outputs.repo_contracts }}
-      backend_tests: ${{ steps.scope.outputs.backend_tests }}
-      eval_tests: ${{ steps.scope.outputs.eval_tests }}
-      frontend: ${{ steps.scope.outputs.frontend }}
-      desktop: ${{ steps.scope.outputs.desktop }}
-      package_mac: ${{ steps.scope.outputs.package_mac }}
-      package_win: ${{ steps.scope.outputs.package_win }}
-      package_node: ${{ steps.scope.outputs.package_node }}
-      ios_test: ${{ steps.scope.outputs.ios_test }}
-      ios_archive: ${{ steps.scope.outputs.ios_archive }}
-      ios_journey: ${{ steps.scope.outputs.ios_journey }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - name: Compute affected CI scopes
         id: scope
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_BASE_REF: ${{ github.base_ref }}
-          DEVELOP_BASE: ${{ needs.archive.outputs.base }}
+          DEVELOP_BASE: ${{ steps.green.outputs.base }}
         run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
 
   desktop-candidate:
@@ -154,8 +142,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.repo_contracts == 'true'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-python@v5
         with:
@@ -178,7 +171,14 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build workspace
         run: pnpm build
+      - name: Check develop typecheck proof
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_typecheck.py
       - name: Typecheck
+        id: typecheck
+        if: steps.proof.outputs.reuse != 'true'
         run: pnpm typecheck
       - name: Check generated native and desktop client contracts
         run: pnpm check:client-contracts
@@ -197,6 +197,15 @@ jobs:
       - name: Evaluation TypeScript unit tests
         if: needs.changes.outputs.eval_tests == 'true' && needs.changes.outputs.backend_tests != 'true'
         run: pnpm exec vitest run evals/
+
+      - name: Publish typecheck proof
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && steps.typecheck.outcome == 'success' && steps.proof.outputs.key != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.proof.outputs.key }}
+          path: ${{ runner.temp }}/typecheck-proof
+          retention-days: 7
+          overwrite: true
 
   backend-tests:
     name: TypeScript backend tests (${{ matrix.shard }}/6)
