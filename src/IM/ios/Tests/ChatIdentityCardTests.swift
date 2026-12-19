@@ -165,7 +165,8 @@ struct ChatIdentityCardTests {
         #expect(nav.activityAction(for: msg, contact: disabled) == nil)
     }
 
-    @Test func mentionCandidateStatusBadgeShowsWarmPillForDegradedNeutralForNonOnlineAndTracksRealtimeRecovery() {
+    // Keep the process-wide nano.locale override synchronous on MainActor across suites.
+    @Test @MainActor func mentionCandidateStatusBadgeShowsWarmPillForDegradedNeutralForNonOnlineAndTracksRealtimeRecovery() {
         let previousLocale = UserDefaults.standard.string(forKey: "nano.locale")
         UserDefaults.standard.set("zh", forKey: "nano.locale")
         defer {
