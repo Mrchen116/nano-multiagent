@@ -883,6 +883,44 @@ export function registerWorkRoutes(app: FastifyInstance, ctx: ImContext) {
       .run(JSON.stringify(result),operation_id);
     return result;
   } });
+  app.route({ ...workHttp.cancel.route, handler: async req => {
+    const agent=profile(req,true), actor=ctx.identity.authenticateRequest(req);
+    const input=workHttp.cancel.bodySchema.safeParse(body(req));
+    if(!input.success)fail(400,'invalid_arguments');
+    const {operation_id,session_id,turn_id}=input.data;
+    const {agent_id,node_id,owner_id}=agent;
+    const state=lifecycle(db,agent_id);
+    const connection=ctx.gateway.nodes.get(node_id);
+    const online=state.desired==='enabled'&&connection&&connection.owner_id===owner_id&&ctx.gateway.valid(connection);
+    const previous=one(db,'SELECT * FROM agent_work_stops WHERE operation_id=?',operation_id);
+    let targetEpoch=connection?.node_epoch??0;
+    let targetRevision=state.revision;
+    if(previous) {
+      const prevTarget=JSON.parse(previous.target_json);
+      if(previous.actor_user_id!==actor.id||previous.agent_id!==agent_id||previous.node_id!==node_id||
+          previous.owner_id!==owner_id||prevTarget.kind!=='active_turn'||
+          prevTarget.session_id!==(session_id??null)||prevTarget.turn_id!==(turn_id??null))fail(409,'operation_id_reused');
+      if(previous.result_json)return workHttp.cancel.response.parse(JSON.parse(previous.result_json));
+      if(!online||state.revision!==previous.lifecycle_revision||connection.node_epoch!==prevTarget.node_epoch)
+        return {status:'pending' as const};
+      targetEpoch=prevTarget.node_epoch;
+      targetRevision=previous.lifecycle_revision;
+    } else {
+      if(!online)return {status:'stale' as const};
+      const target={kind:'active_turn' as const,node_epoch:connection.node_epoch,session_id:session_id??null,turn_id:turn_id??null};
+      db.prepare(`INSERT INTO agent_work_stops(operation_id,agent_id,actor_user_id,owner_id,node_id,lifecycle_revision,target_json,confirmed_at,result_json)
+        VALUES(?,?,?,?,?,?,?,?,NULL)`).run(operation_id,agent_id,actor.id,owner_id,node_id,state.revision,JSON.stringify(target),now());
+    }
+    // A lost response can only be queried by operation ID. Never re-dispatch a cancellation.
+    const reply=await ctx.gateway.request(node_id,'agent.work.cancel',{
+      agent_id,owner_id,operation_id,lifecycle_revision:targetRevision,node_epoch:targetEpoch,check_only:!!previous,
+      ...(session_id?{session_id}:{}),...(turn_id?{turn_id}:{}),
+    }).catch(()=>({status:'pending' as const}));
+    const result=workHttp.cancel.response.parse(reply);
+    if(result.status!=='pending')db.prepare('UPDATE agent_work_stops SET result_json=? WHERE operation_id=? AND result_json IS NULL')
+      .run(JSON.stringify(result),operation_id);
+    return result;
+  } });
   app.route({ ...workHttp.permission.route, handler: async (req) => {
     const a = profile(req, true),
       id = params(req).request_id,

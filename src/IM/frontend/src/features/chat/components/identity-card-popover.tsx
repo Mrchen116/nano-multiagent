@@ -753,6 +753,7 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
       agentName: subject.displayName,
       ...(sessionId ? { sessionId } : {}),
       workHref: fullHref ?? workLink ?? `/settings/agents/${encodeURIComponent(subject.agentId)}?view=work`,
+      canManage: subject.canConfigure,
     });
     onClose();
   };

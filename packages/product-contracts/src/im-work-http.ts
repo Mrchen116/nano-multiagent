@@ -78,6 +78,9 @@ export const workHttp = {
   stop: imJsonOperation(`${root}/stop`,'POST',
     z.object({status:z.enum(['stopped','stale','ended','pending']),paused:z.int().nonnegative().optional()}),
     z.strictObject({operation_id:str.trim().min(1).max(128),target:workStopTarget})),
+  cancel: imJsonOperation(`${root}/cancel`,'POST',
+    z.object({status:z.enum(['stopped','idle','stale','pending']),paused:z.int().nonnegative().optional()}),
+    z.strictObject({operation_id:str.trim().min(1).max(128),session_id:str.trim().min(1).optional(),turn_id:str.trim().min(1).optional()})),
   permission: imJsonOperation(`${root}/permissions/:request_id`,'POST',z.object({ok:z.literal(true),request_id:str}),z.object({decision:str,reason:str.optional()})),
 };
 export type WorkExecutionLink = z.output<typeof link>;

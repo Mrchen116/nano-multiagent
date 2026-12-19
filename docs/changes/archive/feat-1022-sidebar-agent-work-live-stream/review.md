@@ -11,8 +11,8 @@
 
 | 审查能力 | 审查轮次 | 判断 | 核心验证与证据摘要 |
 |---|---|---|---|
-| `change-code-review` | Round 2 | `pass` | 独立审阅完整 diff（`origin/develop..cc2a2f38d`）；Round 1 提出的 2 CRITICAL、5 WARNING 与 5 INFO 全部关闭（长历史本机 Agent 独立会话元数据查询 `agentSessionMetaJournal` + 按会话分页 `sessionJournal` + `fallbackMainSessionId`、IM 全页延迟轮次水合、>4 KiB 延迟推理/正文按需加载、耗尽游标 `null` 保真、工具详情修订号失效重拉、`local_direct` 子执行水合跟踪、重开主工作记录重置 `sessionStack`）；Desktop capability 守卫、`owner_id` 校验、20s 一次性票据与全部 6 处清理点、epoch 断连、`plan`/`purge`/`finalize` 删除撤权、三层只读防线、外部 CLI 脱敏与 ACP `agent_thought_chunk` 隐私不变式均通过验证。 |
-| `frontend-experience-review` | Round 2 | `pass` | 独立复核隔离 daily 实栈（`http://127.0.0.1:56567`）与 EN/ZH 实测截图；Round 1 提出的群成员抽屉遮挡（CRITICAL）与移动/抽屉端「左侧聊天」定向文案（WARNING）均在 `cc2a2f38d` 实测关闭；`1440×900`、`1280×840`、`1024×768`、`820×800`、`390×844` 全视口零水平溢出、T3 Code 紧凑层级、只读边界与多标签切换清晰一致。（留存 1 条非阻塞 WARNING：列表行内 `inbox`/`send_message` 若未注入 `detail.target_name` 时仍显示会话短 ID，展开行内 `ConversationToolCard` 显示可读名称，后续可按需接入会话缓存进一步美化。） |
+| `change-code-review` | Round 2 + Stage 1 Round 3 | `pass` | 独立审阅完整 diff（含 Stage 1 升级：T3 Code 两级紧凑折叠、响应式对话名解析、ACP 常规工作轮次脱敏 `agent_thought_chunk` 推理块捕获与 `POST /im/v1/agents/:agent_id/work/cancel` 管理者停止能力）；Stage 1 Round 1–2 提出的 4 CRITICAL + 5 WARNING 与 3 项编译/单测阻塞（`NativeHTTPValidation.js` 同步、`work/cancel` `check_only` 幂等复查与 `work_stop_claims` 持久化、按 `workOperationId` 隔离 `task.execution.block` 围栏及异常释放与 `recoverStops` 集成、零工具运行/中断轮次状态行、子执行隐藏停止按钮、`useSyncExternalStore` 缓存订阅、`apps/node/src/main.ts` 恢复会话 ID 窄化）全部关闭，Round 3 终审 `APPROVE`（0 CRITICAL, 0 WARNING）。 |
+| `frontend-experience-review` | Round 2 + Stage 1 | `pass` | 独立复核隔离 daily 实栈（`http://127.0.0.1:56693`）中文 10 帧实测截图与录屏（`02-sidebar-t3-folding-and-stop.mp4`，`1:48`）：两级紧凑折叠（`工作了 1 分 18 秒 v` + 活动分组摘要 + 无框扁平思考/工具行）、真实对话名（`Personal Agent` 替代 `c_...`）、紧凑毫秒/秒耗时、`ls -la` 键值展开与 Owner「停止 -> 确认停止 -> 本轮已停止」端到端闭环均实测通过，R1-10 对话短 ID 观察项亦完全关闭。 |
 | `product-journey-review` | Round 2 | `pass` | 独立在真实 Chromium 浏览器走通完整端到端旅程：PA 单聊头像浮层（保留名称链接与齿轮配置入口）→ 底部「工作记录」打开右侧只读 Work → 真实模型 `codexOAuth:gpt-6.2-sol` 多步工具调用（`Read inbox` → `bash` 运行中脉冲与终态 → `read` → `Send message`）与结构化详情展开 → 与本地 Markdown 产物文件多标签共存切换 → 顶栏「完整工作记录 ↗」跳转 `/settings/agents/:id?view=work`；群聊 `/chat/c_esyjwz` 从群成员抽屉打开多个 Agent Work 自动收起群设置抽屉、无遮挡切换与去重聚焦；上滚暂停跟随与「回到底部」、拖拽调宽、全宽展开与严格只读（0 输入框/审批按钮）全部通过。 |
 | Delta-Spec 对齐 | Final | `aligned` | 已将 `design.md` `## 契约层增量 (delta-spec)` 归并至 `docs/specs/im/web-chat-ux.md`（64→65）、`docs/specs/im/agent-work.md`（21→22）、`docs/specs/im/desktop-client.md`（20→21）与 `docs/specs/im/spec.md`，并通过 `scripts/docs_check.py` 与 `scripts/check_platform_parity.py` 校验。 |
 
@@ -56,6 +56,6 @@
 ## 流程收口
 
 - **归档状态**: 已归档至 `docs/changes/archive/feat-1022-sidebar-agent-work-live-stream/`
-- **交付录屏**: `~/.cache/nano-evidence/journeys/feat-1022/01-sidebar-agent-work-live-stream.mp4`（`0:46`，`1440×900`，基线 `ecc988bb4`，附 `README.md` 与 `01-contact.png` 及 `responsive/` 截图）
+- **交付录屏**: `~/.cache/nano-evidence/journeys/feat-1022/02-sidebar-t3-folding-and-stop.mp4`（`1:48`，`1440×900`，中文两级折叠 + 对话名解析 + Owner 停止中断实测；附 `01-sidebar-agent-work-live-stream.mp4`、`02-contact-sheet.png` 与 `shots-v2/`）
 - **开放问题**: 无
 - **E2E 临时资源**: 已通过 `./scripts/e2e-down.sh` 停止隔离服务并清理临时运行文件

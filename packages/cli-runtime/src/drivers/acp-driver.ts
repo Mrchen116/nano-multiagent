@@ -160,6 +160,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
   let stopping = false;
   let inFlightPrompts = 0;
   let assistantDraft = '';
+  let thoughtDraft = '';
   let lastAssistantText = '';
   const trackedTools = new Map<string, TrackedAcpTool>();
   const settledToolIds = new Set<string>();
@@ -180,7 +181,19 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
 
   const cleanText = (text: string) => (redact ? redact(text) : text);
 
+  const flushThought = () => {
+    if (!thoughtDraft || options.verification) {
+      thoughtDraft = '';
+      return;
+    }
+    const safe = cleanText(thoughtDraft).trim();
+    thoughtDraft = '';
+    if (!safe) return;
+    events.details.message(`thought:${++msgSeq}`, 'assistant', '', safe);
+  };
+
   const flushAssistant = () => {
+    flushThought();
     if (!assistantDraft) return;
     const safe = cleanText(assistantDraft);
     lastAssistantText = safe;
@@ -456,10 +469,20 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
     }
     if (!events.active) return;
     switch (upd.sessionUpdate) {
-      case 'agent_thought_chunk':
-        // ACP agent_thought_chunk is private internal reasoning; keep it activity-only without persisting or streaming.
+      case 'agent_thought_chunk': {
+        // Capture ACP reasoning strictly for normal Work observability (never verification or chat replyText), matching T3 Code.
+        if (options.verification) break;
+        const chunk = upd.content?.text;
+        if (typeof chunk === 'string' && chunk.length > 0) {
+          thoughtDraft += chunk;
+          if (options.streamPartial !== false) {
+            options.onReasoningDelta?.(events.active, cleanText(chunk));
+          }
+        }
         break;
+      }
       case 'agent_message_chunk': {
+        flushThought();
         const chunk = upd.content?.text;
         if (typeof chunk === 'string' && chunk.length > 0) {
           assistantDraft += chunk;
@@ -705,6 +728,7 @@ export async function runAcpV1Worker(params: AcpV1DriverParams) {
         stats = freshStats();
         inFlightPrompts = 0;
         assistantDraft = '';
+        thoughtDraft = '';
         lastAssistantText = '';
         trackedTools.clear();
         events.begin(messageId, model);

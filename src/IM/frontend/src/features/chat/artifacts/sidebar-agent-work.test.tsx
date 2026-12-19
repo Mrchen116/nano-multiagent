@@ -1,4 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setLanguage } from "../../../i18n";
@@ -49,17 +51,40 @@ function makeWorkView(overrides: Record<string, unknown> = {}) {
     turns: [
       {
         session_id: "main-1",
-        turn_id: "t1",
+        turn_id: "t0",
         seq: 1,
+        status: "completed",
+        elapsed_ms: 94_000,
+        usage: null,
+        trigger: { kind: "inbox" },
+        model_id: "claude-sonnet",
+        started_at: "2026-12-19T02:58:00Z",
+        items: [
+          { item_id: "old-tool", seq: 1, kind: "tool", payload: { id: "o1", name: "bash", status: "completed", input: { command: "git status" }, output: "clean" } },
+          { item_id: "old-msg", seq: 2, kind: "message", payload: { role: "assistant", text: "上一轮结论：工作区干净。" } },
+        ],
+        next_items_cursor: null,
+      },
+      {
+        session_id: "main-1",
+        turn_id: "t1",
+        seq: 2,
         status: "running",
+        elapsed_ms: 12_000,
         usage: null,
         trigger: { kind: "inbox" },
         model_id: "claude-sonnet",
         started_at: "2026-12-19T03:00:00Z",
         items: [
           {
-            item_id: "msg-1",
+            item_id: "tool:inbox1",
             seq: 1,
+            kind: "tool",
+            payload: { id: "in1", name: "inbox", status: "completed", duration_ms: 48, input: { action: "read", target: "c_jqhq3e" }, output: "ok" },
+          },
+          {
+            item_id: "msg-1",
+            seq: 2,
             kind: "message",
             payload: {
               role: "assistant",
@@ -69,7 +94,7 @@ function makeWorkView(overrides: Record<string, unknown> = {}) {
           },
           {
             item_id: "tool:c1",
-            seq: 2,
+            seq: 3,
             kind: "tool",
             detail_deferred: true,
             execution_links: [{ kind: "child", session_id: "worker-1", title: "检查登录超时" }],
@@ -91,14 +116,21 @@ function makeWorkView(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function Harness({ openFileOnClick = false }: { openFileOnClick?: boolean }) {
+function Harness({ openFileOnClick = false, manageable = true }: { openFileOnClick?: boolean; manageable?: boolean }) {
   const ws = useArtifactWorkspace();
-  const actor = { type: "agent" as const, id: "pa-1", display_name: "Personal Agent", role: "personal" as const };
+  const qc = useQueryClient();
+  useEffect(() => {
+    qc.setQueryData(["chat", "conversations"], [
+      { id: "c_jqhq3e", type: "direct", title: "Personal Agent", participants: [] },
+    ]);
+  }, [qc]);
+
+  const actor = { type: "agent" as const, id: "pa-1", display_name: "Personal Agent", role: manageable ? ("personal" as const) : undefined };
   const anchor = { actor, element: document.createElement("button") };
   const subject = resolveIdentitySubject({
     actor,
     globalAgentIds: ["pa-1"],
-    manageableWorkAgentIds: ["pa-1"],
+    manageableWorkAgentIds: manageable ? ["pa-1"] : [],
   });
   return (
     <div>
@@ -138,8 +170,9 @@ describe("Sidebar Agent Work & Popover integration", () => {
     vi.clearAllMocks();
   });
 
-  it("opens read-only Work tab in sidebar from popover while keeping config links and coexisting with artifact tabs", async () => {
+  it("supports T3-style 2-level folding, humanized conversation names, owner Stop, sub-executions, and artifact tabs", async () => {
     const viewPayload = makeWorkView();
+    const cancelCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const childPage = {
       turns: [
         {
@@ -156,63 +189,55 @@ describe("Sidebar Agent Work & Popover integration", () => {
       next_cursor: null,
     };
 
-    vi.mocked(authFetch).mockImplementation(async (input) => {
+    vi.mocked(authFetch).mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.includes("/work/activity")) {
-        return new Response(
-          JSON.stringify({
-            revision: 1,
-            main_session_id: "main-1",
-            next_cursor: null,
-            latest_tool: null,
-            main_execution: "running",
-            node_connection_state: "online",
-            record_sync_state: "current",
-            running_count: 1,
-            waiting_permission_count: 0,
-            sessions: [],
-          }),
-        );
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null,
+          main_execution: "running", node_connection_state: "online", record_sync_state: "current",
+          running_count: 1, waiting_permission_count: 0, sessions: [],
+        }));
       }
-      if (url.includes("/sessions/worker-1/turns")) {
-        return new Response(JSON.stringify(childPage));
+      if (url.endsWith("/work/cancel") && init?.method === "POST") {
+        cancelCalls.push({ url, body: JSON.parse(String(init.body)) });
+        return new Response(JSON.stringify({ status: "stopped", paused: 1 }));
       }
+      if (url.includes("/sessions/worker-1/turns")) return new Response(JSON.stringify(childPage));
       if (url.includes("/items/tool%3Ac1")) {
-        return new Response(
-          JSON.stringify({
-            item_id: "tool:c1",
-            seq: 2,
-            kind: "tool",
-            payload: { id: "c1", name: "bash", status: "completed", input: { command: "pnpm test --verbose" }, output: "FULL_DETAIL_OK" },
-          }),
-        );
+        return new Response(JSON.stringify({
+          item_id: "tool:c1", seq: 3, kind: "tool",
+          payload: { id: "c1", name: "bash", status: "completed", input: { command: "pnpm test --verbose" }, output: "FULL_DETAIL_OK" },
+        }));
       }
       return new Response(JSON.stringify(viewPayload));
     });
 
     renderRouter({
       initialEntries: ["/chat"],
-      routes: [
-        {
-          path: "/chat",
-          element: (
-            <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}>
-              <Harness openFileOnClick />
-            </ArtifactWorkspaceProvider>
-          ),
-        },
-      ],
+      routes: [{
+        path: "/chat",
+        element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness openFileOnClick /></ArtifactWorkspaceProvider>,
+      }],
     });
 
-    // Existing config gear & name link stay intact on popover
     expect(screen.getByRole("link", { name: "Agent 配置" })).toHaveAttribute("href", "/settings/agents/pa-1?view=config");
-    const openBtn = await screen.findByTestId("identity-card-open-work-sidebar");
-    fireEvent.click(openBtn);
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
 
-    // Sidebar opens with T3 Code–style thinking, tool row, intermediate markdown, and full-work link
     expect(await screen.findByTestId("sidebar-agent-work")).toBeVisible();
+    // Level 1: older turn starts collapsed with duration while final prose stays visible; latest running turn is expanded
+    expect(screen.getByText("工作了 1 分 34 秒")).toBeVisible();
+    expect(screen.getByText("上一轮结论：工作区干净。")).toBeVisible();
+    expect(screen.queryByText("git status")).not.toBeInTheDocument();
+    // Humanized conversation title resolved from React Query cache instead of raw c_jqhq3e
+    expect(screen.getByText("读取消息")).toBeVisible();
+    expect(screen.queryByText("c_jqhq3e")).not.toBeInTheDocument();
+    // Level 1b: group summary line collapses/expands grouped items
+    const groupToggle = screen.getByTestId("sidebar-work-group-toggle");
+    expect(groupToggle).toHaveTextContent("读取 1 项");
+    // Level 2: flat thinking row preview expands inline to "已思考"
+    fireEvent.click(screen.getByRole("button", { name: /先检查测试日志再定位根因/ }));
+    expect(screen.getByText("已思考")).toBeVisible();
     expect(screen.getByText("正在检查服务端日志，马上定位超时原因。")).toBeVisible();
-    expect(screen.getByText("思考过程")).toBeVisible();
     expect(screen.getByTestId("sidebar-work-open-full")).toHaveAttribute("href", "/settings/agents/pa-1?view=work");
 
     // Strictly read-only: no textbox or send button inside sidebar work
@@ -220,13 +245,22 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(workPane.querySelector("input, textarea")).toBeNull();
     expect(screen.getByTestId("sidebar-work-readonly-footer")).toHaveTextContent("只读工作流");
 
-    // Click tool row expands and lazy-loads full detail
+    // Owner sees Stop button -> confirm dialog -> POST /work/cancel
+    fireEvent.click(screen.getByTestId("sidebar-work-stop-btn"));
+    expect(await screen.findByTestId("sidebar-work-stop-dialog")).toBeVisible();
+    fireEvent.click(screen.getByTestId("sidebar-work-confirm-stop"));
+    await waitFor(() => expect(cancelCalls).toHaveLength(1));
+    expect(cancelCalls[0]!.body).toMatchObject({ session_id: "main-1", turn_id: "t1" });
+    expect(await screen.findByTestId("sidebar-work-stop-status")).toHaveTextContent("本轮已停止");
+
+    // Tool row expands and lazy-loads full detail
     fireEvent.click(screen.getByRole("button", { name: /bash/i }));
     expect(await screen.findByText(/FULL_DETAIL_OK/)).toBeVisible();
 
-    // Drill into sub-execution and return to main
+    // Drill into sub-execution (Stop button hides for child sessions) and return to main
     fireEvent.click(screen.getByRole("button", { name: "检查登录超时" }));
     expect(await screen.findByTestId("sidebar-work-sub-breadcrumb")).toBeVisible();
+    expect(screen.queryByTestId("sidebar-work-stop-btn")).not.toBeInTheDocument();
     expect(await screen.findByText("子执行排查完成。")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "主执行" }));
     expect(await screen.findByText("正在检查服务端日志，马上定位超时原因。")).toBeVisible();
@@ -237,13 +271,42 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(screen.getByTestId("artifact-tab-snippet:plan-md")).toBeVisible();
   });
 
+  it("hides the Stop button for non-owners who can only view Work", async () => {
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null,
+          main_execution: "running", node_connection_state: "online", record_sync_state: "current",
+          running_count: 1, waiting_permission_count: 0, sessions: [],
+        }));
+      }
+      return new Response(JSON.stringify(makeWorkView({
+        turns: [
+          ...makeWorkView().turns,
+          { session_id: "main-1", turn_id: "t2", seq: 3, status: "interrupted", elapsed_ms: 4800, usage: null, items: [], next_items_cursor: null },
+        ],
+      })));
+    });
+
+    renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{
+        path: "/chat",
+        element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness manageable={false} /></ArtifactWorkspaceProvider>,
+      }],
+    });
+
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    expect(await screen.findByTestId("sidebar-agent-work")).toBeVisible();
+    expect(screen.queryByTestId("sidebar-work-stop-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("sidebar-work-turn-status")).toHaveTextContent("已中断");
+  });
+
   it("uses Desktop local-direct stream without calling IM work endpoints and handles live deltas + deletion revocation", async () => {
     desktopMocks.isDesktop = true;
     desktopMocks.prepareLocalWork.mockResolvedValue({ mode: "local", ticket: "tk-1", node_id: "node-local" });
-    let callbacks: {
-      onReady: (snapshot: unknown) => void;
-      onEvent: (event: unknown) => void;
-    } | null = null;
+    let callbacks: { onReady: (snapshot: unknown) => void; onEvent: (event: unknown) => void } | null = null;
     const closeSpy = vi.fn();
     desktopMocks.openLocalStream.mockImplementation((opts) => {
       callbacks = opts;
@@ -253,59 +316,38 @@ describe("Sidebar Agent Work & Popover integration", () => {
     vi.mocked(authFetch).mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/work/activity")) {
-        return new Response(
-          JSON.stringify({
-            revision: 1,
-            main_session_id: "main-1",
-            next_cursor: null,
-            latest_tool: null,
-            main_execution: "idle",
-            node_connection_state: "online",
-            record_sync_state: "current",
-            running_count: 0,
-            waiting_permission_count: 0,
-            sessions: [],
-          }),
-        );
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null,
+          main_execution: "idle", node_connection_state: "online", record_sync_state: "current",
+          running_count: 0, waiting_permission_count: 0, sessions: [],
+        }));
       }
       throw new Error(`Unexpected IM work fetch in local-direct mode: ${url}`);
     });
 
     renderRouter({
       initialEntries: ["/chat"],
-      routes: [
-        {
-          path: "/chat",
-          element: (
-            <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}>
-              <Harness />
-            </ArtifactWorkspaceProvider>
-          ),
-        },
-      ],
+      routes: [{
+        path: "/chat",
+        element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider>,
+      }],
     });
 
     fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
     await waitFor(() => expect(desktopMocks.openLocalStream).toHaveBeenCalledTimes(1));
 
-    act(() => {
-      callbacks!.onReady(makeWorkView({ turns: [] }));
-    });
+    act(() => { callbacks!.onReady(makeWorkView({ turns: [] })); });
     expect(await screen.findByTestId("sidebar-work-local-badge")).toHaveTextContent("本机直连");
 
-    // Push live reasoning + text deltas directly from local Node
     act(() => {
       callbacks!.onEvent({ kind: "stream", session_id: "main-1", phase: "start" });
       callbacks!.onEvent({ kind: "stream", session_id: "main-1", phase: "reasoning_delta", text: "本地直连思考中" });
       callbacks!.onEvent({ kind: "stream", session_id: "main-1", phase: "text_delta", text: "正在直接输出分析…" });
     });
     expect(await screen.findByText("正在直接输出分析…")).toBeVisible();
-    expect(screen.getByText("正在思考…")).toBeVisible();
+    expect(screen.getByText(/正在思考…/)).toBeVisible();
 
-    // Revocation closes local stream without falling back to IM
-    act(() => {
-      callbacks!.onEvent({ kind: "revoked", reason: "deleted" });
-    });
+    act(() => { callbacks!.onEvent({ kind: "revoked", reason: "deleted" }); });
     expect(await screen.findByText("该助手的执行记录已被删除")).toBeVisible();
     expect(closeSpy).toHaveBeenCalled();
   });

@@ -640,7 +640,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
             return ids;
           }), lifecycle: states, taskStopFences:[
             ...stops.map(i=>({sessionId:i.binding.sessionId,stoppedAt:i.stoppedAt??i.input.message.created_at})),
-            ...workStops.map(i=>({sessionId:i.target.session_id,stoppedAt:i.stoppedAt,workOperationId:i.paused===undefined?i.operation_id:undefined})),
+            ...workStops.map(i=>({sessionId:i.kind==='active_turn'?i.session_id:i.target.session_id,stoppedAt:i.stoppedAt,workOperationId:i.paused===undefined?i.operation_id:undefined})),
           ], taskStops:stops.filter(i=>!i.text).map(i=>i.binding.sessionId), packageManager: installedPackageManager(release), agents: partition.agents,
           workerCatalog,
           registeredDshModels: registeredDshModelDescriptors(config),
@@ -1135,6 +1135,7 @@ const handlers:NodeHandlers = {
   'node.distill.prompt.request':input=>history.distill(input).catch(error=>({error_code:'runtime_unavailable',message:String(error)})),
   'session.fork.request':input=>history.fork(input),
   'agent.work.stop':input=>tasks.stopWork(input).catch(()=>({status:'pending' as const})),
+  'agent.work.cancel':input=>tasks.cancelActiveWork(input).catch(()=>({status:'pending' as const})),
   'agent.work.permission':()=>({ok:false,error:'request_ended'}),
   'agent.deletion.preview':async input=>{
     const workspace = await configuration.deletionWorkspace(input.agent_id,operations.pending().map(row=>row.candidate));

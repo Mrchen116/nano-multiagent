@@ -323,7 +323,8 @@ export function ArtifactWorkspaceProvider({
             existing.source.agentName === mergedSource.agentName &&
             existing.source.sessionId === mergedSource.sessionId &&
             existing.source.waitTurnId === mergedSource.waitTurnId &&
-            existing.source.workHref === mergedSource.workHref;
+            existing.source.workHref === mergedSource.workHref &&
+            existing.source.canManage === mergedSource.canManage;
           const sameNonInline =
             existing.source.kind === mergedSource.kind &&
             mergedSource.kind !== "inline_snippet" &&

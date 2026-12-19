@@ -56,6 +56,7 @@ export type ArtifactSource =
       sessionId?: string;
       waitTurnId?: string;
       workHref?: string;
+      canManage?: boolean;
     };
 
 export interface ArtifactTab {
