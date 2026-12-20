@@ -167,6 +167,7 @@ pub struct HostSharedState {
     pub(crate) workspace_html_tickets: Mutex<HashMap<String, LocalWorkspaceHtmlTicket>>,
     pub(crate) sidebar_store: Arc<Mutex<crate::sidebar_state::SidebarStore>>,
     pub(crate) sidebar_browser: Arc<crate::sidebar_browser::SidebarBrowserManager>,
+    pub(crate) sidebar_terminal: Arc<crate::sidebar_terminal::SidebarTerminalManager>,
     pub(crate) sidebar_events_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarEventsTicket>>,
     pub(crate) sidebar_terminal_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarTerminalTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
@@ -699,6 +700,7 @@ pub async fn start_host_server_full(
         paths.clone(),
         sidebar_store.clone(),
     ));
+    let sidebar_terminal = Arc::new(crate::sidebar_terminal::SidebarTerminalManager::new());
     let state = Arc::new(HostSharedState {
         paths: paths.clone(),
         usage: usage::Usage::load(&paths, seed_archives_dir.as_deref(), &host_cfg, &sessions, dev_repo_root.as_deref()),
@@ -729,6 +731,7 @@ pub async fn start_host_server_full(
         workspace_html_tickets: Mutex::new(HashMap::new()),
         sidebar_store,
         sidebar_browser,
+        sidebar_terminal,
         sidebar_events_tickets: Mutex::new(HashMap::new()),
         sidebar_terminal_tickets: Mutex::new(HashMap::new()),
         session_tx,
@@ -1437,6 +1440,7 @@ pub fn apply_server_switch(
     state.sidebar_events_tickets.lock().unwrap().clear();
     state.sidebar_terminal_tickets.lock().unwrap().clear();
     state.sidebar_browser.teardown_live_all();
+    state.sidebar_terminal.teardown_all_sync();
     let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
 
     let storage_key = next_cfg.storage_key();
@@ -1857,6 +1861,7 @@ async fn handle_post_workspaces_manage(
                 state
                     .sidebar_browser
                     .teardown_origin_and_wipe_partitions(&target_key, retired);
+                state.sidebar_terminal.teardown_storage_key(&target_key);
             }
             crate::updater::forget_origin(&state, &target_key);
             {
@@ -1968,6 +1973,7 @@ async fn handle_put_server(
             state.sidebar_events_tickets.lock().unwrap().clear();
             state.sidebar_terminal_tickets.lock().unwrap().clear();
             state.sidebar_browser.teardown_live_all();
+            state.sidebar_terminal.teardown_all_sync();
             let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
             let missing_session = !state
                 .sessions
@@ -2047,6 +2053,7 @@ async fn handle_put_server(
         state.sidebar_events_tickets.lock().unwrap().clear();
         state.sidebar_terminal_tickets.lock().unwrap().clear();
         state.sidebar_browser.teardown_live_all();
+        state.sidebar_terminal.teardown_all_sync();
         let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
         let daemon_session = state
             .sessions
@@ -4792,12 +4799,14 @@ pub(crate) fn persist_auth_session_from_im(
         state
             .sidebar_browser
             .teardown_and_wipe_partitions(retired_sidebar_uuids);
+        state.sidebar_terminal.teardown_all_sync();
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
     } else if !retired_sidebar_uuids.is_empty() {
         state
             .sidebar_browser
             .teardown_origin_and_wipe_partitions(storage_key, retired_sidebar_uuids);
+        state.sidebar_terminal.teardown_storage_key(storage_key);
     }
     if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
         if let Ok(norm) = normalize_im_origin(storage_key) {
@@ -4858,6 +4867,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
             state
                 .sidebar_browser
                 .teardown_origin_and_wipe_partitions(storage_key, retired_sidebar_uuids);
+            state.sidebar_terminal.teardown_storage_key(storage_key);
         }
         return false;
     }
@@ -4870,6 +4880,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
     state
         .sidebar_browser
         .teardown_and_wipe_partitions(retired_sidebar_uuids);
+    state.sidebar_terminal.teardown_all_sync();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
     state.set_notification_session(None);
@@ -6781,6 +6792,7 @@ async fn handle_sidebar_conversation_close(
         Err(err) => return err,
     };
     state.sidebar_browser.teardown_conversation(&body.conversation_id);
+    state.sidebar_terminal.teardown_conversation(&body.conversation_id);
     if !user_id.is_empty() {
         let store = state.sidebar_store.lock().unwrap();
         let _ = store.remove_conversation_tabs(&storage_key, &user_id, &body.conversation_id);
@@ -6788,28 +6800,275 @@ async fn handle_sidebar_conversation_close(
     Json(json!({ "ok": true })).into_response()
 }
 
+/// Resolve an optional local Agent workspace directory through the host's authoritative
+/// `WORKSPACE_AUTHORIZE` + `ResolveWorkspace` check, falling back gracefully to user home.
+async fn resolve_terminal_cwd(
+    state: &Arc<HostSharedState>,
+    headers: &HeaderMap,
+    storage_key: &str,
+    agent_id: Option<&str>,
+) -> PathBuf {
+    let home = crate::sidebar_terminal::default_home_dir();
+    let Some(agent_id) = agent_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return home;
+    };
+    let (im_origin, epoch) = {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.storage_key() != storage_key {
+            return home;
+        }
+        (cfg.runtime_im_origin(), cfg.context_epoch)
+    };
+    let Ok((access_token, caller)) = authenticate_caller(state, headers).await else {
+        return home;
+    };
+    if lan::check(storage_key, &im_origin).await.is_err()
+        || state.host_config.read().unwrap().context_epoch != epoch
+    {
+        return home;
+    }
+    let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE
+        .with_id(state.im_client(storage_key), &im_origin, agent_id, &json!({}))
+        .bearer_auth(&access_token)
+        .send()
+        .await
+    else {
+        return home;
+    };
+    if !auth_res.status().is_success() {
+        return home;
+    }
+    let allowed = auth_res
+        .json::<Value>()
+        .await
+        .ok()
+        .is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
+    if !allowed {
+        return home;
+    }
+
+    let paths = state.paths.clone();
+    let dev_root = state.dev_repo_root.clone();
+    let owner_id = caller.owner_id.clone();
+    let sk = storage_key.to_string();
+    let aid = agent_id.to_string();
+    let resolved = tokio::task::spawn_blocking(move || {
+        let bundle = resolve_active_bundle(&paths, &sk, dev_root.as_deref()).ok()?;
+        let res = run_local_admin_sync(
+            &paths,
+            &bundle,
+            &im_origin,
+            LocalAdminCommand::ResolveWorkspace,
+            Some(&owner_id),
+            None,
+            Some(&json!({
+                "agent_id": aid,
+                "target_path": ".",
+                "mode": "open",
+            })),
+            Some(&sk),
+        )
+        .ok()?;
+        if !res.ok {
+            return None;
+        }
+        let path_str = res.body["resolved_path"].as_str()?;
+        let candidate = PathBuf::from(path_str);
+        if candidate.is_dir() {
+            Some(candidate)
+        } else {
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    resolved.unwrap_or(home)
+}
+
 async fn handle_sidebar_terminal_create(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Json(body): Json<SidebarTerminalCreateBody>,
 ) -> Response {
-    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
-        return err;
+    let (epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let cwd = resolve_terminal_cwd(&state, &headers, &storage_key, body.agent_id.as_deref()).await;
+    let cols = body.cols.clamp(10, 500) as u16;
+    let rows = body.rows.clamp(4, 500) as u16;
+    let created = match state.sidebar_terminal.create_session(
+        &storage_key,
+        &user_id,
+        &body.conversation_id,
+        cwd,
+        cols,
+        rows,
+    ) {
+        Ok(info) => info,
+        Err(msg) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg),
+    };
+
+    let ticket = random_hex_token(24);
+    let now = Instant::now();
+    {
+        let mut tickets = state.sidebar_terminal_tickets.lock().unwrap();
+        tickets.retain(|_, v| v.expires_at > now);
+        tickets.insert(
+            ticket.clone(),
+            crate::sidebar_state::SidebarTerminalTicket {
+                session_id: created.session_id.clone(),
+                storage_key,
+                user_id,
+                epoch,
+                expires_at: now + crate::sidebar_state::SIDEBAR_TICKET_TTL,
+            },
+        );
     }
-    json_error_with_code(StatusCode::NOT_IMPLEMENTED, "terminal_not_ready", "本机终端尚未启用")
+
+    Json(json!({
+        "session_id": created.session_id,
+        "ticket": ticket,
+        "cwd": created.cwd,
+        "cwd_label": created.cwd_label,
+        "shell_name": created.shell,
+    }))
+    .into_response()
 }
 
 async fn handle_sidebar_terminal_ws(
     State(state): State<Arc<HostSharedState>>,
     headers: HeaderMap,
     Query(query): Query<desktop_http::SidebarTerminalSocketQuery>,
-    _ws: WebSocketUpgrade,
+    ws: WebSocketUpgrade,
 ) -> Response {
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
-    let _ = (query.ticket, query.session_id);
-    json_error(StatusCode::UNAUTHORIZED, "Invalid or expired terminal ticket")
+    let entry = {
+        let mut tickets = state.sidebar_terminal_tickets.lock().unwrap();
+        tickets.remove(&query.ticket)
+    };
+    let Some(entry) = entry else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or expired terminal ticket");
+    };
+    if entry.expires_at <= Instant::now() || entry.session_id != query.session_id {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or expired terminal ticket");
+    }
+    let epoch_rx = {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != entry.epoch || cfg.storage_key() != entry.storage_key {
+            return json_error(StatusCode::CONFLICT, "桌面会话上下文已变更");
+        }
+        state.session_epoch_tx.subscribe()
+    };
+    let Some((replay, running, exit_code, rx)) = state.sidebar_terminal.subscribe_session(
+        &entry.session_id,
+        &entry.storage_key,
+        &entry.user_id,
+    ) else {
+        return json_error(StatusCode::NOT_FOUND, "Terminal session not found");
+    };
+    let mgr = state.sidebar_terminal.clone();
+    ws.on_upgrade(move |socket| {
+        run_sidebar_terminal_ws(
+            socket,
+            mgr,
+            entry.session_id,
+            entry.storage_key,
+            entry.user_id,
+            replay,
+            running,
+            exit_code,
+            rx,
+            epoch_rx,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_sidebar_terminal_ws(
+    mut ws: WebSocket,
+    mgr: Arc<crate::sidebar_terminal::SidebarTerminalManager>,
+    session_id: String,
+    storage_key: String,
+    user_id: String,
+    replay: String,
+    running: bool,
+    exit_code: Option<i32>,
+    mut rx: tokio::sync::broadcast::Receiver<crate::sidebar_terminal::TerminalStreamEvent>,
+    mut epoch_rx: watch::Receiver<u64>,
+) {
+    if !replay.is_empty() {
+        if ws
+            .send(AxumWsMessage::Text(
+                json!({ "type": "output", "data": replay }).to_string(),
+            ))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
+    if !running {
+        let _ = ws
+            .send(AxumWsMessage::Text(
+                json!({ "type": "exit", "exit_code": exit_code }).to_string(),
+            ))
+            .await;
+    }
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = epoch_rx.changed() => {
+                let _ = ws.send(AxumWsMessage::Text(json!({ "type": "revoked", "reason": "session_changed" }).to_string())).await;
+                break;
+            }
+            ev = rx.recv() => {
+                match ev {
+                    Ok(crate::sidebar_terminal::TerminalStreamEvent::Output(data)) => {
+                        if ws.send(AxumWsMessage::Text(json!({ "type": "output", "data": data }).to_string())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(crate::sidebar_terminal::TerminalStreamEvent::Exit(code)) => {
+                        if ws.send(AxumWsMessage::Text(json!({ "type": "exit", "exit_code": code }).to_string())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            incoming = ws.recv() => {
+                match incoming {
+                    Some(Ok(AxumWsMessage::Close(_))) | None => break,
+                    Some(Ok(AxumWsMessage::Text(text))) => {
+                        if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+                            match msg["type"].as_str() {
+                                Some("input") => {
+                                    if let Some(data) = msg["data"].as_str() {
+                                        let _ = mgr.write_input(&session_id, &storage_key, &user_id, data.as_bytes());
+                                    }
+                                }
+                                Some("resize") => {
+                                    if let (Some(cols), Some(rows)) = (msg["cols"].as_u64(), msg["rows"].as_u64()) {
+                                        let _ = mgr.resize(&session_id, &storage_key, &user_id, cols.min(500) as u16, rows.min(500) as u16);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
 }
 
 async fn handle_sidebar_terminal_status(
@@ -6820,17 +7079,20 @@ async fn handle_sidebar_terminal_status(
     let Ok(epoch) = query.context_epoch.parse::<u64>() else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid context_epoch");
     };
-    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(epoch)) {
-        return err;
-    }
-    let _ = query.session_id;
-    Json(json!({
-        "running": false,
-        "exit_code": null,
-        "has_active_child": false,
-        "active_process_name": null,
-    }))
-    .into_response()
+    let (_epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let status = state
+        .sidebar_terminal
+        .status(&query.session_id, &storage_key, &user_id)
+        .unwrap_or(crate::sidebar_terminal::TerminalStatusSnapshot {
+            running: false,
+            exit_code: None,
+            has_active_child: false,
+            active_process_name: None,
+        });
+    Json(status).into_response()
 }
 
 async fn handle_sidebar_terminal_close(
@@ -6838,9 +7100,13 @@ async fn handle_sidebar_terminal_close(
     headers: HeaderMap,
     Json(body): Json<SidebarTerminalCloseBody>,
 ) -> Response {
-    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
-        return err;
-    }
+    let (_epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    state
+        .sidebar_terminal
+        .close_session(&body.session_id, &storage_key, &user_id);
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -11020,5 +11286,137 @@ process.stdin.on('end', () => {{
         let after_logout = host.state.sidebar_store.lock().unwrap().load_account_state(&sk, "user-1");
         assert!(after_logout.conversations.is_empty());
         assert!(after_logout.recent_urls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sidebar_terminal_http_and_ws_runs_commands_and_tears_down_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server_full(
+            paths,
+            Some("https://im.example.test"),
+            None,
+            None,
+            None,
+            ui,
+        )
+        .await
+        .unwrap();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cap_cookie = format!("{CAP_COOKIE_NAME}={}", host.state.cap_token);
+        let client = reqwest::Client::new();
+
+        let sk = host.state.host_config.read().unwrap().storage_key();
+        host.state.sessions.write().unwrap().by_origin.insert(
+            sk.clone(),
+            crate::config::StoredSessionEntry {
+                user_id: "user-term".into(),
+                owner_id: "owner-term".into(),
+                username: "bob".into(),
+                refresh_token: "rt-term".into(),
+                updated_at: now_secs(),
+                cached_user: None,
+            },
+        );
+        let epoch = host.state.host_config.read().unwrap().context_epoch;
+
+        // Create terminal with no agent_id -> falls back cleanly to user home directory.
+        let created: Value = desktop_http::SIDEBAR_TERMINAL_CREATE
+            .request(
+                &client,
+                &host_origin,
+                &json!({
+                    "context_epoch": epoch,
+                    "tab_id": "term-tab-1",
+                    "conversation_id": "conv-term-1",
+                    "cols": 80,
+                    "rows": 24,
+                }),
+            )
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let session_id = created["session_id"].as_str().unwrap().to_string();
+        let ticket = created["ticket"].as_str().unwrap().to_string();
+        assert!(!session_id.is_empty());
+        assert!(!ticket.is_empty());
+
+        // Connect WS, run an echo command, verify echoed output streams back.
+        let ws_url = format!(
+            "ws://127.0.0.1:{}/desktop/ws/terminal?ticket={ticket}&session_id={session_id}",
+            host.port
+        );
+        let mut ws_req = ws_url.into_client_request().unwrap();
+        ws_req.headers_mut().insert("Cookie", cap_cookie.parse().unwrap());
+        ws_req.headers_mut().insert("Origin", host_origin.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({ "type": "input", "data": "echo CREWDEN_WS_TERM_42\n" }).to_string(),
+        ))
+        .await
+        .unwrap();
+
+        let mut collected = String::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && !collected.contains("CREWDEN_WS_TERM_42") {
+            if let Ok(Some(Ok(msg))) =
+                tokio::time::timeout(Duration::from_millis(400), ws.next()).await
+            {
+                if let Ok(txt) = msg.into_text() {
+                    if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                        if v["type"] == "output" {
+                            if let Some(d) = v["data"].as_str() {
+                                collected.push_str(d);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            collected.contains("CREWDEN_WS_TERM_42"),
+            "expected terminal WS output to include marker, got: {collected:?}"
+        );
+
+        // Status reports running=true.
+        let status: Value = client
+            .get(format!(
+                "{host_origin}{}?session_id={session_id}&context_epoch={epoch}",
+                desktop_http::SIDEBAR_TERMINAL_STATUS.path
+            ))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(status["running"], json!(true));
+
+        // Closing terminal terminates cleanly and removes session.
+        let close_res: Value = desktop_http::SIDEBAR_TERMINAL_CLOSE
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "context_epoch": epoch, "session_id": session_id }),
+            )
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(close_res["ok"], json!(true));
     }
 }

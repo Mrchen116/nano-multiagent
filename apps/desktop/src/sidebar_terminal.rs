@@ -1,0 +1,780 @@
+//! Native Desktop sidebar local interactive PTY terminal manager (`portable-pty`).
+//!
+//! Spawns real local login shells on macOS and Windows with host-validated `cwd`,
+//! maintains a 256 KiB replay ring buffer for tab/conversation switches, detects active
+//! child processes before tab close, and terminates process trees cleanly on close/logout/quit.
+
+use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+pub const MAX_REPLAY_BYTES: usize = 256 * 1024;
+const GRACEFUL_KILL_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone)]
+pub enum TerminalStreamEvent {
+    Output(String),
+    Exit(Option<i32>),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminalStatusSnapshot {
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub has_active_child: bool,
+    pub active_process_name: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreatedTerminalInfo {
+    pub session_id: String,
+    pub cwd: String,
+    pub cwd_label: String,
+    pub shell: String,
+}
+
+struct ReplayBuffer {
+    chunks: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl ReplayBuffer {
+    fn new() -> Self {
+        Self {
+            chunks: VecDeque::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn push(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        let len = text.len();
+        self.chunks.push_back(text);
+        self.total_bytes += len;
+        while self.total_bytes > MAX_REPLAY_BYTES && self.chunks.len() > 1 {
+            if let Some(front) = self.chunks.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(front.len());
+            }
+        }
+        if self.total_bytes > MAX_REPLAY_BYTES {
+            if let Some(only) = self.chunks.front_mut() {
+                let drop_target = only.len().saturating_sub(MAX_REPLAY_BYTES);
+                let mut split_at = drop_target;
+                while split_at < only.len() && !only.is_char_boundary(split_at) {
+                    split_at += 1;
+                }
+                *only = only[split_at..].to_string();
+                self.total_bytes = only.len();
+            }
+        }
+    }
+
+    fn snapshot(&self) -> String {
+        let mut out = String::with_capacity(self.total_bytes);
+        for chunk in &self.chunks {
+            out.push_str(chunk);
+        }
+        out
+    }
+}
+
+struct TerminalRuntimeState {
+    running: bool,
+    exit_code: Option<i32>,
+    replay: ReplayBuffer,
+}
+
+struct LiveTerminalSession {
+    #[allow(dead_code)]
+    session_id: String,
+    conversation_id: String,
+    storage_key: String,
+    user_id: String,
+    shell_pid: Option<u32>,
+    #[cfg(unix)]
+    master_raw_fd: Option<std::os::unix::io::RawFd>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    writer: Mutex<Box<dyn Write + Send>>,
+    killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
+    #[cfg(windows)]
+    _job_handle: Mutex<Option<crate::win_job::WindowsJobObject>>,
+    state: Arc<Mutex<TerminalRuntimeState>>,
+    closed: Arc<AtomicBool>,
+    tx: broadcast::Sender<TerminalStreamEvent>,
+}
+
+impl LiveTerminalSession {
+    fn write_input(&self, data: &[u8]) -> Result<(), String> {
+        let mut guard = self.writer.lock().unwrap();
+        guard.write_all(data).map_err(|e| e.to_string())?;
+        guard.flush().map_err(|e| e.to_string())
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+        let guard = self.master.lock().unwrap();
+        guard
+            .resize(PtySize {
+                rows: rows.clamp(4, 500),
+                cols: cols.clamp(10, 500),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    fn subscribe_with_replay(&self) -> (String, bool, Option<i32>, broadcast::Receiver<TerminalStreamEvent>) {
+        let rx = self.tx.subscribe();
+        let st = self.state.lock().unwrap();
+        (st.replay.snapshot(), st.running, st.exit_code, rx)
+    }
+
+    fn status(&self) -> TerminalStatusSnapshot {
+        let (running, exit_code) = {
+            let st = self.state.lock().unwrap();
+            (st.running, st.exit_code)
+        };
+        if !running {
+            return TerminalStatusSnapshot {
+                running: false,
+                exit_code,
+                has_active_child: false,
+                active_process_name: None,
+            };
+        }
+        let active_proc = detect_active_child_process(
+            self.shell_pid,
+            #[cfg(unix)]
+            self.master_raw_fd,
+        );
+        TerminalStatusSnapshot {
+            running: true,
+            exit_code: None,
+            has_active_child: active_proc.is_some(),
+            active_process_name: active_proc,
+        }
+    }
+
+    fn terminate_gracefully(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.shell_pid {
+            let pgid = self
+                .master_raw_fd
+                .and_then(|fd| {
+                    let fg = unsafe { libc::tcgetpgrp(fd) };
+                    if fg > 0 { Some(fg) } else { None }
+                });
+            let c_pid = pid as libc::pid_t;
+            unsafe {
+                if let Some(fg) = pgid {
+                    if fg != c_pid {
+                        let _ = libc::kill(-fg, libc::SIGTERM);
+                    }
+                }
+                let _ = libc::kill(-c_pid, libc::SIGTERM);
+                let _ = libc::kill(c_pid, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + GRACEFUL_KILL_TIMEOUT;
+            while Instant::now() < deadline {
+                if !self.state.lock().unwrap().running {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            unsafe {
+                if let Some(fg) = pgid {
+                    if fg != c_pid {
+                        let _ = libc::kill(-fg, libc::SIGKILL);
+                    }
+                }
+                let _ = libc::kill(-c_pid, libc::SIGKILL);
+                let _ = libc::kill(c_pid, libc::SIGKILL);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            // Dropping the Job Object immediately terminates the entire process tree.
+            let _ = self._job_handle.lock().unwrap().take();
+        }
+
+        if let Ok(mut killer) = self.killer.lock() {
+            let _ = killer.kill();
+        }
+    }
+}
+
+/// Process-wide manager for local interactive PTY sessions in Crewden Desktop.
+#[derive(Default)]
+pub struct SidebarTerminalManager {
+    sessions: Mutex<HashMap<String, Arc<LiveTerminalSession>>>,
+}
+
+impl SidebarTerminalManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Spawn a real local login shell PTY rooted at `cwd` (falling back to user home if invalid).
+    pub fn create_session(
+        &self,
+        storage_key: &str,
+        user_id: &str,
+        conversation_id: &str,
+        cwd: PathBuf,
+        cols: u16,
+        rows: u16,
+    ) -> Result<CreatedTerminalInfo, String> {
+        let effective_cwd = if cwd.is_dir() {
+            cwd
+        } else {
+            default_home_dir()
+        };
+        let cwd_str = effective_cwd.to_string_lossy().to_string();
+        let cwd_label = abbreviate_cwd(&effective_cwd);
+        let (shell_program, shell_args, shell_name) = resolve_default_shell();
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: rows.clamp(4, 500),
+                cols: cols.clamp(10, 500),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| format!("无法初始化本机终端 PTY: {e}"))?;
+
+        let mut cmd = CommandBuilder::new(&shell_program);
+        for arg in &shell_args {
+            cmd.arg(arg);
+        }
+        cmd.cwd(&effective_cwd);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        if std::env::var_os("LANG").is_none() {
+            cmd.env("LANG", "en_US.UTF-8");
+        }
+
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("无法启动本机 Shell ({shell_program}): {e}"))?;
+        let shell_pid = child.process_id();
+        let killer = child.clone_killer();
+        drop(pair.slave);
+
+        #[cfg(windows)]
+        let job_handle = shell_pid.and_then(crate::win_job::attach_kill_on_close_job_for_pid);
+
+        #[cfg(unix)]
+        let master_raw_fd = pair.master.as_raw_fd();
+
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| format!("无法读取本机终端输出: {e}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| format!("无法写入本机终端输入: {e}"))?;
+
+        let session_id = format!("term-{}", Uuid::new_v4().simple());
+        let (tx, _) = broadcast::channel(512);
+        let state = Arc::new(Mutex::new(TerminalRuntimeState {
+            running: true,
+            exit_code: None,
+            replay: ReplayBuffer::new(),
+        }));
+        let closed = Arc::new(AtomicBool::new(false));
+
+        let session = Arc::new(LiveTerminalSession {
+            session_id: session_id.clone(),
+            conversation_id: conversation_id.to_string(),
+            storage_key: storage_key.to_string(),
+            user_id: user_id.to_string(),
+            shell_pid,
+            #[cfg(unix)]
+            master_raw_fd,
+            master: Mutex::new(pair.master),
+            writer: Mutex::new(writer),
+            killer: Mutex::new(killer),
+            #[cfg(windows)]
+            _job_handle: Mutex::new(job_handle),
+            state: state.clone(),
+            closed: closed.clone(),
+            tx: tx.clone(),
+        });
+
+        self.sessions
+            .lock()
+            .unwrap()
+            .insert(session_id.clone(), session);
+
+        // Background PTY reader thread: decodes UTF-8 incrementally without splitting multi-byte chars.
+        let state_reader = state.clone();
+        let tx_reader = tx.clone();
+        std::thread::Builder::new()
+            .name(format!("pty-read-{}", &session_id[..12.min(session_id.len())]))
+            .spawn(move || {
+                let mut buf = [0u8; 4096];
+                let mut pending = Vec::<u8>::new();
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            pending.extend_from_slice(&buf[..n]);
+                            let emitted = drain_valid_utf8_prefix(&mut pending);
+                            if !emitted.is_empty() {
+                                state_reader.lock().unwrap().replay.push(emitted.clone());
+                                let _ = tx_reader.send(TerminalStreamEvent::Output(emitted));
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !pending.is_empty() {
+                    let tail = String::from_utf8_lossy(&pending).into_owned();
+                    state_reader.lock().unwrap().replay.push(tail.clone());
+                    let _ = tx_reader.send(TerminalStreamEvent::Output(tail));
+                }
+            })
+            .ok();
+
+        // Background child waiter thread: records exit status and notifies attached WS clients.
+        let state_wait = state;
+        let tx_wait = tx;
+        std::thread::Builder::new()
+            .name(format!("pty-wait-{}", &session_id[..12.min(session_id.len())]))
+            .spawn(move || {
+                let exit_code = match child.wait() {
+                    Ok(status) => Some(status.exit_code() as i32),
+                    Err(_) => None,
+                };
+                {
+                    let mut st = state_wait.lock().unwrap();
+                    st.running = false;
+                    st.exit_code = exit_code;
+                }
+                let _ = tx_wait.send(TerminalStreamEvent::Exit(exit_code));
+            })
+            .ok();
+
+        Ok(CreatedTerminalInfo {
+            session_id,
+            cwd: cwd_str,
+            cwd_label,
+            shell: shell_name,
+        })
+    }
+
+    pub fn subscribe_session(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+    ) -> Option<(String, bool, Option<i32>, broadcast::Receiver<TerminalStreamEvent>)> {
+        let session = self.get_owned_session(session_id, storage_key, user_id)?;
+        Some(session.subscribe_with_replay())
+    }
+
+    pub fn write_input(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let Some(session) = self.get_owned_session(session_id, storage_key, user_id) else {
+            return Err("终端会话不存在".into());
+        };
+        session.write_input(data)
+    }
+
+    pub fn resize(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(), String> {
+        let Some(session) = self.get_owned_session(session_id, storage_key, user_id) else {
+            return Err("终端会话不存在".into());
+        };
+        session.resize(cols, rows)
+    }
+
+    pub fn status(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+    ) -> Option<TerminalStatusSnapshot> {
+        let session = self.get_owned_session(session_id, storage_key, user_id)?;
+        Some(session.status())
+    }
+
+    pub fn close_session(&self, session_id: &str, storage_key: &str, user_id: &str) -> bool {
+        let removed = {
+            let mut map = self.sessions.lock().unwrap();
+            let owned = map
+                .get(session_id)
+                .is_some_and(|s| s.storage_key == storage_key && s.user_id == user_id);
+            if owned {
+                map.remove(session_id)
+            } else {
+                None
+            }
+        };
+        if let Some(session) = removed {
+            std::thread::spawn(move || session.terminate_gracefully());
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn teardown_conversation(&self, conversation_id: &str) {
+        let victims: Vec<Arc<LiveTerminalSession>> = {
+            let mut map = self.sessions.lock().unwrap();
+            let ids: Vec<String> = map
+                .iter()
+                .filter(|(_, s)| s.conversation_id == conversation_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+        };
+        terminate_batch_async(victims);
+    }
+
+    pub fn teardown_storage_key(&self, storage_key: &str) {
+        let victims: Vec<Arc<LiveTerminalSession>> = {
+            let mut map = self.sessions.lock().unwrap();
+            let ids: Vec<String> = map
+                .iter()
+                .filter(|(_, s)| s.storage_key == storage_key)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+        };
+        terminate_batch_async(victims);
+    }
+
+    pub fn teardown_all_sync(&self) {
+        let victims: Vec<Arc<LiveTerminalSession>> = {
+            let mut map = self.sessions.lock().unwrap();
+            map.drain().map(|(_, s)| s).collect()
+        };
+        if victims.is_empty() {
+            return;
+        }
+        let handles: Vec<_> = victims
+            .into_iter()
+            .map(|s| std::thread::spawn(move || s.terminate_gracefully()))
+            .collect();
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+
+    fn get_owned_session(
+        &self,
+        session_id: &str,
+        storage_key: &str,
+        user_id: &str,
+    ) -> Option<Arc<LiveTerminalSession>> {
+        let map = self.sessions.lock().unwrap();
+        map.get(session_id)
+            .filter(|s| s.storage_key == storage_key && s.user_id == user_id)
+            .cloned()
+    }
+}
+
+fn terminate_batch_async(victims: Vec<Arc<LiveTerminalSession>>) {
+    for session in victims {
+        std::thread::spawn(move || session.terminate_gracefully());
+    }
+}
+
+pub fn default_home_dir() -> PathBuf {
+    dirs::home_dir()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn abbreviate_cwd(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir() {
+        if path == home {
+            return "~".to_string();
+        }
+        if let Ok(rel) = path.strip_prefix(&home) {
+            return format!("~/{}", rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| path.to_string_lossy().to_string())
+}
+
+fn resolve_default_shell() -> (String, Vec<String>, String) {
+    #[cfg(unix)]
+    {
+        if let Ok(env_shell) = std::env::var("SHELL") {
+            let p = Path::new(&env_shell);
+            if p.is_file() {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("shell")
+                    .to_string();
+                return (env_shell, vec!["-l".into()], name);
+            }
+        }
+        for candidate in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+            if Path::new(candidate).is_file() {
+                let name = Path::new(candidate)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sh")
+                    .to_string();
+                let args = if candidate == "/bin/sh" {
+                    Vec::new()
+                } else {
+                    vec!["-l".into()]
+                };
+                return (candidate.into(), args, name);
+            }
+        }
+        ("/bin/sh".into(), Vec::new(), "sh".into())
+    }
+    #[cfg(windows)]
+    {
+        for (exe, name) in [("pwsh.exe", "pwsh"), ("powershell.exe", "powershell")] {
+            if std::process::Command::new("where")
+                .arg(exe)
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                return (exe.into(), vec!["-NoLogo".into()], name.into());
+            }
+        }
+        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        (comspec, Vec::new(), "cmd".into())
+    }
+}
+
+fn drain_valid_utf8_prefix(buf: &mut Vec<u8>) -> String {
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(buf) {
+            Ok(valid) => {
+                out.push_str(valid);
+                buf.clear();
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    out.push_str(&String::from_utf8_lossy(&buf[..valid_len]));
+                    buf.drain(..valid_len);
+                }
+                match err.error_len() {
+                    Some(invalid_len) => {
+                        out.push('\u{FFFD}');
+                        buf.drain(..invalid_len);
+                    }
+                    None => {
+                        // Incomplete multi-byte UTF-8 sequence at tail; wait for next read.
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn macos_proc_name(pid: libc::pid_t) -> Option<String> {
+    extern "C" {
+        fn proc_name(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
+    }
+    let mut buf = [0u8; 256];
+    let len = unsafe { proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    let slice = &buf[..(len as usize).min(buf.len())];
+    let text = String::from_utf8_lossy(slice)
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_active_child_process(
+    shell_pid: Option<u32>,
+    master_raw_fd: Option<std::os::unix::io::RawFd>,
+) -> Option<String> {
+    extern "C" {
+        fn proc_listchildpids(
+            ppid: libc::pid_t,
+            buffer: *mut libc::c_void,
+            buffersize: libc::c_int,
+        ) -> libc::c_int;
+    }
+    let pid = shell_pid? as libc::pid_t;
+
+    // 1. Foreground process group check on PTY master fd.
+    if let Some(fd) = master_raw_fd {
+        let fg = unsafe { libc::tcgetpgrp(fd) };
+        if fg > 0 && fg != pid {
+            return Some(macos_proc_name(fg).unwrap_or_else(|| format!("pid {fg}")));
+        }
+    }
+
+    // 2. Direct child process enumeration (`proc_listchildpids` returns PID count, not byte count).
+    let mut child_pids = [0 as libc::pid_t; 32];
+    let count = unsafe {
+        proc_listchildpids(
+            pid,
+            child_pids.as_mut_ptr().cast(),
+            (child_pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+        )
+    };
+    if count > 0 {
+        for &cpid in &child_pids[..(count as usize).min(child_pids.len())] {
+            if cpid > 0 && cpid != pid {
+                return Some(macos_proc_name(cpid).unwrap_or_else(|| format!("pid {cpid}")));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_active_child_process(shell_pid: Option<u32>) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let parent_pid = shell_pid?;
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found: Option<String> = None;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                if entry.th32ParentProcessID == parent_pid && entry.th32ProcessID != parent_pid {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                    if !exe.eq_ignore_ascii_case("conhost.exe") && !exe.is_empty() {
+                        found = Some(exe);
+                        break;
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        found
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn detect_active_child_process(
+    _shell_pid: Option<u32>,
+    #[cfg(unix)] _master_raw_fd: Option<std::os::unix::io::RawFd>,
+) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn replay_buffer_bounds_memory_and_preserves_utf8_boundaries() {
+        let mut buf = ReplayBuffer::new();
+        let big = "中".repeat(MAX_REPLAY_BYTES / 2);
+        buf.push(big);
+        assert!(buf.total_bytes <= MAX_REPLAY_BYTES);
+        let snap = buf.snapshot();
+        assert!(!snap.is_empty());
+        assert!(snap.chars().all(|c| c == '中'));
+    }
+
+    #[test]
+    fn pty_session_runs_commands_detects_active_child_and_exits_cleanly() {
+        let mgr = SidebarTerminalManager::new();
+        let dir = TempDir::new().unwrap();
+        let created = mgr
+            .create_session("sk", "u1", "conv-1", dir.path().to_path_buf(), 80, 24)
+            .unwrap();
+        assert!(!created.session_id.is_empty());
+
+        // Resize succeeds on live PTY.
+        mgr.resize(&created.session_id, "sk", "u1", 100, 30).unwrap();
+
+        // Spawn a short child process to verify active-child detection, then exit shell cleanly.
+        mgr.write_input(&created.session_id, "sk", "u1", b"echo CREWDEN_PTY_OK\n")
+            .unwrap();
+        let mut saw_marker = false;
+        for _ in 0..40 {
+            let (replay, _, _, _) = mgr.subscribe_session(&created.session_id, "sk", "u1").unwrap();
+            if replay.contains("CREWDEN_PTY_OK") {
+                saw_marker = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(saw_marker, "expected PTY output replay to contain echo marker");
+
+        #[cfg(target_os = "macos")]
+        {
+            mgr.write_input(&created.session_id, "sk", "u1", b"sleep 30 &\n")
+                .unwrap();
+            let mut saw_child = false;
+            for _ in 0..30 {
+                if let Some(st) = mgr.status(&created.session_id, "sk", "u1") {
+                    if st.has_active_child {
+                        saw_child = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(saw_child, "expected background sleep child to be detected");
+        }
+
+        // Graceful teardown terminates shell & child without hanging.
+        mgr.teardown_all_sync();
+        assert!(mgr.status(&created.session_id, "sk", "u1").is_none());
+    }
+}

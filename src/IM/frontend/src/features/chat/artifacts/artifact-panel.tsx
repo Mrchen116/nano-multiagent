@@ -814,7 +814,7 @@ export function ArtifactPanel({
             </ul>
           )}
         </div>
-      ) : activeTab.source.kind === "browser" ? (
+      ) : !activeTab ? null : activeTab.source.kind === "browser" ? (
         renderBrowserView ? (
           renderBrowserView(activeTab, { onResizeDragState: onResizeDragChange })
         ) : (

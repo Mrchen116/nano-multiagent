@@ -11,7 +11,7 @@ import { SidebarBrowserView, type SidebarBrowserViewProps } from "./sidebar-brow
 
 function enableDesktopBoot(): void {
   window.__CREWDEN_DESKTOP__ = {
-    version: "0.1.0",
+    appVersion: "0.1.0",
     platform: "darwin-arm64",
     imOrigin: "https://im.example.test",
     storageKey: "https://im.example.test",
@@ -95,6 +95,7 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
           url: "https://v2.tauri.app/develop/",
           title: "Tauri v2 Docs",
           host: "v2.tauri.app",
+          favicon_url: null,
           last_visited_at: Math.floor(Date.now() / 1000) - 120,
         },
       ],

@@ -23,7 +23,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
-import { actOnDesktopSidebarBrowser } from "../../desktop/desktop-api";
+import { actOnDesktopSidebarBrowser, closeDesktopSidebarTerminal } from "../../desktop/desktop-api";
 import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
@@ -2386,6 +2386,21 @@ export function ChatWorkspacePage() {
     if (!isDesktopClient()) return;
     if (tab.source.kind === "browser") {
       void actOnDesktopSidebarBrowser({ tab_id: tab.source.tabId, action: "close" }).catch(() => {});
+    } else if (tab.source.kind === "terminal") {
+      const tabId = tab.source.tabId;
+      const fallbackSessionId = tab.source.sessionId;
+      void import("./artifacts/sidebar-terminal-runtime")
+        .then(runtime => {
+          const sid = runtime.disposePooledTerminal(tabId) ?? fallbackSessionId;
+          if (sid) {
+            void closeDesktopSidebarTerminal(sid).catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (fallbackSessionId) {
+            void closeDesktopSidebarTerminal(fallbackSessionId).catch(() => {});
+          }
+        });
     }
   }, []);
 

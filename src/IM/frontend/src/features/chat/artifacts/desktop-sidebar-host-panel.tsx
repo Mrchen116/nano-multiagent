@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   actOnDesktopSidebarBrowser,
   deleteDesktopSidebarRecent,
   getDesktopSidebarState,
+  getDesktopSidebarTerminalStatus,
   type DesktopSidebarRecentEntry,
 } from "../../../desktop/desktop-api";
 import { isDesktopClient } from "../../../desktop/desktop-context";
@@ -23,6 +25,7 @@ import {
   type SidebarBrowserFindState,
   type SidebarBrowserNotice,
 } from "./sidebar-browser-view";
+import { SidebarTerminalView } from "./sidebar-terminal-view";
 
 const ZOOM_STEPS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 
@@ -73,20 +76,23 @@ function focusGlobalChatSearch(): void {
   }
 }
 
-export interface DesktopSidebarHostPanelProps extends Omit<ArtifactPanelProps, "renderBrowserView" | "onResizeDragChange" | "onBrowserTabAction"> {
-  /** Optional terminal view renderer slot (wired in M3). */
-  renderTerminalView?: (tab: ArtifactTab, opts?: { findNonce: number }) => ReactNode;
+export type DesktopSidebarHostPanelProps = Omit<
+  ArtifactPanelProps,
+  "renderBrowserView" | "renderTerminalView" | "onResizeDragChange" | "onBrowserTabAction"
+>;
+
+interface PendingTerminalClosePrompt {
+  tabTitle: string;
+  processName: string | null;
+  resolve(confirmed: boolean): void;
 }
 
 /**
  * Desktop-aware wrapper around `ArtifactPanel` that connects the loopback sidebar events WebSocket,
  * hydrates persisted lazy-restore tabs & recent URLs, handles keyboard shortcuts across main-ui and
- * child WebViews, and mounts `SidebarBrowserView`. On Web/Mobile it transparently delegates to `ArtifactPanel`.
+ * child WebViews, and mounts `SidebarBrowserView` + `SidebarTerminalView`. On Web/Mobile it transparently delegates to `ArtifactPanel`.
  */
-export function DesktopSidebarHostPanel({
-  renderTerminalView,
-  ...panelProps
-}: DesktopSidebarHostPanelProps) {
+export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const desktop = isDesktopClient();
@@ -105,9 +111,11 @@ export function DesktopSidebarHostPanel({
     selectTabByIndex,
     closeTab,
     reopenLastClosedTab,
+    updateTab,
     updateBrowserTabById,
     setTabAudioState,
     hydratePersistedBrowserTabs,
+    registerTabCloseInterceptor,
   } = useArtifactWorkspace();
 
   const [recentUrls, setRecentUrls] = useState<DesktopSidebarRecentEntry[]>([]);
@@ -119,6 +127,7 @@ export function DesktopSidebarHostPanel({
   const [toggleFindNonce, setToggleFindNonce] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [terminalFindNonce, setTerminalFindNonce] = useState(0);
+  const [pendingTerminalClose, setPendingTerminalClose] = useState<PendingTerminalClosePrompt | null>(null);
 
   const eventsClientRef = useRef<DesktopSidebarEventsClient | null>(null);
   const sidebarHasDomFocusRef = useRef(false);
@@ -143,6 +152,39 @@ export function DesktopSidebarHostPanel({
       .catch(() => {});
   }, [desktop]);
 
+  // Active-child close guard for local terminal tabs (idle/exited tabs close immediately).
+  useEffect(() => {
+    if (!desktop) return;
+    return registerTabCloseInterceptor(async tab => {
+      if (tab.source.kind !== "terminal") return true;
+      let sessionId = tab.source.sessionId;
+      if (!sessionId) {
+        try {
+          const runtime = await import("./sidebar-terminal-runtime");
+          sessionId = runtime.getPooledTerminalMeta(tab.source.tabId)?.sessionId ?? null;
+        } catch {
+          sessionId = null;
+        }
+      }
+      if (!sessionId) return true;
+      try {
+        const status = await getDesktopSidebarTerminalStatus(sessionId);
+        if (!status.running || !status.has_active_child) {
+          return true;
+        }
+        return await new Promise<boolean>(resolve => {
+          setPendingTerminalClose({
+            tabTitle: tab.title,
+            processName: status.active_process_name,
+            resolve,
+          });
+        });
+      } catch {
+        return true;
+      }
+    });
+  }, [desktop, registerTabCloseInterceptor]);
+
   // Initial Desktop sidebar bootstrap per signed-in user session.
   useEffect(() => {
     if (!desktop || !userId) {
@@ -150,6 +192,7 @@ export function DesktopSidebarHostPanel({
       setNoticesByTab({});
       setDownloadsByTab({});
       setFindByTab({});
+      void import("./sidebar-terminal-runtime").then(m => m.disposeAllPooledTerminals()).catch(() => {});
       return;
     }
     let cancelled = false;
@@ -410,6 +453,7 @@ export function DesktopSidebarHostPanel({
         setNoticesByTab({});
         setDownloadsByTab({});
         setFindByTab({});
+        void import("./sidebar-terminal-runtime").then(m => m.disposeAllPooledTerminals()).catch(() => {});
       },
     });
     eventsClientRef.current = client;
@@ -632,6 +676,23 @@ export function DesktopSidebarHostPanel({
     ],
   );
 
+  const renderTerminalSlot = useCallback(
+    (tab: ArtifactTab) => {
+      if (tab.source.kind !== "terminal") return null;
+      return (
+        <SidebarTerminalView
+          key={tab.key}
+          tab={tab}
+          conversationId={conversationId ?? ""}
+          findNonce={terminalFindNonce}
+          onUpdateTab={updater => updateTab(tab.key, updater)}
+          onCloseTab={() => closeTab(tab.key, { force: true })}
+        />
+      );
+    },
+    [closeTab, conversationId, terminalFindNonce, updateTab],
+  );
+
   if (!desktop) {
     return <ArtifactPanel {...panelProps} />;
   }
@@ -654,12 +715,60 @@ export function DesktopSidebarHostPanel({
       <ArtifactPanel
         {...panelProps}
         renderBrowserView={renderBrowserView}
-        renderTerminalView={
-          renderTerminalView ? tab => renderTerminalView(tab, { findNonce: terminalFindNonce }) : undefined
-        }
+        renderTerminalView={renderTerminalSlot}
         onResizeDragChange={setResizeDragging}
         onBrowserTabAction={handleBrowserTabAction}
       />
+      {pendingTerminalClose &&
+        createPortal(
+          <div
+            className="sidebar-terminal-confirm-backdrop"
+            role="alertdialog"
+            aria-modal="true"
+            data-testid="sidebar-terminal-close-confirm-modal"
+            data-sidebar-occluder="true"
+            onClick={() => {
+              pendingTerminalClose.resolve(false);
+              setPendingTerminalClose(null);
+            }}
+          >
+            <div className="sidebar-terminal-confirm-dialog" onClick={e => e.stopPropagation()}>
+              <h4 className="sidebar-terminal-confirm-title">
+                {zh ? "关闭运行中的终端？" : "Close running terminal?"}
+              </h4>
+              <p className="sidebar-terminal-confirm-desc">
+                {zh
+                  ? `终端「${pendingTerminalClose.tabTitle}」仍有活跃进程${pendingTerminalClose.processName ? `（${pendingTerminalClose.processName}）` : ""}正在运行，关闭标签将终止该进程。`
+                  : `Terminal "${pendingTerminalClose.tabTitle}" still has a running process${pendingTerminalClose.processName ? ` (${pendingTerminalClose.processName})` : ""}. Closing will terminate it.`}
+              </p>
+              <div className="sidebar-terminal-confirm-actions">
+                <button
+                  type="button"
+                  className="sidebar-browser-secondary-btn"
+                  data-testid="sidebar-terminal-confirm-cancel"
+                  onClick={() => {
+                    pendingTerminalClose.resolve(false);
+                    setPendingTerminalClose(null);
+                  }}
+                >
+                  {zh ? "取消" : "Cancel"}
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-browser-primary-btn is-danger"
+                  data-testid="sidebar-terminal-confirm-kill"
+                  onClick={() => {
+                    pendingTerminalClose.resolve(true);
+                    setPendingTerminalClose(null);
+                  }}
+                >
+                  {zh ? "终止并关闭" : "Terminate & close"}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
