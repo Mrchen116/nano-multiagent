@@ -194,24 +194,69 @@ function actionTarget(input: Record<string, unknown> = {}) {
   );
 }
 
-async function codex(options: CliWorkerOptions, executable: string) {
+export interface CodexVerificationLaunchOptions {
+  platform?: NodeJS.Platform;
+  sandboxExecutable?: string;
+}
+
+/**
+ * Resolve the executable and arguments for a disposable Codex verification probe.
+ *
+ * On macOS (`darwin`) when `/usr/bin/sandbox-exec` exists and global Codex instructions
+ * (`AGENTS.md` or `AGENTS.override.md`) exist in `CODEX_HOME`, wraps the probe in `sandbox-exec`
+ * denying reads of those files. On Windows, Linux, or hosts without `sandbox-exec`, launches
+ * `codex app-server --listen stdio://` directly under the read-only, toolless, MCP-disabled,
+ * `ephemeral: true` verification session configuration without rejecting the probe.
+ *
+ * Args:
+ *   executable: Resolved Codex CLI executable path or command name.
+ *   runtimeEnv: Optional environment overrides for the probe subprocess.
+ *   host: Optional platform and sandbox binary overrides for deterministic cross-platform tests.
+ * Returns:
+ *   The launch `executable` and `args` list for `CliProcess`.
+ */
+export function resolveCodexVerificationLaunch(
+  executable: string,
+  runtimeEnv?: Record<string, string | undefined>,
+  host: CodexVerificationLaunchOptions = {},
+): { executable: string; args: string[] } {
   const args = ['app-server', '--listen', 'stdio://'];
+  const platform = host.platform ?? process.platform;
+  const sandbox = host.sandboxExecutable ?? '/usr/bin/sandbox-exec';
+  if (platform !== 'darwin' || !existsSync(sandbox)) {
+    return { executable, args };
+  }
+  const env = mergeCliEnvironment(nativeCliEnvironment(), runtimeEnv);
+  const home = env.CODEX_HOME || join(env.HOME || homedir(), '.codex');
+  const files = ['AGENTS.md', 'AGENTS.override.md'].map((name) => join(home, name));
+  if (!files.some((file) => existsSync(file))) {
+    return { executable, args };
+  }
+  const [main, override] = files.map((file) =>
+    existsSync(file) ? realpathSync(file) : join(realpathSync(home), basename(file)),
+  );
+  return {
+    executable: sandbox,
+    args: [
+      '-D',
+      `MAIN=${main}`,
+      '-D',
+      `OVERRIDE=${override}`,
+      '-p',
+      '(version 1)(allow default)(deny file-read* (literal (param "MAIN")) (literal (param "OVERRIDE")))',
+      executable,
+      ...args,
+    ],
+  };
+}
+
+async function codex(options: CliWorkerOptions, executable: string) {
+  let args = ['app-server', '--listen', 'stdio://'];
   if (options.verification) {
-    // project_doc_max_bytes does not cover global instructions. Keep the real login
-    // and restrict only the disposable process, without copying or moving credentials.
-    const env = { ...nativeCliEnvironment(), ...options.runtimeEnv };
-    const home = env.CODEX_HOME || join(env.HOME || homedir(), '.codex');
-    const files = ['AGENTS.md', 'AGENTS.override.md'].map(name => join(home, name));
-    if (files.some(file => existsSync(file))) {
-      const sandbox = '/usr/bin/sandbox-exec';
-      if (process.platform !== 'darwin' || !existsSync(sandbox)) {
-        throw Object.assign(new Error('Cannot isolate global Codex instructions'), {code:'unsupported'});
-      }
-      const [main, override] = files.map(file => existsSync(file) ? realpathSync(file) : join(realpathSync(home), basename(file)));
-      args.unshift('-D', `MAIN=${main}`, '-D', `OVERRIDE=${override}`,
-        '-p', '(version 1)(allow default)(deny file-read* (literal (param "MAIN")) (literal (param "OVERRIDE")))', executable);
-      executable = sandbox;
-    }
+    // project_doc_max_bytes does not cover global instructions. On macOS with sandbox-exec, hide
+    // global AGENTS files from the disposable process; on Windows/Linux proceed directly under
+    // the read-only, toolless, MCP-disabled, ephemeral verification config without failing.
+    ({ executable, args } = resolveCodexVerificationLaunch(executable, options.runtimeEnv));
   }
   const proc = new CliProcess(executable, args, options.cwd, {
     env: options.runtimeEnv, signal: options.signal, onActivity: options.onActivity, onSpawn: options.onSpawn,
