@@ -70,6 +70,8 @@ it('keeps finalized and timelineTurns memoized across streaming token deltas and
   const deriveSpy = vi.spyOn(layoutMod, 'deriveTrajectoryLayout');
   const coordSpy = vi.spyOn(navMod, 'coordinateLayout');
 
+  // Populate 60 eventNodes (> HISTORY_PAGE_NODES = 50) without initialRunId so
+  // historyStartIndex > 0 is exercised on every streaming token delta.
   const eventNodes = [
     {
       kind: 'user',
@@ -78,18 +80,26 @@ it('keeps finalized and timelineTurns memoized across streaming token deltas and
       turn: 1,
       content: [{ type: 'text', text: 'hello' }],
     },
-    {
+    ...Array.from({ length: 59 }, (_, idx) => ({
       kind: 'assistant',
-      seq: 2,
-      time: 1100,
+      seq: idx + 2,
+      time: 1100 + idx * 10,
       turn: 1,
-      step: 1,
-      blocks: [{ kind: 'text', text: 'settled reply' }],
-    },
+      step: idx + 1,
+      blocks: [{ kind: 'text', text: `settled reply ${idx + 1}` }],
+    })),
   ] as unknown as TrajectorySnapshot['eventNodes'];
   const requests = [
-    { purpose: 'assistant', startSeq: 2, turn: 1, step: 1, startedAt: 1050, completedAt: 1100, status: 'complete' },
-    { purpose: 'assistant', startSeq: 10, turn: 2, step: 1, startedAt: 2000, status: 'running' },
+    ...Array.from({ length: 59 }, (_, idx) => ({
+      purpose: 'assistant',
+      startSeq: idx + 2,
+      turn: 1,
+      step: idx + 1,
+      startedAt: 1095 + idx * 10,
+      completedAt: 1100 + idx * 10,
+      status: 'complete',
+    })),
+    { purpose: 'assistant', startSeq: 100, turn: 2, step: 1, startedAt: 2000, status: 'running' },
   ] as unknown as TrajectorySnapshot['requests'];
   const runningCalls: TrajectorySnapshot['runningCalls'] = [];
   const eventLocations = new Map() as TrajectorySnapshot['eventLocations'];

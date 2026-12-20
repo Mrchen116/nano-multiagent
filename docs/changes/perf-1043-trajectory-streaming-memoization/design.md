@@ -31,14 +31,14 @@
 流式轨迹渲染拆分为「结构稳定层」与「token 增量层」：
 
 - **Before**：`TrajectorySnapshot` 在每次 `partial` token 到达时生成新 `inspection` 引用 -> `finalized`（因依赖 `inspection`）全量重跑 `deriveTrajectoryLayout` + `coordinateLayout`（`O(C * R)`）+ `withLaunches` -> `timelineTurns`（因依赖 `inspection`）再次全量重跑 `coordinateLayout` -> `executionFocus` 重算时间轴跨度；同时每 2 秒 `useRunNavigation` 写入新 `runs` 数组引用，即使静置也触发上述整条链路。
-- **After**：`coordinateLayout` 仅消费 `{ eventNodes: nodes, runningCalls, requests }` 窄切片并以 `Map<"${turn}\0${step}", startSeq>` 预索引请求；`finalized` 依赖恢复为 `[nodes, eventLocations, partialTurn, partialStep, runningCalls, requests, inspection.systemPrompts, callSchemas, t, runs, sessionId]`，`timelineTurns` 在 `timelinePartial === null` 时直接复用 `finalized.turns`，非空时仅依赖 `[finalized, timelinePartial, t, nodes, runningCalls, requests]`；`useRunNavigation` 对轮询结果做结构相等比对，未变时保留原 `runs` 引用。
+- **After**：将长会话分页窗口切片 `{ eventNodes, requests }` 独立记忆化在 `[completeInspection.eventNodes, completeInspection.requests, historyStartIndex]` 上，保证 `historyStartIndex > 0`（`eventNodes.length > 50`）时流式 `partial` 增量不重新 `.slice`/`.filter` 生成新数组引用；`coordinateLayout` 仅消费 `{ eventNodes: nodes, runningCalls, requests }` 窄切片并以 `Map<"${turn}\0${step}", startSeq>` 预索引请求；`finalized` 依赖恢复为 `[nodes, eventLocations, partialTurn, partialStep, runningCalls, requests, inspection.systemPrompts, callSchemas, t, runs, sessionId]`，`timelineTurns` 在 `timelinePartial === null` 时直接复用 `finalized.turns`，非空时仅依赖 `[finalized, timelinePartial, t, nodes, runningCalls, requests]`；`useRunNavigation` 对轮询结果做结构相等比对，未变时保留原 `runs` 引用。
 
 ## 关键决策
 
-1. **从 `finalized` 与 `timelineTurns` 依赖中移除整份 `inspection` 对象，收敛为窄字段切片**
-   - 理由：`inspection` 唯一在流式文本/思考增量期间高频变化的字段是 `partial.blocks[*].text`，而 `coordinateLayout` 完全不读取 `partial` 或 `systemPrompts`。传入 `{ eventNodes: nodes, runningCalls, requests }` 并在 `finalized` 中依赖 `inspection.systemPrompts` 后，token 增量不再击穿历史布局缓存。
+1. **收敛长会话分页切片与 `finalized` / `timelineTurns` 依赖，移除整份 `inspection` 级联失效**
+   - 理由：`completeInspection` / `inspection` 在每次流式文本/思考增量期间因 `partial.blocks[*].text` 变化而生成新对象引用。若 `historyStartIndex > 0`（`eventNodes.length > 50`）时按 `completeInspection` 重算 `.slice`/`.filter`，或 `finalized`/`timelineTurns` 直接依赖 `inspection`，都会在每个 token delta 击穿历史布局缓存。将分页窗口 `{ eventNodes, requests }` 独立记忆化于 `[completeInspection.eventNodes, completeInspection.requests, historyStartIndex]`，并向 `coordinateLayout` 传入 `{ eventNodes: nodes, runningCalls, requests }`、在 `finalized` 中仅依赖 `inspection.systemPrompts` 后，短会话与 `> 50` 节点的长会话在 token 增量期间均不再重跑历史布局。
    - 拒绝备选：在 `TrajectoryView` 外层对整个组件做节流——会人为增加流式文本首字与逐字显示的视觉延迟。
-   - 风险：若新 step 开启导致 `requests` 或 `partialTurn`/`partialStep` 变化，是否会漏刷？不会，因为 `nodes`、`runningCalls`、`requests`、`partialTurn`、`partialStep` 与 `timelinePartial` 仍在依赖列表中。
+   - 风险：若新 step 开启导致 `requests` 或 `partialTurn`/`partialStep` 变化，或用户点击加载更早历史导致 `historyStartIndex` 变化，是否会漏刷？不会，因为 `completeInspection.eventNodes`、`completeInspection.requests`、`historyStartIndex`、`runningCalls`、`partialTurn`、`partialStep` 与 `timelinePartial` 均在对应依赖列表中。
 
 2. **在 `coordinateLayout` 中使用 `${turn}\0${step}` `Map` 预索引首个 `assistant` 请求，并保留未变 `turn`/`group`/`cell` 引用**
    - 理由：将 `O(C * R)` 线性 `.find` 降为 `O(C + R)`；使用 `if (!requestsByStep.has(key))` 严格保持与原 `Array.prototype.find` 一致的首条匹配语义（兼容同 step 重试记录）；对 `sourceSeq` 已确定且未变化的单元保留原 `cell` / `group` / `turn` 引用，使 `timelinePartial === null` 时可直接复用 `finalized.turns`，且流式追加时保持历史轮次引用稳定。
