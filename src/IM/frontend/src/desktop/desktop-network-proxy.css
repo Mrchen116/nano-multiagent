@@ -7,6 +7,53 @@
   min-width: 0;
 }
 
+/* Self-contained field/input styling so the global dialog looks crisp on every route (/login, /chat, /settings). */
+.dnp-editor .model-field,
+.dnp-editor .local-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dnp-editor .model-field > label,
+.dnp-editor .local-field > label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--im-text, #30313d);
+}
+
+.dnp-editor .model-field > input,
+.dnp-editor .local-field > input {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--im-border-strong, #bec9bf);
+  background: #fff;
+  color: var(--im-text, #30313d);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dnp-editor .model-field > input:focus,
+.dnp-editor .local-field > input:focus {
+  border-color: var(--im-accent, #6b43d8);
+  box-shadow: 0 0 0 3px rgba(107, 67, 216, 0.14);
+}
+
+.dnp-editor .model-field > input:disabled,
+.dnp-editor .local-field > input:disabled {
+  background: var(--im-surface-2, #f2f4f0);
+  color: var(--im-text-muted, #68736b);
+  cursor: not-allowed;
+}
+
 .dnp-status-bar {
   display: flex;
   flex-wrap: wrap;
