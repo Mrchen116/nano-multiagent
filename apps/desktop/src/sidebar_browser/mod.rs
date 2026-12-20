@@ -319,6 +319,12 @@ impl SidebarBrowserManager {
         self.store.lock().unwrap().emit_event(payload);
     }
 
+    pub fn reset_http_status(&self, tab_id: &str) {
+        if let Some(tab) = self.inner.lock().unwrap().live_tabs.get_mut(tab_id) {
+            tab.last_http_status = None;
+        }
+    }
+
     pub fn record_nav_update(
         &self,
         tab_id: &str,
@@ -351,9 +357,6 @@ impl SidebarBrowserManager {
             }
             if let Some(f) = can_go_forward {
                 tab.can_go_forward = f;
-            }
-            if is_loading == Some(true) && http_status.is_none() {
-                tab.last_http_status = None;
             }
             if let Some(code) = http_status {
                 tab.last_http_status = Some(code);

@@ -172,6 +172,9 @@ define_class!(
             web_view: &WKWebView,
             navigation: Option<&WKNavigation>,
         ) {
+            // Reset prior navigation HTTP status strictly at provisional navigation start
+            // (decidePolicyForNavigationResponse arrives BEFORE didCommitNavigation).
+            self.ivars().manager.reset_http_status(&self.ivars().tab_id);
             // Do not overwrite `tab.url` during provisional navigation so attachment downloads
             // or blocked redirects never clobber the currently displayed address bar URL.
             self.ivars().manager.record_nav_update(
