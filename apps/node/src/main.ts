@@ -21,7 +21,7 @@ import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.j
 import { acpWorkerSecretsPath, NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
-import {applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
+import {applyGatewayEnvironment,browserPairingFile,shouldKeepGatewayReadyOnOrdinaryUnavailable} from './lifecycle.js';
 import {BrowserPairingRequestError,handleNodeBrowserRequest} from './browser-pairing.js';
 import { providerProfiles } from './providers.js';
 import {RuntimeVerification} from './runtime-verification.js';
@@ -437,6 +437,20 @@ inbox.attachToolReferences(store.toolReferences);
 const eventInbox = new EventInboxStore(join(home, 'event-inbox.sqlite3'));
 let agentLifecycle: NodeAgentLifecycle;
 let lifecycleSync: Promise<void> = Promise.resolve();
+let reclaimingDormantOrdinary = false;
+async function reclaimDormantOrdinary(): Promise<boolean> {
+  reclaimingDormantOrdinary = true;
+  try {
+    const reclaimed = await runtime.reclaimDormantOrdinaryIfEmpty();
+    if (reclaimed && !stopping && runtime.available) {
+      await lifecycle.ready(process.pid);
+    }
+    return reclaimed;
+  } finally {
+    reclaimingDormantOrdinary = false;
+  }
+}
+
 const supervisors = new Map<string, RuntimeSupervisor>();
 const runningSessionsByPartition = new Map<string, Set<string>>();
 let product: SingleThread;
@@ -701,7 +715,18 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
         globalProduct?.runtimeUnavailable(partition.agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId));
         await reportPersonalAvailability(partition,false);
         for (const observer of runtime.unavailable(partition)) trajectory?.close(observer);
-        if (partition.key === 'ordinary') { await rm(updatePath(configPath, '.node-update-handoff.json'), {force:true}); await lifecycle.unavailable(); }
+        if (partition.key === 'ordinary') {
+          await rm(updatePath(configPath, '.node-update-handoff.json'), {force:true});
+          if (shouldKeepGatewayReadyOnOrdinaryUnavailable({
+            stopping,
+            reclaimingDormantOrdinary,
+            ordinaryDormant: runtime.isDormant('ordinary'),
+            hasDshAgents: [...runtime.partitions.values()].some(p => p.key !== 'cli-main' && p.agents.length > 0),
+            cliMainAvailable: runtime.partitions.get('cli-main')?.runtime.available === true,
+            providerCount: config.llm.providers.length,
+          })) await lifecycle.ready(process.pid);
+          else await lifecycle.unavailable();
+        }
       },
     });
     const partitionRunning = new Set<string>();
@@ -1942,7 +1967,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       Object.assign(previous,next);
     } else agents.push(next);
     if (crossingDshBoundary && prevRuntime === 'dsh') {
-      await runtime.reclaimDormantOrdinaryIfEmpty().catch(reportError);
+      await reclaimDormantOrdinary().catch(reportError);
     }
     if (recoveringRoots.has(next.agentId)) cliDegradedAgents.delete(next.agentId);
     else if (prevRuntime !== nextRuntime && cliDegradedAgents.has(next.agentId))
@@ -2125,6 +2150,9 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
     runtime.removeAgent(agentId);
     const index=agents.findIndex(agent=>agent.agentId===agentId);
     if (index!==-1) agents.splice(index,1);
+    if (config.llm.providers.length === 0 || agents.length > 0) {
+      await reclaimDormantOrdinary().catch(reportError);
+    }
   },
   report: async (intent,state,errorDetail) => {
     await relay.request('agent.deletion.report',{node_id:config.node.node_id,agent_id:intent.agent_id,operation_id:intent.operation_id,

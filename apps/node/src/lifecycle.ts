@@ -24,6 +24,7 @@ import lockfile from "proper-lockfile";
 import { windowsHost } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
+import { cliEnvironmentKey, cliSearchPath } from "@nano/cli-runtime";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
 import type { NodeRelease } from "@nano/product-contracts";
@@ -543,6 +544,28 @@ export async function claimGateway(config: string) {
     },
   };
 }
+/** Decide whether an `ordinary` DSH partition `onUnavailable` transition should keep the Gateway marked ready.
+ *
+ * Args:
+ *   input: Shutdown/reclamation flags, partition states, and configured provider count.
+ *
+ * Returns:
+ *   `true` when `ordinary` is being intentionally reclaimed to `dormant` (or is already unneeded while CLI runtime / zero-provider host is live); `false` on real crashes or Gateway shutdown.
+ */
+export function shouldKeepGatewayReadyOnOrdinaryUnavailable(input: {
+  stopping: boolean;
+  reclaimingDormantOrdinary: boolean;
+  ordinaryDormant: boolean;
+  hasDshAgents: boolean;
+  cliMainAvailable: boolean;
+  providerCount: number;
+}): boolean {
+  if (input.stopping) return false;
+  if (input.reclaimingDormantOrdinary || input.ordinaryDormant) return true;
+  if (input.hasDshAgents) return false;
+  return input.cliMainAvailable || input.providerCount === 0;
+}
+
 const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
 const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
 
@@ -553,7 +576,7 @@ const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
  */
 export function applyGatewayEnvironment(config: NodeConfigurationFile) {
   const environment = config.gateway?.environment ?? {};
-  const ambientPath = process.env.PATH;
+  const ambientPath = cliSearchPath(process.env);
   const desktopBrokerUrl =
     process.env.CREWDEN_DESKTOP_MANAGED === "1"
       ? process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL?.trim() || undefined
@@ -585,17 +608,60 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
     process.env.NO_PROXY = MINIMAL_LOOPBACK_NO_PROXY;
     process.env.no_proxy = MINIMAL_LOOPBACK_NO_PROXY;
   }
-  if (process.platform !== "win32") {
-    // Keep configured PATH highest priority while ensuring launchd/systemd Gateways still see standard & user CLI dirs.
-    process.env.PATH = buildServicePath({
-      configuredPath: configuredWorkerPath(environment),
-      basePath: ambientPath,
-    });
-  }
+  // Keep configured PATH highest priority while ensuring launchd/systemd/Task Scheduler Gateways see standard & user CLI dirs.
+  const pathKey = cliEnvironmentKey(process.env, "PATH");
+  process.env[pathKey] = buildServicePath({
+    configuredPath: configuredWorkerPath(environment),
+    basePath: ambientPath,
+  });
   // launchd starts Node before this config is read; assigning the flag alone
   // leaves the existing HTTP/HTTPS agents and fetch dispatcher on their old route.
   if (config.im_service?.lan_im_id) applyLanRoute(config.im_service.url);
   else if (process.env.NODE_USE_ENV_PROXY === "1") setGlobalProxyFromEnv();
+}
+
+const STARTUP_LOG_AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
+const MAX_STARTUP_FAILURE_LOG_BYTES = 256 * 1024;
+
+/** Read and redact the first startup failure line appended at or after `logStartByteOffset`.
+ *
+ * Args:
+ *   logPath: Path to `gateway.log`.
+ *   logStartByteOffset: Byte offset captured before spawning the Gateway process.
+ *
+ * Returns:
+ *   Redacted single-line error summary (up to 240 chars), or `undefined` when no failure line is present.
+ */
+export async function readRecentGatewayLogFailure(
+  logPath: string,
+  logStartByteOffset: number,
+): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await open(logPath, "r");
+    const { size } = await handle.stat();
+    if (size <= 0) return undefined;
+    const startOffset = size >= logStartByteOffset ? Math.max(0, logStartByteOffset) : 0;
+    const byteLength = Math.min(size - startOffset, MAX_STARTUP_FAILURE_LOG_BYTES);
+    if (byteLength <= 0) return undefined;
+    const buffer = Buffer.allocUnsafe(byteLength);
+    const { bytesRead } = await handle.read(buffer, 0, byteLength, startOffset);
+    if (bytesRead <= 0) return undefined;
+    const recent = buffer.subarray(0, bytesRead).toString("utf8").trim();
+    if (!recent) return undefined;
+    const lines = recent
+      .split(/\r?\n/)
+      .map((l) => redactUrlCredentials(l.trim()).replace(STARTUP_LOG_AUTH_HEADER_SECRET_RE, "[redacted-auth]"))
+      .filter(Boolean);
+    const preferred = lines.find((l) =>
+      /^(Error|[A-Za-z]+Error|Exception|Unhandled)/i.test(l),
+    );
+    return (preferred ?? lines[0])?.slice(0, 240);
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 /** Stop a verified Desktop gateway without waiting on, stealing or writing another CLI's lease. */
 export async function stopForDesktopExit(configPath: string, deadline: number) {
@@ -777,24 +843,7 @@ export async function manageGateway(
       () => 0,
     );
     await rm(statePath(path), { force: true });
-    const AUTH_HEADER_SECRET_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/-]+=*/gi;
-    const extractLogFailure = async () => {
-      try {
-        const raw = await readFile(log, "utf8");
-        const recent = raw.slice(Math.min(logStartSize, raw.length)).trim();
-        if (!recent) return undefined;
-        const lines = recent
-          .split(/\r?\n/)
-          .map((l) => redactUrlCredentials(l.trim()).replace(AUTH_HEADER_SECRET_RE, "[redacted-auth]"))
-          .filter(Boolean);
-        const preferred = lines.find((l) =>
-          /^(Error|[A-Za-z]+Error|Exception|Unhandled)/i.test(l),
-        );
-        return (preferred ?? lines[0])?.slice(0, 240);
-      } catch {
-        return undefined;
-      }
-    };
+    const extractLogFailure = () => readRecentGatewayLogFailure(log, logStartSize);
     // Desktop binding can acknowledge its verified process while IM observes the first heartbeat.
     // CLI starts, updates and configuration restarts still require a ready runtime.
     const waitForStartup = async (hasExited?: () => boolean) => {

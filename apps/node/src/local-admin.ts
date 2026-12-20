@@ -1,7 +1,7 @@
 import {
   localBridgeRequests, localBridgeReplies, localPingReply, type LocalAdminOutput,
 } from '@nano/product-contracts/desktop-local-wire';
-import { access, constants, lstat, readFile, realpath } from 'node:fs/promises';
+import { access, constants, lstat, open, readFile, realpath } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,7 @@ import {
   type WorkerRuntime,
   type WorkerRuntimeCatalogItem,
 } from '@nano/product-contracts/worker-runtimes';
+import { cliSearchPath } from '@nano/cli-runtime';
 import { resolveWorkerExecutable } from '@nano/dsh-integration/client';
 import { bootstrapNode } from './bootstrap.js';
 import {
@@ -60,14 +61,14 @@ export async function probeDesktopWorkers(
 ): Promise<DesktopWorkerProbeItem[]> {
   const effectiveSearchPath = buildServicePath({
     configuredPath: candidatePath,
-    basePath: process.env.PATH,
+    basePath: cliSearchPath(process.env),
   });
   const uniqueDirs = splitServicePath(effectiveSearchPath);
 
   const findBinary = async (binary: string): Promise<string | null> => {
     if (process.platform === 'win32') {
       const {findWindowsWorker} = await import('@nano/dsh-integration/client');
-      return findWindowsWorker(binary, candidatePath ?? process.env.PATH ?? '');
+      return findWindowsWorker(binary, effectiveSearchPath);
     }
     for (const dir of uniqueDirs) {
       const full = join(dir, binary);
@@ -835,22 +836,80 @@ function redactDiagnosticText(text: string): string {
   return redactUrlCredentials(text).replace(AUTH_HEADER_SECRET_RE, '[redacted-auth]');
 }
 
-async function readLogTail(configPath: string, query?: string, maxLines = 200): Promise<string[]> {
+const DEFAULT_LOG_TAIL_WINDOW_BYTES = 256 * 1024;
+const MAX_LOG_TAIL_SCAN_BYTES = 4 * 1024 * 1024;
+
+/** Read and redact a bounded tail of `gateway.log` without loading multi-megabyte log histories into memory.
+ *
+ * Args:
+ *   configPath: Node configuration file path locating `gateway.log` in the same directory.
+ *   query: Optional case-insensitive filter matched strictly against already-redacted lines.
+ *   maxLines: Maximum number of trailing lines to return (default 200).
+ *
+ * Returns:
+ *   Redacted trailing non-empty log lines.
+ */
+export async function readLogTail(configPath: string, query?: string, maxLines = 200): Promise<string[]> {
+  const safeMaxLines = Math.max(0, Math.trunc(maxLines));
+  if (safeMaxLines === 0) return [];
   const logPath = join(dirname(configPath), 'gateway.log');
-  let raw = '';
+  const needle = query?.trim().toLowerCase() || '';
+  let handle;
   try {
-    raw = await readFile(logPath, 'utf8');
+    handle = await open(logPath, 'r');
+    const { size } = await handle.stat();
+    if (size <= 0) return [];
+
+    let windowBytes = needle
+      ? Math.min(size, MAX_LOG_TAIL_SCAN_BYTES)
+      : Math.min(size, Math.max(DEFAULT_LOG_TAIL_WINDOW_BYTES, safeMaxLines * 2048));
+
+    for (;;) {
+      const startOffset = Math.max(0, size - windowBytes);
+      const buffer = Buffer.allocUnsafe(size - startOffset);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, startOffset);
+      if (bytesRead <= 0) return [];
+
+      let slice = buffer.subarray(0, bytesRead);
+      if (startOffset > 0) {
+        const firstNewline = slice.indexOf(0x0a);
+        if (firstNewline === -1) {
+          if (windowBytes < Math.min(size, MAX_LOG_TAIL_SCAN_BYTES)) {
+            windowBytes = Math.min(size, Math.min(MAX_LOG_TAIL_SCAN_BYTES, windowBytes * 2));
+            continue;
+          }
+          // Single line exceeds the maximum bounded scan cap; align past any leading UTF-8 continuation bytes.
+          let utf8Start = 0;
+          while (utf8Start < slice.length && utf8Start < 3 && (slice[utf8Start]! & 0xc0) === 0x80) {
+            utf8Start++;
+          }
+          slice = slice.subarray(utf8Start);
+        } else {
+          slice = slice.subarray(firstNewline + 1);
+        }
+      }
+
+      const rawLines = slice.toString('utf8').split(/\r?\n/).filter(Boolean);
+      if (!needle) {
+        if (rawLines.length < safeMaxLines && startOffset > 0 && windowBytes < MAX_LOG_TAIL_SCAN_BYTES) {
+          windowBytes = Math.min(size, Math.min(MAX_LOG_TAIL_SCAN_BYTES, windowBytes * 2));
+          continue;
+        }
+        return rawLines.slice(-safeMaxLines).map(redactDiagnosticText);
+      }
+
+      // Redact credentials before filtering so `?log_query=` cannot act as a password oracle.
+      return rawLines
+        .map(redactDiagnosticText)
+        .filter(line => line.toLowerCase().includes(needle))
+        .slice(-safeMaxLines);
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
+  } finally {
+    await handle?.close().catch(() => {});
   }
-  // Redact credentials before filtering so `?log_query=` cannot act as a password oracle.
-  let lines = raw.split(/\r?\n/).filter(Boolean).map(redactDiagnosticText);
-  if (query && query.trim()) {
-    const needle = query.trim().toLowerCase();
-    lines = lines.filter(line => line.toLowerCase().includes(needle));
-  }
-  return lines.slice(-maxLines);
 }
 
 async function disableStandaloneWindowsTaskIfPresent(configPath: string): Promise<void> {
