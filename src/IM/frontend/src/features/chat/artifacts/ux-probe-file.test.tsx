@@ -36,18 +36,36 @@ const key = `c:m:${href}`;
 
 it("preserves the latest in-memory annotation edit when localStorage hits QuotaExceededError and surfaces quota warning", async () => {
   saveQueuedDrafts(key, [item], "user-1");
-  const write = vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+  const realStorage = window.localStorage;
+  const write = vi.fn(() => {
     throw new DOMException("full", "QuotaExceededError");
   });
-  const res = saveQueuedDrafts(key, [{ ...item, content: "updated" }], "user-1");
-  expect(write).toHaveBeenCalled();
-  expect(res).toMatchObject({ ok: true, quotaExceeded: true });
-  expect(loadQueuedDrafts(key, "user-1")[0]?.content).toBe("updated");
+  const quotaStorage = {
+    get length() {
+      return realStorage.length;
+    },
+    clear: () => realStorage.clear(),
+    getItem: (k: string) => realStorage.getItem(k),
+    key: (idx: number) => realStorage.key(idx),
+    removeItem: (k: string) => realStorage.removeItem(k),
+    setItem: write,
+  } as Storage;
+  Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: quotaStorage });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: quotaStorage });
+  try {
+    const res = saveQueuedDrafts(key, [{ ...item, content: "updated" }], "user-1");
+    expect(write).toHaveBeenCalled();
+    expect(res).toMatchObject({ ok: true, quotaExceeded: true });
+    expect(loadQueuedDrafts(key, "user-1")[0]?.content).toBe("updated");
 
-  openFile("code.ts");
-  fireEvent.click(await screen.findByTestId("artifact-batch-review-btn"));
-  expect(await screen.findByText("updated")).toBeInTheDocument();
-  expect(screen.getByTestId("artifact-annotations-quota-warning")).toBeInTheDocument();
+    openFile("code.ts");
+    fireEvent.click(await screen.findByTestId("artifact-batch-review-btn"));
+    expect(await screen.findByText("updated")).toBeInTheDocument();
+    expect(screen.getByTestId("artifact-annotations-quota-warning")).toBeInTheDocument();
+  } finally {
+    Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: realStorage });
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: realStorage });
+  }
 });
 
 function Harness({ file }: { file: string }) {
