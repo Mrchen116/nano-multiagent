@@ -137,6 +137,16 @@ define_class!(
             }
 
             if is_attachment {
+                self.ivars().manager.record_nav_update(
+                    &self.ivars().tab_id,
+                    None,
+                    None,
+                    None,
+                    Some(false),
+                    None,
+                    None,
+                    None,
+                );
                 decision_handler.call((WKNavigationResponsePolicy::Download,));
                 return;
             }
@@ -162,10 +172,11 @@ define_class!(
             web_view: &WKWebView,
             navigation: Option<&WKNavigation>,
         ) {
-            let url = web_view.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string());
+            // Do not overwrite `tab.url` during provisional navigation so attachment downloads
+            // or blocked redirects never clobber the currently displayed address bar URL.
             self.ivars().manager.record_nav_update(
                 &self.ivars().tab_id,
-                url,
+                None,
                 None,
                 None,
                 Some(true),
@@ -556,19 +567,32 @@ define_class!(
             };
             match kind {
                 "favicon" => {
-                    if let Some(url) = val.get("url").and_then(|v| v.as_str()) {
-                        if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:image/") {
-                            self.ivars().manager.record_nav_update(
-                                &self.ivars().tab_id,
-                                None,
-                                None,
-                                Some(url.to_string()),
-                                None,
-                                None,
-                                None,
-                                None,
-                            );
-                        }
+                    let fav = val
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .filter(|u| {
+                            u.starts_with("http://")
+                                || u.starts_with("https://")
+                                || u.starts_with("data:image/")
+                        })
+                        .map(str::to_string);
+                    let title = val
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    if fav.is_some() || title.is_some() {
+                        self.ivars().manager.record_nav_update(
+                            &self.ivars().tab_id,
+                            None,
+                            title,
+                            fav,
+                            Some(false),
+                            None,
+                            None,
+                            None,
+                        );
                     }
                 }
                 "audio" => {
@@ -641,12 +665,13 @@ fn build_isolated_world_script(nonce: &str) -> String {
     try {{ window.webkit.messageHandlers.{handler}.postMessage(JSON.stringify(obj)); }} catch (_) {{}}
   }};
 
-  // 1. Favicon discovery
+  // 1. Favicon & document.title discovery
   window.__crewdenEmitFavicon = () => {{
     try {{
       const link = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
       const href = link && link.href ? link.href : (location.origin && location.origin !== 'null' ? location.origin + '/favicon.ico' : '');
-      if (href) post({{ kind: 'favicon', url: href }});
+      const title = (document.title || '').trim();
+      if (href || title) post({{ kind: 'favicon', url: href, title }});
     }} catch (_) {{}}
   }};
 
