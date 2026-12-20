@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：`docs/changes/archive/feat-1031-desktop-sidebar-workspace/spec.md`、`docs/changes/archive/feat-1031-desktop-sidebar-workspace/design.md`、`docs/changes/archive/feat-1031-desktop-sidebar-workspace/design-review.md` 及 `specs/im/{desktop-client,web-chat-ux,spec}.md`
 - 实际 `executed_base` / `validated_at`：`c073e9e5e18a04c20181b93fac5e6fb02e82e5f2` / `58fd1bf2f4fe41e1989560687e653b472bf54d0b`
-- 最终 `effective_base` / `effective_through` 与保留依据：`c073e9e5e18a04c20181b93fac5e6fb02e82e5f2` / `58fd1bf2f4fe41e1989560687e653b472bf54d0b`（将在与最新 `origin/develop` 同步集成后更新最终集成提交号与保留依据）
+- 最终 `effective_base` / `effective_through` 与保留依据：`773e252c1`（`origin/develop`，含 `feat-1030` 与 `bugfix-1029`） / `dab792ed0`（集成合入并保留双方全部业务保证：`feat-1030` 代理 `im_client` 所有权适配、将 `network_proxy.broker_port()` 纳入侧边栏受保护端口清单、`quit.rs` 双侧清理共存、`DesktopRouteAttentionLayout` 同时挂载 `DesktopNetworkProxyHost` 与 `DesktopLinkContextMenu`；`bugfix-1029` `requestedMessageId`/`sameLocalFile`/`AgentWorkArtifactSource` 完整保留；合并树通过 107/107 Rust 测试 0 警告、114/114 合并 Vitest 与全部契约门禁，并交独立审查者 Group A 完成合并后集成复核）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -76,8 +76,8 @@ Round 1（受审提交 `efe1d269f44541b752655c575f64b3302738c9cb`）共识别 11
 
 - 重要目标和关键设计覆盖：7 项 Requirement / 22 个 Scenario（M1 侧栏壳与启动页多标签、M2 双端原生内嵌浏览器与存储/安全/生命周期、M3 本机交互式 PTY 终端与浏览联动）已全部实现并通过独立代码与产品体验审查；Web/iOS/Node 严格隔离。
 - 开放问题 / pending / inconclusive：无
-- 最终 delta 校对：Group A 已确认实现与 `docs/changes/feat-1031-desktop-sidebar-workspace/specs/im/{desktop-client,web-chat-ux,spec}.md` 一致；合并归档及同步最新 `origin/develop`（含 `feat-1030` 新增 1 条 Desktop Client Requirement）时将同步校准 `docs/specs/im/spec.md` 计数为 `26`。
-- 版本变化后保留 / 补验的判断与依据：Round 1（`efe1d269f`）后 3 个修复提交（`eac444bee`、`3405ee2df`、`58fd1bf2f`）均已由 Group A 与 Group B 完成独立增量复审并双双给出 `Approved`。
+- 最终 delta 校对：已将 `docs/changes/archive/feat-1031-desktop-sidebar-workspace/specs/im/{desktop-client,web-chat-ux,spec}.md` 归并入 `docs/specs/im/{desktop-client,web-chat-ux,spec}.md`，并将 `docs/specs/im/spec.md` `Desktop Client` Requirement 计数校准为 `26`（`feat-1030` 后的 `22` + 新增 `4`）。
+- 版本变化后保留 / 补验的判断与依据：Round 1（`efe1d269f`）后 3 个修复提交（`eac444bee`、`3405ee2df`、`58fd1bf2f`）均已由 Group A 与 Group B 完成独立增量复审并双双给出 `Approved`；与 `origin/develop`（`773e252c1`）合并至 `dab792ed0` 后已全量复跑 107/107 Rust、114/114 合并 Vitest 与全部契约检查，原有独立代码与产品体验结论在无功能退化前提下有效沿用，并由 Group A 独立核验合并增量。
 - 关键旅程录屏：已基于冻结提交 `58fd1bf2f` 在同一隔离现场交付全部 3 条 H.264 录屏：
   - `/Users/czj/.cache/nano-evidence/feat-1031/journey-1-sidebar-shell-browser.mp4`
   - `/Users/czj/.cache/nano-evidence/feat-1031/journey-2-browser-lifecycle-security.mp4`
