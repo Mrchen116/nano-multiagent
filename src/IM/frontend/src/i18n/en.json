@@ -2558,6 +2558,7 @@
     "retrying": "Reconnecting…",
     "offlineCached": "Offline. You can view cached content.",
     "retryNow": "Retry now",
+    "networkProxy": "Network proxy",
     "signInAgain": "Sign in again"
   },
   "onboarding": {

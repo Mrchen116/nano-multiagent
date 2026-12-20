@@ -27,6 +27,14 @@ export interface LiftedModelPrimaryAction {
   disabled: boolean;
 }
 
+function isProxyRecoverableError(error: SetupError | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === 'network_unreachable' || error.code === 'proxy_auth_required') return true;
+  if (error.http_status === 407) return true;
+  if (error.http_status === 502 && /proxy|407|auth/i.test(error.message ?? '')) return true;
+  return false;
+}
+
 /** Map redacted setup and discovery error codes into actionable localized text. */
 export function formatSetupError(error: SetupError | null | undefined, text: (zh: string, en: string) => string): string | undefined {
   if (!error) return undefined;
@@ -150,23 +158,18 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const [discovering, setDiscovering] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[] | null>(null);
   const [discoverError, setDiscoverError] = useState<string | SetupError | null>(null);
-  const [proxyState, setProxyState] = useState<'open' | 'waiting' | null>(null);
-  const reconnecting = proxyState === 'waiting';
+  const [proxyOpen, setProxyOpen] = useState(false);
   const proxyTrigger = useRef<HTMLButtonElement>(null);
   const testError = useRef<HTMLDivElement>(null);
-  const proxyNotice = useRef<HTMLDivElement>(null);
   const discoveryAlert = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (discoverError && typeof discoverError !== 'string' && discoverError.code === 'network_unreachable') {
+    if (discoverError && typeof discoverError !== 'string' && isProxyRecoverableError(discoverError)) {
       discoveryAlert.current?.parentElement?.scrollIntoView?.({block:'nearest'});
     }
   }, [discoverError]);
   useEffect(() => {
-    if (error?.code === 'network_unreachable') testError.current?.scrollIntoView?.({block:'nearest'});
+    if (isProxyRecoverableError(error)) testError.current?.scrollIntoView?.({block:'nearest'});
   }, [error]);
-  useEffect(() => {
-    if (reconnecting) proxyNotice.current?.scrollIntoView?.({block:'nearest'});
-  }, [reconnecting]);
 
   const data = status.data;
   const offline = node.status !== 'online' || status.isError;
@@ -237,32 +240,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     onConnectionBusy?.(busy);
     return () => onConnectionBusy?.(false);
   }, [busy, onConnectionBusy]);
-  const canWrite = !!data && !offline && !busy && !proxyState;
-  const refetchStatus = status.refetch;
-  useEffect(() => {
-    if (!reconnecting || node.status !== 'online') return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function check() {
-      const latest = await refetchStatus();
-      if (cancelled) return;
-      if (latest.isSuccess && !latest.data.error) {
-        setProxyState(null);
-        setNotice(initialAdd
-          ? text('代理已保存，请再次验证模型连接。', 'Proxy saved. Test the model connection again.')
-          : text('代理已保存，节点已重新连接。请再次测试模型连接。', 'Proxy saved and node reconnected. Test the model connection again.'));
-      } else {
-        timer = setTimeout(check, 3000);
-      }
-    }
-    void check();
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [reconnecting, node.status, refetchStatus, initialAdd]);
+  const canWrite = !!data && !offline && !busy && !proxyOpen;
   useDesktopUnsavedForm(Boolean(draft || removing));
   useEffect(() => { onEditingChange?.(!!draft || !!removing); }, [draft, removing, onEditingChange]);
   useEffect(() => {
-    if (offline && draft && !proxyState) setNeedsReview(true);
-  }, [offline, draft, proxyState]);
+    if (offline && draft && !proxyOpen) setNeedsReview(true);
+  }, [offline, draft, proxyOpen]);
   useEffect(() => {
     if (initialAdd && data && !data.services.length && !opened && !offline && !running) {
       setDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); setOpened(true);
@@ -287,7 +270,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     setTracked(null);
   }, [tracked, operation, running, cache, onConnected]);
   const resetFeedback = () => {
-    setProxyState(null); setSubscriptionFeedback(false); setCodeCopied(false); setError(null); setNotice(''); setComparison(null); setNeedsReview(false);
+    setProxyOpen(false); setSubscriptionFeedback(false); setCodeCopied(false); setError(null); setNotice(''); setComparison(null); setNeedsReview(false);
     setDiscoveredModels(null); setDiscoverError(null);
   };
   const add = () => { if (!data) return; resetFeedback(); setDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); };
@@ -421,12 +404,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     onPrimaryActionChange({ formId, label: primaryLabel, disabled: primaryDisabled });
   }, [onPrimaryActionChange, liftPrimaryAction, formId, primaryLabel, primaryDisabled]);
   useEffect(() => () => { onPrimaryActionChange?.(null); }, [onPrimaryActionChange]);
-  const proxyAction = <button type="button" aria-haspopup="dialog" className="model-link model-proxy-link" disabled={busy || discovering || reconnecting}
-    onClick={event => { proxyTrigger.current = event.currentTarget; setProxyState('open'); }}>
+  const proxyAction = <button type="button" aria-haspopup="dialog" className="model-link model-proxy-link" disabled={busy || discovering}
+    onClick={event => { proxyTrigger.current = event.currentTarget; setProxyOpen(true); }}>
     {text('配置网络代理', 'Configure network proxy')}
   </button>;
   const operationFeedback = <>
-    {error && <div ref={testError} className="model-notice model-error" role="alert"><p>{errorMessage}</p>{draft && !authorization && error.code === 'network_unreachable' && proxyAction}{error.dependencies?.length ? <><strong>{text('请先为以下助手更换模型：', 'Choose another model for these assistants first:')}</strong><ul>{error.dependencies.map(a => <li key={a.agent_id}>{a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}</li>)}</ul></> : null}</div>}
+    {error && <div ref={testError} className="model-notice model-error" role="alert"><p>{errorMessage}</p>{draft && !authorization && isProxyRecoverableError(error) && proxyAction}{error.dependencies?.length ? <><strong>{text('请先为以下助手更换模型：', 'Choose another model for these assistants first:')}</strong><ul>{error.dependencies.map(a => <li key={a.agent_id}>{a.agent_id.startsWith('system:') ? a.display_name : <Link to={`/settings/agents/${encodeURIComponent(a.agent_id)}`}>{a.display_name}</Link>}</li>)}</ul></> : null}</div>}
     {notice && <div className="model-notice" role="status">{notice}</div>}
     {(running || (mutation.isPending && pendingSave.current)) && (authorization ? (
       <div className="model-auth-card" role="status">
@@ -503,16 +486,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   </>;
   const feedback = <>
     {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
-    {reconnecting && <div ref={proxyNotice} className="model-notice" role="status">
-      <p>{initialAdd
-        ? text('代理设置已保存，Crewden 正在重新连接…', 'Proxy settings saved. Crewden is reconnecting…')
-        : text('代理已保存，正在等待节点重新连接。模型尚未测试。', 'Proxy saved. Waiting for the node to reconnect. Model not tested yet.')}</p>
-      <button type="button" className="model-link" onClick={() => {
-        void cache.invalidateQueries({queryKey:['onboarding', userId]});
-        if (node.status === 'online') void refetchStatus({cancelRefetch:false});
-      }}>{text('重新检查连接', 'Check connection again')}</button>
-    </div>}
-    {offline && !proxyState && <div className="model-notice model-error" role="alert"><strong>{text('电脑暂时无法连接', 'Computer unavailable')}</strong><p>{text('请在这台电脑上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this computer. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
+    {offline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('电脑暂时无法连接', 'Computer unavailable')}</strong><p>{text('请在这台电脑上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this computer. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
     {!authorization && operationFeedback}
   </>;
   const addButton = <button className="model-primary" disabled={!canWrite || !!removing} onClick={add}>{text('＋ 添加服务', '+ Add service')}</button>;
@@ -538,17 +512,19 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     </div>}
   </>;
   return <div className="model-services">
-    {proxyState === 'open' && <ModelProxyDialog
+    {proxyOpen && <ModelProxyDialog
       node={node}
       container={proxyContainer}
-      onClose={() => setProxyState(null)}
+      onClose={() => setProxyOpen(false)}
       restoreFocus={() => proxyTrigger.current?.focus()}
       onSaved={() => {
         proxyTrigger.current = null;
-        setError(null); setDiscoverError(null); setNotice('');
-        setProxyState('waiting');
+        setProxyOpen(false);
+        setError(null);
+        setDiscoverError(null);
+        setNotice(text('代理设置已免重启立即生效，请直接再次验证模型连接。', 'Network proxy updated and applied immediately. Test the model connection again.'));
+        void cache.invalidateQueries({queryKey:['desktop','network-proxy']});
         void cache.invalidateQueries({queryKey:['desktop','local-node',userId]});
-        void cache.invalidateQueries({queryKey:['onboarding',userId]});
       }}
     />}
     {heading && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{t('settings.models.subtitle')}</p></div>{!draft && addButton}</header>}
@@ -562,7 +538,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       <ModelServiceEditor
         draft={draft}
         catalog={draft.provider ? catalog : availableCatalog}
-        disabled={busy || reconnecting}
+        disabled={busy}
         onChange={next => { setDraft(next); setDiscoverError(null); if (error?.code === 'invalid') setError(null); }}
         text={text}
         firstRun={firstConnection}
@@ -571,14 +547,14 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         proxyAction={proxyAction}
         discoverError={discoverError && <>
           <p ref={discoveryAlert}>{typeof discoverError === 'string' ? discoverError : formatSetupError(discoverError, text)}</p>
-          {typeof discoverError !== 'string' && discoverError.code === 'network_unreachable' && proxyAction}
+          {typeof discoverError !== 'string' && isProxyRecoverableError(discoverError) && proxyAction}
         </>}
       />
       {!busy && <p className="model-hint">{draft.provider
         ? text("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。测试可能使用少量额度。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models. Testing may use a small amount of credit.")
         : text("先验证所选模型能否回复，可能使用少量额度。","Verifying replies from the selected models may use a small amount of credit.")}</p>}
       {feedback}
-      {conflict && !offline && !reconnecting && <div className="model-notice model-conflict" role="alert"><strong>{text('请核对电脑上的最新配置', 'Review the latest configuration')}</strong><p>{text('另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。', 'Another page may have changed this configuration. Your draft above has not been replaced.')}</p>
+      {conflict && !offline && <div className="model-notice model-conflict" role="alert"><strong>{text('请核对电脑上的最新配置', 'Review the latest configuration')}</strong><p>{text('另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。', 'Another page may have changed this configuration. Your draft above has not been replaced.')}</p>
         {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看电脑上的最新配置', 'Compare latest configuration')}</button> : <>
           <div className="model-comparison"><div><strong>{text('电脑上的配置', 'On the computer')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
             <div><strong>{text('你的草稿', 'Your draft')}</strong><p>{draft.display_name}<br />{draft.base_url || text('服务商默认地址', 'Provider default URL')}<br />{draft.models.map(m => m.id).join(', ')}</p></div></div>

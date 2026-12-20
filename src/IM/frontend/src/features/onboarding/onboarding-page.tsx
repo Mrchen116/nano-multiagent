@@ -649,10 +649,11 @@ export function OnboardingPage() {
                   onClose={() => setCliProxy(null)}
                   restoreFocus={() => cliProxyTrigger.current?.focus()}
                   onSaved={() => {
-                    setCliProxy({nodeId:node.node_id, phase:'waiting', savedAt:Date.now()});
-                    if (node.status === 'online') void setup.refetch();
-                    void cache.invalidateQueries({queryKey:['desktop','local-node',user.id]});
-                    void cache.invalidateQueries({queryKey:['onboarding',user.id]});
+                    // Desktop network proxy hot-applies without restarting the local node; immediately re-probe local CLIs.
+                    setCliProxy({ nodeId: node.node_id, phase: 'checking' });
+                    checkCli(node.node_id);
+                    void cache.invalidateQueries({ queryKey: ['desktop', 'network-proxy'] });
+                    void cache.invalidateQueries({ queryKey: ['desktop', 'local-node', user.id] });
                   }}
                 />}
                 <div className="onboarding-cli-header">

@@ -3,6 +3,7 @@ import { formatStickerPreview } from '@nano/product-contracts';
 import type { ImContext, Row } from './context.js';
 import { all } from './context.js';
 import { attachHumanAvatars } from './human-avatar-projection.js';
+import { summarizeBatchAnnotations } from './annotation-text.js';
 import { allowedBrowserOrigins } from './server.js';
 
 export const MESSAGE_LINK_PLACEHOLDER = '[message-link]';
@@ -468,7 +469,10 @@ export function resolveMessagePreviews(
         ? (String(meta.interactive_title ?? '').trim() || String(meta.interactive_search_text ?? '').trim())
         : '';
       const stickerFallback = msg.sticker ? formatStickerPreview(msg.sticker, 'zh') : '';
-      const excerpt = clampExcerpt(sanitized || stickerFallback || interactiveFallback);
+      const annotationFallback = !sanitized && msg.attachment_annotations?.length
+        ? summarizeBatchAnnotations(msg.attachment_annotations, MAX_EXCERPT_CHARS)
+        : '';
+      const excerpt = clampExcerpt(sanitized || stickerFallback || annotationFallback || interactiveFallback);
 
       const attachments = (msg.attachments ?? [])
         .filter((att): att is typeof att & { url: string } => typeof att.url === 'string' && att.url.length > 0)

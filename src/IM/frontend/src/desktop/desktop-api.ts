@@ -7,6 +7,12 @@ import {
   type DesktopImportSoloModelsInput,
   type DesktopImportSoloModelsResponse,
   type DesktopManageWorkspaceInput,
+  type DesktopNetworkProxyAuthRequiredSummary,
+  type DesktopNetworkProxyEffectiveSummary,
+  type DesktopNetworkProxyMode,
+  type DesktopNetworkProxyProtocol,
+  type DesktopNetworkProxySnapshot,
+  type DesktopNetworkProxyUpdateInput,
   type DesktopReply,
   type DesktopSidebarAudioItem,
   type DesktopSidebarBounds,
@@ -55,6 +61,12 @@ export type {
   DesktopImportSoloModelsInput,
   DesktopImportSoloModelsResponse,
   DesktopManageWorkspaceInput,
+  DesktopNetworkProxyAuthRequiredSummary,
+  DesktopNetworkProxyEffectiveSummary,
+  DesktopNetworkProxyMode,
+  DesktopNetworkProxyProtocol,
+  DesktopNetworkProxySnapshot,
+  DesktopNetworkProxyUpdateInput,
   DesktopSidebarAudioItem,
   DesktopSidebarBounds,
   DesktopSidebarBrowserActionKind,
@@ -132,7 +144,19 @@ import { getDesktopBootContext, updateDesktopBootContext } from "./desktop-conte
 
 /** Read current loopback host context (`im_origin`, `context_epoch`, `workspace_mode`, `storage_key`, `platform`). */
 export function getDesktopContext(): Promise<DesktopHostContextResponse> {
-  return hostFetchJson(desktopRequest('context'));
+  return hostFetchJson(desktopRequest('context'), { cache: 'no-store' });
+}
+
+/** Read machine-wide Desktop network proxy settings, live OS observation, effective route, and pending 407 auth prompt. */
+export function getDesktopNetworkProxy(): Promise<DesktopNetworkProxySnapshot> {
+  return hostFetchJson(desktopRequest('networkProxy'), { cache: 'no-store' });
+}
+
+/** Update machine-wide Desktop network proxy mode/manual config/system-proxy credentials and hot-apply immediately. */
+export function updateDesktopNetworkProxy(
+  input: DesktopNetworkProxyUpdateInput,
+): Promise<DesktopNetworkProxySnapshot> {
+  return hostFetchJson(desktopRequest('updateNetworkProxy', input));
 }
 
 export type SwitchDesktopWorkspaceInput =

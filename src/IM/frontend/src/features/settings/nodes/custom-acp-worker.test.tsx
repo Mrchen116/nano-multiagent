@@ -250,6 +250,24 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
       delegated_to_daemon: true,
     });
 
+    vi.spyOn(desktopApi, "getDesktopNetworkProxy").mockResolvedValue({
+      revision: 1,
+      mode: "system",
+      manual: { url: "", no_proxy: "localhost,127.0.0.1,::1", has_password: false },
+      system_observed: {
+        enabled: false,
+        http_url: null,
+        https_url: null,
+        socks_url: null,
+        bypass_list: "",
+        pac_detected: false,
+        active_origin: null,
+        has_saved_password: false,
+      },
+      effective: { route: "direct", display_url: null, protocol: null },
+      auth_required: null,
+    });
+
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <MemoryRouter>
@@ -268,8 +286,8 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
     const summary = await screen.findByText(/高级运行设置/);
     await user.click(summary);
 
-    // Dirty the proxy toggle & proxy URL before opening the custom ACP modal
-    await user.click(screen.getByRole("switch", { name: "启用本机代理" }));
+    // Dirty the unified proxy mode & manual proxy URL before opening the custom ACP modal
+    await user.click(await screen.findByTestId("desktop-proxy-mode-manual"));
     const proxyInput = screen.getByLabelText("代理地址") as HTMLInputElement;
     await user.type(proxyInput, "http://127.0.0.1:7899");
     expect(proxyInput.value).toBe("http://127.0.0.1:7899");
@@ -284,7 +302,7 @@ describe("Custom ACP worker UI (Modal, Web Node Drawer, Desktop Card, Agent Poli
     expect(await screen.findByTestId("desktop-worker-row-acp:opencode")).toBeInTheDocument();
     // Unsaved proxy draft MUST NOT be reset!
     expect((screen.getByLabelText("代理地址") as HTMLInputElement).value).toBe("http://127.0.0.1:7899");
-    expect(screen.getByRole("switch", { name: "启用本机代理" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByTestId("desktop-proxy-mode-manual")).toHaveAttribute("aria-checked", "true");
   });
 
   it("displays node-enabled custom acp:<slug> engines in WorkerPolicyField and allows setting default", async () => {

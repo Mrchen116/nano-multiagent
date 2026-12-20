@@ -334,11 +334,11 @@ pub(crate) async fn check(key: &str, origin: &str) -> Result<(), String> {
 }
 
 impl HostSharedState {
-    pub(crate) fn im_client(&self, key: &str) -> &reqwest::Client {
+    pub(crate) fn im_client(&self, key: &str) -> reqwest::Client {
         if lan_id(key).is_some() {
-            direct_client()
+            direct_client().clone()
         } else {
-            &self.http_client
+            self.http_client()
         }
     }
 }

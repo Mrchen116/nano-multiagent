@@ -206,8 +206,15 @@ function syncStoreFromExternalStorage(store: DraftStore, incomingRaw: string | n
     const existing = store.get(cid);
     const entry = parsed[cid];
     const validEntry = entry && typeof entry.draft === "string" ? entry : undefined;
-    if (snapshotEqualsPersisted(existing, validEntry)) continue;
-    const preservedUploads = existing?.uploads ? [...existing.uploads] : [];
+    const nextPending = validEntry && Array.isArray(validEntry.pending) ? validEntry.pending : [];
+    const nextPendingUrls = new Set(nextPending.map((item) => item.url));
+    const preservedUploads = existing?.uploads
+      ? existing.uploads.filter(
+          (u) => u.status !== "ready" || Boolean(u.attachment?.url && nextPendingUrls.has(u.attachment.url)),
+        )
+      : [];
+    const uploadsChanged = Boolean(existing?.uploads && preservedUploads.length !== existing.uploads.length);
+    if (snapshotEqualsPersisted(existing, validEntry) && !uploadsChanged) continue;
     if (validEntry) {
       store.set(cid, {
         revision: validEntry.revision,
@@ -217,7 +224,7 @@ function syncStoreFromExternalStorage(store: DraftStore, incomingRaw: string | n
         draftMentions: Array.isArray(validEntry.draftMentions) ? validEntry.draftMentions : [],
         draftTaskLinks: Array.isArray(validEntry.draftTaskLinks) ? validEntry.draftTaskLinks : [],
         draftEmojis: Array.isArray(validEntry.draftEmojis) ? validEntry.draftEmojis : [],
-        pending: Array.isArray(validEntry.pending) ? validEntry.pending : [],
+        pending: nextPending,
         uploads: preservedUploads,
         slashDismissed: Boolean(validEntry.slashDismissed),
       });
@@ -346,6 +353,12 @@ function hydrateStoreFromStorage(
       store.set(cid, {
         revision: entry.revision,
         replyTo: entry.replyTo,
+        artifactQuote:
+          entry.artifactQuote &&
+          typeof entry.artifactQuote === "object" &&
+          typeof entry.artifactQuote.label === "string"
+            ? entry.artifactQuote
+            : undefined,
         draft: entry.draft,
         draftMentions: Array.isArray(entry.draftMentions) ? entry.draftMentions : [],
         draftTaskLinks: Array.isArray(entry.draftTaskLinks) ? entry.draftTaskLinks : [],

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { stickerSearchText, type MessageSticker } from '@nano/product-contracts';
 import { all, type Row } from './context.js';
+import { extractAnnotationSearchText } from './annotation-text.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
 
 const RRF_K = 60;
@@ -201,6 +202,26 @@ function searchMessagesLexical(db: DatabaseSync, options: SearchMessagesOptions)
         }
         seen.add(row.id);
         const { sticker_json: _ignored, ...cleanRow } = row;
+        hits.push({ row: cleanRow, bm25: -1 });
+      }
+      const annotationRows = all(
+        db,
+        `SELECT m.id,m.created_at,m.sender_type,m.sender_source_id,m.sender_display_name,
+                m.attachment_annotation_json, i.search_text AS interactive_search_text
+         FROM messages m
+         JOIN conversations c ON c.id=m.conversation_id
+         LEFT JOIN message_interactive i ON i.message_id=m.id
+         WHERE ${whereClause} AND m.attachment_annotation_json IS NOT NULL
+         ORDER BY julianday(m.created_at) DESC, m.id DESC`,
+        ...targetParams,
+        ...values,
+      );
+      for (const row of annotationRows) {
+        if (seen.has(row.id)) continue;
+        const annotationText = extractAnnotationSearchText(String(row.attachment_annotation_json));
+        if (!annotationText || !annotationText.toLowerCase().includes(lowerNeedle)) continue;
+        seen.add(row.id);
+        const { attachment_annotation_json: _ignored, ...cleanRow } = row;
         hits.push({ row: cleanRow, bm25: -1 });
       }
     }

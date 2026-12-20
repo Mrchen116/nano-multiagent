@@ -4,6 +4,7 @@ import { reportDesktopAttention } from "./desktop-api";
 import { getDesktopBootContext, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
 import { DesktopLinkContextMenu, type DesktopExternalLinkMenuState } from "./desktop-link-context-menu";
 import { openDesktopWebLink } from "./desktop-link-router";
+import { DesktopNetworkProxyHost } from "./desktop-network-proxy-dialog";
 import { protectedResourceUrl } from "../features/chat/components/message-image";
 import {
   resolveDesktopExternalFallbackUrl,
@@ -184,6 +185,7 @@ export function DesktopRouteAttentionLayout() {
   const { linkMenu, closeLinkMenu } = useDesktopGlobalLinkNavigation();
   return (
     <>
+      <DesktopNetworkProxyHost />
       <Outlet />
       <DesktopLinkContextMenu menu={linkMenu} onClose={closeLinkMenu} />
     </>

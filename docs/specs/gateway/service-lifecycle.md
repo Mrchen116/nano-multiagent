@@ -1,6 +1,6 @@
 # gateway (personal_assistant) - Service Lifecycle Specification
 
-> 对齐: feat-985
+> 对齐: feat-1030
 > 上级: [gateway (personal_assistant) Specification](spec.md)
 >
 > 写法纪律见 [`../CONTRIBUTING.md`](../CONTRIBUTING.md)。本目录只收 Gateway **对外可观察的行为**:消费者是在外部 IM / 内置 Web IM 上收发消息的终端用户、与 Gateway 双向通信的 IM 服务、敲启停命令的运维者。
@@ -72,7 +72,7 @@
 - **AND** 未显式配置 `PATH` 时，macOS 登录服务仍可发现系统目录及 Homebrew 常用目录中的命令
 
 #### Scenario: 持久代理配置作用于真实网络客户端
-- **GIVEN** `gateway.environment` 显式启用 `NODE_USE_ENV_PROXY=1` 并提供 HTTP/HTTPS 代理及 NO_PROXY
+- **GIVEN** 无头节点（非 Desktop 宿主托管）通过 `gateway.environment` 显式启用 `NODE_USE_ENV_PROXY=1` 并提供 HTTP/HTTPS 代理及 NO_PROXY
 - **WHEN** Gateway 应用配置后发出 HTTP、原生 fetch 或通道 WebSocket 请求
 - **THEN** 公网请求使用配置的代理，包括配置应用前已经初始化的原生客户端
 - **AND** NO_PROXY 匹配的本机/内网请求直连，工具子进程继承同一环境
@@ -468,8 +468,14 @@ Gateway 始终**主动**向 IM 服务发起 WebSocket 持久连接(因其在 NAT
 - **THEN** 更新过程直接复用本地已有运行环境缓存，仅下载并校验发生变化的应用或桌面壳归档及版本描述元数据
 
 #### Scenario: 本机配置原子更新与启动失败回退
-- **WHEN** 本机管理入口提交代理、一级委派 Worker 框架、运行环境变量或专用自动审批模型变更
+- **WHEN** 本机管理入口提交一级委派 Worker 框架、运行环境变量、专用自动审批模型变更（以及无头节点的代理变更）
 - **THEN** 节点先完成完整配置与模型引用校验再原子写入；若需要重启且新进程未能在超时内完成初始化与运行时就绪，自动恢复更新前已验证可用的配置并重新拉起原可用实例，向调用方返回明确失败原因
+
+#### Scenario: Desktop 受管节点统一接入宿主本地动态代理并在异常重启或早起后自动对齐代次
+- **GIVEN** 节点由 Crewden Desktop 托管运行（macOS 经受管启动环境注入，Windows 经托管宿主读取本机受保护运行时代理描述文件）
+- **WHEN** Gateway 或受管更新 Worker 应用环境并发起公网 IM HTTP/WS、模型请求、自动更新、`web_fetch`/`web_search`、托管外部渠道或派生本机 CLI 子进程请求
+- **THEN** 受管节点优先采用宿主提供的本地动态代理入口并忽略遗留 `config.yaml` 中的旧托管代理键，使桌面端切换系统代理、手动代理（含 SOCKS5 与 Basic 认证）或直连模式时免重启热生效，修改非代理节点设置亦不因遗留代理键被误触发重启，且真实上游代理密码不暴露在节点或子进程环境中
+- **AND** 若桌面宿主异常退出后以新代次重启，或 Windows 登录计划任务早于桌面宿主启动，托管监督与启动路径检测到运行中节点的代理代次不匹配后自动执行一次平滑重启以重新挂接当前活跃本地代理入口
 
 ### Requirement: 节点支持零 LLM API 启动、按需懒启动 DSH 分区与安全清理外部 CLI 及混合历史 Agent
 

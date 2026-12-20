@@ -137,7 +137,7 @@ import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { clearComposerConversationDraft, composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews } from "./components/composer-draft-store";
+import { clearComposerConversationDraft, composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews, type ComposerSnapshot } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
 
 import { InteractionSubmissionError } from "./interactive/submission-error";
@@ -2274,8 +2274,7 @@ export function ChatWorkspacePage() {
     const destination = await writableDestination();
     if (!current()) return;
     const existing = composerStore.get(target);
-    const hasConflict = existing && ((existing.draft !== '' && existing.draft !== text) || existing.replyTo
-      || existing.pending.length > 0 || (existing.uploads?.length ?? 0) > 0);
+    const hasConflict = hasComposeDraftConflict(existing, text);
     if (hasConflict) {
       const confirmed = await new Promise<boolean>(resolve => setReplacement({ title: destination.title || target, resolve }));
       if (!confirmed || !current()) return;
@@ -2989,6 +2988,21 @@ export function ChatWorkspacePage() {
     </ArtifactWorkspaceProvider>
     </AvatarIdentities>
     </MentionDirectory>
+  );
+}
+
+export function hasComposeDraftConflict(
+  existing: ComposerSnapshot | undefined,
+  incomingText: string,
+): boolean {
+  if (!existing) return false;
+  return Boolean(
+    (existing.draft !== "" && existing.draft !== incomingText) ||
+      existing.replyTo ||
+      existing.artifactQuote ||
+      (existing.draftEmojis?.length ?? 0) > 0 ||
+      existing.pending.length > 0 ||
+      (existing.uploads?.length ?? 0) > 0,
   );
 }
 

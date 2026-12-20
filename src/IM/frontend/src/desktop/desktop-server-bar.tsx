@@ -16,10 +16,11 @@ import {
   isDesktopSoloMode,
 } from "./desktop-context";
 import { DesktopWorkspaceSwitchDialog } from "./desktop-workspace-switch-dialog";
+import { openDesktopNetworkProxyDialog } from "./desktop-network-proxy-dialog";
 import "./desktop.css";
 
 /** Inline server-origin & multi-workspace switcher rendered inside Login/Register/Setup/Pair/Recovery cards on Crewden Desktop. */
-export function DesktopServerBar() {
+export function DesktopServerBar({ showProxyAction = false }: { showProxyAction?: boolean } = {}) {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
@@ -124,11 +125,22 @@ export function DesktopServerBar() {
       <>
         <div className="desktop-server-callout" data-testid="desktop-server-editor">
           <div className="desktop-server-editor-head" style={{ gap: 6 }}>
-            <strong>
-              {soloAvailable
-                ? text("服务地址", "Server")
-                : text("连接到的 IM 服务地址", "Target IM server address")}
-            </strong>
+            <div className="desktop-action-row" style={{ gap: 6 }}>
+              <strong>
+                {soloAvailable
+                  ? text("服务地址", "Server")
+                  : text("连接到的 IM 服务地址", "Target IM server address")}
+              </strong>
+              <button
+                type="button"
+                className="desktop-btn subtle compact"
+                data-testid="desktop-server-bar-proxy-btn"
+                disabled={saving}
+                onClick={() => openDesktopNetworkProxyDialog()}
+              >
+                {text("网络代理", "Network proxy")}
+              </button>
+            </div>
             <div className="desktop-action-row" style={{ gap: 6 }}>
               {soloAvailable && (
                 <button
@@ -257,17 +269,29 @@ export function DesktopServerBar() {
           </span>
         )}
       </div>
-      <button
-        type="button"
-        className="desktop-btn subtle compact"
-        onClick={() => {
-          setDraft(currentOrigin);
-          setError(null);
-          setEditing(true);
-        }}
-      >
-        {text("切换服务", "Switch server")}
-      </button>
+      <div className="desktop-action-row" style={{ gap: 4 }}>
+        {showProxyAction && (
+          <button
+            type="button"
+            className="desktop-btn subtle compact"
+            data-testid="desktop-server-bar-proxy-btn"
+            onClick={() => openDesktopNetworkProxyDialog()}
+          >
+            {text("网络代理", "Network proxy")}
+          </button>
+        )}
+        <button
+          type="button"
+          className="desktop-btn subtle compact"
+          onClick={() => {
+            setDraft(currentOrigin);
+            setError(null);
+            setEditing(true);
+          }}
+        >
+          {text("切换服务", "Switch server")}
+        </button>
+      </div>
     </div>
   );
 }

@@ -682,13 +682,11 @@ struct ThreadView: View {
 
     @ViewBuilder
     private func threadMessageActions(_ message: ChatMessage) -> some View {
-        Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
-            if message.content.isEmpty, let sticker = message.sticker {
-                UIPasteboard.general.string = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
-            } else {
-                UIPasteboard.general.string = MarkdownContent.copy(ChatText.display(message.content, participants: liveConversation.participants))
+        if let copyText = message.copyableBodyText(participants: liveConversation.participants) {
+            Button(L("复制正文", "Copy message"), systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = copyText
+                copied = true
             }
-            copied = true
         }
         if message.canShare {
             Button(L("复制链接", "Copy link"), systemImage: "link") {

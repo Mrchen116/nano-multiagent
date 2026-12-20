@@ -278,7 +278,7 @@ fn admin_config_input(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|
         obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
-        && obj.get("proxy").is_some_and(|v| v.as_object().is_some_and(|obj|
+        && obj.get("proxy").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("enabled").is_some_and(|v| v.is_boolean())
         && obj.get("url").is_some_and(|v| v.is_string())
         && obj.get("no_proxy").is_some_and(|v| v.is_string())
@@ -332,6 +332,7 @@ fn admin_inspect_output(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())

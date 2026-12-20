@@ -29,14 +29,10 @@ import {
   upsertDesktopAcpWorker,
 } from "./desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
+import { DesktopNetworkProxyEditor } from "./desktop-network-proxy-dialog";
 import {
-  buildProxyConfigPayload,
-  DesktopProxyFields,
-  isProxyDraftChanged,
   localizeProxyErrorCode,
-  proxyDraftFromInspect,
   sanitizeUiErrorText,
-  type DesktopProxyFormDraft,
 } from "./desktop-proxy-fields";
 import { useDesktopUnsavedForm } from "./use-desktop-unsaved-form";
 import "./desktop.css";
@@ -143,8 +139,6 @@ export function DesktopLocalComputerCard({
   const [renameEmpty, setRenameEmpty] = useState(false);
 
   const [selectedWorkerRuntimes, setSelectedWorkerRuntimes] = useState<WorkerRuntime[]>(["dsh"]);
-  const [proxyDraft, setProxyDraft] = useState<DesktopProxyFormDraft>(() => proxyDraftFromInspect(undefined));
-  const [proxySplitNotice, setProxySplitNotice] = useState("");
   const [approvalSelect, setApprovalSelect] = useState<string>("");
   const [customApprovalModel, setCustomApprovalModel] = useState<string>("");
   const [envVars, setEnvVars] = useState<{ key: string; value: string }[]>([]);
@@ -170,8 +164,6 @@ export function DesktopLocalComputerCard({
       ? data.worker_runtimes
       : [data.worker_runtime ?? "dsh"];
     setSelectedWorkerRuntimes(initialRuntimes);
-    setProxyDraft(proxyDraftFromInspect(data.proxy));
-    setProxySplitNotice("");
     const currentApproval = data.tool_approval_model ?? "";
     const isKnown = !currentApproval || Boolean(data.registered_models?.some((m) => m.name === currentApproval));
     setApprovalSelect(isKnown ? currentApproval : "__custom__");
@@ -389,7 +381,6 @@ export function DesktopLocalComputerCard({
   const displayName = matchedNode ? computerName(matchedNode, inspect.node_name) : inspect.node_name;
   const running = Boolean(inspect.running);
   const envChanged = (() => {
-    if (isProxyDraftChanged(inspect.proxy, proxyDraft)) return true;
     const savedEnv = (inspect.environment ?? [])
       .map((item) => ({ key: item.key.trim(), value: item.value }))
       .filter((item) => item.key !== "");
@@ -798,65 +789,24 @@ export function DesktopLocalComputerCard({
           </div>
 
           <div className="local-panel-box">
-            <h3>{text("网络代理与安全审核模型", "Network proxy & safety review model")}</h3>
+            <h3>{text("网络代理（本机全局）", "Network proxy (machine-wide)")}</h3>
             <p className="hint">
               {text(
-                "统一配置 HTTP/HTTPS 代理（保存后本机节点上的助手与本地命令行工具均会继承该代理设置），或指定独立模型审核敏感操作。",
-                "Configure an HTTP/HTTPS proxy inherited by assistants and local command-line tools on this node, or pick a dedicated model to review sensitive actions.",
+                "统一管理桌面端、本机节点、网页抓取与命令行工具的出站代理；默认跟随系统代理，修改后免重启立即生效。",
+                "Manage outbound proxy routing for Crewden Desktop, local node, web fetching, and CLI tools. Follows OS proxy by default and hot-applies without restart.",
               )}
             </p>
-            <div className="local-toggle-row">
-              <strong style={{ fontSize: 13 }}>{text("启用本机 HTTP/HTTPS 代理", "Enable HTTP/HTTPS proxy")}</strong>
-              <button
-                type="button"
-                className="desktop-switch"
-                role="switch"
-                aria-label={text("启用本机代理", "Enable HTTP/HTTPS proxy")}
-                aria-checked={proxyDraft.enabled}
-                onClick={() => {
-                  setProxyDraft((prev) => ({ ...prev, enabled: !prev.enabled }));
-                  setProxySplitNotice("");
-                  setDirty(true);
-                  setSaveError(null);
-                }}
-              >
-                <i />
-              </button>
-            </div>
-            <div style={{ marginTop: 8 }}>
-              <DesktopProxyFields
-                draft={proxyDraft}
-                initial={inspect.proxy}
-                zh={zh}
-                variant="card"
-                urlInputId="desktop-proxy-url"
-                splitNotice={proxySplitNotice}
-                onChange={(next, meta) => {
-                  setProxyDraft(next);
-                  setProxySplitNotice(
-                    meta?.split
-                      ? text("已自动拆分代理地址与认证凭据。", "Automatically split proxy address and credentials.")
-                      : "",
-                  );
-                  setDirty(true);
-                  setSaveError(null);
-                }}
-              />
-            </div>
-            <div className="local-field">
-              <label htmlFor="desktop-no-proxy">{text("直连排除地址 (NO_PROXY)", "Bypass hosts (NO_PROXY)")}</label>
-              <input
-                id="desktop-no-proxy"
-                className="desktop-text-input"
-                value={proxyDraft.no_proxy}
-                disabled={!proxyDraft.enabled}
-                onChange={(e) => {
-                  setProxyDraft((prev) => ({ ...prev, no_proxy: e.target.value }));
-                  setDirty(true);
-                  setSaveError(null);
-                }}
-              />
-            </div>
+            {advancedOpen && <DesktopNetworkProxyEditor variant="card" />}
+          </div>
+
+          <div className="local-panel-box full">
+            <h3>{text("安全审核模型", "Safety review model")}</h3>
+            <p className="hint">
+              {text(
+                "指定独立模型审核敏感工具操作，或默认跟随各助手自身模型。",
+                "Pick a dedicated model to review sensitive tool actions, or follow each assistant's own model.",
+              )}
+            </p>
             <div className="local-field" style={{ marginBottom: approvalSelect === "__custom__" ? 8 : 0 }}>
               <label htmlFor="desktop-approval-model">{text("安全审核模型", "Safety review model")}</label>
               <select
@@ -983,10 +933,10 @@ export function DesktopLocalComputerCard({
                     <strong>{text("待重启生效：", "Restart required: ")}</strong>
                     {(inspect.active_tasks ?? 0) > 0
                       ? text(
-                          `当前有 ${inspect.active_tasks} 项本机任务正在执行；修改了代理或环境变量，点击保存时会再次向你确认重启时机。`,
-                          `${inspect.active_tasks} task(s) currently running; proxy/environment edits require confirming restart.`,
+                          `当前有 ${inspect.active_tasks} 项本机任务正在执行；修改了环境变量，点击保存时会再次向你确认重启时机。`,
+                          `${inspect.active_tasks} task(s) currently running; environment variable edits require confirming restart.`,
                         )
-                      : text("修改了代理或环境变量，保存后将自动平滑重启本机服务以应用新设置。", "Proxy/environment edits smoothly restart the local service when saved.")}
+                      : text("修改了环境变量，保存后将自动平滑重启本机服务以应用新设置。", "Environment variable edits smoothly restart the local service when saved.")}
                   </>
                 ) : running ? (
                   <>
@@ -1023,19 +973,9 @@ export function DesktopLocalComputerCard({
                     className="desktop-btn primary compact"
                     disabled={configMutation.isPending || selectedWorkerRuntimes.length === 0}
                     onClick={() => {
-                      const builtProxy = buildProxyConfigPayload(proxyDraft, inspect.proxy, zh);
-                      if (!builtProxy.ok) {
-                        setConfirmBusyCount(null);
-                        setSaveError(builtProxy.error);
-                        return;
-                      }
-                      if (builtProxy.normalizedDraft) {
-                        setProxyDraft(builtProxy.normalizedDraft);
-                      }
                       configMutation.mutate({
                         worker_runtimes: selectedWorkerRuntimes,
                         worker_runtime: selectedWorkerRuntimes[0],
-                        proxy: builtProxy.payload,
                         tool_approval_model: effectiveApprovalModel,
                         environment: envVars.filter((r) => r.key.trim() !== "" || r.value.trim() !== ""),
                         confirm_restart: true,
@@ -1069,15 +1009,6 @@ export function DesktopLocalComputerCard({
                     disabled={(!dirty && !saveError) || configMutation.isPending || selectedWorkerRuntimes.length === 0}
                     onClick={() => {
                       if (selectedWorkerRuntimes.length === 0) return;
-                      const builtProxy = buildProxyConfigPayload(proxyDraft, inspect.proxy, zh);
-                      if (!builtProxy.ok) {
-                        setConfirmBusyCount(null);
-                        setSaveError(builtProxy.error);
-                        return;
-                      }
-                      if (builtProxy.normalizedDraft) {
-                        setProxyDraft(builtProxy.normalizedDraft);
-                      }
                       if (requiresRestart && (inspect.active_tasks ?? 0) > 0) {
                         setConfirmBusyCount(inspect.active_tasks ?? 1);
                         return;
@@ -1085,7 +1016,6 @@ export function DesktopLocalComputerCard({
                       configMutation.mutate({
                         worker_runtimes: selectedWorkerRuntimes,
                         worker_runtime: selectedWorkerRuntimes[0],
-                        proxy: builtProxy.payload,
                         tool_approval_model: effectiveApprovalModel,
                         environment: envVars.filter((r) => r.key.trim() !== "" || r.value.trim() !== ""),
                       });

@@ -10,6 +10,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/window-attention", post(handle_internal_attention))
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
         .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/network-proxy", get(network_proxy::get_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
+        .route("/desktop/v1/network-proxy", put(network_proxy::put_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
         .route("/desktop/v1/usage/preference", get(usage::preference).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
         .route("/desktop/v1/usage/preference", post(usage::choose).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
         .route("/desktop/v1/usage/event", post(usage::event).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_event_reply))))
@@ -94,7 +96,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!((request.method().as_str(), request.uri().path()),
-                ("GET", "/desktop/internal/status") | ("POST", "/desktop/internal/reload-assets") | ("POST", "/desktop/internal/deep-link") | ("POST", "/desktop/internal/window-attention") | ("POST", "/desktop/internal/shutdown") | ("GET", "/desktop/v1/context") | ("GET", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/event") | ("GET", "/desktop/ws/read-history") | ("GET", "/desktop/v1/read-history/state") | ("POST", "/desktop/v1/read-history/read") | ("POST", "/desktop/v1/read-history/write") | ("POST", "/desktop/v1/attention") | ("GET", "/desktop/v1/updater") | ("POST", "/desktop/v1/updater/check") | ("PUT", "/desktop/v1/updater/preferences") | ("POST", "/desktop/v1/updater/apply") | ("POST", "/desktop/v1/updater/cancel") | ("POST", "/desktop/v1/updater/open-installer") | ("POST", "/desktop/v1/updater/dismiss") | ("PUT", "/desktop/v1/server") | ("GET", "/desktop/v1/workspaces") | ("POST", "/desktop/v1/workspaces/manage") | ("POST", "/desktop/v1/server/pending/dismiss") | ("POST", "/desktop/v1/seed/retry") | ("POST", "/desktop/v1/solo/retry") | ("GET", "/desktop/v1/lan/status") | ("POST", "/desktop/v1/lan/notice") | ("POST", "/desktop/v1/lan/acknowledge") | ("POST", "/desktop/v1/lan/retry") | ("POST", "/desktop/v1/lan/verify") | ("POST", "/desktop/v1/lan/commit") | ("GET", "/desktop/v1/solo/network") | ("PUT", "/desktop/v1/solo/network") | ("POST", "/desktop/v1/solo/docker-export") | ("POST", "/desktop/v1/solo/docker-export/reveal") | ("POST", "/desktop/v1/open-external") | ("POST", "/desktop/v1/open-mail") | ("POST", "/desktop/v1/attachment/save") | ("POST", "/desktop/v1/attachment/status") | ("POST", "/desktop/v1/attachment/preview") | ("POST", "/desktop/v1/attachment/cancel") | ("POST", "/desktop/v1/attachment/action") | ("GET", "/desktop/v1/local-node/solo-assets") | ("POST", "/desktop/v1/local-node/import-solo-models") | ("POST", "/desktop/v1/local-node/clone-solo-agent") | ("POST", "/desktop/v1/local-node/probe-workers") | ("POST", "/desktop/v1/local-node/refresh-workers") | ("POST", "/desktop/v1/local-node/acp-workers/upsert") | ("POST", "/desktop/v1/local-node/acp-workers/delete") | ("POST", "/desktop/v1/local-node/browser") | ("POST", "/desktop/v1/local-node/connect") | ("POST", "/desktop/v1/local-node/lifecycle") | ("PUT", "/desktop/v1/local-node/config") | ("POST", "/desktop/v1/workspace/open") | ("POST", "/desktop/v1/workspace/file-meta") | ("POST", "/desktop/v1/workspace/file-read") | ("POST", "/desktop/v1/trajectory/prepare") | ("POST", "/desktop/v1/work/prepare") | ("GET", "/desktop/v1/sidebar/state") | ("PUT", "/desktop/v1/sidebar/preferences") | ("POST", "/desktop/v1/sidebar/events/prepare") | ("POST", "/desktop/v1/sidebar/browser/open") | ("POST", "/desktop/v1/sidebar/browser/action") | ("POST", "/desktop/v1/sidebar/browser/snapshot") | ("POST", "/desktop/v1/sidebar/browser/download/action") | ("POST", "/desktop/v1/sidebar/recent/delete") | ("POST", "/desktop/v1/sidebar/conversation/close") | ("POST", "/desktop/v1/sidebar/terminal/create") | ("POST", "/desktop/v1/sidebar/terminal/close") | ("POST", "/im/v1/auth/login") | ("POST", "/im/v1/auth/register") | ("POST", "/im/v1/auth/setup") | ("POST", "/im/v1/auth/pair-redeem") | ("POST", "/im/v1/auth/refresh") | ("POST", "/im/v1/auth/logout")) {
+                ("GET", "/desktop/internal/status") | ("POST", "/desktop/internal/reload-assets") | ("POST", "/desktop/internal/deep-link") | ("POST", "/desktop/internal/window-attention") | ("POST", "/desktop/internal/shutdown") | ("GET", "/desktop/v1/context") | ("GET", "/desktop/v1/network-proxy") | ("PUT", "/desktop/v1/network-proxy") | ("GET", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/preference") | ("POST", "/desktop/v1/usage/event") | ("GET", "/desktop/ws/read-history") | ("GET", "/desktop/v1/read-history/state") | ("POST", "/desktop/v1/read-history/read") | ("POST", "/desktop/v1/read-history/write") | ("POST", "/desktop/v1/attention") | ("GET", "/desktop/v1/updater") | ("POST", "/desktop/v1/updater/check") | ("PUT", "/desktop/v1/updater/preferences") | ("POST", "/desktop/v1/updater/apply") | ("POST", "/desktop/v1/updater/cancel") | ("POST", "/desktop/v1/updater/open-installer") | ("POST", "/desktop/v1/updater/dismiss") | ("PUT", "/desktop/v1/server") | ("GET", "/desktop/v1/workspaces") | ("POST", "/desktop/v1/workspaces/manage") | ("POST", "/desktop/v1/server/pending/dismiss") | ("POST", "/desktop/v1/seed/retry") | ("POST", "/desktop/v1/solo/retry") | ("GET", "/desktop/v1/lan/status") | ("POST", "/desktop/v1/lan/notice") | ("POST", "/desktop/v1/lan/acknowledge") | ("POST", "/desktop/v1/lan/retry") | ("POST", "/desktop/v1/lan/verify") | ("POST", "/desktop/v1/lan/commit") | ("GET", "/desktop/v1/solo/network") | ("PUT", "/desktop/v1/solo/network") | ("POST", "/desktop/v1/solo/docker-export") | ("POST", "/desktop/v1/solo/docker-export/reveal") | ("POST", "/desktop/v1/open-external") | ("POST", "/desktop/v1/open-mail") | ("POST", "/desktop/v1/attachment/save") | ("POST", "/desktop/v1/attachment/status") | ("POST", "/desktop/v1/attachment/preview") | ("POST", "/desktop/v1/attachment/cancel") | ("POST", "/desktop/v1/attachment/action") | ("GET", "/desktop/v1/local-node/solo-assets") | ("POST", "/desktop/v1/local-node/import-solo-models") | ("POST", "/desktop/v1/local-node/clone-solo-agent") | ("POST", "/desktop/v1/local-node/probe-workers") | ("POST", "/desktop/v1/local-node/refresh-workers") | ("POST", "/desktop/v1/local-node/acp-workers/upsert") | ("POST", "/desktop/v1/local-node/acp-workers/delete") | ("POST", "/desktop/v1/local-node/browser") | ("POST", "/desktop/v1/local-node/connect") | ("POST", "/desktop/v1/local-node/lifecycle") | ("PUT", "/desktop/v1/local-node/config") | ("POST", "/desktop/v1/workspace/open") | ("POST", "/desktop/v1/workspace/file-meta") | ("POST", "/desktop/v1/workspace/file-read") | ("POST", "/desktop/v1/trajectory/prepare") | ("POST", "/desktop/v1/work/prepare") | ("GET", "/desktop/v1/sidebar/state") | ("PUT", "/desktop/v1/sidebar/preferences") | ("POST", "/desktop/v1/sidebar/events/prepare") | ("POST", "/desktop/v1/sidebar/browser/open") | ("POST", "/desktop/v1/sidebar/browser/action") | ("POST", "/desktop/v1/sidebar/browser/snapshot") | ("POST", "/desktop/v1/sidebar/browser/download/action") | ("POST", "/desktop/v1/sidebar/recent/delete") | ("POST", "/desktop/v1/sidebar/conversation/close") | ("POST", "/desktop/v1/sidebar/terminal/create") | ("POST", "/desktop/v1/sidebar/terminal/close") | ("POST", "/im/v1/auth/login") | ("POST", "/im/v1/auth/register") | ("POST", "/im/v1/auth/setup") | ("POST", "/im/v1/auth/pair-redeem") | ("POST", "/im/v1/auth/refresh") | ("POST", "/im/v1/auth/logout")) {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -200,6 +202,8 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/internal/window-attention"),
     ("POST", "/desktop/internal/shutdown"),
     ("GET", "/desktop/v1/context"),
+    ("GET", "/desktop/v1/network-proxy"),
+    ("PUT", "/desktop/v1/network-proxy"),
     ("GET", "/desktop/v1/usage/preference"),
     ("POST", "/desktop/v1/usage/preference"),
     ("POST", "/desktop/v1/usage/event"),
@@ -393,6 +397,12 @@ pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Metho
 pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
 #[cfg(test)]
 #[allow(dead_code)]
+pub(crate) const NETWORK_PROXY: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/network-proxy" };
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) const UPDATE_NETWORK_PROXY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/network-proxy" };
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
 #[cfg(test)]
 #[allow(dead_code)]
@@ -535,7 +545,45 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("solo_available").is_some_and(|v| v.is_boolean())
         && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null()))
+        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("network_proxy_effective").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))
+        && obj.get("route").is_some_and(|v| matches!(v.as_str(), Some("direct" | "system_proxy" | "manual_proxy")))
+        && obj.get("display_url").is_some_and(|v| v.is_string() || v.is_null())))
+        && obj.get("network_proxy_auth_required").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
+        && obj.get("proxy_url").is_some_and(|v| v.is_string())
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())) || v.is_null()))
+}
+
+pub(super) fn valid_network_proxy_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("revision").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))
+        && obj.get("manual").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("url").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_some_and(|v| v.is_boolean())
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("system_observed").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("http_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("https_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("socks_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("bypass_list").is_some_and(|v| v.is_string())
+        && obj.get("pac_detected").is_some_and(|v| v.is_boolean())
+        && obj.get("active_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("saved_username").is_none_or(|v| v.is_string())
+        && obj.get("has_saved_password").is_some_and(|v| v.is_boolean())))
+        && obj.get("effective").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("route").is_some_and(|v| matches!(v.as_str(), Some("direct" | "system_proxy" | "manual_proxy")))
+        && obj.get("display_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("protocol").is_some_and(|v| matches!(v.as_str(), Some("http" | "https" | "socks5")) || v.is_null())))
+        && obj.get("auth_required").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
+        && obj.get("proxy_url").is_some_and(|v| v.is_string())
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detected_at_ms").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))) || v.is_null()))
 }
 
 pub(super) fn valid_usage_preference_reply(v: &Value) -> bool {
@@ -734,6 +782,7 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())
@@ -1132,6 +1181,7 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())

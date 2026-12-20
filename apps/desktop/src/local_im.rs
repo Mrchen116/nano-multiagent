@@ -892,7 +892,7 @@ pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloN
     });
 
     match desktop_http::SOLO_ACCESS_POLICY
-        .request(&state.http_client, &runtime_origin, &body)
+        .request(&state.http_client(), &runtime_origin, &body)
         .header("x-crewden-solo-bootstrap", &secret)
         .timeout(Duration::from_secs(8))
         .send()
@@ -1343,7 +1343,7 @@ pub async fn rebootstrap_active_solo_session(
         None => json!({ "locale": "zh-CN" }),
     };
     let res = desktop_http::SOLO_BOOTSTRAP
-        .request(&state.http_client, &runtime_origin, &bootstrap_body)
+        .request(&state.http_client(), &runtime_origin, &bootstrap_body)
         .header("x-crewden-solo-bootstrap", &secret)
         .timeout(Duration::from_secs(10))
         .send()
@@ -1487,6 +1487,7 @@ pub async fn start_and_rebootstrap_solo_im_process(
         } else {
             cmd.env_remove("IM_SOLO_ALLOW_LAN");
         }
+        state.network_proxy.apply_child_env(&mut cmd, None);
 
         if is_cancelled(cancel_rx.as_ref()) { return Err(SoloStartFailure::Cancelled); }
         let mut child = cmd.spawn().map_err(|e| {
@@ -1553,7 +1554,7 @@ pub async fn start_and_rebootstrap_solo_im_process(
                 break;
             }
             let health_fut = desktop_http::HEALTH
-                .request(&state.http_client, &runtime_origin)
+                .request(&state.http_client(), &runtime_origin)
                 .timeout(Duration::from_millis(1200))
                 .send();
             let health_res = if let Some(ref mut rx) = cancel_rx {

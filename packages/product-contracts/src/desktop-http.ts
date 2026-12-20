@@ -41,6 +41,73 @@ const ok = z.object({ok: z.literal(true)});
 const usagePreference = z.object({
   available:z.boolean(), receiver:z.string(), decision:z.enum(['undecided','accepted','declined']), suspended:z.boolean(),
 });
+const networkProxyMode = z.enum(['system', 'manual', 'direct']);
+const networkProxyProtocol = z.enum(['http', 'https', 'socks5']);
+const networkProxyRoute = z.enum(['direct', 'system_proxy', 'manual_proxy']);
+const networkProxyEffectiveSummary = z.object({
+  mode: networkProxyMode,
+  route: networkProxyRoute,
+  display_url: z.string().nullable(),
+});
+const networkProxyAuthRequiredSummary = z.object({
+  source: z.enum(['system', 'manual']),
+  proxy_url: z.string(),
+  realm: z.string().nullable(),
+});
+export const desktopNetworkProxySnapshot = z.object({
+  revision: z.number().int(),
+  mode: networkProxyMode,
+  manual: z.object({
+    url: z.string(),
+    username: z.string().optional(),
+    has_password: z.boolean(),
+    no_proxy: z.string(),
+  }),
+  system_observed: z.object({
+    enabled: z.boolean(),
+    http_url: z.string().nullable(),
+    https_url: z.string().nullable(),
+    socks_url: z.string().nullable(),
+    bypass_list: z.string(),
+    pac_detected: z.boolean(),
+    active_origin: z.string().nullable(),
+    saved_username: z.string().optional(),
+    has_saved_password: z.boolean(),
+  }),
+  effective: z.object({
+    route: networkProxyRoute,
+    display_url: z.string().nullable(),
+    protocol: networkProxyProtocol.nullable(),
+  }),
+  auth_required: z.object({
+    source: z.enum(['system', 'manual']),
+    proxy_url: z.string(),
+    realm: z.string().nullable(),
+    detected_at_ms: z.number().int(),
+  }).nullable(),
+});
+export type DesktopNetworkProxyMode = z.output<typeof networkProxyMode>;
+export type DesktopNetworkProxyProtocol = z.output<typeof networkProxyProtocol>;
+export type DesktopNetworkProxyEffectiveSummary = z.output<typeof networkProxyEffectiveSummary>;
+export type DesktopNetworkProxyAuthRequiredSummary = z.output<typeof networkProxyAuthRequiredSummary>;
+export type DesktopNetworkProxySnapshot = z.output<typeof desktopNetworkProxySnapshot>;
+export interface DesktopNetworkProxyUpdateInput {
+  expected_revision?: number;
+  mode: DesktopNetworkProxyMode;
+  manual?: {
+    url: string;
+    no_proxy: string;
+    username?: string;
+    password?: string;
+    clear_password?: boolean;
+  };
+  system_auth?: {
+    proxy_url: string;
+    username?: string;
+    password?: string;
+    clear_password?: boolean;
+  };
+}
 const context = z.object({
   im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
@@ -49,6 +116,8 @@ const context = z.object({
   workspace_mode: desktopWorkspaceModes, storage_key: z.string(), solo_available: z.boolean(),
   solo_startup_state: desktopSoloStartupStates, solo_startup_error: z.string().nullable(),
   last_remote_im_origin: z.string().nullable(),
+  network_proxy_effective: networkProxyEffectiveSummary.optional(),
+  network_proxy_auth_required: networkProxyAuthRequiredSummary.nullable().optional(),
 });
 const soloNetworkStatus = z.object({
   lan_enabled: z.boolean(),
@@ -280,6 +349,8 @@ export const desktopHttp = {
   internalAttention: route('POST', '/desktop/internal/window-attention', 'json'),
   internalShutdown: route('POST', '/desktop/internal/shutdown', 'none'),
   context: jsonRoute('GET', '/desktop/v1/context', 'none', context),
+  networkProxy: jsonRoute('GET', '/desktop/v1/network-proxy', 'none', desktopNetworkProxySnapshot),
+  updateNetworkProxy: jsonRoute('PUT', '/desktop/v1/network-proxy', 'json', desktopNetworkProxySnapshot),
   usagePreference: jsonRoute('GET', '/desktop/v1/usage/preference', 'none', usagePreference),
   setUsagePreference: jsonRoute('POST', '/desktop/v1/usage/preference', 'json', usagePreference),
   usageEvent: jsonRoute('POST', '/desktop/v1/usage/event', 'json', z.object({ok:z.boolean()})),
@@ -435,6 +506,7 @@ type EmptyAction = Record<string, never>;
 type Attention = {current_route?: string; has_unsaved_form?: boolean; window_visible?: boolean; loaded_ui_sha?: string};
 interface Bodies {
   setUsagePreference: {enabled:boolean;receiver:string;context_epoch:number};
+  updateNetworkProxy: DesktopNetworkProxyUpdateInput;
   usageEvent: {kind:'entered'|'active'|'model_ready'|'assistant_ready'|'feedback_helpful'|'feedback_problem';context_epoch:number};
   internalDeepLink: {url?: string | null; route?: string};
   internalAttention: Attention;
