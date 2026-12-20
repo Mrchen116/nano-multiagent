@@ -36,7 +36,7 @@ Platform-Parity-Exempt: Node-internal Gmail users.history.list pagination field 
 ## 根因
 
 1. **`ManagedChannels.revoke()` 与 `ManagedEventSources.revoke()` 持久化清理不对称（`PA-8`）**：
-   - 原始设计意图（[`docs/specs/gateway/service-lifecycle.md`](../../specs/gateway/service-lifecycle.md) 与 [`docs/specs/gateway/external-channels.md`](../../specs/gateway/external-channels.md)）：本地加密缓存用于网络中断期间的离线自治，但节点一旦被明确撤权（`fatal_owner_mismatch`），必须终止本地受管通道并放弃本地缓存执行权。
+   - 原始设计意图（[`docs/specs/gateway/service-lifecycle.md`](../../../specs/gateway/service-lifecycle.md) 与 [`docs/specs/gateway/external-channels.md`](../../../specs/gateway/external-channels.md)）：本地加密缓存用于网络中断期间的离线自治，但节点一旦被明确撤权（`fatal_owner_mismatch`），必须终止本地受管通道并放弃本地缓存执行权。
    - `ManagedChannels.revoke()` 未串行接入 `this.chain`（注意 `this.chain` 内仅异步触发 `void this.flush()` 而不 `await this.flush()`，因此在 `flush()` 内等待 `revoke()` 串行落链不会产生死锁），也未执行 `DELETE FROM state`、`DELETE FROM outbox` 及缓存通道的 `options.remove`。
 2. **生命周期两阶段停删与在途 I/O 边界未闭合（`PA-9`）**：
    - Agent 生命周期遵循“先停用、确认停止后再删除”，导致 `purgeAgent()` 执行时 `this.instances` 往往已为空；原实现误以 `this.instances` 而非 `cached.sources` 作为磁盘清理集合。
