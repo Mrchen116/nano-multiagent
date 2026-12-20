@@ -2,11 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { ToolCallId, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm';
+import { ToolCallId, type ContentBlock, type MessageSource, type MessageSourceMap, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { ToolExecution, ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
+import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
-import { isHumanSource, isRestartContinuation, scopedChatEvents } from '../input-source.js';
+import { isHumanSource, isPrincipalSource, isRepresentedSource, isRestartContinuation, scopedChatEvents } from '../input-source.js';
 import { computerScope, permitsWindow, scopeAllows } from './scope.js';
 import { BrowserBackend } from './browser.js';
 import { DesktopBackend } from './desktop.js';
@@ -116,7 +117,7 @@ export class ComputerHost {
   ) {
     ctx.provide('nanoComputer', this);
     ctx.on('session/event', (session, event) => {
-      if (event.type === 'user/message' && isHumanSource(event.data.source) && event.data.source.computerOwnerRequest) {
+      if (event.type === 'user/message' && isPrincipalSource(event.data.source) && event.data.source.computerOwnerRequest) {
         const live = this.direct.get(session.id) ?? new Set<string>();
         live.add(event.data.id);
         this.direct.set(session.id, live);
@@ -167,6 +168,34 @@ export class ComputerHost {
 
   private enabled(root: Agent) {
     return !!this.bindings.get(root.id) && this.config(root)?.toolAllowlist?.includes('computer_use');
+  }
+
+  private isOwnerRepresentedMessage(
+    root: Agent,
+    source: MessageSource | undefined,
+    binding = this.bindings.get(root.id),
+  ): source is MessageSourceMap['nano-represented'] {
+    if (!binding?.ownerId || this.config(root)?.personal || !isRepresentedSource(source) || Boolean(source.pa_agent_id)) {
+      return false;
+    }
+    if (source.representedAccountId && source.representedAccountId === binding.ownerId) {
+      return true;
+    }
+    const repId = source.represents?.id ?? representedPrincipal(source.sender)?.id;
+    const ownerRef = (binding as { ownerRef?: string }).ownerRef;
+    return Boolean(repId && (repId === binding.ownerId || (ownerRef && repId === ownerRef)));
+  }
+
+  private isAuthorizedDirectOwnerSource(
+    root: Agent,
+    source: MessageSource | undefined,
+    binding = this.bindings.get(root.id),
+  ): source is MessageSourceMap['nano-user' | 'nano-human' | 'nano-represented'] {
+    if (!binding?.ownerId || !source) return false;
+    if (isHumanSource(source)) {
+      return source.actorId === binding.ownerId && !source.pa_agent_id;
+    }
+    return this.isOwnerRepresentedMessage(root, source, binding);
   }
 
   private acquireSurfaceLock(surface: Surface, signal: AbortSignal): Promise<() => void> {
@@ -297,7 +326,8 @@ export class ComputerHost {
   /** Resolve one explicitly targeted or sole direct owner request for root-direct computer_use calls. */
   private async original(root: Agent, ref: string | undefined, signal: AbortSignal): Promise<OwnerRequest> {
     if (ref === 'current') ref = undefined;
-    const owner = this.bindings.get(root.id)?.ownerId;
+    const binding = this.bindings.get(root.id);
+    const owner = binding?.ownerId;
     const events = scopedChatEvents(root.session.snapshotEvents());
     const start = events.findLast((e) => e.type === 'turn/start' || e.type === 'turn/end');
     if (!owner || start?.type !== 'turn/start') throw new Error('No active owner request');
@@ -312,13 +342,11 @@ export class ComputerHost {
     const seenReads = new Set<string>();
     for (const e of events) {
       if (e.seq <= Math.max(start.seq, minRevoked ?? -1)) continue;
-      if (e.type === 'user/message' && this.direct.get(root.id)?.has(e.data.id) && isHumanSource(e.data.source)) {
+      if (e.type === 'user/message' && this.direct.get(root.id)?.has(e.data.id) && this.isAuthorizedDirectOwnerSource(root, e.data.source, binding)) {
         const src = e.data.source;
         if (
-          src.actorId === owner &&
           src.computerOwnerRequest &&
           src.directHumanText &&
-          !src.pa_agent_id &&
           (!ref || ref === e.data.id || ref === src.messageId || ref === src.computerOwnerRequest)
         )
           matches.set(src.messageId, { id: src.messageId, ref: src.messageId, text: src.directHumanText });
@@ -363,7 +391,8 @@ export class ComputerHost {
 
   /** Automatically inspect the current root turn for worker computer_use authorization without a manual ref parameter. */
   private async resolveWorkerTurnAuth(root: Agent, signal: AbortSignal): Promise<WorkerTurnAuth> {
-    const owner = this.bindings.get(root.id)?.ownerId;
+    const binding = this.bindings.get(root.id);
+    const owner = binding?.ownerId;
     const events = scopedChatEvents(root.session.snapshotEvents());
     const start = events.findLast((e) => e.type === 'turn/start' || e.type === 'turn/end');
     if (!owner || start?.type !== 'turn/start') {
@@ -393,9 +422,9 @@ export class ComputerHost {
         untrustedOrUnattended = true;
         break;
       }
-      if (isHumanSource(source)) {
+      if (isPrincipalSource(source)) {
         hasDirectHuman = true;
-        if (source.actorId !== owner || source.pa_agent_id) {
+        if (!this.isAuthorizedDirectOwnerSource(root, source, binding)) {
           untrustedOrUnattended = true;
           break;
         }
@@ -423,6 +452,7 @@ export class ComputerHost {
     const seenPairs = new Set<string>();
     const approval = typeof this.ctx.get === 'function' ? this.ctx.get('nanoApproval') : undefined;
     const product = typeof this.ctx.get === 'function' ? this.ctx.get('nanoProduct') : undefined;
+    const isPersonalRoot = Boolean(this.config(root)?.personal);
 
     for (const e of events) {
       if (e.seq <= minSeq) continue;
@@ -434,7 +464,7 @@ export class ComputerHost {
         continue;
       const block = e.data.message.content.find((part) => part.type === 'text');
       if (!block) continue;
-      let page: { messages?: Array<{ id?: unknown; partial?: boolean; sender?: { type?: unknown } }> };
+      let page: { messages?: Array<{ id?: unknown; partial?: boolean; sender?: Record<string, unknown> }> };
       try {
         page = JSON.parse(block.text);
       } catch {
@@ -447,7 +477,8 @@ export class ComputerHost {
       if (!product) continue;
       for (const m of page.messages) {
         if (typeof m.id !== 'string' || !m.id || m.partial) continue;
-        if (m.sender?.type === 'agent' || m.sender?.type === 'system') continue;
+        if (m.sender?.type === 'system') continue;
+        if (m.sender?.type === 'agent' && (isPersonalRoot || !representedPrincipal(m.sender))) continue;
         const pairKey = `${read}\0${m.id}`;
         if (seenPairs.has(pairKey)) continue;
         seenPairs.add(pairKey);
@@ -499,9 +530,9 @@ export class ComputerHost {
     return scopedChatEvents(root.session.snapshotEvents()).some(
       (event) =>
         event.type === 'user/message' &&
-        isHumanSource(event.data.source) &&
+        this.isAuthorizedDirectOwnerSource(root, event.data.source) &&
         event.data.source.messageId === request.id &&
-        event.data.source.computerOwnerRequest &&
+        Boolean(event.data.source.computerOwnerRequest) &&
         event.data.source.directHumanText === request.text,
     );
   }
@@ -532,17 +563,15 @@ export class ComputerHost {
 
   private sessionOwnerContext(root: Agent, request: OwnerRequest): string {
     if (request.ownerContext) return request.ownerContext;
-    const owner = this.bindings.get(root.id)?.ownerId;
-    if (!owner) return request.text;
+    const binding = this.bindings.get(root.id);
+    if (!binding?.ownerId) return request.text;
     const minSeq = this.revokedAt.get(root.id) ?? -1;
     const history: string[] = [];
     for (const e of scopedChatEvents(root.session.snapshotEvents())) {
       if (e.seq <= minSeq) continue;
       if (
         e.type === 'user/message' &&
-        isHumanSource(e.data.source) &&
-        e.data.source.actorId === owner &&
-        !e.data.source.pa_agent_id &&
+        this.isAuthorizedDirectOwnerSource(root, e.data.source, binding) &&
         e.data.source.directHumanText
       ) {
         history.push(e.data.source.directHumanText);
@@ -738,9 +767,9 @@ export class ComputerHost {
       !scopedChatEvents(seat.root.session.snapshotEvents()).some(
         (event) =>
           event.type === 'user/message' &&
-          isHumanSource(event.data.source) &&
+          this.isAuthorizedDirectOwnerSource(seat.root, event.data.source) &&
           event.data.source.messageId === request.id &&
-          event.data.source.computerOwnerRequest &&
+          Boolean(event.data.source.computerOwnerRequest) &&
           event.data.source.directHumanText === request.text,
       )
     )

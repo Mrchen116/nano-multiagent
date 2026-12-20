@@ -11,6 +11,10 @@ import {
   type WorkUsage,
 } from '@nano/product-contracts';
 import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
+import {
+  PA_RECEIVER_REPRESENTATION_NOTE,
+  PA_REPRESENTATION_RULE,
+} from '@nano/product-contracts/pa-representation';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import { workerReportBridge, type WorkerThreadBridge } from '../drivers/report-bridge.js';
 import { buildCliSkillContext } from '../drivers/cli-skills.js';
@@ -367,8 +371,11 @@ export class LocalCliWorkers {
     handle.bridge = bridge;
 
     const skillCtx = await buildCliSkillContext(config, runtime, { includeRootOnly: false });
+    const threadRepresentationGuidance = Boolean(config.personal)
+      ? PA_RECEIVER_REPRESENTATION_NOTE
+      : PA_REPRESENTATION_RULE;
     const baseInstructions = threadTarget
-      ? `You are a delegated thread worker (${label}) for Nano Agent ${this.options.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.${skillCtx.instructionsSuffix}`
+      ? `You are a delegated thread worker (${label}) for Nano Agent ${this.options.agentId}. Use thread_read and thread_reply for your assigned thread and parent_report for internal updates. If direct follow-up still fits the matter and participants' intent, end your turn and wait without polling. Use thread_handback only when the parent should take over. All thread tools then remain inactive until an explicit reassignment.\n\n${threadRepresentationGuidance}${skillCtx.instructionsSuffix}`
       : `You are a delegated background worker (${label}) for Nano Agent ${this.options.agentId}. Report major milestones via send_message and return a concise final result when done.${skillCtx.instructionsSuffix}`;
 
     const modelOverride = typeof args.model === 'string' && args.model.trim()

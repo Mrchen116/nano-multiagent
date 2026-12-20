@@ -1,5 +1,5 @@
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import { isHumanSource } from '../input-source.js';
+import { isPrincipalSource } from '../input-source.js';
 
 /** Host-delivered reports have the same evidentiary role as native child messages. */
 export function isWorkerReport(source: import('@deepseek-ai/dsh-llm').MessageSource): boolean {
@@ -19,7 +19,7 @@ export function qualifiedEvents(events: readonly SessionEvent[]): SessionEvent[]
     const event = structuredClone(original);
     if (event.type === 'user/message') {
       const source = event.data.source;
-      if (!isHumanSource(source) && source.kind !== 'user' && source.kind !== 'agent-message' && source.kind !== 'subagent-settled' && !isWorkerReport(source) && !isTaskContext(source)) return [];
+      if (!isPrincipalSource(source) && source.kind !== 'user' && source.kind !== 'agent-message' && source.kind !== 'subagent-settled' && !isWorkerReport(source) && !isTaskContext(source)) return [];
       return [{...event,data:{...event.data,content:event.data.content.filter(block => block.type !== 'reasoning')}}];
     }
     if (event.type === 'assistant/message') {

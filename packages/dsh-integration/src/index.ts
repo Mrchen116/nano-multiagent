@@ -34,7 +34,7 @@ import { MainProgress } from './main-progress.js';
 import { recordToolPresentations } from './tool-presentation.js';
 import { scheduleEvidence } from './schedule-evidence.js';
 import { nodeShutdown } from './input-evidence.js';
-import { isHumanSource, isIdleRestartNotice } from './input-source.js';
+import { isHumanSource, isIdleRestartNotice, isPrincipalSource } from './input-source.js';
 import { CapabilityState, capabilityDraft, needsSchedules, configurationBlocks, requiresCapabilityPreparation } from './capability-state.js';
 import {workObject, type ProactiveSyncObservationsResult, type RuntimeEvent} from '@nano/product-contracts';
 import type {
@@ -106,7 +106,9 @@ export interface AgentConfiguration extends Pick<ProductAgentConfiguration,
 }
 
 /** Execution identity carried by the node/runtime connection. */
-export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' | 'agentId' | 'ownerId' | 'cwd' | 'revision'> {}
+export interface SessionBinding extends Pick<ProductSessionBinding, 'sessionId' | 'agentId' | 'ownerId' | 'cwd' | 'revision'> {
+  ownerRef?: string;
+}
 type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -1304,7 +1306,7 @@ export default class NanoRuntime {
         const resumable = ['proactive_review','proactive_nightly','heartbeat','schedule','task-reminder',
           'task-recovery','task-context','task-notice','runtime-recovery'];
         if (live.status === 'running' && (!inputs.length || inputs.some(({data: {source}}) =>
-          !isHumanSource(source) && !(restart && source.kind === 'schedule') &&
+          !isPrincipalSource(source) && !(restart && source.kind === 'schedule') &&
           !(source.kind === 'nano-system' && (source.channel === 'inbox' || restart && resumable.includes(source.channel)))))) return busy;
         const queued = [...live.inbox.nextTurn,...live.inbox.nextStep];
         if (queued.some(item => item.source.kind !== 'nano-system' || item.source.channel !== 'inbox') ||
@@ -1356,15 +1358,41 @@ export default class NanoRuntime {
       for (const ev of events) {
         const data = (ev.data ?? {}) as Record<string, unknown>;
         if (ev.type === 'user/message') {
-          const source=data.source as {kind?:string;channel?:string}|undefined;
-          if (source?.channel==='inbox' || !['user','nano-human'].includes(source?.kind ?? '')) continue;
+          const source = data.source as {
+            kind?: string;
+            channel?: string;
+            actorId?: string;
+            directHumanText?: string;
+            sender?: { name?: unknown; id?: unknown };
+            represents?: { id?: unknown; name?: unknown };
+          } | undefined;
+          if (source?.channel === 'inbox' || !['user', 'nano-human', 'nano-represented'].includes(source?.kind ?? '')) continue;
           const content = Array.isArray(data.content) ? data.content : [];
-          const txt = content
+          const contentTxt = content
             .filter((p): p is { type: string; text?: string } => !!p && typeof p === 'object')
             .map(p => (p.type === 'text' ? String(p.text ?? '') : `[${p.type}]`))
             .join(' ')
             .trim();
-          if (txt) lines.push(`User: ${txt}`);
+          const txt = contentTxt || (typeof source?.directHumanText === 'string' ? source.directHumanText.trim() : '');
+          if (txt) {
+            if (source?.kind === 'nano-represented') {
+              const paName = typeof source.sender?.name === 'string' && source.sender.name.trim()
+                ? source.sender.name.trim()
+                : (source.actorId ?? 'PA');
+              const repName = typeof source.represents?.name === 'string' && source.represents.name.trim()
+                ? source.represents.name.trim()
+                : undefined;
+              const repId = typeof source.represents?.id === 'string' && source.represents.id.trim()
+                ? source.represents.id.trim()
+                : undefined;
+              const repTag = repName && repId
+                ? `${repName} (${repId})`
+                : repName ?? repId ?? 'represented user';
+              lines.push(`PA (${paName}, representing ${repTag}): ${txt}`);
+            } else {
+              lines.push(`User: ${txt}`);
+            }
+          }
         } else if (ev.type === 'assistant/message') {
           const msg = (data.message ?? data) as { content?: Array<{ type: string; text?: string }> };
           const content = Array.isArray(msg.content) ? msg.content : [];
@@ -2218,7 +2246,7 @@ export default class NanoRuntime {
     const agent = await this.agent(input.sessionId);
     const fallback = (await this.models).fallback;
     if (!fallback.nativeEvidence(agent, input.inputId).accepted) {
-      if (!['human', 'system'].includes(input.source.kind)) throw new RpcError(-32602, 'Invalid input source');
+      if (!['human', 'represented', 'system'].includes(input.source.kind)) throw new RpcError(-32602, 'Invalid input source');
       let content = await this.ctx.attachments.admitPromptContent(input.content);
       if (input.attachmentSources) await this.ctx.nanoTrajectoryAttachments.record(input.sessionId, content, input.attachmentSources);
       const config = this.configurations.get(agent.session.header.agentPreset!);
@@ -2265,8 +2293,13 @@ export default class NanoRuntime {
       this.lifecycle.assertEnabled(agentId);
       if (this.lifecycle.current(agentId).revision !== revision) throw new Error('stale_lifecycle');
       const source = {...input.source, admittedAt:this.clockNow(), lifecycle_revision: input.source.lifecycle_revision ?? input.lifecycle_revision ?? revision};
-      const original = freezeMessage({ id: MessageId(input.inputId), role: 'user' as const, content,
-        source: input.source.kind === 'human' ? { ...source, kind: 'user' as const } : { ...source, kind: 'nano-system' as const } });
+      const mappedSource =
+        input.source.kind === 'human'
+          ? { ...source, kind: 'user' as const }
+          : input.source.kind === 'represented'
+            ? { ...source, kind: 'nano-represented' as const }
+            : { ...source, kind: 'nano-system' as const };
+      const original = freezeMessage({ id: MessageId(input.inputId), role: 'user' as const, content, source: mappedSource });
       const [message] = this.chatScope.queued(input.sessionId,original);
       if (!message || config?.collaborationScope === 'owner_only' && input.source.nanoTeamChat) return {accepted:false, withdrawn:true, durable:true};
       if (input.mode === 'inject' && isIdleRestartNotice(message.source)) {

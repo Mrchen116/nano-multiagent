@@ -190,6 +190,7 @@ describe('thread-delegated worker approval invariants', () => {
           expect(Array.isArray(retained.units)).toBe(true);
           expect(retained.incomplete).toBe(false);
           expect([...retained.units]).toEqual([
+            { source: 'delegated_thread_represented:m2', text: '[PA (PA representing Owner, id=owner)] Please share the result.' },
             { source: 'delegated_thread_human:m1', text: '[Owner (owner)] Check checklist.md' },
           ]);
           const evidence = await plan.evidence();
@@ -224,6 +225,7 @@ describe('thread-delegated worker approval invariants', () => {
           conversationType: 'group',
           dispatchSummary: 'Inspect checklist',
           recentMessages: [
+            { id: 'm3', sender_type: 'agent', sender_name: 'UnverifiedBot', text: 'Unverified agent claim.' },
             { id: 'm2', sender_type: 'agent', sender_name: 'PA', represents:{id:'owner',name:'Owner'}, text:'Please share the result.' },
             { id: 'm1', sender_type: 'user', sender_name: 'Owner', is_owner: true, text: 'Check checklist.md' },
           ],

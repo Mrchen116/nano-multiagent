@@ -22,6 +22,7 @@ export interface LedgerSessionRecord {
   revision: string;
   cwd: string;
   ownerId: string;
+  ownerRef: string | null;
   configDirty: boolean;
   updatedAt: number;
 }
@@ -98,6 +99,7 @@ export class HostEventLedger {
         revision TEXT NOT NULL DEFAULT '',
         cwd TEXT NOT NULL DEFAULT '',
         owner_id TEXT NOT NULL DEFAULT '',
+        owner_ref TEXT,
         config_dirty INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
@@ -156,6 +158,10 @@ export class HostEventLedger {
         created_at INTEGER NOT NULL
       );
     `);
+    const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: unknown }>;
+    if (!sessionColumns.some(col => col.name === 'owner_ref')) {
+      this.db.exec('ALTER TABLE sessions ADD COLUMN owner_ref TEXT');
+    }
   }
 
   /** Create or update a durable session header record. */
@@ -169,9 +175,14 @@ export class HostEventLedger {
     revision: string;
     cwd: string;
     ownerId: string;
+    ownerRef?: string | null;
   }): LedgerSessionRecord {
     const existing = this.getSession(params.sessionId);
     const now = Date.now();
+    const normalizedOwnerRef =
+      params.ownerRef !== undefined
+        ? (params.ownerRef && params.ownerRef.trim() ? params.ownerRef.trim() : null)
+        : (existing?.ownerRef ?? null);
     const record: LedgerSessionRecord = {
       sessionId: params.sessionId,
       agentId: params.agentId,
@@ -183,6 +194,7 @@ export class HostEventLedger {
       revision: params.revision,
       cwd: params.cwd,
       ownerId: params.ownerId,
+      ownerRef: normalizedOwnerRef,
       configDirty: existing?.configDirty ?? false,
       updatedAt: now,
     };
@@ -190,8 +202,8 @@ export class HostEventLedger {
       .prepare(`
         INSERT OR REPLACE INTO sessions (
           session_id, agent_id, conversation_id, main_runtime, cli_session_id,
-          model, reasoning_effort, revision, cwd, owner_id, config_dirty, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          model, reasoning_effort, revision, cwd, owner_id, owner_ref, config_dirty, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         record.sessionId,
@@ -204,6 +216,7 @@ export class HostEventLedger {
         record.revision,
         record.cwd,
         record.ownerId,
+        record.ownerRef,
         record.configDirty ? 1 : 0,
         record.updatedAt,
       );
@@ -235,6 +248,7 @@ export class HostEventLedger {
       revision: String(row.revision ?? ''),
       cwd: String(row.cwd ?? ''),
       ownerId: String(row.owner_id ?? ''),
+      ownerRef: typeof row.owner_ref === 'string' && row.owner_ref.trim() ? row.owner_ref.trim() : null,
       configDirty: Number(row.config_dirty) === 1,
       updatedAt: Number(row.updated_at ?? 0),
     };
@@ -731,10 +745,14 @@ export class HostEventLedger {
     for (const r of rows) {
       const data = JSON.parse(r.payload_json) as Record<string, unknown>;
       if (r.type === 'user/message') {
-        const source = data.source as {channel?:string;kind?:string}|undefined;
+        const source = data.source as { channel?: string; kind?: string; represents?: { name?: string } } | undefined;
         if (source?.channel === 'inbox') continue;
         const text = extractTextFromBlocks(data.content);
-        const role = source?.kind === 'system' ? `system:${source.channel}` : 'user';
+        const role = source?.kind === 'system'
+          ? `system:${source.channel}`
+          : source?.kind === 'represented'
+            ? `user (represented${source.represents?.name ? `=${source.represents.name}` : ''})`
+            : 'user';
         if (text) lines.push(`[${role}] ${text.slice(0, 400)}`);
       } else if (r.type === 'assistant/message') {
         const msg = data.message as { content?: unknown } | undefined;

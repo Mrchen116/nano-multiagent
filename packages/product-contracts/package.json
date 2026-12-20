@@ -175,6 +175,10 @@
     "./default-emojis": {
       "types": "./lib/default-emojis.d.ts",
       "default": "./lib/default-emojis.js"
+    },
+    "./pa-representation": {
+      "types": "./lib/pa-representation.d.ts",
+      "default": "./lib/pa-representation.js"
     }
   },
   "scripts": {

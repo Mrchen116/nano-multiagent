@@ -1,6 +1,7 @@
 import {revokedTasks} from './task-context.js';
 import {ownTaskNotice,taskSignal} from './system-notice.js';
 import { executionFailureCategory } from '@nano/product-contracts';
+import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import {computerOwnerText} from './computer-source.js';
 import { randomUUID } from 'node:crypto';
 import type { RuntimeInput } from '@nano/product-contracts/runtime-rpc';
@@ -487,17 +488,30 @@ export class SingleThread {
         ? input.metadata.credential_resume as import('@nano/product-contracts/runtime-rpc').CredentialResumeContext
         : undefined;
       const taskSignals=(members.length ? members : [input]).flatMap(taskSignal);
+      const rawRepresented = !config.personal
+        ? representedPrincipal({ type: input.message.sender_type, represents: input.message.sender?.represents })
+        : undefined;
+      const projectedRepresents = rawRepresented
+        ? { id: store.toolReferences.userRef(binding.agentId, rawRepresented.id), name: rawRepresented.name }
+        : undefined;
+      const projectedSender = {
+        id: input.message.sender_user_id,
+        kind: input.message.sender_type,
+        ...input.message.sender,
+        ...(projectedRepresents ? { represents: projectedRepresents } : {}),
+      };
       const source: SubmitInput['source'] = input.message.sender_type==='system' && input.message.system_notice?.kind==='task_graph'
         ? {kind:'system', channel:'task-notice', actorId:binding.agentId, messageId:input.message.id}
         : deadline
         ? {kind:'system', channel:'chat-background', actorId:binding.agentId, messageId:inputId}
-        : {kind:input.message.sender_type === 'user' ? 'human' : 'system', actorId:input.message.sender_user_id,
+        : {kind:input.message.sender_type === 'user' ? 'human' : rawRepresented ? 'represented' : 'system', actorId:input.message.sender_user_id,
           ...((input.metadata.channel === 'feishu' || input.metadata.channel === 'wechat') && input.metadata.owner_user_id === binding.ownerId ? {roleAccountId:binding.ownerId} : {}),
-          channel:typeof input.metadata.channel === 'string' ? input.metadata.channel : 'web_relay', messageId:input.message.id, sender:{id:input.message.sender_user_id,kind:input.message.sender_type,...input.message.sender},
+          channel:typeof input.metadata.channel === 'string' ? input.metadata.channel : 'web_relay', messageId:input.message.id, sender:projectedSender,
+          ...(projectedRepresents && rawRepresented ? {represents:projectedRepresents, representedAccountId:rawRepresented.id} : {}),
           ...(input.message.pa_agent_id ? {pa_agent_id:input.message.pa_agent_id} : {}), contextEnvelope,
           ...(credentialResume ? {credentialResume} : {}),
           ...(computerRequest ? {computerOwnerRequest:store.toolReferences.messageRef(binding.agentId,input.message.id)} : {}),
-          ...(input.message.sender_type === 'user' && (computerRequest || chatBatch || input.metadata.thread_root_message_id)
+          ...((input.message.sender_type === 'user' || rawRepresented) && (computerRequest || chatBatch || input.metadata.thread_root_message_id)
             ? { directHumanText: input.message.content || (input.message.sticker ? formatStickerForAgent(input.message.sticker) : '') }
             : {})};
       await runtime.request('session.submit', {sessionId:binding.sessionId, inputId,

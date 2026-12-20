@@ -34,7 +34,15 @@ import {
   type HostComputerExecutor,
   type HostScheduleBridge,
 } from '../mcp/host-gateway.js';
-import type { ActiveTurnContext, HostApprovalDecision, HostApprovalRequest, TurnInputSource } from '../mcp/security-gate.js';
+import {
+  mergeTurnRoutes,
+  resolveTurnRoute,
+  type ActiveTurnContext,
+  type HostApprovalDecision,
+  type HostApprovalRequest,
+  type TurnApprovalRoute,
+  type TurnInputSource,
+} from '../mcp/security-gate.js';
 import { CliCatalogInspector, cliMainToolsForConfig } from './catalog-inspector.js';
 import { buildCliMainSystemPrompt } from './prompt-builder.js';
 import { LocalCliWorkers } from './cli-workers.js';
@@ -132,6 +140,7 @@ interface LiveSessionSlot {
     projectedContent: Array<Record<string, unknown>>;
     rawContent: unknown[];
     inputSource: TurnInputSource;
+    route: TurnApprovalRoute;
     interactive: boolean;
     isExternalEvent: boolean;
     ownerRequestId?: string;
@@ -150,8 +159,20 @@ function unsupportedForCliError(feature: string, runtime: string): Error {
   });
 }
 
-function classifyInputSource(source: Record<string, unknown> | undefined): {
+/**
+ * Classify a runtime input `source` into its turn source label, three-state security route,
+ * external-event taint flag, and optional direct/represented principal message reference.
+ *
+ * Non-PA sessions map verified `source.kind === 'represented'` inputs to `route: 'return_to_agent'`
+ * (neither unattended nor human-card interactive), whereas PA sessions never elevate `represented`
+ * inputs into interactive or represented authority.
+ */
+export function classifyInputSource(
+  source: Record<string, unknown> | undefined,
+  isPersonal = false,
+): {
   inputSource: TurnInputSource;
+  route: TurnApprovalRoute;
   interactive: boolean;
   isExternalEvent: boolean;
   ownerRequestId?: string;
@@ -161,34 +182,58 @@ function classifyInputSource(source: Record<string, unknown> | undefined): {
   const messageId = typeof source?.messageId === 'string' ? source.messageId : undefined;
 
   if (source?.credentialResume) {
-    return { inputSource: 'credential_resume', interactive: true, isExternalEvent: false, ownerRequestId: messageId };
+    return {
+      inputSource: 'credential_resume',
+      route: 'interactive',
+      interactive: true,
+      isExternalEvent: false,
+      ownerRequestId: messageId,
+    };
   }
   if (channel === 'event' || channel === 'external_event' || channel.startsWith('event:')) {
-    return { inputSource: 'external_event', interactive: false, isExternalEvent: true };
+    return { inputSource: 'external_event', route: 'unattended', interactive: false, isExternalEvent: true };
   }
   if (kind === 'system' && channel === 'runtime-recovery') {
-    return { inputSource: 'runtime-recovery', interactive: false, isExternalEvent: false };
+    return { inputSource: 'runtime-recovery', route: 'unattended', interactive: false, isExternalEvent: false };
   }
   if (channel === 'inbox') {
-    // Global/PA human chat wakes arrive via channel='inbox'; verified owner message IDs are harvested on inbox(action="read").
-    return { inputSource: 'user', interactive: true, isExternalEvent: false };
+    // Global/PA chat wakes arrive via channel='inbox'; verified owner/principal message IDs are harvested on inbox(action="read").
+    return { inputSource: 'user', route: 'interactive', interactive: true, isExternalEvent: false };
   }
   if (channel === 'schedule' || channel === 'cron') {
-    return { inputSource: 'schedule', interactive: false, isExternalEvent: false };
+    return { inputSource: 'schedule', route: 'unattended', interactive: false, isExternalEvent: false };
   }
   if (channel === 'heartbeat') {
-    return { inputSource: 'heartbeat', interactive: false, isExternalEvent: false };
+    return { inputSource: 'heartbeat', route: 'unattended', interactive: false, isExternalEvent: false };
   }
   if (channel.startsWith('proactive')) {
-    return { inputSource: 'proactive', interactive: false, isExternalEvent: false };
+    return { inputSource: 'proactive', route: 'unattended', interactive: false, isExternalEvent: false };
   }
   if (channel === 'worker' || source?.background_returns) {
-    return { inputSource: 'worker_callback', interactive: false, isExternalEvent: false };
+    return { inputSource: 'worker_callback', route: 'unattended', interactive: false, isExternalEvent: false };
   }
   if (kind === 'human') {
-    return { inputSource: 'user', interactive: true, isExternalEvent: false, ownerRequestId: messageId };
+    if (isPersonal && source?.pa_agent_id) {
+      return { inputSource: 'schedule', route: 'unattended', interactive: false, isExternalEvent: false };
+    }
+    return {
+      inputSource: 'user',
+      route: 'interactive',
+      interactive: true,
+      isExternalEvent: false,
+      ownerRequestId: source?.pa_agent_id ? undefined : messageId,
+    };
   }
-  return { inputSource: 'schedule', interactive: false, isExternalEvent: false };
+  if (kind === 'represented' && !isPersonal && !source?.pa_agent_id) {
+    return {
+      inputSource: 'user',
+      route: 'return_to_agent',
+      interactive: false,
+      isExternalEvent: false,
+      ownerRequestId: messageId,
+    };
+  }
+  return { inputSource: 'schedule', route: 'unattended', interactive: false, isExternalEvent: false };
 }
 
 /**
@@ -1248,6 +1293,9 @@ export class CliMainRuntime {
     const agentId = String(params.agentId);
     const cwd = String(params.cwd);
     const ownerId = String(params.ownerId);
+    const ownerRef = typeof params.ownerRef === 'string' && params.ownerRef.trim()
+      ? params.ownerRef.trim()
+      : undefined;
     const revision = String(params.revision);
     const cfg = this.agents.get(agentId);
     if (!cfg) throw new Error(`Unknown CLI Agent: ${agentId}`);
@@ -1268,6 +1316,7 @@ export class CliMainRuntime {
       revision,
       cwd,
       ownerId,
+      ...(ownerRef !== undefined ? { ownerRef } : {}),
     });
 
     if (!this.sessions.has(sessionId)) {
@@ -1339,7 +1388,8 @@ export class CliMainRuntime {
     ]);
     mediaStaging.cleanup(protectedPaths, this.nowMs());
 
-    const srcInfo = classifyInputSource(source);
+    const isPersonal = Boolean(this.agents.get(slot.agentId)?.personal);
+    const srcInfo = classifyInputSource(source, isPersonal);
     const projectedContent = content.map(c => (c.type === 'text' ? { type: 'text', text: c.text } : { type: c.type }));
     const textBody = textParts.join('\n').trim() || (stagedMedia.length ? '[Image attachment]' : '');
 
@@ -1349,12 +1399,18 @@ export class CliMainRuntime {
     const runtime = this.runtimeOf(slot.agentId);
     if (slot.state === 'running') {
       if (runtime === 'codex' && mode === 'steer' && slot.driver && !slot.driver.ended) {
-        if (slot.activeTurn && srcInfo.inputSource !== 'user') slot.activeTurn.hasBackgroundInput = true;
-        if (srcInfo.isExternalEvent && slot.activeTurn) {
-          slot.activeTurn.isExternalEvent = true;
-        }
-        if (srcInfo.ownerRequestId && slot.activeTurn) {
-          (slot.activeTurn.ownerRequestRefs as Set<string>).add(srcInfo.ownerRequestId);
+        if (slot.activeTurn) {
+          if (srcInfo.inputSource !== 'user') slot.activeTurn.hasBackgroundInput = true;
+          if (srcInfo.isExternalEvent) slot.activeTurn.isExternalEvent = true;
+          const nextRoute = mergeTurnRoutes(resolveTurnRoute(slot.activeTurn), srcInfo.route);
+          slot.activeTurn.route = nextRoute;
+          slot.activeTurn.interactive = nextRoute === 'interactive';
+          if (srcInfo.route === 'interactive' && srcInfo.ownerRequestId) {
+            slot.activeTurn.hasDirectOwnerRequest = true;
+          }
+          if (srcInfo.ownerRequestId) {
+            (slot.activeTurn.ownerRequestRefs as Set<string>).add(srcInfo.ownerRequestId);
+          }
         }
         const turnNumber = slot.activeTurnNumber;
         const ev = ledger.appendEvent(
@@ -1400,6 +1456,7 @@ export class CliMainRuntime {
         projectedContent,
         rawContent: content,
         inputSource: srcInfo.inputSource,
+        route: srcInfo.route,
         interactive: srcInfo.interactive,
         isExternalEvent: srcInfo.isExternalEvent,
         ownerRequestId: srcInfo.ownerRequestId,
@@ -1427,6 +1484,7 @@ export class CliMainRuntime {
       turnNumber,
       text: textBody,
       inputSource: srcInfo.inputSource,
+      route: srcInfo.route,
       interactive: srcInfo.interactive,
       isExternalEvent: srcInfo.isExternalEvent,
       ownerRequestId: srcInfo.ownerRequestId,
@@ -1460,9 +1518,12 @@ export class CliMainRuntime {
       turnNumber: number;
       text: string;
       inputSource: TurnInputSource;
+      route: TurnApprovalRoute;
       interactive: boolean;
       isExternalEvent: boolean;
       ownerRequestId?: string;
+      ownerRequestIds?: readonly string[];
+      hasDirectOwnerRequest?: boolean;
       stagedMedia: StagedInboxMedia[];
       hasBackgroundInput?: boolean;
       initialMessages?: ReadonlyArray<{
@@ -1481,6 +1542,9 @@ export class CliMainRuntime {
 
     const ownerRefs = new Set<string>();
     if (turnInput.ownerRequestId) ownerRefs.add(turnInput.ownerRequestId);
+    for (const reqId of turnInput.ownerRequestIds ?? []) {
+      if (reqId) ownerRefs.add(reqId);
+    }
 
     const turnId = `turn_${turnInput.turnNumber}_${randomUUID().slice(0, 8)}`;
     slot.state = 'running';
@@ -1496,9 +1560,10 @@ export class CliMainRuntime {
       sessionId: slot.sessionId,
       conversationId: slot.conversationId,
       inputSource: turnInput.inputSource,
-      interactive: turnInput.interactive,
+      route: turnInput.route,
+      interactive: turnInput.route === 'interactive',
       isExternalEvent: turnInput.isExternalEvent,
-      hasDirectOwnerRequest: turnInput.interactive && Boolean(turnInput.ownerRequestId),
+      hasDirectOwnerRequest: turnInput.hasDirectOwnerRequest ?? (turnInput.route === 'interactive' && Boolean(turnInput.ownerRequestId)),
       unattendedFallback: cfg.approval?.unattendedFallback ?? 'deny',
       ownerRequestRefs: ownerRefs,
     };
@@ -1802,20 +1867,29 @@ export class CliMainRuntime {
     if (!slot.queuedInputs.length) return;
     const batch = slot.queuedInputs.splice(0, slot.queuedInputs.length);
     const mergedText = batch.map(item => item.text).filter(Boolean).join('\n\n');
-    const anyInteractive = batch.some(item => item.interactive);
+    const mergedRoute = batch.reduce<TurnApprovalRoute>(
+      (acc, item) => mergeTurnRoutes(acc, item.route),
+      'unattended',
+    );
+    const anyInteractive = mergedRoute === 'interactive';
     const anyExternalEvent = batch.some(item => item.isExternalEvent);
-    const firstOwnerReq = batch.find(item => item.ownerRequestId)?.ownerRequestId;
+    const allOwnerReqs = batch.map(item => item.ownerRequestId).filter((id): id is string => Boolean(id));
+    const firstOwnerReq = allOwnerReqs[0];
+    const hasDirectOwnerRequest = batch.some(item => item.route === 'interactive' && Boolean(item.ownerRequestId));
     const allMedia = batch.flatMap(item => item.stagedMedia);
     slot.activeTurnNumber += 1;
     this.startTurnExecution(slot, {
       inputId: batch[0]!.inputId,
       turnNumber: slot.activeTurnNumber,
       text: mergedText,
-      inputSource: batch[0]!.inputSource,
+      inputSource: batch.find(item => item.inputSource === 'user')?.inputSource ?? batch[0]!.inputSource,
       hasBackgroundInput: batch.some(item => item.inputSource !== 'user'),
+      route: mergedRoute,
       interactive: anyInteractive,
       isExternalEvent: anyExternalEvent,
       ownerRequestId: firstOwnerReq,
+      ownerRequestIds: allOwnerReqs,
+      hasDirectOwnerRequest,
       stagedMedia: allMedia,
       initialMessages: batch.map(item => ({
         inputId: item.inputId,
@@ -1875,7 +1949,7 @@ export class CliMainRuntime {
               : `Delegated worker "${label}" (${workerId}) finished with state=${state}. Review its output in <nano-runtime-context> and act or report to the owner as needed.`;
             const content = [{ type: 'text', text: summary }];
             slot.queuedInputs.push({
-              inputId, text: summary, inputSource: 'worker_callback', interactive: false, isExternalEvent: false,
+              inputId, text: summary, inputSource: 'worker_callback', route: 'unattended', interactive: false, isExternalEvent: false,
               source: { kind: 'system', actorId: slot.agentId, channel: 'worker', messageId: inputId },
               projectedContent: content, rawContent: content, stagedMedia: [],
             });
@@ -1954,8 +2028,23 @@ export class CliMainRuntime {
                 return { status: runner.busy(slot.agentId) ? 'busy' : 'ready', agent_id: slot.agentId,
                   automatic: this.agents.get(slot.agentId)?.features?.dreaming !== false };
               }
-              if (!requestRef || !slot.activeTurn || slot.activeTurn.isExternalEvent) {
-                throw new Error('memory_maintenance run requires a current human request.');
+              if (
+                !requestRef
+                || !slot.activeTurn
+                || slot.activeTurn.isExternalEvent
+                || resolveTurnRoute(slot.activeTurn) === 'unattended'
+              ) {
+                throw new Error('memory_maintenance run requires a current human or represented request.');
+              }
+              if (cfg.mode === 'global' && !slot.activeTurn.ownerRequestRefs.has(requestRef)) {
+                return {
+                  runId: `skip-${randomUUID().slice(0, 8)}`,
+                  agentId: slot.agentId,
+                  status: 'failed',
+                  changedPaths: [],
+                  repairTurnsUsed: 0,
+                  reason: 'invalid_request_ref',
+                };
               }
               return runner.run(slot.agentId, {
                 sessionId: slot.sessionId, turn: slot.activeTurnNumber, requestRef, signal,
@@ -1984,12 +2073,15 @@ export class CliMainRuntime {
       await gateway.close();
       signal.throwIfAborted();
     }
+    const sessionHeader = ledger.getSession(slot.sessionId);
     const promptData = await buildCliMainSystemPrompt({
       config: cfg,
       runtime,
       runtimeDisplayName,
       agentHome,
       enabledTools,
+      ownerRef: sessionHeader?.ownerRef ?? undefined,
+      ownerId: sessionHeader?.ownerId || cfg.personal?.ownerId || undefined,
     });
 
     const launchDriver = async (cliSessionId?: string) =>
@@ -2206,7 +2298,15 @@ export class CliMainRuntime {
         report: true,
       };
     }
-    if (!turn?.interactive) {
+    const route = resolveTurnRoute(turn);
+    if (route === 'return_to_agent') {
+      return {
+        allow: false,
+        reason: `Escalated CLI permission for "${toolName}" requires direct confirmation from the represented user in person.`,
+        report: true,
+      };
+    }
+    if (route !== 'interactive') {
       const allow = turn?.unattendedFallback === 'allow';
       return {
         allow,

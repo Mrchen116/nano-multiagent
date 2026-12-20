@@ -23,7 +23,7 @@ import { contextTools } from '../agent-context.js';
 import { normalizeMessageArguments, normalizeThreadReplyArguments } from '../message-arguments.js';
 import type { CliWorkerOptions } from '../local-workers/drivers.js';
 import type { WorkerRecord } from '../local-workers/manager.js';
-import { isHumanSource, isRestartContinuation } from '../input-source.js';
+import { isHumanSource, isRepresentedSource, isRestartContinuation } from '../input-source.js';
 import { globalWorkRole, isOrdinaryChild } from '../child-role.js';
 import type {} from '../computer/host.js';
 
@@ -64,6 +64,7 @@ export interface WorkerDispatchContext {
   externalEvent: boolean;
   unattended: boolean;
   interactive: boolean;
+  represented?: boolean;
   humanEvidence?: ReturnType<typeof retainInstructions>;
   ask: WorkerAskFn;
 }
@@ -82,6 +83,7 @@ export function classifyDispatchTurn(agent: Agent): {
   externalEvent: boolean;
   unattended: boolean;
   interactive: boolean;
+  represented?: boolean;
 } {
   const events = agent.session.snapshotEvents();
   const dispatch = events.findLast(event => event.type === 'turn/start');
@@ -90,6 +92,7 @@ export function classifyDispatchTurn(agent: Agent): {
   const externalEvent = inputs.some(source => source.kind === 'nano-system' && source.channel === 'external_event');
   const unattended = externalEvent || inputs.some(source => isRestartContinuation(source) || source.kind === 'schedule' || source.kind === 'nano-system'
     && ['heartbeat', 'proactive_review', 'proactive_nightly'].includes(source.channel));
+  const represented = !unattended && inputs.some(source => isRepresentedSource(source));
   const interactive = !unattended && inputs.some(source => isHumanSource(source) ||
     source.kind === 'nano-system' && ['inbox', 'task-notice'].includes(source.channel));
   return {
@@ -98,6 +101,7 @@ export function classifyDispatchTurn(agent: Agent): {
     externalEvent,
     unattended,
     interactive,
+    ...(represented ? { represented: true } : {}),
   };
 }
 
@@ -121,7 +125,7 @@ export class NanoApproval extends Service {
   private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
   private readonly circuitStates = new Map<string, TurnCircuitState>();
   private readonly agentTurnKeys = new Map<string, string>();
-  readonly sources = new ApprovalSources();
+  readonly sources: ApprovalSources;
   constructor(ctx: Context, options: NanoApprovalOptions) {
     super(ctx, 'nanoApproval');
     if (typeof options === 'function') {
@@ -130,6 +134,7 @@ export class NanoApproval extends Service {
       this.configOf = options.configOf;
       this.readRole = options.readRole;
     }
+    this.sources = new ApprovalSources(agent => Boolean(this.configOf(agent)?.personal));
     this.audit = ctx.storageDomain.open(approvalDomain);
     ctx.effect(() => async () => { await (await this.audit).close(); });
     ctx.permissionPresets.registerAuto(() => {});
@@ -190,13 +195,15 @@ export class NanoApproval extends Service {
     const inputs = events.filter(event => event.seq > start && event.type === 'user/message').map(event => event.data as UserMessage);
     if (inputs.some(input => isRestartContinuation(input.source) || input.source?.kind === 'schedule' || input.source?.kind === 'nano-system' && ['heartbeat', 'proactive_review', 'proactive_nightly', 'external_event'].includes(String(input.source.channel)))) return 'unattended';
     if (config.mode === 'global') return 'return_to_agent';
-    return inputs.some(input =>
+    if (inputs.some(input =>
       isHumanSource(input.source)
       || input.source?.kind === 'nano-system' && input.source.channel === 'task-notice'
       || (input.source?.kind === 'nano-system'
         && String(input.source.channel) === 'credential-handoff'
         && (input.source as { credentialResume?: { status?: string } }).credentialResume?.status === 'authorized')
-    ) ? 'interactive' : 'unattended';
+    )) return 'interactive';
+    if (!config.personal && inputs.some(input => isRepresentedSource(input.source))) return 'return_to_agent';
+    return 'unattended';
   }
   private async record(exec: ReviewAction, source: string, decision: string, reason: string, config: ApprovalConfiguration, details: Partial<Pick<ApprovalAudit, 'reviewer' | 'elapsedMs' | 'usage' | 'metadata'>> = {}, superseded?: number) {
     let reached = { consecutive: 0, total: 0 };
@@ -536,6 +543,7 @@ export class NanoApproval extends Service {
       externalEvent: classified.externalEvent,
       unattended: classified.unattended,
       interactive: classified.interactive,
+      ...(classified.represented ? { represented: true } : {}),
       humanEvidence: classified.dispatchSeq !== undefined ? retainInstructions(agent, [], owner, classified.dispatchSeq) : undefined,
       ask,
     };
@@ -587,9 +595,9 @@ export class NanoApproval extends Service {
           if (humanResult.allow) this.recordCircuitAllow(workerScopeKey);
           return humanResult;
         }
-        const allow = !dispatchCtx.externalEvent && policy.unattendedFallback === 'allow';
-        await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
-        return {allow, reason: dispatchCtx.externalEvent ? 'External event turn fail-closed: denied.' : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
+        const allow = !dispatchCtx.externalEvent && !dispatchCtx.represented && policy.unattendedFallback === 'allow';
+        await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : dispatchCtx.represented ? 'return_to_agent' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
+        return {allow, reason: dispatchCtx.externalEvent ? 'External event turn fail-closed: denied.' : dispatchCtx.represented ? (decision.reason ?? 'Requires direct confirmation from the represented user.') : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`, report:true};
       }
       return {allow:decision.kind === 'allow', reason:decision.kind === 'deny' ? decision.reason ?? 'Worker action denied.' : decision.kind,
         report:!dispatchCtx.interactive};
@@ -672,13 +680,15 @@ export class NanoApproval extends Service {
         if (humanResult.allow) this.recordCircuitAllow(workerScopeKey);
         return humanResult;
       }
-      const allow = !dispatchCtx.externalEvent && policy.unattendedFallback === 'allow';
-      await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
+      const allow = !dispatchCtx.externalEvent && !dispatchCtx.represented && policy.unattendedFallback === 'allow';
+      await this.record(exec, dispatchCtx.externalEvent ? 'external_event' : dispatchCtx.represented ? 'return_to_agent' : 'unattended', allow ? 'allow' : 'deny', decision.reason ?? '', policy);
       return {
         allow,
         reason: dispatchCtx.externalEvent
           ? 'External event turn fail-closed: denied.'
-          : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`,
+          : dispatchCtx.represented
+            ? (decision.reason ?? 'Requires direct confirmation from the represented user.')
+            : `Unattended fallback: ${allow ? 'allowed once' : 'denied'}.`,
       };
     }
     return {
