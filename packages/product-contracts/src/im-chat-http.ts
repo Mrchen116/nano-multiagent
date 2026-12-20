@@ -286,7 +286,7 @@ export const chatHttp = {
   listConversations:endpoint(conversations,'GET',z.object({items:z.array(conversation)}),none,z.object({scope:z.enum(['joined','public']).optional()})),
   getConversation:endpoint(details,'GET',conversation,none,none),
   createConversation:endpoint(conversations,'POST',conversation,z.object({
-    title:string,type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),
+    title:string.optional(),type:z.enum(['direct','group']),participants:z.array(actor),visibility:visibility.optional(),confirm_project_context_share:bool.optional(),
   }),none),
   updateConversation:endpoint(details,'PATCH',conversation,z.object({visibility:visibility.optional(),title:string.optional(),is_pinned:bool.optional(),is_muted:bool.optional()}),none),
   deleteConversation:endpoint(details,'DELETE',none,none,none),

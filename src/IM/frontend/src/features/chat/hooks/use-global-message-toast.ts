@@ -7,6 +7,7 @@ import { useLocation } from "react-router-dom";
 import type { Conversation } from "../chat-types";
 import { compareConversationsPinnedFirst } from "../chat-list-cache";
 import { patchPendingChatReads, scheduleChatList } from "../chat-event-refresh";
+import { invalidateMessagePreviews } from "../message-preview-cache";
 import { getConversation, listConversations } from "../chat-api";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { i18n } from "../../../i18n";
@@ -339,6 +340,10 @@ export function useGlobalMessageToast(_input?: { maxConversations?: number }) {
           patchPendingChatReads<Conversation>(queryClient, detailFilter, patchDetail);
           queryClient.setQueriesData<Conversation>(detailFilter, (previous) => previous && patchDetail(previous));
           void queryClient.invalidateQueries({ queryKey: ["work-conversation-names"] }).catch(() => undefined);
+          invalidateMessagePreviews(queryClient, { conversationId: cid });
+          void queryClient.invalidateQueries({ queryKey: ["task-graphs"] }).catch(() => undefined);
+          void queryClient.invalidateQueries({ queryKey: ["task-write-conversations"] }).catch(() => undefined);
+          void queryClient.invalidateQueries({ queryKey: ["task-conversation", cid] }).catch(() => undefined);
           return;
         }
 

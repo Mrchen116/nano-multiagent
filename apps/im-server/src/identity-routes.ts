@@ -18,6 +18,7 @@ import { publicAuthCapabilities } from './auth-config.js';
 import type { ImContext } from "./context.js";
 import { body, params, query, rateLimitSource as source } from "./context.js";
 import { broadcastUserProfileUpdated } from "./human-avatar-projection.js";
+import { captureDynamicGroupTitles } from "./conversation-name.js";
 import {
   IdentityError,
   bearer,
@@ -923,6 +924,8 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       const signature = payload.signature === undefined ? user.signature : payload.signature || null;
       const publishContacts = signature !== user.signature
         ? captureContactChanges(ctx, {memberId:user.id}) : undefined;
+      const publishDynamicTitles = displayName !== user.display_name
+        ? captureDynamicGroupTitles(ctx, { userId: user.id }) : undefined;
       identity.run(
         `UPDATE users SET display_name=?,default_entry_node_id=CASE WHEN ? THEN default_entry_node_id ELSE ? END,
           locale=?,signature=? WHERE id=?`,
@@ -930,7 +933,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       );
       publishContacts?.();
       const updated = identity.user(user.id)!;
-      if (displayName !== user.display_name) broadcastUserProfileUpdated(ctx, updated);
+      if (displayName !== user.display_name) {
+        broadcastUserProfileUpdated(ctx, updated);
+        publishDynamicTitles?.();
+      }
       return formatAccountProfile(updated);
     },
   });

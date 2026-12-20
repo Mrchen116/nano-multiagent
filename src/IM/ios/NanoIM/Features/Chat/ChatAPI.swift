@@ -13,10 +13,10 @@ extension IMClient {
         let query = IMQuery.chatListMessages(limit: String(limit), view: "summary")
         return try await get("/im/v1/conversations/\(id.pathComponent)/messages", query: query)
     }
-    func createConversation(title: String, type: String, participants: [ActorRef], userID: String, visibility: String? = nil, confirmProjectContextShare: Bool = false) async throws -> Conversation {
+    func createConversation(title: String?, type: String, participants: [ActorRef], userID: String, visibility: String? = nil, confirmProjectContextShare: Bool = false) async throws -> Conversation {
         struct Body: Encodable, Sendable, IMHTTPBody {
             static let imRequests: Set<IMNativeOperation> = [.chatCreateConversation]
-            let title: String; let type: String; let participants: [ActorRef]; let visibility: String?; let confirm_project_context_share: Bool?
+            let title: String?; let type: String; let participants: [ActorRef]; let visibility: String?; let confirm_project_context_share: Bool?
         }
         return try await send("/im/v1/conversations", body: Body(title: title, type: type,
             participants: [ActorRef(type: "user", id: userID)] + participants.filter { !($0.type == "user" && $0.id == userID) }, visibility: visibility, confirm_project_context_share: confirmProjectContextShare ? true : nil))

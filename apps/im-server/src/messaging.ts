@@ -26,7 +26,7 @@ import {
   storedProviderFacts,
 } from './collaboration.js';
 import { matchesExternalChannel } from './channels.js';
-import { conversationName } from './conversation-name.js';
+import { captureDynamicGroupTitles, conversationName } from './conversation-name.js';
 import { sortedJsonAscii } from '@nano/product-contracts/serialization';
 import {
   MAX_ANNOTATION_COMMENT_LENGTH,
@@ -280,9 +280,9 @@ export class Messaging {
   members(id: string): Row[] {
     return all(
       this.db,
-      `SELECT u.*,ap.is_stale,d.state='deleted' AS is_deleted FROM conversation_participants cp JOIN users u ON u.id=cp.user_id LEFT JOIN agent_profiles ap ON u.username GLOB 'agent:*' AND ap.agent_id=substr(u.username,7) LEFT JOIN agent_deletions d ON d.agent_id=ap.agent_id WHERE cp.conversation_id=? ORDER BY cp.rowid`,
+      `SELECT u.*,COALESCE(NULLIF(u.display_name,''),ap.display_name,u.display_name) AS resolved_display_name,ap.is_stale,d.state='deleted' AS is_deleted FROM conversation_participants cp JOIN users u ON u.id=cp.user_id LEFT JOIN agent_profiles ap ON u.username GLOB 'agent:*' AND ap.agent_id=substr(u.username,7) LEFT JOIN agent_deletions d ON d.agent_id=ap.agent_id WHERE cp.conversation_id=? ORDER BY cp.rowid`,
       id,
-    );
+    ).map(({ resolved_display_name, ...row }) => ({ ...row, display_name: resolved_display_name }));
   }
   mentionedUsers(conversationId:string,content:string):Row[] {
     const targets = new Set([...content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)].map(match => match[1]));
@@ -370,7 +370,7 @@ export class Messaging {
     const members = new Map<string, Row[]>();
     // The policy uses the Agent profile owner, which can differ from the backing user's owner.
     for (const row of all(this.db, `SELECT cp.conversation_id, cp.is_pinned, cp.is_muted, cp.unread_count,
-        u.id,u.username,u.display_name,ap.agent_id,ap.owner_id,ap.space_id,ap.is_stale,ap.collaboration_scope,
+        u.id,u.username,COALESCE(NULLIF(u.display_name,''),ap.display_name,u.display_name) AS display_name,ap.agent_id,ap.owner_id,ap.space_id,ap.is_stale,ap.collaboration_scope,
         ap.avatar_variant,ap.node_id,b.binding_id,d.state='deleted' AS is_deleted
       FROM conversation_participants cp JOIN users u ON u.id=cp.user_id
       LEFT JOIN agent_profiles ap ON u.username GLOB 'agent:*' AND ap.agent_id=substr(u.username,7)
@@ -571,8 +571,11 @@ export class Messaging {
     return result;
   }
   createConversation(p: Row, b: Row, force = false, inheritedSpace?: string): Row {
-    if (!chatHttp.createConversation.body.shape.title.safeParse(b.title).success || !b.title.trim()
+    if (!chatHttp.createConversation.body.shape.title.safeParse(b.title).success
         || !chatHttp.createConversation.body.shape.type.safeParse(b.type).success) fail(422, "title and valid type required");
+    const trimmedTitle = typeof b.title === "string" ? b.title.trim() : "";
+    if (b.type !== "group" && !trimmedTitle) fail(422, "title and valid type required");
+    const titleIsCustom = b.type === "group" && trimmedTitle.length > 0 ? 1 : 0;
     const ids = this.resolveParticipants(
       p,
       b.participants ?? [],
@@ -621,10 +624,10 @@ export class Messaging {
       if (!canActorAccess(this.db, p.id, space)) fail(404, "resource not accessible");
     } else this.ctx.identity.requireSpace(p, space);
     if (ids.some(id => !canActorAccess(this.db, id, space))) fail(404, "participant not found");
-    if (!ids.includes(p.id)) ids.unshift(p.id);
-    if (b.type === "direct" && ids.length !== 2)
+    const orderedIds = [p.id, ...ids.filter(id => id !== p.id)];
+    if (b.type === "direct" && orderedIds.length !== 2)
       fail(400, "direct conversation requires two participants");
-    const pairKey = [...ids].sort().join("|");
+    const pairKey = [...orderedIds].sort().join("|");
     const key = b.type === "direct" && !force ? `${space}|${pairKey}` : null;
     if (key) {
       const existing = one(this.db,"SELECT id FROM conversations WHERE direct_key=?",key);
@@ -637,14 +640,14 @@ export class Messaging {
     transaction(this.db, () => {
       this.db
         .prepare(
-          "INSERT INTO conversations(id,title,type,owner_id,creator_id,direct_key,created_at,space_id,visibility) VALUES(?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO conversations(id,title,title_is_custom,type,owner_id,creator_id,direct_key,created_at,space_id,visibility) VALUES(?,?,?,?,?,?,?,?,?,?)",
         )
-        .run(id, b.title.trim(), b.type, p.owner_id, p.id, key, now(), space, effectiveVisibility);
-      for (const uid of ids)
+        .run(id, trimmedTitle, titleIsCustom, b.type, p.owner_id, p.id, key, now(), space, effectiveVisibility);
+      for (const uid of orderedIds)
         this.db
           .prepare("INSERT INTO conversation_participants(conversation_id,user_id) VALUES(?,?)")
           .run(id, uid);
-      const profiles = ids
+      const profiles = orderedIds
         .map((uid) =>
           one(
             this.db,
@@ -659,7 +662,7 @@ export class Messaging {
           .run(profiles[0]!.agent_id, profiles[0]!.profile_version, id);
     });
     publishContacts?.();
-    this.membership(id, ids);
+    this.membership(id, orderedIds);
     if (b.type === "group" && effectiveVisibility === "private" && hasProjectAgent) {
       broadcastRestoredProjectDirects(this.db, id, this);
     }
@@ -1629,8 +1632,10 @@ export class Messaging {
     const c = conversationAccess(this.db,id,userId);
     if (!c || c.type !== "group" || c.visibility !== "public") fail(404,"conversation_id not found");
     if (c.dissolved_at) fail(409,{code:"conversation_dissolved",message:"This conversation has been dissolved"});
+    const publishDynamicTitles = captureDynamicGroupTitles(this.ctx, { conversationIds: [id] });
     this.db.prepare("INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)").run(id,userId);
     this.membership(id,this.members(id).map(u=>u.id));
+    publishDynamicTitles();
     return this.conversation(id,userId);
   }
   /** Delete Direct history while retaining the new minimal withdrawal originals. */
@@ -2057,6 +2062,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const publishContacts = projects.length && newlyAddedMembers.length
       ? captureContactChanges(ctx, {agentIds: projects.map(m => m.agent_id)}) : undefined;
     const internalAgentsBefore = currentMembers.filter(m => m.agent_id && isOwnerInternalConversation(db, id, m.agent_owner_id));
+    const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
     for (const uid of ids)
       db.prepare(
         "INSERT OR IGNORE INTO conversation_participants(conversation_id,user_id) VALUES(?,?)",
@@ -2074,6 +2080,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
       id,
       s.members(id).map((u) => u.id),
     );
+    publishDynamicTitles();
     if (c.visibility === "private" && newlyAddedMembers.length > 0 && (existingProjectAgents.length > 0 || incomingProjectAgents.length > 0)) {
       broadcastRestoredProjectDirects(db, id, s);
     }
@@ -2088,6 +2095,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const removedUser = one(db, "SELECT username FROM users WHERE id=?", uid);
     const removedAgentId = removedUser?.username?.startsWith("agent:") ? String(removedUser.username).slice(6) : undefined;
     const publishContacts = projectContactChanges(ctx, id);
+    const publishDynamicTitles = captureDynamicGroupTitles(ctx, { conversationIds: [id] });
     const {effects: projectEffects, notices} = changeGroupMembership(db, c, p.id, removedAgentId, () => {
       db.prepare("DELETE FROM conversation_participants WHERE conversation_id=? AND user_id=?").run(id, uid);
       db.prepare("DELETE FROM thread_follows WHERE conversation_id=? AND user_id=?").run(id, uid);
@@ -2100,6 +2108,7 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     s.wakePersonalForConversation(id);
     ctx.gateway?.trajectory?.check();
     s.membership(id, recipients);
+    publishDynamicTitles();
     reply.code(204).send();
   } });
   app.route({ ...chatRoute('markConversationRead'), handler: (req) => {

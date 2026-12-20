@@ -1,4 +1,5 @@
 import {captureContactChanges} from './contact-changes.js';
+import {captureDynamicGroupTitles} from './conversation-name.js';
 import {AgentLifecycles, lifecycle} from './agent-lifecycle.js';
 import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import type {ImContext} from './context.js';
@@ -18,6 +19,7 @@ export function configurationDependencies(ctx: ImContext): ConfigurationDependen
     },
     deliverLifecycle: agent => new AgentLifecycles(ctx).deliver(lifecycle(ctx.db, agent)),
     captureContacts: agent => captureContactChanges(ctx, {agentIds:[agent]}),
+    captureDynamicGroupTitles: agent => captureDynamicGroupTitles(ctx, {agentIds:[agent]}),
     queueTaskNotice: message => ctx.messaging.queueTaskNotice(message),
     publishScopeTransition: (agent, operationId, effects) =>
       publishCollaborationScopeTransitionEffects(ctx, agent, operationId, effects),

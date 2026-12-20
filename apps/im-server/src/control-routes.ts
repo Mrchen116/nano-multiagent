@@ -23,6 +23,7 @@ import {configurationDisplay, readSettingsSnapshot, writeSettingsSnapshot, setti
   settingsSectionDisplay, requireSettingsNodeOnline, type SettingsSection, type SettingsRead} from './agent-settings.js';
 import {profileResponse, fromProfile, optionalText, stringList, normalizeMainRuntimeTransition, convergeAgentProfileFromNode} from './control.js';
 import {captureContactChanges} from './contact-changes.js';
+import {captureDynamicGroupTitles} from './conversation-name.js';
 import {publishCollaborationScopeTransitionEffects} from './collaboration.js';
 import {configurationOperations} from './configuration-assembly.js';
 import {activeConfigOperation, readAgentProfile, type AgentProfileRecord} from './configuration-records.js';
@@ -464,6 +465,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         const live = response?.agent ?? response;
         if (live && (!live.agent_id || live.agent_id === id)) {
           const publishContacts = captureContactChanges(ctx, { agentIds: [id] });
+          const publishDynamicTitles = captureDynamicGroupTitles(ctx, { agentIds: [id] });
           const converged = convergeAgentProfileFromNode(ctx.db, p, live as Record<string, unknown>, {
             queueTaskNotice: message => ctx.messaging?.queueTaskNotice(message),
           });
@@ -478,6 +480,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
                 converged.scopeEffects,
               );
             }
+            publishDynamicTitles();
           }
           const r = profileResponse(p, false);
           return {...r,...signatureView(ctx.db,p)};
