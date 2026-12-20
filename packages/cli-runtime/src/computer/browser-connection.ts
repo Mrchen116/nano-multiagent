@@ -114,7 +114,7 @@ export async function dailyPrerequisites(profile: string) {
             '-Command',
             '(Get-Process chrome -ErrorAction Stop | Where-Object { $_.Path -eq $env:NANO_CHROME_EXE } | Select-Object -First 1 -ExpandProperty ProductVersion)',
           ],
-          { env: { ...process.env, NANO_CHROME_EXE: exe } },
+          { env: { ...process.env, NANO_CHROME_EXE: exe }, windowsHide: true },
         )
       ).stdout.trim();
       if (!version) throw new Error();
