@@ -50,6 +50,7 @@ export const desktopShellReady = '__CREWDEN_SHELL_READY__';
 export const desktopWindowEvents = {
   navigate:'crewden:navigate', updater:'crewden:updater-changed', autostart:'crewden:login-autostart-changed',
   context:'crewden:host-context-updated', reload:'crewden:before-hot-reload',
+  openNetworkProxy:'crewden:open-network-proxy',
 } as const;
 export const desktopNavigation = text;
 export const htmlFrameMeasure = 'iui-html-view-measure';

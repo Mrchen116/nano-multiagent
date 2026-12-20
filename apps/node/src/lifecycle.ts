@@ -25,7 +25,7 @@ import { windowsHost } from "./windows-platform.js";
 import { renameWithRetry, syncDirectoryIfSupported, syncFileIfPermitted } from "./platform-io.js";
 import { loadNodeRelease } from "./release.js";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
-import { redactUrlCredentials } from "@nano/product-contracts/desktop-local";
+import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
 import type { NodeRelease } from "@nano/product-contracts";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
@@ -50,6 +50,7 @@ export interface GatewayState {
   entry?: string;
   node_exec?: string;
   desktop_managed?: boolean;
+  desktop_proxy_generation?: string;
   release?: NodeRelease;
 }
 // Cold startup after Windows logon can take over a minute on an ordinary desktop.
@@ -508,6 +509,9 @@ export async function claimGateway(config: string) {
     entry,
     node_exec: process.execPath,
     desktop_managed: process.env.CREWDEN_DESKTOP_MANAGED === "1",
+    ...(process.env.CREWDEN_DESKTOP_PROXY_GENERATION
+      ? { desktop_proxy_generation: process.env.CREWDEN_DESKTOP_PROXY_GENERATION }
+      : {}),
     release: await loadNodeRelease(),
   };
   checkDesktopStart();
@@ -539,6 +543,9 @@ export async function claimGateway(config: string) {
     },
   };
 }
+const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
+const MINIMAL_LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,[::1]";
+
 /** Apply configured environment and refresh clients created before config loading.
  *
  * Args:
@@ -547,6 +554,10 @@ export async function claimGateway(config: string) {
 export function applyGatewayEnvironment(config: NodeConfigurationFile) {
   const environment = config.gateway?.environment ?? {};
   const ambientPath = process.env.PATH;
+  const desktopBrokerUrl =
+    process.env.CREWDEN_DESKTOP_MANAGED === "1"
+      ? process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL?.trim() || undefined
+      : undefined;
   for (const [key, value] of Object.entries(environment)) {
     if (
       !key ||
@@ -558,8 +569,21 @@ export function applyGatewayEnvironment(config: NodeConfigurationFile) {
       throw new Error(
         "gateway.environment requires valid string environment values",
       );
+    // Desktop host owns proxy routing via its local dynamic broker; ignore legacy proxy keys on disk.
+    if (desktopBrokerUrl && PROXY_MANAGED_KEY_SET.has(key)) continue;
     // bootstrap owns this hidden path. The running service installs it after capturing the user's value.
     if (key !== "NANO_OWNER_CONFIG_ROOT") process.env[key] = value;
+  }
+  if (desktopBrokerUrl) {
+    process.env.NODE_USE_ENV_PROXY = "1";
+    process.env.HTTP_PROXY = desktopBrokerUrl;
+    process.env.http_proxy = desktopBrokerUrl;
+    process.env.HTTPS_PROXY = desktopBrokerUrl;
+    process.env.https_proxy = desktopBrokerUrl;
+    process.env.ALL_PROXY = desktopBrokerUrl;
+    process.env.all_proxy = desktopBrokerUrl;
+    process.env.NO_PROXY = MINIMAL_LOOPBACK_NO_PROXY;
+    process.env.no_proxy = MINIMAL_LOOPBACK_NO_PROXY;
   }
   if (process.platform !== "win32") {
     // Keep configured PATH highest priority while ensuring launchd/systemd Gateways still see standard & user CLI dirs.
@@ -733,8 +757,19 @@ export async function manageGateway(
     if (action === "stop") return { text: "STOPPED", success: true };
     const existing = await ownedState(path);
     if (existing) {
-      if (action === "ensure-started") return { text: `Gateway running (pid=${existing.pid})`, success: true, state: existing };
-      throw new Error("Gateway is already running");
+      const expectedGen =
+        process.env.CREWDEN_DESKTOP_MANAGED === "1"
+          ? process.env.CREWDEN_DESKTOP_PROXY_GENERATION?.trim() || undefined
+          : undefined;
+      if (action === "ensure-started") {
+        if (expectedGen && existing.desktop_proxy_generation !== expectedGen) {
+          await stop();
+        } else {
+          return { text: `Gateway running (pid=${existing.pid})`, success: true, state: existing };
+        }
+      } else {
+        throw new Error("Gateway is already running");
+      }
     }
     const log = join(dirname(path), "gateway.log");
     const logStartSize = await stat(log).then(

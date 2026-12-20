@@ -371,6 +371,58 @@ internal static class DesktopGatewayHost {
         task = Register(service, folder, name, false, WindowsHostCall.WorkerArguments(config: Quote(config), operation: Guid.Parse(operation).ToString(), package: Quote(package)), "Crewden Desktop update coordinator", BackgroundTaskPriority);
         task.Run(null);
     }
+    static readonly string[] DesktopProxyEnvKeys = new[] {
+        "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+        "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+        "NODE_USE_ENV_PROXY", "CREWDEN_DESKTOP_PROXY_BROKER_URL", "CREWDEN_DESKTOP_PROXY_GENERATION"
+    };
+    static bool IsLiveCrewdenDesktopPid(int pid) {
+        if (pid <= 0) return false;
+        try {
+            using (var proc = Process.GetProcessById(pid)) {
+                return !proc.HasExited && proc.ProcessName.Equals("crewden-desktop", StringComparison.OrdinalIgnoreCase);
+            }
+        } catch {
+            return false;
+        }
+    }
+    static void ApplyDesktopProxyBrokerEnv(string desktopHome) {
+        foreach (string key in DesktopProxyEnvKeys) {
+            Environment.SetEnvironmentVariable(key, null);
+        }
+        if (String.IsNullOrEmpty(desktopHome)) return;
+        var desc = Read(desktopHome, "proxy-broker.json");
+        if (desc == null) return;
+        object portObj, tokenObj, genObj, pidObj;
+        if (!desc.TryGetValue("port", out portObj) || !desc.TryGetValue("token", out tokenObj)
+            || !desc.TryGetValue("generation", out genObj) || !desc.TryGetValue("pid", out pidObj))
+            return;
+        int port, pid;
+        try {
+            port = Convert.ToInt32(portObj);
+            pid = Convert.ToInt32(pidObj);
+        } catch {
+            return;
+        }
+        string token = tokenObj as string;
+        string generation = genObj as string;
+        if (port <= 0 || port > 65535 || String.IsNullOrEmpty(token) || String.IsNullOrEmpty(generation))
+            return;
+        if (!IsLiveCrewdenDesktopPid(pid)) return;
+        string brokerUrl = "http://crewden:" + token + "@127.0.0.1:" + port;
+        string noProxy = "localhost,127.0.0.1,::1,[::1]";
+        Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_PROXY_BROKER_URL", brokerUrl);
+        Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_PROXY_GENERATION", generation);
+        Environment.SetEnvironmentVariable("NODE_USE_ENV_PROXY", "1");
+        Environment.SetEnvironmentVariable("HTTP_PROXY", brokerUrl);
+        Environment.SetEnvironmentVariable("http_proxy", brokerUrl);
+        Environment.SetEnvironmentVariable("HTTPS_PROXY", brokerUrl);
+        Environment.SetEnvironmentVariable("https_proxy", brokerUrl);
+        Environment.SetEnvironmentVariable("ALL_PROXY", brokerUrl);
+        Environment.SetEnvironmentVariable("all_proxy", brokerUrl);
+        Environment.SetEnvironmentVariable("NO_PROXY", noProxy);
+        Environment.SetEnvironmentVariable("no_proxy", noProxy);
+    }
     static void ApplyDesktopHostEnv(string package) {
         Environment.SetEnvironmentVariable("CREWDEN_DESKTOP_MANAGED", "1");
         if (String.IsNullOrEmpty(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_HOME"))) {
@@ -381,6 +433,7 @@ internal static class DesktopGatewayHost {
         string data = InstalledDataRoot();
         if (data != null && Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") == null)
             Environment.SetEnvironmentVariable("NANO_INSTALL_ROOT", Path.Combine(data, "nano"));
+        ApplyDesktopProxyBrokerEnv(Environment.GetEnvironmentVariable("CREWDEN_DESKTOP_HOME"));
     }
     static int Worker(string config, string operation, string package) {
         ApplyDesktopHostEnv(package);

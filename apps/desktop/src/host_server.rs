@@ -22,6 +22,7 @@ use crate::local_node::{
     run_local_admin_sync, seed_error_guidance, stop_managed_node_for_storage_key,
     sync_seed_desktop_defaults, ActiveBundlePaths, LocalAdminResult,
 };
+use crate::network_proxy;
 use crate::read_history::{ReadRequest as HistoryRead, Scope as HistoryScope, Store as HistoryStore, WriteRequest as HistoryWrite};
 use crate::notifications::{
     clear_stale_notifications, spawn_notification_daemon, ActiveDaemonSession, DesktopUiBridge, NotificationCenterState,
@@ -158,7 +159,8 @@ pub struct HostSharedState {
     pub solo_update_paused: std::sync::atomic::AtomicBool,
     pub pending_server_switch: Mutex<Option<PendingServerSwitch>>,
     pub deep_link_error: Mutex<Option<String>>,
-    pub http_client: reqwest::Client,
+    pub network_proxy: Arc<crate::network_proxy::ProxyManager>,
+    pub http_client: RwLock<reqwest::Client>,
     lan: lan::LanState,
     downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
@@ -178,6 +180,20 @@ pub struct HostSharedState {
 }
 
 impl HostSharedState {
+    pub fn http_client(&self) -> reqwest::Client {
+        self.http_client.read().unwrap().clone()
+    }
+
+    pub fn rebuild_http_client(&self) {
+        if let Ok(next) = self.network_proxy.build_reqwest_client(
+            reqwest::redirect::Policy::none(),
+            Duration::from_secs(150),
+            None,
+        ) {
+            *self.http_client.write().unwrap() = next;
+        }
+    }
+
     /// Let an accepted rotating-token exchange persist its result within the quit budget.
     pub async fn finish_auth_for_exit(&self, remaining: Duration) -> bool {
         self.finishing_session.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -666,11 +682,20 @@ pub async fn start_host_server_full(
     let boot_nonce = random_hex_token(24);
     let reload_token = random_hex_token(24);
 
-    let http_client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(150))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let network_proxy = crate::network_proxy::ProxyManager::start(
+        paths.clone(),
+        &host_cfg,
+        boot_nonce.clone(),
+        !cfg!(test),
+    )
+    .await?;
+    network_proxy.attach_ui_bridge(ui_bridge.clone());
+
+    let http_client = network_proxy.build_reqwest_client(
+        reqwest::redirect::Policy::none(),
+        Duration::from_secs(150),
+        None,
+    )?;
 
     let notification_center = Arc::new(NotificationCenterState::default());
     let needs_seed_unpack = dev_repo_root.is_none()
@@ -711,7 +736,8 @@ pub async fn start_host_server_full(
         solo_update_paused: std::sync::atomic::AtomicBool::new(false),
         pending_server_switch: Mutex::new(None),
         deep_link_error: Mutex::new(None),
-        http_client: http_client.clone(),
+        network_proxy,
+        http_client: RwLock::new(http_client),
         lan: lan::LanState::load(&paths),
         downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
@@ -836,7 +862,7 @@ fn verify_reload_token(state: &HostSharedState, headers: &HeaderMap) -> Result<(
     Ok(())
 }
 
-fn verify_capability_guard(state: &HostSharedState, headers: &HeaderMap) -> Result<(), Response> {
+pub(crate) fn verify_capability_guard(state: &HostSharedState, headers: &HeaderMap) -> Result<(), Response> {
     let expected_origin = format!("http://127.0.0.1:{}", state.port);
     if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
         if origin != expected_origin {
@@ -908,7 +934,7 @@ async fn authenticate_at(
     }
 
     lan::check(key, im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let res = desktop_http::IM_ME.request(state.im_client(key), im_origin)
+    let res = desktop_http::IM_ME.request(&state.im_client(key), im_origin)
         .bearer_auth(&token)
         .send()
         .await
@@ -1364,6 +1390,8 @@ fn build_context_payload(state: &HostSharedState) -> Value {
     let seed_err = state.seed_error();
     let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
     let solo_state = state.effective_solo_state(&cfg);
+    let (network_proxy_effective, network_proxy_auth_required) =
+        state.network_proxy.context_fields();
     json!({
         "im_origin": cfg.im_origin,
         "context_epoch": cfg.context_epoch,
@@ -1380,6 +1408,8 @@ fn build_context_payload(state: &HostSharedState) -> Value {
         "solo_startup_state": solo_state.as_str(),
         "solo_startup_error": if cfg.is_solo() { solo_state.error() } else { None },
         "last_remote_im_origin": cfg.last_remote_im_origin,
+        "network_proxy_effective": network_proxy_effective,
+        "network_proxy_auth_required": network_proxy_auth_required,
     })
 }
 
@@ -1881,7 +1911,7 @@ async fn handle_put_server(
         let active_bg_origin = if state.is_solo_process_running() {
             let candidate = state.active_solo_runtime_origin();
             let healthy = desktop_http::HEALTH
-                .request(&state.http_client, &candidate)
+                .request(&state.http_client(), &candidate)
                 .timeout(Duration::from_millis(800))
                 .send()
                 .await
@@ -2974,7 +3004,7 @@ async fn handle_local_clone_solo_agent(
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     let create_resp = match desktop_http::CREATE_NODE_AGENT
-        .with_id(state.im_client(&storage_key), &im_origin, &team_node_id, &create_payload)
+        .with_id(&state.im_client(&storage_key), &im_origin, &team_node_id, &create_payload)
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3052,7 +3082,7 @@ async fn handle_local_clone_solo_agent(
         }
         match desktop_http::CONFIGURE_AGENT
             .with_id(
-                state.im_client(&storage_key),
+                &state.im_client(&storage_key),
                 &im_origin,
                 &target_agent_id,
                 &Value::Object(patch_obj),
@@ -3292,7 +3322,7 @@ async fn handle_workspace_open(
     }
 
     // Verify IM-level space / Personal Agent / deletion access for both `global` and `single_thread` Agents
-    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({}))
+    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(&state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3668,7 +3698,7 @@ async fn authorize_and_resolve_workspace_read(
 
     // Fail-closed IM workspace authorization for local file reads.
     let auth_res = desktop_http::WORKSPACE_AUTHORIZE
-        .with_id(state.im_client(&storage_key), &im_origin, agent_id, &json!({}))
+        .with_id(&state.im_client(&storage_key), &im_origin, agent_id, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -4065,7 +4095,7 @@ async fn handle_local_trajectory_prepare(
     }
 
     // Step 1: Verify IM Agent-level trajectory authorization first (rejects deleted executions 410 and unauthorized 403)
-    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
+    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -4642,7 +4672,7 @@ async fn authorize_chat_attachment(
 ) -> bool {
     if lan::check(&ticket.storage_key,&ticket.im_origin).await.is_err()
         || state.host_config.read().unwrap().context_epoch != ticket.epoch {return false;}
-    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(state.im_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
+    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.im_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
         .bearer_auth(&ticket.access_token)
         .send()
         .await
@@ -4812,7 +4842,7 @@ async fn forward_im_auth_establish(
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
-    let res = match endpoint.encoded(state.im_client(&storage_key), &im_origin, body_bytes)
+    let res = match endpoint.encoded(&state.im_client(&storage_key), &im_origin, body_bytes)
         .send()
         .await
     {
@@ -4968,7 +4998,7 @@ async fn exchange_refresh_token(
     token: &str,
 ) -> RefreshResult {
     lan::check(storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
-    let res = match desktop_http::AUTH_REFRESH.request(state.im_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
+    let res = match desktop_http::AUTH_REFRESH.request(&state.im_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
         .timeout(Duration::from_secs(8))
         .send()
         .await
@@ -5057,7 +5087,7 @@ async fn handle_im_auth_logout(
     clear_auth_session_for_origin(&state, &storage_key, None);
     if let Some(entry) = stored {
         if lan::check(&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
-        let _ = desktop_http::AUTH_LOGOUT.request(state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
+        let _ = desktop_http::AUTH_LOGOUT.request(&state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
     }
@@ -5332,7 +5362,7 @@ async fn handle_im_http_proxy(
     if let Err(e) = lan::check(&storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
-    let mut builder = im_proxy_request(state.im_client(&storage_key), &im_origin, &method, &uri);
+    let mut builder = im_proxy_request(&state.im_client(&storage_key), &im_origin, &method, &uri);
 
     let forward_headers: &[&str] = if html_preview_cookie_exempt {
         &["accept", "accept-language", "if-none-match"]
@@ -5485,8 +5515,17 @@ async fn handle_im_ws_proxy(
     upstream_url.set_path(&format!("/im/ws/{}", subpath.trim_start_matches('/')));
     upstream_url.set_query(uri.query());
 
+    let bypass_direct = crate::config::lan_id(&key).is_some();
+    let proxy = state.network_proxy.clone();
     ws.on_upgrade(move |client_ws| {
-        bridge_upstream_ws(client_ws, upstream_url.to_string(), im_origin, epoch_rx)
+        bridge_upstream_ws(
+            client_ws,
+            upstream_url.to_string(),
+            im_origin,
+            epoch_rx,
+            proxy,
+            bypass_direct,
+        )
     })
 }
 
@@ -5495,6 +5534,8 @@ async fn bridge_upstream_ws(
     upstream_url: String,
     im_origin: String,
     mut epoch_rx: watch::Receiver<u64>,
+    proxy: Arc<crate::network_proxy::ProxyManager>,
+    bypass_direct: bool,
 ) {
     let Ok(mut req) = upstream_url.into_client_request() else {
         let _ = client_ws.close().await;
@@ -5506,9 +5547,9 @@ async fn bridge_upstream_ws(
     let connected = tokio::select! {
         biased;
         _ = epoch_rx.changed() => return,
-        result = tokio_tungstenite::connect_async(req) => result,
+        result = proxy.connect_ws(req, bypass_direct) => result,
     };
-    let Ok((mut upstream_ws, _)) = connected else {
+    let Ok(mut upstream_ws) = connected else {
         let _ = client_ws.close().await;
         return;
     };

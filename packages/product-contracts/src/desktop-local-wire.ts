@@ -52,6 +52,7 @@ const browserResult = z.object({browser, opened:z.enum(['store','token']).option
 const environment = z.array(z.object({key:str, value:str}));
 const inspect = z.object({
   ownership, node_name:str, node_id:str.optional(), owner_id:str.optional(), desktop_managed:bool.optional(),
+  desktop_proxy_generation:str.optional(),
   running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
@@ -60,7 +61,7 @@ const inspect = z.object({
   agents:z.array(z.object({agent_id:str,display_name:str,workspace_root:str})).optional(), logs:strings.optional(),
 });
 const config = z.object({
-  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput, tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
+  worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), proxy:proxyInput.optional(), tool_approval_model:str.nullable(), environment, confirm_restart:bool.optional(),
 });
 const empty = z.object({});
 const ok = z.literal(true);

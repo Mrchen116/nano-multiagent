@@ -1211,7 +1211,7 @@ async fn stream_credentials(
 ) -> Option<(String, Value)> {
     crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.ok()?;
     if let Some(token) = retry_token {
-        if let Ok(response) = desktop_http::IM_ME.request(host.im_client(&active.storage_key), &active.im_origin)
+        if let Ok(response) = desktop_http::IM_ME.request(&host.im_client(&active.storage_key), &active.im_origin)
             .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
         {
             if response.status().is_success() {
@@ -1255,7 +1255,7 @@ async fn pending_join_requests(
     let mut cursor = String::new();
     loop {
         let response = stream_read(host, active, token, || {
-            desktop_http::TEAM_MEMBERS.request(host.im_client(&active.storage_key), &active.im_origin)
+            desktop_http::TEAM_MEMBERS.request(&host.im_client(&active.storage_key), &active.im_origin)
                 .query(&[("status", "pending"), ("cursor", cursor.as_str())])
                 .timeout(Duration::from_secs(8))
         }).await.ok()?;
@@ -1359,7 +1359,7 @@ async fn sync_conversations_and_cursor(
     let http_client = host.im_client(&active.storage_key);
     let im_origin = &active.im_origin;
     if let Ok(res) = stream_read(host, active, access_token, || {
-        desktop_http::SYNC.request(http_client, im_origin)
+        desktop_http::SYNC.request(&http_client, im_origin)
     }).await {
         if matches!(res.status().as_u16(), 401 | 403) { return None; }
         if res.status().is_success() {
@@ -1374,7 +1374,7 @@ async fn sync_conversations_and_cursor(
 
     // Fallback to GET /im/v1/conversations if /im/v1/sync is unavailable
     if let Ok(conv_res) = stream_read(host, active, access_token, || {
-        desktop_http::CONVERSATIONS.request(http_client, im_origin)
+        desktop_http::CONVERSATIONS.request(&http_client, im_origin)
     }).await {
         if conv_res.status().is_success() {
             if let Ok(conv_json) = conv_res.json::<Value>().await {
@@ -1450,7 +1450,7 @@ async fn run_single_session_stream(
     }
     retry.ticket_after = None;
     if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() { return; }
-    let Ok(ticket_res) = desktop_http::WS_TICKET.request(http_client, &active.im_origin, &json!({}))
+    let Ok(ticket_res) = desktop_http::WS_TICKET.request(&http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
@@ -1495,7 +1495,8 @@ async fn run_single_session_stream(
         req.headers_mut().insert("Origin", origin_hdr);
     }
 
-    let Ok((mut ws_stream, _)) = tokio_tungstenite::connect_async(req).await else {
+    let bypass_direct = crate::config::lan_id(&active.storage_key).is_some();
+    let Ok(mut ws_stream) = host_state.network_proxy.connect_ws(req, bypass_direct).await else {
         return;
     };
 

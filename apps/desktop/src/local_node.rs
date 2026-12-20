@@ -1443,6 +1443,50 @@ pub fn run_local_admin_sync(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Strip inherited parent-shell proxy variables and attach the active Desktop broker descriptor.
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "NODE_USE_ENV_PROXY",
+        "CREWDEN_DESKTOP_PROXY_BROKER_URL",
+        "CREWDEN_DESKTOP_PROXY_GENERATION",
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Ok(raw) = fs::read_to_string(crate::network_proxy::runtime_broker_descriptor_path(paths)) {
+        if let Ok(desc) =
+            serde_json::from_str::<crate::network_proxy::RuntimeBrokerDescriptor>(&raw)
+        {
+            if desc.pid == std::process::id() && desc.port > 0 && !desc.token.is_empty() {
+                let broker_url = format!("http://crewden:{}@127.0.0.1:{}", desc.token, desc.port);
+                let lan_host = storage_key
+                    .and_then(crate::config::lan_id)
+                    .and_then(|_| url::Url::parse(im_origin).ok())
+                    .and_then(|u| u.host_str().map(str::to_string));
+                let no_proxy = match lan_host.as_deref().filter(|h| !h.is_empty()) {
+                    Some(h) => format!("{},{h}", crate::network_proxy::MINIMAL_LOOPBACK_NO_PROXY),
+                    None => crate::network_proxy::MINIMAL_LOOPBACK_NO_PROXY.to_string(),
+                };
+                cmd.env("CREWDEN_DESKTOP_PROXY_BROKER_URL", &broker_url)
+                    .env("CREWDEN_DESKTOP_PROXY_GENERATION", &desc.generation)
+                    .env("NODE_USE_ENV_PROXY", "1")
+                    .env("HTTP_PROXY", &broker_url)
+                    .env("http_proxy", &broker_url)
+                    .env("HTTPS_PROXY", &broker_url)
+                    .env("https_proxy", &broker_url)
+                    .env("ALL_PROXY", &broker_url)
+                    .env("all_proxy", &broker_url)
+                    .env("NO_PROXY", &no_proxy)
+                    .env("no_proxy", &no_proxy);
+            }
+        }
+    }
     if let Some(ref test_auto) = paths.test_autostart_dir {
         cmd.env("NANO_TEST_AUTOSTART_DIR", test_auto);
     } else {
