@@ -14,6 +14,7 @@ import {
 } from "@nano/product-contracts/default-emojis";
 import { useTranslation } from "../../../i18n";
 import { CrewdenStickerArt, InlineEmojiIcon } from "./emoji-art";
+import { isImeComposing } from "../ime-guard";
 import { recordRecentEmoji, useRecentEmojis } from "./emoji-recent-store";
 
 export type EmojiPickerTab = "inline" | "sticker";
@@ -61,6 +62,7 @@ export function EmojiPicker({
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();

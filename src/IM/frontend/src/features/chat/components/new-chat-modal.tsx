@@ -7,6 +7,7 @@ import { useAuthStore } from "../../auth/auth-store";
 import { listContacts, type Contact } from "../contacts-api";
 import { Avatar, contactPresenceStatus } from "./avatar";
 import { resolveContactStatus } from "../agent-presence";
+import { isImeComposing } from "../ime-guard";
 
 type ContactFilter = "all" | "human" | "agent";
 
@@ -35,6 +36,7 @@ export function NewChatModal({ onClose, onSelect }: { onClose(): void; onSelect(
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (isImeComposing(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();

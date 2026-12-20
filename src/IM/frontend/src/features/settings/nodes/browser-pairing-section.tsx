@@ -12,6 +12,7 @@ import { DesktopApiError, manageDesktopLocalBrowser } from "../../../desktop/des
 import { useDesktopUnsavedForm } from "../../../desktop/use-desktop-unsaved-form";
 import { useTranslation } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
+import { isImeComposing } from "../../chat/ime-guard";
 import { manageNodeBrowser, NodeBrowserRequestError } from "../im-settings-api";
 import "./browser-pairing-section.css";
 
@@ -318,6 +319,7 @@ function BrowserConnection({
                     <input ref={tokenInputRef} id={fieldId} type="password" autoComplete="off" spellCheck={false}
                       placeholder={text("粘贴 Token", "Paste token")} value={browserToken} disabled={pending}
                       onKeyDown={event => {
+                        if (isImeComposing(event)) return;
                         if (event.key === "Enter") {
                           event.preventDefault();
                           submitPair();
