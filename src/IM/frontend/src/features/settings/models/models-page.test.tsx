@@ -1,5 +1,12 @@
 import { setDesktopBootContextForTest } from '../../../desktop/desktop-context';
-import { DesktopApiError, inspectDesktopLocalNode, saveDesktopLocalNodeConfig } from '../../../desktop/desktop-api';
+import {
+  DesktopApiError,
+  getDesktopNetworkProxy,
+  inspectDesktopLocalNode,
+  saveDesktopLocalNodeConfig,
+  updateDesktopNetworkProxy,
+  type DesktopNetworkProxySnapshot,
+} from '../../../desktop/desktop-api';
 import { createTestQueryClient, withDataRouter } from "../../../test/query-providers";
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,7 +22,10 @@ import { ModelsPage } from './models-page';
 vi.mock('../../onboarding/onboarding-api');
 vi.mock('../../../desktop/desktop-api', async importOriginal => ({
   ...await importOriginal<typeof import('../../../desktop/desktop-api')>(),
-  inspectDesktopLocalNode: vi.fn(), saveDesktopLocalNodeConfig: vi.fn(),
+  inspectDesktopLocalNode: vi.fn(),
+  saveDesktopLocalNodeConfig: vi.fn(),
+  getDesktopNetworkProxy: vi.fn(),
+  updateDesktopNetworkProxy: vi.fn(),
 }));
 afterEach(() => setDesktopBootContextForTest(undefined));
 const computer = { node_id: 'computer', node_name: 'Studio computer', alias: null, status: 'online' };
@@ -453,6 +463,18 @@ it('keeps Model capabilities open while clearing and typing custom reasoning API
   expect(saveCall.models?.[0]?.reasoning_efforts).toBeNull();
 });
 
+const defaultProxySnapshot: DesktopNetworkProxySnapshot = {
+  revision: 1,
+  mode: 'system',
+  manual: { url: '', no_proxy: 'localhost,127.0.0.1,::1', has_password: false },
+  system_observed: {
+    enabled: false, http_url: null, https_url: null, socks_url: null,
+    bypass_list: '', pac_detected: false, active_origin: null, has_saved_password: false,
+  },
+  effective: { route: 'direct', display_url: null, protocol: null },
+  auth_required: null,
+};
+
 const managed = {
   ownership: 'managed_online' as const, node_id: computer.node_id, node_name: computer.node_name,
   owner_id: TEST_AUTH_USER.owner_id, desktop_managed: true, running: true, active_tasks: 0,
@@ -467,58 +489,63 @@ async function desktopEditor() {
   return cache;
 }
 
-it('rechecks ownership and preserves the edit when the selected computer is no longer local', async () => {
-  vi.mocked(inspectDesktopLocalNode).mockResolvedValueOnce(managed).mockResolvedValue({...managed,node_id:'other'});
+it('shows read-only guidance and preserves the edit when the selected computer is not this local node', async () => {
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValue({...managed, node_id:'other'});
   await desktopEditor();
-  await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
-  await userEvent.type(screen.getByLabelText('Proxy URL'), 'http://localhost:7890');
-  await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
-  expect(await screen.findByRole('alert')).toHaveTextContent(/node/i);
-  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
-  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name:'Cancel'}));
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(/On “Studio computer”/i);
+  expect(screen.queryByTestId('desktop-network-proxy-editor')).toBeNull();
+  expect(updateDesktopNetworkProxy).not.toHaveBeenCalled();
+  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name:'Back'}));
   await waitFor(() => expect(screen.getByRole('button', {name:'Configure network proxy'})).toHaveFocus());
   expect(screen.getByLabelText('API URL')).toHaveValue(service.base_url);
 });
 
-it('keeps other runtime settings, requires explicit restart confirmation and waits for a fresh status before retry', async () => {
-  const latest = {...managed, environment:[{key:'LANG', value:'C'}], tool_approval_model:'existing'};
-  vi.mocked(inspectDesktopLocalNode).mockResolvedValueOnce(managed).mockResolvedValue(latest);
-  vi.mocked(saveDesktopLocalNodeConfig)
-    .mockRejectedValueOnce(new DesktopApiError(409,'1 task','active_tasks_running'))
-    .mockResolvedValue({...latest,restarted:true});
-  const cache = await desktopEditor();
-  await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
+it('validates manual URL, hot-applies via unified network proxy endpoint without waiting or restarting, and preserves model draft', async () => {
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValue(managed);
+  vi.mocked(getDesktopNetworkProxy).mockResolvedValue(defaultProxySnapshot);
+  vi.mocked(updateDesktopNetworkProxy).mockResolvedValue({
+    ...defaultProxySnapshot,
+    revision: 2,
+    mode: 'manual',
+    manual: { url: 'socks5://127.0.0.1:7891', no_proxy: 'localhost,127.0.0.1,::1', has_password: false },
+    effective: { route: 'manual_proxy', display_url: 'socks5://127.0.0.1:7891', protocol: 'socks5' },
+  });
+  await desktopEditor();
+  await userEvent.click(await screen.findByTestId('desktop-proxy-mode-manual'));
   const url = screen.getByLabelText('Proxy URL');
-  await userEvent.type(url,'http://localhost:7890/bad-path');
-  await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
-  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
-  expect(screen.getByRole('alert')).toHaveTextContent(/valid http:\/\/ or https:\/\//i);
+  await userEvent.type(url, 'http://localhost:7890/bad-path');
+  await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
+  expect(updateDesktopNetworkProxy).not.toHaveBeenCalled();
+  expect(screen.getByTestId('desktop-network-proxy-save-error')).toHaveTextContent(/valid http:\/\/, https:\/\/, or socks5:\/\//i);
   await userEvent.clear(url);
-  await userEvent.type(url,'http://localhost:7890');
-  await userEvent.click(screen.getByRole('button',{name:'Save and restart'}));
-  expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
-    environment:latest.environment, tool_approval_model:'existing', worker_runtimes:['dsh'],
-    proxy:{enabled:true,url:'http://localhost:7890',no_proxy:'localhost'},confirm_restart:false,
-  }));
-  const confirm = await screen.findByRole('button',{name:'Confirm restart'});
-  const state = {nodes:[{...computer,status:'offline'}],agents:[],install};
-  vi.mocked(getOnboarding).mockResolvedValue(state);
-  act(() => { cache.setQueryData(['onboarding',TEST_AUTH_USER.id],state); });
-  await userEvent.click(confirm);
-  expect(saveDesktopLocalNodeConfig).toHaveBeenLastCalledWith(expect.objectContaining({confirm_restart:true}));
-  await screen.findByText(/Waiting for the node/i);
-  expect(screen.getByRole('button',{name:'Save changes'})).toBeDisabled();
-  act(() => { cache.setQueryData(['onboarding',TEST_AUTH_USER.id],{...state,nodes:[computer]}); });
-  await waitFor(()=>expect(screen.getByRole('button',{name:'Save changes'})).toBeEnabled());
+  await userEvent.type(url, 'socks5://127.0.0.1:7891');
+  await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
+  await waitFor(() => expect(updateDesktopNetworkProxy).toHaveBeenCalledWith(expect.objectContaining({
+    expected_revision: 1,
+    mode: 'manual',
+    manual: expect.objectContaining({ url: 'socks5://127.0.0.1:7891' }),
+  })));
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  // Closes immediately with hot-apply notice — no "Waiting for the node" reconnect state!
+  await screen.findByText(/applied immediately/i);
+  expect(screen.queryByText(/Waiting for the node/i)).toBeNull();
+  expect(screen.getByRole('button', {name:'Save changes'})).toBeEnabled();
   expect(screen.getByLabelText('API Key')).toHaveValue('');
   expect(screen.getByLabelText('Model ID')).toHaveValue('shared');
-  expect(vi.mocked(setupNode).mock.calls.every(([,input])=>input.action==='status')).toBe(true);
 });
 
-
-it('lets a new user enter an address directly, mentions local command-line tools, and confirms interruption only for running tasks', async () => {
+it('lets a new user configure manual proxy in onboarding right-column pane and hot-apply even with active tasks', async () => {
   setDesktopBootContextForTest({platform:'win32-x64', imOrigin:'https://im.test', contextEpoch:1, workspaceMode:'solo'});
   vi.mocked(inspectDesktopLocalNode).mockResolvedValue({...managed, active_tasks:1});
+  vi.mocked(getDesktopNetworkProxy).mockResolvedValue(defaultProxySnapshot);
+  vi.mocked(updateDesktopNetworkProxy).mockResolvedValue({
+    ...defaultProxySnapshot,
+    revision: 2,
+    mode: 'manual',
+    manual: { url: 'http://localhost:7890', no_proxy: 'localhost,127.0.0.1,::1', has_password: false },
+    effective: { route: 'manual_proxy', display_url: 'http://localhost:7890', protocol: 'http' },
+  });
   vi.mocked(setupNode).mockResolvedValue({...snapshot,services:[],models:[],default_model:''});
   const shell = document.createElement('section');
   document.body.appendChild(shell);
@@ -526,28 +553,36 @@ it('lets a new user enter an address directly, mentions local command-line tools
   const view = render(withDataRouter(createTestQueryClient(), router), {container:shell});
   await userEvent.click(await screen.findByRole('button', {name:'Configure network proxy'}));
   const dialog = await within(shell).findByRole('dialog');
+  await userEvent.click(await within(dialog).findByTestId('desktop-proxy-mode-manual'));
   const address = await within(dialog).findByLabelText('Proxy URL');
   expect(address).toBeEnabled();
-  expect(dialog).toHaveTextContent(/local command-line tools/i);
   expect(dialog).not.toHaveTextContent(/NO_PROXY/i);
   expect(dialog.querySelector('details')).not.toHaveAttribute('open');
   await userEvent.type(address, 'http://localhost:7890');
   await userEvent.click(shell);
   expect(within(shell).getByLabelText('Proxy URL')).toHaveValue('http://localhost:7890');
   await userEvent.click(within(dialog).getByRole('button', {name:'Save and return'}));
-  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
-  await userEvent.click(await within(dialog).findByRole('button', {name:'Confirm restart'}));
-  await waitFor(() => expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
-    proxy:{enabled:true,url:'http://localhost:7890',no_proxy:'localhost'},confirm_restart:true,
+  // No restart confirmation prompt even though active_tasks === 1!
+  await waitFor(() => expect(updateDesktopNetworkProxy).toHaveBeenCalledWith(expect.objectContaining({
+    mode: 'manual',
+    manual: expect.objectContaining({ url: 'http://localhost:7890' }),
   })));
+  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
   view.unmount();
 });
 
 it('auto-splits pasted authenticated proxy URLs in ModelProxyDialog, enforces conflict protection, and supports write-only password clearing', async () => {
   vi.mocked(inspectDesktopLocalNode).mockResolvedValue(managed);
-  vi.mocked(saveDesktopLocalNodeConfig).mockResolvedValue({...managed, restarted:true});
+  vi.mocked(getDesktopNetworkProxy).mockResolvedValue(defaultProxySnapshot);
+  vi.mocked(updateDesktopNetworkProxy).mockResolvedValue({
+    ...defaultProxySnapshot,
+    revision: 2,
+    mode: 'manual',
+    manual: { url: 'http://proxyhk.huawei.com:8080', no_proxy: 'localhost,127.0.0.1,::1', username: 'w00123', has_password: true },
+    effective: { route: 'manual_proxy', display_url: 'http://proxyhk.huawei.com:8080', protocol: 'http' },
+  });
   await desktopEditor();
-  await userEvent.click(await screen.findByLabelText('Enable HTTP/HTTPS proxy'));
+  await userEvent.click(await screen.findByTestId('desktop-proxy-mode-manual'));
 
   // 1. Direct paste auto-splits into clean URL, username, and masked password.
   const urlInput = screen.getByLabelText('Proxy URL') as HTMLInputElement;
@@ -562,47 +597,51 @@ it('auto-splits pasted authenticated proxy URLs in ModelProxyDialog, enforces co
   expect(userInput).toHaveValue('w00123');
   expect(passInput).toHaveValue('P@ss:123');
   expect(passInput.type).toBe('password');
-  expect(screen.getByRole('status')).toHaveTextContent(/Automatically split/i);
+  expect(screen.getByText(/Automatically split/i)).toBeInTheDocument();
 
   // 2. Conflicting embedded URL credentials while separate fields are filled is blocked without clobbering drafts.
   await userEvent.clear(urlInput);
   await userEvent.type(urlInput, 'http://bob:other@proxyhk.huawei.com:8080');
-  await userEvent.click(screen.getByRole('button', {name: 'Save and restart'}));
-  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
-  expect(screen.getByRole('alert')).toHaveTextContent(/Conflicting or invalid proxy credentials/i);
+  await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
+  expect(updateDesktopNetworkProxy).not.toHaveBeenCalled();
+  expect(screen.getByTestId('desktop-network-proxy-save-error')).toHaveTextContent(/Conflicting or invalid proxy credentials/i);
   expect(userInput).toHaveValue('w00123');
   expect(passInput).toHaveValue('P@ss:123');
 
-  // 3. Fix URL to clean origin and save -> sends encoded-ready raw credentials.
+  // 3. Fix URL to clean origin and save -> sends raw credentials to unified proxy API.
   await userEvent.clear(urlInput);
   await userEvent.type(urlInput, 'http://proxyhk.huawei.com:8080');
-  await userEvent.click(screen.getByRole('button', {name: 'Save and restart'}));
-  await waitFor(() => expect(saveDesktopLocalNodeConfig).toHaveBeenCalledWith(expect.objectContaining({
-    proxy: {
-      enabled: true,
+  await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
+  await waitFor(() => expect(updateDesktopNetworkProxy).toHaveBeenCalledWith(expect.objectContaining({
+    expected_revision: 1,
+    mode: 'manual',
+    manual: {
       url: 'http://proxyhk.huawei.com:8080',
-      no_proxy: 'localhost',
+      no_proxy: 'localhost,127.0.0.1,::1',
       username: 'w00123',
       password: 'P@ss:123',
     },
-    confirm_restart: false,
   })));
 });
 
-it('never echoes saved password when reopening ModelProxyDialog and detects concurrent credential state changes', async () => {
-  const authedManaged = {
-    ...managed,
-    proxy: {
-      enabled: true,
+it('never echoes saved password when reopening ModelProxyDialog and handles optimistic revision conflicts', async () => {
+  const authedSnapshot: DesktopNetworkProxySnapshot = {
+    ...defaultProxySnapshot,
+    revision: 4,
+    mode: 'manual',
+    manual: {
       url: 'http://proxyhk.huawei.com:8080',
-      no_proxy: 'localhost',
+      no_proxy: 'localhost,127.0.0.1,::1',
       username: 'w00123',
       has_password: true,
     },
+    effective: { route: 'manual_proxy', display_url: 'http://proxyhk.huawei.com:8080', protocol: 'http' },
   };
-  vi.mocked(inspectDesktopLocalNode)
-    .mockResolvedValueOnce(authedManaged)
-    .mockResolvedValueOnce({ ...authedManaged, proxy: { ...authedManaged.proxy, has_password: false } });
+  vi.mocked(inspectDesktopLocalNode).mockResolvedValue(managed);
+  vi.mocked(getDesktopNetworkProxy).mockResolvedValue(authedSnapshot);
+  vi.mocked(updateDesktopNetworkProxy).mockRejectedValueOnce(
+    new DesktopApiError(409, 'Revision mismatch', 'revision_conflict'),
+  );
   await desktopEditor();
 
   expect(await screen.findByLabelText('Proxy URL')).toHaveValue('http://proxyhk.huawei.com:8080');
@@ -610,9 +649,8 @@ it('never echoes saved password when reopening ModelProxyDialog and detects conc
   expect(screen.getByLabelText('Proxy password (optional)')).toHaveValue('');
   expect(screen.getByTestId('desktop-proxy-password-status')).toHaveTextContent(/Saved password/i);
 
-  // Clicking Clear saved password enables Save, and concurrent inspect change (has_password changed) blocks overwrite.
+  // Clicking Clear saved password enables Save, and server 409 revision_conflict surfaces clear reload alert.
   await userEvent.click(screen.getByRole('button', { name: 'Clear saved password' }));
-  await userEvent.click(screen.getByRole('button', { name: 'Save and restart' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(/proxy settings changed/i);
-  expect(saveDesktopLocalNodeConfig).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
+  expect(await screen.findByTestId('desktop-network-proxy-save-error')).toHaveTextContent(/updated elsewhere/i);
 });

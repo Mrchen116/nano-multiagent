@@ -78,7 +78,9 @@ export function willAutoClearSavedPassword(
 
 /** Classify a thrown proxy validation error message into a canonical proxy error code. */
 export function classifyProxyErrorMessage(message: string): ProxyValidationErrorCode {
-  if (message.includes('socks://')) return 'invalid_proxy_scheme';
+  if (message.includes('socks://') || message.includes('socks4://') || message.includes('must use http://')) {
+    return 'invalid_proxy_scheme';
+  }
   if (message.includes('Proxy credentials')) return 'invalid_proxy_credentials';
   return 'invalid_proxy_url';
 }
@@ -87,8 +89,8 @@ export function classifyProxyErrorMessage(message: string): ProxyValidationError
 export function localizeProxyErrorCode(code: ProxyValidationErrorCode, zh: boolean): string {
   if (code === 'invalid_proxy_scheme') {
     return zh
-      ? '仅支持 http:// 或 https:// 代理地址，暂不支持 socks:// 协议。'
-      : 'Only http:// and https:// proxy URLs are supported (socks:// is not supported).';
+      ? '仅支持 http://、https:// 或 socks5:// 代理地址（不支持 socks:// 或 socks4://）。'
+      : 'Only http://, https://, or socks5:// proxy URLs are supported (socks:// and socks4:// are not supported).';
   }
   if (code === 'invalid_proxy_credentials') {
     return zh
@@ -96,8 +98,8 @@ export function localizeProxyErrorCode(code: ProxyValidationErrorCode, zh: boole
       : 'Conflicting or invalid proxy credentials: provide credentials in one place without empty credentials or line breaks.';
   }
   return zh
-    ? '请填写合法的 http:// 或 https:// 代理地址和端口（例如 http://127.0.0.1:7890，不要包含路径、查询参数或锚点）。'
-    : 'Enter a valid http:// or https:// proxy host and port (e.g. http://127.0.0.1:7890, without path, query, or hash).';
+    ? '请填写合法的 http://、https:// 或 socks5:// 代理地址和端口（例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891，不要包含路径、查询参数或锚点）。'
+    : 'Enter a valid http://, https://, or socks5:// proxy host and port (e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:7891, without path, query, or hash).';
 }
 
 /** Localize a caught proxy validation error without ever echoing raw credentials. */
@@ -348,7 +350,7 @@ export function DesktopProxyFields({
           spellCheck={false}
           autoFocus={autoFocusUrl}
           disabled={inputsDisabled}
-          placeholder="http://127.0.0.1:7890"
+          placeholder="http://127.0.0.1:7890 / socks5://127.0.0.1:7891"
           value={draft.url}
           onPaste={handlePaste}
           onBlur={handleBlur}
@@ -363,8 +365,8 @@ export function DesktopProxyFields({
         />
         <small className="desktop-proxy-field-hint">
           {text(
-            '支持直接粘贴 http://账号:密码@地址:端口 自动拆分，或分别填写下方凭据。',
-            'Paste http://user:pass@host:port to auto-split, or fill credentials below.',
+            '支持 http://、https://、socks5://；可直接粘贴含账号密码的链接自动拆分，或分别填写下方凭据。',
+            'Supports http://, https://, and socks5://. Paste user:pass@host:port to auto-split, or fill credentials below.',
           )}
         </small>
       </div>

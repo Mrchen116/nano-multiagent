@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { openDesktopExternal, reportDesktopAttention } from "./desktop-api";
 import { getDesktopBootContext, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
+import { DesktopNetworkProxyHost } from "./desktop-network-proxy-dialog";
 import { protectedResourceUrl } from "../features/chat/components/message-image";
 import {
   resolveDesktopExternalFallbackUrl,
@@ -146,5 +147,10 @@ function useDesktopGlobalLinkNavigation() {
 export function DesktopRouteAttentionLayout() {
   useDesktopAttentionReporter();
   useDesktopGlobalLinkNavigation();
-  return <Outlet />;
+  return (
+    <>
+      <DesktopNetworkProxyHost />
+      <Outlet />
+    </>
+  );
 }

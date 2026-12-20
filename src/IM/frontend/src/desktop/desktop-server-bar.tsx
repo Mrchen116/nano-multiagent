@@ -16,6 +16,7 @@ import {
   isDesktopSoloMode,
 } from "./desktop-context";
 import { DesktopWorkspaceSwitchDialog } from "./desktop-workspace-switch-dialog";
+import { openDesktopNetworkProxyDialog } from "./desktop-network-proxy-dialog";
 import "./desktop.css";
 
 /** Inline server-origin & multi-workspace switcher rendered inside Login/Register/Setup/Pair/Recovery cards on Crewden Desktop. */
@@ -257,17 +258,27 @@ export function DesktopServerBar() {
           </span>
         )}
       </div>
-      <button
-        type="button"
-        className="desktop-btn subtle compact"
-        onClick={() => {
-          setDraft(currentOrigin);
-          setError(null);
-          setEditing(true);
-        }}
-      >
-        {text("切换服务", "Switch server")}
-      </button>
+      <div className="desktop-action-row" style={{ gap: 4 }}>
+        <button
+          type="button"
+          className="desktop-btn subtle compact"
+          data-testid="desktop-server-bar-proxy-btn"
+          onClick={() => openDesktopNetworkProxyDialog()}
+        >
+          {text("网络代理", "Network proxy")}
+        </button>
+        <button
+          type="button"
+          className="desktop-btn subtle compact"
+          onClick={() => {
+            setDraft(currentOrigin);
+            setError(null);
+            setEditing(true);
+          }}
+        >
+          {text("切换服务", "Switch server")}
+        </button>
+      </div>
     </div>
   );
 }
