@@ -169,6 +169,22 @@ export function SidebarBrowserView({
   const prevFocusNonceRef = useRef(focusAddressNonce);
   const prevFindNonceRef = useRef(toggleFindNonce);
   const prevReloadNonceRef = useRef(reloadNonce);
+  const latestUrlRef = useRef(currentUrl);
+  latestUrlRef.current = currentUrl;
+  const callbacksRef = useRef({
+    onUpdateTab,
+    onEvictedTabs,
+    onDismissNotice,
+    eventsClient,
+    zh,
+  });
+  callbacksRef.current = {
+    onUpdateTab,
+    onEvictedTabs,
+    onDismissNotice,
+    eventsClient,
+    zh,
+  };
 
   useEffect(() => {
     return subscribeDesktopSidebarPreferences(prefs => {
@@ -209,18 +225,18 @@ export function SidebarBrowserView({
   }, []);
 
   const syncBoundsNow = useCallback(() => {
-    if (!isLive || !tabId || !eventsClient) return;
+    if (!isLive || !tabId || !callbacksRef.current.eventsClient) return;
     const el = viewportRef.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
-    eventsClient.sendBounds(tabId, {
+    callbacksRef.current.eventsClient.sendBounds(tabId, {
       x: r.left,
       y: r.top,
       width: r.width,
       height: r.height,
     });
-  }, [eventsClient, isLive, tabId]);
+  }, [isLive, tabId]);
 
   const { occluded, snapshotUrl } = useOverlayOcclusion({
     viewportRef,
@@ -233,49 +249,52 @@ export function SidebarBrowserView({
   const openOrNavigateUrl = useCallback(
     async (targetUrl: string, forceCreate = false) => {
       if (!tabId) return;
+      const cb = callbacksRef.current;
       setLocalError(null);
       setEditingAddress(false);
-      onDismissNotice();
+      cb.onDismissNotice();
       const bounds = measureViewportBounds();
       const shouldOpen = forceCreate || !isLive || liveInitializedTabRef.current !== tabId;
 
-      onUpdateTab(prev => {
-        if (prev.source.kind !== "browser") return prev;
-        let hostTitle = prev.title;
-        try {
-          hostTitle = new URL(targetUrl).host || targetUrl;
-        } catch {
-          hostTitle = targetUrl;
-        }
-        return {
-          ...prev,
-          title: hostTitle,
-          isLoading: true,
-          source: {
-            ...prev.source,
-            url: targetUrl,
-            runtimeState: "live",
-            errorMessage: null,
-            isLoopbackError: false,
-          },
-        };
-      });
+      if (shouldOpen) {
+        cb.onUpdateTab(prev => {
+          if (prev.source.kind !== "browser") return prev;
+          let hostTitle = prev.title;
+          try {
+            hostTitle = new URL(targetUrl).host || targetUrl;
+          } catch {
+            hostTitle = targetUrl;
+          }
+          return {
+            ...prev,
+            title: hostTitle,
+            isLoading: true,
+            source: {
+              ...prev.source,
+              url: targetUrl,
+              runtimeState: "live",
+              errorMessage: null,
+              isLoopbackError: false,
+            },
+          };
+        });
+      }
 
       if (!isDesktopClient()) return;
 
       try {
         if (shouldOpen) {
+          liveInitializedTabRef.current = tabId;
           const reply = await openDesktopSidebarBrowser({
             tab_id: tabId,
             conversation_id: conversationId,
             url: targetUrl,
             bounds,
           });
-          liveInitializedTabRef.current = tabId;
-          eventsClient?.clearCachedBounds(tabId);
+          cb.eventsClient?.clearCachedBounds(tabId);
           window.requestAnimationFrame(syncBoundsNow);
           if (reply.evicted_tab_ids.length > 0) {
-            onEvictedTabs(reply.evicted_tab_ids);
+            cb.onEvictedTabs(reply.evicted_tab_ids);
           }
         } else {
           await actOnDesktopSidebarBrowser({
@@ -290,24 +309,30 @@ export function SidebarBrowserView({
             ? err.message
             : err instanceof Error
               ? err.message
-              : zh
+              : cb.zh
                 ? "无法加载该网页"
                 : "Failed to load URL";
         if (err instanceof DesktopApiError && (err.code === "blocked_internal_port" || err.code === "invalid_scheme")) {
           setLocalError(msg);
-          onUpdateTab(prev => {
-            if (prev.source.kind !== "browser") return prev;
-            return {
-              ...prev,
-              isLoading: false,
-              source: {
-                ...prev.source,
-                runtimeState: prev.source.url && prev.source.url !== targetUrl ? "live" : "empty",
-              },
-            };
-          });
+          if (shouldOpen) {
+            liveInitializedTabRef.current = null;
+            cb.onUpdateTab(prev => {
+              if (prev.source.kind !== "browser") return prev;
+              return {
+                ...prev,
+                isLoading: false,
+                source: {
+                  ...prev.source,
+                  runtimeState: prev.source.url && prev.source.url !== targetUrl ? "live" : "empty",
+                },
+              };
+            });
+          }
         } else {
-          onUpdateTab(prev => {
+          if (shouldOpen) {
+            liveInitializedTabRef.current = null;
+          }
+          cb.onUpdateTab(prev => {
             if (prev.source.kind !== "browser") return prev;
             return {
               ...prev,
@@ -324,40 +349,48 @@ export function SidebarBrowserView({
         }
       }
     },
-    [conversationId, eventsClient, isLive, measureViewportBounds, onDismissNotice, onEvictedTabs, onUpdateTab, syncBoundsNow, tabId, zh],
+    [conversationId, isLive, measureViewportBounds, syncBoundsNow, tabId],
   );
 
-  // Mount/activate live native WebView (or auto-wake an LRU-hibernated tab when switched back to).
+  // Mount/activate live native WebView ONCE per `(tabId, runtimeState)` transition (never re-open on callback re-renders).
   // `lazy_restore` (persisted from a previous app restart) stays parked until user clicks Restore!
   useEffect(() => {
-    if (!isDesktopClient() || !tabId || !currentUrl) return;
+    const initialUrl = latestUrlRef.current;
+    if (!isDesktopClient() || !tabId || !initialUrl) return;
     if (runtimeState === "hibernated") {
-      void openOrNavigateUrl(currentUrl, true);
+      void openOrNavigateUrl(initialUrl, true);
       return;
     }
     if (runtimeState !== "live") return;
 
     let disposed = false;
     const ensureLive = async () => {
+      if (liveInitializedTabRef.current === tabId) {
+        callbacksRef.current.eventsClient?.clearCachedBounds(tabId);
+        window.requestAnimationFrame(syncBoundsNow);
+        void actOnDesktopSidebarBrowser({ tab_id: tabId, action: "show" }).catch(() => {});
+        return;
+      }
+      liveInitializedTabRef.current = tabId;
       const bounds = measureViewportBounds();
       try {
         const reply = await openDesktopSidebarBrowser({
           tab_id: tabId,
           conversation_id: conversationId,
-          url: currentUrl,
+          url: initialUrl,
           bounds,
         });
         if (disposed) return;
-        liveInitializedTabRef.current = tabId;
-        eventsClient?.clearCachedBounds(tabId);
+        callbacksRef.current.eventsClient?.clearCachedBounds(tabId);
         window.requestAnimationFrame(syncBoundsNow);
         if (reply.evicted_tab_ids.length > 0) {
-          onEvictedTabs(reply.evicted_tab_ids);
+          callbacksRef.current.onEvictedTabs(reply.evicted_tab_ids);
         }
       } catch (err) {
         if (disposed) return;
-        const msg = err instanceof Error ? err.message : zh ? "无法打开网页" : "Unable to open page";
-        onUpdateTab(prev => {
+        liveInitializedTabRef.current = null;
+        const msg = err instanceof Error ? err.message : callbacksRef.current.zh ? "无法打开网页" : "Unable to open page";
+        callbacksRef.current.onUpdateTab(prev => {
           if (prev.source.kind !== "browser") return prev;
           return {
             ...prev,
@@ -366,7 +399,7 @@ export function SidebarBrowserView({
               ...prev.source,
               runtimeState: "error",
               errorMessage: msg,
-              isLoopbackError: /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::|\/|$)/i.test(currentUrl),
+              isLoopbackError: /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::|\/|$)/i.test(initialUrl),
             },
           };
         });
@@ -378,7 +411,7 @@ export function SidebarBrowserView({
       disposed = true;
       void actOnDesktopSidebarBrowser({ tab_id: tabId, action: "hide" }).catch(() => {});
     };
-  }, [conversationId, currentUrl, eventsClient, measureViewportBounds, onEvictedTabs, onUpdateTab, runtimeState, syncBoundsNow, tabId, zh]);
+  }, [conversationId, measureViewportBounds, openOrNavigateUrl, runtimeState, syncBoundsNow, tabId]);
 
   // Keep native child WebView bounds aligned with `.sidebar-browser-viewport` during layout changes.
   useEffect(() => {

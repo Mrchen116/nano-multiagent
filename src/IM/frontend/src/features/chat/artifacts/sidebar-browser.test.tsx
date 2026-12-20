@@ -237,6 +237,28 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
     expect(dlActionSpy).toHaveBeenCalledWith("dl-1", "reveal");
   });
 
+  it("does not re-invoke openDesktopSidebarBrowser when props like findState or download re-render a live tab", async () => {
+    const openSpy = vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+    const liveTab = makeBrowserTab({ url: "https://example.com/live", runtimeState: "live" });
+    const { rerender, props } = renderBrowserView({ tab: liveTab, findState: { active: 0, total: 0 } });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+
+    // Re-rendering with fresh callback closures + new download/findState MUST NOT re-open or re-download.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={liveTab}
+        findState={{ active: 1, total: 4 }}
+        download={{ downloadId: "dl-2", fileName: "a.txt", status: "downloading", receivedBytes: 10, totalBytes: 100 }}
+        onUpdateTab={vi.fn()}
+        onEvictedTabs={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId("sidebar-browser-download-banner")).toBeTruthy());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("detects intersecting DOM portal overlays and triggers snapshot-before-hide occlusion", async () => {
     vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
     const snapSpy = vi
