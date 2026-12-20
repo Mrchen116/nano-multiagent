@@ -79,7 +79,7 @@
 
 ## 契约层增量 (delta-spec)
 
-- IM Web 聊天交互（[`docs/specs/im/web-chat-ux.md`](../../specs/im/web-chat-ux.md)）与个人助手前端呈现（[`docs/specs/im/personal-agent.md`](../../specs/im/personal-agent.md)）：`no spec delta`。所有用户可观察的聊天消息展示、产物清单排序去重、话题分页与个人助手/模型连接状态恢复保证均保持不变。
+- IM Web 聊天交互（[`docs/specs/im/web-chat-ux.md`](../../../specs/im/web-chat-ux.md)）与个人助手前端呈现（[`docs/specs/im/personal-agent.md`](../../../specs/im/personal-agent.md)）：`no spec delta`。所有用户可观察的聊天消息展示、产物清单排序去重、话题分页与个人助手/模型连接状态恢复保证均保持不变。
 
 ## 风险与回退
 
