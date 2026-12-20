@@ -166,6 +166,8 @@ export function DesktopNetworkProxyEditor({
     queryFn: () => getDesktopNetworkProxy(),
     enabled: isDesktopClient(),
     retry: false,
+    staleTime: 0,
+    refetchOnMount: 'always',
     refetchOnWindowFocus: true,
   });
 
