@@ -33,12 +33,15 @@ use crate::tray::{install_system_tray, TauriUiCoordinator};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
 const DESKTOP_QUIT_GRACE: Duration = Duration::from_secs(10);
-use tauri::{Manager, RunEvent};
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+use tauri::RunEvent;
 
 #[cfg(target_os = "windows")]
 fn allow_foreground_activation(pid: u32) {

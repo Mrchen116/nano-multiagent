@@ -2363,23 +2363,6 @@ export function ChatWorkspacePage() {
   const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
     && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
-  if (shouldAutoRouteSoloOnboarding) {
-    return <Navigate to="/onboarding" replace />;
-  }
-  const threadIsOpen = hasOpenThread || Boolean(threadLocator);
-  // Desktop (>= 1024px) always docks the Artifact Panel inline — even when a Thread is open —
-  // by temporarily collapsing the conversation sidebar (1180–1479px) or sidebar+main (1024–1179px).
-  const artifactAsDrawer = isMobile || viewportWidth < 1024;
-  const collapseSidebarForThreadArtifact =
-    !artifactAsDrawer && threadIsOpen && viewportWidth >= 1024 && viewportWidth < 1480;
-  const sidebarWidthEstimate =
-    showList && !collapseSidebarForThreadArtifact
-      ? viewportWidth >= 1024 && viewportWidth < 1200
-        ? 236
-        : 300
-      : 0;
-  const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : 64));
-  const availableArtifactRowWidth = Math.max(0, effectiveWorkspaceWidth - sidebarWidthEstimate);
 
   const handleSidebarTabClosed = useCallback((tab: ArtifactTab) => {
     if (!isDesktopClient()) return;
@@ -2402,6 +2385,24 @@ export function ChatWorkspacePage() {
         });
     }
   }, []);
+
+  if (shouldAutoRouteSoloOnboarding) {
+    return <Navigate to="/onboarding" replace />;
+  }
+  const threadIsOpen = hasOpenThread || Boolean(threadLocator);
+  // Desktop (>= 1024px) always docks the Artifact Panel inline — even when a Thread is open —
+  // by temporarily collapsing the conversation sidebar (1180–1479px) or sidebar+main (1024–1179px).
+  const artifactAsDrawer = isMobile || viewportWidth < 1024;
+  const collapseSidebarForThreadArtifact =
+    !artifactAsDrawer && threadIsOpen && viewportWidth >= 1024 && viewportWidth < 1480;
+  const sidebarWidthEstimate =
+    showList && !collapseSidebarForThreadArtifact
+      ? viewportWidth >= 1024 && viewportWidth < 1200
+        ? 236
+        : 300
+      : 0;
+  const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : 64));
+  const availableArtifactRowWidth = Math.max(0, effectiveWorkspaceWidth - sidebarWidthEstimate);
 
   return (
     <MentionDirectory viewer={viewer} contacts={contactsQuery.data}>

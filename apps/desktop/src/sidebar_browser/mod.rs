@@ -1198,7 +1198,7 @@ fn create_native_child_webview(
     user_id: &str,
     url: Url,
     bounds: LogicalBounds,
-    partition_uuid: Uuid,
+    _partition_uuid: Uuid,
     _profile_dir: &Path,
     bootstrap_port: u16,
     blocked_solo_ports: Vec<u16>,
@@ -1213,7 +1213,7 @@ fn create_native_child_webview(
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.data_store_identifier(partition_uuid.into_bytes());
+        builder = builder.data_store_identifier(_partition_uuid.into_bytes());
     }
     #[cfg(target_os = "windows")]
     {
@@ -1221,7 +1221,7 @@ fn create_native_child_webview(
         builder = builder.data_directory(_profile_dir.to_path_buf());
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = (partition_uuid, _profile_dir);
+    let _ = (_partition_uuid, _profile_dir);
 
     let nav_manager = manager.clone();
     let nav_tab_id = tab_id.to_string();

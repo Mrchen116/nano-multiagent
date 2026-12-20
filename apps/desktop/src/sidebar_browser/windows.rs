@@ -161,11 +161,13 @@ pub fn attach_platform_hooks(
             let mut token = 0i64;
             let handler = FaviconChangedEventHandler::create(Box::new(move |sender, _| {
                 if let Some(w) = sender {
-                    let mut uri = PWSTR::null();
-                    let _ = w.FaviconUri(&mut uri);
-                    let fav = take_pwstr(uri);
-                    if !fav.is_empty() {
-                        mgr.record_nav_update(&tid, None, None, Some(fav), None, None, None, None);
+                    if let Ok(w15) = w.cast::<ICoreWebView2_15>() {
+                        let mut uri = PWSTR::null();
+                        let _ = w15.FaviconUri(&mut uri);
+                        let fav = take_pwstr(uri);
+                        if !fav.is_empty() {
+                            mgr.record_nav_update(&tid, None, None, Some(fav), None, None, None, None);
+                        }
                     }
                 }
                 Ok(())
@@ -180,11 +182,13 @@ pub fn attach_platform_hooks(
             let mut token = 0i64;
             let handler = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
                 if let Some(w) = sender {
-                    let mut playing = windows::core::BOOL::default();
-                    let mut muted = windows::core::BOOL::default();
-                    let _ = w.IsDocumentPlayingAudio(&mut playing);
-                    let _ = w.IsMuted(&mut muted);
-                    mgr.update_audio_state(&tid, playing.as_bool(), Some(muted.as_bool()));
+                    if let Ok(w8) = w.cast::<ICoreWebView2_8>() {
+                        let mut playing = windows::core::BOOL::default();
+                        let mut muted = windows::core::BOOL::default();
+                        let _ = w8.IsDocumentPlayingAudio(&mut playing);
+                        let _ = w8.IsMuted(&mut muted);
+                        mgr.update_audio_state(&tid, playing.as_bool(), Some(muted.as_bool()));
+                    }
                 }
                 Ok(())
             }));

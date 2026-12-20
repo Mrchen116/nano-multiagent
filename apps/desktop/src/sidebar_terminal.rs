@@ -11,11 +11,15 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(any(unix, test))]
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 pub const MAX_REPLAY_BYTES: usize = 256 * 1024;
+#[cfg(unix)]
 const GRACEFUL_KILL_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, Clone)]
@@ -570,18 +574,84 @@ fn resolve_default_shell() -> (String, Vec<String>, String) {
     }
     #[cfg(windows)]
     {
-        for (exe, name) in [("pwsh.exe", "pwsh"), ("powershell.exe", "powershell")] {
-            if std::process::Command::new("where")
-                .arg(exe)
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                return (exe.into(), vec!["-NoLogo".into()], name.into());
-            }
-        }
-        let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
-        (comspec, Vec::new(), "cmd".into())
+        let path_var = std::env::var_os("PATH");
+        let program_files = std::env::var_os("ProgramFiles");
+        let local_app_data = std::env::var_os("LOCALAPPDATA");
+        let system_root = std::env::var_os("SystemRoot");
+        let comspec = std::env::var("COMSPEC").ok();
+        resolve_windows_shell_from_env(
+            path_var.as_deref(),
+            program_files.as_deref(),
+            local_app_data.as_deref(),
+            system_root.as_deref(),
+            comspec.as_deref(),
+        )
     }
+}
+
+#[cfg(any(windows, test))]
+fn find_executable_in_dirs(
+    exe: &str,
+    dirs: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    dirs.into_iter()
+        .map(|dir| dir.join(exe))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Resolves the Windows sidebar terminal shell in-process (without spawning `where.exe`,
+/// which would briefly flash a console window in a Windows GUI subsystem process).
+#[cfg(any(windows, test))]
+fn resolve_windows_shell_from_env(
+    path_var: Option<&std::ffi::OsStr>,
+    program_files: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&std::ffi::OsStr>,
+    system_root: Option<&std::ffi::OsStr>,
+    comspec: Option<&str>,
+) -> (String, Vec<String>, String) {
+    let path_dirs: Vec<PathBuf> = path_var
+        .map(std::env::split_paths)
+        .map(|iter| iter.collect())
+        .unwrap_or_default();
+
+    let mut pwsh_dirs = path_dirs.clone();
+    if let Some(pf) = program_files {
+        pwsh_dirs.push(PathBuf::from(pf).join("PowerShell").join("7"));
+    }
+    if let Some(lad) = local_app_data {
+        pwsh_dirs.push(PathBuf::from(lad).join("Microsoft").join("WindowsApps"));
+    }
+    if let Some(found) = find_executable_in_dirs("pwsh.exe", pwsh_dirs) {
+        return (
+            found.to_string_lossy().into_owned(),
+            vec!["-NoLogo".into()],
+            "pwsh".into(),
+        );
+    }
+
+    let mut ps_dirs = path_dirs;
+    let sys_root = system_root
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    ps_dirs.push(
+        sys_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0"),
+    );
+    if let Some(found) = find_executable_in_dirs("powershell.exe", ps_dirs) {
+        return (
+            found.to_string_lossy().into_owned(),
+            vec!["-NoLogo".into()],
+            "powershell".into(),
+        );
+    }
+
+    let fallback = comspec
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("cmd.exe")
+        .to_string();
+    (fallback, Vec::new(), "cmd".into())
 }
 
 fn drain_valid_utf8_prefix(buf: &mut Vec<u8>) -> String {
@@ -784,5 +854,76 @@ mod tests {
         // Graceful teardown terminates shell & child without hanging.
         mgr.teardown_all_sync();
         assert!(mgr.status(&created.session_id, "sk", "u1").is_none());
+    }
+
+    #[test]
+    fn windows_shell_resolution_prefers_pwsh_then_powershell_then_comspec_without_spawning() {
+        let dir = TempDir::new().unwrap();
+        let path_bin = dir.path().join("bin");
+        let pf = dir.path().join("ProgramFiles");
+        let ps7_dir = pf.join("PowerShell").join("7");
+        let sys_root = dir.path().join("Windows");
+        let ps5_dir = sys_root
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0");
+        std::fs::create_dir_all(&path_bin).unwrap();
+        std::fs::create_dir_all(&ps7_dir).unwrap();
+        std::fs::create_dir_all(&ps5_dir).unwrap();
+
+        // 1. Neither pwsh nor powershell present -> falls back to COMSPEC / cmd.exe.
+        let (prog, args, name) = resolve_windows_shell_from_env(
+            Some(path_bin.as_os_str()),
+            Some(pf.as_os_str()),
+            None,
+            Some(sys_root.as_os_str()),
+            Some(r"C:\Windows\System32\cmd.exe"),
+        );
+        assert_eq!(prog, r"C:\Windows\System32\cmd.exe");
+        assert!(args.is_empty());
+        assert_eq!(name, "cmd");
+
+        // 2. Windows PowerShell 5.1 present in SystemRoot -> selects powershell.exe -NoLogo.
+        let ps5_exe = ps5_dir.join("powershell.exe");
+        std::fs::write(&ps5_exe, b"").unwrap();
+        let (prog, args, name) = resolve_windows_shell_from_env(
+            Some(path_bin.as_os_str()),
+            Some(pf.as_os_str()),
+            None,
+            Some(sys_root.as_os_str()),
+            Some(r"C:\Windows\System32\cmd.exe"),
+        );
+        assert_eq!(PathBuf::from(&prog), ps5_exe);
+        assert_eq!(args, vec!["-NoLogo"]);
+        assert_eq!(name, "powershell");
+
+        // 3. PowerShell 7 present in ProgramFiles even if omitted from PATH -> preferred over 5.1.
+        let ps7_exe = ps7_dir.join("pwsh.exe");
+        std::fs::write(&ps7_exe, b"").unwrap();
+        let (prog, args, name) = resolve_windows_shell_from_env(
+            Some(path_bin.as_os_str()),
+            Some(pf.as_os_str()),
+            None,
+            Some(sys_root.as_os_str()),
+            Some(r"C:\Windows\System32\cmd.exe"),
+        );
+        assert_eq!(PathBuf::from(&prog), ps7_exe);
+        assert_eq!(args, vec!["-NoLogo"]);
+        assert_eq!(name, "pwsh");
+
+        // 4. pwsh.exe on PATH takes precedence over ProgramFiles copy.
+        let path_pwsh = path_bin.join("pwsh.exe");
+        std::fs::write(&path_pwsh, b"").unwrap();
+        let joined_path = std::env::join_paths([&path_bin]).unwrap();
+        let (prog, args, name) = resolve_windows_shell_from_env(
+            Some(joined_path.as_os_str()),
+            Some(pf.as_os_str()),
+            None,
+            Some(sys_root.as_os_str()),
+            Some(r"C:\Windows\System32\cmd.exe"),
+        );
+        assert_eq!(PathBuf::from(&prog), path_pwsh);
+        assert_eq!(args, vec!["-NoLogo"]);
+        assert_eq!(name, "pwsh");
     }
 }
