@@ -35,3 +35,29 @@ Issues Found (0 CRITICAL, 1 WARNING)
 
 - **`R1-W1` accepted**：已将 `design.md:18` 的相对链接修正为 `../../specs/im/ios-client.md`，先 `git add` 后实跑 `./scripts/docs-check` 验证通过。
 - **`R1-R1` accepted**：M1 实现时同步在 `ChatStore.applyPage` 的 `repository != nil` 与 `repository == nil` 双分支按 `replaceWindow ? [] : (timelines[id] ?? [])` 重建内存窗口，并在 `loadChat` 按 `if older || replaceWindow || before[id] == nil` 同步更新 `before[id]`。
+
+## Round 2
+
+- **Reviewer**: `pr-reviewer-ui` (`change-design-reviewer` + `performance-review`)
+- **Target**: `docs/changes/perf-1051-ios-timeline-streaming-and-composer/{motivation.md,design.md,design-review.md}` @ `202ebb353a36d9e2a91333633ca8105f52dcfdcc`
+- **review_mode**: `closure`
+- **mode_reason**: 仅针对 `R1-W1`（`design.md:18` 活跃态相对链接层级）核实闭环，其余设计范围未变（`retained_from: Round 1`）。
+- **started_at**: `2026-12-20T17:11:30Z`
+- **completed_at**: `2026-12-20T17:12:45Z`
+- **duration**: `1m15s`
+
+### Verdict
+
+Approved (0 CRITICAL, 0 WARNING)
+
+### 历史问题闭环
+
+- **`R1-W1` — `closed`**：`design.md:18` 已修正为 `../../specs/im/ios-client.md`，255 份跟踪 Markdown `docs_check.py` 与 `check_platform_parity.py` 均通过；`R1-R1` 实现提示已记录采纳。
+
+### Issues
+
+无（0 CRITICAL, 0 WARNING）。
+
+### Recommendations
+
+无。

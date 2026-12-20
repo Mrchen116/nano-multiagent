@@ -9,13 +9,6 @@ struct ConversationView: View {
     let openChat: (String) -> Void
     let openInbox: () -> Void
     @Environment(\.scenePhase) private var phase
-    @Environment(\.openURL) private var openURL
-    @State private var voice = VoiceDraft()
-    @State private var pickedPhotos: [PhotosPickerItem] = []
-    @State private var previewDraftImage: UIImage?
-    @State private var pickingPhoto = false
-    @State private var showEmojiPicker = false
-    @State private var importing = false
     @State private var commands: [ChatCommandSet] = []
     @State private var scrollState = ChatScrollCoordinator()
     @State private var scrollAttachment: UUID?
@@ -96,32 +89,19 @@ struct ConversationView: View {
             in: conversation,
             selfID: store.user.id
         ) else { return nil }
-        return { appendMention(actor) }
+        return { composerCommand = ComposerExternalCommand(kind: .appendMention(actor)) }
     }
 
-    private func contactForMention(_ actor: ActorRef) -> Contact? {
-        if actor.type == "agent" {
-            return store.agentContacts[actor.id]
-                ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
-        }
-        let uid = actor.user_id ?? actor.id
-        return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
+    static func visitorPollingActions(for conversation: Conversation?) -> (inspectAccess: Bool, reloadTimeline: Bool) {
+        let isNonMemberVisitor = conversation?.is_member == false
+        return (
+            inspectAccess: isNonMemberVisitor,
+            reloadTimeline: isNonMemberVisitor && conversation?.dissolved_at == nil
+        )
     }
 
-    private func appendMention(_ actor: ActorRef) {
-        let current = draft.wrappedValue
-        let existingLinks = store.draftTaskLinks[conversationID] ?? []
-        let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
-        let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
-        store.setDraft(conversationID, text, taskLinks: existingLinks)
-        selection = NSRange(location: (text as NSString).length, length: 0)
-        focusRequest = ComposerFocusRequest(selection: selection)
-    }
-    @State private var selection = NSRange(location: 0, length: 0)
-    @State private var editing = false
-    @State private var composing = false
-    @State private var focusRequest: ComposerFocusRequest?
-    @State private var dismissedCompletion = false
+    @State private var composerEditing = false
+    @State private var composerCommand: ComposerExternalCommand?
     @State private var copied = false
     @State private var copiedLink = false
     @State private var forwardingMessage: ChatMessage?
@@ -164,8 +144,6 @@ struct ConversationView: View {
             visibleRootIDs: visibleRootIDs
         )
     }
-    @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
-    @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
     private var conversation: Conversation? { store.inspectedConversation?.id == conversationID ? store.inspectedConversation : store.conversations.first { $0.id == conversationID } }
     private var items: [TimelineItem] {
         // A visitor's cached window can be retained during authority verification.
@@ -227,25 +205,6 @@ struct ConversationView: View {
         Set(items.compactMap(\.message).filter { $0.interactive?.catalog_version == "nano-iui-1" }
             .map(InteractiveCardIdentity.init))
     }
-    private static let maxDraftPhotos = 9
-    private var draftPhotos: [DraftPhoto] { store.draftPhotos[conversationID] ?? [] }
-    private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
-    private var uploads: [AttachmentUpload] { store.uploadDrafts[conversationID] ?? [] }
-    private var uploading: Bool { uploads.contains(where: \.uploading) }
-    // Optimistic sends immediately move into the tail outbox, so the composer always owns the live draft.
-    private var draft: Binding<String> { Binding(get: { store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) }) }
-    private var draftTaskLinks: Binding<[DraftTaskLink]> {
-        Binding(
-            get: { store.draftTaskLinks[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.draftEmojis[conversationID] ?? []) }
-        )
-    }
-    private var draftEmojis: Binding<[DraftEmoji]> {
-        Binding(
-            get: { store.draftEmojis[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: store.draftTaskLinks[conversationID] ?? [], emojis: $0) }
-        )
-    }
     private var optimisticTail: [OptimisticMessage] {
         guard history == nil else { return [] }
         return store.optimisticTail(conversationID: conversationID, threadRootID: nil, confirmedMessages: items.compactMap(\.message))
@@ -301,7 +260,19 @@ struct ConversationView: View {
                         } }.buttonStyle(.crewdenPrimary)
                     }
                 }.padding().frame(maxWidth: .infinity).background(.bar)
-            } else { composer.disabled(conversation == nil) }
+            } else {
+                ConversationComposerSection(
+                    store: store,
+                    conversationID: conversationID,
+                    conversation: conversation,
+                    commands: commands,
+                    mentionDirectory: mentionDirectory,
+                    editing: $composerEditing,
+                    externalCommand: composerCommand,
+                    operationError: $operationError
+                )
+                .disabled(conversation == nil)
+            }
         }
         .background(NanoTheme.surface)
         .overlay(alignment: .top) { topFeedbackOverlay }
@@ -413,8 +384,11 @@ struct ConversationView: View {
             if store.interactionDrafts.failure(conversationID) != nil { _ = await store.flushDrafts(conversationID) }
             while !Task.isCancelled {
                 // Visitors do not subscribe as members; recheck access while reading public history.
-                if conversation?.is_member == false || conversation?.dissolved_at != nil {
+                let actions = Self.visitorPollingActions(for: conversation)
+                if actions.inspectAccess {
                     await store.inspectConversation(conversationID)
+                }
+                if actions.reloadTimeline {
                     await store.loadChat(conversationID)
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -432,7 +406,7 @@ struct ConversationView: View {
         }
         .task(id: store.composeRequest?.id) {
             guard let request = store.composeRequest, request.target == conversationID else { return }
-            focusRequest = ComposerFocusRequest(selection: NSRange(location: (request.text as NSString).length, length: 0))
+            composerCommand = ComposerExternalCommand(kind: .focusOffset((request.text as NSString).length))
             store.composeRequest = nil
         }
         .onDisappear {
@@ -448,27 +422,6 @@ struct ConversationView: View {
                 updateReadingCallbacks(live: true)
             }
         }
-        .onChange(of: pickedPhotos) { _, selected in
-            guard !selected.isEmpty else { return }
-            Task { await addPickedMedia(selected) }
-        }
-        .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
-        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
-        .sheet(isPresented: $showEmojiPicker) {
-            EmojiPickerSheet(
-                userID: store.user.id,
-                onSelectInlineEmoji: { emoji, token in
-                    insertInlineEmoji(emojiID: emoji.id, token: token)
-                },
-                onSelectSticker: { sticker in
-                    voice.clearNotice()
-                    _ = store.enqueueStickerSend(conversationID, sticker: sticker)
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in Task { await uploadFiles(result) } }
         .confirmationDialog(L("从这条回复创建新分支？", "Create a new branch from this reply?"), isPresented: Binding(get: { confirmFork != nil }, set: { if !$0 { confirmFork = nil } }), titleVisibility: .visible) {
             Button(L("创建分支", "Create branch")) { if let message = confirmFork { Task { await fork(message) } } }
         }
@@ -477,161 +430,10 @@ struct ConversationView: View {
                 if let key = confirmReeditKey {
                     store.applyReeditToMainComposer(key)
                     confirmReeditKey = nil
-                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
-                    selection = NSRange(location: end, length: 0)
-                    focusRequest = ComposerFocusRequest(selection: selection)
+                    composerCommand = ComposerExternalCommand(kind: .focusEnd)
                 }
             }
             Button(L("取消", "Cancel"), role: .cancel) { confirmReeditKey = nil }
-        }
-    }
-    private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let reply = store.replies[conversationID] {
-                HStack {
-                    ChatReplyLabel(reply: reply, participants: conversation?.participants ?? [])
-                    Spacer()
-                    Button { store.setReply(conversationID, nil) } label: { Image(systemName: "xmark.circle.fill") }
-                        .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
-                }
-            }
-            if !draftPhotos.isEmpty {
-                draftPhotoStrip
-            }
-            if !(store.attachments[conversationID] ?? []).isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
-                    HStack {
-                        if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
-                        else if item.isPlayableVideo { Image(systemName: "film"); Text(item.file_name ?? L("视频", "Video")).lineLimit(1) }
-                        else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
-                        Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .frame(width: 32, height: 32)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel(L("移除附件", "Remove attachment"))
-                    }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
-                } } }
-            }
-            if !uploads.isEmpty {
-                fileUploadStrip
-            }
-            if let completion,
-               completion.kind == .mention || !commandChoices(completion).isEmpty || hasActiveAgent {
-                completionPanel(completion)
-            }
-            VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
-            let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                || !draftPhotos.isEmpty
-                || !(store.attachments[conversationID] ?? []).isEmpty
-            let voiceEnabled = true
-            if voice.isLocked {
-                VoiceLockedBar(voice: voice, client: store.client)
-            } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    Menu {
-                        Button(L("照片与视频", "Photos & Videos"), systemImage: "photo.on.rectangle.angled") {
-                            pickingPhoto = true
-                        }
-                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
-                    } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
-                        .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
-                        .opacity(voice.isHolding ? 0 : 1)
-                        .allowsHitTesting(!voice.isHolding)
-                    Button {
-                        showEmojiPicker = true
-                    } label: {
-                        Image(systemName: "face.smiling")
-                            .font(.title2)
-                            .padding(.vertical, 7)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(NanoTheme.muted)
-                    .accessibilityLabel(L("表情与贴纸", "Emoji & Stickers"))
-                    .accessibilityIdentifier("composer.emoji.button")
-                    .opacity(voice.isHolding ? 0 : 1)
-                    .allowsHitTesting(!voice.isHolding)
-                    HStack(alignment: .bottom, spacing: 2) {
-                        ComposerTextView(
-                            text: draft,
-                            taskLinks: draftTaskLinks,
-                            emojis: draftEmojis,
-                            selection: $selection,
-                            editing: $editing,
-                            composing: $composing,
-                            focusRequest: focusRequest,
-                            enabled: !voice.isRecording,
-                            pastedImage: { image in addDraftImage(image) },
-                            onUpdateRichDraft: { text, links, emojis in
-                                store.setDraft(conversationID, text, taskLinks: links, emojis: emojis)
-                            },
-                            onOpenTaskLink: { url in openURL(url) }
-                        )
-                            .fixedSize(horizontal: false, vertical: true)
-                            .overlay(alignment: .topLeading) {
-                                if draft.wrappedValue.isEmpty {
-                                    Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…"))
-                                        .foregroundStyle(NanoTheme.muted).padding(.leading, 5).padding(.top, 9).allowsHitTesting(false)
-                                }
-                            }
-                            .opacity(voice.isHolding ? 0 : 1)
-                            .allowsHitTesting(!voice.isHolding)
-                        if hasSendable {
-                            VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
-                                             hasDraftPreview: !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                                .padding(.bottom, 2)
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .padding(.trailing, hasSendable ? 4 : 10)
-                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
-                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
-                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
-                    if hasSendable {
-                        Button {
-                            voice.clearNotice()
-                            _ = store.enqueueSend(conversationID)
-                        } label: {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 34))
-                                .frame(width: 40, height: 40)
-                        }
-                        .disabled(voice.busy || !uploads.isEmpty)
-                        .accessibilityLabel(L("发送", "Send"))
-                        .opacity(voice.isHolding ? 0 : 1)
-                        .allowsHitTesting(!voice.isHolding)
-                    } else {
-                        VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: false)
-                    }
-                }
-                .background {
-                    if voice.isHolding {
-                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
-                    }
-                }
-            }
-        }
-        .voiceDraftLifecycle(voice, draft: draft,
-                             enabled: true,
-                             composing: composing, scopeID: conversationID)
-        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
-            .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
-    }
-    @ViewBuilder
-    private var draftPhotoStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(draftPhotos) { item in
-                    draftPhotoTile(item)
-                }
-            }
-            .padding(.top, 8)
-            .padding(.trailing, 8)
-        }
-        .accessibilityIdentifier("composer.draftPhotoStrip")
-        .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
-            if let previewDraftImage {
-                ImagePreview(image: previewDraftImage)
-            }
         }
     }
 
@@ -647,9 +449,7 @@ struct ConversationView: View {
                     confirmReeditKey = opt.key
                 } else {
                     store.applyReeditToMainComposer(opt.key)
-                    let end = ((store.drafts[conversationID] ?? "") as NSString).length
-                    selection = NSRange(location: end, length: 0)
-                    focusRequest = ComposerFocusRequest(selection: selection)
+                    composerCommand = ComposerExternalCommand(kind: .focusEnd)
                 }
             },
             onDelete: { store.cancelOptimistic(opt.key) }
@@ -662,94 +462,6 @@ struct ConversationView: View {
         .onDisappear {
             scrollState.rowDisappeared(opt.key)
         }
-    }
-
-    @ViewBuilder
-    private func draftPhotoTile(_ item: DraftPhoto) -> some View {
-        if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
-            ZStack(alignment: .topTrailing) {
-                Button { previewDraftImage = uiImage } label: {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 68, height: 68)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 12)
-                                .strokeBorder(NanoTheme.border, lineWidth: 0.5)
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L("预览待发图片", "Preview photo"))
-                .accessibilityIdentifier("composer.draftPhoto.preview")
-
-                Button { store.removeDraftPhoto(conversationID, photoID: item.id) } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 22, height: 22)
-                        .background(Color.black.opacity(0.75), in: Circle())
-                        .overlay { Circle().strokeBorder(NanoTheme.surface, lineWidth: 1.5) }
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .offset(x: 8, y: -8)
-                .accessibilityLabel(L("移除图片", "Remove photo"))
-                .accessibilityIdentifier("composer.draftPhoto.remove")
-            }
-            .frame(width: 68, height: 68)
-        }
-    }
-
-    @ViewBuilder
-    private var fileUploadStrip: some View {
-        let uploadRows = VStack(alignment: .leading, spacing: 8) {
-            ForEach(uploads) { item in
-                fileUploadRow(item)
-            }
-        }
-        ViewThatFits(in: .vertical) {
-            uploadRows
-            ScrollView { uploadRows }.frame(maxHeight: 140)
-        }
-        let trimmedDraft = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
-            Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
-                voice.clearNotice()
-                _ = store.enqueueSend(conversationID, textOnly: true)
-            }.buttonStyle(.crewdenOutline)
-        }
-    }
-
-    private func fileUploadRow(_ item: AttachmentUpload) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Image(systemName: ChatAttachment.canonicalVideoMime(fileName: item.fileName, contentType: item.contentType) != nil ? "film" : "doc")
-                    .foregroundStyle(NanoTheme.muted)
-                Text(item.fileName).lineLimit(1)
-                Spacer()
-                if item.uploading { ProgressView() }
-                else {
-                    Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
-                        .buttonStyle(.crewdenChip)
-                    if item.retryable {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
-                            Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
-                                Task { await store.retryUpload(conversationID, uploadID: item.id) }
-                            }
-                            .buttonStyle(.crewdenChipAccent)
-                            .disabled(seconds > 0)
-                        }
-                    }
-                }
-            }
-            if let error = item.error { Text(error).foregroundStyle(.red) }
-        }
-        .font(.caption)
-        .padding(8)
-        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func timelineScrollView(
@@ -881,11 +593,11 @@ struct ConversationView: View {
                             .buttonStyle(.crewdenSecondary)
                     }.frame(maxWidth: .infinity).padding(.vertical, 24)
                 } else if timelinePhase == .empty {
-                    ConversationStarters(store: store, conversation: conversation,
-                        canStart: draft.wrappedValue.isEmpty && draftPhotos.isEmpty && uploads.isEmpty) { text in
-                        guard draft.wrappedValue.isEmpty else { return }
-                        store.setDraft(conversationID, text)
-                    }
+                    ConversationEmptyStartersSection(
+                        store: store,
+                        conversationID: conversationID,
+                        conversation: conversation
+                    )
                 } else {
                     ProgressView(L("正在加载聊天…", "Loading conversation…")).frame(maxWidth: .infinity).padding(.vertical, 24)
                 }
@@ -1052,213 +764,6 @@ struct ConversationView: View {
         }
     }
 
-    private var hasActiveAgent: Bool {
-        (conversation?.participants ?? []).contains { $0.type == "agent" && $0.is_deleted != true }
-    }
-    private var completion: ChatText.Completion? {
-        guard editing, !composing, !dismissedCompletion else { return nil }
-        return ChatText.completion(
-            draft.wrappedValue,
-            selection: selection,
-            mentions: conversation?.type == "group",
-            participants: conversation?.participants ?? [],
-            taskLinks: store.draftTaskLinks[conversationID] ?? []
-        )
-    }
-    private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
-        ChatText.filterCommandChoices(
-            commands,
-            participants: conversation?.participants ?? [],
-            isGroup: conversation?.type == "group",
-            completion: completion
-        )
-    }
-    private func selectCompletion(_ completion: ChatText.Completion, value: String) {
-        let previous = draft.wrappedValue
-        let existingLinks = store.draftTaskLinks[conversationID] ?? []
-        let existingEmojis = store.draftEmojis[conversationID] ?? []
-        let result = ChatText.replacing(previous, completion: completion, with: value)
-        let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
-        let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
-        let shiftedLinks = ComposerTaskLink.shift(
-            existingLinks,
-            in: previous,
-            replacing: completion.range,
-            with: replacement,
-            nextText: result.text
-        )
-        let shiftedEmojis = ComposerInlineEmoji.shift(
-            existingEmojis,
-            in: previous,
-            replacing: completion.range,
-            with: replacement,
-            nextText: result.text,
-            nextTaskLinks: shiftedLinks
-        )
-        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
-        selection = result.selection
-        focusRequest = ComposerFocusRequest(selection: result.selection)
-    }
-    private func insertInlineEmoji(emojiID: String, token: String) {
-        let inserted = ComposerInlineEmoji.insert(
-            emojiID: emojiID,
-            token: token,
-            into: draft.wrappedValue,
-            replacing: selection,
-            taskLinks: store.draftTaskLinks[conversationID] ?? [],
-            emojis: store.draftEmojis[conversationID] ?? []
-        )
-        store.setDraft(conversationID, inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
-        selection = inserted.selection
-        focusRequest = ComposerFocusRequest(selection: inserted.selection)
-    }
-    private func completionPanel(_ completion: ChatText.Completion) -> some View {
-        let members = ChatText.filterMentionParticipants(
-            conversation?.participants ?? [],
-            selfID: store.user.id,
-            query: completion.query,
-            usernameFor: { contactForMention($0)?.username }
-        )
-        let choices = commandChoices(completion)
-        let height = min(220, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(completion.kind == .mention ? L("提及成员", "Mention a member") : L("命令", "Commands")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
-                Spacer()
-                Button { dismissedCompletion = true } label: { Image(systemName: "xmark").padding(10) }.accessibilityLabel(L("关闭候选", "Dismiss suggestions"))
-            }.padding(.leading, 12)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if completion.kind == .mention {
-                        ForEach(members, id: \.id) { actor in
-                            let mentionContact = contactForMention(actor)
-                            let mentionDot: AgentPresenceDot? = actor.type == "agent" ? mentionContact?.avatarDotStatus : nil
-                            Button { selectCompletion(completion, value: ChatText.mention(actor, participants: conversation?.participants ?? [])) } label: {
-                                HStack(spacing: 10) {
-                                    AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
-                                    Text(actor.display_name ?? actor.id)
-                                        .foregroundStyle(NanoTheme.ink)
-                                        .lineLimit(1)
-                                    if let badge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: actor, contact: mentionContact) {
-                                        CrewdenStatusPill(text: badge.text, tone: badge.tone, dot: badge.dot)
-                                            .fixedSize()
-                                    }
-                                    Spacer(minLength: 4)
-                                    Text(ChatIdentityPresentation.mentionCandidateSubtitle(
-                                        actor: actor,
-                                        contact: mentionContact,
-                                        user: store.user
-                                    )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
-                                }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if members.isEmpty { Text(L("没有匹配的成员", "No matching members")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
-                    } else {
-                        ForEach(choices) { choice in
-                            Button { selectCompletion(completion, value: choice.insertion) } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack { Text(choice.label).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink); Spacer(); Text(choice.source).font(.caption).foregroundStyle(NanoTheme.muted) }
-                                    if !choice.description.isEmpty { Text(choice.description).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(2) }
-                                }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                        if choices.isEmpty { Text(L("暂无匹配的命令", "No matching commands")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
-                    }
-                }
-            }.frame(height: height)
-        }.background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
-    }
-    private func addPickedMedia(_ selected: [PhotosPickerItem]) async {
-        pickedPhotos = []
-        operationError = nil
-        for item in selected {
-            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
-            if isVideo {
-                do {
-                    guard let picked = try await item.loadTransferable(type: PickedVideoTransferable.self) else {
-                        throw PickedVideoError.unreadable
-                    }
-                    defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
-                    let data = try Data(contentsOf: picked.tempURL)
-                    guard !Task.isCancelled else { break }
-                    await upload(data, name: picked.fileName, type: picked.contentType)
-                } catch {
-                    operationError = error.localizedDescription
-                }
-                continue
-            }
-            guard remainingPhotoSlots > 0 else {
-                operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
-                continue
-            }
-            do {
-                if let rawData = try await item.loadTransferable(type: Data.self) {
-                    let prepared = await Task.detached(priority: .userInitiated) {
-                        MediaImageDownsampler.prepareChatPhoto(from: rawData)
-                    }.value
-                    guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
-                    if let photo = prepared {
-                        operationError = nil
-                        _ = store.addDraftPhoto(
-                            conversationID,
-                            data: photo.data,
-                            fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
-                            contentType: photo.contentType
-                        )
-                    }
-                }
-            } catch {
-                operationError = error.localizedDescription
-            }
-        }
-    }
-    private func addDraftImage(_ image: UIImage) {
-        guard remainingPhotoSlots > 0 else {
-            operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
-            return
-        }
-        operationError = nil
-        Task {
-            let prepared = await Task.detached(priority: .userInitiated) {
-                MediaImageDownsampler.prepareChatPhoto(from: image)
-            }.value
-            guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
-            _ = store.addDraftPhoto(
-                conversationID,
-                data: photo.data,
-                fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
-                contentType: photo.contentType
-            )
-        }
-    }
-    private func uploadFiles(_ result: Result<[URL], Error>) async {
-        do {
-            for url in try result.get() {
-                let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
-                let values = try? url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
-                let type = values?.contentType?.preferredMIMEType
-                    ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
-                    ?? "application/octet-stream"
-                if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
-                    await store.addUpload(
-                        conversationID,
-                        data: nil,
-                        name: url.lastPathComponent,
-                        type: type,
-                        error: L("文件超过 25 MB 单文件上限。", "File exceeds the 25 MB size limit.")
-                    )
-                    continue
-                }
-                do { await upload(try Data(contentsOf: url), name: url.lastPathComponent, type: type) }
-                catch { await store.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
-            }
-        } catch { operationError = error.localizedDescription }
-    }
-    private func upload(_ data: Data, name: String, type: String) async {
-        operationError = nil
-        await store.addUpload(conversationID, data: data, name: name, type: type)
-    }
     private func timelineRow(_ message: ChatMessage, showTimestamp: Bool) -> some View {
         VStack(spacing: 12) {
             if showTimestamp, let date = nanoDate(message.created_at) {
@@ -1282,15 +787,15 @@ struct ConversationView: View {
                     ? { excerpt in
                         guard let reply = message.availableReply(quotedText: excerpt) else { return }
                         store.setReply(conversationID, reply)
-                        focusRequest = ComposerFocusRequest(selection: selection)
+                        composerCommand = ComposerExternalCommand(kind: .focusCurrentSelection)
                     }
                     : nil,
                 onOpenThreadFromSelection: (conversation?.can_write != false && conversation?.external_source == nil && message.canStartThread)
                     ? { threadRoot = message }
                     : nil,
                 contextMenuActions: { AnyView(messageActions(message)) },
-                composerEditing: editing,
-                onCardFocus: { editing = false },
+                composerEditing: composerEditing,
+                onCardFocus: { composerEditing = false },
                 refreshed: { Task { await refreshMessage(message.id) } }
             )
             if !message.isSystemMessage, let thread = message.thread {
@@ -1512,7 +1017,7 @@ struct ConversationView: View {
            let reply = message.availableReply {
             Button(L("引用", "Quote reply"), systemImage: "quote.opening") {
                 store.setReply(conversationID, reply)
-                focusRequest = ComposerFocusRequest(selection: selection)
+                composerCommand = ComposerExternalCommand(kind: .focusCurrentSelection)
             }
         }
         MessageWorkButton(action: work.workAction(for: message, contact: workContacts[message.sender.id], user: store.user))
@@ -1525,6 +1030,604 @@ struct ConversationView: View {
             let chat: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/fork", body: ["fork_message_id": message.id])
             confirmFork = nil; await store.loadConversations(); openChat(chat.id)
         } catch { operationError = error.localizedDescription }
+    }
+}
+
+private struct ComposerExternalCommand: Equatable {
+    enum Kind: Equatable {
+        case appendMention(ActorRef)
+        case focusCurrentSelection
+        case focusEnd
+        case focusOffset(Int)
+    }
+    let id = UUID()
+    let kind: Kind
+}
+
+private struct ConversationEmptyStartersSection: View {
+    let store: ChatStore
+    let conversationID: String
+    let conversation: Conversation?
+
+    var body: some View {
+        let draftText = store.drafts[conversationID] ?? ""
+        let draftPhotos = store.draftPhotos[conversationID] ?? []
+        let uploads = store.uploadDrafts[conversationID] ?? []
+        ConversationStarters(
+            store: store,
+            conversation: conversation,
+            canStart: draftText.isEmpty && draftPhotos.isEmpty && uploads.isEmpty
+        ) { text in
+            guard (store.drafts[conversationID] ?? "").isEmpty else { return }
+            store.setDraft(conversationID, text)
+        }
+    }
+}
+
+/// Isolated child view for composer drafts, cursor selection, attachments, and `@`/`/` completion so
+/// keystroke mutations in `@Observable ChatStore` do not invalidate `ConversationView.body` or the timeline.
+private struct ConversationComposerSection: View {
+    private static let maxDraftPhotos = 9
+
+    @Bindable var store: ChatStore
+    let conversationID: String
+    let conversation: Conversation?
+    let commands: [ChatCommandSet]
+    let mentionDirectory: ContactDirectoryPages
+    @Binding var editing: Bool
+    let externalCommand: ComposerExternalCommand?
+    @Binding var operationError: String?
+
+    @Environment(\.openURL) private var openURL
+    @State private var voice = VoiceDraft()
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var previewDraftImage: UIImage?
+    @State private var pickingPhoto = false
+    @State private var showEmojiPicker = false
+    @State private var importing = false
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var composing = false
+    @State private var focusRequest: ComposerFocusRequest?
+    @State private var dismissedCompletion = false
+    @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
+    @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
+
+    private var draftPhotos: [DraftPhoto] { store.draftPhotos[conversationID] ?? [] }
+    private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
+    private var uploads: [AttachmentUpload] { store.uploadDrafts[conversationID] ?? [] }
+    private var uploading: Bool { uploads.contains(where: \.uploading) }
+    private var draft: Binding<String> {
+        Binding(get: { store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) })
+    }
+    private var draftTaskLinks: Binding<[DraftTaskLink]> {
+        Binding(
+            get: { store.draftTaskLinks[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.draftEmojis[conversationID] ?? []) }
+        )
+    }
+    private var draftEmojis: Binding<[DraftEmoji]> {
+        Binding(
+            get: { store.draftEmojis[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: store.draftTaskLinks[conversationID] ?? [], emojis: $0) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let reply = store.replies[conversationID] {
+                HStack {
+                    ChatReplyLabel(reply: reply, participants: conversation?.participants ?? [])
+                    Spacer()
+                    Button { store.setReply(conversationID, nil) } label: { Image(systemName: "xmark.circle.fill") }
+                        .foregroundStyle(.secondary).accessibilityLabel(L("取消引用", "Remove quote"))
+                }
+            }
+            if !draftPhotos.isEmpty {
+                draftPhotoStrip
+            }
+            if !(store.attachments[conversationID] ?? []).isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
+                    HStack {
+                        if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
+                        else if item.isPlayableVideo { Image(systemName: "film"); Text(item.file_name ?? L("视频", "Video")).lineLimit(1) }
+                        else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
+                        Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel(L("移除附件", "Remove attachment"))
+                    }.font(.caption).padding(8).background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+                } } }
+            }
+            if !uploads.isEmpty {
+                fileUploadStrip
+            }
+            if let completion,
+               completion.kind == .mention || !commandChoices(completion).isEmpty || hasActiveAgent {
+                completionPanel(completion)
+            }
+            VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
+            let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !draftPhotos.isEmpty
+                || !(store.attachments[conversationID] ?? []).isEmpty
+            let voiceEnabled = true
+            if voice.isLocked {
+                VoiceLockedBar(voice: voice, client: store.client)
+            } else {
+                HStack(alignment: .bottom, spacing: 8) {
+                    Menu {
+                        Button(L("照片与视频", "Photos & Videos"), systemImage: "photo.on.rectangle.angled") {
+                            pickingPhoto = true
+                        }
+                        Button(L("文件", "Files"), systemImage: "doc") { importing = true }
+                    } label: { Image(systemName: uploading ? "hourglass" : "plus.circle").font(.title2).padding(.vertical, 7) }
+                        .disabled(uploading).accessibilityLabel(L("添加附件", "Add attachment"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    Button {
+                        showEmojiPicker = true
+                    } label: {
+                        Image(systemName: "face.smiling")
+                            .font(.title2)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(NanoTheme.muted)
+                    .accessibilityLabel(L("表情与贴纸", "Emoji & Stickers"))
+                    .accessibilityIdentifier("composer.emoji.button")
+                    .opacity(voice.isHolding ? 0 : 1)
+                    .allowsHitTesting(!voice.isHolding)
+                    HStack(alignment: .bottom, spacing: 2) {
+                        ComposerTextView(
+                            text: draft,
+                            taskLinks: draftTaskLinks,
+                            emojis: draftEmojis,
+                            selection: $selection,
+                            editing: $editing,
+                            composing: $composing,
+                            focusRequest: focusRequest,
+                            enabled: !voice.isRecording,
+                            pastedImage: { image in addDraftImage(image) },
+                            onUpdateRichDraft: { text, links, emojis in
+                                store.setDraft(conversationID, text, taskLinks: links, emojis: emojis)
+                            },
+                            onOpenTaskLink: { url in openURL(url) }
+                        )
+                            .fixedSize(horizontal: false, vertical: true)
+                            .overlay(alignment: .topLeading) {
+                                if draft.wrappedValue.isEmpty {
+                                    Text(conversation?.type == "group" ? L("消息，@ 提及成员", "Message, @ to mention") : L("输入消息…", "Message…"))
+                                        .foregroundStyle(NanoTheme.muted).padding(.leading, 5).padding(.top, 9).allowsHitTesting(false)
+                                }
+                            }
+                            .opacity(voice.isHolding ? 0 : 1)
+                            .allowsHitTesting(!voice.isHolding)
+                        if hasSendable {
+                            VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
+                                             hasDraftPreview: !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                .padding(.bottom, 2)
+                        }
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, hasSendable ? 4 : 10)
+                    .background(voice.isHolding ? Color.clear : NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(voice.isHolding ? Color.clear : NanoTheme.border))
+                    .zIndex(hasSendable && voice.isHolding ? 20 : 0)
+                    if hasSendable {
+                        Button {
+                            voice.clearNotice()
+                            _ = store.enqueueSend(conversationID)
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 34))
+                                .frame(width: 40, height: 40)
+                        }
+                        .disabled(voice.busy || !uploads.isEmpty)
+                        .accessibilityLabel(L("发送", "Send"))
+                        .opacity(voice.isHolding ? 0 : 1)
+                        .allowsHitTesting(!voice.isHolding)
+                    } else {
+                        VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: false)
+                    }
+                }
+                .background {
+                    if voice.isHolding {
+                        VoiceHoldingBar(voice: voice, trailingClearance: hasSendable ? 114 : 74)
+                    }
+                }
+            }
+        }
+        .voiceDraftLifecycle(voice, draft: draft,
+                             enabled: true,
+                             composing: composing, scopeID: conversationID)
+        .padding(.horizontal, 16).padding(.vertical, 10).background(NanoTheme.surface)
+        .overlay(alignment: .top) { Rectangle().fill(NanoTheme.border).frame(height: 0.5) }
+        .onChange(of: pickedPhotos) { _, selected in
+            guard !selected.isEmpty else { return }
+            Task { await addPickedMedia(selected) }
+        }
+        .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
+        .onChange(of: externalCommand, initial: true) { _, command in
+            guard let command else { return }
+            applyExternalCommand(command)
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
+        .sheet(isPresented: $showEmojiPicker) {
+            EmojiPickerSheet(
+                userID: store.user.id,
+                onSelectInlineEmoji: { emoji, token in
+                    insertInlineEmoji(emojiID: emoji.id, token: token)
+                },
+                onSelectSticker: { sticker in
+                    voice.clearNotice()
+                    _ = store.enqueueStickerSend(conversationID, sticker: sticker)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            Task { await uploadFiles(result) }
+        }
+    }
+
+    private func applyExternalCommand(_ command: ComposerExternalCommand) {
+        switch command.kind {
+        case .appendMention(let actor):
+            appendMention(actor)
+        case .focusCurrentSelection:
+            focusRequest = ComposerFocusRequest(selection: selection)
+        case .focusEnd:
+            let end = ((store.drafts[conversationID] ?? "") as NSString).length
+            selection = NSRange(location: end, length: 0)
+            focusRequest = ComposerFocusRequest(selection: selection)
+        case .focusOffset(let offset):
+            selection = NSRange(location: offset, length: 0)
+            focusRequest = ComposerFocusRequest(selection: selection)
+        }
+    }
+
+    private func contactForMention(_ actor: ActorRef) -> Contact? {
+        if actor.type == "agent" {
+            return store.agentContacts[actor.id]
+                ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
+        }
+        let uid = actor.user_id ?? actor.id
+        return mentionDirectory.items.first { $0.kind == "human" && $0.user_id == uid }
+    }
+
+    private func appendMention(_ actor: ActorRef) {
+        let current = draft.wrappedValue
+        let existingLinks = store.draftTaskLinks[conversationID] ?? []
+        let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
+        let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
+        store.setDraft(conversationID, text, taskLinks: existingLinks)
+        selection = NSRange(location: (text as NSString).length, length: 0)
+        focusRequest = ComposerFocusRequest(selection: selection)
+    }
+
+    @ViewBuilder
+    private var draftPhotoStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(draftPhotos) { item in
+                    draftPhotoTile(item)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.trailing, 8)
+        }
+        .accessibilityIdentifier("composer.draftPhotoStrip")
+        .fullScreenCover(isPresented: Binding(get: { previewDraftImage != nil }, set: { if !$0 { previewDraftImage = nil } })) {
+            if let previewDraftImage {
+                ImagePreview(image: previewDraftImage)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func draftPhotoTile(_ item: DraftPhoto) -> some View {
+        if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
+            ZStack(alignment: .topTrailing) {
+                Button { previewDraftImage = uiImage } label: {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 68, height: 68)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(NanoTheme.border, lineWidth: 0.5)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L("预览待发图片", "Preview photo"))
+                .accessibilityIdentifier("composer.draftPhoto.preview")
+
+                Button { store.removeDraftPhoto(conversationID, photoID: item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Color.black.opacity(0.75), in: Circle())
+                        .overlay { Circle().strokeBorder(NanoTheme.surface, lineWidth: 1.5) }
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: 8, y: -8)
+                .accessibilityLabel(L("移除图片", "Remove photo"))
+                .accessibilityIdentifier("composer.draftPhoto.remove")
+            }
+            .frame(width: 68, height: 68)
+        }
+    }
+
+    @ViewBuilder
+    private var fileUploadStrip: some View {
+        let uploadRows = VStack(alignment: .leading, spacing: 8) {
+            ForEach(uploads) { item in
+                fileUploadRow(item)
+            }
+        }
+        ViewThatFits(in: .vertical) {
+            uploadRows
+            ScrollView { uploadRows }.frame(maxHeight: 140)
+        }
+        let trimmedDraft = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !uploading && !voice.busy && !trimmedDraft.isEmpty && uploads.contains(where: { $0.error != nil }) {
+            Button(L("仅发送文字，保留附件", "Send text only; keep attachments")) {
+                voice.clearNotice()
+                _ = store.enqueueSend(conversationID, textOnly: true)
+            }.buttonStyle(.crewdenOutline)
+        }
+    }
+
+    private func fileUploadRow(_ item: AttachmentUpload) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Image(systemName: ChatAttachment.canonicalVideoMime(fileName: item.fileName, contentType: item.contentType) != nil ? "film" : "doc")
+                    .foregroundStyle(NanoTheme.muted)
+                Text(item.fileName).lineLimit(1)
+                Spacer()
+                if item.uploading { ProgressView() }
+                else {
+                    Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
+                        .buttonStyle(.crewdenChip)
+                    if item.retryable {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
+                            Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
+                                Task { await store.retryUpload(conversationID, uploadID: item.id) }
+                            }
+                            .buttonStyle(.crewdenChipAccent)
+                            .disabled(seconds > 0)
+                        }
+                    }
+                }
+            }
+            if let error = item.error { Text(error).foregroundStyle(.red) }
+        }
+        .font(.caption)
+        .padding(8)
+        .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var hasActiveAgent: Bool {
+        (conversation?.participants ?? []).contains { $0.type == "agent" && $0.is_deleted != true }
+    }
+
+    private var completion: ChatText.Completion? {
+        guard editing, !composing, !dismissedCompletion else { return nil }
+        return ChatText.completion(
+            draft.wrappedValue,
+            selection: selection,
+            mentions: conversation?.type == "group",
+            participants: conversation?.participants ?? [],
+            taskLinks: store.draftTaskLinks[conversationID] ?? []
+        )
+    }
+
+    private func commandChoices(_ completion: ChatText.Completion) -> [ChatText.CommandChoice] {
+        ChatText.filterCommandChoices(
+            commands,
+            participants: conversation?.participants ?? [],
+            isGroup: conversation?.type == "group",
+            completion: completion
+        )
+    }
+
+    private func selectCompletion(_ completion: ChatText.Completion, value: String) {
+        let previous = draft.wrappedValue
+        let existingLinks = store.draftTaskLinks[conversationID] ?? []
+        let existingEmojis = store.draftEmojis[conversationID] ?? []
+        let result = ChatText.replacing(previous, completion: completion, with: value)
+        let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
+        let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
+        let shiftedLinks = ComposerTaskLink.shift(
+            existingLinks,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text
+        )
+        let shiftedEmojis = ComposerInlineEmoji.shift(
+            existingEmojis,
+            in: previous,
+            replacing: completion.range,
+            with: replacement,
+            nextText: result.text,
+            nextTaskLinks: shiftedLinks
+        )
+        store.setDraft(conversationID, result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
+        selection = result.selection
+        focusRequest = ComposerFocusRequest(selection: result.selection)
+    }
+
+    private func insertInlineEmoji(emojiID: String, token: String) {
+        let inserted = ComposerInlineEmoji.insert(
+            emojiID: emojiID,
+            token: token,
+            into: draft.wrappedValue,
+            replacing: selection,
+            taskLinks: store.draftTaskLinks[conversationID] ?? [],
+            emojis: store.draftEmojis[conversationID] ?? []
+        )
+        store.setDraft(conversationID, inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
+        selection = inserted.selection
+        focusRequest = ComposerFocusRequest(selection: inserted.selection)
+    }
+
+    private func completionPanel(_ completion: ChatText.Completion) -> some View {
+        let members = ChatText.filterMentionParticipants(
+            conversation?.participants ?? [],
+            selfID: store.user.id,
+            query: completion.query,
+            usernameFor: { contactForMention($0)?.username }
+        )
+        let choices = commandChoices(completion)
+        let height = min(220, max(1, Double(completion.kind == .mention ? members.count : choices.count)) * (completion.kind == .mention ? mentionRowHeight : commandRowHeight))
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(completion.kind == .mention ? L("提及成员", "Mention a member") : L("命令", "Commands")).font(.caption.weight(.semibold)).foregroundStyle(NanoTheme.muted)
+                Spacer()
+                Button { dismissedCompletion = true } label: { Image(systemName: "xmark").padding(10) }.accessibilityLabel(L("关闭候选", "Dismiss suggestions"))
+            }.padding(.leading, 12)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if completion.kind == .mention {
+                        ForEach(members, id: \.id) { actor in
+                            let mentionContact = contactForMention(actor)
+                            let mentionDot: AgentPresenceDot? = actor.type == "agent" ? mentionContact?.avatarDotStatus : nil
+                            Button { selectCompletion(completion, value: ChatText.mention(actor, participants: conversation?.participants ?? [])) } label: {
+                                HStack(spacing: 10) {
+                                    AvatarView(id: .actor(actor), size: 32, presence: mentionDot)
+                                    Text(actor.display_name ?? actor.id)
+                                        .foregroundStyle(NanoTheme.ink)
+                                        .lineLimit(1)
+                                    if let badge = ChatIdentityPresentation.mentionCandidateStatusBadge(actor: actor, contact: mentionContact) {
+                                        CrewdenStatusPill(text: badge.text, tone: badge.tone, dot: badge.dot)
+                                            .fixedSize()
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text(ChatIdentityPresentation.mentionCandidateSubtitle(
+                                        actor: actor,
+                                        contact: mentionContact,
+                                        user: store.user
+                                    )).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(1)
+                                }.padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if members.isEmpty { Text(L("没有匹配的成员", "No matching members")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
+                    } else {
+                        ForEach(choices) { choice in
+                            Button { selectCompletion(completion, value: choice.insertion) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack { Text(choice.label).font(.body.weight(.medium)).foregroundStyle(NanoTheme.ink); Spacer(); Text(choice.source).font(.caption).foregroundStyle(NanoTheme.muted) }
+                                    if !choice.description.isEmpty { Text(choice.description).font(.caption).foregroundStyle(NanoTheme.muted).lineLimit(2) }
+                                }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        if choices.isEmpty { Text(L("暂无匹配的命令", "No matching commands")).font(.callout).foregroundStyle(NanoTheme.muted).padding(12) }
+                    }
+                }
+            }.frame(height: height)
+        }.background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(NanoTheme.border))
+    }
+
+    private func addPickedMedia(_ selected: [PhotosPickerItem]) async {
+        pickedPhotos = []
+        operationError = nil
+        for item in selected {
+            let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+            if isVideo {
+                do {
+                    guard let picked = try await item.loadTransferable(type: PickedVideoTransferable.self) else {
+                        throw PickedVideoError.unreadable
+                    }
+                    defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
+                    let data = try Data(contentsOf: picked.tempURL)
+                    guard !Task.isCancelled else { break }
+                    await upload(data, name: picked.fileName, type: picked.contentType)
+                } catch {
+                    operationError = error.localizedDescription
+                }
+                continue
+            }
+            guard remainingPhotoSlots > 0 else {
+                operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+                continue
+            }
+            do {
+                if let rawData = try await item.loadTransferable(type: Data.self) {
+                    let prepared = await Task.detached(priority: .userInitiated) {
+                        MediaImageDownsampler.prepareChatPhoto(from: rawData)
+                    }.value
+                    guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
+                    if let photo = prepared {
+                        operationError = nil
+                        _ = store.addDraftPhoto(
+                            conversationID,
+                            data: photo.data,
+                            fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                            contentType: photo.contentType
+                        )
+                    }
+                }
+            } catch {
+                operationError = error.localizedDescription
+            }
+        }
+    }
+
+    private func addDraftImage(_ image: UIImage) {
+        guard remainingPhotoSlots > 0 else {
+            operationError = L("单条消息最多选择 \(Self.maxDraftPhotos) 张图片。", "You can attach up to \(Self.maxDraftPhotos) photos per message.")
+            return
+        }
+        operationError = nil
+        Task {
+            let prepared = await Task.detached(priority: .userInitiated) {
+                MediaImageDownsampler.prepareChatPhoto(from: image)
+            }.value
+            guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
+            _ = store.addDraftPhoto(
+                conversationID,
+                data: photo.data,
+                fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
+                contentType: photo.contentType
+            )
+        }
+    }
+
+    private func uploadFiles(_ result: Result<[URL], Error>) async {
+        do {
+            for url in try result.get() {
+                let access = url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let values = try? url.resourceValues(forKeys: [.contentTypeKey, .fileSizeKey])
+                let type = values?.contentType?.preferredMIMEType
+                    ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
+                    ?? "application/octet-stream"
+                if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
+                    await store.addUpload(
+                        conversationID,
+                        data: nil,
+                        name: url.lastPathComponent,
+                        type: type,
+                        error: L("文件超过 25 MB 单文件上限。", "File exceeds the 25 MB size limit.")
+                    )
+                    continue
+                }
+                do { await upload(try Data(contentsOf: url), name: url.lastPathComponent, type: type) }
+                catch { await store.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
+            }
+        } catch { operationError = error.localizedDescription }
+    }
+
+    private func upload(_ data: Data, name: String, type: String) async {
+        operationError = nil
+        await store.addUpload(conversationID, data: data, name: name, type: type)
     }
 }
 
