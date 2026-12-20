@@ -556,6 +556,37 @@ describe('IM Server Agent Event Sources (M1 + M2)', () => {
         .sort();
       expect(dmParticipants).toEqual(['owner-a', zenUser.id].sort());
       expect(okReply.payload.status).toBe('pending');
+
+      // (f) F3 regression: non-PA Global Agent (zen-a) with task_graph tool enabled can cite verified PA message as task_graph source_message_id,
+      // while PA itself (via executeDelegated, even when user resolves to human owner-a) cannot cite any PA-authored message as source_message_id.
+      db.prepare("UPDATE agent_profiles SET tool_allowlist_json='[\"task_graph\"]', features_json='{\"task_graph\":true}' WHERE agent_id IN ('zen-a','pa-a')").run();
+      const nonPaTask = app.im.gateway.tasks.execute(
+        { kind: 'agent', id: 'zen-a', node_id: 'node-a', source_message_id: paMsgInZenChat.id },
+        'create',
+        { conversation_id: 'chat-pa-zen', request_key: 'rk-tg-zen', title: '晚间复盘任务', status: 'todo' },
+        true,
+        [],
+      );
+      expect(nonPaTask).toHaveProperty('graph_id');
+
+      expect(() =>
+        app.im.gateway.tasks.executeDelegated(
+          { kind: 'agent', id: 'pa-a', node_id: 'node-a', source_message_id: paMsgInPrivateDm.id },
+          'owner-a',
+          'create',
+          { conversation_id: 'dm-pa-a', request_key: 'rk-tg-pa-echo', title: '自回声任务', status: 'todo' },
+          [],
+        ),
+      ).toThrow();
+      expect(() =>
+        app.im.gateway.tasks.executeDelegated(
+          { kind: 'agent', id: 'pa-a', node_id: 'node-a', source_message_id: paBMsg.id },
+          'owner-a',
+          'create',
+          { conversation_id: 'chat-pa-zen', request_key: 'rk-tg-pa-peer', title: '他人PA任务', status: 'todo' },
+          [],
+        ),
+      ).toThrow();
     } finally {
       await app.close();
       await rm(dir, { recursive: true, force: true });

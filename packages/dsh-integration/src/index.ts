@@ -446,6 +446,12 @@ export default class NanoRuntime {
         const role = await (await knowledge).documents.readRole(cfg);
         return role && 'content' in role && role.content && role.content.length <= 2000 ? role.content : undefined;
       },
+      boundOwnerOf: (agent: Agent) => {
+        const rootId = boundRoot(agent.id) ?? agent.id;
+        const bound = this.bindings.get(rootId);
+        const cfg = configurationService.forAgent(agent);
+        return bound?.ownerRef ?? cfg?.personal?.ownerId ?? bound?.ownerId;
+      },
     });
     const approval = new Promise<NanoApproval>(resolve => { ctx.inject(['nanoApproval'], child => { resolve(child.nanoApproval); }); });
     const configuration = new Promise<ConfigurationScopes>(resolve => { ctx.inject(['nanoConfiguration'], child => { configurationService = child.nanoConfiguration; resolve(configurationService); }); });
@@ -2217,7 +2223,10 @@ export default class NanoRuntime {
     const config = this.configurations.get(preset);
     if (config?.personal && (binding.ownerId !== config.personal.ownerId || binding.cwd !== config.workspace)) throw new RpcError(-32004, 'Personal Session must retain its owner and private workspace');
     if (!this.configurations.has(preset)) throw new RpcError(-32002, 'Unknown configuration revision');
-    this.bindings.set(binding.sessionId, binding);
+    const effectiveBinding = binding.ownerRef === undefined && previous?.ownerRef
+      ? { ...binding, ownerRef: previous.ownerRef }
+      : binding;
+    this.bindings.set(binding.sessionId, effectiveBinding);
     const agent = await this.owned.resolve(binding.sessionId, true);
     if (config?.mode === 'global') await this.interruptedWork.recover(agent, {agentId:binding.agentId,revision:this.lifecycle.current(binding.agentId).revision});
     await this.flush(agent);

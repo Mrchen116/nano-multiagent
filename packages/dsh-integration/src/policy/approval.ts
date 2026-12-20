@@ -74,6 +74,7 @@ export type NanoApprovalOptions =
   | {
       configOf: (agent: Agent) => AgentConfiguration | undefined;
       readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
+      boundOwnerOf?: (agent: Agent) => string | undefined;
     };
 
 /** Classify the latest root turn's dispatch attendance and provenance from durable session events. */
@@ -123,6 +124,7 @@ export class NanoApproval extends Service {
   private readonly epoch = randomUUID();
   private readonly configOf: (agent: Agent) => AgentConfiguration | undefined;
   private readonly readRole?: (config: AgentConfiguration) => Promise<string | undefined>;
+  private readonly boundOwnerOf?: (agent: Agent) => string | undefined;
   private readonly circuitStates = new Map<string, TurnCircuitState>();
   private readonly agentTurnKeys = new Map<string, string>();
   readonly sources: ApprovalSources;
@@ -133,6 +135,7 @@ export class NanoApproval extends Service {
     } else {
       this.configOf = options.configOf;
       this.readRole = options.readRole;
+      this.boundOwnerOf = options.boundOwnerOf;
     }
     this.sources = new ApprovalSources(agent => Boolean(this.configOf(agent)?.personal));
     this.audit = ctx.storageDomain.open(approvalDomain);
@@ -469,14 +472,17 @@ export class NanoApproval extends Service {
       conversation_id: string;
       conversation_name?: string;
       conversation_type?: string;
+      bound_administrator?: string;
       recent_messages: ThreadReplyEvidence['recentMessages'];
     };
+    const boundAdmin = rawEvidence.bound_administrator ?? this.boundOwnerOf?.(actor);
     const threadReplyEvidence: ThreadReplyEvidence = {
       threadTarget: rawEvidence.thread_target,
       conversationId: rawEvidence.conversation_id,
       ...(rawEvidence.conversation_name ? { conversationName: rawEvidence.conversation_name } : {}),
       ...(rawEvidence.conversation_type ? { conversationType: rawEvidence.conversation_type } : {}),
       ...(dispatchSummary ? { dispatchSummary } : {}),
+      ...(boundAdmin ? { boundAdministrator: boundAdmin } : {}),
       recentMessages: rawEvidence.recent_messages,
     };
     const decision = await this.classifyAction(
@@ -784,9 +790,18 @@ export class NanoApproval extends Service {
       const roleAgreement = (includeRole || (agent.session.header.origin !== 'subagent' && !checkWorkerEvidence && !threadReplyEvidence))
         ? await this.readRole?.(config)
         : undefined;
-      const inherited = roleAgreement
-        ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: roleAgreement } }, ...baseInherited]
-        : baseInherited;
+      const boundOwner = this.boundOwnerOf?.(agent) ?? config.personal?.ownerId;
+      const hostBindingInstruction = boundOwner
+        ? [{
+            agent_instructions: config.personal
+              ? { source: 'Nano host binding', owner: boundOwner }
+              : { source: 'Nano host binding', bound_administrator: boundOwner },
+          }]
+        : [];
+      const roleInstruction = roleAgreement
+        ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: roleAgreement } }]
+        : [];
+      const inherited = [...hostBindingInstruction, ...roleInstruction, ...baseInherited];
       const request = { exec, config, sources: this.sources, inherited, messageContext, reviewer, worker: !!checkWorkerEvidence || !!threadReplyEvidence, ...(threadReplyEvidence ? { threadReplyEvidence } : {}) };
       result = policy.rules === 'codex' ? await this.ctx.codexApproval.review(request)
         : policy.rules === 'cc' ? await this.ctx.ccApproval.review(request) : await classify(this.ctx, request);

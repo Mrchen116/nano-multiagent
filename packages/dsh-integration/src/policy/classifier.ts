@@ -13,13 +13,18 @@ export async function classify(ctx: Context, request: ApprovalReviewRequest): Pr
   const agent = exec.agent!; const policy = config.approval!;
   let decision: ReviewDecision | undefined; let usage: unknown;
   const prompt = await buildPolicy(policy, agent.session.header.cwd!, resolveAgentHome(config, agent.session.header.cwd!));
+  const hostInstructions = inherited.filter(
+    row => row && typeof row === 'object' && 'agent_instructions' in (row as Record<string, unknown>),
+  );
   const transcript = request.threadReplyEvidence
     ? JSON.stringify({
         kind: 'delegated_thread_reply_review',
+        ...(hostInstructions.length ? { agent_instructions: hostInstructions } : {}),
         thread: {
           target: request.threadReplyEvidence.threadTarget,
           conversation_name: request.threadReplyEvidence.conversationName,
           conversation_type: request.threadReplyEvidence.conversationType,
+          ...(request.threadReplyEvidence.boundAdministrator ? { bound_administrator: request.threadReplyEvidence.boundAdministrator } : {}),
           dispatch_summary: request.threadReplyEvidence.dispatchSummary,
           recent_messages: request.threadReplyEvidence.recentMessages,
         },
