@@ -643,6 +643,8 @@ fn emit_navigation_failure(
         return;
     }
     let url = unsafe { web_view.URL().and_then(|u| u.absoluteString()).map(|s| s.to_string()) }
+        .filter(|s| !s.is_empty())
+        .or_else(|| manager.tab_url(tab_id))
         .unwrap_or_default();
     let is_loopback = url::Url::parse(&url).map(|u| is_loopback_host(&u)).unwrap_or(false);
     let message = error.localizedDescription().to_string();

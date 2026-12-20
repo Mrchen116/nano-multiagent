@@ -279,6 +279,15 @@ impl SidebarBrowserManager {
             .collect()
     }
 
+    pub fn tab_url(&self, tab_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .live_tabs
+            .get(tab_id)
+            .map(|t| t.url.clone())
+    }
+
     pub fn get_snapshot_bytes(&self, tab_id: &str, expected_seq: u64) -> Option<Vec<u8>> {
         let guard = self.inner.lock().unwrap();
         let (seq, bytes) = guard.snapshots.get(tab_id)?;

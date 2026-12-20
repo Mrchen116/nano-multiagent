@@ -403,6 +403,10 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
         case "navigation_failed":
           updateBrowserTabById(event.tab_id, prev => {
             if (prev.source.kind !== "browser") return prev;
+            const resolvedUrl = event.url || prev.source.url || "";
+            const isLoopback =
+              Boolean(event.is_loopback) ||
+              /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(?::|\/|$)/i.test(resolvedUrl);
             return {
               ...prev,
               isLoading: false,
@@ -411,7 +415,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
                 url: event.url || prev.source.url,
                 runtimeState: "error",
                 errorMessage: event.message || (zhNow ? "页面加载失败" : "Failed to load page"),
-                isLoopbackError: Boolean(event.is_loopback),
+                isLoopbackError: isLoopback,
               },
             };
           });
