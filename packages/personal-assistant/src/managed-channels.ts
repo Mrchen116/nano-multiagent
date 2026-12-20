@@ -65,6 +65,7 @@ export class ManagedChannels {
   private readonly instances = new Map<string, Instance>();
   private chain: Promise<unknown> = Promise.resolve();
   private flushing?: Promise<void>;
+  private inFlightOutboxSeq?: number;
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   private revoked = false;
@@ -148,8 +149,10 @@ export class ManagedChannels {
   }
 
   async start(): Promise<void> {
+    if (this.closed || this.revoked) return;
     const cached = this.get<ChannelManifest>('manifest');
-    if (cached) await this.apply(cached, false);
+    if (cached && !this.revoked) await this.apply(cached, false);
+    if (this.closed || this.revoked) return;
     this.timer = setInterval(() => { void this.flush().catch(this.options.onError); }, 1000);
     this.timer.unref();
   }
@@ -216,6 +219,7 @@ export class ManagedChannels {
   }
 
   private async apply(manifest: ChannelManifest, report = true): Promise<void> {
+    if (this.closed || this.revoked) return;
     const previous = this.get<ChannelManifest>('manifest');
     if (previous && manifest.manifest_revision < previous.manifest_revision) return;
     if (this.options.retired) {
@@ -368,7 +372,32 @@ export class ManagedChannels {
   }
 
   private enqueue(type: string, payload: Record<string, unknown>): void {
-    this.db.prepare('INSERT INTO outbox(type,payload) VALUES(?,?)').run(type, JSON.stringify(payload));
+    if (this.closed || this.revoked) return;
+    let nextPayload = payload;
+    if (type === 'channel.status' && typeof payload.channel_id === 'string') {
+      const existing = (this.inFlightOutboxSeq === undefined
+        ? this.db.prepare("SELECT seq, payload FROM outbox WHERE type='channel.status' AND json_extract(payload,'$.channel_id')=? ORDER BY seq ASC")
+          .all(payload.channel_id)
+        : this.db.prepare("SELECT seq, payload FROM outbox WHERE type='channel.status' AND json_extract(payload,'$.channel_id')=? AND seq!=? ORDER BY seq ASC")
+          .all(payload.channel_id, this.inFlightOutboxSeq)) as { seq: number; payload: string }[];
+      if (existing.length > 0) {
+        const preserveStart = existing.some(row => {
+          try {
+            const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+            return parsed.runtime_incarnation === payload.runtime_incarnation && parsed.instance_started === true;
+          } catch {
+            return false;
+          }
+        });
+        if (preserveStart) {
+          // IM Server requires the initial frame of a new runtime_incarnation to carry status_sequence === 1 with instance_started === true.
+          nextPayload = { ...payload, instance_started: true, status_sequence: 1 };
+        }
+        const del = this.db.prepare('DELETE FROM outbox WHERE seq=?');
+        for (const row of existing) del.run(row.seq);
+      }
+    }
+    this.db.prepare('INSERT INTO outbox(type,payload) VALUES(?,?)').run(type, JSON.stringify(nextPayload));
     void this.flush().catch(this.options.onError);
   }
 
@@ -376,10 +405,16 @@ export class ManagedChannels {
     if (this.flushing) return this.flushing;
     if (this.closed || this.revoked || !this.options.relay.ready || !this.get<ChannelManifest>('manifest')?.manifest_revision) return Promise.resolve();
     const task = (async () => {
-      while (!this.closed && this.options.relay.ready) {
+      while (!this.closed && !this.revoked && this.options.relay.ready) {
         const row = this.db.prepare('SELECT * FROM outbox ORDER BY seq LIMIT 1').get() as { seq: number; type: string; payload: string } | undefined;
         if (!row) break;
-        const result = await this.options.relay.request(row.type, JSON.parse(row.payload));
+        this.inFlightOutboxSeq = row.seq;
+        let result: ProtocolFrame;
+        try {
+          result = await this.options.relay.request(row.type, JSON.parse(row.payload));
+        } finally {
+          this.inFlightOutboxSeq = undefined;
+        }
         if (result.payload.outcome === 'fatal_owner_mismatch') { await this.revoke(); break; }
         if (result.payload.outcome === 'retryable_store_busy') break;
         if (row.type === 'channel.reconcile.result') {
@@ -393,9 +428,25 @@ export class ManagedChannels {
     return task;
   }
 
-  async revoke(): Promise<void> {
+  revoke(): Promise<void> {
     this.revoked = true;
-    for (const id of [...this.instances.keys()]) await this.drop(id);
+    const task = this.chain.then(async () => {
+      const cached = this.closed ? undefined : this.get<ChannelManifest>('manifest');
+      for (const id of [...this.instances.keys()]) {
+        await this.drop(id);
+      }
+      if (cached) {
+        for (const item of cached.channels) {
+          this.options.remove(item.agent_id, item.provider);
+        }
+      }
+      if (!this.closed) {
+        this.db.prepare('DELETE FROM state').run();
+        this.db.prepare('DELETE FROM outbox').run();
+      }
+    });
+    this.chain = task.catch(() => {});
+    return task;
   }
 
   async stop(): Promise<void> {
