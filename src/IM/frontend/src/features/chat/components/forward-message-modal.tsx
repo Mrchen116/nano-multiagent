@@ -1,7 +1,7 @@
 import { formatStickerPreview, localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
-import * as Dialog from "@radix-ui/react-dialog";
 import { Check, Lock, Search, Send, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { createMessage } from "../chat-api";
@@ -204,19 +204,43 @@ export function ForwardMessageModal({
     }
   }
 
-  return (
-    <Dialog.Root open={open && Boolean(sourceMessage)} onOpenChange={(next) => { if (!next && !submitting) onClose(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="chat-forward-overlay" />
-        <Dialog.Content
-          className="chat-forward-dialog"
-          data-testid="forward-message-modal"
-          aria-describedby={undefined}
-        >
-          <div className="chat-forward-header">
-            <Dialog.Title className="chat-forward-title">
-              {t("chat.forward.title")}
-            </Dialog.Title>
+  const titleId = useId();
+  const isOpen = open && Boolean(sourceMessage);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && !submitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isOpen, onClose, submitting]);
+
+  if (!isOpen || typeof document === "undefined") return null;
+
+  return createPortal(
+    <>
+      <div
+        className="chat-forward-overlay"
+        onClick={() => {
+          if (!submitting) onClose();
+        }}
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="chat-forward-dialog"
+        data-testid="forward-message-modal"
+      >
+        <div className="chat-forward-header">
+          <h2 id={titleId} className="chat-forward-title">
+            {t("chat.forward.title")}
+          </h2>
             <button
               type="button"
               className="chat-forward-close"
@@ -339,8 +363,8 @@ export function ForwardMessageModal({
               </button>
             </div>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+      </div>
+    </>,
+    document.body,
   );
 }

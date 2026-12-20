@@ -1,6 +1,6 @@
-import * as Dialog from "@radix-ui/react-dialog";
 import { Loader2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode, type TouchEvent as ReactTouchEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type TouchEvent as ReactTouchEvent } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import type { Actor, Message } from "../chat-types";
@@ -223,28 +223,50 @@ export function ReeditConflictDialog({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
-  return (
-    <Dialog.Root open={open} onOpenChange={next => { if (!next) onCancel(); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="chat-modal-backdrop" />
-        <Dialog.Content className="chat-modal chat-rename-dialog" data-testid="reedit-conflict-dialog">
-          <div className="chat-modal-header">
-            <Dialog.Title>{t("chat.messagePane.sendReeditReplaceTitle")}</Dialog.Title>
-          </div>
-          <div className="chat-modal-body">
-            <Dialog.Description>{t("chat.messagePane.sendReeditReplaceConfirm")}</Dialog.Description>
-          </div>
-          <div className="chat-modal-footer">
-            <button type="button" className="chat-modal-btn-ghost" onClick={onCancel}>
-              {t("common.cancel")}
-            </button>
-            <button type="button" className="chat-modal-btn-primary" onClick={onConfirm}>
-              {t("chat.messagePane.sendReeditReplaceAction")}
-            </button>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+  const titleId = useId();
+  const descId = useId();
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onCancel]);
+
+  if (!open || typeof document === "undefined") return null;
+  return createPortal(
+    <>
+      <div className="chat-modal-backdrop" onClick={onCancel} />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={descId}
+        className="chat-modal chat-rename-dialog"
+        data-testid="reedit-conflict-dialog"
+      >
+        <div className="chat-modal-header">
+          <h2 id={titleId}>{t("chat.messagePane.sendReeditReplaceTitle")}</h2>
+        </div>
+        <div className="chat-modal-body">
+          <p id={descId}>{t("chat.messagePane.sendReeditReplaceConfirm")}</p>
+        </div>
+        <div className="chat-modal-footer">
+          <button type="button" className="chat-modal-btn-ghost" onClick={onCancel}>
+            {t("common.cancel")}
+          </button>
+          <button type="button" className="chat-modal-btn-primary" onClick={onConfirm}>
+            {t("chat.messagePane.sendReeditReplaceAction")}
+          </button>
+        </div>
+      </div>
+    </>,
+    document.body,
   );
 }
 

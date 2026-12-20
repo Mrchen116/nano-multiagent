@@ -1,4 +1,4 @@
-import * as Dialog from "@radix-ui/react-dialog";
+import { createPortal } from "react-dom";
 import { workHttp, type WorkStopTarget } from "@nano/product-contracts/im-work-http";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -1260,6 +1260,18 @@ export function SidebarAgentWorkView({
   const [showJumpBottom, setShowJumpBottom] = useState(false);
 
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
+  useEffect(() => {
+    if (!stopDialogOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setStopDialogOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [stopDialogOpen]);
   const [stopState, setStopState] = useState<"idle" | "stopping" | "stopped" | "ended" | "stale" | "pending" | "forbidden">("idle");
   const frozenStopTargetRef = useRef<FrozenStopTargetSnapshot | null>(null);
   const pendingStopOpRef = useRef<FrozenStopTargetSnapshot | null>(null);
@@ -1764,41 +1776,63 @@ export function SidebarAgentWorkView({
             </div>
           </footer>
 
-          <Dialog.Root open={stopDialogOpen} onOpenChange={setStopDialogOpen}>
-            <Dialog.Portal>
-              <Dialog.Overlay className="chat-modal-backdrop">
-                <Dialog.Content className="chat-modal" data-testid="sidebar-work-stop-dialog">
-                  <header className="chat-modal-header">
-                    <Dialog.Title>
-                      {zh ? `停止 ${source.agentName} 当前工作？` : `Stop ${source.agentName}'s current work?`}
-                    </Dialog.Title>
-                  </header>
-                  <div className="chat-modal-body">
-                    <Dialog.Description>
-                      {zh
-                        ? `将立即中断 ${source.agentName} 正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。`
-                        : `This will interrupt what ${source.agentName} is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone.`}
-                    </Dialog.Description>
-                  </div>
-                  <footer className="chat-modal-footer">
-                    <Dialog.Close asChild>
-                      <button type="button" className="chat-modal-btn-ghost">
+          {stopDialogOpen && typeof document !== "undefined"
+            ? createPortal(
+                <div
+                  className="chat-modal-backdrop"
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget) setStopDialogOpen(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setStopDialogOpen(false);
+                    }
+                  }}
+                >
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={zh ? `停止 ${source.agentName} 当前工作？` : `Stop ${source.agentName}'s current work?`}
+                    className="chat-modal"
+                    data-testid="sidebar-work-stop-dialog"
+                    tabIndex={-1}
+                  >
+                    <header className="chat-modal-header">
+                      <h2>
+                        {zh ? `停止 ${source.agentName} 当前工作？` : `Stop ${source.agentName}'s current work?`}
+                      </h2>
+                    </header>
+                    <div className="chat-modal-body">
+                      <p>
+                        {zh
+                          ? `将立即中断 ${source.agentName} 正在进行的这一轮操作，它当前排队等待的其他消息也会一并暂停，直到下次重新触发。已经发出的消息或完成的操作不会被撤销。`
+                          : `This will interrupt what ${source.agentName} is currently working on and pause any other queued messages until it is triggered again. Messages already sent and completed actions will not be undone.`}
+                      </p>
+                    </div>
+                    <footer className="chat-modal-footer">
+                      <button
+                        type="button"
+                        className="chat-modal-btn-ghost"
+                        onClick={() => setStopDialogOpen(false)}
+                      >
                         {zh ? "继续运行" : "Keep running"}
                       </button>
-                    </Dialog.Close>
-                    <button
-                      type="button"
-                      className="chat-modal-btn-primary im-work-confirm-stop"
-                      data-testid="sidebar-work-confirm-stop"
-                      onClick={() => void confirmStopFromDialog()}
-                    >
-                      {zh ? "确认停止" : "Confirm stop"}
-                    </button>
-                  </footer>
-                </Dialog.Content>
-              </Dialog.Overlay>
-            </Dialog.Portal>
-          </Dialog.Root>
+                      <button
+                        type="button"
+                        className="chat-modal-btn-primary im-work-confirm-stop"
+                        data-testid="sidebar-work-confirm-stop"
+                        onClick={() => void confirmStopFromDialog()}
+                      >
+                        {zh ? "确认停止" : "Confirm stop"}
+                      </button>
+                    </footer>
+                  </div>
+                </div>,
+                document.body,
+              )
+            : null}
         </div>
       </WorkNavigationContext.Provider>
     </WorkspaceAgentContext.Provider>
