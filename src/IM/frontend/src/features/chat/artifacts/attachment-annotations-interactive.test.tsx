@@ -225,6 +225,50 @@ describe("attachment annotations persistent drafts, highlights, inspector & imag
     );
   });
 
+  it("serializes single and batch posts and reuses only unchanged queued attempts", async () => {
+    vi.spyOn(chatApi, "listAttachmentAnnotations").mockResolvedValue({ thread_root_message_id: "root", items: [] });
+    const created = makeAnnotationMessage("posted", "first", { kind: "lines", start: 1, end: 1 });
+    let resolveSingle!: (message: Message) => void;
+    const post = vi.spyOn(chatApi, "createMessage")
+      .mockImplementationOnce(() => new Promise(resolve => { resolveSingle = resolve; }))
+      .mockRejectedValue(new Error("timeout"));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const drafts = ["first", "second", "third"].map((content, i) => ({
+      id: String(i), content, anchor: { kind: "lines" as const, start: i+1, end: i+1 },
+    }));
+    const panel = (items: typeof drafts) => (
+      <QueryClientProvider client={qc}>
+        <AttachmentAnnotationsPanel conversationId="chat" messageId="root" attachmentUrl="/file"
+          threadRootMessageId="root" canWrite zh expanded draftAnchor={null} queuedDrafts={items}
+          onClearDraftAnchor={vi.fn()} onJumpToAnchor={vi.fn()} />
+      </QueryClientProvider>
+    );
+    const view = render(panel(drafts));
+    const all = screen.getByTestId("artifact-annotations-submit-all");
+    fireEvent.click(screen.getByTestId("artifact-draft-send-0"));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(all).toBeDisabled();
+    fireEvent.click(all);
+    resolveSingle(created);
+    await waitFor(() => expect(all).toBeEnabled());
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0].idempotencyKey).toBeTruthy();
+    const remaining = drafts.slice(1);
+    view.rerender(panel(remaining));
+    async function retry(n: number) {
+      fireEvent.click(all);
+      await waitFor(() => expect(post).toHaveBeenCalledTimes(n));
+      await waitFor(() => expect(all).toBeEnabled());
+      return post.mock.calls[n - 1][0];
+    }
+    const first = await retry(2);
+    expect(first.attachmentAnnotations?.map(item => item.comment)).toEqual(["second", "third"]);
+    expect(first.idempotencyKey).toBeTruthy();
+    expect((await retry(3)).idempotencyKey).toBe(first.idempotencyKey);
+    view.rerender(panel([{ ...remaining[0], content: "edited" }, remaining[1]]));
+    expect((await retry(4)).idempotencyKey).not.toBe(first.idempotencyKey);
+  });
+
   it("submits multiple queued drafts as ONE atomic batched message and expands batch items per anchor", async () => {
     const batchMsg: Message = {
       id: "batch-msg-1",

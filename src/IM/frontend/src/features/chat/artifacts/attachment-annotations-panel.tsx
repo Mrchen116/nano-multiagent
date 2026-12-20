@@ -1,8 +1,11 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ListPlus, MessageSquarePlus, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { randomUuid } from "../../../random-uuid";
 import { createMessage, listAttachmentAnnotations } from "../chat-api";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
 import {
@@ -144,7 +147,8 @@ export function AttachmentAnnotationsPanel({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [editingDraftText, setEditingDraftText] = useState("");
-  const [sendingDraftId, setSendingDraftId] = useState<string | null>(null);
+  const [sendingQueue, setSendingQueue] = useState(false);
+  const directAttempt = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const popoverRef = useRef<HTMLFormElement | null>(null);
   const inspectPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -311,20 +315,32 @@ export function AttachmentAnnotationsPanel({
     void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
   };
 
-  const postMutation = useMutation({
-    mutationFn: async (payload: { content: string; anchor: AttachmentAnnotationAnchor }) => {
+  // Draft identities survive a reload. An edit or a different batch must not reuse
+  // an acknowledged attempt, even if the original response never reached the panel.
+  function sendAnnotations(items: readonly QueuedDraftAnnotation[]) {
+    const fingerprint = JSON.stringify([conversationId, messageId, attachmentUrl, hostThreadRootId, items]);
+    const idempotencyKey = bytesToHex(sha256(new TextEncoder().encode(fingerprint)));
+    const host = { attachment_message_id: messageId, attachment_url: attachmentUrl };
+    const request = { conversationId, threadRootMessageId: hostThreadRootId, idempotencyKey };
+    if (items.length === 1) {
+      const [item] = items;
       return createMessage({
-        conversationId,
-        content: payload.content,
-        threadRootMessageId: hostThreadRootId,
-        attachmentAnnotation: {
-          attachment_message_id: messageId,
-          attachment_url: attachmentUrl,
-          anchor: payload.anchor,
-        },
+        ...request,
+        content: item.content,
+        attachmentAnnotation: { ...host, anchor: item.anchor },
       });
-    },
+    }
+    return createMessage({
+      ...request,
+      content: "",
+      attachmentAnnotations: items.map(({ anchor, content }) => ({ ...host, anchor, comment: content })),
+    });
+  }
+
+  const postMutation = useMutation({
+    mutationFn: (item: QueuedDraftAnnotation) => sendAnnotations([item]),
     onSuccess: () => {
+      directAttempt.current = null;
       setComment("");
       setSubmitError(null);
       onClearDraftAnchor();
@@ -337,83 +353,20 @@ export function AttachmentAnnotationsPanel({
     },
   });
 
-  const singleDraftMutation = useMutation({
-    mutationFn: async (draft: QueuedDraftAnnotation) => {
-      setSendingDraftId(draft.id);
-      await createMessage({
-        conversationId,
-        content: draft.content,
-        threadRootMessageId: hostThreadRootId,
-        attachmentAnnotation: {
-          attachment_message_id: messageId,
-          attachment_url: attachmentUrl,
-          anchor: draft.anchor,
-        },
-      });
-      return draft.id;
-    },
-    onSuccess: (draftId) => {
-      setSendingDraftId(null);
-      setSubmitError(null);
-      if (editingDraftId === draftId) setEditingDraftId(null);
-      onRemoveQueuedDraft?.(draftId);
+  async function submitQueued(items: readonly QueuedDraftAnnotation[]) {
+    if (sendingQueue || !items.length || submitBlockedByLoad || !canWrite) return;
+    setSendingQueue(true);
+    setSubmitError(null);
+    try {
+      await sendAnnotations(items);
+      for (const item of items) onRemoveQueuedDraft?.(item.id);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : zh ? "发送批注失败，请重试" : "Failed to post annotation.");
+    } finally {
+      setSendingQueue(false);
       invalidateAfterPost();
-    },
-    onError: (err) => {
-      setSendingDraftId(null);
-      setSubmitError(
-        err instanceof Error ? err.message : zh ? "发送草稿失败，请重试" : "Failed to post pending draft.",
-      );
-    },
-  });
-
-  const batchSubmitMutation = useMutation({
-    mutationFn: async (items: readonly QueuedDraftAnnotation[]) => {
-      if (items.length === 0) return [] as string[];
-      if (items.length === 1) {
-        const only = items[0]!;
-        await createMessage({
-          conversationId,
-          content: only.content,
-          threadRootMessageId: hostThreadRootId,
-          attachmentAnnotation: {
-            attachment_message_id: messageId,
-            attachment_url: attachmentUrl,
-            anchor: only.anchor,
-          },
-        });
-        return [only.id];
-      }
-      // Submit the full review batch as one atomic Thread message so it renders under
-      // a single avatar/bubble and triggers a single Agent turn.
-      await createMessage({
-        conversationId,
-        content: "",
-        threadRootMessageId: hostThreadRootId,
-        attachmentAnnotations: items.map((item) => ({
-          attachment_message_id: messageId,
-          attachment_url: attachmentUrl,
-          anchor: item.anchor,
-          comment: item.content,
-        })),
-      });
-      return items.map((item) => item.id);
-    },
-    onSuccess: (submittedIds) => {
-      setSubmitError(null);
-      setEditingDraftId(null);
-      for (const id of submittedIds) {
-        onRemoveQueuedDraft?.(id);
-      }
-      invalidateAfterPost();
-    },
-    onError: (err) => {
-      setSubmitError(
-        err instanceof Error ? err.message : zh ? "批量提交失败，请重试" : "Failed to submit batch annotations.",
-      );
-      invalidateAfterPost();
-    },
-  });
+    }
+  }
 
   function handleSubmitNow(event?: React.FormEvent) {
     event?.preventDefault();
@@ -421,13 +374,15 @@ export function AttachmentAnnotationsPanel({
     const trimmed = comment.trim();
     if (!trimmed) return;
     setSubmitError(null);
-    postMutation.mutate({ content: trimmed, anchor: draftAnchor });
+    directAttempt.current ??= randomUuid();
+    postMutation.mutate({ id: directAttempt.current, content: trimmed, anchor: draftAnchor });
   }
 
   function handleAddToQueue() {
     if (!canWrite || !draftAnchor || !onQueueDraft) return;
     const trimmed = comment.trim();
     if (!trimmed) return;
+    directAttempt.current = null;
     onQueueDraft(draftAnchor, trimmed);
     setComment("");
     setSubmitError(null);
@@ -449,7 +404,7 @@ export function AttachmentAnnotationsPanel({
   function renderDraftRow(item: QueuedDraftAnnotation, compact = false) {
     const quote = anchorQuoteText(item.anchor);
     const isEditing = editingDraftId === item.id;
-    const isBusy = batchSubmitMutation.isPending || sendingDraftId === item.id;
+    const isBusy = sendingQueue;
 
     return (
       <div
@@ -495,7 +450,7 @@ export function AttachmentAnnotationsPanel({
                 aria-label={zh ? "立即发送此条批注" : "Post this annotation now"}
                 title={zh ? "单条发送" : "Post now"}
                 disabled={isBusy || submitBlockedByLoad}
-                onClick={() => singleDraftMutation.mutate(item)}
+                onClick={() => void submitQueued([item])}
               >
                 <Send size={12} strokeWidth={2} aria-hidden="true" />
               </button>
@@ -819,7 +774,7 @@ export function AttachmentAnnotationsPanel({
                     <button
                       type="button"
                       className="artifact-annotations-secondary"
-                      disabled={batchSubmitMutation.isPending}
+                      disabled={sendingQueue}
                       onClick={onClearQueuedDrafts}
                     >
                       {zh ? "清空" : "Clear"}
@@ -829,12 +784,12 @@ export function AttachmentAnnotationsPanel({
                     type="button"
                     className="artifact-annotations-submit"
                     data-testid="artifact-annotations-submit-all"
-                    disabled={batchSubmitMutation.isPending || submitBlockedByLoad}
-                    onClick={() => batchSubmitMutation.mutate(queuedDrafts)}
+                    disabled={sendingQueue || submitBlockedByLoad || editingDraftId !== null}
+                    onClick={() => void submitQueued(queuedDrafts)}
                   >
                     <Send size={12} strokeWidth={2} aria-hidden="true" />
                     <span>
-                      {batchSubmitMutation.isPending
+                      {sendingQueue
                         ? zh
                           ? "提交中…"
                           : "Submitting…"
