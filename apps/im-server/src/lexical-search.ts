@@ -24,7 +24,7 @@ function messageSearchSource(
 }
 
 /** Current tokenizer version stored in `messages_fts_meta` for automatic rebuilds. */
-export const MESSAGE_FTS_TOKENIZER_VERSION = 'v2';
+export const MESSAGE_FTS_TOKENIZER_VERSION = 'v3';
 
 /** Default maximum character length for Agent `search_messages` hit snippets. */
 export const SEARCH_SNIPPET_LIMIT = 1200;
@@ -150,13 +150,14 @@ export function analyzeLexicalQuery(rawQuery: string): LexicalQueryPlan {
 export function syncMessageFts(db: DatabaseSync, messageId: string): void {
   const row = db
     .prepare(
-      `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
+      `SELECT m.rowid AS row_id, m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
        FROM messages m
        LEFT JOIN message_interactive i ON i.message_id = m.id
        WHERE m.id = ?`,
     )
     .get(messageId) as
     | {
+        row_id: number;
         id: string;
         content: string;
         sticker_json: string | null;
@@ -164,9 +165,15 @@ export function syncMessageFts(db: DatabaseSync, messageId: string): void {
         search_text: string;
       }
     | undefined;
-  db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(messageId);
-  if (!row) return;
-  db.prepare('INSERT INTO messages_fts(message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?)').run(
+  if (!row) {
+    db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(messageId);
+    return;
+  }
+  db.prepare('DELETE FROM messages_fts WHERE rowid = ?').run(row.row_id);
+  db.prepare(
+    'INSERT INTO messages_fts(rowid, message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?, ?)',
+  ).run(
+    row.row_id,
     row.id,
     tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
     tokenizeSearchText(row.search_text),
@@ -181,17 +188,20 @@ export function syncMessageFts(db: DatabaseSync, messageId: string): void {
  */
 export function syncMessagesFts(db: DatabaseSync, messageIds: Iterable<string>): void {
   const select = db.prepare(
-    `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
+    `SELECT m.rowid AS row_id, m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
      FROM messages m
      LEFT JOIN message_interactive i ON i.message_id = m.id
      WHERE m.id = ?`,
   );
-  const del = db.prepare('DELETE FROM messages_fts WHERE message_id = ?');
-  const ins = db.prepare('INSERT INTO messages_fts(message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?)');
+  const delByRowid = db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
+  const delByMessageId = db.prepare('DELETE FROM messages_fts WHERE message_id = ?');
+  const ins = db.prepare(
+    'INSERT INTO messages_fts(rowid, message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?, ?)',
+  );
   for (const messageId of messageIds) {
-    del.run(messageId);
     const row = select.get(messageId) as
       | {
+          row_id: number;
           id: string;
           content: string;
           sticker_json: string | null;
@@ -199,8 +209,13 @@ export function syncMessagesFts(db: DatabaseSync, messageIds: Iterable<string>):
           search_text: string;
         }
       | undefined;
-    if (!row) continue;
+    if (!row) {
+      delByMessageId.run(messageId);
+      continue;
+    }
+    delByRowid.run(row.row_id);
     ins.run(
+      row.row_id,
       row.id,
       tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
       tokenizeSearchText(row.search_text),
@@ -220,55 +235,84 @@ export function ensureMessageFtsIndex(db: DatabaseSync): void {
   const versionRow = db
     .prepare("SELECT value FROM messages_fts_meta WHERE key = 'tokenizer_version'")
     .get() as { value: string } | undefined;
-  const ins = db.prepare('INSERT INTO messages_fts(message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?)');
+  const ins = db.prepare(
+    'INSERT INTO messages_fts(rowid, message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?, ?)',
+  );
+  const runInTx = (fn: () => void) => {
+    if (db.isTransaction) {
+      fn();
+      return;
+    }
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      fn();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
   if (versionRow?.value !== MESSAGE_FTS_TOKENIZER_VERSION) {
-    db.exec('DELETE FROM messages_fts');
     const rows = db
       .prepare(
-        `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
+        `SELECT m.rowid AS row_id, m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
          FROM messages m
          LEFT JOIN message_interactive i ON i.message_id = m.id`,
       )
       .all() as {
+      row_id: number;
       id: string;
       content: string;
       sticker_json: string | null;
       attachment_annotation_json: string | null;
       search_text: string;
     }[];
-    for (const row of rows) {
-      ins.run(
-        row.id,
-        tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
-        tokenizeSearchText(row.search_text),
+    runInTx(() => {
+      db.exec('DELETE FROM messages_fts');
+      for (const row of rows) {
+        ins.run(
+          row.row_id,
+          row.id,
+          tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
+          tokenizeSearchText(row.search_text),
+        );
+      }
+      db.prepare("INSERT OR REPLACE INTO messages_fts_meta(key, value) VALUES('tokenizer_version', ?)").run(
+        MESSAGE_FTS_TOKENIZER_VERSION,
       );
-    }
-    db.prepare("INSERT OR REPLACE INTO messages_fts_meta(key, value) VALUES('tokenizer_version', ?)").run(
-      MESSAGE_FTS_TOKENIZER_VERSION,
-    );
+    });
     return;
   }
   const missing = db
     .prepare(
-      `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
+      `SELECT m.rowid AS row_id, m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
        FROM messages m
        LEFT JOIN message_interactive i ON i.message_id = m.id
-       WHERE NOT EXISTS (SELECT 1 FROM messages_fts f WHERE f.message_id = m.id)`,
+       WHERE NOT EXISTS (SELECT 1 FROM messages_fts f WHERE f.rowid = m.rowid)`,
     )
     .all() as {
+    row_id: number;
     id: string;
     content: string;
     sticker_json: string | null;
     attachment_annotation_json: string | null;
     search_text: string;
   }[];
-  for (const row of missing) {
-    ins.run(
-      row.id,
-      tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
-      tokenizeSearchText(row.search_text),
-    );
-  }
+  if (!missing.length) return;
+  const delByRowid = db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
+  const delByMessageId = db.prepare('DELETE FROM messages_fts WHERE message_id = ?');
+  runInTx(() => {
+    for (const row of missing) {
+      delByRowid.run(row.row_id);
+      delByMessageId.run(row.id);
+      ins.run(
+        row.row_id,
+        row.id,
+        tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
+        tokenizeSearchText(row.search_text),
+      );
+    }
+  });
 }
 
 function isLowSurrogate(code: number): boolean {

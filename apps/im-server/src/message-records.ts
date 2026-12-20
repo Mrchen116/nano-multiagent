@@ -273,6 +273,53 @@ export class MessageRecords {
     const m=this.find(id);if(!m)fail(404,'message not found');
     return this.projectMessage(m);
   }
+  /** Batch-hydrate full public messages across one or more conversations while preserving caller order.
+   *
+   * Args:
+   *   ids: Target message identifiers in the order expected by the caller.
+   *
+   * Returns:
+   *   Hydrated `ChatMessage` projections matching `message(id)` byte-for-byte.
+   *
+   * Raises:
+   *   Error: HTTP 404 if any requested message ID does not exist.
+   */
+  messagesByIds(ids: readonly string[]): ChatMessage[] {
+    if (!ids.length) return [];
+    const uniqueIds = [...new Set(ids)];
+    const page = JSON.stringify(uniqueIds);
+    const pageSource = 'FROM json_each(?) page CROSS JOIN messages m ON m.id=page.value';
+    const facts = new Map(
+      all(
+        this.db,
+        `SELECT m.id AS message_id, u.id,u.username,u.display_name,
+          a.avatar_variant,b.binding_id,
+          EXISTS(SELECT 1 FROM pa_delegated_messages WHERE message_id=m.id) AS has_delegation,
+          EXISTS(SELECT 1 FROM messages WHERE thread_root_id=m.id) AS has_replies,
+          EXISTS(SELECT 1 FROM message_receipts WHERE message_id=m.id) AS has_receipts,
+          EXISTS(SELECT 1 FROM event_source_proposals WHERE message_id=m.id) AS has_proposals,
+          EXISTS(SELECT 1 FROM credential_requests WHERE message_id=m.id) AS has_credentials,
+          EXISTS(SELECT 1 FROM message_interactive WHERE message_id=m.id) AS has_interactive,
+          EXISTS(SELECT 1 FROM relay_tasks WHERE message_id=m.id) AS has_relay,
+          a.work_mode='global' AND EXISTS(SELECT 1 FROM deleted_agent_work_links
+            WHERE agent_id=a.agent_id AND kind='message' AND target_id=m.id) AS deleted_work
+        ${pageSource} JOIN users u ON u.id=m.sender_user_id
+        LEFT JOIN agent_profiles a ON u.username GLOB 'agent:*' AND a.agent_id=substr(u.username,7)
+        LEFT JOIN personal_agent_bindings b ON b.agent_id=a.agent_id`,
+        page,
+      ).map(row => [String(row.message_id), row as HistoryFacts]),
+    );
+    const rows = all(this.db, `SELECT m.* ${pageSource}`, page) as MessageRecord[];
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const projected = new Map<string, ChatMessage>();
+    for (const id of uniqueIds) {
+      const m = byId.get(id),
+        loaded = facts.get(id);
+      if (!m || !loaded) fail(404, 'message not found');
+      projected.set(id, this.projectMessage(m, loaded));
+    }
+    return ids.map(id => projected.get(id)!);
+  }
   /** Read one full message within its already-authorized conversation. */
   conversationMessage(conversationId:string,id:string):ChatMessage {
     const m=this.db.prepare('SELECT * FROM messages WHERE conversation_id=? AND id=?').get(conversationId,id) as unknown as MessageRecord|undefined;
