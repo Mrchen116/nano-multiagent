@@ -34,8 +34,32 @@ export function inRun(seq: number | undefined, run: TrajectoryRun): boolean {
   return seq !== undefined && run.startSeq !== undefined && seq >= run.startSeq && (run.endSeq === undefined || seq <= run.endSeq)
 }
 
-/** Supply absent native tool/stream coordinates from their recorded request or owner. */
-export function coordinateLayout(turns: readonly TrajectoryTurnModel[], snapshot: TrajectorySnapshot): TrajectoryTurnModel[] {
+/** Snapshot slice required to assign stable native sequence coordinates without depending on partial text. */
+export type TrajectoryCoordinateSource = Pick<
+  TrajectorySnapshot,
+  'eventNodes' | 'runningCalls' | 'requests'
+>
+
+/**
+ * Supply absent native tool/stream coordinates from their recorded request or owner.
+ *
+ * Args:
+ *   turns: Trajectory turn models whose live or tool cells may lack a resolved `sourceSeq`.
+ *   snapshot: Finalized event nodes, running calls, and recorded requests (excluding volatile `partial`).
+ *
+ * Returns:
+ *   Turn models with resolved `sourceSeq` coordinates, preserving unchanged group and turn references.
+ */
+export function coordinateLayout(
+  turns: readonly TrajectoryTurnModel[],
+  snapshot: TrajectoryCoordinateSource,
+): TrajectoryTurnModel[] {
+  const requestsByStep = new Map<string, number>()
+  for (const request of snapshot.requests) {
+    if (request.purpose !== 'assistant') continue
+    const key = `${request.turn}\u0000${request.step}`
+    if (!requestsByStep.has(key)) requestsByStep.set(key, request.startSeq)
+  }
   const calls = new Map<string, number>()
   const collect = (call: {callId: string; subCalls?: readonly import('@deepseek-ai/dsh-client-ui-conversation/client').ToolCallBlock[]}, seq: number) => {
     calls.set(call.callId, seq)
@@ -46,18 +70,30 @@ export function coordinateLayout(turns: readonly TrajectoryTurnModel[], snapshot
     if (node.kind === 'tool-result') collect(node, calls.get(node.callId) ?? node.seq)
   }
   for (const call of snapshot.runningCalls) {
-    const request = snapshot.requests.find(item => item.purpose === 'assistant' && item.turn === call.turn && item.step === call.step)
-    if (request) collect(call, request.startSeq)
+    const startSeq = requestsByStep.get(`${call.turn}\u0000${call.step}`)
+    if (startSeq !== undefined) collect(call, startSeq)
   }
-  return turns.map(turn => ({...turn, groups: turn.groups.map(group => ({...group, cells: group.cells.map(cell => {
-    if (cell.sourceSeq !== undefined && cell.sourceSeq !== Number.MAX_SAFE_INTEGER) return cell
-    let seq = cell.callId ? calls.get(cell.callId) : undefined
-    if (cell.recordId?.startsWith('assistant\u0000')) {
-      const [, turn, step] = cell.recordId.split('\u0000')
-      seq = snapshot.requests.find(request => request.purpose === 'assistant' && request.turn === Number(turn) && request.step === Number(step))?.startSeq
-    }
-    return {...cell, sourceSeq: seq}
-  })}))}))
+  return turns.map(turn => {
+    let turnChanged = false
+    const groups = turn.groups.map(group => {
+      let groupChanged = false
+      const cells = group.cells.map(cell => {
+        if (cell.sourceSeq !== undefined && cell.sourceSeq !== Number.MAX_SAFE_INTEGER) return cell
+        let seq = cell.callId ? calls.get(cell.callId) : undefined
+        if (cell.recordId?.startsWith('assistant\u0000')) {
+          const [, turnNumber, stepNumber] = cell.recordId.split('\u0000')
+          seq = requestsByStep.get(`${Number(turnNumber)}\u0000${Number(stepNumber)}`)
+        }
+        if (Object.is(cell.sourceSeq, seq)) return cell
+        groupChanged = true
+        return {...cell, sourceSeq: seq}
+      })
+      if (!groupChanged) return group
+      turnChanged = true
+      return {...group, cells}
+    })
+    return turnChanged ? {...turn, groups} : turn
+  })
 }
 
 /** Decorate actual tool records, inserting unmatched launches into the same native ledger. */
