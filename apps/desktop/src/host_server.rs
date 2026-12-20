@@ -1440,7 +1440,7 @@ pub fn apply_server_switch(
     state.sidebar_events_tickets.lock().unwrap().clear();
     state.sidebar_terminal_tickets.lock().unwrap().clear();
     state.sidebar_browser.teardown_live_all();
-    state.sidebar_terminal.teardown_all_sync();
+    state.sidebar_terminal.teardown_all_async();
     let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
 
     let storage_key = next_cfg.storage_key();
@@ -1973,7 +1973,7 @@ async fn handle_put_server(
             state.sidebar_events_tickets.lock().unwrap().clear();
             state.sidebar_terminal_tickets.lock().unwrap().clear();
             state.sidebar_browser.teardown_live_all();
-            state.sidebar_terminal.teardown_all_sync();
+            state.sidebar_terminal.teardown_all_async();
             let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
             let missing_session = !state
                 .sessions
@@ -2053,7 +2053,7 @@ async fn handle_put_server(
         state.sidebar_events_tickets.lock().unwrap().clear();
         state.sidebar_terminal_tickets.lock().unwrap().clear();
         state.sidebar_browser.teardown_live_all();
-        state.sidebar_terminal.teardown_all_sync();
+        state.sidebar_terminal.teardown_all_async();
         let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
         let daemon_session = state
             .sessions
@@ -4799,7 +4799,7 @@ pub(crate) fn persist_auth_session_from_im(
         state
             .sidebar_browser
             .teardown_and_wipe_partitions(retired_sidebar_uuids);
-        state.sidebar_terminal.teardown_all_sync();
+        state.sidebar_terminal.teardown_all_async();
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
     } else if !retired_sidebar_uuids.is_empty() {
@@ -4880,7 +4880,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
     state
         .sidebar_browser
         .teardown_and_wipe_partitions(retired_sidebar_uuids);
-    state.sidebar_terminal.teardown_all_sync();
+    state.sidebar_terminal.teardown_all_async();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
     state.set_notification_session(None);
@@ -6620,19 +6620,8 @@ async fn handle_sidebar_browser_open(
                 bounds,
             ) {
                 Ok(evicted_tab_ids) => {
-                    if !user_id.is_empty() {
-                        let store = state.sidebar_store.lock().unwrap();
-                        let _ = store.record_loaded_tab(
-                            &storage_key,
-                            &user_id,
-                            &body.conversation_id,
-                            &body.tab_id,
-                            parsed.as_str(),
-                            parsed.host_str().unwrap_or(parsed.as_str()),
-                            None,
-                            None,
-                        );
-                    }
+                    // Persist into recent_urls and lazy-restore ONLY upon confirmed successful navigation (< 400)
+                    // in SidebarBrowserManager::record_nav_update — never eagerly on open (blocks failed/404 leaks).
                     Json(json!({ "ok": true, "evicted_tab_ids": evicted_tab_ids })).into_response()
                 }
                 Err(msg) => json_error(StatusCode::INTERNAL_SERVER_ERROR, msg),

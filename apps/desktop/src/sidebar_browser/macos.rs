@@ -9,8 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask, NSEventModifierFlags, NSImage,
-    NSView, NSWindow,
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSImage, NSView, NSWindow,
 };
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol,
@@ -45,6 +45,7 @@ struct RetainedDelegates {
 
 thread_local! {
     static TAB_DELEGATES: RefCell<HashMap<String, RetainedDelegates>> = RefCell::new(HashMap::new());
+    static POPUP_DELEGATES: RefCell<HashMap<String, Retained<SidebarUIDelegateProxy>>> = RefCell::new(HashMap::new());
     static ACTIVE_DOWNLOADS: RefCell<HashMap<String, Retained<WKDownload>>> = RefCell::new(HashMap::new());
     static DOWNLOAD_ID_BY_PTR: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
     static GLOBAL_MONITORS: RefCell<Vec<Retained<AnyObject>>> = RefCell::new(Vec::new());
@@ -56,7 +57,6 @@ struct NavProxyIvars {
     manager: Arc<SidebarBrowserManager>,
     tab_id: String,
     conversation_id: String,
-    nonce: String,
 }
 
 define_class!(
@@ -211,17 +211,9 @@ define_class!(
                 Some(web_view.canGoForward()),
                 None,
             );
-            // Re-apply persisted mute state across in-tab navigations.
-            let is_muted = self
-                .ivars()
-                .manager
-                .active_audio_items()
-                .iter()
-                .find(|a| a.tab_id == self.ivars().tab_id)
-                .map(|a| a.is_muted)
-                .unwrap_or(false);
-            if is_muted {
-                eval_isolated_js(web_view, &format!("window.__crewdenSetMuted && window.__crewdenSetMuted(true, {:?});", self.ivars().nonce));
+            // Re-apply persisted mute state across in-tab navigations (works even when audio paused during unload).
+            if self.ivars().manager.is_tab_muted(&self.ivars().tab_id) {
+                eval_isolated_js(web_view, "window.__crewdenSetMuted && window.__crewdenSetMuted(true);");
             }
             if let Some(orig) = &self.ivars().original {
                 let responds: bool =
@@ -250,6 +242,9 @@ define_class!(
                 Some(web_view.canGoForward()),
                 None,
             );
+            if self.ivars().manager.is_tab_muted(&self.ivars().tab_id) {
+                eval_isolated_js(web_view, "window.__crewdenSetMuted && window.__crewdenSetMuted(true);");
+            }
             eval_isolated_js(web_view, "window.__crewdenEmitFavicon && window.__crewdenEmitFavicon();");
             if let Some(orig) = &self.ivars().original {
                 let responds: bool =
@@ -316,6 +311,10 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         unsafe fn webViewWebContentProcessDidTerminate(&self, web_view: &WKWebView) {
+            let label = format!("{SIDEBAR_WEBVIEW_PREFIX}{}", self.ivars().tab_id);
+            self.ivars()
+                .manager
+                .on_web_content_process_terminated(&label);
             if let Some(orig) = &self.ivars().original {
                 let responds: bool =
                     msg_send![orig, respondsToSelector: objc2::sel!(webViewWebContentProcessDidTerminate:)];
@@ -400,6 +399,7 @@ define_class!(
 );
 
 struct DownloadDelegateIvars {
+    app: AppHandle,
     manager: Arc<SidebarBrowserManager>,
     tab_id: String,
     storage_key: String,
@@ -465,25 +465,54 @@ define_class!(
                 total_bytes,
             });
 
-            // Spawn lightweight progress poller reading NSProgress from WKDownload while active.
+            // Spawn lightweight progress poller dispatching NSProgress reads onto the AppKit main thread.
+            let app_poll = self.ivars().app.clone();
             let mgr_poll = self.ivars().manager.clone();
             let dl_id_poll = download_id.clone();
             let dest_poll = dest_path.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                    let still_active = ACTIVE_DOWNLOADS.with(|m| m.borrow().contains_key(&dl_id_poll));
-                    if !still_active {
+                    let (tx, rx) = tokio::sync::oneshot::channel::<Option<(u64, Option<u64>)>>();
+                    let dl_id_main = dl_id_poll.clone();
+                    let dest_main = dest_poll.clone();
+                    if app_poll
+                        .run_on_main_thread(move || {
+                            let sample = ACTIVE_DOWNLOADS.with(|m| {
+                                let map = m.borrow();
+                                map.get(&dl_id_main).map(|dl| {
+                                    let progress = dl.progress();
+                                    let done_prog = progress.completedUnitCount().max(0) as u64;
+                                    let total_prog = progress.totalUnitCount();
+                                    let done_fs = std::fs::metadata(&dest_main)
+                                        .map(|meta| meta.len())
+                                        .unwrap_or(0);
+                                    let rec = done_prog.max(done_fs);
+                                    let tot = if total_prog > 0 {
+                                        Some(total_prog as u64)
+                                    } else {
+                                        total_bytes
+                                    };
+                                    (rec, tot)
+                                })
+                            });
+                            let _ = tx.send(sample);
+                        })
+                        .is_err()
+                    {
                         break;
                     }
-                    if let Ok(meta) = std::fs::metadata(&dest_poll) {
-                        mgr_poll.update_download_progress(
-                            &dl_id_poll,
-                            "downloading",
-                            meta.len(),
-                            total_bytes,
-                            None,
-                        );
+                    match rx.await {
+                        Ok(Some((rec, tot))) => {
+                            mgr_poll.update_download_progress(
+                                &dl_id_poll,
+                                "downloading",
+                                rec,
+                                tot,
+                                None,
+                            );
+                        }
+                        _ => break,
                     }
                 }
             });
@@ -522,9 +551,11 @@ define_class!(
             let ptr_key = download as *const WKDownload as usize;
             let dl_id = DOWNLOAD_ID_BY_PTR.with(|m| m.borrow_mut().remove(&ptr_key));
             if let Some(id) = dl_id {
-                ACTIVE_DOWNLOADS.with(|m| {
-                    m.borrow_mut().remove(&id);
-                });
+                let was_active = ACTIVE_DOWNLOADS.with(|m| m.borrow_mut().remove(&id).is_some());
+                // Skip emitting failure if user already cancelled (`cancel_download` removes from ACTIVE_DOWNLOADS).
+                if !was_active || error.code() == -999 {
+                    return;
+                }
                 let desc = error.localizedDescription().to_string();
                 self.ivars()
                     .manager
@@ -900,6 +931,7 @@ pub fn attach_platform_hooks(
     storage_key: String,
     user_id: String,
 ) {
+    let app_for_dl = child.app_handle().clone();
     let tab_id_for_closure = tab_id.clone();
     let _ = child.with_webview(move |platform_wv| unsafe {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -930,12 +962,13 @@ pub fn attach_platform_hooks(
             &handler_name,
         );
 
-        // Inject isolated-world bridge script (document end, all frames) + zero-privilege pageWorld shim (document start, all frames).
+        // Inject isolated-world bridge script (document start so persisted mute applies immediately before media starts)
+        // + zero-privilege pageWorld shim (document start, all frames).
         let isolated_js = NSString::from_str(&build_isolated_world_script(&nonce));
         let isolated_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
             mtm.alloc::<WKUserScript>(),
             &isolated_js,
-            WKUserScriptInjectionTime::AtDocumentEnd,
+            WKUserScriptInjectionTime::AtDocumentStart,
             false,
             &isolated_world,
         );
@@ -954,6 +987,7 @@ pub fn attach_platform_hooks(
 
         // Install download delegate + forwarding navigation & UI delegates (preserving wry originals!).
         let dl_delegate = mtm.alloc::<SidebarDownloadDelegate>().set_ivars(DownloadDelegateIvars {
+            app: app_for_dl,
             manager: manager.clone(),
             tab_id: tab_id_for_closure.clone(),
             storage_key,
@@ -968,7 +1002,6 @@ pub fn attach_platform_hooks(
             manager: manager.clone(),
             tab_id: tab_id_for_closure.clone(),
             conversation_id: conversation_id.clone(),
-            nonce: nonce.clone(),
         });
         let nav_proxy: Retained<SidebarNavigationDelegateProxy> = msg_send![super(nav_proxy), init];
         wk.setNavigationDelegate(Some(ProtocolObject::from_ref(&*nav_proxy)));
@@ -1089,12 +1122,140 @@ pub fn capture_snapshot_png(wv: &Webview, tx: oneshot::Sender<Option<Vec<u8>>>) 
     }
 }
 
-pub fn cancel_download(download_id: &str) {
-    let dl = ACTIVE_DOWNLOADS.with(|m| m.borrow_mut().remove(download_id));
-    if let Some(download) = dl {
-        unsafe {
-            download.cancel(None);
+pub fn cancel_download(app: &AppHandle, download_id: &str) {
+    let dl_id = download_id.to_string();
+    let _ = app.run_on_main_thread(move || {
+        let dl = ACTIVE_DOWNLOADS.with(|m| m.borrow_mut().remove(&dl_id));
+        if let Some(download) = dl {
+            let ptr_key = Retained::as_ptr(&download) as usize;
+            DOWNLOAD_ID_BY_PTR.with(|m| {
+                m.borrow_mut().remove(&ptr_key);
+            });
+            unsafe {
+                download.cancel(None);
+            }
         }
+    });
+}
+
+pub fn cleanup_tab_delegates(app: &AppHandle, tab_id: &str) {
+    let tid = tab_id.to_string();
+    let _ = app.run_on_main_thread(move || {
+        TAB_DELEGATES.with(|m| {
+            m.borrow_mut().remove(&tid);
+        });
+    });
+}
+
+pub fn cleanup_all_tab_delegates(app: &AppHandle) {
+    let _ = app.run_on_main_thread(|| {
+        TAB_DELEGATES.with(|m| {
+            m.borrow_mut().clear();
+        });
+        POPUP_DELEGATES.with(|m| {
+            m.borrow_mut().clear();
+        });
+    });
+}
+
+pub fn cleanup_popup_delegate(app: &AppHandle, popup_label: &str) {
+    let lbl = popup_label.to_string();
+    let _ = app.run_on_main_thread(move || {
+        POPUP_DELEGATES.with(|m| {
+            m.borrow_mut().remove(&lbl);
+        });
+    });
+}
+
+pub fn attach_popup_permission_hooks(
+    popup: &tauri::WebviewWindow,
+    manager: Arc<SidebarBrowserManager>,
+    conversation_id: String,
+    popup_label: String,
+) {
+    let label_for_store = popup_label.clone();
+    let _ = popup.with_webview(move |platform_wv| unsafe {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let wk: &WKWebView = &*platform_wv.inner().cast::<WKWebView>();
+        let orig_ui = wk.UIDelegate();
+        let ui_proxy = mtm.alloc::<SidebarUIDelegateProxy>().set_ivars(UiProxyIvars {
+            original: orig_ui,
+            manager,
+            tab_id: popup_label.clone(),
+            conversation_id,
+        });
+        let ui_proxy: Retained<SidebarUIDelegateProxy> = msg_send![super(ui_proxy), init];
+        wk.setUIDelegate(Some(ProtocolObject::from_ref(&*ui_proxy)));
+        let nonce = Uuid::new_v4().simple().to_string();
+        let page_world = WKContentWorld::pageWorld(mtm);
+        let shim_js = NSString::from_str(&build_page_world_shim(&nonce));
+        let shim_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            mtm.alloc::<WKUserScript>(),
+            &shim_js,
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+            &page_world,
+        );
+        wk.configuration().userContentController().addUserScript(&shim_script);
+        POPUP_DELEGATES.with(|m| {
+            m.borrow_mut().insert(label_for_store, ui_proxy);
+        });
+    });
+}
+
+pub enum MacosCmdWAction {
+    ClosedPopup,
+    CloseSidebarTab,
+    HideMainWindow,
+}
+
+/// Determine the exact Cmd+W target on macOS:
+/// 1) If an OAuth popup window is key, close that popup directly.
+/// 2) If focus is inside a sidebar child WKWebView or main-ui sidebar DOM pane, close active sidebar tab.
+/// 3) Otherwise hide the main Crewden window (so left chat/composer Cmd+W never hijacks sidebar tabs).
+pub fn resolve_cmd_w_action(app: &AppHandle, manager: &SidebarBrowserManager) -> MacosCmdWAction {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return if manager.has_focused_sidebar_pane() {
+            MacosCmdWAction::CloseSidebarTab
+        } else {
+            MacosCmdWAction::HideMainWindow
+        };
+    };
+    let ns_app = NSApplication::sharedApplication(mtm);
+    if let Some(key_win) = ns_app.keyWindow() {
+        let key_ptr = Retained::as_ptr(&key_win) as usize;
+        // Check if any tracked OAuth popup matches the key window.
+        for (lbl, wv_win) in app.webview_windows() {
+            if lbl.starts_with(super::SIDEBAR_POPUP_PREFIX) {
+                if let Ok(raw) = wv_win.ns_window() {
+                    if raw as usize == key_ptr {
+                        let _ = wv_win.close();
+                        return MacosCmdWAction::ClosedPopup;
+                    }
+                }
+            }
+        }
+        // Check if main window's firstResponder is inside a sidebar child WKWebView (not main-ui).
+        if let Some(main_win) = app.get_window(MAIN_WINDOW_LABEL) {
+            if let Ok(main_raw) = main_win.ns_window() {
+                if main_raw as usize == key_ptr {
+                    if let Some(first_resp) = key_win.firstResponder() {
+                        if let Ok(resp_view) = first_resp.downcast::<NSView>() {
+                            if !is_descendant_of_main_ui(app, Retained::as_ptr(&resp_view)) {
+                                return MacosCmdWAction::CloseSidebarTab;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if manager.has_focused_sidebar_pane() {
+        MacosCmdWAction::CloseSidebarTab
+    } else {
+        MacosCmdWAction::HideMainWindow
     }
 }
 
@@ -1220,8 +1381,9 @@ pub fn install_global_event_monitors(app: AppHandle, store: Arc<Mutex<SidebarSto
                 .map(|s| s.to_string().to_ascii_lowercase())
                 .unwrap_or_default();
 
-            let matched: Option<serde_json::Value> = if ctrl && !cmd && !opt && chars == "\t" {
-                Some(json!({ "type": "shortcut", "action": if shift { "prev_tab" } else { "next_tab" } }))
+            // Shift+Tab on AppKit yields NSBackTabCharacter (`\u{19}`).
+            let matched: Option<serde_json::Value> = if ctrl && !cmd && !opt && (chars == "\t" || chars == "\u{19}") {
+                Some(json!({ "type": "shortcut", "action": if shift || chars == "\u{19}" { "prev_tab" } else { "next_tab" } }))
             } else if cmd && !ctrl && !opt {
                 match (shift, chars.as_str()) {
                     (false, "f") => Some(json!({ "type": "shortcut", "action": "find" })),
@@ -1248,6 +1410,14 @@ pub fn install_global_event_monitors(app: AppHandle, store: Arc<Mutex<SidebarSto
             };
 
             if let Some(payload) = matched {
+                if matches!(
+                    payload.get("action").and_then(|v| v.as_str()),
+                    Some("global_search" | "focus_address" | "find" | "open_launcher")
+                ) {
+                    if let Some(main_ui) = app_key.get_webview(MAIN_WEBVIEW_LABEL) {
+                        let _ = main_ui.set_focus();
+                    }
+                }
                 store_key.lock().unwrap().emit_event(payload);
                 return std::ptr::null_mut();
             }

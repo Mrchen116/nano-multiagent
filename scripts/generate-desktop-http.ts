@@ -66,7 +66,7 @@ const mounts = operations.map(op => {
 
 const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
 const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}, testOnly = false) =>
-  `${testOnly ? '#[cfg(test)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
+  `${testOnly ? '#[cfg(test)]\n#[allow(dead_code)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
 const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),

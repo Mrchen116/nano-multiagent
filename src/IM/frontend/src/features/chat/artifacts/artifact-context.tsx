@@ -778,21 +778,40 @@ export function ArtifactWorkspaceProvider({
       const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
       const removed = current.tabs.filter(t => t.key !== keepKey);
       if (removed.length === 0) return;
-      for (const tab of removed) {
-        onTabClosedRef.current?.(tab);
+      const interceptor = closeInterceptorRef.current;
+      const finalizeRemaining = (allowedKeys: Set<string>) => {
+        if (allowedKeys.size === 0) return;
+        const latest = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+        const closing = latest.tabs.filter(t => t.key !== keepKey && allowedKeys.has(t.key));
+        for (const tab of closing) {
+          onTabClosedRef.current?.(tab);
+        }
+        updateCurrent(prev => {
+          const keep = prev.tabs.find(t => t.key === keepKey);
+          if (!keep) return prev;
+          const dropped = prev.tabs.filter(t => t.key !== keepKey && allowedKeys.has(t.key));
+          const remaining = prev.tabs.filter(t => t.key === keepKey || !allowedKeys.has(t.key));
+          return {
+            ...prev,
+            tabs: remaining,
+            activeKey: keep.key,
+            view: "artifact",
+            closedStack: pushClosedTabs(prev.closedStack, dropped),
+          };
+        });
+      };
+      if (!interceptor) {
+        finalizeRemaining(new Set(removed.map(t => t.key)));
+        return;
       }
-      updateCurrent(prev => {
-        const keep = prev.tabs.find(t => t.key === keepKey);
-        if (!keep) return prev;
-        const dropped = prev.tabs.filter(t => t.key !== keepKey);
-        return {
-          ...prev,
-          tabs: [keep],
-          activeKey: keep.key,
-          view: "artifact",
-          closedStack: pushClosedTabs(prev.closedStack, dropped),
-        };
-      });
+      void (async () => {
+        const allowed = new Set<string>();
+        for (const tab of removed) {
+          const ok = await Promise.resolve(interceptor(tab));
+          if (ok) allowed.add(tab.key);
+        }
+        finalizeRemaining(allowed);
+      })();
     },
     [activeConvKey, updateCurrent],
   );
@@ -803,22 +822,44 @@ export function ArtifactWorkspaceProvider({
       const idx = current.tabs.findIndex(t => t.key === anchorKey);
       if (idx < 0 || idx === current.tabs.length - 1) return;
       const removed = current.tabs.slice(idx + 1);
-      for (const tab of removed) {
-        onTabClosedRef.current?.(tab);
+      const interceptor = closeInterceptorRef.current;
+      const finalizeRemaining = (allowedKeys: Set<string>) => {
+        if (allowedKeys.size === 0) return;
+        const latest = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+        const anchorIdx = latest.tabs.findIndex(t => t.key === anchorKey);
+        if (anchorIdx < 0) return;
+        const closing = latest.tabs.slice(anchorIdx + 1).filter(t => allowedKeys.has(t.key));
+        for (const tab of closing) {
+          onTabClosedRef.current?.(tab);
+        }
+        updateCurrent(prev => {
+          const aIdx = prev.tabs.findIndex(t => t.key === anchorKey);
+          if (aIdx < 0 || aIdx === prev.tabs.length - 1) return prev;
+          const left = prev.tabs.slice(0, aIdx + 1);
+          const right = prev.tabs.slice(aIdx + 1);
+          const kept = [...left, ...right.filter(t => !allowedKeys.has(t.key))];
+          const dropped = right.filter(t => allowedKeys.has(t.key));
+          const activeStillExists = kept.some(t => t.key === prev.activeKey);
+          return {
+            ...prev,
+            tabs: kept,
+            activeKey: activeStillExists ? prev.activeKey : anchorKey,
+            closedStack: pushClosedTabs(prev.closedStack, dropped),
+          };
+        });
+      };
+      if (!interceptor) {
+        finalizeRemaining(new Set(removed.map(t => t.key)));
+        return;
       }
-      updateCurrent(prev => {
-        const anchorIdx = prev.tabs.findIndex(t => t.key === anchorKey);
-        if (anchorIdx < 0 || anchorIdx === prev.tabs.length - 1) return prev;
-        const kept = prev.tabs.slice(0, anchorIdx + 1);
-        const dropped = prev.tabs.slice(anchorIdx + 1);
-        const activeStillExists = kept.some(t => t.key === prev.activeKey);
-        return {
-          ...prev,
-          tabs: kept,
-          activeKey: activeStillExists ? prev.activeKey : anchorKey,
-          closedStack: pushClosedTabs(prev.closedStack, dropped),
-        };
-      });
+      void (async () => {
+        const allowed = new Set<string>();
+        for (const tab of removed) {
+          const ok = await Promise.resolve(interceptor(tab));
+          if (ok) allowed.add(tab.key);
+        }
+        finalizeRemaining(allowed);
+      })();
     },
     [activeConvKey, updateCurrent],
   );
@@ -993,9 +1034,13 @@ export function ArtifactWorkspaceProvider({
         return;
       }
 
-      // Cmd/Ctrl + Shift + T reopens last closed non-terminal tab in active conversation.
+      // Cmd/Ctrl + Shift + T reopens last closed non-terminal tab in active conversation (skip editable fields).
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "t") {
-        if (reopenLastClosedTab()) {
+        const target = event.target;
+        const editable =
+          target instanceof HTMLElement &&
+          (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
+        if (!editable && reopenLastClosedTab()) {
           event.preventDefault();
         }
         return;

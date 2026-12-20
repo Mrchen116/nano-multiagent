@@ -230,11 +230,31 @@ describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
         }}
       />,
     );
+    const actSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
     fireEvent.click(screen.getByRole("button", { name: /允许打开|Allow/i }));
-    expect(extSpy).toHaveBeenCalledWith("mailto:hi@example.com");
+    expect(actSpy).toHaveBeenCalledWith({
+      tab_id: "web-1",
+      action: "open_external_scheme",
+      url: "mailto:hi@example.com",
+    });
+    expect(extSpy).not.toHaveBeenCalledWith("mailto:hi@example.com");
 
     fireEvent.click(screen.getByRole("button", { name: /Finder|Explorer/i }));
     expect(dlActionSpy).toHaveBeenCalledWith("dl-1", "reveal");
+  });
+
+  it("keeps blocked-internal-port banner visible and preserves blank tab state on 403 rejection", async () => {
+    vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockRejectedValue(
+      new desktopApi.DesktopApiError(403, "protected port", "blocked_internal_port"),
+    );
+    const blankTab = makeBrowserTab({ url: null, runtimeState: "empty" });
+    const onUpdateTab = vi.fn();
+    renderBrowserView({ tab: blankTab, onUpdateTab });
+    const input = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(input, { target: { value: "http://127.0.0.1:58229/chat" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("sidebar-browser-error-banner")).toBeTruthy());
+    expect(onUpdateTab).not.toHaveBeenCalled();
   });
 
   it("does not re-invoke openDesktopSidebarBrowser when props like findState or download re-render a live tab", async () => {

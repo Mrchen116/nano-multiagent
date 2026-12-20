@@ -192,10 +192,14 @@ export function SidebarBrowserView({
     });
   }, []);
 
+  // Reset local error only when switching tabs (never wipe rejection banners when staying on a blank/lazy tab).
+  useEffect(() => {
+    setLocalError(null);
+  }, [tabId]);
+
   // Sync draft URL when switching tabs or navigating unless user is mid-edit.
   useEffect(() => {
     setDraftUrl(currentUrl ?? "");
-    setLocalError(null);
     if (isBlank) {
       setEditingAddress(true);
     } else {
@@ -256,18 +260,21 @@ export function SidebarBrowserView({
       const bounds = measureViewportBounds();
       const shouldOpen = forceCreate || !isLive || liveInitializedTabRef.current !== tabId;
 
-      if (shouldOpen) {
+      const applyLiveTabState = () => {
         cb.onUpdateTab(prev => {
           if (prev.source.kind !== "browser") return prev;
-          let hostTitle = prev.title;
-          try {
-            hostTitle = new URL(targetUrl).host || targetUrl;
-          } catch {
-            hostTitle = targetUrl;
+          const isDefaultTitle = !prev.title || prev.title === "浏览器" || prev.title === "Browser";
+          let nextTitle = prev.title;
+          if (isDefaultTitle || prev.source.url !== targetUrl) {
+            try {
+              nextTitle = new URL(targetUrl).host || targetUrl;
+            } catch {
+              nextTitle = targetUrl;
+            }
           }
           return {
             ...prev,
-            title: hostTitle,
+            title: nextTitle,
             isLoading: true,
             source: {
               ...prev.source,
@@ -278,9 +285,12 @@ export function SidebarBrowserView({
             },
           };
         });
-      }
+      };
 
-      if (!isDesktopClient()) return;
+      if (!isDesktopClient()) {
+        if (shouldOpen) applyLiveTabState();
+        return;
+      }
 
       try {
         if (shouldOpen) {
@@ -291,6 +301,7 @@ export function SidebarBrowserView({
             url: targetUrl,
             bounds,
           });
+          applyLiveTabState();
           cb.eventsClient?.clearCachedBounds(tabId);
           window.requestAnimationFrame(syncBoundsNow);
           if (reply.evicted_tab_ids.length > 0) {
@@ -324,17 +335,6 @@ export function SidebarBrowserView({
           setLocalError(localizedMsg);
           if (shouldOpen) {
             liveInitializedTabRef.current = null;
-            cb.onUpdateTab(prev => {
-              if (prev.source.kind !== "browser") return prev;
-              return {
-                ...prev,
-                isLoading: false,
-                source: {
-                  ...prev.source,
-                  runtimeState: prev.source.url && prev.source.url !== targetUrl ? "live" : "empty",
-                },
-              };
-            });
           }
         } else {
           if (shouldOpen) {
@@ -489,7 +489,7 @@ export function SidebarBrowserView({
       return;
     }
     void openOrNavigateUrl(normalized.url);
-  }, [draftUrl, openOrNavigateUrl, searchEngine]);
+  }, [draftUrl, openOrNavigateUrl, searchEngine, zh]);
 
   const handleCloseFind = useCallback(() => {
     setShowFind(false);
@@ -686,7 +686,15 @@ export function SidebarBrowserView({
           className={`sidebar-browser-icon-btn${showFind ? " is-active" : ""}`}
           disabled={!isLive}
           aria-label={zh ? "页内搜索" : "Find in page"}
-          title={zh ? "页内搜索 (⌘F)" : "Find in page (Ctrl+F)"}
+          title={
+            typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent)
+              ? zh
+                ? "页内搜索 (⌘F)"
+                : "Find in page (⌘F)"
+              : zh
+                ? "页内搜索 (Ctrl+F)"
+                : "Find in page (Ctrl+F)"
+          }
           data-testid="sidebar-browser-find-toggle"
           onClick={() => {
             if (showFind) {
@@ -818,7 +826,11 @@ export function SidebarBrowserView({
               onClick={() => {
                 const target = notice.url!;
                 onDismissNotice();
-                void openDesktopExternal(target).catch(() => {});
+                void actOnDesktopSidebarBrowser({
+                  tab_id: tabId,
+                  action: "open_external_scheme",
+                  url: target,
+                }).catch(() => {});
               }}
             >
               {zh ? "允许打开" : "Allow"}

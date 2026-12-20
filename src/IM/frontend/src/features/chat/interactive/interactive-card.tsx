@@ -242,7 +242,9 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
           const externalHref = isSafeRelative && desktopImOrigin
             ? `${desktopImOrigin}${url.pathname}${url.search}${url.hash}`
             : url.href;
-          void openDesktopWebLink(externalHref).catch(() => { if (viewActive.current) setError('action'); });
+          const domEvent = typeof window !== 'undefined' ? (window.event as MouseEvent | undefined) : undefined;
+          const forceExternal = Boolean(domEvent?.metaKey || domEvent?.ctrlKey);
+          void openDesktopWebLink(externalHref, { forceExternal }).catch(() => { if (viewActive.current) setError('action'); });
         } else {
           window.open(url.href, '_blank', 'noopener,noreferrer');
         }

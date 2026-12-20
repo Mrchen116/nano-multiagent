@@ -68,7 +68,7 @@ function isEditableDomTarget(target: EventTarget | null): boolean {
 
 function focusGlobalChatSearch(): void {
   const input = document.querySelector<HTMLInputElement>(
-    '.chat-sidebar-search input, input[data-testid="chat-sidebar-search-input"]',
+    'input.chat-sidebar-search, .chat-sidebar-search input, input[data-testid="chat-sidebar-search-input"]',
   );
   if (input) {
     input.focus();
@@ -125,7 +125,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
   const [resizeDragging, setResizeDragging] = useState(false);
   const [focusAddressNonce, setFocusAddressNonce] = useState(0);
   const [toggleFindNonce, setToggleFindNonce] = useState(0);
-  const [reloadNonce, setReloadNonce] = useState(0);
+  const [reloadNonceByTab, setReloadNonceByTab] = useState<Record<string, number>>({});
   const [terminalFindNonce, setTerminalFindNonce] = useState(0);
   const [pendingTerminalClose, setPendingTerminalClose] = useState<PendingTerminalClosePrompt | null>(null);
 
@@ -252,7 +252,10 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
           else if (terminalTab) setTerminalFindNonce(n => n + 1);
           return;
         case "reload":
-          if (browserTab) setReloadNonce(n => n + 1);
+          if (browserTab && browserTab.source.kind === "browser") {
+            const bid = browserTab.source.tabId;
+            setReloadNonceByTab(prev => ({ ...prev, [bid]: (prev[bid] ?? 0) + 1 }));
+          }
           return;
         case "back":
           if (browserTab && browserTab.source.kind === "browser") {
@@ -586,7 +589,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
       const tabId = tab.source.tabId;
       if (action === "reload") {
         if (tab.source.runtimeState === "lazy_restore" || tab.source.runtimeState === "crashed" || tab.source.runtimeState === "error") {
-          setReloadNonce(n => n + 1);
+          setReloadNonceByTab(prev => ({ ...prev, [tabId]: (prev[tabId] ?? 0) + 1 }));
         } else {
           void actOnDesktopSidebarBrowser({ tab_id: tabId, action: "reload" }).catch(() => {});
         }
@@ -641,7 +644,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
           resizeDragging={resizeDragging}
           focusAddressNonce={focusAddressNonce}
           toggleFindNonce={toggleFindNonce}
-          reloadNonce={reloadNonce}
+          reloadNonce={reloadNonceByTab[tabId] ?? 0}
           onUpdateTab={updater => updateBrowserTabById(tabId, updater)}
           onEvictedTabs={handleEvictedTabs}
           onDeleteRecent={handleDeleteRecent}
@@ -673,7 +676,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
       handleEvictedTabs,
       noticesByTab,
       recentUrls,
-      reloadNonce,
+      reloadNonceByTab,
       resizeDragging,
       toggleFindNonce,
       updateBrowserTabById,

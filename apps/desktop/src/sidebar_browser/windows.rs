@@ -2,6 +2,7 @@
 
 use super::{unique_downloads_destination, SidebarBrowserManager, TrackedDownload};
 use crate::sidebar_state::is_loopback_host;
+use crate::tray::MAIN_WEBVIEW_LABEL;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -10,9 +11,11 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2DownloadOperation,
-    ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2_15, ICoreWebView2_28, ICoreWebView2_4, ICoreWebView2_8,
-    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    ICoreWebView2Environment15, ICoreWebView2NavigationCompletedEventArgs,
+    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs3,
+    ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_28, ICoreWebView2_4, ICoreWebView2_8,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
     COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
@@ -21,10 +24,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PERMISSION_STATE_DENY,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    take_pwstr, AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
     CapturePreviewCompletedHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, FaviconChangedEventHandler, FindActiveMatchIndexChangedEventHandler,
-    FindMatchCountChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
+    DownloadStartingEventHandler, FaviconChangedEventHandler,
+    FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
+    FindStartCompletedHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     PermissionRequestedEventHandler, ProcessFailedEventHandler, StateChangedEventHandler,
 };
@@ -44,13 +48,6 @@ fn active_downloads() -> &'static Mutex<HashMap<String, SendDownload>> {
 struct SendDownload(ICoreWebView2DownloadOperation);
 unsafe impl Send for SendDownload {}
 
-fn take_pwstr(ptr: PWSTR) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    unsafe { ptr.to_string().unwrap_or_default() }
-}
-
 pub fn attach_platform_hooks(
     child: &Webview,
     manager: Arc<SidebarBrowserManager>,
@@ -59,6 +56,7 @@ pub fn attach_platform_hooks(
     storage_key: String,
     user_id: String,
 ) {
+    let app_for_keys = child.app_handle().clone();
     let _ = child.with_webview(move |platform_wv| unsafe {
         let controller: ICoreWebView2Controller = platform_wv.controller();
         let Ok(core) = controller.CoreWebView2() else {
@@ -268,7 +266,27 @@ pub fn attach_platform_hooks(
                             mgr_s.update_download_progress(&id_s, "completed", rec.max(0) as u64, Some(rec.max(0) as u64), None);
                         } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
                             active_downloads().lock().unwrap().remove(&id_s);
-                            mgr_s.update_download_progress(&id_s, "failed", 0, None, Some("下载中断"));
+                            let mut reason = Default::default();
+                            let _ = d.InterruptReason(&mut reason);
+                            let mut rec = 0i64;
+                            let _ = d.BytesReceived(&mut rec);
+                            if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED {
+                                mgr_s.update_download_progress(
+                                    &id_s,
+                                    "cancelled",
+                                    rec.max(0) as u64,
+                                    None,
+                                    None,
+                                );
+                            } else {
+                                mgr_s.update_download_progress(
+                                    &id_s,
+                                    "failed",
+                                    rec.max(0) as u64,
+                                    None,
+                                    Some("下载中断"),
+                                );
+                            }
                         }
                     }
                     Ok(())
@@ -309,6 +327,9 @@ pub fn attach_platform_hooks(
                     };
                     if let Some(perm) = perm_name {
                         let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                            let _ = args3.SetSavesInProfile(false);
+                        }
                         let mut uri_ptr = PWSTR::null();
                         let _ = args.Uri(&mut uri_ptr);
                         mgr.emit_event(json!({
@@ -374,6 +395,7 @@ pub fn attach_platform_hooks(
         // 9. Shortcut whitelist via `ICoreWebView2Controller::add_AcceleratorKeyPressed`.
         {
             let mgr = manager.clone();
+            let app_k = app_for_keys.clone();
             let mut token = 0i64;
             let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()); };
@@ -416,6 +438,14 @@ pub fn attach_platform_hooks(
                 };
 
                 if let Some(payload) = matched {
+                    if matches!(
+                        payload.get("action").and_then(|v| v.as_str()),
+                        Some("global_search" | "focus_address" | "find" | "open_launcher")
+                    ) {
+                        if let Some(main_ui) = app_k.get_webview(MAIN_WEBVIEW_LABEL) {
+                            let _ = main_ui.set_focus();
+                        }
+                    }
                     mgr.emit_event(payload);
                     let _ = args.SetHandled(true);
                 }
@@ -472,9 +502,18 @@ pub fn perform_platform_action(
                     if let Ok(find) = wv28.Find() {
                         match action.as_str() {
                             "find_start" => {
-                                if let Ok(opts) = find.Options() {
-                                    let _ = opts.SetFindTerm(&HSTRING::from(query.as_deref().unwrap_or("")));
-                                    let _ = find.Start(&opts, None);
+                                if let Ok(wv2) = core.cast::<ICoreWebView2_2>() {
+                                    if let Ok(env) = wv2.Environment() {
+                                        if let Ok(env15) = env.cast::<ICoreWebView2Environment15>() {
+                                            if let Ok(opts) = env15.CreateFindOptions() {
+                                                let _ = opts.SetFindTerm(&HSTRING::from(
+                                                    query.as_deref().unwrap_or(""),
+                                                ));
+                                                let cb = FindStartCompletedHandler::create(Box::new(|_| Ok(())));
+                                                let _ = find.Start(&opts, &cb);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             "find_next" => {
@@ -543,12 +582,56 @@ pub fn capture_snapshot_png(wv: &Webview, tx: oneshot::Sender<Option<Vec<u8>>>) 
     }
 }
 
-pub fn cancel_download(download_id: &str) {
-    if let Some(dl) = active_downloads().lock().unwrap().remove(download_id) {
-        unsafe {
-            let _ = dl.0.Cancel();
+pub fn cancel_download(app: &AppHandle, download_id: &str) {
+    let dl_id = download_id.to_string();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(dl) = active_downloads().lock().unwrap().remove(&dl_id) {
+            unsafe {
+                let _ = dl.0.Cancel();
+            }
         }
-    }
+    });
+}
+
+pub fn attach_popup_permission_hooks(
+    popup: &tauri::WebviewWindow,
+    manager: Arc<SidebarBrowserManager>,
+    conversation_id: String,
+    popup_label: String,
+) {
+    let _ = popup.with_webview(move |platform_wv| unsafe {
+        let controller: ICoreWebView2Controller = platform_wv.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        let mut token = 0i64;
+        let handler = PermissionRequestedEventHandler::create(Box::new(
+            move |_, args: Option<ICoreWebView2PermissionRequestedEventArgs>| {
+                let Some(args) = args else { return Ok(()); };
+                let mut kind = Default::default();
+                let _ = args.PermissionKind(&mut kind);
+                if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+                    let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                    return Ok(());
+                }
+                let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    let _ = args3.SetSavesInProfile(false);
+                }
+                let mut uri_ptr = PWSTR::null();
+                let _ = args.Uri(&mut uri_ptr);
+                manager.emit_event(json!({
+                    "type": "permission_denied",
+                    "tab_id": popup_label,
+                    "conversation_id": conversation_id,
+                    "permission": "device",
+                    "origin": take_pwstr(uri_ptr),
+                }));
+                Ok(())
+            },
+        ));
+        let _ = core.add_PermissionRequested(&handler, &mut token);
+    });
 }
 
 pub fn retry_download(app: &AppHandle, webview_label: &str, source_url: &str) -> Result<(), String> {

@@ -268,7 +268,8 @@ export type DesktopSidebarBrowserActionKind =
   | 'find_start'
   | 'find_next'
   | 'find_prev'
-  | 'find_stop';
+  | 'find_stop'
+  | 'open_external_scheme';
 
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {

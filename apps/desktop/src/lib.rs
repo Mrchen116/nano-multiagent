@@ -699,13 +699,21 @@ pub fn run_from_env() -> Result<(), String> {
                             coord.quit_after_history(app, state.clone());
                         }
                         "window-close" => {
-                            if state.sidebar_browser.has_focused_sidebar_webview_or_pane() {
-                                state.sidebar_browser.emit_event(json!({
-                                    "type": "shortcut",
-                                    "action": "close_tab",
-                                }));
-                            } else if let Some(win) = app.get_window(crate::tray::MAIN_WINDOW_LABEL) {
-                                let _ = win.hide();
+                            match crate::sidebar_browser::macos::resolve_cmd_w_action(app, &state.sidebar_browser) {
+                                crate::sidebar_browser::macos::MacosCmdWAction::ClosedPopup => {}
+                                crate::sidebar_browser::macos::MacosCmdWAction::CloseSidebarTab => {
+                                    state.sidebar_browser.emit_event(json!({
+                                        "type": "shortcut",
+                                        "action": "close_tab",
+                                    }));
+                                }
+                                crate::sidebar_browser::macos::MacosCmdWAction::HideMainWindow => {
+                                    if let Some(win) = app.get_window(crate::tray::MAIN_WINDOW_LABEL) {
+                                        let _ = win.hide();
+                                    }
+                                    coord.set_window_hidden();
+                                    crate::updater::maybe_auto_apply_when_hidden(&state);
+                                }
                             }
                         }
                         _ => {}

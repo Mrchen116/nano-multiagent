@@ -10,7 +10,7 @@ pub(crate) mod macos;
 pub(crate) mod windows;
 
 use crate::config::{append_host_log, DesktopPaths};
-use crate::local_node::open_or_reveal_workspace_path;
+use crate::local_node::{open_external_scheme_url, open_or_reveal_workspace_path};
 use crate::sidebar_state::{
     validate_sidebar_url, SidebarAudioItem, SidebarStore, SidebarUrlDecision,
 };
@@ -77,6 +77,7 @@ pub struct LiveBrowserTab {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub last_http_status: Option<u16>,
+    pub visibility_gen: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -256,12 +257,18 @@ impl SidebarBrowserManager {
         self.inner.lock().unwrap().sidebar_has_focus = focused;
     }
 
-    pub fn has_focused_sidebar_webview_or_pane(&self) -> bool {
-        let guard = self.inner.lock().unwrap();
-        if guard.sidebar_has_focus {
-            return true;
-        }
-        guard.live_tabs.values().any(|t| t.visible)
+    pub fn has_focused_sidebar_pane(&self) -> bool {
+        self.inner.lock().unwrap().sidebar_has_focus
+    }
+
+    pub fn is_tab_muted(&self, tab_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .live_tabs
+            .get(tab_id)
+            .map(|t| t.is_muted)
+            .unwrap_or(false)
     }
 
     pub fn active_audio_items(&self) -> Vec<SidebarAudioItem> {
@@ -345,6 +352,9 @@ impl SidebarBrowserManager {
             if let Some(f) = can_go_forward {
                 tab.can_go_forward = f;
             }
+            if is_loading == Some(true) && http_status.is_none() {
+                tab.last_http_status = None;
+            }
             if let Some(code) = http_status {
                 tab.last_http_status = Some(code);
             }
@@ -364,7 +374,7 @@ impl SidebarBrowserManager {
         let (storage_key, user_id, conversation_id, cur_url, cur_title, cur_favicon, back, fwd, status) =
             persist_info;
 
-        if is_loading == Some(false) && !user_id.is_empty() {
+        if is_loading == Some(false) && !user_id.is_empty() && status.map_or(true, |s| s < 400) {
             let _ = self.store.lock().unwrap().record_loaded_tab(
                 &storage_key,
                 &user_id,
@@ -490,10 +500,15 @@ impl SidebarBrowserManager {
                     .map_err(|e| (500, "desktop_launch_failed", e))
             }
             "cancel" => {
-                #[cfg(target_os = "macos")]
-                macos::cancel_download(download_id);
-                #[cfg(target_os = "windows")]
-                windows::cancel_download(download_id);
+                let app = self.inner.lock().unwrap().app.clone();
+                if let Some(app_ref) = app.as_ref() {
+                    #[cfg(target_os = "macos")]
+                    macos::cancel_download(app_ref, download_id);
+                    #[cfg(target_os = "windows")]
+                    windows::cancel_download(app_ref, download_id);
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                    let _ = app_ref;
+                }
                 let _ = fs::remove_file(&dl.dest_path);
                 self.update_download_progress(download_id, "cancelled", dl.received_bytes, dl.total_bytes, None);
                 Ok(())
@@ -531,7 +546,7 @@ impl SidebarBrowserManager {
         let now_seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let label = format!("{SIDEBAR_WEBVIEW_PREFIX}{tab_id}");
 
-        let (app, bootstrap_port, blocked_ports, already_exists, evicted) = {
+        let (app, bootstrap_port, blocked_ports, existing_snapshot, evicted) = {
             let mut guard = self.inner.lock().unwrap();
             let app = guard.app.clone();
             let bootstrap_port = guard.bootstrap_port;
@@ -544,23 +559,39 @@ impl SidebarBrowserManager {
                 .filter(|t| t.tab_id != tab_id && t.visible)
                 .map(|t| {
                     t.visible = false;
+                    t.visibility_gen = t.visibility_gen.wrapping_add(1);
                     t.label.clone()
                 })
                 .collect();
 
             if let Some(app_ref) = app.as_ref() {
                 for sib in siblings_to_hide {
-                    if let Some(wv) = app_ref.get_webview(&sib) {
-                        let _ = wv.hide();
-                    }
+                    let app_c = app_ref.clone();
+                    let _ = app_ref.run_on_main_thread(move || {
+                        if let Some(wv) = app_c.get_webview(&sib) {
+                            let _ = wv.hide();
+                        }
+                    });
                 }
             }
 
             if let Some(existing) = guard.live_tabs.get_mut(tab_id) {
                 existing.last_used_seq = now_seq;
                 existing.visible = true;
-                existing.url = parsed_url.to_string();
-                (app, bootstrap_port, blocked_ports, true, Vec::new())
+                existing.visibility_gen = existing.visibility_gen.wrapping_add(1);
+                let snap = json!({
+                    "type": "nav_state",
+                    "tab_id": existing.tab_id,
+                    "conversation_id": existing.conversation_id,
+                    "url": existing.url,
+                    "title": existing.title,
+                    "favicon_url": existing.favicon_url,
+                    "is_loading": false,
+                    "can_go_back": existing.can_go_back,
+                    "can_go_forward": existing.can_go_forward,
+                    "http_status": existing.last_http_status,
+                });
+                (app, bootstrap_port, blocked_ports, Some(snap), Vec::new())
             } else {
                 let mut evicted_ids = Vec::new();
                 while guard.live_tabs.len() >= MAX_LIVE_BROWSER_WEBVIEWS {
@@ -570,9 +601,15 @@ impl SidebarBrowserManager {
                     if let Some(victim) = guard.live_tabs.remove(&victim_id) {
                         guard.snapshots.remove(&victim_id);
                         if let Some(app_ref) = app.as_ref() {
-                            if let Some(wv) = app_ref.get_webview(&victim.label) {
-                                let _ = wv.close();
-                            }
+                            let v_lbl = victim.label.clone();
+                            let app_c = app_ref.clone();
+                            let _ = app_ref.run_on_main_thread(move || {
+                                if let Some(wv) = app_c.get_webview(&v_lbl) {
+                                    let _ = wv.close();
+                                }
+                            });
+                            #[cfg(target_os = "macos")]
+                            macos::cleanup_tab_delegates(app_ref, &victim.tab_id);
                         }
                         if victim.is_playing_audio {
                             self.store.lock().unwrap().emit_event(json!({
@@ -607,31 +644,33 @@ impl SidebarBrowserManager {
                         can_go_back: false,
                         can_go_forward: false,
                         last_http_status: None,
+                        visibility_gen: 1,
                     },
                 );
-                (app, bootstrap_port, blocked_ports, false, evicted_ids)
+                (app, bootstrap_port, blocked_ports, None, evicted_ids)
             }
         };
 
         // Headless test mode (no Tauri AppHandle attached): logical state is updated above.
         let Some(app) = app else {
+            if let Some(snap) = existing_snapshot {
+                self.emit_event(snap);
+            }
             return Ok(evicted);
         };
 
-        if already_exists {
+        if let Some(snap) = existing_snapshot {
             let app_c = app.clone();
             let label_c = label.clone();
-            let url_c = parsed_url.clone();
             let rect = bounds.to_tauri_rect();
+            // Do NOT force re-navigation on an already-live tab so SPA pushState/hash, scroll, and forms stay intact.
             let _ = app.run_on_main_thread(move || {
                 if let Some(wv) = app_c.get_webview(&label_c) {
                     let _ = wv.set_bounds(rect);
                     let _ = wv.show();
-                    if wv.url().map(|u| u != url_c).unwrap_or(true) {
-                        let _ = wv.navigate(url_c);
-                    }
                 }
             });
+            self.emit_event(snap);
             return Ok(evicted);
         }
 
@@ -714,6 +753,13 @@ impl SidebarBrowserManager {
             let app = guard.app.clone();
             let bp = guard.bootstrap_port;
             let sp = guard.blocked_solo_ports.clone();
+            if action == "open_external_scheme" {
+                drop(guard);
+                let raw = url.ok_or_else(|| (400, "invalid_scheme", "缺少外部协议地址".to_string()))?;
+                open_external_scheme_url(&self.paths, raw)
+                    .map_err(|e| (400, "invalid_scheme", e))?;
+                return Ok((None, None));
+            }
             if action == "close" {
                 let removed = guard.live_tabs.remove(tab_id);
                 guard.snapshots.remove(tab_id);
@@ -726,6 +772,8 @@ impl SidebarBrowserManager {
                                 let _ = wv.close();
                             }
                         });
+                        #[cfg(target_os = "macos")]
+                        macos::cleanup_tab_delegates(app_ref, &tab.tab_id);
                     }
                     if tab.is_playing_audio {
                         self.store.lock().unwrap().emit_event(json!({
@@ -744,9 +792,11 @@ impl SidebarBrowserManager {
             };
             if action == "show" {
                 tab.visible = true;
+                tab.visibility_gen = tab.visibility_gen.wrapping_add(1);
                 tab.last_used_seq = self.seq.fetch_add(1, Ordering::Relaxed);
             } else if action == "hide" {
                 tab.visible = false;
+                tab.visibility_gen = tab.visibility_gen.wrapping_add(1);
             }
             if action == "set_zoom" {
                 if let Some(z) = zoom_percent {
@@ -863,12 +913,12 @@ impl SidebarBrowserManager {
     }
 
     pub async fn capture_snapshot(self: &Arc<Self>, tab_id: &str, hide_after: bool) -> (u64, bool) {
-        let (app, label) = {
+        let (app, label, start_gen) = {
             let guard = self.inner.lock().unwrap();
             let Some(tab) = guard.live_tabs.get(tab_id) else {
                 return (0, true);
             };
-            (guard.app.clone(), tab.label.clone())
+            (guard.app.clone(), tab.label.clone(), tab.visibility_gen)
         };
         let Some(app) = app else {
             return (0, true);
@@ -898,8 +948,19 @@ impl SidebarBrowserManager {
             _ => (0, true),
         };
 
+        // Guard against rapid un-occlusion race (<120ms): only hide if no newer show/hide arrived in flight.
         if hide_after {
-            let _ = self.perform_action(tab_id, "hide", None, None, None, None);
+            let still_matching = self
+                .inner
+                .lock()
+                .unwrap()
+                .live_tabs
+                .get(tab_id)
+                .map(|t| t.visibility_gen == start_gen)
+                .unwrap_or(false);
+            if still_matching {
+                let _ = self.perform_action(tab_id, "hide", None, None, None, None);
+            }
         }
 
         (seq, timed_out)
@@ -909,20 +970,34 @@ impl SidebarBrowserManager {
         let Some(tab_id) = webview_label.strip_prefix(SIDEBAR_WEBVIEW_PREFIX) else {
             return;
         };
-        let payload = {
+        let (app, payload) = {
             let mut guard = self.inner.lock().unwrap();
-            let Some(tab) = guard.live_tabs.get_mut(tab_id) else {
+            let app = guard.app.clone();
+            let Some(tab) = guard.live_tabs.remove(tab_id) else {
                 return;
             };
-            tab.visible = false;
-            tab.is_playing_audio = false;
-            json!({
-                "type": "crashed",
-                "tab_id": tab.tab_id,
-                "conversation_id": tab.conversation_id,
-                "url": tab.url,
-            })
+            guard.snapshots.remove(tab_id);
+            (
+                app,
+                json!({
+                    "type": "crashed",
+                    "tab_id": tab.tab_id,
+                    "conversation_id": tab.conversation_id,
+                    "url": tab.url,
+                }),
+            )
         };
+        if let Some(app_ref) = app.as_ref() {
+            let lbl = webview_label.to_string();
+            let app_c = app_ref.clone();
+            let _ = app_ref.run_on_main_thread(move || {
+                if let Some(wv) = app_c.get_webview(&lbl) {
+                    let _ = wv.close();
+                }
+            });
+            #[cfg(target_os = "macos")]
+            macos::cleanup_tab_delegates(app_ref, tab_id);
+        }
         self.emit_event(payload);
     }
 
@@ -983,7 +1058,11 @@ impl SidebarBrowserManager {
             guard.sidebar_has_focus = false;
             (app, labels, popups)
         };
-        close_native_views(app, labels, popups, false);
+        close_native_views(app.clone(), labels, popups, false);
+        #[cfg(target_os = "macos")]
+        if let Some(app_handle) = app {
+            macos::cleanup_all_tab_delegates(&app_handle);
+        }
     }
 
     /// Tear down all live child webviews/popups AND wipe browsing data + remove retired OS storage partitions
@@ -1003,6 +1082,7 @@ impl SidebarBrowserManager {
 
         #[cfg(target_os = "macos")]
         if let Some(app_handle) = app {
+            macos::cleanup_all_tab_delegates(&app_handle);
             macos::remove_data_stores(&app_handle, retired_uuids);
         }
         #[cfg(not(target_os = "macos"))]
@@ -1070,6 +1150,17 @@ fn close_native_views(
     let Some(app) = app else { return; };
     if webview_labels.is_empty() && popup_labels.is_empty() {
         return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for lbl in &webview_labels {
+            if let Some(tid) = lbl.strip_prefix(SIDEBAR_WEBVIEW_PREFIX) {
+                macos::cleanup_tab_delegates(&app, tid);
+            }
+        }
+        for plbl in &popup_labels {
+            macos::cleanup_popup_delegate(&app, plbl);
+        }
     }
     let app_c = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -1248,6 +1339,20 @@ fn create_native_child_webview(
 
         match popup_builder.build() {
             Ok(window) => {
+                #[cfg(target_os = "macos")]
+                macos::attach_popup_permission_hooks(
+                    &window,
+                    nw_manager.clone(),
+                    nw_conv_id.clone(),
+                    popup_label.clone(),
+                );
+                #[cfg(target_os = "windows")]
+                windows::attach_popup_permission_hooks(
+                    &window,
+                    nw_manager.clone(),
+                    nw_conv_id.clone(),
+                    popup_label.clone(),
+                );
                 nw_manager.track_popup(popup_label, nw_conv_id.clone());
                 NewWindowResponse::Create { window }
             }
@@ -1353,6 +1458,7 @@ mod tests {
                     can_go_back: false,
                     can_go_forward: false,
                     last_http_status: Some(200),
+                    visibility_gen: 0,
                 },
             );
         }
@@ -1361,5 +1467,20 @@ mod tests {
         map.remove("b");
         // Now only audible "a" remains besides protected "c", so "a" is evicted.
         assert_eq!(pick_lru_eviction_candidate(&map, "c").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn open_external_scheme_allows_mailto_and_rejects_dangerous_schemes() {
+        let dir = TempDir::new().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
+        assert!(open_external_scheme_url(&paths, "mailto:test@example.com").is_ok());
+        assert!(open_external_scheme_url(&paths, "file:///etc/passwd").is_err());
+        assert!(open_external_scheme_url(&paths, "javascript:alert(1)").is_err());
+        assert!(open_external_scheme_url(&paths, "https://example.com").is_err());
     }
 }

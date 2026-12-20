@@ -144,6 +144,9 @@ function useDesktopGlobalLinkNavigation() {
 
     const onDocContextMenu = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
+      // Keep native Copy menu when user has a non-empty text selection spanning the link.
+      const selection = window.getSelection?.();
+      if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
       const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
       if (!anchor || anchor.hasAttribute("download")) return;
       const rawHref = anchor.getAttribute("href") ?? "";

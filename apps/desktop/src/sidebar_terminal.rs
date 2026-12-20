@@ -471,6 +471,14 @@ impl SidebarTerminalManager {
         terminate_batch_async(victims);
     }
 
+    pub fn teardown_all_async(&self) {
+        let victims: Vec<Arc<LiveTerminalSession>> = {
+            let mut map = self.sessions.lock().unwrap();
+            map.drain().map(|(_, s)| s).collect()
+        };
+        terminate_batch_async(victims);
+    }
+
     pub fn teardown_all_sync(&self) {
         let victims: Vec<Arc<LiveTerminalSession>> = {
             let mut map = self.sessions.lock().unwrap();

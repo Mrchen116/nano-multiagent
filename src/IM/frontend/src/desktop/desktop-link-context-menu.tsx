@@ -65,8 +65,10 @@ export function DesktopLinkContextMenu({
           void openDesktopWebLink(menu.url, { forceSidebar: true }).catch(() => {});
         }}
       >
-        <PanelRight size={13} />
-        <span>{zh ? "在侧边栏打开" : "Open in sidebar"}</span>
+        <span className="artifact-tab-menu-label">
+          <PanelRight size={13} />
+          <span>{zh ? "在侧边栏打开" : "Open in sidebar"}</span>
+        </span>
       </button>
       <button
         type="button"
@@ -77,8 +79,10 @@ export function DesktopLinkContextMenu({
           void openDesktopExternal(menu.url).catch(() => {});
         }}
       >
-        <ExternalLink size={13} />
-        <span>{zh ? "在系统浏览器打开" : "Open in system browser"}</span>
+        <span className="artifact-tab-menu-label">
+          <ExternalLink size={13} />
+          <span>{zh ? "在系统浏览器打开" : "Open in system browser"}</span>
+        </span>
       </button>
       <button
         type="button"
@@ -91,8 +95,10 @@ export function DesktopLinkContextMenu({
           }
         }}
       >
-        <Copy size={13} />
-        <span>{zh ? "复制链接地址" : "Copy link address"}</span>
+        <span className="artifact-tab-menu-label">
+          <Copy size={13} />
+          <span>{zh ? "复制链接地址" : "Copy link address"}</span>
+        </span>
       </button>
     </div>,
     document.body,

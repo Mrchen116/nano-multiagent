@@ -86,7 +86,7 @@ export function DesktopSidebarPreferencesCard() {
             aria-label={zh ? "网页链接默认打开方式" : "Default link opening"}
             data-testid="sidebar-pref-link-mode"
             className="im-input"
-            style={{ width: "auto", minWidth: 168 }}
+            style={{ width: "auto", minWidth: 188, paddingRight: 28 }}
             disabled={saving}
             value={prefs.link_open_mode}
             onChange={e => void updatePatch({ link_open_mode: e.target.value as DesktopSidebarLinkOpenMode })}
@@ -109,7 +109,7 @@ export function DesktopSidebarPreferencesCard() {
             aria-label={zh ? "地址栏默认搜索引擎" : "Address bar search engine"}
             data-testid="sidebar-pref-search-engine"
             className="im-input"
-            style={{ width: "auto", minWidth: 168 }}
+            style={{ width: "auto", minWidth: 188, paddingRight: 28 }}
             disabled={saving}
             value={prefs.search_engine}
             onChange={e => void updatePatch({ search_engine: e.target.value as DesktopSidebarSearchEngine })}

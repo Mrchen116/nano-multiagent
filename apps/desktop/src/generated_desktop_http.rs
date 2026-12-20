@@ -383,62 +383,91 @@ pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::P
 pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
 pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const WORKSPACES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspaces" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const MANAGE_WORKSPACES: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspaces/manage" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SOLO_DOCKER_EXPORT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SOLO_DOCKER_EXPORT_REVEAL: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export/reveal" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/local-node/solo-assets" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const WORKSPACE_FILE_META: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-meta" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-read" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const WORK_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/work/prepare" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/state" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/sidebar/preferences" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_EVENTS_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/events/prepare" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_BROWSER_OPEN: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/open" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_BROWSER_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/action" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_BROWSER_SNAPSHOT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/snapshot" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_BROWSER_SNAPSHOT_BYTES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/browser/snapshot" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_BROWSER_DOWNLOAD_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/download/action" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_RECENT_DELETE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/recent/delete" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_CONVERSATION_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/conversation/close" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_TERMINAL_CREATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/create" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_TERMINAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/terminal/status" };
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) const SIDEBAR_TERMINAL_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/close" };
 pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
 pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };

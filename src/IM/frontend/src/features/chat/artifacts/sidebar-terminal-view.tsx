@@ -193,7 +193,15 @@ export function SidebarTerminalView({
           type="button"
           className={`sidebar-browser-icon-btn${showFind ? " is-active" : ""}`}
           aria-label={zh ? "搜索终端输出" : "Find in terminal"}
-          title={zh ? "搜索终端输出 (⌘F)" : "Find in terminal (Ctrl+F)"}
+          title={
+            typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent)
+              ? zh
+                ? "搜索终端输出 (⌘F)"
+                : "Find in terminal (⌘F)"
+              : zh
+                ? "搜索终端输出 (Ctrl+F)"
+                : "Find in terminal (Ctrl+F)"
+          }
           data-testid="sidebar-terminal-find-toggle"
           onClick={() => {
             if (showFind) {
