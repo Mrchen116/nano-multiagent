@@ -459,6 +459,30 @@ class gzip_deterministic:
             self.raw.close()
 
 
+def attach_platform_runtime_and_host(
+    platform: str,
+    app: dict[str, object],
+    runtime: dict[str, object],
+    node_root: Path,
+    root: Path = ROOT,
+) -> None:
+    """Populate platform-specific Node runtime binaries and required Windows gateway host executable."""
+    if platform == "desktop-darwin-arm64":
+        runtime["bin/node"] = node_root / "bin/node"
+        runtime["NODE-LICENSE"] = node_root / "LICENSE"
+        return
+
+    runtime["node.exe"] = node_root / "node.exe"
+    runtime["NODE-LICENSE"] = node_root / "LICENSE"
+    desktop_host_exe = root / "dist/desktop-windows-build/DesktopGatewayHost.exe"
+    if not desktop_host_exe.is_file():
+        raise RuntimeError(
+            f"Missing compiled Windows gateway host at {desktop_host_exe}; "
+            "compile packaging/desktop/windows/DesktopGatewayHost.cs before building desktop-win32-x64 archives"
+        )
+    app["apps/node/lib/DesktopGatewayHost.exe"] = desktop_host_exe
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", choices=sorted(PLATFORM_CONFIG), required=True)
@@ -584,15 +608,7 @@ def main() -> None:
             "Build the Node workspace (`pnpm build`) before creating desktop archives"
         )
 
-    if args.platform == "desktop-darwin-arm64":
-        runtime["bin/node"] = node_root / "bin/node"
-        runtime["NODE-LICENSE"] = node_root / "LICENSE"
-    else:
-        runtime["node.exe"] = node_root / "node.exe"
-        runtime["NODE-LICENSE"] = node_root / "LICENSE"
-        desktop_host_exe = ROOT / "dist/desktop-windows-build/DesktopGatewayHost.exe"
-        if desktop_host_exe.is_file():
-            app["apps/node/lib/DesktopGatewayHost.exe"] = desktop_host_exe
+    attach_platform_runtime_and_host(args.platform, app, runtime, node_root, ROOT)
 
     runtime["layout.mjs"] = ROOT / "packaging/desktop/layout.mjs"
     runtime.update(collect_files(pnpm_root, "tooling/node_modules/pnpm", foreign_parts))
