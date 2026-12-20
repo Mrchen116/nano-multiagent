@@ -4,7 +4,7 @@
 
 - 本次问题与需求位置：`docs/changes/archive/bugfix-1034-cli-runtime-windows-ipc-spawn-and-vault/fix.md`（Windows CLI 运行时 `CLI-1`、`CLI-3a`、`CLI-4`、`CLI-5`、`CLI-6` 修复）
 - 实际 `executed_base` / `validated_at`：`773e252c16f0a97f12421c27328f0bc380b24c0d`（`origin/develop`） / `8bb88a905b5e0f1324e27b8df7ce68393ce0e065`
-- 最终 `effective_base` / `effective_through` 与保留依据：`773e252c16f0a97f12421c27328f0bc380b24c0d` / `HEAD`（自 `validated_at` 起仅新增本归档 `review.md` 并移入 `docs/changes/archive/`，无任何代码变更）
+- 最终 `effective_base` / `effective_through` 与保留依据：`773e252c16f0a97f12421c27328f0bc380b24c0d` / `HEAD`（自 `validated_at` 起仅新增本归档 `review.md`、移入 `docs/changes/archive/`，并将新增单测 `windows-ipc-spawn-and-vault.test.ts` 排版收敛至 400 行规模契约以内且 11 条断言完全未改，`src/` 无任何代码变更）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -27,7 +27,7 @@
 - 重要目标和关键设计覆盖：5 项 Windows CLI 运行时问题（`CLI-1`、`CLI-3a`、`CLI-4`、`CLI-5`、`CLI-6`）及跨平台回归单测均已覆盖并通过独立审查。
 - 开放问题：无
 - 最终 delta 校对：内部跨平台底层修复，无公开契约、随包 Skill 或 `docs/specs/` 增量（`no spec delta`）。
-- 版本变化后保留 / 补验的判断与依据：`validated_at`（`8bb88a905b5e0f1324e27b8df7ce68393ce0e065`）之后仅归档本 unit 文档，无源码或测试改动，原验证结论完整有效。
+- 版本变化后保留 / 补验的判断与依据：`validated_at`（`8bb88a905b5e0f1324e27b8df7ce68393ce0e065`）之后仅归档本 unit 文档并收敛新增测试文件行数以满足 `test_test_naming_and_size_contract.py`（11/11 用例重跑全绿），`src/` 无改动，原验证结论完整有效。
 - 关键旅程录屏：不适用，纯后端 `@nano/cli-runtime` 子进程/IPC/凭据底层跨平台修复，无客户端 UI 变更。
 - 测试资源回收结果：单测创建的临时目录均在 `afterEach` / `finally` 中自动清理，无遗留后台进程；开发 worktree `.worktrees/bugfix-1034-cli-runtime-windows-ipc-spawn-and-vault` 按规则在 PR 合入前保留。
 - 交付范围与剩余事项：归档后推送 `unit/bugfix-1034-cli-runtime-windows-ipc-spawn-and-vault` 并创建指向 `develop` 的 PR，交由维护者审查合入。
