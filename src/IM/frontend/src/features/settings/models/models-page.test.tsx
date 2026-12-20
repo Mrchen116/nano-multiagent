@@ -640,7 +640,7 @@ it('never echoes saved password when reopening ModelProxyDialog and handles opti
   vi.mocked(inspectDesktopLocalNode).mockResolvedValue(managed);
   vi.mocked(getDesktopNetworkProxy).mockResolvedValue(authedSnapshot);
   vi.mocked(updateDesktopNetworkProxy).mockRejectedValueOnce(
-    new DesktopApiError(409, 'Revision mismatch', 'revision_conflict'),
+    new DesktopApiError(409, 'Network proxy settings changed in another window. Reload and retry.', 'proxy_conflict'),
   );
   await desktopEditor();
 

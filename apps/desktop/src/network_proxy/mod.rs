@@ -256,12 +256,31 @@ fn parse_legacy_proxy_from_config_yaml(path: &Path) -> Option<StoredManualProxy>
         if let Some((k, v)) = trimmed_start.split_once(':') {
             let key = k.trim().trim_matches(['"', '\'']).to_string();
             let val_raw = v.trim();
-            let val = if (val_raw.starts_with('"') && val_raw.ends_with('"') && val_raw.len() >= 2)
-                || (val_raw.starts_with('\'') && val_raw.ends_with('\'') && val_raw.len() >= 2)
-            {
-                val_raw[1..val_raw.len() - 1]
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
+            let val = if val_raw.starts_with('"') && val_raw.ends_with('"') && val_raw.len() >= 2 {
+                let inner = &val_raw[1..val_raw.len() - 1];
+                let mut unescaped = String::with_capacity(inner.len());
+                let mut chars = inner.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        match chars.next() {
+                            Some('\\') => unescaped.push('\\'),
+                            Some('"') => unescaped.push('"'),
+                            Some('n') => unescaped.push('\n'),
+                            Some('r') => unescaped.push('\r'),
+                            Some('t') => unescaped.push('\t'),
+                            Some(other) => {
+                                unescaped.push('\\');
+                                unescaped.push(other);
+                            }
+                            None => unescaped.push('\\'),
+                        }
+                    } else {
+                        unescaped.push(c);
+                    }
+                }
+                unescaped
+            } else if val_raw.starts_with('\'') && val_raw.ends_with('\'') && val_raw.len() >= 2 {
+                val_raw[1..val_raw.len() - 1].replace("''", "'")
             } else {
                 val_raw.to_string()
             };
@@ -388,6 +407,7 @@ impl ProxyManager {
             ui_bridge: RwLock::new(None),
             broker_task: std::sync::Mutex::new(None),
         });
+        manager.sync_verified_lan_direct_hosts(host_cfg);
 
         let (port, handle) = broker::start_broker(manager.clone()).await?;
         manager
@@ -422,6 +442,28 @@ impl ProxyManager {
 
     pub fn set_extra_direct_hosts(&self, hosts: Vec<String>) {
         *self.extra_direct_hosts.write().unwrap() = hosts;
+    }
+
+    /// Synchronize verified `lan://` workspace hostnames from `PersistedHostConfig` into the broker bypass list.
+    pub fn sync_verified_lan_direct_hosts(&self, cfg: &PersistedHostConfig) {
+        let mut hosts = Vec::new();
+        let mut push_origin = |storage_key: &str, origin: &str| {
+            if crate::config::lan_id(storage_key).is_some() {
+                if let Ok(url) = url::Url::parse(origin) {
+                    if let Some(host) = url.host_str() {
+                        let normalized = host.trim_matches(['[', ']']).to_ascii_lowercase();
+                        if !normalized.is_empty() && !hosts.contains(&normalized) {
+                            hosts.push(normalized);
+                        }
+                    }
+                }
+            }
+        };
+        push_origin(&cfg.storage_key(), &cfg.im_origin);
+        for ws in &cfg.saved_workspaces {
+            push_origin(&ws.storage_key, &ws.im_origin);
+        }
+        self.set_extra_direct_hosts(hosts);
     }
 
     pub fn broker_port(&self) -> u16 {
@@ -603,13 +645,24 @@ impl ProxyManager {
             let next_origin = next.primary_origin().map(str::to_string);
             *guard = next;
 
-            // Clear stale system 407 prompt when OS proxy disables or switches to a different origin.
+            // Clear stale system 407 prompt when OS proxy disables or no longer contains that origin.
             let mut auth_cleared = false;
             let mut auth_guard = self.auth_required.write().unwrap();
             if let Some(ref auth) = *auth_guard {
-                if auth.source == AuthSource::System && next_origin.as_deref() != Some(auth.proxy_url.as_str()) {
-                    *auth_guard = None;
-                    auth_cleared = true;
+                if auth.source == AuthSource::System {
+                    let still_present = guard.enabled
+                        && [
+                            guard.http_url.as_deref(),
+                            guard.https_url.as_deref(),
+                            guard.socks_url.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|origin| origin == auth.proxy_url);
+                    if !still_present {
+                        *auth_guard = None;
+                        auth_cleared = true;
+                    }
                 }
             }
             (true, prev_origin != next_origin || auth_cleared)
@@ -783,8 +836,12 @@ impl ProxyManager {
         let (route, display_url, protocol) = self.effective_summary(&cfg, &sys);
 
         let active_origin = sys.primary_origin().map(str::to_string);
-        let saved_sys_cred = active_origin
-            .as_deref()
+        let cred_lookup_origin = auth
+            .as_ref()
+            .filter(|a| a.source == AuthSource::System)
+            .map(|a| a.proxy_url.as_str())
+            .or(active_origin.as_deref());
+        let saved_sys_cred = cred_lookup_origin
             .and_then(|origin| cfg.system_credentials.get(origin));
 
         let mut manual_obj = serde_json::Map::new();
@@ -968,6 +1025,29 @@ impl ProxyManager {
                     if let Some(sys_auth) = input.system_auth {
                         let parsed = validate_proxy_origin(&sys_auth.proxy_url)
                             .map_err(|e| (StatusCode::BAD_REQUEST, e.code, e.message))?;
+                        let matches_active_or_407 = {
+                            let sys = self.system_observed.read().unwrap();
+                            let matches_sys = sys.enabled
+                                && [
+                                    sys.http_url.as_deref(),
+                                    sys.https_url.as_deref(),
+                                    sys.socks_url.as_deref(),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .any(|origin| origin == parsed.origin);
+                            let matches_auth = self.auth_required.read().unwrap().as_ref().is_some_and(
+                                |a| a.source == AuthSource::System && a.proxy_url == parsed.origin,
+                            );
+                            matches_sys || matches_auth
+                        };
+                        if !matches_active_or_407 {
+                            return Err((
+                                StatusCode::BAD_REQUEST,
+                                "system_proxy_origin_mismatch",
+                                "System proxy origin no longer matches the active OS proxy or pending 407 prompt".into(),
+                            ));
+                        }
                         let existing_cred = cfg
                             .system_credentials
                             .get(&parsed.origin)
@@ -1091,8 +1171,8 @@ pub async fn put_network_proxy(
                 status,
                 Json(json!({
                     "detail": safe_msg,
+                    "code": code,
                     "error_code": code,
-                    "message": safe_msg,
                 })),
             )
                 .into_response()

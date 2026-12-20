@@ -520,10 +520,11 @@ fn supervise_node(
     }
     let stale_proxy_generation = online
         && inspect.body["desktop_proxy_generation"].as_str() != Some(state.boot_nonce.as_str());
-    let action = if first_check
-        && online
-        && (stale_proxy_generation
-            || (bundle.version != "source" && inspect.body["version"] != bundle.version))
+    let action = if (online && stale_proxy_generation)
+        || (first_check
+            && online
+            && bundle.version != "source"
+            && inspect.body["version"] != bundle.version)
     {
         "restart"
     } else if start {

@@ -391,7 +391,12 @@ internal static class DesktopGatewayHost {
             Environment.SetEnvironmentVariable(key, null);
         }
         if (String.IsNullOrEmpty(desktopHome)) return;
-        var desc = Read(desktopHome, "proxy-broker.json");
+        Dictionary<string, object> desc;
+        try {
+            desc = Read(desktopHome, "proxy-broker.json");
+        } catch {
+            return;
+        }
         if (desc == null) return;
         object portObj, tokenObj, genObj, pidObj;
         if (!desc.TryGetValue("port", out portObj) || !desc.TryGetValue("token", out tokenObj)

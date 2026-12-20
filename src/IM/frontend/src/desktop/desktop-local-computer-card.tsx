@@ -793,7 +793,7 @@ export function DesktopLocalComputerCard({
             <p className="hint">
               {text(
                 "统一管理桌面端、本机节点、网页抓取与命令行工具的出站代理；默认跟随系统代理，修改后免重启立即生效。",
-                "Manage outbound proxy routing for Crewden Desktop, local node, web_fetch, and CLI tools. Follows OS proxy by default and hot-applies without restart.",
+                "Manage outbound proxy routing for Crewden Desktop, local node, web fetching, and CLI tools. Follows OS proxy by default and hot-applies without restart.",
               )}
             </p>
             {advancedOpen && <DesktopNetworkProxyEditor variant="card" />}

@@ -458,6 +458,7 @@ fn load_or_init_host_config(
 
 pub fn write_host_state_snapshot(state: &HostSharedState) -> Result<(), String> {
     let cfg = state.host_config.read().unwrap().clone();
+    state.network_proxy.sync_verified_lan_direct_hosts(&cfg);
     let seed_ready = state.is_seed_ready();
     let ready = state.is_workspace_ready(&cfg);
     let solo_state = state.effective_solo_state(&cfg);

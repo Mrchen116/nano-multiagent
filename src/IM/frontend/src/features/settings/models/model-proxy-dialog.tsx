@@ -59,8 +59,8 @@ export function ModelProxyDialog({ node, container, onClose, onSaved, restoreFoc
       );
     } else if (canEdit) {
       description = text(
-        `调整本机「${name}」的全局网络代理，保存后免重启立即生效，不中断正在运行的任务。`,
-        `Update the machine-wide network proxy on “${name}”. Changes apply immediately without restarting or interrupting running tasks.`,
+        `调整本机「${name}」的网络代理策略。`,
+        `Configure the network proxy routing on “${name}”.`,
       );
     } else if (local?.node_id === node.node_id && local.ownership === 'takeover_available') {
       description = text(`请先在「节点」中接管「${name}」，或联系节点管理员。`, `Take over “${name}” under Nodes first, or contact the node administrator.`);

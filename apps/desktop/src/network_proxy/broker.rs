@@ -549,18 +549,38 @@ fn format_upstream_http_proxy_request(
     out.into_bytes()
 }
 
-async fn relay_http_response_checking_407<S: AsyncRead + AsyncWrite + Unpin>(
-    client: &mut TcpStream,
-    upstream: &mut S,
+async fn write_simple_response_w<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    status: u16,
+    reason: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) {
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in extra_headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let _ = writer.write_all(head.as_bytes()).await;
+    let _ = writer.write_all(body.as_bytes()).await;
+    let _ = writer.flush().await;
+}
+
+async fn relay_http_response_checking_407<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    client_w: &mut W,
+    upstream_r: &mut R,
     source: AuthSource,
     origin: &str,
     manager: &Arc<ProxyManager>,
 ) {
-    let (resp_head, resp_leftover) = match read_http_head(upstream).await {
+    let (resp_head, resp_leftover) = match read_http_head(upstream_r).await {
         Ok(v) => v,
         Err(err) => {
-            write_simple_response(
-                client,
+            write_simple_response_w(
+                client_w,
                 502,
                 "Bad Gateway",
                 &[],
@@ -572,8 +592,8 @@ async fn relay_http_response_checking_407<S: AsyncRead + AsyncWrite + Unpin>(
     };
     if let Some((407, realm)) = parse_status_line(&resp_head) {
         manager.record_auth_required(source, origin, realm);
-        write_simple_response(
-            client,
+        write_simple_response_w(
+            client_w,
             502,
             "Bad Gateway",
             &[],
@@ -583,14 +603,14 @@ async fn relay_http_response_checking_407<S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
     manager.clear_auth_required_for_origin(origin);
-    if client.write_all(&resp_head).await.is_err() {
+    if client_w.write_all(&resp_head).await.is_err() {
         return;
     }
-    if !resp_leftover.is_empty() && client.write_all(&resp_leftover).await.is_err() {
+    if !resp_leftover.is_empty() && client_w.write_all(&resp_leftover).await.is_err() {
         return;
     }
-    let _ = tokio::io::copy(upstream, client).await;
-    let _ = client.shutdown().await;
+    let _ = tokio::io::copy(upstream_r, client_w).await;
+    let _ = client_w.shutdown().await;
 }
 
 async fn handle_plain_http(
@@ -708,7 +728,7 @@ async fn handle_plain_http(
             username,
             password,
         } => {
-            let mut upstream = match connect_upstream_http_proxy(protocol, &host, port).await {
+            let upstream = match connect_upstream_http_proxy(protocol, &host, port).await {
                 Ok(s) => s,
                 Err(err) => {
                     write_simple_response(client, 502, "Bad Gateway", &[], &err).await;
@@ -720,27 +740,51 @@ async fn handle_plain_http(
                 .zip(password.as_deref())
                 .filter(|(u, p)| !u.is_empty() || !p.is_empty());
             let head = format_upstream_http_proxy_request(req, creds);
-            if upstream.write_all(&head).await.is_err() {
-                return;
-            }
-            if !leftover.is_empty() && upstream.write_all(leftover).await.is_err() {
-                return;
-            }
-            // Forward any remaining client body (e.g. POST) while reading response checking for 407.
+            let is_chunked = req.headers.iter().any(|(k, v)| {
+                k.eq_ignore_ascii_case("transfer-encoding")
+                    && v.to_ascii_lowercase().contains("chunked")
+            });
             let content_len: usize = req
                 .headers
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
                 .and_then(|(_, v)| v.parse().ok())
                 .unwrap_or(0);
-            let remaining = content_len.saturating_sub(leftover.len());
-            if remaining > 0 {
-                let mut take = client.take(remaining as u64);
-                if tokio::io::copy(&mut take, &mut upstream).await.is_err() {
+
+            let (mut client_r, mut client_w) = client.split();
+            let (mut up_r, mut up_w) = tokio::io::split(upstream);
+
+            // Stream request head + body (Content-Length or Transfer-Encoding: chunked) concurrently
+            // with reading upstream response headers so neither chunked uploads nor early 407s deadlock.
+            let upload = async {
+                if up_w.write_all(&head).await.is_err() {
                     return;
                 }
+                if !leftover.is_empty() && up_w.write_all(leftover).await.is_err() {
+                    return;
+                }
+                if is_chunked {
+                    let _ = tokio::io::copy(&mut client_r, &mut up_w).await;
+                } else {
+                    let remaining = content_len.saturating_sub(leftover.len());
+                    if remaining > 0 {
+                        let mut take = (&mut client_r).take(remaining as u64);
+                        let _ = tokio::io::copy(&mut take, &mut up_w).await;
+                    }
+                }
+                let _ = up_w.flush().await;
+            };
+            let download =
+                relay_http_response_checking_407(&mut client_w, &mut up_r, source, &origin, manager);
+
+            tokio::pin!(upload);
+            tokio::pin!(download);
+            tokio::select! {
+                _ = &mut download => {}
+                _ = &mut upload => {
+                    download.await;
+                }
             }
-            relay_http_response_checking_407(client, &mut upstream, source, &origin, manager).await;
         }
     }
 }

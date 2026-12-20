@@ -354,4 +354,91 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     await user.click(screen.getByRole('button', { name: TEST_AUTH_USER.display_name || TEST_AUTH_USER.username }));
     expect(screen.queryByTestId('user-menu-network-proxy')).toBeNull();
   });
+
+  it('re-hydrates untouched form cleanly when stale cache is replaced by fresher refetch, and handles 409 proxy_conflict with working reload button', async () => {
+    const staleSnap = makeSnapshot({ revision: 1, mode: 'system' });
+    const freshSnap = makeSnapshot({
+      revision: 2,
+      mode: 'direct',
+      effective: { route: 'direct', display_url: null, protocol: null },
+    });
+    const conflictFreshSnap = makeSnapshot({
+      revision: 3,
+      mode: 'manual',
+      manual: { url: 'http://127.0.0.1:8888', no_proxy: 'localhost,127.0.0.1,::1', has_password: false },
+      effective: { route: 'manual_proxy', display_url: 'http://127.0.0.1:8888', protocol: 'http' },
+    });
+
+    let getCount = 0;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/desktop/v1/context') {
+        return Response.json({
+          im_origin: 'https://im.example.com',
+          context_epoch: 1,
+          platform: 'darwin-arm64',
+          seed_ready: true,
+          seed_error: null,
+          seed_error_guidance: null,
+          host_log_path: '/tmp/host.log',
+          pending_server_switch: null,
+          deep_link_error: null,
+          workspace_mode: 'remote',
+          storage_key: 'https://im.example.com',
+          solo_available: true,
+          solo_startup_state: 'ready',
+          solo_startup_error: null,
+          last_remote_im_origin: 'https://im.example.com',
+        });
+      }
+      if (url === '/desktop/v1/network-proxy') {
+        if (init?.method === 'PUT') {
+          return Response.json(
+            {
+              code: 'proxy_conflict',
+              error_code: 'proxy_conflict',
+              detail: 'Network proxy settings changed in another window. Reload and retry.',
+            },
+            { status: 409 },
+          );
+        }
+        getCount += 1;
+        return Response.json(getCount === 1 ? freshSnap : conflictFreshSnap);
+      }
+      return Response.json({ ok: true });
+    }) as typeof fetch;
+
+    const qc = createTestQueryClient();
+    // Pre-populate stale cached snapshot (rev 1, mode=system) before opening dialog!
+    qc.setQueryData(['desktop', 'network-proxy'], staleSnap);
+
+    const router = createMemoryRouter([{ path: '/', element: <DesktopNetworkProxyHost /> }]);
+    const user = userEvent.setup();
+    render(withDataRouter(qc, router));
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(desktopWindowEvents.openNetworkProxy));
+    });
+    expect(await screen.findByTestId('desktop-network-proxy-dialog')).toBeInTheDocument();
+
+    // Fresh refetch (rev 2, mode=direct) MUST re-hydrate the untouched form to direct with Save disabled!
+    await waitFor(() => {
+      expect(screen.getByTestId('desktop-proxy-mode-direct')).toHaveAttribute('aria-checked', 'true');
+    });
+    expect(screen.getByTestId('desktop-network-proxy-save-btn')).toBeDisabled();
+
+    // Now switch to system and hit 409 proxy_conflict -> shows localized Chinese alert AND Reload latest button!
+    await user.click(screen.getByTestId('desktop-proxy-mode-system'));
+    await user.click(screen.getByTestId('desktop-network-proxy-save-btn'));
+    expect(await screen.findByTestId('desktop-network-proxy-save-error')).toHaveTextContent('刚刚在其他位置更新');
+    const reloadBtn = screen.getByRole('button', { name: '加载最新配置' });
+    await user.click(reloadBtn);
+
+    // Reloading pulls rev 3 (manual http://127.0.0.1:8888) and clears conflict error!
+    await waitFor(() => {
+      expect(screen.getByTestId('desktop-proxy-mode-manual')).toHaveAttribute('aria-checked', 'true');
+    });
+    expect(screen.getByLabelText('代理地址')).toHaveValue('http://127.0.0.1:8888');
+    expect(screen.queryByTestId('desktop-network-proxy-save-error')).toBeNull();
+  });
 });

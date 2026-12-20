@@ -83,7 +83,7 @@ function localizeNetworkProxyApiError(err: unknown, zh: boolean): string {
     ) {
       return localizeProxyErrorCode(err.code, zh);
     }
-    if (err.code === 'revision_conflict') {
+    if (err.code === 'proxy_conflict' || err.code === 'revision_conflict') {
       return zh
         ? '网络代理配置刚刚在其他位置更新，请刷新最新配置后重试。'
         : 'Network proxy settings were updated elsewhere. Reload the latest settings and try again.';
@@ -185,8 +185,7 @@ export function DesktopNetworkProxyEditor({
   const [sysUsername, setSysUsername] = useState('');
   const [sysPassword, setSysPassword] = useState('');
   const [sysClearPassword, setSysClearPassword] = useState(false);
-  const [hydratedRevision, setHydratedRevision] = useState<number | null>(null);
-  const [hydratedOrigin, setHydratedOrigin] = useState<string | null>(null);
+  const [hydratedSnapshot, setHydratedSnapshot] = useState<DesktopNetworkProxySnapshot | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [conflictError, setConflictError] = useState(false);
@@ -209,8 +208,7 @@ export function DesktopNetworkProxyEditor({
     setSysUsername(next.system_observed.saved_username ?? '');
     setSysPassword('');
     setSysClearPassword(false);
-    setHydratedRevision(next.revision);
-    setHydratedOrigin(next.system_observed.active_origin ?? next.auth_required?.proxy_url ?? null);
+    setHydratedSnapshot(next);
     setError('');
     setConflictError(false);
   }
@@ -220,34 +218,46 @@ export function DesktopNetworkProxyEditor({
       ? snapshot.auth_required.proxy_url
       : snapshot?.system_observed.active_origin ?? null;
 
-  const initialManualSettings = snapshot ? manualSettingsFromSnapshot(snapshot) : undefined;
+  // Compare dirtiness against the snapshot baseline that was hydrated into the form so background
+  // refetches (e.g. stale cache -> fresh network snapshot on reopen) cleanly re-hydrate untouched drafts.
+  const baseline = hydratedSnapshot ?? snapshot;
+  const baselineManualSettings = baseline ? manualSettingsFromSnapshot(baseline) : undefined;
+  const baselineSysOrigin =
+    baseline?.auth_required?.source === 'system'
+      ? baseline.auth_required.proxy_url
+      : baseline?.system_observed.active_origin ?? null;
   const manualChanged = Boolean(
-    snapshot &&
+    baseline &&
       mode === 'manual' &&
-      isProxyDraftChanged(initialManualSettings, { ...manualDraft, enabled: true }),
+      isProxyDraftChanged(baselineManualSettings, { ...manualDraft, enabled: true }),
   );
   const sysAuthChanged = Boolean(
-    snapshot &&
+    baseline &&
       mode === 'system' &&
-      systemAuthOrigin &&
-      (sysUsername.trim() !== (snapshot.system_observed.saved_username ?? '').trim() ||
+      baselineSysOrigin &&
+      (sysUsername.trim() !== (baseline.system_observed.saved_username ?? '').trim() ||
         sysPassword.length > 0 ||
-        (snapshot.system_observed.has_saved_password && sysClearPassword)),
+        (baseline.system_observed.has_saved_password && sysClearPassword)),
   );
-  const modeChanged = Boolean(snapshot && mode !== snapshot.mode);
+  const modeChanged = Boolean(baseline && mode !== baseline.mode);
   const isDirty = modeChanged || manualChanged || sysAuthChanged;
 
   useEffect(() => {
     if (!snapshot) return;
-    if (hydratedRevision === null) {
+    if (!hydratedSnapshot) {
       hydrateFromSnapshot(snapshot);
       return;
     }
-    const nextOrigin = snapshot.system_observed.active_origin ?? snapshot.auth_required?.proxy_url ?? null;
-    if (!isDirty && (hydratedRevision !== snapshot.revision || hydratedOrigin !== nextOrigin)) {
+    const prevOrigin =
+      hydratedSnapshot.system_observed.active_origin ?? hydratedSnapshot.auth_required?.proxy_url ?? null;
+    const nextOrigin =
+      snapshot.system_observed.active_origin ?? snapshot.auth_required?.proxy_url ?? null;
+    const originChanged = prevOrigin !== nextOrigin;
+    const revisionChanged = hydratedSnapshot.revision !== snapshot.revision;
+    if (!isDirty && (revisionChanged || originChanged)) {
       hydrateFromSnapshot(snapshot);
     }
-  }, [snapshot, hydratedRevision, hydratedOrigin, isDirty]);
+  }, [snapshot, hydratedSnapshot, isDirty]);
 
   useEffect(() => {
     if (focusAuth && snapshot?.auth_required?.source === 'system') {
@@ -302,14 +312,14 @@ export function DesktopNetworkProxyEditor({
     setNotice('');
 
     const payload: DesktopNetworkProxyUpdateInput = {
-      expected_revision: snapshot.revision,
+      expected_revision: (hydratedSnapshot ?? snapshot).revision,
       mode,
     };
 
     if (mode === 'manual') {
       const built = buildProxyConfigPayload(
         { ...manualDraft, enabled: true },
-        initialManualSettings,
+        baselineManualSettings,
         zh,
       );
       if (!built.ok) {
@@ -348,7 +358,7 @@ export function DesktopNetworkProxyEditor({
       setNotice(text('代理设置已免重启立即生效。', 'Network proxy updated and applied immediately.'));
       onSaved?.(updated);
     } catch (err) {
-      if (err instanceof DesktopApiError && err.code === 'revision_conflict') {
+      if (err instanceof DesktopApiError && (err.code === 'proxy_conflict' || err.code === 'revision_conflict')) {
         setConflictError(true);
       }
       setError(localizeNetworkProxyApiError(err, zh));
@@ -608,7 +618,7 @@ export function DesktopNetworkProxyEditor({
         <div className="dnp-manual-section" data-testid="desktop-proxy-manual-section">
           <DesktopProxyFields
             draft={{ ...manualDraft, enabled: true }}
-            initial={initialManualSettings}
+            initial={baselineManualSettings}
             disabled={saving}
             autoEnable={false}
             autoFocusUrl={variant === 'onboarding'}
@@ -641,8 +651,8 @@ export function DesktopNetworkProxyEditor({
       {mode === 'direct' && (
         <div className="dnp-direct-note" data-testid="desktop-proxy-direct-note">
           {text(
-            'Crewden 桌面端、本机节点、网页抓取（web_fetch）及本机命令行工具将全部直接联网，忽略系统代理与外部终端环境变量。',
-            'Crewden Desktop, the local node, web_fetch, and local CLI tools will connect directly, ignoring OS proxy settings and inherited shell proxy variables.',
+            'Crewden 桌面端、本机节点、网页抓取及本机命令行工具将全部直接联网，忽略系统代理与外部终端环境变量。',
+            'Crewden Desktop, the local node, web fetching, and local CLI tools will connect directly, ignoring OS proxy settings and inherited shell proxy variables.',
           )}
         </div>
       )}
@@ -656,12 +666,14 @@ export function DesktopNetworkProxyEditor({
         </p>
       )}
 
-      <p className="dnp-scope-note">
-        {text(
-          '本机全局生效（同步覆盖所有工作区、模型请求、网页抓取与命令行工具），保存后免重启立即生效，不中断正在运行的任务。',
-          'Applies machine-wide across all workspaces, model calls, web_fetch, and CLI tools immediately without restarting or interrupting running tasks.',
-        )}
-      </p>
+      {variant === 'dialog' && (
+        <p className="dnp-scope-note">
+          {text(
+            '本机全局生效（同步覆盖所有工作区、模型请求、网页抓取与命令行工具），保存后免重启立即生效，不中断正在运行的任务。',
+            'Applies machine-wide across all workspaces, model calls, web fetching, and CLI tools immediately without restarting or interrupting running tasks.',
+          )}
+        </p>
+      )}
 
       {error && (
         <div className="dnp-feedback-err" role="alert" data-testid="desktop-network-proxy-save-error">

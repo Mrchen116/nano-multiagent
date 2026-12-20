@@ -593,9 +593,25 @@ async fn real_node_dsh_web_fetch_hot_switches_http_and_socks5_without_leaking_re
         .parent()
         .unwrap()
         .to_path_buf();
-    if !repo_root.join("node_modules/@deepseek-ai/dsh-http-proxy").exists() {
-        return;
-    }
+    let node_cwd = if repo_root
+        .join("node_modules/.pnpm/node_modules/@deepseek-ai/dsh-http-proxy")
+        .exists()
+        && repo_root
+            .join("node_modules/.pnpm/node_modules/@deepseek-ai/dsh-web-fetch-http")
+            .exists()
+    {
+        repo_root.join("node_modules/.pnpm")
+    } else if repo_root
+        .join("node_modules/@deepseek-ai/dsh-http-proxy")
+        .exists()
+    {
+        repo_root.clone()
+    } else {
+        panic!(
+            "DSH packages not installed under {}; run pnpm install before cargo test",
+            repo_root.display()
+        );
+    };
 
     let (_tmp, paths) = isolated_paths();
     let cfg = PersistedHostConfig::default();
@@ -706,12 +722,13 @@ for await (const line of rl) {
   const url = line.trim();
   if (!url) continue;
   const res = await fetcher.fetch({ url });
-  process.stdout.write(JSON.stringify({ ok: true, content: res.content }) + '\n');
+  const text = typeof res.content === 'string' ? res.content : (res.body?.content ?? JSON.stringify(res));
+  process.stdout.write(JSON.stringify({ ok: true, content: text }) + '\n');
 }
 "#;
     let mut std_cmd = std::process::Command::new("node");
     std_cmd
-        .current_dir(&repo_root)
+        .current_dir(&node_cwd)
         .arg("--input-type=module")
         .arg("-e")
         .arg(script);
@@ -776,5 +793,136 @@ for await (const line of rl) {
 
     http_task.abort();
     socks_task.abort();
+    mgr.shutdown_and_cleanup();
+}
+
+#[tokio::test]
+async fn verified_lan_host_bypasses_upstream_proxy_and_chunked_http_post_succeeds_through_broker() {
+    let (_tmp, paths) = isolated_paths();
+    let mut cfg = PersistedHostConfig::default();
+    cfg.im_origin = "http://192.168.50.8:8011".into();
+    cfg.saved_workspaces.push(crate::config::SavedWorkspaceEntry {
+        storage_key: "lan://550e8400-e29b-41d4-a716-446655440000".into(),
+        mode: crate::config::DesktopWorkspaceMode::Remote,
+        im_origin: "http://192.168.50.8:8011".into(),
+        label: "Verified LAN".into(),
+        keep_alive_in_background: false,
+        last_used_at: 1,
+    });
+    let mgr = ProxyManager::start(paths, &cfg, "gen-lan-chunked".into(), false)
+        .await
+        .unwrap();
+
+    // 1. Upstream HTTP proxy that echoes back chunked POST body AND asserts verified LAN host never hits it.
+    let upstream_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_port = upstream_proxy.local_addr().unwrap().port();
+    let upstream_task = tokio::spawn(async move {
+        if let Ok((mut s, _)) = upstream_proxy.accept().await {
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(3), s.read(&mut tmp)).await {
+                    Ok(Ok(0)) | Err(_) => break,
+                    Ok(Ok(n)) => {
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(5).any(|w| w == b"0\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Ok(Err(_)) => break,
+                }
+            }
+            let received = String::from_utf8_lossy(&buf).to_string();
+            let body = format!("chunked-ok:{}", received.contains("hello-chunked-body"));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    mgr.update_config(UpdateNetworkProxyBody {
+        expected_revision: None,
+        mode: ProxyMode::Manual,
+        manual: Some(ManualProxyInput {
+            url: format!("http://127.0.0.1:{upstream_port}"),
+            no_proxy: String::new(),
+            username: None,
+            password: None,
+            clear_password: None,
+        }),
+        system_auth: None,
+    })
+    .unwrap();
+
+    // Verify `sync_verified_lan_direct_hosts` bypassed `192.168.50.8` directly (not routed to upstream proxy).
+    match mgr.resolve_route("http", "192.168.50.8", 8011) {
+        ResolvedRoute::Direct => {}
+        other => panic!("expected verified lan:// host to resolve Direct, got {other:?}"),
+    }
+    // Unverified host still routes through upstream proxy.
+    match mgr.resolve_route("http", "192.168.50.99", 8011) {
+        ResolvedRoute::Upstream { .. } => {}
+        other => panic!("expected non-verified host to resolve Upstream, got {other:?}"),
+    }
+
+    // Verify system_auth rejects mismatched origin with `system_proxy_origin_mismatch`.
+    let mismatch = mgr.update_config(UpdateNetworkProxyBody {
+        expected_revision: None,
+        mode: ProxyMode::System,
+        manual: None,
+        system_auth: Some(SystemProxyAuthInput {
+            proxy_url: "http://127.0.0.1:9999".into(),
+            username: Some("u".into()),
+            password: Some("p".into()),
+            clear_password: None,
+        }),
+    });
+    assert_eq!(mismatch.unwrap_err().1, "system_proxy_origin_mismatch");
+
+    // Re-enable manual proxy for chunked POST test.
+    mgr.update_config(UpdateNetworkProxyBody {
+        expected_revision: None,
+        mode: ProxyMode::Manual,
+        manual: Some(ManualProxyInput {
+            url: format!("http://127.0.0.1:{upstream_port}"),
+            no_proxy: String::new(),
+            username: None,
+            password: None,
+            clear_password: None,
+        }),
+        system_auth: None,
+    })
+    .unwrap();
+
+    // 2. Send a plain HTTP POST with `Transfer-Encoding: chunked` in two separate TCP writes.
+    let mut client = TcpStream::connect(("127.0.0.1", mgr.broker_port()))
+        .await
+        .unwrap();
+    let auth = mgr.expected_local_proxy_auth_header();
+    let req_head = format!(
+        "POST http://upload.example.invalid/item HTTP/1.1\r\nHost: upload.example.invalid\r\nProxy-Authorization: {auth}\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    client.write_all(req_head.as_bytes()).await.unwrap();
+    client.flush().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let payload = b"hello-chunked-body";
+    let chunk_wire = format!("{:x}\r\n{}\r\n0\r\n\r\n", payload.len(), "hello-chunked-body");
+    client.write_all(chunk_wire.as_bytes()).await.unwrap();
+    client.flush().await.unwrap();
+
+    let mut resp = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3), client.read_to_string(&mut resp))
+        .await
+        .expect("chunked POST must not deadlock")
+        .unwrap();
+    assert!(
+        resp.contains("chunked-ok:true"),
+        "expected chunked body forwarded to upstream proxy, got: {resp}"
+    );
+
+    upstream_task.abort();
     mgr.shutdown_and_cleanup();
 }
