@@ -1215,5 +1215,27 @@ extension ChatStateTests {
         let dissolvedVisitor = ConversationView.visitorPollingActions(for: try decodeChat(isMember: false, dissolved: true))
         XCTAssertEqual(dissolvedVisitor.inspectAccess, true)
         XCTAssertEqual(dissolvedVisitor.reloadTimeline, false)
+
+        let mentionActor = ActorRef(type: "agent", id: "agent-1", display_name: "Helper")
+        let firstCommand = ComposerExternalCommand(kind: .appendMention(mentionActor))
+        var pendingCommand: ComposerExternalCommand? = firstCommand
+        var lastAppliedCommandID: UUID?
+
+        let consumedFirst = ComposerExternalCommand.consume(&pendingCommand, lastAppliedID: &lastAppliedCommandID)
+        XCTAssertEqual(consumedFirst, firstCommand)
+        XCTAssertNil(pendingCommand)
+        XCTAssertEqual(lastAppliedCommandID, firstCommand.id)
+
+        // Remount / onAppear with nil or stale identical command ID must never replay @mention or focus.
+        XCTAssertNil(ComposerExternalCommand.consume(&pendingCommand, lastAppliedID: &lastAppliedCommandID))
+        var staleReplay: ComposerExternalCommand? = firstCommand
+        XCTAssertNil(ComposerExternalCommand.consume(&staleReplay, lastAppliedID: &lastAppliedCommandID))
+        XCTAssertNil(staleReplay)
+
+        // A fresh explicit command executes once and immediately clears pending state.
+        let secondCommand = ComposerExternalCommand(kind: .focusEnd)
+        pendingCommand = secondCommand
+        XCTAssertEqual(ComposerExternalCommand.consume(&pendingCommand, lastAppliedID: &lastAppliedCommandID), secondCommand)
+        XCTAssertNil(pendingCommand)
     }
 }

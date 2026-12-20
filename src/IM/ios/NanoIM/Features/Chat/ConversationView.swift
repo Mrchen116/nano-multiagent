@@ -268,7 +268,7 @@ struct ConversationView: View {
                     commands: commands,
                     mentionDirectory: mentionDirectory,
                     editing: $composerEditing,
-                    externalCommand: composerCommand,
+                    externalCommand: $composerCommand,
                     operationError: $operationError
                 )
                 .disabled(conversation == nil)
@@ -1033,7 +1033,7 @@ struct ConversationView: View {
     }
 }
 
-private struct ComposerExternalCommand: Equatable {
+struct ComposerExternalCommand: Equatable {
     enum Kind: Equatable {
         case appendMention(ActorRef)
         case focusCurrentSelection
@@ -1042,6 +1042,18 @@ private struct ComposerExternalCommand: Equatable {
     }
     let id = UUID()
     let kind: Kind
+
+    /// Consume an external command at most once across `.onChange(..., initial: true)` re-appearances and child remounts.
+    static func consume(
+        _ pending: inout ComposerExternalCommand?,
+        lastAppliedID: inout UUID?
+    ) -> ComposerExternalCommand? {
+        guard let command = pending else { return nil }
+        pending = nil
+        guard lastAppliedID != command.id else { return nil }
+        lastAppliedID = command.id
+        return command
+    }
 }
 
 private struct ConversationEmptyStartersSection: View {
@@ -1075,7 +1087,7 @@ private struct ConversationComposerSection: View {
     let commands: [ChatCommandSet]
     let mentionDirectory: ContactDirectoryPages
     @Binding var editing: Bool
-    let externalCommand: ComposerExternalCommand?
+    @Binding var externalCommand: ComposerExternalCommand?
     @Binding var operationError: String?
 
     @Environment(\.openURL) private var openURL
@@ -1088,6 +1100,7 @@ private struct ConversationComposerSection: View {
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var composing = false
     @State private var focusRequest: ComposerFocusRequest?
+    @State private var lastAppliedCommandID: UUID?
     @State private var dismissedCompletion = false
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
     @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
@@ -1247,8 +1260,8 @@ private struct ConversationComposerSection: View {
             Task { await addPickedMedia(selected) }
         }
         .onChange(of: draft.wrappedValue) { _, _ in dismissedCompletion = false }
-        .onChange(of: externalCommand, initial: true) { _, command in
-            guard let command else { return }
+        .onChange(of: externalCommand, initial: true) { _, _ in
+            guard let command = ComposerExternalCommand.consume(&externalCommand, lastAppliedID: &lastAppliedCommandID) else { return }
             applyExternalCommand(command)
         }
         .photosPicker(isPresented: $pickingPhoto, selection: $pickedPhotos, maxSelectionCount: Self.maxDraftPhotos, matching: .any(of: [.images, .videos]))
