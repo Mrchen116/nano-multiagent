@@ -255,4 +255,111 @@ describe('NodeWorkStore & safe Node pruning (M1)', () => {
       inbox.close();
     }
   });
+
+  it('returns the newest 100 turn-less control/cron items in chronological order, prunes old turn-less items, and evicts orphaned reply anchors', () => {
+    const nowMs = Date.parse('2026-12-20T00:00:00Z');
+    const inbox = new InboxStore(':memory:', () => nowMs);
+    try {
+      inbox.append({
+        event_id: 's1:reg',
+        root_agent_id: 'a1',
+        session_id: 's1',
+        type: 'session_registered',
+        observed_at: new Date(nowMs).toISOString(),
+        payload: { scope: 'global_main', runtime: 'dsh' },
+      });
+      for (let i = 1; i <= 6; i++) {
+        inbox.append({
+          event_id: `t${i}:s`,
+          root_agent_id: 'a1',
+          session_id: 's1',
+          turn_id: `t${i}`,
+          type: 'turn_started',
+          observed_at: new Date(nowMs + i * 1000).toISOString(),
+          payload: { origin: 'inbox' },
+        });
+        if (i === 1 || i === 6) {
+          inbox.append({
+            event_id: `t${i}:msg`,
+            root_agent_id: 'a1',
+            session_id: 's1',
+            turn_id: `t${i}`,
+            type: 'message_sent',
+            observed_at: new Date(nowMs + i * 1000 + 100).toISOString(),
+            payload: { call_id: `call-${i}`, message_id: i === 1 ? 'msg-evicted' : 'msg-kept', target: 'chat-1', text: `reply-${i}` },
+          });
+        }
+        inbox.append({
+          event_id: `t${i}:e`,
+          root_agent_id: 'a1',
+          session_id: 's1',
+          turn_id: `t${i}`,
+          type: 'turn_end',
+          observed_at: new Date(nowMs + i * 1000 + 200).toISOString(),
+          payload: { status: 'completed' },
+        });
+      }
+      for (let i = 1; i <= 104; i++) {
+        inbox.append({
+          event_id: `cron:${i}`,
+          root_agent_id: 'a1',
+          session_id: 's1',
+          turn_id: '',
+          type: 'cron_trigger',
+          observed_at: new Date(nowMs + 10_000 + i * 100).toISOString(),
+          payload: { schedule_id: `sched-${i}` },
+        });
+      }
+      inbox.append({
+        event_id: 'ctrl:compact-105',
+        root_agent_id: 'a1',
+        session_id: 's1',
+        turn_id: '',
+        type: 'control_result',
+        observed_at: new Date(nowMs + 25_000).toISOString(),
+        payload: { command: '/compact', summary: 'Compacted context' },
+      });
+
+      for (const action of ['turns', 'view'] as const) {
+        const res = inbox.workStore.query({
+          agent_id: 'a1',
+          owner_id: 'u1',
+          action,
+          ...(action === 'turns' ? { session_id: 's1' } : {}),
+        });
+        expect(res.ok).toBe(true);
+        if (res.ok) {
+          const controls = res.data.control_items as Array<{ item_id: string; seq: number; kind: string }>;
+          expect(controls).toHaveLength(100);
+          expect(controls[0]?.item_id).toBe('cron:6');
+          expect(controls.at(-1)).toMatchObject({ item_id: 'ctrl:compact-105', kind: 'control_result' });
+          for (let idx = 1; idx < controls.length; idx++) {
+            expect(controls[idx]!.seq).toBeGreaterThan(controls[idx - 1]!.seq);
+          }
+        }
+      }
+
+      inbox.pruneWorkStorage({ maxTurnsPerAgent: 3 });
+
+      const afterPrune = inbox.workStore.query({ agent_id: 'a1', owner_id: 'u1', action: 'view', message_id: 'msg-evicted' });
+      expect(afterPrune.ok).toBe(true);
+      if (afterPrune.ok) {
+        const controls = afterPrune.data.control_items as Array<{ item_id: string }>;
+        expect(controls.map(item => item.item_id)).toEqual([
+          'cron:103',
+          'cron:104',
+          'ctrl:compact-105',
+        ]);
+        expect(afterPrune.data.focus).toBeNull();
+      }
+
+      const keptFocus = inbox.workStore.query({ agent_id: 'a1', owner_id: 'u1', action: 'view', message_id: 'msg-kept' });
+      expect(keptFocus.ok).toBe(true);
+      if (keptFocus.ok) {
+        expect((keptFocus.data.focus as { turn?: { turn_id: string }; turn_id?: string } | null)?.turn?.turn_id ?? (keptFocus.data.focus as { turn_id?: string } | null)?.turn_id).toBe('t6');
+      }
+    } finally {
+      inbox.close();
+    }
+  });
 });
