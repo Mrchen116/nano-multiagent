@@ -111,10 +111,11 @@ export type NormalizedSidebarInput =
 export function normalizeSidebarAddressInput(
   rawInput: string,
   engine: DesktopSidebarSearchEngine = cachedPrefs.search_engine,
+  zh = true,
 ): NormalizedSidebarInput {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return { kind: "rejected", reason: "请输入网址或搜索关键词" };
+    return { kind: "rejected", reason: zh ? "请输入网址或搜索关键词" : "Enter a URL or search query" };
   }
 
   // Explicit scheme check before auto-completion.
@@ -124,7 +125,9 @@ export function normalizeSidebarAddressInput(
     if (BLOCKED_SCHEMES.has(scheme)) {
       return {
         kind: "rejected",
-        reason: `出于安全原因，侧边栏不支持打开 ${scheme} 协议`,
+        reason: zh
+          ? `出于安全原因，侧边栏不支持打开 ${scheme} 协议`
+          : `For security reasons, the sidebar cannot open ${scheme} URLs`,
       };
     }
     if (scheme === "http:" || scheme === "https:") {
@@ -132,7 +135,7 @@ export function normalizeSidebarAddressInput(
         const parsed = new URL(trimmed);
         return { kind: "url", url: parsed.toString(), isSearch: false };
       } catch {
-        return { kind: "rejected", reason: "无效的网址格式" };
+        return { kind: "rejected", reason: zh ? "无效的网址格式" : "Invalid URL format" };
       }
     }
     // Check for host:port like `localhost:3000` or `127.0.0.1:5173` (where regex matched `localhost:`).
@@ -142,12 +145,14 @@ export function normalizeSidebarAddressInput(
         const parsed = new URL(`http://${trimmed}`);
         return { kind: "url", url: parsed.toString(), isSearch: false };
       } catch {
-        return { kind: "rejected", reason: "无效的本机地址格式" };
+        return { kind: "rejected", reason: zh ? "无效的本机地址格式" : "Invalid localhost URL format" };
       }
     }
     return {
       kind: "rejected",
-      reason: `侧边栏仅支持 http(s) 网页地址，无法直接打开 ${scheme}`,
+      reason: zh
+        ? `侧边栏仅支持 http(s) 网页地址，无法直接打开 ${scheme}`
+        : `The sidebar only supports http(s) URLs and cannot open ${scheme}`,
     };
   }
 
@@ -157,7 +162,7 @@ export function normalizeSidebarAddressInput(
       const parsed = new URL(`http://${trimmed}`);
       return { kind: "url", url: parsed.toString(), isSearch: false };
     } catch {
-      return { kind: "rejected", reason: "无效的本机地址格式" };
+      return { kind: "rejected", reason: zh ? "无效的本机地址格式" : "Invalid localhost URL format" };
     }
   }
 

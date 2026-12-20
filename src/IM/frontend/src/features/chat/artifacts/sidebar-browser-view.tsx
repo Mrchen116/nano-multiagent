@@ -313,7 +313,15 @@ export function SidebarBrowserView({
                 ? "无法加载该网页"
                 : "Failed to load URL";
         if (err instanceof DesktopApiError && (err.code === "blocked_internal_port" || err.code === "invalid_scheme")) {
-          setLocalError(msg);
+          const localizedMsg =
+            err.code === "blocked_internal_port"
+              ? cb.zh
+                ? "无法在侧边栏浏览应用内部受保护端口"
+                : "Internal protected Desktop host ports cannot be browsed in the sidebar."
+              : cb.zh
+                ? msg
+                : "Navigation to this protocol was blocked for security.";
+          setLocalError(localizedMsg);
           if (shouldOpen) {
             liveInitializedTabRef.current = null;
             cb.onUpdateTab(prev => {
@@ -475,7 +483,7 @@ export function SidebarBrowserView({
   }, [currentUrl, isLive, openOrNavigateUrl, reloadNonce, runtimeState, tabId]);
 
   const handleSubmitAddress = useCallback(() => {
-    const normalized = normalizeSidebarAddressInput(draftUrl, searchEngine);
+    const normalized = normalizeSidebarAddressInput(draftUrl, searchEngine, zh);
     if (normalized.kind === "rejected") {
       setLocalError(normalized.reason);
       return;

@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { closeDesktopSidebarConversation, type DesktopSidebarConversationTabs } from "../../../desktop/desktop-api";
 import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop-context";
 import { registerDesktopSidebarLinkOpener } from "../../../desktop/desktop-link-router";
+import { useTranslation } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
 import {
@@ -106,8 +107,24 @@ function normalizeComparableUrl(raw: string): string {
   }
 }
 
-function fallbackTitleForUrl(url: string | null): string {
-  if (!url) return "浏览器";
+function isZhLocale(): boolean {
+  if (typeof document !== "undefined" && document.documentElement?.lang) {
+    return document.documentElement.lang.toLowerCase().startsWith("zh");
+  }
+  return false;
+}
+
+function defaultBrowserTabTitle(zh = isZhLocale()): string {
+  return zh ? "浏览器" : "Browser";
+}
+
+function defaultTerminalTabTitle(cwdLabel?: string | null, zh = isZhLocale()): string {
+  const prefix = zh ? "终端" : "Terminal";
+  return cwdLabel ? `${prefix} · ${cwdLabel}` : prefix;
+}
+
+function fallbackTitleForUrl(url: string | null, zh = isZhLocale()): string {
+  if (!url) return defaultBrowserTabTitle(zh);
   try {
     const parsed = new URL(url);
     return parsed.host || url;
@@ -191,7 +208,7 @@ function titleForSource(source: ArtifactSource): string {
     case "browser":
       return source.title?.trim() || fallbackTitleForUrl(source.url);
     case "terminal":
-      return source.title?.trim() || (source.cwdLabel ? `终端 · ${source.cwdLabel}` : "终端");
+      return source.title?.trim() || defaultTerminalTabTitle(source.cwdLabel);
   }
 }
 
@@ -240,6 +257,8 @@ export function ArtifactWorkspaceProvider({
   onTabClosed?(tab: ArtifactTab): void;
   children: React.ReactNode;
 }) {
+  const { i18n: activeI18n } = useTranslation();
+  const zhUi = (activeI18n?.language || "").toLowerCase().startsWith("zh");
   const userId = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
   const desktopStorageKey = getDesktopBootContext()?.storageKey ?? "";
   const accountKey = `${userId ?? ""}:${desktopStorageKey}`;
@@ -516,13 +535,13 @@ export function ArtifactWorkspaceProvider({
         kind: "browser",
         tabId,
         url: normalized,
-        title: options?.title ?? (normalized ? fallbackTitleForUrl(normalized) : "浏览器"),
+        title: options?.title ?? (normalized ? fallbackTitleForUrl(normalized, zhUi) : defaultBrowserTabTitle(zhUi)),
         runtimeState: !normalized ? "empty" : options?.lazyRestore ? "lazy_restore" : "live",
         zoomPercent: 100,
       });
       return tabId;
     },
-    [activeConvKey, openArtifact],
+    [activeConvKey, openArtifact, zhUi],
   );
 
   const openTerminalTab = useCallback(
@@ -534,11 +553,11 @@ export function ArtifactWorkspaceProvider({
         tabId,
         sessionId: null,
         agentId,
-        title: options?.title ?? "终端",
+        title: options?.title ?? defaultTerminalTabTitle(null, zhUi),
       });
       return tabId;
     },
-    [defaultTerminalAgentId, openArtifact],
+    [defaultTerminalAgentId, openArtifact, zhUi],
   );
 
   const openLauncher = useCallback(() => {
