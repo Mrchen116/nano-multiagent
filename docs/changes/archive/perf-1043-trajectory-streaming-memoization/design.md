@@ -14,7 +14,7 @@
 
 ### 既有约束
 
-- 遵循 [SPEC.md](../../../SPEC.md) 架构红线：`packages/trajectory-ui` 仅通过已声明的锁定版 `@deepseek-ai/dsh-client-ui-trajectory` 公开源码与 `materialize-fork.mjs` 补丁机制构建，不修改官方包或 `upstream.json` SHA-256 基线，确保 `tests/contract/test_trajectory_fork_materialization.py` 契约全绿。
+- 遵循 [SPEC.md](../../../../SPEC.md) 架构红线：`packages/trajectory-ui` 仅通过已声明的锁定版 `@deepseek-ai/dsh-client-ui-trajectory` 公开源码与 `materialize-fork.mjs` 补丁机制构建，不修改官方包或 `upstream.json` SHA-256 基线，确保 `tests/contract/test_trajectory_fork_materialization.py` 契约全绿。
 - 不改变任何外部接口、`TrajectoryRun` 契约或 `packages/dsh-trajectory-viewer` 桥接协议。
 
 ### 可复用能力
@@ -73,7 +73,7 @@
 
 ## 契约层增量 (delta-spec)
 
-- IM 工作记录与原生轨迹（[`docs/specs/im/agent-work.md`](../../specs/im/agent-work.md)）及跨包分叉边界（[`SPEC.md`](../../../SPEC.md)）：`no spec delta`。本次仅收敛 `@nano/trajectory-ui` 内部 `useMemo` 依赖、请求序号索引复杂度与相同运行列表的引用稳定性，不改变任何用户可见功能、权限或跨包协议。
+- IM 工作记录与原生轨迹（[`docs/specs/im/agent-work.md`](../../../specs/im/agent-work.md)）及跨包分叉边界（[`SPEC.md`](../../../../SPEC.md)）：`no spec delta`。本次仅收敛 `@nano/trajectory-ui` 内部 `useMemo` 依赖、请求序号索引复杂度与相同运行列表的引用稳定性，不改变任何用户可见功能、权限或跨包协议。
 
 ## 风险与回退
 

@@ -33,3 +33,29 @@ Issues Found (1 CRITICAL, 0 WARNING)
 ### Author Resolutions
 
 - **`R1-C1` accepted & fixed**：在 `TrajectoryView.tsx`（并同步记录至 `TrajectoryView.tsx.patch` 与 `design.md` 架构总览 / 关键决策 1）中将分页切片 `{ eventNodes, requests }` 独立提取为 `windowedHistory = useMemo(..., [completeInspection.eventNodes, completeInspection.requests, historyStartIndex])`，使 `historyStartIndex > 0` 的长会话在流式 `partial` token 增量期间同样保持 `nodes` 与 `requests` 数组引用恒定；同时将 `packages/trajectory-ui/tests/streaming-memoization.test.ts` 扩展至 60 个 `eventNodes`（`historyStartIndex > 0`），实测验证流式 token 增量与 2s 空闲轮询期间 `deriveTrajectoryLayout` 与 `coordinateLayout` 零额外重算。
+
+## Round 2
+
+- **Reviewer**: `pr-reviewer-ui` (`change-design-reviewer` + `performance-review`)
+- **Target**: `docs/changes/perf-1043-trajectory-streaming-memoization/{motivation.md,design.md,design-review.md}` @ `47476590980009fe29c3ae40b7f9cda42638e062`
+- **review_mode**: `closure`
+- **mode_reason**: 仅针对 `R1-C1`（`historyStartIndex > 0` 长会话窗口切片依赖收敛）核实设计与分叉补丁闭环，其余范围未变（`retained_from: Round 1`）。
+- **started_at**: `2026-12-20T17:08:30Z`
+- **completed_at**: `2026-12-20T17:11:36Z`
+- **duration**: `3m06s`
+
+### Verdict
+
+Approved (0 CRITICAL, 0 WARNING)
+
+### 历史问题闭环
+
+- **`R1-C1` — `closed`**：Author Resolution 已在 `design.md` 架构总览与关键决策 1 及 `TrajectoryView.tsx.patch`（物化后 `TrajectoryView.tsx:186-209`）提取 `windowedHistory = useMemo(..., [completeInspection.eventNodes, completeInspection.requests, historyStartIndex])`；60 节点（`historyStartIndex > 0`）组件级回归单测与 `docs_check.py` / `check_platform_parity.py` 全部独立复验通过。
+
+### Issues
+
+无（0 CRITICAL, 0 WARNING）。
+
+### Recommendations
+
+无。
