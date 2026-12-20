@@ -479,7 +479,7 @@ describe('Global ACP recovery', () => {
   });
 });
 
-it('returns one handback through the CLI root, reuses its worker and releases on idle process exit', async () => {
+it('returns one handback through the CLI root, re-opens its closed worker session and releases on worker turn crash', async () => {
   const f = fixture();
   const terminations: unknown[] = [];
   f.rt.onNotification((method, params) => {
@@ -533,7 +533,7 @@ it('returns one handback through the CLI root, reuses its worker and releases on
   await f.submit('new material');
   await waitFor(() => expect(prompts()).toHaveLength(4));
   await waitFor(async () => expect(await call('nano-host', 'read_worker', { worker_id })).toMatchObject({ state: 'completed' }));
-  f.mode('idle-exit');
+  f.mode('restore-crash');
   const rebound = await call('nano-host', 'delegate_worker', { action: 'send', worker_id, thread_target: target, prompt: 'resume' });
   expect(rebound).toMatchObject({ worker_id, thread_target: target });
   expect(product.mock.calls.at(-1)?.[0]).toMatchObject({ args: { rebind: true, worker_id }, sessionId: 's', agentId: 'a' });
