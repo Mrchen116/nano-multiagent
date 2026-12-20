@@ -113,6 +113,31 @@ describe('Attachment annotation Agent addressing, Thread follow reactivation, an
       expect(readAnn?.attachment_annotation?.file_name).toBe('patch.ts');
       expect(readAnn?.attachment_annotation?.anchor).toMatchObject({ kind: 'lines', start: 4, end: 4 });
 
+      const batch = {
+        method: 'POST' as const,
+        url: '/im/v1/conversations/chat/messages',
+        headers: { 'idempotency-key': 'review-batch', 'x-user': 'u2' },
+        payload: {
+          sender: { type: 'user', id: 'u2' },
+          content: '',
+          thread_root_message_id: rootByB.id,
+          attachment_annotations: ['first', 'second'].map((comment, index) => ({
+            comment, attachment_message_id: rootByB.id, attachment_url: attUrl,
+            anchor: { kind: 'lines', start: index + 1, end: index + 1 },
+          })),
+        },
+      };
+      const submitted = await app.inject(batch);
+      expect(submitted.statusCode).toBe(201);
+      const review = submitted.json();
+      expect((await app.inject(batch)).json().id).toBe(review.id);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM relay_tasks WHERE message_id=?').get(review.id)).toMatchObject({ n: 1 });
+      for (const filter of [{}, { message_id: review.id }]) {
+        const result = work.query({ node_id: 'n' }, { agent_id: 'b', action: 'read', target: `chat:${rootByB.id}`, ...filter });
+        const matches = result.messages.filter((m: any) => m.message_id === review.id);
+        expect(matches).toMatchObject([{ attachment_annotations: review.attachment_annotations, content: [], complete_message: true }]);
+      }
+
       const readQuoted = (page.messages as any[]).find((m: any) => m.message_id === quotedReply.json().id);
       expect(readQuoted?.reply_to?.text).toBe('guard null input');
       expect(readQuoted?.reply_to?.is_excerpt).toBe(true);

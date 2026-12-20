@@ -225,6 +225,7 @@ describe("AttachmentAnnotationsPanel and ArtifactWorkspaceProvider jump", () => 
     const createSpy = vi.spyOn(chatApi, "createMessage").mockResolvedValue(
       makeAnnotationMessage("ann-2", "Add guard", { kind: "lines", start: 2, end: 2 }),
     );
+    createSpy.mockRejectedValueOnce(new Error("timeout"));
     const onJump = vi.fn();
     const onOpenThread = vi.fn();
     const onClearDraft = vi.fn();
@@ -257,9 +258,15 @@ describe("AttachmentAnnotationsPanel and ArtifactWorkspaceProvider jump", () => 
     fireEvent.change(screen.getByTestId("artifact-annotation-input"), { target: { value: "Add guard" } });
     fireEvent.click(screen.getByTestId("artifact-annotation-submit"));
 
-    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
+    await screen.findByText("timeout");
+    fireEvent.click(screen.getByTestId("artifact-annotation-submit"));
+    await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(2));
+    const key = createSpy.mock.calls[0][0].idempotencyKey;
+    expect(key).toBeTruthy();
+    expect(createSpy.mock.calls[1][0].idempotencyKey).toBe(key);
     expect(createSpy).toHaveBeenCalledWith({
       conversationId: "conv-1",
+      idempotencyKey: key,
       content: "Add guard",
       threadRootMessageId: "msg-root-thread",
       attachmentAnnotation: {

@@ -988,7 +988,11 @@ export class Work {
         continue;
       }
       const m = agentMessageSources(this.db, s.message(id));
-      if (!m.content && !m.sticker && !m.attachments.length && !m.interactive && !m.task_cards?.length) { offset++; part=0; continue; }
+      if (!m.content && !m.sticker && !m.attachments.length && !m.interactive && !m.task_cards?.length && !m.attachment_annotations?.length) {
+        offset++;
+        part = 0;
+        continue;
+      }
       const parts: Row[] = [];
       let snippetTruncated = false;
       if (taskNotice(m)) {
@@ -1010,7 +1014,7 @@ export class Work {
           ...a,
         })),
       );
-      // A UI-only message needs one result row for its interactive payload.
+      // Structured-only messages still need a result row for their payload.
       const partCount = Math.max(1, parts.length);
       while (part < partCount && page.length < limit) {
         const content = parts[part],

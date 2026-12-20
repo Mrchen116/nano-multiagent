@@ -76,6 +76,7 @@ import {
   isAnnotatableArtifactKind,
   loadQueuedDrafts,
   saveQueuedDrafts,
+  useQueuedDraftsVersion,
   type PersistentQuoteTarget,
 } from "./attachment-annotations";
 import {
@@ -336,7 +337,7 @@ export function ArtifactContentView({
   const [annotationCount, setAnnotationCount] = useState(0);
   const [postedAnchors, setPostedAnchors] = useState<AttachmentAnnotationAnchor[]>([]);
   const [postedEntries, setPostedEntries] = useState<AnnotationEntry[]>([]);
-  const [queuedDraftsVersion, setQueuedDraftsVersion] = useState(0);
+  const queuedDraftsVersion = useQueuedDraftsVersion();
   const [draftAnchor, setDraftAnchor] = useState<AttachmentAnnotationAnchor | null>(null);
   const [draftAnchorRect, setDraftAnchorRect] = useState<AnchorScreenRect | null>(null);
   const [inspectTarget, setInspectTarget] = useState<InspectAnchorTarget | null>(null);
@@ -1305,7 +1306,6 @@ export function ArtifactContentView({
         content,
       };
       saveQueuedDrafts(annotationStorageKey, [...existing, next], self);
-      setQueuedDraftsVersion((v) => v + 1);
     },
     [annotationStorageKey, self],
   );
@@ -1316,7 +1316,6 @@ export function ArtifactContentView({
       const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next = existing.map((d) => (d.id === draftId ? { ...d, content } : d));
       saveQueuedDrafts(annotationStorageKey, next, self);
-      setQueuedDraftsVersion((v) => v + 1);
     },
     [annotationStorageKey, self],
   );
@@ -1327,7 +1326,6 @@ export function ArtifactContentView({
       const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next = existing.filter((d) => d.id !== draftId);
       saveQueuedDrafts(annotationStorageKey, next, self);
-      setQueuedDraftsVersion((v) => v + 1);
     },
     [annotationStorageKey, self],
   );
@@ -1335,7 +1333,6 @@ export function ArtifactContentView({
   const handleClearQueuedDrafts = useCallback(() => {
     if (!annotationStorageKey || !self) return;
     saveQueuedDrafts(annotationStorageKey, [], self);
-    setQueuedDraftsVersion((v) => v + 1);
   }, [annotationStorageKey, self]);
 
   const {
