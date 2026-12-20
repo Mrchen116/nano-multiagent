@@ -16,7 +16,7 @@ const handlers = {
   internalDeepLink: 'handle_internal_deep_link', internalAttention: 'handle_internal_attention', internalShutdown: 'handle_internal_shutdown',
   readHistorySocket: 'handle_history_socket', readHistoryState: 'handle_history_state', readHistoryRead: 'handle_history_read', readHistoryWrite: 'handle_history_write',
   usagePreference: 'usage::preference', setUsagePreference: 'usage::choose', usageEvent: 'usage::event',
-  context: 'handle_get_context', attention: 'handle_v1_attention', updater: 'handle_get_updater',
+  context: 'handle_get_context', networkProxy: 'network_proxy::get_network_proxy', updateNetworkProxy: 'network_proxy::put_network_proxy', attention: 'handle_v1_attention', updater: 'handle_get_updater',
   updaterCheck: 'handle_post_updater_check', updaterPreferences: 'handle_put_updater_preferences',
   updaterApply: 'handle_post_updater_apply', updaterCancel: 'handle_post_updater_cancel',
   updaterOpenInstaller: 'handle_post_updater_open_installer', updaterDismiss: 'handle_post_updater_dismiss',
@@ -62,7 +62,7 @@ const constant = (name: string, {method, path, body}: {method: string; path: str
 const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
-  ...(['usagePreference','setUsagePreference','usageEvent','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
+  ...(['usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
     'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {

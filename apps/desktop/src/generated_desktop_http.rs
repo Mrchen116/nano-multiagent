@@ -10,6 +10,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/internal/window-attention", post(handle_internal_attention))
         .route("/desktop/internal/shutdown", post(handle_internal_shutdown))
         .route("/desktop/v1/context", get(handle_get_context).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_context_reply))))
+        .route("/desktop/v1/network-proxy", get(network_proxy::get_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
+        .route("/desktop/v1/network-proxy", put(network_proxy::put_network_proxy).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_network_proxy_reply))))
         .route("/desktop/v1/usage/preference", get(usage::preference).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
         .route("/desktop/v1/usage/preference", post(usage::choose).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_preference_reply))))
         .route("/desktop/v1/usage/event", post(usage::event).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_usage_event_reply))))
@@ -79,7 +81,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/status" | "/desktop/v1/attachment/preview" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/workspace/file-meta" | "/desktop/v1/workspace/file-read" | "/desktop/v1/trajectory/prepare" | "/desktop/v1/work/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/network-proxy" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/status" | "/desktop/v1/attachment/preview" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/workspace/file-meta" | "/desktop/v1/workspace/file-read" | "/desktop/v1/trajectory/prepare" | "/desktop/v1/work/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -158,6 +160,8 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("POST", "/desktop/internal/window-attention"),
     ("POST", "/desktop/internal/shutdown"),
     ("GET", "/desktop/v1/context"),
+    ("GET", "/desktop/v1/network-proxy"),
+    ("PUT", "/desktop/v1/network-proxy"),
     ("GET", "/desktop/v1/usage/preference"),
     ("POST", "/desktop/v1/usage/preference"),
     ("POST", "/desktop/v1/usage/event"),
@@ -332,6 +336,10 @@ pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Metho
 #[cfg(test)]
 pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
 #[cfg(test)]
+pub(crate) const NETWORK_PROXY: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/network-proxy" };
+#[cfg(test)]
+pub(crate) const UPDATE_NETWORK_PROXY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/network-proxy" };
+#[cfg(test)]
 pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
 #[cfg(test)]
 pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
@@ -423,7 +431,45 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("solo_available").is_some_and(|v| v.is_boolean())
         && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
-        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null()))
+        && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("network_proxy_effective").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))
+        && obj.get("route").is_some_and(|v| matches!(v.as_str(), Some("direct" | "system_proxy" | "manual_proxy")))
+        && obj.get("display_url").is_some_and(|v| v.is_string() || v.is_null())))
+        && obj.get("network_proxy_auth_required").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
+        && obj.get("proxy_url").is_some_and(|v| v.is_string())
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())) || v.is_null()))
+}
+
+pub(super) fn valid_network_proxy_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("revision").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))
+        && obj.get("manual").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("url").is_some_and(|v| v.is_string())
+        && obj.get("username").is_none_or(|v| v.is_string())
+        && obj.get("has_password").is_some_and(|v| v.is_boolean())
+        && obj.get("no_proxy").is_some_and(|v| v.is_string())))
+        && obj.get("system_observed").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("enabled").is_some_and(|v| v.is_boolean())
+        && obj.get("http_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("https_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("socks_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("bypass_list").is_some_and(|v| v.is_string())
+        && obj.get("pac_detected").is_some_and(|v| v.is_boolean())
+        && obj.get("active_origin").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("saved_username").is_none_or(|v| v.is_string())
+        && obj.get("has_saved_password").is_some_and(|v| v.is_boolean())))
+        && obj.get("effective").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("route").is_some_and(|v| matches!(v.as_str(), Some("direct" | "system_proxy" | "manual_proxy")))
+        && obj.get("display_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("protocol").is_some_and(|v| matches!(v.as_str(), Some("http" | "https" | "socks5")) || v.is_null())))
+        && obj.get("auth_required").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
+        && obj.get("proxy_url").is_some_and(|v| v.is_string())
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("detected_at_ms").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))) || v.is_null()))
 }
 
 pub(super) fn valid_usage_preference_reply(v: &Value) -> bool {
@@ -622,6 +668,7 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())
@@ -1020,6 +1067,7 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("node_id").is_none_or(|v| v.is_string())
         && obj.get("owner_id").is_none_or(|v| v.is_string())
         && obj.get("desktop_managed").is_none_or(|v| v.is_boolean())
+        && obj.get("desktop_proxy_generation").is_none_or(|v| v.is_string())
         && obj.get("running").is_none_or(|v| v.is_boolean())
         && obj.get("ready").is_none_or(|v| v.is_boolean())
         && obj.get("connected").is_none_or(|v| v.is_boolean())

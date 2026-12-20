@@ -464,10 +464,22 @@ fn download_http_builder(effective_url: &str) -> Result<reqwest::ClientBuilder, 
         // Cleartext trusted LAN / loopback sources strictly forbid redirects.
         reqwest::redirect::Policy::none()
     };
-    Ok(reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
         .redirect(policy)
         .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(600)))
+        .timeout(Duration::from_secs(600));
+    if let Some(broker_url) = crate::network_proxy::active_broker_url() {
+        builder = builder.proxy(reqwest::Proxy::custom(move |url| {
+            let host = url.host_str().unwrap_or("");
+            if crate::network_proxy::parse::is_loopback_host(host) {
+                None
+            } else {
+                Some(broker_url.clone())
+            }
+        }));
+    }
+    Ok(builder)
 }
 
 pub fn build_download_http_client(effective_url: &str) -> Result<reqwest::Client, String> {
@@ -1560,10 +1572,11 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     }
 
     let expected_platform = format!("desktop-{}", current_desktop_platform_id());
+    let client = state.im_client(&storage_key);
     let res = if cfg!(target_os = "windows") {
-        desktop_http::WINDOWS_MANIFEST.request(&state.http_client, &runtime_origin)
+        desktop_http::WINDOWS_MANIFEST.request(&client, &runtime_origin)
     } else {
-        desktop_http::MAC_MANIFEST.request(&state.http_client, &runtime_origin)
+        desktop_http::MAC_MANIFEST.request(&client, &runtime_origin)
     }.send().await;
 
     // Ensure server did not switch while fetching manifest.
@@ -1775,7 +1788,7 @@ async fn obtain_im_access_token(
 ) -> Option<(String, String)> {
     crate::host_server::lan::check(storage_key, runtime_origin).await.ok()?;
     if let Some(token) = bearer_override {
-        if let Ok(res) = desktop_http::IM_ME.request(state.im_client(storage_key), runtime_origin).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME.request(&state.im_client(storage_key), runtime_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -2325,7 +2338,7 @@ async fn apply_desktop_update_internal(
         let update = desktop_http::BeginNodeUpdate {
             request_id: req_id, version:target.version.clone(), sha256:target.sha256.clone(),
         };
-        let op = begin_node_update(state.im_client(&storage_key), &runtime_origin, &node_id, &access_token, &update).await?;
+        let op = begin_node_update(&state.im_client(&storage_key), &runtime_origin, &node_id, &access_token, &update).await?;
         let op_id = op.id;
         let op_state = op.state.as_str();
 
@@ -2473,7 +2486,7 @@ fn spawn_online_node_update_poller(
                 }
             }
             if crate::host_server::lan::check(&storage_key,&runtime_origin).await.is_err() { continue; }
-            let Ok(res) = desktop_http::NODES.request(state.im_client(&storage_key), &runtime_origin).bearer_auth(&token).send().await else {
+            let Ok(res) = desktop_http::NODES.request(&state.im_client(&storage_key), &runtime_origin).bearer_auth(&token).send().await else {
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -2602,7 +2615,7 @@ pub async fn cancel_desktop_update(
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &storage_key, &runtime_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        request_node_cancellation(state.im_client(&storage_key), &runtime_origin, &node_id, &token, &op_id).await?;
+        request_node_cancellation(&state.im_client(&storage_key), &runtime_origin, &node_id, &token, &op_id).await?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
     }

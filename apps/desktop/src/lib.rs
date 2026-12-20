@@ -9,6 +9,7 @@ pub mod local_im;
 pub mod local_node;
 #[cfg(target_os = "macos")]
 mod mac_update;
+pub mod network_proxy;
 pub mod notifications;
 mod read_history;
 mod quit;
@@ -193,6 +194,7 @@ fn forward_to_running_instance(
 
     rt.block_on(async move {
         let client = reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| e.to_string())?;
@@ -516,10 +518,13 @@ fn supervise_node(
     if online || start {
         *expected_running = true;
     }
-    let action = if first_check
-        && online
-        && bundle.version != "source"
-        && inspect.body["version"] != bundle.version
+    let stale_proxy_generation = online
+        && inspect.body["desktop_proxy_generation"].as_str() != Some(state.boot_nonce.as_str());
+    let action = if (online && stale_proxy_generation)
+        || (first_check
+            && online
+            && bundle.version != "source"
+            && inspect.body["version"] != bundle.version)
     {
         "restart"
     } else if start {

@@ -57,10 +57,32 @@ it('normalizes HTTP(S) proxy settings into the 9 gateway environment keys and st
   });
 });
 
-it('rejects socks:// proxy URLs and forbids overriding managed keys in userEnvironment', () => {
-  expect(() => validateDesktopProxyUrl('socks5://127.0.0.1:1080')).toThrow(/socks:\/\//i);
+it('supports socks5:// in Desktop proxy helpers while rejecting socks:// / socks4:// and forbids overriding managed keys in userEnvironment', () => {
+  expect(validateDesktopProxyUrl('socks5://127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080');
+  expect(validateDesktopProxyUrl('socks5://u:p@127.0.0.1:1080')).toBe('socks5://u:p@127.0.0.1:1080');
+  expect(() => validateDesktopProxyUrl('socks5://127.0.0.1:1080', { allowSocks5: false })).toThrow(/socks:\/\//i);
   expect(() => validateDesktopProxyUrl('socks://127.0.0.1:1080')).toThrow(/socks:\/\//i);
+  expect(() => validateDesktopProxyUrl('socks4://127.0.0.1:1080')).toThrow(/socks:\/\//i);
   expect(() => validateDesktopProxyUrl('not-a-url')).toThrow(/http:\/\//i);
+  expect(() =>
+    mergeDesktopEnvironment(undefined, { enabled: true, url: 'socks5://127.0.0.1:1080', no_proxy: '' }, []),
+  ).toThrow(/socks:\/\//i);
+  // Omitting proxy in Desktop-managed edits preserves legacy proxy keys untouched on disk.
+  const preserved = mergeDesktopEnvironment(
+    {
+      NANO_OWNER_CONFIG_ROOT: '/isolated/owner',
+      NODE_USE_ENV_PROXY: '1',
+      HTTPS_PROXY: 'http://legacy:pass@127.0.0.1:7895',
+    },
+    undefined,
+    [{ key: 'FOO', value: 'bar' }],
+  );
+  expect(preserved).toEqual({
+    NANO_OWNER_CONFIG_ROOT: '/isolated/owner',
+    NODE_USE_ENV_PROXY: '1',
+    HTTPS_PROXY: 'http://legacy:pass@127.0.0.1:7895',
+    FOO: 'bar',
+  });
   expect(() =>
     mergeDesktopEnvironment(undefined, { enabled: false, url: '', no_proxy: '' }, [
       { key: 'HTTPS_PROXY', value: 'http://127.0.0.1:7890' },
@@ -215,7 +237,17 @@ describe('authenticated proxy wire schemas, splitting, encoding, truth table, an
     expect(() => splitDesktopProxyUrl('http://user/bad:pass@proxy.corp:8080')).toThrow(/Proxy URL/i);
     expect(() => splitDesktopProxyUrl('http://')).toThrow(/Proxy URL/i);
     expect(() => splitDesktopProxyUrl('ftp://proxy.corp:8080')).toThrow(/Proxy URL/i);
-    expect(() => splitDesktopProxyUrl('socks5://u:p@127.0.0.1:1080')).toThrow(/socks:\/\//i);
+    expect(() => splitDesktopProxyUrl('socks://u:p@127.0.0.1:1080')).toThrow(/socks:\/\//i);
+    expect(() => splitDesktopProxyUrl('socks4://u:p@127.0.0.1:1080')).toThrow(/socks:\/\//i);
+    expect(splitDesktopProxyUrl('socks5://u:P@ss@127.0.0.1:1080')).toEqual({
+      origin: 'socks5://127.0.0.1:1080',
+      hasCredentials: true,
+      username: 'u',
+      password: 'P@ss',
+    });
+    expect(redactUrlCredentials('failed via socks5://w00123:My@Pass@proxy.corp:1080')).toBe(
+      'failed via socks5://w00123:[redacted]@proxy.corp:1080',
+    );
     expect(() => validateDesktopProxyOrigin('http://user:pass@proxy.corp:8080')).toThrow(/Proxy/i);
   });
 

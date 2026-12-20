@@ -337,7 +337,8 @@ describe("Crewden Desktop Solo UI simplification & bidirectional workspace switc
     });
 
     render(<DesktopServerBar />);
-    expect(within(screen.getByTestId("desktop-server-bar")).getAllByRole("button")).toHaveLength(1);
+    expect(within(screen.getByTestId("desktop-server-bar")).getByRole("button", { name: "切换服务" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("desktop-server-bar")).queryByRole("button", { name: "网络代理" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "切换服务" }));
     await user.click(screen.getByTestId("desktop-switch-to-solo-btn"));

@@ -331,7 +331,7 @@ async fn transfer(
         .map_err(|_| error("download_network"))?;
     let uri = path.parse().map_err(|_| error("download_invalid"))?;
     let mut res = im_proxy_request(
-        state.im_client(&session.key),
+        &state.im_client(&session.key),
         &session.origin,
         &Method::GET,
         &uri,

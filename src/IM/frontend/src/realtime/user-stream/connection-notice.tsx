@@ -1,4 +1,6 @@
 import { LanEntry } from "../../desktop/desktop-lan";
+import { isDesktopClient } from "../../desktop/desktop-context";
+import { openDesktopNetworkProxyDialog } from "../../desktop/desktop-network-proxy-dialog";
 import { useEffect, useState } from "react";
 import { useMatch } from "react-router-dom";
 import { retryOfflineSessionNow } from "../../features/auth/auth-session";
@@ -23,6 +25,16 @@ export function UserStreamConnectionNotice() {
       {retry && (
         <button type="button" className="im-stream-notice-action" onClick={() => retry()}>
           {t("realtime.retryNow")}
+        </button>
+      )}
+      {isDesktopClient() && (
+        <button
+          type="button"
+          className="im-stream-notice-action"
+          data-testid="connection-notice-proxy-btn"
+          onClick={() => openDesktopNetworkProxyDialog()}
+        >
+          {t("realtime.networkProxy")}
         </button>
       )}
       <LanEntry mode="offline" />

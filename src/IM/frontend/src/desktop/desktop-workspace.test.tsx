@@ -142,8 +142,66 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     const probePayloads: Record<string, unknown>[] = [];
     const refreshCalls: number[] = [];
     const savedConfigPayloads: Record<string, unknown>[] = [];
+    const savedNetworkProxyPayloads: Record<string, unknown>[] = [];
+    let networkProxyState = {
+      revision: 1,
+      mode: "manual" as "system" | "manual" | "direct",
+      manual: {
+        url: "http://127.0.0.1:7890",
+        no_proxy: "localhost,127.0.0.1,::1",
+        username: "w00123",
+        has_password: true,
+      },
+      system_observed: {
+        enabled: false,
+        http_url: null,
+        https_url: null,
+        socks_url: null,
+        bypass_list: "",
+        pac_detected: false,
+        active_origin: null,
+        has_saved_password: false,
+      },
+      effective: {
+        route: "manual_proxy" as "direct" | "system_proxy" | "manual_proxy",
+        display_url: "http://127.0.0.1:7890" as string | null,
+        protocol: "http" as "http" | "https" | "socks5" | null,
+      },
+      auth_required: null,
+    };
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === "/desktop/v1/network-proxy") {
+        if (init?.method === "PUT") {
+          const body = JSON.parse(String(init.body ?? "{}"));
+          savedNetworkProxyPayloads.push(body);
+          networkProxyState = {
+            ...networkProxyState,
+            revision: networkProxyState.revision + 1,
+            mode: body.mode,
+            manual: body.manual
+              ? {
+                  url: body.manual.url,
+                  no_proxy: body.manual.no_proxy,
+                  username: body.manual.username,
+                  has_password: body.manual.clear_password ? false : Boolean(body.manual.password || networkProxyState.manual.has_password),
+                }
+              : {
+                  ...networkProxyState.manual,
+                  has_password: body.mode === "manual" ? networkProxyState.manual.has_password : false,
+                },
+            effective: body.mode === "manual"
+              ? {
+                  route: "manual_proxy",
+                  display_url: body.manual?.url ?? networkProxyState.manual.url,
+                  protocol: String(body.manual?.url ?? "").startsWith("socks5://") ? "socks5" : "http",
+                }
+              : { route: "direct", display_url: null, protocol: null },
+          };
+          return Response.json(networkProxyState);
+        }
+        return Response.json(networkProxyState);
+      }
       if (url.startsWith("/desktop/v1/local-node/inspect")) {
         return Response.json({
           ownership: "managed_online",
@@ -330,8 +388,9 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       worker_runtime: "dsh",
     });
 
-    // Authenticated proxy inspect never echoes plaintext password; hot-applying worker_runtimes stays restart-free.
-    const proxyInput = within(localCard).getByLabelText("代理地址") as HTMLInputElement;
+    // Unified machine-wide Desktop proxy editor inside local card never echoes plaintext password,
+    // supports socks5://, rejects socks://, auto-splits pasted credentials, and hot-applies with ZERO node restart.
+    const proxyInput = (await within(localCard).findByLabelText("代理地址")) as HTMLInputElement;
     const proxyUserInput = within(localCard).getByLabelText("代理账号（可选）") as HTMLInputElement;
     const proxyPassInput = within(localCard).getByLabelText("代理密码（可选）") as HTMLInputElement;
     expect(proxyInput).toBeEnabled();
@@ -339,19 +398,18 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(proxyPassInput).toHaveValue("");
     expect(proxyPassInput.type).toBe("password");
     expect(within(localCard).getByTestId("desktop-proxy-password-status")).toHaveTextContent("已保存密码（留空沿用）");
-    expect(within(localCard).getByText(/本地命令行工具.*继承该代理设置/)).toBeInTheDocument();
+    expect(within(localCard).getByTestId("desktop-network-proxy-status")).toHaveTextContent("http://127.0.0.1:7890");
 
-    // Invalid socks5:// scheme is consistently intercepted upfront while preserving user draft.
+    // Invalid socks:// scheme is intercepted upfront while preserving user draft.
     await user.clear(proxyInput);
-    await user.type(proxyInput, "socks5://127.0.0.1:1080");
-    // Editing proxy (without changing PATH) must NOT trigger probeDesktopWorkers or clobber the running Gateway snapshot!
+    await user.type(proxyInput, "socks://127.0.0.1:1080");
     expect(probePayloads).toHaveLength(0);
-    await user.click(within(localCard).getByRole("button", { name: "保存并重启生效" }));
-    expect(await within(localCard).findByRole("alert")).toHaveTextContent(/不支持 socks:\/\//);
-    expect(savedConfigPayloads).toHaveLength(1);
-    expect(proxyInput).toHaveValue("socks5://127.0.0.1:1080");
+    await user.click(within(localCard).getByTestId("desktop-network-proxy-save-btn"));
+    expect(await within(localCard).findByTestId("desktop-network-proxy-save-error")).toHaveTextContent(/不支持 socks:\/\//);
+    expect(savedNetworkProxyPayloads).toHaveLength(0);
+    expect(proxyInput).toHaveValue("socks://127.0.0.1:1080");
 
-    // Pasting a new authenticated proxy URL splits cleanly and requires active-task confirmation before restarting.
+    // Pasting a new authenticated proxy URL splits cleanly and hot-applies via /desktop/v1/network-proxy WITHOUT restarting local node.
     fireEvent.paste(proxyInput, {
       clipboardData: {
         getData: () => "http://w00456:P@ss:99@proxyhk.huawei.com:8080",
@@ -360,6 +418,26 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     expect(proxyInput).toHaveValue("http://proxyhk.huawei.com:8080");
     expect(proxyUserInput).toHaveValue("w00456");
     expect(proxyPassInput).toHaveValue("P@ss:99");
+    await user.click(within(localCard).getByTestId("desktop-network-proxy-save-btn"));
+    await waitFor(() => expect(savedNetworkProxyPayloads).toHaveLength(1));
+    expect(savedNetworkProxyPayloads[0]).toMatchObject({
+      expected_revision: 1,
+      mode: "manual",
+      manual: {
+        url: "http://proxyhk.huawei.com:8080",
+        username: "w00456",
+        password: "P@ss:99",
+      },
+    });
+    expect(savedConfigPayloads).toHaveLength(1);
+    expect(proxyPassInput).toHaveValue("");
+
+    // Editing custom environment variables still triggers active-task restart confirmation on local-node/config (omitting proxy).
+    await user.click(within(localCard).getByRole("button", { name: /\+ 添加变量/ }));
+    const envNameInputs = within(localCard).getAllByLabelText("环境变量名");
+    const envValInputs = within(localCard).getAllByLabelText("环境变量值");
+    await user.type(envNameInputs[envNameInputs.length - 1]!, "CUSTOM_FLAG");
+    await user.type(envValInputs[envValInputs.length - 1]!, "1");
     await user.click(within(localCard).getByRole("button", { name: "保存并重启生效" }));
     expect(savedConfigPayloads).toHaveLength(1);
     await user.click(within(localCard).getByRole("button", { name: "确认立即保存并重启" }));
@@ -368,14 +446,8 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
       confirm_restart: true,
       worker_runtimes: ["dsh", "codex"],
       worker_runtime: "dsh",
-      proxy: {
-        enabled: true,
-        url: "http://proxyhk.huawei.com:8080",
-        username: "w00456",
-        password: "P@ss:99",
-      },
     });
-    expect(proxyPassInput).toHaveValue("");
+    expect(savedConfigPayloads[1]).not.toHaveProperty("proxy");
 
     const qc = createTestQueryClient();
     useAuthStore.setState({ user: TEST_AUTH_USER, accessToken: TEST_ACCESS_TOKEN, hydrated: true });

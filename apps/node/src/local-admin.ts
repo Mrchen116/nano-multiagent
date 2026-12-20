@@ -918,6 +918,9 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
     node_name: nodeName,
     version: rawState?.release?.version ?? stoppedManagedVersion ?? 'source',
     autostart: value.gateway?.autostart !== false,
+    ...(live && rawState?.desktop_proxy_generation
+      ? { desktop_proxy_generation: rawState.desktop_proxy_generation }
+      : {}),
   } satisfies DesktopLocalInspectResponse;
   const loginStatus = { ...status, scheduled_at_login: scheduledAtLogin };
   if (input.supervisionOnly) return loginStatus;
@@ -1125,16 +1128,29 @@ function classifyConfigValidationCode(message: string): string {
   return 'invalid_config';
 }
 
+const PROXY_MANAGED_KEY_SET = new Set<string>(DESKTOP_PROXY_MANAGED_KEYS);
+
+function isDesktopBrokerManaged(): boolean {
+  return (
+    process.env.CREWDEN_DESKTOP_MANAGED === '1' &&
+    Boolean(process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL?.trim())
+  );
+}
+
 function clearRemovedProcessEnvKeys(
   previousConfiguredEnv: Record<string, string> | undefined,
   nextConfiguredEnv: Record<string, string>,
 ): void {
-  for (const key of DESKTOP_PROXY_MANAGED_KEYS) {
-    if (!(key in nextConfiguredEnv)) {
-      delete process.env[key];
+  const preserveBrokerKeys = isDesktopBrokerManaged();
+  if (!preserveBrokerKeys) {
+    for (const key of DESKTOP_PROXY_MANAGED_KEYS) {
+      if (!(key in nextConfiguredEnv)) {
+        delete process.env[key];
+      }
     }
   }
   for (const key of Object.keys(previousConfiguredEnv ?? {})) {
+    if (preserveBrokerKeys && PROXY_MANAGED_KEY_SET.has(key)) continue;
     if (key !== 'NANO_OWNER_CONFIG_ROOT' && !(key in nextConfiguredEnv)) {
       delete process.env[key];
     }
@@ -1224,7 +1240,16 @@ export async function updateLocalNodeConfig(input: {
     : undefined;
   const beforeState = await gatewayState(config.path);
   const wasRunning = Boolean(beforeState && (await processBirth(beforeState.pid)) === beforeState.process_start);
-  const envChanged = !sameEnvironment(previousConfiguredEnv, mergedEnvironment);
+  const envChanged = isDesktopBrokerManaged() && input.update.proxy === undefined
+    ? !sameEnvironment(
+        Object.fromEntries(
+          Object.entries(previousConfiguredEnv ?? {}).filter(([k]) => !PROXY_MANAGED_KEY_SET.has(k)),
+        ),
+        Object.fromEntries(
+          Object.entries(mergedEnvironment).filter(([k]) => !PROXY_MANAGED_KEY_SET.has(k)),
+        ),
+      )
+    : !sameEnvironment(previousConfiguredEnv, mergedEnvironment);
 
   // Hot-apply worker_runtimes and/or tool_approval_model without restarting the running daemon when proxy/env did not change.
   if (wasRunning && !envChanged) {

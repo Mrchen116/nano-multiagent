@@ -21,9 +21,11 @@ import type { Message } from "../chat/chat-types";
 const openDesktopExternalMock = vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve());
 const reportDesktopAttentionMock = vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(() => Promise.resolve({}));
 
-vi.mock("../../desktop/desktop-api", () => ({
+vi.mock("../../desktop/desktop-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../desktop/desktop-api")>()),
   openDesktopExternal: (...args: unknown[]) => openDesktopExternalMock(...args),
   reportDesktopAttention: (...args: unknown[]) => reportDesktopAttentionMock(...args),
+  getDesktopContext: () => Promise.resolve({}),
 }));
 
 function makeDesktopBoot(platform: "darwin-arm64" | "win32-x64") {

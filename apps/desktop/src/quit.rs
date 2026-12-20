@@ -188,6 +188,7 @@ pub async fn finish(state: &HostSharedState, history: impl std::future::Future<O
         start,
     );
     let _ = std::fs::remove_file(paths.host_state_path());
+    state.network_proxy.shutdown_and_cleanup();
     if CHILDREN
         .lock()
         .unwrap()

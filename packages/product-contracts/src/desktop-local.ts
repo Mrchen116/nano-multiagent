@@ -127,31 +127,59 @@ function safeDecodeUserinfoComponent(raw: string): string {
   }
 }
 
+/** Options controlling which proxy URL schemes are accepted. */
+export interface DesktopProxyUrlOptions {
+  /** Allow `socks5://` in addition to `http://` and `https://` (defaults to true for Desktop unified proxy). */
+  allowSocks5?: boolean;
+}
+
 /**
- * Validate a credential-free HTTP(S) proxy origin (`scheme://host[:port]`) and strip any trailing slash.
+ * Validate a credential-free HTTP(S)/SOCKS5 proxy origin (`scheme://host[:port]`) and strip any trailing slash.
  *
  * Args:
- *   raw: Candidate HTTP(S) proxy origin without userinfo, path, query, or hash.
+ *   raw: Candidate proxy origin without userinfo, path, query, or hash.
+ *   options: Optional scheme allowance override.
  * Returns:
- *   Canonical origin string such as `http://proxy.corp:8080`.
+ *   Canonical origin string such as `http://proxy.corp:8080` or `socks5://127.0.0.1:1080`.
  */
-export function validateDesktopProxyOrigin(raw: string): string {
+export function validateDesktopProxyOrigin(raw: string, options: DesktopProxyUrlOptions = {}): string {
+  const allowSocks5 = options.allowSocks5 !== false;
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('Proxy URL is required when proxy is enabled');
   if (CONTROL_CHAR_RE.test(trimmed)) {
-    throw new Error('Proxy URL must be a valid http:// or https:// address');
+    throw new Error(
+      allowSocks5
+        ? 'Proxy URL must be a valid http://, https://, or socks5:// address'
+        : 'Proxy URL must be a valid http:// or https:// address',
+    );
   }
-  if (/^socks\d*:/i.test(trimmed)) {
-    throw new Error('Only http:// and https:// proxies are supported; socks:// is not supported');
+  const lower = trimmed.toLowerCase();
+  if (/^socks\d*a?h?:/i.test(lower)) {
+    if (!allowSocks5 || !lower.startsWith('socks5://')) {
+      throw new Error(
+        allowSocks5
+          ? 'Only http://, https://, and socks5:// proxies are supported; socks:// is not supported'
+          : 'Only http:// and https:// proxies are supported; socks:// is not supported',
+      );
+    }
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Proxy URL must be a valid http:// or https:// address');
+    throw new Error(
+      allowSocks5
+        ? 'Proxy URL must be a valid http://, https://, or socks5:// address'
+        : 'Proxy URL must be a valid http:// or https:// address',
+    );
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Only http:// and https:// proxies are supported; socks:// is not supported');
+  const allowedSchemes = allowSocks5 ? ['http:', 'https:', 'socks5:'] : ['http:', 'https:'];
+  if (!allowedSchemes.includes(parsed.protocol)) {
+    throw new Error(
+      allowSocks5
+        ? 'Only http://, https://, and socks5:// proxies are supported; socks:// is not supported'
+        : 'Only http:// and https:// proxies are supported; socks:// is not supported',
+    );
   }
   if (!parsed.hostname) {
     throw new Error('Proxy URL must include a hostname');
@@ -159,35 +187,56 @@ export function validateDesktopProxyOrigin(raw: string): string {
   if (parsed.username || parsed.password) {
     throw new Error('Proxy URL must not embed credentials when validated as an origin');
   }
-  if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
+  const cleanPath = parsed.pathname === '' || parsed.pathname === '/';
+  if (!cleanPath || parsed.search || parsed.hash) {
     throw new Error('Proxy URL must only include scheme, host, and optional port');
   }
   return `${parsed.protocol}//${parsed.host}`;
 }
 
 /**
- * Split a clean or authenticated HTTP(S) proxy URL into a canonical origin and decoded optional credentials.
+ * Split a clean or authenticated HTTP(S)/SOCKS5 proxy URL into a canonical origin and decoded optional credentials.
  *
  * Supports unencoded special characters (`@`, `:`, `#`, `?`, `/`, `\`) inside passwords as well as
  * already percent-encoded userinfo (decoded once to avoid double-encoding on save).
  *
  * Args:
- *   raw: User-supplied HTTP(S) proxy URL string.
+ *   raw: User-supplied proxy URL string.
+ *   options: Optional scheme allowance override.
  * Returns:
  *   Canonical origin and extracted credentials when userinfo is present.
  */
-export function splitDesktopProxyUrl(raw: string): SplitDesktopProxyUrlResult {
+export function splitDesktopProxyUrl(
+  raw: string,
+  options: DesktopProxyUrlOptions = {},
+): SplitDesktopProxyUrlResult {
+  const allowSocks5 = options.allowSocks5 !== false;
   const trimmed = raw.trim();
   if (!trimmed) throw new Error('Proxy URL is required when proxy is enabled');
   if (CONTROL_CHAR_RE.test(trimmed)) {
-    throw new Error('Proxy URL must be a valid http:// or https:// address');
+    throw new Error(
+      allowSocks5
+        ? 'Proxy URL must be a valid http://, https://, or socks5:// address'
+        : 'Proxy URL must be a valid http:// or https:// address',
+    );
   }
-  if (/^socks\d*:/i.test(trimmed)) {
-    throw new Error('Only http:// and https:// proxies are supported; socks:// is not supported');
+  const lower = trimmed.toLowerCase();
+  if (/^socks\d*a?h?:/i.test(lower) && (!allowSocks5 || !lower.startsWith('socks5://'))) {
+    throw new Error(
+      allowSocks5
+        ? 'Only http://, https://, and socks5:// proxies are supported; socks:// is not supported'
+        : 'Only http:// and https:// proxies are supported; socks:// is not supported',
+    );
   }
-  const schemeMatch = /^(https?):\/\/(.*)$/i.exec(trimmed);
+  const schemeMatch = allowSocks5
+    ? /^(https?|socks5):\/\/(.*)$/i.exec(trimmed)
+    : /^(https?):\/\/(.*)$/i.exec(trimmed);
   if (!schemeMatch) {
-    throw new Error('Proxy URL must be a valid http:// or https:// address');
+    throw new Error(
+      allowSocks5
+        ? 'Proxy URL must be a valid http://, https://, or socks5:// address'
+        : 'Proxy URL must be a valid http:// or https:// address',
+    );
   }
   const scheme = schemeMatch[1].toLowerCase();
   const rest = schemeMatch[2];
@@ -198,7 +247,8 @@ export function splitDesktopProxyUrl(raw: string): SplitDesktopProxyUrlResult {
   // Reject path/query/hash containing `@` (e.g. `http://proxy.corp/foo@bar`) before splitting on the last `@`.
   try {
     const std = new URL(trimmed);
-    if (!std.username && !std.password && (std.pathname !== '/' || std.search || std.hash)) {
+    const hasPath = std.pathname !== '' && std.pathname !== '/';
+    if (!std.username && !std.password && (hasPath || std.search || std.hash)) {
       throw new Error('Proxy URL must only include scheme, host, and optional port');
     }
   } catch (error) {
@@ -210,7 +260,7 @@ export function splitDesktopProxyUrl(raw: string): SplitDesktopProxyUrlResult {
   const lastAt = rest.lastIndexOf('@');
   if (lastAt === -1) {
     return {
-      origin: validateDesktopProxyOrigin(`${scheme}://${rest}`),
+      origin: validateDesktopProxyOrigin(`${scheme}://${rest}`, options),
       hasCredentials: false,
     };
   }
@@ -231,7 +281,7 @@ export function splitDesktopProxyUrl(raw: string): SplitDesktopProxyUrlResult {
     throw new Error('Proxy URL must only include scheme, host, and optional port');
   }
 
-  const origin = validateDesktopProxyOrigin(`${scheme}://${hostPart}`);
+  const origin = validateDesktopProxyOrigin(`${scheme}://${hostPart}`, options);
   return {
     origin,
     hasCredentials: true,
@@ -241,24 +291,26 @@ export function splitDesktopProxyUrl(raw: string): SplitDesktopProxyUrlResult {
 }
 
 /**
- * Format an HTTP(S) proxy origin and optional credentials into a standard RFC 3986 proxy URL.
+ * Format an HTTP(S)/SOCKS5 proxy origin and optional credentials into a standard RFC 3986 proxy URL.
  *
  * Uses `encodeURIComponent` directly instead of WHATWG `URL.password =` so literal `%20`/`%25`
  * sequences and symbols round-trip losslessly through `EnvHttpProxyAgent` and `ProxyAgent`.
  *
  * Args:
- *   origin: Clean HTTP(S) proxy origin (`http://host:port`).
+ *   origin: Clean proxy origin (`http://host:port` or `socks5://host:port`).
  *   username: Optional raw proxy username.
  *   password: Optional raw proxy password (never trimmed).
+ *   options: Optional scheme allowance override.
  * Returns:
- *   Canonical encoded HTTP(S) proxy URL string.
+ *   Canonical encoded proxy URL string.
  */
 export function formatDesktopProxyUrl(
   origin: string,
   username?: string,
   password?: string,
+  options: DesktopProxyUrlOptions = {},
 ): string {
-  const cleanOrigin = validateDesktopProxyOrigin(origin);
+  const cleanOrigin = validateDesktopProxyOrigin(origin, options);
   const user = username ?? '';
   const pass = password ?? '';
   if (CONTROL_CHAR_RE.test(user) || CONTROL_CHAR_RE.test(pass)) {
@@ -277,16 +329,17 @@ export function formatDesktopProxyUrl(
 /** Alias of `formatDesktopProxyUrl` for callers composing authenticated proxy URLs. */
 export const composeDesktopProxyUrl = formatDesktopProxyUrl;
 
-/** Validate an HTTP(S) proxy URL (clean or authenticated) and reject unsupported schemes such as socks://.
+/** Validate an HTTP(S)/SOCKS5 proxy URL (clean or authenticated) and reject unsupported schemes such as socks://.
  *
  * Args:
  *   raw: User-supplied proxy URL string.
+ *   options: Optional scheme allowance override.
  * Returns:
- *   Canonical HTTP(S) URL string with RFC 3986 encoded credentials when present.
+ *   Canonical URL string with RFC 3986 encoded credentials when present.
  */
-export function validateDesktopProxyUrl(raw: string): string {
-  const parsed = splitDesktopProxyUrl(raw);
-  return formatDesktopProxyUrl(parsed.origin, parsed.username, parsed.password);
+export function validateDesktopProxyUrl(raw: string, options: DesktopProxyUrlOptions = {}): string {
+  const parsed = splitDesktopProxyUrl(raw, options);
+  return formatDesktopProxyUrl(parsed.origin, parsed.username, parsed.password, options);
 }
 
 function readRawProxyEnvValue(environment?: Record<string, string>): string {
@@ -390,7 +443,7 @@ function extractRawExistingProxy(existing?: Record<string, string>): {
  */
 export function mergeDesktopEnvironment(
   existing: Record<string, string> | undefined,
-  proxy: DesktopProxyConfigInput,
+  proxy: DesktopProxyConfigInput | undefined,
   userEnvironment: readonly { key: string; value: string }[],
 ): Record<string, string> {
   const next: Record<string, string> = {};
@@ -416,8 +469,20 @@ export function mergeDesktopEnvironment(
     seen.add(key);
     next[key] = row.value;
   }
+  // When Desktop delegates proxy to the host broker and omits `proxy`, preserve any legacy
+  // proxy keys on disk untouched so rollback stays intact and unrelated edits never restart.
+  if (proxy === undefined) {
+    if (existing) {
+      for (const key of DESKTOP_PROXY_MANAGED_KEYS) {
+        if (typeof existing[key] === 'string') {
+          next[key] = existing[key];
+        }
+      }
+    }
+    return next;
+  }
   if (proxy.enabled) {
-    const parsedUrl = splitDesktopProxyUrl(proxy.url);
+    const parsedUrl = splitDesktopProxyUrl(proxy.url, { allowSocks5: false });
     const hasSeparateCredentialIntent =
       Boolean(proxy.username?.trim()) ||
       Boolean(proxy.password) ||
@@ -457,7 +522,7 @@ export function mergeDesktopEnvironment(
       }
     }
 
-    const normalizedUrl = formatDesktopProxyUrl(parsedUrl.origin, finalUsername, finalPassword);
+    const normalizedUrl = formatDesktopProxyUrl(parsedUrl.origin, finalUsername, finalPassword, { allowSocks5: false });
     const noProxy = proxy.no_proxy.trim();
     if (noProxy.includes('\0')) throw new Error('Invalid NO_PROXY value');
     next.NODE_USE_ENV_PROXY = '1';

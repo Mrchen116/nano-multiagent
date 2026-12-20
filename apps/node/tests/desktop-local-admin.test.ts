@@ -849,3 +849,93 @@ process.exit(1);
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+it('Desktop broker overrides legacy config.yaml proxy keys, exposes desktop_proxy_generation, and preserves broker env on non-proxy edits', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nano-desktop-broker-'));
+  const savedEnv = { ...process.env };
+  const brokerUrl = 'http://crewden:deadbeef01234567@127.0.0.1:54321';
+  try {
+    process.env.CREWDEN_DESKTOP_MANAGED = '1';
+    process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL = brokerUrl;
+    process.env.CREWDEN_DESKTOP_PROXY_GENERATION = 'boot-gen-42';
+
+    const { applyGatewayEnvironment } = await import('../src/lifecycle.js');
+    applyGatewayEnvironment({
+      node: { node_id: 'n1', node_name: 'N1', user_id: 'owner-1' },
+      im_service: { url: 'https://im.example.com', token: 'tok' },
+      agents: [],
+      gateway: {
+        environment: {
+          NODE_USE_ENV_PROXY: '1',
+          HTTP_PROXY: 'http://legacy:secret@proxy.old:8080',
+          HTTPS_PROXY: 'http://legacy:secret@proxy.old:8080',
+          ALL_PROXY: 'http://legacy:secret@proxy.old:8080',
+          NO_PROXY: 'old.internal',
+          CUSTOM_FLAG: 'keep-me',
+        },
+      },
+      llm: { default_model: '', providers: [] },
+    });
+
+    expect(process.env.HTTP_PROXY).toBe(brokerUrl);
+    expect(process.env.HTTPS_PROXY).toBe(brokerUrl);
+    expect(process.env.ALL_PROXY).toBe(brokerUrl);
+    expect(process.env.NO_PROXY).toBe('localhost,127.0.0.1,::1,[::1]');
+    expect(process.env.NODE_USE_ENV_PROXY).toBe('1');
+    expect(process.env.CUSTOM_FLAG).toBe('keep-me');
+
+    // Verify inspect surfaces desktop_proxy_generation from live .gateway-state.json.
+    const configPath = join(root, 'config.yaml');
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'n1', node_name: 'N1', user_id: 'owner-1' },
+        im_service: { url: 'https://im.example.com', token: 'tok' },
+        agents: [],
+        gateway: {
+          autostart: false,
+          worker_runtime: 'dsh',
+          worker_runtimes: ['dsh'],
+          environment: {
+            NODE_USE_ENV_PROXY: '1',
+            HTTPS_PROXY: 'http://legacy:secret@proxy.old:8080',
+            CUSTOM_FLAG: 'keep-me',
+          },
+        },
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    await writeFile(join(root, '.desktop-active.json'), JSON.stringify({ managed_by: 'crewden-desktop', version: '2.11.0' }));
+    const birth = await processBirth(process.pid);
+    await writeFile(
+      join(root, '.gateway-state.json'),
+      JSON.stringify({
+        pid: process.pid,
+        config_path: configPath,
+        process_start: birth,
+        ready: true,
+        connected: true,
+        desktop_managed: true,
+        desktop_proxy_generation: 'boot-gen-42',
+      }),
+    );
+
+    const inspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      supervisionOnly: true,
+    });
+    expect(inspected.ownership).toBe('managed_online');
+    expect(inspected.desktop_proxy_generation).toBe('boot-gen-42');
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in savedEnv)) delete process.env[key];
+    }
+    for (const [key, val] of Object.entries(savedEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+});

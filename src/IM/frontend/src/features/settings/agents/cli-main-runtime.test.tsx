@@ -262,42 +262,62 @@ describe("cli main runtime frontend UX", () => {
     expect(setupSpy.mock.calls.some(([,input]) => input.action === "refresh_cli")).toBe(false);
   });
 
-  it("waits for the same computer, refreshes CLI once after proxy save and retries without leaving setup", async () => {
+  it("immediately refreshes CLI after unified Desktop proxy hot-apply without waiting for reconnect", async () => {
     setDesktopBootContextForTest({platform:"win32-x64",imOrigin:"https://im.test",contextEpoch:1,workspaceMode:"solo"});
     const local = {
       ownership:"managed_online" as const, node_id:"n1", node_name:"MacBook", owner_id:"o1", desktop_managed:true,
       running:true, environment:[], worker_runtimes:["dsh" as const], tool_approval_model:null,
       proxy:{enabled:false, url:"", no_proxy:"localhost"},
     };
+    const proxySnap = {
+      revision: 1,
+      mode: "system" as const,
+      manual: { url: "", no_proxy: "localhost,127.0.0.1,::1", has_password: false },
+      system_observed: {
+        enabled: false, http_url: null, https_url: null, socks_url: null,
+        bypass_list: "", pac_detected: false, active_origin: null, has_saved_password: false,
+      },
+      effective: { route: "direct" as const, display_url: null, protocol: null },
+      auth_required: null,
+    };
     vi.spyOn(desktop,"inspectDesktopLocalNode").mockResolvedValue(local);
-    const save = vi.spyOn(desktop,"saveDesktopLocalNodeConfig").mockResolvedValue({...local,restarted:true});
+    vi.spyOn(desktop,"getDesktopNetworkProxy").mockResolvedValue(proxySnap);
+    const updateProxy = vi.spyOn(desktop,"updateDesktopNetworkProxy").mockResolvedValue({
+      ...proxySnap,
+      revision: 2,
+      mode: "manual",
+      manual: { url: "http://localhost:7890", no_proxy: "localhost,127.0.0.1,::1", has_password: false },
+      effective: { route: "manual_proxy", display_url: "http://localhost:7890", protocol: "http" },
+    });
     const pending: WorkerRuntimeCatalogItem = {...READY_CODEX,auth_status:"unknown",ready_for_main:false,unready_reason:"auth_probe_failed",model_probe_status:"unavailable"};
     const {setupSpy, createPaSpy} = renderSetup([pending, UNAUTH_CLAUDE]);
     const status = {revision:"r1",services:[],models:[],catalog:[],default_model:"",workspace_base:"/tmp",main_runtimes:[pending,UNAUTH_CLAUDE]};
-    let attempts = 0, connected = false;
+    let attempts = 0;
     setupSpy.mockImplementation(async (id,input) => {
       if (input.action === "refresh_cli") {
         expect(id).toBe("n1");
         if (++attempts === 1) return {...status,error:{code:"network_unreachable",message:"offline"}};
         status.main_runtimes = [READY_CODEX,UNAUTH_CLAUDE];
-      } else if (save.mock.calls.length && !connected) throw new Error("reconnecting");
-      if (connected) return {...status,main_runtimes:[READY_CODEX,UNAUTH_CLAUDE]};
+      }
       return {...status};
     });
     await screen.findByTestId("onboarding-cli-panel");
     expect(await screen.findByText("检测未通过")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    fireEvent.click(await screen.findByTestId("desktop-proxy-mode-manual"));
     const input = await screen.findByLabelText("代理地址");
     fireEvent.change(input,{target:{value:"http://localhost:7890"}});
     fireEvent.click(screen.getByRole("button",{name:"保存并返回"}));
-    await screen.findByText(/正在重新连接/);
-    expect(attempts).toBe(0);
-    connected = true;
-    fireEvent.click(screen.getByRole("button",{name:"重新检查连接"}));
+    await waitFor(() => expect(updateProxy).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "manual",
+      manual: expect.objectContaining({ url: "http://localhost:7890" }),
+    })));
+    // Immediately triggers refresh_cli without any reconnect wait!
     await screen.findByText(/无法连接到 CLI 服务/);
-    // A regular status poll may have supplied a ready snapshot before refresh_cli failed.
+    expect(attempts).toBe(1);
     expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
     fireEvent.click(screen.getByRole("button", {name:"配置网络代理"}));
+    fireEvent.click(await screen.findByTestId("desktop-proxy-mode-manual"));
     fireEvent.keyDown(await screen.findByLabelText("代理地址"), {key:"Escape"});
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByRole("button", {name:"继续"})).toBeDisabled();
