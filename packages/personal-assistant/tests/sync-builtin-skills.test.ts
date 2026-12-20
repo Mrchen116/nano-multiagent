@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import {
   COMPUTER_USE_BUILTIN_SKILLS,
+  removeSkillDirectoryWithRetry,
   renameSkillDirectoryWithRetry,
   ROOT_ONLY_BUILTIN_SKILLS,
   SINGLE_THREAD_ONLY_BUILTIN_SKILLS,
@@ -88,13 +89,33 @@ it('syncs builtin skills into isolated root, shared, computer, single-thread, an
     expect(meituanRef).toContain('git clone https://github.com/meituan/MT-Paotui-For-Client.git "<sharedToolsDir>/MT-Paotui-For-Client"');
     expect(meituanRef).toContain('passport-auth/scripts/install.sh');
     expect(meituanRef).toContain('pt-passport');
+    expect(meituanRef).toContain('paotui.js');
+    expect(meituanRef).toContain('$LASTEXITCODE');
 
-    // Plant a stale directory in shared/ and verify refresh prunes it cleanly.
+    expect(douyinRef).toContain('douyin-open-cli.exe');
+    expect(larkRef).toContain('Get-Command lark-cli');
+    expect(fliggyRef).toContain('Get-Command flyai');
+
+    const ctripRef = await readFile(join(refsDir, 'ctrip.md'), 'utf8');
+    expect(ctripRef).toContain('<nano-ecosystemScriptPath>');
+    expect(ctripRef).toContain('args_prefix');
+
+    const eventSourceSkill = await readFile(join(dest, 'root', 'nano-event-source-development', 'SKILL.md'), 'utf8');
+    expect(eventSourceSkill).toContain('WindowsApps');
+    expect(eventSourceSkill).toContain('9009');
+
+    // Plant a stale directory AND leaked .builtin-staging-* directories across partitions and verify refresh prunes all cleanly.
     await mkdir(join(dest, 'shared', 'obsolete-builtin'), { recursive: true });
     await writeFile(join(dest, 'shared', 'obsolete-builtin', 'SKILL.md'), 'stale');
+    await mkdir(join(dest, 'shared', '.builtin-staging-crashed123'), { recursive: true });
+    await writeFile(join(dest, 'shared', '.builtin-staging-crashed123', 'orphan.txt'), 'orphan');
+    await mkdir(join(dest, 'root', '.builtin-staging-crashed456'), { recursive: true });
+    await writeFile(join(dest, 'root', '.builtin-staging-crashed456', 'orphan.txt'), 'orphan');
 
     await Promise.all([syncBuiltinSkills(dest), syncBuiltinSkills(dest)]);
     expect(await exists(join(dest, 'shared', 'obsolete-builtin'))).toBe(false);
+    expect(await exists(join(dest, 'shared', '.builtin-staging-crashed123'))).toBe(false);
+    expect(await exists(join(dest, 'root', '.builtin-staging-crashed456'))).toBe(false);
     expect(await readdir(join(dest, 'root'))).toHaveLength(ROOT_ONLY_BUILTIN_SKILLS.size);
     expect(await readdir(join(dest, 'computer'))).toHaveLength(COMPUTER_USE_BUILTIN_SKILLS.size);
     expect(await readdir(join(dest, 'single-thread'))).toHaveLength(SINGLE_THREAD_ONLY_BUILTIN_SKILLS.size);
@@ -128,4 +149,31 @@ it('retries transient Windows EPERM/EBUSY/ENOTEMPTY directory rename errors up t
       },
     }),
   ).rejects.toMatchObject({ code: 'EPERM' });
+});
+
+it('retries transient Windows EBUSY/EPERM/EACCES/ENOTEMPTY directory rm errors up to 8 times', async () => {
+  const codes = ['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'];
+  let attempts = 0;
+  await removeSkillDirectoryWithRetry('C:\\Users\\alice\\.nanoassistant\\builtin-skills\\root\\.builtin-staging-abc', {
+    platform: 'win32',
+    baseDelayMs: 1,
+    rmFn: async (_path, opts) => {
+      expect(opts).toEqual({ recursive: true, force: true });
+      const code = codes[attempts++];
+      if (code) {
+        throw Object.assign(new Error(`transient ${code}`), { code });
+      }
+    },
+  });
+  expect(attempts).toBe(5);
+
+  await expect(
+    removeSkillDirectoryWithRetry('/tmp/staging', {
+      platform: 'darwin',
+      baseDelayMs: 1,
+      rmFn: async () => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      },
+    }),
+  ).rejects.toMatchObject({ code: 'EBUSY' });
 });
