@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ListPlus, MessageSquarePlus, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -147,7 +147,8 @@ export function AttachmentAnnotationsPanel({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [editingDraftId, setEditingDraftId] = useState<string | null>(null);
   const [editingDraftText, setEditingDraftText] = useState("");
-  const [sendingQueue, setSendingQueue] = useState(false);
+  const mutationKey = ["annotation-send", conversationId, messageId, attachmentUrl] as const;
+  const sendingQueue = useIsMutating({ mutationKey }) > 0;
   const directAttempt = useRef<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const popoverRef = useRef<HTMLFormElement | null>(null);
@@ -353,19 +354,23 @@ export function AttachmentAnnotationsPanel({
     },
   });
 
-  async function submitQueued(items: readonly QueuedDraftAnnotation[]) {
-    if (sendingQueue || !items.length || submitBlockedByLoad || !canWrite) return;
-    setSendingQueue(true);
-    setSubmitError(null);
-    try {
-      await sendAnnotations(items);
+  const queueMutation = useMutation({
+    mutationKey,
+    mutationFn: sendAnnotations,
+    onSuccess: (_, items) => {
       for (const item of items) onRemoveQueuedDraft?.(item.id);
-    } catch (err) {
+    },
+    onError: (err) => {
       setSubmitError(err instanceof Error ? err.message : zh ? "发送批注失败，请重试" : "Failed to post annotation.");
-    } finally {
-      setSendingQueue(false);
-      invalidateAfterPost();
-    }
+    },
+    onSettled: invalidateAfterPost,
+  });
+
+  function submitQueued(items: readonly QueuedDraftAnnotation[]) {
+    // React Query publishes the busy state asynchronously. Guard the click itself too.
+    if (queryClient.isMutating({ mutationKey }) || !items.length || submitBlockedByLoad || !canWrite) return;
+    setSubmitError(null);
+    queueMutation.mutate(items);
   }
 
   function handleSubmitNow(event?: React.FormEvent) {
@@ -404,7 +409,6 @@ export function AttachmentAnnotationsPanel({
   function renderDraftRow(item: QueuedDraftAnnotation, compact = false) {
     const quote = anchorQuoteText(item.anchor);
     const isEditing = editingDraftId === item.id;
-    const isBusy = sendingQueue;
 
     return (
       <div
@@ -436,7 +440,7 @@ export function AttachmentAnnotationsPanel({
                 data-testid={`artifact-draft-edit-${item.id}`}
                 aria-label={zh ? "编辑待发批注" : "Edit pending annotation"}
                 title={zh ? "编辑" : "Edit"}
-                disabled={isBusy}
+                disabled={sendingQueue}
                 onClick={() => startEditDraft(item)}
               >
                 <Pencil size={12} strokeWidth={2} aria-hidden="true" />
@@ -449,8 +453,8 @@ export function AttachmentAnnotationsPanel({
                 data-testid={`artifact-draft-send-${item.id}`}
                 aria-label={zh ? "立即发送此条批注" : "Post this annotation now"}
                 title={zh ? "单条发送" : "Post now"}
-                disabled={isBusy || submitBlockedByLoad}
-                onClick={() => void submitQueued([item])}
+                disabled={sendingQueue || submitBlockedByLoad}
+                onClick={() => submitQueued([item])}
               >
                 <Send size={12} strokeWidth={2} aria-hidden="true" />
               </button>
@@ -462,7 +466,7 @@ export function AttachmentAnnotationsPanel({
                 data-testid={`artifact-draft-delete-${item.id}`}
                 aria-label={zh ? "移除待发批注" : "Remove pending annotation"}
                 title={zh ? "删除" : "Delete"}
-                disabled={isBusy}
+                disabled={sendingQueue}
                 onClick={() => {
                   if (editingDraftId === item.id) setEditingDraftId(null);
                   onRemoveQueuedDraft(item.id);
@@ -775,7 +779,7 @@ export function AttachmentAnnotationsPanel({
                       type="button"
                       className="artifact-annotations-secondary"
                       disabled={sendingQueue}
-                      onClick={onClearQueuedDrafts}
+                      onClick={() => { setEditingDraftId(null); onClearQueuedDrafts(); }}
                     >
                       {zh ? "清空" : "Clear"}
                     </button>
@@ -785,7 +789,7 @@ export function AttachmentAnnotationsPanel({
                     className="artifact-annotations-submit"
                     data-testid="artifact-annotations-submit-all"
                     disabled={sendingQueue || submitBlockedByLoad || editingDraftId !== null}
-                    onClick={() => void submitQueued(queuedDrafts)}
+                    onClick={() => submitQueued(queuedDrafts)}
                   >
                     <Send size={12} strokeWidth={2} aria-hidden="true" />
                     <span>

@@ -234,19 +234,29 @@ describe("attachment annotations persistent drafts, highlights, inspector & imag
       .mockRejectedValue(new Error("timeout"));
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const drafts = ["first", "second", "third"].map((content, i) => ({
-      id: String(i), content, anchor: { kind: "lines" as const, start: i+1, end: i+1 },
+      id: String(i), content, anchor: { kind: "lines" as const, start: i + 1, end: i + 1 },
     }));
     const panel = (items: typeof drafts) => (
       <QueryClientProvider client={qc}>
         <AttachmentAnnotationsPanel conversationId="chat" messageId="root" attachmentUrl="/file"
           threadRootMessageId="root" canWrite zh expanded draftAnchor={null} queuedDrafts={items}
+          onUpdateQueuedDraft={vi.fn()} onClearQueuedDrafts={vi.fn()}
           onClearDraftAnchor={vi.fn()} onJumpToAnchor={vi.fn()} />
       </QueryClientProvider>
     );
     const view = render(panel(drafts));
-    const all = screen.getByTestId("artifact-annotations-submit-all");
+    fireEvent.click(screen.getByTestId("artifact-draft-edit-0"));
+    fireEvent.click(screen.getByText("清空"));
+    view.rerender(panel([]));
+    view.rerender(panel(drafts));
+    let all = screen.getByTestId("artifact-annotations-submit-all");
+    expect(all).toBeEnabled();
     fireEvent.click(screen.getByTestId("artifact-draft-send-0"));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    expect(all).toBeDisabled();
+    view.rerender(<></>);
+    view.rerender(panel(drafts));
+    all = screen.getByTestId("artifact-annotations-submit-all");
     expect(all).toBeDisabled();
     fireEvent.click(all);
     resolveSingle(created);

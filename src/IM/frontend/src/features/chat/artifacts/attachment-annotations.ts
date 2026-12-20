@@ -1,3 +1,4 @@
+import { create } from "zustand";
 import type { AttachmentAnnotationAnchor, AttachmentAnnotationRef } from "@nano/product-contracts";
 
 import { desktopScopedKey } from "../../../desktop/desktop-context";
@@ -72,6 +73,10 @@ export interface QueuedDraftAnnotation {
   anchor: AttachmentAnnotationAnchor;
   content: string;
 }
+
+// An earlier preview can finish posting after Files has remounted the current one.
+// Keep the revision shared so the current preview rereads its own scoped drafts.
+export const useQueuedDraftsVersion = create<number>(() => 0);
 
 const DRAFT_STORAGE_PREFIX = "crewden:annotation-drafts:v2::";
 const LEGACY_DRAFT_STORAGE_KEY = "crewden:annotation-drafts:v1";
@@ -179,6 +184,7 @@ export function saveQueuedDrafts(
     all[storageKey] = [...drafts].slice(0, MAX_DRAFTS_PER_ATTACHMENT);
   }
   writeAllStoredDrafts(bucketKey, all);
+  useQueuedDraftsVersion.setState(version => version + 1);
 }
 
 /** Remove all queued annotation drafts for a revoked conversation belonging to `userId`. */
