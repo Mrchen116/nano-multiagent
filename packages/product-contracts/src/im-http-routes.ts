@@ -1,8 +1,8 @@
 export type ImHttpMethod = 'GET' | 'HEAD' | 'OPTIONS' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type ImHttpRequestBody = 'none' | 'json' | 'binary';
 
-/** Fastify's default maximum length for a decoded named parameter, measured in UTF-16 code units. */
-export const imHttpMaxParamLength = 100;
+/** Shared maximum length for a decoded named route parameter, measured in UTF-16 code units. */
+export const imHttpMaxParamLength = 512;
 
 export type ImHttpRequestBodies<Method extends ImHttpMethod> = {
   readonly [M in Method]: M extends 'GET' | 'HEAD' | 'OPTIONS' ? 'none' : ImHttpRequestBody;
