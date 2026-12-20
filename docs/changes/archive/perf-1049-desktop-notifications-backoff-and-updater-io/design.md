@@ -8,19 +8,19 @@
 
 ### 涉及范围
 
-- [`apps/desktop/src/notifications.rs`](../../../apps/desktop/src/notifications.rs)：承载桌面常驻 `/im/ws/user` 实时通知与未读角标守护任务（`spawn_notification_daemon`、`run_single_session_stream`、`StreamRetry`），以及 macOS / Windows 原生系统通知投递（`windows_notify::xml_escape`、`send_native_toast`）。
-- [`apps/desktop/src/updater.rs`](../../../apps/desktop/src/updater.rs)：承载桌面热更新归档与外层宿主安装包的版本检查（`check_for_updates`）、流式下载与完整性校验（`download_verified_file`）及热更新归档解包提升（`unpack_staged_hot_bundle_blocking`）。
-- [`apps/desktop/src/updater/installer_download.rs`](../../../apps/desktop/src/updater/installer_download.rs)：承载外层平台安装包（`.exe` / `.dmg`）支持 HTTP `Range` 断点续传、HTML 错误页识别、有界重试与整包 SHA-256 校验的下载器。
+- [`apps/desktop/src/notifications.rs`](../../../../apps/desktop/src/notifications.rs)：承载桌面常驻 `/im/ws/user` 实时通知与未读角标守护任务（`spawn_notification_daemon`、`run_single_session_stream`、`StreamRetry`），以及 macOS / Windows 原生系统通知投递（`windows_notify::xml_escape`、`send_native_toast`）。
+- [`apps/desktop/src/updater.rs`](../../../../apps/desktop/src/updater.rs)：承载桌面热更新归档与外层宿主安装包的版本检查（`check_for_updates`）、流式下载与完整性校验（`download_verified_file`）及热更新归档解包提升（`unpack_staged_hot_bundle_blocking`）。
+- [`apps/desktop/src/updater/installer_download.rs`](../../../../apps/desktop/src/updater/installer_download.rs)：承载外层平台安装包（`.exe` / `.dmg`）支持 HTTP `Range` 断点续传、HTML 错误页识别、有界重试与整包 SHA-256 校验的下载器。
 
 ### 既有约束
 
-- **架构与文件边界**：遵循 [`SPEC.md`](../../../SPEC.md) 与 [`docs/specs/im/desktop-client.md`](../../specs/im/desktop-client.md)，桌面宿主仅管理本地 WebView、托盘、通知、更新与节点子进程桥接，不引入任何新 crate 或修改 `apps/desktop/Cargo.toml`，仅改动上述 3 个 Rust 源文件。
+- **架构与文件边界**：遵循 [`SPEC.md`](../../../../SPEC.md) 与 [`docs/specs/im/desktop-client.md`](../../../specs/im/desktop-client.md)，桌面宿主仅管理本地 WebView、托盘、通知、更新与节点子进程桥接，不引入任何新 crate 或修改 `apps/desktop/Cargo.toml`，仅改动上述 3 个 Rust 源文件。
 - **限流窗口同步不变量**：`notifications.rs:1446-1450` 在 `/im/v1/auth/ws-ticket` 返回 `429`（`ticket_after` 生效）期间故意继续执行 HTTP `/im/v1/sync` 以维持未读角标最新；优化不得跳过限流期的 HTTP 快照同步，只能消除冗余 `/im/v1/auth/me` 调用并拉长限流期轮询间隔。
 - **取消后断点续传句柄安全**：`updater/installer_download/tests.rs:148-182` 要求在 `on_progress` 回调内同步触发 `cancel_rx` 并待 `download(...).await` 返回 `Err((_, "cancelled"))` 后，调用方立即读取 `.part` 文件即可获得已报告进度的精确字节，且随后立即重试打开同一 `.part` 不会在 Windows 上遭遇残留文件句柄共享冲突。
 
 ### 可复用能力
 
-- **复用 [`apps/desktop/src/file_io.rs`](../../../apps/desktop/src/file_io.rs) `rename_with_retry`**：已针对 Windows `ERROR_ACCESS_DENIED (5)`、`ERROR_SHARING_VIOLATION (32)`、`ERROR_LOCK_VIOLATION (33)` 实现 `[25, 50, 100, 200, 400, 800] ms` 有界退避重命名（已在 `installer_download.rs:227`、`config.rs:1231` 等处使用），直接在 `updater.rs:718, 765` 接入。
+- **复用 [`apps/desktop/src/file_io.rs`](../../../../apps/desktop/src/file_io.rs) `rename_with_retry`**：已针对 Windows `ERROR_ACCESS_DENIED (5)`、`ERROR_SHARING_VIOLATION (32)`、`ERROR_LOCK_VIOLATION (33)` 实现 `[25, 50, 100, 200, 400, 800] ms` 有界退避重命名（已在 `installer_download.rs:227`、`config.rs:1231` 等处使用），直接在 `updater.rs:718, 765` 接入。
 - **复用已引入依赖 `rand = "0.8"` 与 `tokio::task::spawn_blocking`**：`apps/desktop/Cargo.toml` 已包含 `rand`、`bytes`、`sha2` 与 `tokio` `full` 特性，无需新增外部依赖即可实现退避抖动与单任务阻塞写盘通道。
 
 ### 相关历史
@@ -124,7 +124,7 @@ sequenceDiagram
 
 ## 契约层增量 (delta-spec)
 
-- IM Desktop Client（[`docs/specs/im/desktop-client.md`](../../specs/im/desktop-client.md)）：`no spec delta`。现行契约第 58 行已要求“后台守护进程按退避策略抑制死循环刷屏”，第 98 行与第 113–114 行已要求后台静默下载与完整性校验不阻塞主窗口交互，第 122 行已要求 macOS 与 Windows 原生通知按统一资格送达，第 208 行已要求 Windows 原生安装包断点续传；本单使宿主实现严格兑现既有契约与性能目标，不改变外部消费者保证。
+- IM Desktop Client（[`docs/specs/im/desktop-client.md`](../../../specs/im/desktop-client.md)）：`no spec delta`。现行契约第 58 行已要求“后台守护进程按退避策略抑制死循环刷屏”，第 98 行与第 113–114 行已要求后台静默下载与完整性校验不阻塞主窗口交互，第 122 行已要求 macOS 与 Windows 原生通知按统一资格送达，第 208 行已要求 Windows 原生安装包断点续传；本单使宿主实现严格兑现既有契约与性能目标，不改变外部消费者保证。
 
 ## 风险与回退
 
