@@ -33,9 +33,10 @@ const owners = {
   'host-bridge': [
     // Private telemetry worker pair; real worker lifecycle/consent/ingest covered by usage-http.test.ts.
     'apps/im-server/src/usage.ts', 'apps/im-server/src/usage-worker.ts',
-    'apps/desktop/src/host_server.rs', 'apps/desktop/src/tray.rs', 'apps/im-server/src/server.ts',
+    'apps/desktop/src/host_server.rs', 'apps/desktop/src/tray.rs', 'apps/desktop/src/sidebar_browser/macos.rs', 'apps/im-server/src/server.ts',
     'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
+    'src/IM/frontend/src/desktop/desktop-sidebar-stream.ts', 'src/IM/frontend/src/desktop/desktop-terminal-stream.ts',
     'src/IM/frontend/src/features/auth/auth-session.ts', 'src/IM/frontend/src/features/auth/page-bootstrap.ts',
     'src/IM/frontend/src/features/home/public-download-section.tsx',
     'src/IM/frontend/src/features/home/showcase-videos.tsx',
