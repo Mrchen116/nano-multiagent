@@ -1,7 +1,7 @@
 import type { DeviceBindingChallenge } from '@nano/product-contracts/im-device-http';
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, diffieHellman, hkdfSync, randomBytes, createCipheriv, createDecipheriv, type KeyObject } from 'node:crypto';
-import { readFile, mkdir, open, rename, chmod } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile, mkdir, open, rename, chmod, rm } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   CREDENTIAL_HANDOFF_ALGORITHM,
@@ -19,10 +19,46 @@ export type { CredentialHandoffAad, CredentialHandoffEnvelope, EventSourceAad };
 export interface ChannelAad { owner_id: string; node_id: string; agent_id: string; channel_id: string; provider: string; credential_revision: number }
 export interface CredentialEnvelope { version: number; algorithm: string; ephemeral_public_key: string; salt: string; nonce: string; ciphertext: string }
 
+export interface ChannelKeyLoadHooks {
+  platform?: NodeJS.Platform;
+  rename?: typeof rename;
+  chmod?: typeof chmod;
+}
+
 /** Wire-compatible node key; plaintext credentials never leave its local caller. */
 export class ChannelKey {
+  private static readonly loading = new Map<string, Promise<ChannelKey>>();
   private constructor(private readonly key: KeyObject) {}
-  static async load(path: string): Promise<ChannelKey> {
+
+  /**
+   * Load or atomically generate the local X25519 channel credential key.
+   *
+   * Concurrent calls for the same resolved file path share one in-flight promise
+   * so first-boot callers never generate conflicting keypairs.
+   *
+   * Args:
+   *   path: Target PEM file path on disk.
+   *   hooks: Optional filesystem/platform overrides for deterministic failure tests.
+   * Returns:
+   *   Loaded or newly generated `ChannelKey`.
+   */
+  static load(path: string, hooks?: ChannelKeyLoadHooks): Promise<ChannelKey> {
+    const resolved = resolve(path);
+    const inflight = ChannelKey.loading.get(resolved);
+    if (inflight) return inflight;
+    const task = ChannelKey.loadResolved(resolved, hooks).finally(() => {
+      if (ChannelKey.loading.get(resolved) === task) {
+        ChannelKey.loading.delete(resolved);
+      }
+    });
+    ChannelKey.loading.set(resolved, task);
+    return task;
+  }
+
+  private static async loadResolved(path: string, hooks?: ChannelKeyLoadHooks): Promise<ChannelKey> {
+    const platform = hooks?.platform ?? process.platform;
+    const renameFile = hooks?.rename ?? rename;
+    const chmodFile = hooks?.chmod ?? chmod;
     let pem: string;
     try { pem = await readFile(path, 'utf8'); }
     catch (error) {
@@ -31,28 +67,34 @@ export class ChannelKey {
       await mkdir(dirname(path), { recursive: true }); const temporary = `${path}.${randomBytes(8).toString('hex')}.tmp`;
       const file = await open(temporary, 'wx', 0o600);
       try {
-        await file.writeFile(pem);
         try {
-          await file.sync();
-        } catch (syncError) {
-          const code = (syncError as NodeJS.ErrnoException).code;
-          if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw syncError;
+          await file.writeFile(pem);
+          try {
+            await file.sync();
+          } catch (syncError) {
+            const code = (syncError as NodeJS.ErrnoException).code;
+            if (platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw syncError;
+          }
+        } finally { await file.close(); }
+        for (let attempt = 0; ; attempt++) {
+          try { await renameFile(temporary, path); break; }
+          catch (renameError) {
+            const code = (renameError as NodeJS.ErrnoException).code;
+            if (platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw renameError;
+            await delay(25 * 2 ** attempt);
+          }
         }
-      } finally { await file.close(); }
-      for (let attempt = 0; ; attempt++) {
-        try { await rename(temporary, path); break; }
-        catch (renameError) {
-          const code = (renameError as NodeJS.ErrnoException).code;
-          if (process.platform !== 'win32' || attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw renameError;
-          await delay(25 * 2 ** attempt);
-        }
+      } catch (writeOrRenameError) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw writeOrRenameError;
       }
-      if (process.platform !== 'win32') {
+      if (platform !== 'win32') {
         const directory = await open(dirname(path), 'r');
         try { await directory.sync(); } finally { await directory.close(); }
       }
     }
-    await chmod(path, 0o600); const key = createPrivateKey(pem);
+    if (platform !== 'win32') await chmodFile(path, 0o600);
+    const key = createPrivateKey(pem);
     if (key.asymmetricKeyType !== 'x25519') throw new Error('Channel credential key must be X25519');
     return new ChannelKey(key);
   }

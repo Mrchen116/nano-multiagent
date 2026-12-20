@@ -22,6 +22,7 @@ import {
   type ExternalProvider,
   type ExternalStoredMessage,
 } from './external-store.js';
+import { controlText } from './attention.js';
 import { NodeStore } from './store.js';
 
 type CompletedMessage = Extract<ChatStreamFact, { kind: 'message_completed' }>;
@@ -251,12 +252,12 @@ export class ExternalChannels {
     for (const part of rawMessage.parts) {
       if (part.type === 'image' && 'data' in part && Buffer.isBuffer(part.data)) {
         const url = `${eventId}:${part.key}`;
-        if (!this.state.image(url, agentId)) {
+        if (!this.state.imageMeta(url, agentId)) {
           this.state.saveImage(url, agentId, part.data, part.mediaType, 'fileName' in part ? part.fileName : undefined);
         }
       } else if (part.type === 'file' && 'data' in part && Buffer.isBuffer(part.data)) {
         const url = `${eventId}:${part.key}`;
-        if (!this.state.image(url, agentId)) {
+        if (!this.state.imageMeta(url, agentId)) {
           this.state.saveImage(url, agentId, part.data, part.mediaType, part.fileName);
         }
       }
@@ -271,6 +272,7 @@ export class ExternalChannels {
       time: rawMessage.time,
       ...('parentId' in rawMessage && rawMessage.parentId ? { parentId: rawMessage.parentId } : {}),
       ...('mentionIds' in rawMessage && rawMessage.mentionIds ? { mentionIds: rawMessage.mentionIds } : {}),
+      ...('botMentions' in rawMessage && rawMessage.botMentions?.length ? { botMentions: rawMessage.botMentions } : {}),
       ...('senderName' in rawMessage && rawMessage.senderName ? { senderName: rawMessage.senderName } : {}),
       ...('chatName' in rawMessage && rawMessage.chatName ? { chatName: rawMessage.chatName } : {}),
       ...('contextOnly' in rawMessage && rawMessage.contextOnly ? { contextOnly: rawMessage.contextOnly } : {}),
@@ -320,6 +322,9 @@ export class ExternalChannels {
     const instant = /^\d+$/.test(storedMessage.time) ? Number(storedMessage.time) : NaN;
     const time = Number.isSafeInteger(instant) && instant > 0 && instant <= 8.64e15 ? new Date(instant).toISOString() : null;
 
+    const soleBotMention = storedMessage.mentioned
+      && (!storedMessage.mentionIds?.length || storedMessage.mentionIds.every(memberId => memberId === connection.config.botOpenId));
+
     let input: RelayInput = {
       lifecycle_revision: revision,
       relay_task_id: eventId,
@@ -334,6 +339,8 @@ export class ExternalChannels {
         replied_to_owner: !!quoted && quoted === connection.config.ownerOpenId,
         addressed_to_owner: !!addressedToOwner,
         explicit_mentioned_agent_ids: storedMessage.mentioned ? [agentId] : [],
+        ...(storedMessage.botMentions?.length ? { bot_mentions: storedMessage.botMentions } : {}),
+        ...(soleBotMention ? { sole_bot_mention: true } : {}),
         ...(repliedToBot ? { reply_to_agent_id: agentId } : {}),
         provider_source_time: time,
         mentioned_owner: (storedMessage.mentionIds ?? []).includes(connection.config.ownerOpenId ?? ''),
@@ -367,8 +374,11 @@ export class ExternalChannels {
       input.metadata.agent_receipt = true;
     }
 
-    const trimmedControl = text.trim();
-    if (ownerDirect && (trimmedControl === '/stop' || trimmedControl === '/new')) {
+    const trimmedControl = controlText(input);
+    const authorizedGroupControl = !input.metadata.scope_skipped
+      && storedMessage.mentioned
+      && (!connection.config.ownerOpenId || storedMessage.senderId === connection.config.ownerOpenId);
+    if ((ownerDirect || authorizedGroupControl) && (trimmedControl === '/stop' || trimmedControl === '/new')) {
       this.state.closeApprovalsForChat(id);
     }
 
@@ -461,14 +471,14 @@ export class ExternalChannels {
     for (const part of row.message.parts) {
       if (part.type === 'image') {
         const url = `${id}:${part.key}`;
-        if (!this.state.image(url, chat.agentId)) {
+        if (!this.state.imageMeta(url, chat.agentId)) {
           const image = await connection.image(row.message.messageId, part.key);
           this.state.saveImage(url, chat.agentId, image.data, image.mediaType);
         }
       }
     }
     for (const attachment of row.input.message.attachments) {
-      attachment.content_type = this.state.image(attachment.url, chat.agentId)!.mediaType;
+      attachment.content_type = this.state.imageMeta(attachment.url, chat.agentId)!.mediaType;
     }
     this.options.store.lifecycle.assert(chat.agentId);
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
@@ -515,7 +525,7 @@ export class ExternalChannels {
     this.options.store.lifecycle.assert(input.agentId, input.lifecycleRevision);
     const url = `external:out:${input.operationId}:${input.index}`;
     const name = basename(input.path);
-    const existing = this.state.image(url, input.agentId);
+    const existing = this.state.imageMeta(url, input.agentId);
     if (existing) {
       return { url, content_type: existing.mediaType, file_name: existing.fileName ?? name };
     }
@@ -867,27 +877,49 @@ export class ExternalChannels {
   private async finish(output: ExternalOutput, payload: CompletedMessage, taskCards?: TaskCardRef[]): Promise<void> {
     const chat = this.state.chat(output.chatId)!;
     const provider = chatProvider(chat);
-    const enrichedPayload = this.extractInlineDataImages(output, chat.agentId, payload);
+    const shadowPayload = this.extractInlineDataImages(output, chat.agentId, payload);
+    // Feishu renders inline Markdown data:image/ directly inside a single post/card via renderFeishuImages(),
+    // preserving interleaved text-image order; WeChat lacks inline image posts and sends standalone attachments.
+    const keepInlineImagesForPlatform = provider === 'feishu' && !this.options.personalAgent?.(chat.agentId);
+    const platformPayload: CompletedMessage = keepInlineImagesForPlatform
+      ? { ...shadowPayload, final_content: payload.final_content, attachments: payload.attachments }
+      : shadowPayload;
     try {
-      if (output.reply && (String(enrichedPayload.final_content ?? '').trim() || enrichedPayload.attachments?.length || taskCards?.length)) {
-        await this.publish(output, String(enrichedPayload.final_content ?? ''), enrichedPayload, taskCards);
+      if (output.reply && (String(platformPayload.final_content ?? '').trim() || platformPayload.attachments?.length || taskCards?.length)) {
+        await this.publish(output, String(platformPayload.final_content ?? ''), platformPayload, taskCards);
       }
-      this.state.frame(output.id, enrichedPayload);
+      const recorded = this.state.frame(output.id, shadowPayload);
+      if (recorded.mirrored) {
+        this.pruneSettledOutboundImages(output.id, chat.agentId, shadowPayload.attachments);
+      }
       await this.stopTyping(chat);
     } catch (error) {
       await this.stopTyping(chat);
       if (error instanceof RelayDeliveryError && error.delivery === 'unknown') {
         const providerLabel = provider === 'wechat' ? '微信' : '飞书';
-        this.state.frame(output.id, {
-          ...enrichedPayload,
+        const recorded = this.state.frame(output.id, {
+          ...shadowPayload,
           delivery_status: 'failed',
           external_delivery_status: 'unknown',
-          final_content: `${enrichedPayload.final_content ?? ''}\n\n${providerLabel}发送结果未知，未自动重发。`,
+          final_content: `${shadowPayload.final_content ?? ''}\n\n${providerLabel}发送结果未知，未自动重发。`,
         });
+        if (recorded.mirrored) {
+          this.pruneSettledOutboundImages(output.id, chat.agentId, shadowPayload.attachments);
+        }
         if (output.reply) await this.removeReaction(output.reply);
         void this.flush().catch(this.options.onError);
       }
       throw error;
+    }
+  }
+  private pruneSettledOutboundImages(outputId: string, agentId: string, attachments?: readonly ChatAttachment[]): void {
+    if (!attachments?.length) return;
+    const latest = this.state.output(outputId);
+    if (latest?.reply && latest.state !== 'confirmed' && latest.state !== 'unknown') return;
+    for (const att of attachments) {
+      if (att.url?.startsWith('external:out:')) {
+        this.state.deleteOutboundStagingImage(att.url, agentId);
+      }
     }
   }
   private extractInlineDataImages(output: ExternalOutput, agentId: string, payload: CompletedMessage): CompletedMessage {
@@ -895,33 +927,40 @@ export class ExternalChannels {
     if (!rawText.includes('data:image/')) return payload;
     const existing = payload.attachments ?? [];
     const inlineAttachments: ChatAttachment[] = [];
-    const strippedSpans: [number, number][] = [];
-    const dataUriRe = /!\[[^\]\n]*\]\((data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+))\)/gi;
-    let match: RegExpExecArray | null;
-    while ((match = dataUriRe.exec(rawText)) !== null) {
-      if (existing.length + inlineAttachments.length >= 5) break;
-      const b64 = match[3]!.replace(/\s+/g, '');
-      const buf = Buffer.from(b64, 'base64');
-      if (buf.length === 0 || buf.length > 10 * 1024 * 1024) continue;
-      const detected = inspectRasterImageBuffer(buf);
-      if (!detected || detected.width > 4096 || detected.height > 4096) continue;
-      const idx = inlineAttachments.length;
-      const ext = detected.mime === 'image/jpeg' ? '.jpg' : `.${detected.mime.slice(6)}`;
-      const fileName = `inline-${idx + 1}${ext}`;
-      const url = `external:out:${output.operationId}:inline:${idx}`;
-      this.state.saveImage(url, agentId, buf, detected.mime, fileName);
-      inlineAttachments.push({ url, content_type: detected.mime, file_name: fileName });
-      strippedSpans.push([match.index, match.index + match[0].length]);
+    const pieces = rawText.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
+    for (let pieceIdx = 0; pieceIdx < pieces.length; pieceIdx += 2) {
+      const segment = pieces[pieceIdx]!;
+      const strippedSpans: [number, number][] = [];
+      const dataUriRe = /!\[[^\]\n]*\]\((data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+))\)/gi;
+      let match: RegExpExecArray | null;
+      while ((match = dataUriRe.exec(segment)) !== null) {
+        if (existing.length + inlineAttachments.length >= 5) break;
+        const b64 = match[3]!.replace(/\s+/g, '');
+        const buf = Buffer.from(b64, 'base64');
+        if (buf.length === 0 || buf.length > 10 * 1024 * 1024) continue;
+        const detected = inspectRasterImageBuffer(buf);
+        if (!detected || detected.width > 4096 || detected.height > 4096) continue;
+        const idx = inlineAttachments.length;
+        const ext = detected.mime === 'image/jpeg' ? '.jpg' : `.${detected.mime.slice(6)}`;
+        const fileName = `inline-${idx + 1}${ext}`;
+        const url = `external:out:${output.operationId}:inline:${idx}`;
+        this.state.saveImage(url, agentId, buf, detected.mime, fileName);
+        inlineAttachments.push({ url, content_type: detected.mime, file_name: fileName });
+        strippedSpans.push([match.index, match.index + match[0].length]);
+      }
+      if (strippedSpans.length) {
+        let rebuilt = '';
+        let cursor = 0;
+        for (const [start, end] of strippedSpans) {
+          rebuilt += segment.slice(cursor, start);
+          cursor = end;
+        }
+        rebuilt += segment.slice(cursor);
+        pieces[pieceIdx] = rebuilt;
+      }
     }
     if (!inlineAttachments.length) return payload;
-    let cleanedText = '';
-    let cursor = 0;
-    for (const [start, end] of strippedSpans) {
-      cleanedText += rawText.slice(cursor, start);
-      cursor = end;
-    }
-    cleanedText += rawText.slice(cursor);
-    cleanedText = cleanedText.replace(/\n{3,}/g, '\n\n').trim();
+    const cleanedText = pieces.join('').replace(/\n{3,}/g, '\n\n').trim();
     return {
       ...payload,
       final_content: cleanedText,
@@ -1093,7 +1132,16 @@ export class ExternalChannels {
     const task = (async () => {
       while (this.flushAgain) {
         this.flushAgain = false;
-        for (const row of this.state.pendingMirrors()) await this.mirrorInput(row);
+        for (const row of this.state.pendingMirrors()) {
+          try {
+            await this.mirrorInput(row);
+          } catch (error) {
+            if (isTerminalMirrorHttpError(error)) {
+              this.state.failMirrorInput(row.id, error instanceof Error ? error.message : String(error));
+            }
+            this.options.onError(error);
+          }
+        }
         for (const row of this.state.pendingImReceipts()) {
           const stage = row.imReceiptStage;
           if (!stage || !row.mirror || !this.options.store.lifecycle.allowed(row.input.agent_id, row.input.lifecycle_revision ?? 1)) continue;
@@ -1143,11 +1191,13 @@ export class ExternalChannels {
                       uploadedAttachments.push(att);
                       continue;
                     }
-                    const blob = this.state.image(attUrl, chat.agentId);
-                    if (!blob) continue;
-                    if (blob.uploaded) {
-                      uploadedAttachments.push(JSON.parse(blob.uploaded) as ChatAttachment);
+                    const meta = this.state.imageMeta(attUrl, chat.agentId);
+                    if (!meta) continue;
+                    if (meta.uploaded) {
+                      uploadedAttachments.push(JSON.parse(meta.uploaded) as ChatAttachment);
                     } else {
+                      const blob = this.state.image(attUrl, chat.agentId);
+                      if (!blob) continue;
                       const fileName = att.file_name || blob.fileName || 'image.png';
                       const upload = mediaHttp.uploadImage.request({
                         params:{conversation_id:chat.shadowId!}, contentType:blob.mediaType, body:new Uint8Array(blob.data),
@@ -1170,6 +1220,9 @@ export class ExternalChannels {
                 );
               }
               this.state.confirmFrame(frame.id);
+              if (frame.body.kind === 'message_completed') {
+                this.pruneSettledOutboundImages(output.id, chat.agentId, frame.body.attachments);
+              }
             });
           } catch (error) {
             this.options.onError(error);
@@ -1206,10 +1259,11 @@ export class ExternalChannels {
     }
     const attachments = [];
     for (const attachment of row.input.message.attachments) {
-      const blob = this.state.image(attachment.url, chat.agentId)!;
-      if (blob.uploaded) {
-        attachments.push(JSON.parse(blob.uploaded));
+      const meta = this.state.imageMeta(attachment.url, chat.agentId)!;
+      if (meta.uploaded) {
+        attachments.push(JSON.parse(meta.uploaded));
       } else {
+        const blob = this.state.image(attachment.url, chat.agentId)!;
         const fileName = attachment.file_name || (blob.mediaType.startsWith('image/') ? 'image.png' : 'attachment.bin');
         const query = {conversation_id:chat.shadowId!, agent_id:chat.agentId, file_name:fileName, lifecycle_revision:this.options.store.lifecycle.current()?.revision,
           external_incoming:this.options.personalAgent?.(chat.agentId) ? '1' : undefined};
@@ -1416,8 +1470,26 @@ function appendPlainRuntimeFooter(text: string, metadata: CompletedMessage): str
   return `${text}\n\n—\n${footer}`;
 }
 
+const TERMINAL_MIRROR_HTTP_STATUSES = new Set([400, 403, 404, 410, 413, 415, 422]);
+
+function isTerminalMirrorHttpError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const status = (error as { status?: unknown; statusCode?: unknown }).status
+    ?? (error as { statusCode?: unknown }).statusCode;
+  if (typeof status === 'number' && TERMINAL_MIRROR_HTTP_STATUSES.has(status)) return true;
+  const message = error instanceof Error ? error.message : '';
+  const match = /\bIM request failed \((\d{3})\)/.exec(message);
+  return !!match && TERMINAL_MIRROR_HTTP_STATUSES.has(Number(match[1]));
+}
+
+function localizeApprovalDecision(decision: string): string {
+  if (decision === 'allow_once' || decision === 'allow' || decision === 'allow_session') return '已允许';
+  if (decision === 'deny') return '已拒绝';
+  return decision;
+}
+
 function approvalStatus(decision: string): Record<string, unknown> {
-  return { config: { update_multi: true }, elements: [{ tag: 'markdown', content: `审批已结束：${decision}` }] };
+  return { config: { update_multi: true }, elements: [{ tag: 'markdown', content: `审批已结束：${localizeApprovalDecision(decision)}` }] };
 }
 
 function chatTitle(chat: ExternalChat, agentName?: (agentId: string) => string | undefined): string {
