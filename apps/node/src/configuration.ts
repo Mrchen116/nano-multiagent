@@ -1,4 +1,5 @@
 import { renameWithRetry } from './platform-io.js';
+import { sameCanonicalPath } from '@nano/cli-runtime';
 import {definitionsForRole, validateCapabilities} from '@nano/product-contracts/capabilities';
 import { readFile, mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
@@ -553,7 +554,7 @@ export class NodeConfiguration {
     if (candidate.personal_agent && (candidate.personal_agent.ownerId !== this.value.node.user_id || candidate.work_mode !== 'global')) throw new Error('Personal Agent must belong to this node owner and use global mode');
     if (previous && previous.work_mode !== candidate.work_mode) throw new Error('Work mode is immutable');
     const workspace = candidate.workspace_root || previous?.workspace_root || this.defaultWorkspace(candidate.agent_id);
-    if (previous?.work_mode === 'global' && resolve(workspace) !== resolve(previous.workspace_root!)) throw new Error('Global Agent workspace is immutable');
+    if (previous?.work_mode === 'global' && !sameCanonicalPath(resolve(workspace), resolve(previous.workspace_root!))) throw new Error('Global Agent workspace is immutable');
     const legacy = this.runtime({...candidate, workspace_root:workspace}).knowledge?.memoryMode === 'legacy';
     const candidateMode = candidate.work_mode === 'global' ? 'global' : 'single_thread';
     const invalid = validateCapabilities(candidate, {features: definitionsForRole(Boolean(candidate.personal_agent), undefined, candidateMode, mainRuntime).filter(feature => feature.key !== 'dreaming' || !legacy)});
@@ -625,7 +626,8 @@ export class NodeConfiguration {
   private async exclusiveWorkspace(agentId:string,pending:CanonicalAgentConfiguration[]):Promise<AgentWorkspaceWitness|undefined> {
     const agent = this.value.agents.find(item=>item.agent_id===agentId);
     const created = agent?.workspace_deletion_identity as AgentWorkspaceWitness | undefined;
-    if (!created || !agent || !created.witness || await realpath(agent.workspace_root).catch(()=>undefined)!==created.path) return;
+    const realWorkspace = agent ? await realpath(agent.workspace_root).catch(()=>undefined) : undefined;
+    if (!created || !agent || !created.witness || !realWorkspace || !sameCanonicalPath(realWorkspace, created.path)) return;
     const current = await workspaceIdentity(created.path);
     if (current?.witness!==created.witness) return;
     const other = [...this.value.agents,...pending].filter(item=>item.agent_id!==agentId).map(item=>item.workspace_root);
@@ -1115,7 +1117,8 @@ export class NodeConfiguration {
 
 async function workspaceIdentity(path:string):Promise<AgentWorkspaceWitness|undefined> {
   const entry=await lstat(path,{bigint:true}).catch(error=>{if(error.code==='ENOENT')return undefined;throw error;});
-  if (!entry?.isDirectory() || await realpath(path)!==path) return;
+  const real = entry?.isDirectory() ? await realpath(path).catch(()=>undefined) : undefined;
+  if (!entry?.isDirectory() || !real || !sameCanonicalPath(real, path)) return;
   return {path,witness:`${entry.dev}:${entry.ino}:${entry.birthtimeNs}`};
 }
 

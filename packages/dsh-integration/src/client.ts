@@ -163,7 +163,7 @@ export class RuntimeClient {
       preload.push('--import', new URL('../lib/cli-environment-preload.js', import.meta.url).href);
     }
     this.process = spawn(process.execPath, [...preload, join(dirname(cli), 'lib/bin.js'), '--profile', 'nano', ...(options.inspectionWorker ? [`--nano-inspection-id=${options.inspectionWorker.id}`] : [])], {
-      cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', env: bootEnv,
+      cwd: options.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true, env: bootEnv,
     });
     // Inspection RPC failures reject the request, so its owner can stop the whole group.
     this.rpc = RpcPeer.open('stdio', this.process.stdout, this.process.stdin, (error, source) => {
