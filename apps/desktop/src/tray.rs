@@ -16,13 +16,15 @@ use std::sync::{Arc, Mutex, RwLock};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::window::WindowBuilder;
 use tauri::{
-    AppHandle, LogicalSize, Manager, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalSize, WebviewUrl, Window,
+    WindowEvent,
 };
 
-const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WEBVIEW_LABEL: &str = "main-ui";
 const TRAY_TEMPLATE_PNG: &[u8] = include_bytes!("../icons/tray.png");
 const TRAY_COLOR_PNG: &[u8] = include_bytes!("../icons/128x128.png");
 
@@ -49,7 +51,7 @@ struct MainWindowMinimum {
 }
 
 impl MainWindowMinimum {
-    fn update(&self, window: &WebviewWindow) -> tauri::Result<()> {
+    fn update(&self, window: &Window) -> tauri::Result<()> {
         // Tao reapplies the current window size on Windows when setting a minimum.
         // Defer across display changes until the user restores the normal window.
         if window.is_maximized()? || window.is_minimized()? || window.is_fullscreen()? {
@@ -110,7 +112,8 @@ impl TauriUiCoordinator {
         if self.explicit_quit.swap(true, Ordering::SeqCst) { return; }
         crate::quit::begin();
         let handle = app.clone();
-        let window = handle.get_webview_window(MAIN_WINDOW_LABEL);
+        let window = handle.get_window(MAIN_WINDOW_LABEL);
+        let main_webview = handle.get_webview(MAIN_WEBVIEW_LABEL);
         if let Some(w) = window.clone() {
             let _ = handle.run_on_main_thread(move || {
                 // AppKit can keep drawing the order-out animation after isVisible
@@ -126,10 +129,10 @@ impl TauriUiCoordinator {
         }
         tauri::async_runtime::spawn(async move {
             crate::quit::finish(&state, async {
-                let Some(window) = window else { return; };
+                let Some(webview) = main_webview else { return; };
                 loop {
                     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-                    let sent = window.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
+                    let sent = webview.eval_with_callback("Boolean(window.__crewdenPendingHistoryWrites)", move |result| {
                         let _ = tx.try_send(result == "true");
                     });
                     if sent.is_err() || matches!(tokio::time::timeout(std::time::Duration::from_millis(400), rx.recv()).await, Ok(Some(false))) { break; }
@@ -329,7 +332,7 @@ impl TauriUiCoordinator {
         &self,
         app: &AppHandle,
         target_route: Option<&str>,
-    ) -> Result<WebviewWindow, String> {
+    ) -> Result<Window, String> {
         if self.explicit_quit.load(Ordering::SeqCst) {
             return Err("Desktop is quitting".into());
         }
@@ -345,7 +348,7 @@ impl TauriUiCoordinator {
             .clone()
             .or_else(|| target_route.map(str::to_string));
 
-        if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        if let Some(win) = app.get_window(MAIN_WINDOW_LABEL) {
             let _ = win.show();
             if win.is_minimized().unwrap_or(false) {
                 let _ = win.unminimize();
@@ -358,7 +361,9 @@ impl TauriUiCoordinator {
                         "if (window.{ready}) {{ window.dispatchEvent(new CustomEvent('{event}', {{ detail: {0} }})); }} else if (window.location.origin.startsWith('http://127.0.0.1:')) {{ window.location.assign({0}); }}",
                         encoded, ready = desktop_http::SHELL_READY, event = desktop_http::WINDOW_NAVIGATE
                     );
-                    let _ = win.eval(&js);
+                    if let Some(wv) = app.get_webview(MAIN_WEBVIEW_LABEL) {
+                        let _ = wv.eval(&js);
+                    }
                 }
             }
             self.set_window_shown();
@@ -386,19 +391,29 @@ impl TauriUiCoordinator {
         let paths_for_new_win = paths_for_nav.clone();
         let coord_for_new_win = app.state::<Arc<TauriUiCoordinator>>().inner().clone();
 
-        let window = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
-            // Let the chat and thread drop zones receive DOM File events on both desktop platforms.
-            .disable_drag_drop_handler()
+        let win_builder = WindowBuilder::new(app, MAIN_WINDOW_LABEL)
             .title("Crewden")
             .inner_size(1280.0, 840.0)
-            .prevent_overflow();
+            .prevent_overflow()
+            .visible(true)
+            .focused(true);
         #[cfg(target_os = "windows")]
-        let window = window.center().data_directory(
+        let win_builder = win_builder.center();
+        let win = win_builder.build().map_err(|e| {
+            let msg = format!("无法创建主窗口（窗口初始化失败）：{}", e);
+            append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
+            msg
+        })?;
+
+        let main_wv_builder = WebviewBuilder::new(MAIN_WEBVIEW_LABEL, WebviewUrl::External(url))
+            // Let the chat and thread drop zones receive DOM File events on both desktop platforms.
+            .disable_drag_drop_handler()
+            .auto_resize();
+        #[cfg(target_os = "windows")]
+        let main_wv_builder = main_wv_builder.data_directory(
             app.state::<Arc<HostSharedState>>().paths.webview_data_dir.clone(),
         );
-        let win = window
-            .visible(true)
-            .focused(true)
+        let main_wv_builder = main_wv_builder
             .on_navigation(move |nav_url| {
                 if matches!(nav_url.scheme(), "about" | "blob")
                     || is_loopback_host_url(nav_url, expected_port)
@@ -429,10 +444,22 @@ impl TauriUiCoordinator {
                     }
                 }
                 NewWindowResponse::Deny
+            });
+
+        let initial_size = win
+            .inner_size()
+            .ok()
+            .map(|phys| {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                LogicalSize::new(
+                    (phys.width as f64 / scale).max(1.0),
+                    (phys.height as f64 / scale).max(1.0),
+                )
             })
-            .build()
+            .unwrap_or_else(|| LogicalSize::new(1280.0, 840.0));
+        win.add_child(main_wv_builder, LogicalPosition::new(0.0, 0.0), initial_size)
             .map_err(|e| {
-                let msg = format!("无法创建主窗口（WebView 初始化失败）：{}", e);
+                let msg = format!("无法创建主界面视图（WebView 初始化失败）：{}", e);
                 append_host_log(paths_for_log.as_ref(), "ERROR", &msg);
                 msg
             })?;
@@ -453,7 +480,7 @@ impl TauriUiCoordinator {
         let app_for_window = app.clone();
         win.on_window_event(move |event| match event {
             WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(window) = app_for_window.get_webview_window(MAIN_WINDOW_LABEL) {
+                if let Some(window) = app_for_window.get_window(MAIN_WINDOW_LABEL) {
                     let _ = minimum.update(&window);
                 }
             }
@@ -461,7 +488,7 @@ impl TauriUiCoordinator {
                 if !coord_clone.explicit_quit.load(Ordering::SeqCst) {
                     api.prevent_close();
                     if let Some(ref handle) = *coord_clone.app_handle.lock().unwrap() {
-                        if let Some(w) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                        if let Some(w) = handle.get_window(MAIN_WINDOW_LABEL) {
                             let _ = w.hide();
                         }
                     }
@@ -497,7 +524,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
     fn window_attention(&self) -> WindowAttentionState {
         let mut attention = self.attention.read().unwrap().clone();
         let app = self.app_handle.lock().unwrap().clone();
-        if let Some(window) = app.and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
+        if let Some(window) = app.and_then(|app| app.get_window(MAIN_WINDOW_LABEL)) {
             // Focus events alone can leave a stale "focused" snapshot after an OS app switch
             // or minimization. Notification decisions must use the actual native window.
             if let (Ok(visible), Ok(minimized), Ok(focused)) =
@@ -537,8 +564,8 @@ impl DesktopUiBridge for TauriUiCoordinator {
                 let _ = m.check_update.set_text(&label);
                 let _ = m.auto_update.set_checked(auto_update);
             }
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_UPDATER));
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_UPDATER));
             }
         });
     }
@@ -567,7 +594,7 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let status_item = self.status_item.lock().unwrap().clone();
         let tray_icon = self.tray_icon.lock().unwrap().clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
+            if let Some(win) = app_clone.get_window(MAIN_WINDOW_LABEL) {
                 let badge = if total_unread > 0 {
                     Some(total_unread as i64)
                 } else {
@@ -588,8 +615,8 @@ impl DesktopUiBridge for TauriUiCoordinator {
         if let Some(item) = self.autostart_item.lock().unwrap().clone() {
             let _ = item.set_checked(enabled);
         }
-        if let Some(win) = self.app_handle.lock().unwrap().as_ref().and_then(|app| app.get_webview_window(MAIN_WINDOW_LABEL)) {
-            let _ = win.eval(&format!("window.dispatchEvent(new Event('{}'))", desktop_http::WINDOW_AUTOSTART));
+        if let Some(wv) = self.app_handle.lock().unwrap().as_ref().and_then(|app| app.get_webview(MAIN_WEBVIEW_LABEL)) {
+            let _ = wv.eval(&format!("window.dispatchEvent(new Event('{}'))", desktop_http::WINDOW_AUTOSTART));
         }
     }
 
@@ -669,8 +696,8 @@ impl DesktopUiBridge for TauriUiCoordinator {
         };
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                let _ = win.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!("window.dispatchEvent(new CustomEvent('{}'));", desktop_http::WINDOW_CONTEXT));
             }
         });
     }
@@ -695,12 +722,12 @@ impl DesktopUiBridge for TauriUiCoordinator {
         let boot_url = self.build_bootstrap_url_with_cache_bust(&busted_route, Some(&bust));
         let app_clone = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
                 if let Some(url) = boot_url {
                     let navigated_via_js = serde_json::to_string(url.as_str())
                         .ok()
                         .map(|encoded| {
-                            win.eval(&format!(
+                            wv.eval(&format!(
                                 "window.dispatchEvent(new Event('{}')); window.location.replace({});",
                                 desktop_http::WINDOW_RELOAD, encoded
                             ))
@@ -708,10 +735,10 @@ impl DesktopUiBridge for TauriUiCoordinator {
                         })
                         .unwrap_or(false);
                     if !navigated_via_js {
-                        let _ = win.navigate(url);
+                        let _ = wv.navigate(url);
                     }
                 } else {
-                    let _ = win.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
+                    let _ = wv.eval(&format!("window.dispatchEvent(new Event('{}')); window.location.reload();", desktop_http::WINDOW_RELOAD));
                 }
             }
         });

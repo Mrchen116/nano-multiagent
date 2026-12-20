@@ -12,6 +12,7 @@ mod mac_update;
 pub mod notifications;
 mod read_history;
 mod quit;
+pub mod sidebar_browser;
 pub mod sidebar_state;
 pub mod tray;
 pub mod updater;
@@ -34,7 +35,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const DESKTOP_QUIT_GRACE: Duration = Duration::from_secs(10);
-use tauri::RunEvent;
+use tauri::{Manager, RunEvent};
 
 #[cfg(target_os = "windows")]
 fn allow_foreground_activation(pid: u32) {
@@ -656,7 +657,8 @@ pub fn run_from_env() -> Result<(), String> {
             let handle = app.handle().clone();
             #[cfg(target_os = "macos")]
             {
-                // The default AppKit Quit item calls terminate: directly, bypassing our drain.
+                // The default AppKit Quit item calls terminate: directly, bypassing our drain,
+                // and default Cmd+W closes the window instead of closing a focused sidebar tab.
                 let menu = tauri::menu::Menu::default(&handle)?;
                 if let Some(tauri::menu::MenuItemKind::Submenu(application)) = menu.items()?.first() {
                     application.remove_at(application.items()?.len() - 1)?;
@@ -664,16 +666,56 @@ pub fn run_from_env() -> Result<(), String> {
                         &handle, "application-quit", "退出 Crewden", true, Some("Cmd+Q")
                     )?)?;
                 }
+                for top_item in menu.items()? {
+                    if let tauri::menu::MenuItemKind::Submenu(sub) = top_item {
+                        let sub_items = sub.items()?;
+                        for (idx, item) in sub_items.iter().enumerate() {
+                            if let tauri::menu::MenuItemKind::Predefined(pre) = item {
+                                let text = pre.text().unwrap_or_default();
+                                if text == "Close Window" || text == "关闭窗口" {
+                                    let _ = sub.remove_at(idx);
+                                    let custom_close = tauri::menu::MenuItem::with_id(
+                                        &handle,
+                                        "window-close",
+                                        "关闭",
+                                        true,
+                                        Some("Cmd+W"),
+                                    )?;
+                                    let _ = sub.insert(&custom_close, idx);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 handle.set_menu(menu)?;
                 let coord = coord_setup.clone();
                 let state = state_setup.clone();
                 handle.on_menu_event(move |app, event| {
-                    if event.id().as_ref() == "application-quit" {
-                        coord.quit_after_history(app, state.clone());
+                    match event.id().as_ref() {
+                        "application-quit" => {
+                            coord.quit_after_history(app, state.clone());
+                        }
+                        "window-close" => {
+                            if state.sidebar_browser.has_focused_sidebar_webview_or_pane() {
+                                state.sidebar_browser.emit_event(json!({
+                                    "type": "shortcut",
+                                    "action": "close_tab",
+                                }));
+                            } else if let Some(win) = app.get_window(crate::tray::MAIN_WINDOW_LABEL) {
+                                let _ = win.hide();
+                            }
+                        }
+                        _ => {}
                     }
                 });
             }
             coord_setup.bind_app(handle.clone(), port, boot_nonce);
+            state_setup.sidebar_browser.bind_app(
+                handle.clone(),
+                port,
+                crate::host_server::sidebar_blocked_solo_ports(&state_setup),
+            );
             if let Err(err) =
                 install_system_tray(&handle, coord_setup.clone(), state_setup.clone())
             {

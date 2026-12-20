@@ -173,8 +173,8 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
     Router::new()
 ${mounts}
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
-            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                ${[...new Set(operations.filter(op => !(op in desktopQueries) && !['imWebSocketProxy','imHttpProxy','staticFallback'].includes(op)).map(op=>JSON.stringify(desktopHttp[op].path)))].join(' | ')}) {
+            if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!((request.method().as_str(), request.uri().path()),
+                ${[...new Set(operations.filter(op => !(op in desktopQueries) && !['imWebSocketProxy','imHttpProxy','staticFallback'].includes(op)).map(op=>`(${JSON.stringify(desktopHttp[op].method)}, ${JSON.stringify(desktopHttp[op].path)})`))].join(' | ')}) {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await

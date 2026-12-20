@@ -188,18 +188,21 @@ export function normalizeSidebarAddressInput(
  */
 export async function openDesktopWebLink(
   url: string,
-  options?: { forceExternal?: boolean; fromTerminal?: boolean; title?: string },
+  options?: { forceExternal?: boolean; forceSidebar?: boolean; fromTerminal?: boolean; title?: string },
 ): Promise<"sidebar" | "external"> {
   if (!isDesktopClient()) {
     return "external";
   }
+  if (options?.forceExternal || activeSidebarLinkOpener === null) {
+    await openDesktopExternal(url);
+    return "external";
+  }
+  if (options?.forceSidebar) {
+    activeSidebarLinkOpener(url, { title: options?.title });
+    return "sidebar";
+  }
   const prefs = prefsLoaded ? cachedPrefs : await ensureDesktopSidebarPreferencesLoaded();
-  const shouldUseSidebar =
-    !options?.forceExternal &&
-    prefs.link_open_mode === "sidebar" &&
-    activeSidebarLinkOpener !== null;
-
-  if (shouldUseSidebar && activeSidebarLinkOpener) {
+  if (prefs.link_open_mode === "sidebar" && activeSidebarLinkOpener) {
     activeSidebarLinkOpener(url, { title: options?.title });
     return "sidebar";
   }

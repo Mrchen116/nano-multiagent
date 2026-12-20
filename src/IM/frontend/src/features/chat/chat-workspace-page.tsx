@@ -23,14 +23,15 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
+import { actOnDesktopSidebarBrowser } from "../../desktop/desktop-api";
 import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifacts/artifact-context";
-import type { SidebarWorkCandidate } from "./artifacts/artifact-types";
+import type { ArtifactTab, SidebarWorkCandidate } from "./artifacts/artifact-types";
 import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
-import { ArtifactPanel } from "./artifacts/artifact-panel";
+import { DesktopSidebarHostPanel } from "./artifacts/desktop-sidebar-host-panel";
 
 import { InAppToast } from "./components/in-app-toast";
 
@@ -2381,6 +2382,13 @@ export function ChatWorkspacePage() {
   const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : 64));
   const availableArtifactRowWidth = Math.max(0, effectiveWorkspaceWidth - sidebarWidthEstimate);
 
+  const handleSidebarTabClosed = useCallback((tab: ArtifactTab) => {
+    if (!isDesktopClient()) return;
+    if (tab.source.kind === "browser") {
+      void actOnDesktopSidebarBrowser({ tab_id: tab.source.tabId, action: "close" }).catch(() => {});
+    }
+  }, []);
+
   return (
     <MentionDirectory viewer={viewer} contacts={contactsQuery.data}>
     <AvatarIdentities actors={workspaceActors} source="members">
@@ -2391,6 +2399,7 @@ export function ChatWorkspacePage() {
       workCandidates={conversationWorkCandidates}
       defaultTerminalAgentId={defaultTerminalAgentId}
       onPanelOpen={handleArtifactPanelOpen}
+      onTabClosed={handleSidebarTabClosed}
     >
     <ChatWorkspaceShell
       chatRootRef={chatRootRef}
@@ -2724,7 +2733,7 @@ export function ChatWorkspacePage() {
       )}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
       {!showFirstUseWelcome && showDetail && displayConversation && (
-        <ArtifactPanel
+        <DesktopSidebarHostPanel
           asDrawer={artifactAsDrawer}
           isMobile={isMobile}
           availableRowWidth={availableArtifactRowWidth}
