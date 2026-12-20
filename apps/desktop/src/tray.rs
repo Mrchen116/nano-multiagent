@@ -79,7 +79,6 @@ impl MainWindowMinimum {
 struct TrayMenuItems {
     open_main: MenuItem<tauri::Wry>,
     open_nodes: MenuItem<tauri::Wry>,
-    open_network_proxy: MenuItem<tauri::Wry>,
     check_update: MenuItem<tauri::Wry>,
     auto_update: CheckMenuItem<tauri::Wry>,
     start_node: MenuItem<tauri::Wry>,
@@ -94,7 +93,6 @@ pub struct TauriUiCoordinator {
     bootstrap_base: Mutex<Option<(u16, String)>>,
     attention: RwLock<WindowAttentionState>,
     pending_route: Mutex<Option<String>>,
-    pending_open_network_proxy: AtomicBool,
     pub explicit_quit: AtomicBool,
     tray_unread: Mutex<u64>,
     locale: Mutex<String>,
@@ -161,7 +159,6 @@ impl Default for TauriUiCoordinator {
                 current_route: "/chat".to_string(),
             }),
             pending_route: Mutex::new(None),
-            pending_open_network_proxy: AtomicBool::new(false),
             explicit_quit: AtomicBool::new(false),
             tray_unread: Mutex::new(0),
             locale: Mutex::new("zh".to_string()),
@@ -494,25 +491,6 @@ impl TauriUiCoordinator {
             show_fatal_startup_dialog_async(err, log_path);
         }
     }
-
-    pub fn open_network_proxy_dialog(&self, app: &AppHandle) {
-        if self.explicit_quit.load(Ordering::SeqCst) {
-            return;
-        }
-        let existed = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
-        self.ensure_main_window_or_report(app, None);
-        if existed {
-            if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                let js = format!(
-                    "window.__crewdenPendingOpenNetworkProxy = true; window.dispatchEvent(new CustomEvent('{}'));",
-                    desktop_http::WINDOW_OPENNETWORKPROXY
-                );
-                let _ = win.eval(&js);
-            }
-        } else {
-            self.pending_open_network_proxy.store(true, Ordering::SeqCst);
-        }
-    }
 }
 
 impl DesktopUiBridge for TauriUiCoordinator {
@@ -568,20 +546,6 @@ impl DesktopUiBridge for TauriUiCoordinator {
     fn update_current_route(&self, route: &str) -> Option<String> {
         if !route.starts_with('/') {
             return None;
-        }
-        if self.pending_open_network_proxy.swap(false, Ordering::SeqCst) {
-            if let Some(app) = self.app_handle.lock().unwrap().clone() {
-                let app_clone = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    if let Some(win) = app_clone.get_webview_window(MAIN_WINDOW_LABEL) {
-                        let js = format!(
-                            "window.__crewdenPendingOpenNetworkProxy = true; window.dispatchEvent(new CustomEvent('{}'));",
-                            desktop_http::WINDOW_OPENNETWORKPROXY
-                        );
-                        let _ = win.eval(&js);
-                    }
-                });
-            }
         }
         if let Some(target) = self.pending_route.lock().unwrap().take() {
             if target != route {
@@ -656,7 +620,6 @@ impl DesktopUiBridge for TauriUiCoordinator {
             if let Some(m) = items {
                 let _ = m.open_main.set_text(if zh { "打开主窗口" } else { "Open Crewden" });
                 let _ = m.open_nodes.set_text(if zh { "节点与运行设置…" } else { "Nodes & local settings…" });
-                let _ = m.open_network_proxy.set_text(if zh { "网络代理…" } else { "Network Proxy…" });
                 let _ = m.check_update.set_text(format_update_menu_label(zh, &upd_phase, upd_target.as_deref()));
                 let _ = m.auto_update.set_text(if zh { "自动保持最新" } else { "Keep Crewden up to date" });
                 let _ = m.start_node.set_text(if zh { "启动本机后台节点" } else { "Start local node" });
@@ -766,8 +729,6 @@ pub fn install_system_tray(
         .map_err(|e| e.to_string())?;
     let open_nodes = MenuItem::with_id(app, "open_nodes", "节点与运行设置…", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let open_network_proxy = MenuItem::with_id(app, "open_network_proxy", "网络代理…", true, None::<&str>)
-        .map_err(|e| e.to_string())?;
     let sep_upd = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let check_update = MenuItem::with_id(app, "check_update", "检查更新…", true, None::<&str>)
         .map_err(|e| e.to_string())?;
@@ -807,7 +768,6 @@ pub fn install_system_tray(
     *coord.menu_items.lock().unwrap() = Some(TrayMenuItems {
         open_main: open_main.clone(),
         open_nodes: open_nodes.clone(),
-        open_network_proxy: open_network_proxy.clone(),
         check_update: check_update.clone(),
         auto_update: auto_update.clone(),
         start_node: start_node.clone(),
@@ -823,7 +783,6 @@ pub fn install_system_tray(
             &status,
             &open_main,
             &open_nodes,
-            &open_network_proxy,
             &sep_upd,
             &check_update,
             &auto_update,
@@ -867,9 +826,6 @@ pub fn install_system_tray(
                 }
                 "open_nodes" => {
                     coord_for_menu.ensure_main_window_or_report(app_handle, Some("/settings/nodes"));
-                }
-                "open_network_proxy" => {
-                    coord_for_menu.open_network_proxy_dialog(app_handle);
                 }
                 "check_update" => {
                     let st = state_for_menu.clone();

@@ -34,7 +34,7 @@ export function UserStreamConnectionNotice() {
           data-testid="connection-notice-proxy-btn"
           onClick={() => openDesktopNetworkProxyDialog()}
         >
-          {t("shell.userMenu.networkProxy")}
+          {t("realtime.networkProxy")}
         </button>
       )}
       <LanEntry mode="offline" />

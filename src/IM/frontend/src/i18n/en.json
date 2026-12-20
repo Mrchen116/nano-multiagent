@@ -190,7 +190,6 @@
       "newAgent": "New agent",
       "nodes": "Nodes",
       "models": "AI Models & API",
-      "networkProxy": "Network proxy",
       "account": "Account",
       "policies": "Usage & Policies",
       "language": "Language",
@@ -2559,6 +2558,7 @@
     "retrying": "Reconnecting…",
     "offlineCached": "Offline. You can view cached content.",
     "retryNow": "Retry now",
+    "networkProxy": "Network proxy",
     "signInAgain": "Sign in again"
   },
   "onboarding": {

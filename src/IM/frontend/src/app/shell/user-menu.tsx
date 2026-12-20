@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 
 import { getCurrentLanguage, setLanguage, useTranslation, type Locale } from "../../i18n";
 import { isDesktopClient, isDesktopSoloAvailable } from "../../desktop/desktop-context";
-import { openDesktopNetworkProxyDialog } from "../../desktop/desktop-network-proxy-dialog";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopCompactUpdateBox } from "../../desktop/desktop-update-pill";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
@@ -98,9 +97,6 @@ export function UserMenu() {
         <Link role="menuitem" to="/settings/models" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="models" /><span>{t('shell.userMenu.models')}</span><span aria-hidden>›</span>
         </Link>
-        {desktopMode && <button role="menuitem" type="button" data-testid="user-menu-network-proxy" onClick={() => { close(); openDesktopNetworkProxyDialog(); }} className="im-user-menu-item">
-          <UserMenuIcon kind="network" /><span>{t('shell.userMenu.networkProxy')}</span><span aria-hidden>›</span>
-        </button>}
         {isSoloOwnerSession && <Link role="menuitem" to="/settings/remote-access" data-testid="user-menu-remote-access" onClick={close} className="im-user-menu-item">
           <UserMenuIcon kind="share" /><span>{lang === 'zh' ? '多设备与团队邀请' : 'Multi-device & team invite'}</span><span aria-hidden>›</span>
         </Link>}

@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { desktopWindowEvents } from '@nano/product-contracts/window-bridge';
 import { createTestQueryClient, withDataRouter } from '../test/query-providers';
 import { TEST_AUTH_USER } from '../test/render-router';
+import { AuthRecoveryScreen } from '../features/auth/auth-recovery-screen';
 import { useAuthStore } from '../features/auth/auth-store';
 import { setLanguage } from '../i18n';
 import { UserMenu } from '../app/shell/user-menu';
 import { UserStreamConnectionNotice } from '../realtime/user-stream/connection-notice';
 import { setDesktopBootContextForTest } from './desktop-context';
 import { DesktopServerBar } from './desktop-server-bar';
-import { DesktopNetworkProxyHost } from './desktop-network-proxy-dialog';
+import { DesktopNetworkProxyHost, openDesktopNetworkProxyDialog } from './desktop-network-proxy-dialog';
 import type { DesktopNetworkProxySnapshot } from './desktop-api';
 
 function makeSnapshot(overrides: Partial<DesktopNetworkProxySnapshot> = {}): DesktopNetworkProxySnapshot {
@@ -48,7 +49,6 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
 
   beforeEach(() => {
     setLanguage('zh');
-    window.__crewdenPendingOpenNetworkProxy = false;
     useAuthStore.setState({ user: null, accessToken: null, hydrated: true });
     setDesktopBootContextForTest({
       platform: 'darwin-arm64',
@@ -62,10 +62,9 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
     setDesktopBootContextForTest(undefined);
-    window.__crewdenPendingOpenNetworkProxy = false;
   });
 
-  it('opens global proxy dialog from tray event and DesktopServerBar while signed out, displays PAC warning and leaving-manual password clear notice', async () => {
+  it('keeps proxy hidden on healthy collapsed DesktopServerBar, exposes it inside expanded Switch Server and AuthRecoveryScreen, and displays PAC warning and leaving-manual clear notice', async () => {
     let snapshot = makeSnapshot({
       mode: 'manual',
       manual: {
@@ -153,12 +152,14 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     ], { initialEntries: ['/login'] });
 
     const user = userEvent.setup();
-    render(withDataRouter(createTestQueryClient(), router));
+    const firstView = render(withDataRouter(createTestQueryClient(), router));
 
-    // 1. Trigger via tray window event while unauthenticated.
-    act(() => {
-      window.dispatchEvent(new CustomEvent(desktopWindowEvents.openNetworkProxy));
-    });
+    // 1. Healthy collapsed DesktopServerBar does NOT clutter login with a standalone proxy button.
+    expect(screen.queryByTestId('desktop-server-bar-proxy-btn')).toBeNull();
+
+    // Expanding「切换服务」exposes the subtle「网络代理」button while signed out.
+    await user.click(screen.getByRole('button', { name: '切换服务' }));
+    await user.click(screen.getByTestId('desktop-server-bar-proxy-btn'));
     expect(await screen.findByTestId('desktop-network-proxy-dialog')).toBeInTheDocument();
     expect(await screen.findByTestId('desktop-network-proxy-status')).toHaveTextContent('socks5://127.0.0.1:7891');
 
@@ -172,9 +173,23 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     expect(putBodies[0]).toEqual({ expected_revision: 1, mode: 'system' });
     expect(screen.getByTestId('desktop-network-proxy-status')).toHaveTextContent('http://127.0.0.1:7890');
 
-    // Close dialog, then reopen from DesktopServerBar's「网络代理」button.
+    // Close dialog; AuthRecoveryScreen exposes the proxy shortcut immediately on connection failure.
     await user.click(screen.getByRole('button', { name: '关闭' }));
     await waitFor(() => expect(screen.queryByTestId('desktop-network-proxy-dialog')).toBeNull());
+    firstView.unmount();
+
+    const recoveryRouter = createMemoryRouter([
+      {
+        path: '/login',
+        element: (
+          <>
+            <DesktopNetworkProxyHost />
+            <AuthRecoveryScreen onRetry={() => undefined} />
+          </>
+        ),
+      },
+    ], { initialEntries: ['/login'] });
+    render(withDataRouter(createTestQueryClient(), recoveryRouter));
     await user.click(screen.getByTestId('desktop-server-bar-proxy-btn'));
     expect(await screen.findByTestId('desktop-network-proxy-dialog')).toBeInTheDocument();
   });
@@ -234,7 +249,7 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
 
     const router = createMemoryRouter([{ path: '/', element: <DesktopNetworkProxyHost /> }]);
     const user = userEvent.setup();
-    render(withDataRouter(createTestQueryClient(), router));
+    const firstView = render(withDataRouter(createTestQueryClient(), router));
 
     expect(screen.queryByTestId('desktop-proxy-auth-banner')).toBeNull();
 
@@ -275,7 +290,7 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     expect(screen.queryByTestId('desktop-proxy-auth-banner')).toBeNull();
   });
 
-  it('exposes Network proxy in UserMenu and UserStreamConnectionNotice only on Desktop, never on Web', async () => {
+  it('keeps Network proxy out of UserMenu on Desktop and exposes it on UserStreamConnectionNotice only on Desktop, never on Web', async () => {
     useAuthStore.setState({
       user: TEST_AUTH_USER,
       accessToken: 'tok',
@@ -330,8 +345,8 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
 
     expect(screen.getByTestId('connection-notice-proxy-btn')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: TEST_AUTH_USER.display_name || TEST_AUTH_USER.username }));
-    const menuItem = await screen.findByTestId('user-menu-network-proxy');
-    await user.click(menuItem);
+    expect(screen.queryByTestId('user-menu-network-proxy')).toBeNull();
+    await user.click(screen.getByTestId('connection-notice-proxy-btn'));
     expect(await screen.findByTestId('desktop-network-proxy-dialog')).toBeInTheDocument();
     view.unmount();
 
@@ -417,7 +432,7 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     render(withDataRouter(qc, router));
 
     act(() => {
-      window.dispatchEvent(new CustomEvent(desktopWindowEvents.openNetworkProxy));
+      openDesktopNetworkProxyDialog();
     });
     expect(await screen.findByTestId('desktop-network-proxy-dialog')).toBeInTheDocument();
 

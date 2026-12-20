@@ -25,24 +25,14 @@ import {
 } from './desktop-proxy-fields';
 import './desktop-network-proxy.css';
 
-declare global {
-  interface Window {
-    __crewdenPendingOpenNetworkProxy?: boolean;
-  }
-}
-
 type OpenDialogOptions = { focusAuth?: boolean };
 type OpenDialogListener = (options?: OpenDialogOptions) => void;
 
 const openListeners = new Set<OpenDialogListener>();
 
-/** Imperatively open the global Crewden Desktop Network Proxy dialog from any route (signed in or signed out). */
+/** Imperatively open the global Crewden Desktop Network Proxy dialog from contextual recovery or server controls. */
 export function openDesktopNetworkProxyDialog(options?: OpenDialogOptions): void {
   if (!isDesktopClient()) return;
-  if (openListeners.size === 0 && typeof window !== 'undefined') {
-    window.__crewdenPendingOpenNetworkProxy = true;
-    return;
-  }
   openListeners.forEach((listener) => listener(options));
 }
 
@@ -802,7 +792,7 @@ export function DesktopNetworkProxyDialog({
   );
 }
 
-/** Top-level global host mounted across all routes (signed out & signed in) for tray triggers and live 407 auth banners. */
+/** Top-level global host mounted across all routes (signed out & signed in) for contextual proxy dialogs and live 407 auth banners. */
 export function DesktopNetworkProxyHost() {
   const { i18n } = useTranslation();
   const zh = i18n.language.startsWith('zh');
@@ -822,18 +812,6 @@ export function DesktopNetworkProxyHost() {
     };
 
     const unsubscribe = subscribeOpenNetworkProxyDialog(openDialog);
-    const onTrayOpen = () => {
-      if (typeof window !== 'undefined') {
-        window.__crewdenPendingOpenNetworkProxy = false;
-      }
-      openDialog({ focusAuth: false });
-    };
-    window.addEventListener(desktopWindowEvents.openNetworkProxy, onTrayOpen);
-
-    if (typeof window !== 'undefined' && window.__crewdenPendingOpenNetworkProxy) {
-      window.__crewdenPendingOpenNetworkProxy = false;
-      openDialog({ focusAuth: false });
-    }
 
     let cancelled = false;
     const syncContext = () => {
@@ -855,7 +833,6 @@ export function DesktopNetworkProxyHost() {
     return () => {
       cancelled = true;
       unsubscribe();
-      window.removeEventListener(desktopWindowEvents.openNetworkProxy, onTrayOpen);
       window.removeEventListener(desktopWindowEvents.context, syncContext);
     };
   }, [desktop]);

@@ -1181,7 +1181,6 @@ pub(crate) const WINDOW_UPDATER: &str = "crewden:updater-changed";
 pub(crate) const WINDOW_AUTOSTART: &str = "crewden:login-autostart-changed";
 pub(crate) const WINDOW_CONTEXT: &str = "crewden:host-context-updated";
 pub(crate) const WINDOW_RELOAD: &str = "crewden:before-hot-reload";
-pub(crate) const WINDOW_OPENNETWORKPROXY: &str = "crewden:open-network-proxy";
 
 pub(super) fn valid_trajectory_authorize(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|

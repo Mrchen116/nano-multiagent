@@ -190,7 +190,6 @@
       "newAgent": "新建 Agent",
       "nodes": "节点",
       "models": "AI 模型与 API",
-      "networkProxy": "网络代理",
       "account": "账号",
       "policies": "用量与团队规则",
       "language": "语言",
@@ -2537,6 +2536,7 @@
     "retrying": "正在恢复连接…",
     "offlineCached": "当前离线，可查看已缓存的内容。",
     "retryNow": "立即重试",
+    "networkProxy": "网络代理",
     "signInAgain": "重新登录"
   },
   "onboarding": {
