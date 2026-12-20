@@ -58,7 +58,7 @@ Phase 1 桌面宿主与打包全量代码审计确认 4 项 Windows 本机团队
     - `local_im::tests::windows_solo_im_identity_rejects_recycled_pids_and_preserves_legacy_upgrade_fallback`（Win32 `FILETIME` 精确匹配、复用 PID 拒绝、外来 `node.exe` 拒绝与旧版 `.solo-im.pid` 升级兼容）；
     - `local_im::tests::windows_lan_candidates_exclude_gatewayless_virtual_switches_and_prioritize_physical_gateways`（剔除 WSL2 `vEthernet` / VirtualBox Host-Only / `MIB_IPADDR_DISCONNECTED`，Wi-Fi 瞬断返回空列表避免误触发“内网地址已改变”，保留 Hyper-V 外部桥接网关网卡与纯内网物理以太网）；
     - `local_im::tests::write_private_bytes_cleans_up_temp_file_when_target_is_a_directory`（`rename_with_retry` 原子写盘与失败后零 `.tmp-*` 残留）；
-    - `config::tests::strip_windows_verbatim_prefix_and_bridge_endpoint_canonicalize_symlinks` 及 `matches_shared_local_ipc_endpoint_golden_vectors`（`\\?\C:\...` 与 `\\?\UNC\...` 剥离、父目录与文件软链接规范化一致性、跨端黄金向量零回归）。
+    - `config::tests::strip_windows_verbatim_prefix_and_bridge_endpoint_canonicalize_symlinks` 及 `matches_shared_local_ipc_endpoint_golden_vectors`（`\\?\C:\...` 与 `\\?\UNC\...` 字节前缀安全剥离、中文/多字节 UTF-8 自定义安装盘路径无越界切片、父目录与文件软链接规范化一致性、跨端黄金向量零回归）。
 - Windows 交叉目标 `--locked` 类型检查：
   - `cargo check --locked --manifest-path apps/desktop/Cargo.toml --target x86_64-pc-windows-gnu`：退出码 0，Windows `IpHelper`（`GetAdaptersInfo`、`GetIfEntry`、`GetIpAddrTable`）与 `kernel32` FFI（`OpenProcess`、`GetProcessTimes`、`QueryFullProcessImageNameW`）全部分支在 `--locked` 下通过 `rustc` 类型检查。
 - 仓库门禁：`./scripts/docs-check`、`check_platform_parity.py`、`check_desktop_acceptance.py` 及契约测试均通过。

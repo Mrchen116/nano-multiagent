@@ -667,7 +667,11 @@ pub fn local_node_bridge_endpoint_for_platform(
 /// `\\server\share\...`, `\\?\C:\...` -> `C:\...`) returned by `std::fs::canonicalize`
 /// so path hashing matches Node.js `fs.promises.realpath`.
 pub(crate) fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+    if raw
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\UNC\"))
+    {
         return format!(r"\\{}", &raw[8..]);
     }
     if raw.starts_with(r"\\?\") && raw.as_bytes().get(5) == Some(&b':') {
@@ -1723,6 +1727,20 @@ mod tests {
         assert_eq!(
             strip_windows_verbatim_prefix(r"C:\Users\Alice\config.yaml"),
             r"C:\Users\Alice\config.yaml"
+        );
+        // Non-ASCII / CJK paths where byte index 8 lands inside a multi-byte UTF-8 code point
+        // (`\\?\D:\` is 7 bytes; `D:\` + two 3-byte chars spans bytes 6..9) must never panic.
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\D:\软件\Crewden\config.yaml"),
+            r"D:\软件\Crewden\config.yaml"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"D:\测试目录\config.yaml"),
+            r"D:\测试目录\config.yaml"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\文件服\共享\Crewden\config.yaml"),
+            r"\\文件服\共享\Crewden\config.yaml"
         );
         assert_eq!(
             local_node_bridge_endpoint_for_platform(

@@ -2583,6 +2583,18 @@ gateway:
             exact_ticks,
             &format!(r"\\?\{managed_node}"),
         ));
+        let cjk_home = Path::new(r"D:\软件\CrewdenDesktop");
+        let cjk_node = r"D:\软件\CrewdenDesktop\runtimes\abc123\node.exe";
+        let cjk_modern = PersistedSoloImPid {
+            process_image: Some(cjk_node.into()),
+            ..modern.clone()
+        };
+        assert!(matches_windows_solo_im_identity(
+            &cjk_modern,
+            cjk_home,
+            exact_ticks,
+            &format!(r"\\?\{cjk_node}"),
+        ));
         // Recycled PID spawned 1ms later with the exact same managed node.exe binary must be rejected.
         assert!(!matches_windows_solo_im_identity(
             &modern,
