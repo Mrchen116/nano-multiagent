@@ -51,9 +51,9 @@
 ## 修复
 
 1. **Windows 逐字前缀规范化与原生工作区定位/打开（`DESK-3`、`DESK-4a`）**：
-   - 在 [`apps/desktop/src/local_node.rs`](../../../apps/desktop/src/local_node.rs) 新增按字节前缀安全匹配的 `strip_windows_verbatim_prefix` 与 `normalize_windows_verbatim_path`（避免紧接 `\\?\` 的非 ASCII UTF-8 字符触发切片边界 panic），将 `\\?\C:\...` 规范化为 `C:\...`、`\\?\UNC\server\share\...`（大小写无关且含非空主机路径）规范化为 `\\server\share\...`，保留 `\\?\Volume{...}` 与普通 POSIX/Windows 路径不变；
+   - 在 [`apps/desktop/src/local_node.rs`](../../../../apps/desktop/src/local_node.rs) 新增按字节前缀安全匹配的 `strip_windows_verbatim_prefix` 与 `normalize_windows_verbatim_path`（避免紧接 `\\?\` 的非 ASCII UTF-8 字符触发切片边界 panic），将 `\\?\C:\...` 规范化为 `C:\...`、`\\?\UNC\server\share\...`（大小写无关且含非空主机路径）规范化为 `\\server\share\...`，保留 `\\?\Volume{...}` 与普通 POSIX/Windows 路径不变；
    - 在 `local_node::resolve_active_bundle` 对源码开发目录 `fs::canonicalize` 结果调用 `normalize_windows_verbatim_path`，杜绝 `\\?\C:\...` 写入 `.desktop-active.json` 导致 `.NET Framework 4.0` `DesktopGatewayHost.exe` 抛出非法路径字符异常；
-   - 在 [`apps/desktop/src/host_server.rs`](../../../apps/desktop/src/host_server.rs) 的 `authorize_and_resolve_workspace_read`（保持原始 `canonical_path.starts_with(&canonical_root)` 越界拦截之后）、`handle_workspace_file_meta`、`handle_workspace_open`（同时规范化 `resolved_path` 与可选 `workspace_root`）及 `handle_solo_docker_export_reveal` 统一剥离 `\\?\` 逐字前缀；
+   - 在 [`apps/desktop/src/host_server.rs`](../../../../apps/desktop/src/host_server.rs) 的 `authorize_and_resolve_workspace_read`（保持原始 `canonical_path.starts_with(&canonical_root)` 越界拦截之后）、`handle_workspace_file_meta`、`handle_workspace_open`（同时规范化 `resolved_path` 与可选 `workspace_root`）及 `handle_solo_docker_export_reveal` 统一剥离 `\\?\` 逐字前缀；
    - 在 Windows 下重构 `local_node::open_or_reveal_workspace_path`：`reveal=false`（打开）直接调用 Win32 `ShellExecuteW(..., "open", ...)` 并校验句柄返回值 `> 32`；`reveal=true`（在资源管理器中显示）在短生命周期 STA 线程内初始化 COM（`CoInitializeEx` 失败时直接回退）并调用 `ILCreateFromPathW` + `SHOpenFolderAndSelectItems`（原生支持空格、英文逗号与 UNC 路径，不经 `explorer.exe` 命令行逗号切分），仅在根盘符等无父级项场景回退至 `GetWindowsDirectoryW()\explorer.exe /select,"<path>"`。
 2. **首启种子缓存防锁重命名与 Windows 外链直接唤起（`DESK-6b`、`DESK-14b`）**：
    - 将 `local_node::cache_seed_asset`（`local_node.rs:892`）的裸 `fs::rename` 替换为 `crate::file_io::rename_with_retry`，消除 Windows Defender/索引服务瞬时文件锁导致的首启种子缓存失败；
@@ -62,7 +62,7 @@
    - 在 `host_server.rs` 新增 `escape_inline_script_json`，对 `render_seed_preparation_html` 内联 `<script>` 中的 `INIT` JSON 转义 `<`（`\u003c`）以及 `U+2028`/`U+2029`，彻底阻断日志尾部或工作区名称含 `</script>` 时截断脚本导致轮询瘫痪；
    - 在 `build_context_payload`（`/desktop/v1/context`）中仅当 `seed_error.is_some()` 或 Solo 启动处于 `"failed"` 时附带最新 4 KB `host_log_tail` 与 `solo_log_tail`；准备页前端维护 `latestState`，在失败态下点击“查看本机日志”实时展示失败后的最新日志尾部，并在 600ms 轮询期间保持已展开的 `#log-detail` 不被强制收起且自动同步最新内容。
 4. **系统托盘主线程 UI 派发、勾选回滚与节点操作错误反馈（`DESK-11`）**：
-   - 在 [`apps/desktop/src/tray.rs`](../../../apps/desktop/src/tray.rs) 将 `TauriUiCoordinator::login_autostart_changed` 的 `item.set_checked` 与 `win.eval` 统一封装进 `app.run_on_main_thread`；
+   - 在 [`apps/desktop/src/tray.rs`](../../../../apps/desktop/src/tray.rs) 将 `TauriUiCoordinator::login_autostart_changed` 的 `item.set_checked` 与 `win.eval` 统一封装进 `app.run_on_main_thread`；
    - 提炼可单测的 `execute_tray_lifecycle_action` 与 `execute_tray_login_toggle`：未登录、切换自启失败或 `local-admin` 失败时记录宿主日志并通过 `show_error_dialog` 明确提示用户，生命周期操作完成后调用 `notify_host_context_updated()` 刷新设置页状态；在 `execute_tray_login_toggle` 与 `host_server::set_managed_login` 的所有提前报错/预检不通过分支统一调用 `login_autostart_changed(get_desktop_login_autostart(paths))` 将托盘 `CheckMenuItem` 勾选状态回滚至真实系统自启状态。
 
 ## 验证
