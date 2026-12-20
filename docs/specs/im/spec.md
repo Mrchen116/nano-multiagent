@@ -1,6 +1,6 @@
 # IM Specification
 
-> 对齐: feat-1027
+> 对齐: bugfix-1029
 >
 > 写法与归并规则见 [长青行为契约编写规范](../CONTRIBUTING.md)。
 

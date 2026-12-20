@@ -7,7 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { TrajectoryValueDecoder, type WorkJournalEvent } from '@nano/product-contracts';
 import { LocalNodeBridge } from '../src/local-bridge.js';
 import { LocalWorkHub, type LocalWorkEventPayload } from '../src/local-work-hub.js';
-import { projectLocalWork } from '../src/local-work-projection.js';
+import { projectLocalWork, stitchLocalLongTurnItems } from '../src/local-work-projection.js';
+import { InboxStore } from '@nano/personal-assistant';
 
 function sampleEvents(): WorkJournalEvent[] {
   const bigOutput = 'L'.repeat(6_000);
@@ -261,6 +262,89 @@ describe('LocalNodeBridge work IPC', () => {
     } finally {
       hub.close();
       await bridge.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stitches >40 turn items locally (including final reply) with >4KiB tool output preview deferral', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-work-long-turn-'));
+    const inbox = new InboxStore(join(dir, 'global.sqlite3'));
+    try {
+      const baseMs = Date.now() - 60_000;
+      const ts = (s: number) => new Date(baseMs + s * 1000).toISOString();
+      inbox.append({
+        root_agent_id: 'pa-1',
+        session_id: 'main-1',
+        event_id: 'main-1:reg',
+        type: 'session_registered',
+        observed_at: ts(0),
+        payload: { scope: 'global_main', runtime: 'dsh' },
+      });
+      inbox.append({
+        root_agent_id: 'pa-1',
+        session_id: 'main-1',
+        turn_id: 't-long',
+        event_id: 't-long:start',
+        type: 'turn_started',
+        observed_at: ts(1),
+        payload: { origin: 'inbox' },
+      });
+      for (let i = 1; i <= 45; i += 1) {
+        inbox.append({
+          root_agent_id: 'pa-1',
+          session_id: 'main-1',
+          turn_id: 't-long',
+          event_id: `step-${i}`,
+          type: 'tool_end',
+          observed_at: ts(i + 1),
+          payload: {
+            call_id: `c-${i}`,
+            name: 'bash',
+            arguments: { command: `echo ${i}` },
+            ...(i === 42 ? { presentation: { summary: 'big', detail: { stdout: 'X'.repeat(6_000) } } } : {}),
+          },
+        });
+      }
+      inbox.append({
+        root_agent_id: 'pa-1',
+        session_id: 'main-1',
+        turn_id: 't-long',
+        event_id: 't-long:final',
+        type: 'message',
+        observed_at: ts(48),
+        payload: { role: 'assistant', text: 'FINAL_LOCAL_REPLY', message_id: 'm-final' },
+      });
+      inbox.append({
+        root_agent_id: 'pa-1',
+        session_id: 'main-1',
+        turn_id: 't-long',
+        event_id: 't-long:end',
+        type: 'turn_end',
+        observed_at: ts(49),
+        payload: { status: 'completed' },
+      });
+
+      const raw = inbox.workStore.query({
+        agent_id: 'pa-1',
+        owner_id: 'owner-alice',
+        action: 'view',
+        view_mode: 'full',
+        catalog: 'inline',
+        limit: 20,
+      });
+      expect(raw.ok).toBe(true);
+      const rawTurns = (raw.data as { turns: any[] }).turns;
+      expect(rawTurns[0].items).toHaveLength(40);
+      expect(rawTurns[0].next_items_cursor).toBeTruthy();
+
+      const stitched = stitchLocalLongTurnItems(inbox.workStore, 'pa-1', 'owner-alice', rawTurns);
+      expect(stitched[0].items).toHaveLength(46);
+      expect(stitched[0].next_items_cursor).toBeNull();
+      expect(stitched[0].items.at(-1)?.payload.text).toBe('FINAL_LOCAL_REPLY');
+      const step42 = stitched[0].items.find((item: any) => item.item_id === 'tool:c-42');
+      expect(step42?.detail_deferred).toBe(true);
+    } finally {
+      inbox.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

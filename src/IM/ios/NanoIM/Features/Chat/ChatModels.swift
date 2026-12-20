@@ -301,6 +301,31 @@ struct ChatReply: Codable, Sendable, Equatable {
     var quoted_text: String? = nil
     var sticker: MessageSticker? = nil
 
+    /// Truncates quoted selection text on full Swift `Character` (extended grapheme cluster) boundaries
+    /// so the result never splits compound emoji/surrogate pairs and strictly satisfies `utf16.count <= maxUTF16CodeUnits`.
+    static func truncateQuotedText(_ raw: String, maxUTF16CodeUnits: Int = 1200) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, maxUTF16CodeUnits > 0 else { return "" }
+        if trimmed.utf16.count <= maxUTF16CodeUnits {
+            return trimmed
+        }
+        var out = ""
+        out.reserveCapacity(min(trimmed.utf8.count, maxUTF16CodeUnits * 3))
+        var usedUTF16 = 0
+        for ch in trimmed {
+            let units = ch.utf16.count
+            if usedUTF16 + units > maxUTF16CodeUnits {
+                break
+            }
+            out.append(ch)
+            usedUTF16 += units
+        }
+        while let last = out.last, last.isWhitespace || last.isNewline {
+            out.removeLast()
+        }
+        return out
+    }
+
     func preview(participants: [ActorRef]) -> String {
         let excerpt = quoted_text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !excerpt.isEmpty { return ChatText.display(String(excerpt.prefix(180)), participants: participants) }
@@ -334,13 +359,64 @@ struct ChatProcessCounts: Codable, Sendable {
     var total: Int { tool_count + thinking_count + background_return_count + reply_process_counts.values.reduce(0, +) }
 }
 
-struct ChatAttachmentAnnotationBatchItem: Codable, Sendable {
+struct ChatAttachmentAnnotationBatchItem: Codable, Sendable, Equatable {
     var attachment_message_id: String
     var attachment_url: String
     var file_name: String
     var content_type: String?
     var anchor: JSONValue?
     var comment: String
+
+    /// Compact single-line summary for empty-body batch annotation messages in reply banners and forward sheets.
+    static func summary(_ items: [ChatAttachmentAnnotationBatchItem]?, maxChars: Int = 180) -> String {
+        guard let items, !items.isEmpty, maxChars > 0 else { return "" }
+        var files: [String] = []
+        var comments: [String] = []
+        for item in items {
+            let fileName = item.file_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fileName.isEmpty, !files.contains(fileName) {
+                files.append(fileName)
+            }
+            let normalizedComment = item.comment
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !normalizedComment.isEmpty {
+                comments.append(normalizedComment)
+            }
+        }
+        if files.isEmpty && comments.isEmpty { return "" }
+        let primaryFile = files.first ?? "attachment"
+        let extraFiles = files.count > 1 ? " +\(files.count - 1)" : ""
+        let countBadge = items.count > 1 ? " (\(items.count))" : ""
+        let prefix = "re: \(primaryFile)\(extraFiles)\(countBadge)"
+        let joinedComments = comments.joined(separator: " · ")
+        let raw = joinedComments.isEmpty ? prefix : "\(prefix): \(joinedComments)"
+        guard raw.count > maxChars else { return raw }
+        if maxChars == 1 { return "…" }
+        let head = String(raw.prefix(maxChars - 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return head + "…"
+    }
+
+    /// Multi-line plain text representation used when copying an empty-body batch annotation message.
+    static func copyText(_ items: [ChatAttachmentAnnotationBatchItem]?) -> String {
+        guard let items, !items.isEmpty else { return "" }
+        var blocks: [String] = []
+        for item in items {
+            let fileName = item.file_name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let quote = item.anchor?["quote"].stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let comment = item.comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if fileName.isEmpty && quote.isEmpty && comment.isEmpty { continue }
+            var lines: [String] = ["re: \(fileName.isEmpty ? "attachment" : fileName)"]
+            if !quote.isEmpty {
+                lines.append("“\(quote)”")
+            }
+            if !comment.isEmpty {
+                lines.append(comment)
+            }
+            blocks.append(lines.joined(separator: "\n"))
+        }
+        return blocks.joined(separator: "\n\n")
+    }
 }
 
 struct ChatMessage: Codable, Sendable, Identifiable {
@@ -373,20 +449,39 @@ struct ChatMessage: Codable, Sendable, Identifiable {
 
     var availableReply: ChatReply? {
         guard !isSystemMessage, ["agent", "user"].contains(sender_type), ["completed", "sent", "pending"].contains(delivery_status) else { return nil }
-        return ChatReply(message_id: id, sender: sender, content: String(content.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180)), attachments: attachments, sticker: sticker)
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let replyContent = trimmed.isEmpty
+            ? ChatAttachmentAnnotationBatchItem.summary(attachment_annotations, maxChars: 180)
+            : String(trimmed.prefix(180))
+        return ChatReply(message_id: id, sender: sender, content: replyContent, attachments: attachments, sticker: sticker)
     }
 
     func availableReply(quotedText: String?) -> ChatReply? {
         guard let base = availableReply else { return nil }
-        let normalized = quotedText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = quotedText.map { ChatReply.truncateQuotedText($0) } ?? ""
         guard !normalized.isEmpty else { return base }
         return ChatReply(
             message_id: base.message_id,
             sender: base.sender,
             content: base.content,
             attachments: base.attachments,
-            quoted_text: String(normalized.prefix(1200))
+            quoted_text: normalized,
+            sticker: base.sticker
         )
+    }
+
+    /// Resolves non-empty plain text for "Copy message" across Markdown text, stickers, and batch annotations.
+    func copyableBodyText(participants: [ActorRef]) -> String? {
+        if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let copied = MarkdownContent.copy(ChatText.display(content, participants: participants))
+            return copied.isEmpty ? nil : copied
+        }
+        if let sticker {
+            let preview = DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
+            return preview.isEmpty ? nil : preview
+        }
+        let batchText = ChatAttachmentAnnotationBatchItem.copyText(attachment_annotations)
+        return batchText.isEmpty ? nil : batchText
     }
     var permission_requests: [ChatPermission]?
     var event_source_proposals: [ChatEventSourceProposal]?

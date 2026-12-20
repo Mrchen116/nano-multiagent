@@ -1,4 +1,5 @@
 import { isHtmlAttachment, isVideoAttachment } from "@nano/product-contracts/im-media-http";
+import type { WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { isRasterImageMime } from "../attachments/attachment-chip";
 
 export type ArtifactKind =
@@ -16,6 +17,19 @@ export type ArtifactKind =
   | "video"
   | "agent_work"
   | "unsupported";
+
+export interface AgentWorkArtifactSource {
+  kind: "agent_work";
+  agentId: string;
+  agentName: string;
+  sessionId?: string;
+  sessionTitle?: string | null;
+  sessionRuntime?: WorkerRuntime;
+  sessionRuntimeDisplayName?: string | null;
+  waitTurnId?: string;
+  workHref?: string;
+  canManage?: boolean;
+}
 
 export type ArtifactSource =
   | {
@@ -49,15 +63,7 @@ export type ArtifactSource =
       fileName: string;
       contentType?: string | null;
     }
-  | {
-      kind: "agent_work";
-      agentId: string;
-      agentName: string;
-      sessionId?: string;
-      waitTurnId?: string;
-      workHref?: string;
-      canManage?: boolean;
-    };
+  | AgentWorkArtifactSource;
 
 export interface ArtifactTab {
   key: string;

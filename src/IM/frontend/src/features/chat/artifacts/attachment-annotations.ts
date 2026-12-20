@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { AttachmentAnnotationAnchor, AttachmentAnnotationRef } from "@nano/product-contracts";
 
-import { desktopScopedKey } from "../../../desktop/desktop-context";
+import * as desktopContext from "../../../desktop/desktop-context";
 import type { Message } from "../chat-types";
 import { registerComposerCleanupHooks } from "../components/composer-draft-store";
 import type { ArtifactKind } from "./artifact-types";
@@ -74,23 +74,118 @@ export interface QueuedDraftAnnotation {
   content: string;
 }
 
+export interface SaveQueuedDraftsResult {
+  ok: boolean;
+  reason?: "noop" | "limit_exceeded" | "comment_too_long";
+  quotaExceeded?: boolean;
+}
+
 // An earlier preview can finish posting after Files has remounted the current one.
 // Keep the revision shared so the current preview rereads its own scoped drafts.
 export const useQueuedDraftsVersion = create<number>(() => 0);
 
+/** Per-bucket quota warning map so the panel can alert the user when drafts only live in tab memory. */
+export const useAnnotationDraftQuotaBuckets = create<Record<string, boolean>>(() => ({}));
+
 const DRAFT_STORAGE_PREFIX = "crewden:annotation-drafts:v2::";
 const LEGACY_DRAFT_STORAGE_KEY = "crewden:annotation-drafts:v1";
-const MAX_STORED_ATTACHMENTS = 50;
-const MAX_DRAFTS_PER_ATTACHMENT = 50;
+export const MAX_DRAFTS_PER_ATTACHMENT = 50;
+export const MAX_ANNOTATION_COMMENT_LENGTH = 4000;
 
 // Keyed by scoped bucket (`desktopScopedKey(prefix + userId)`) → attachment storageKey → drafts.
 const inMemoryDraftFallback = new Map<string, Map<string, QueuedDraftAnnotation[]>>();
+// Buckets whose most recent `localStorage.setItem` failed (e.g. QuotaExceededError);
+// while dirty and `localStorage` still holds the stale pre-failure snapshot, reads MUST prefer `inMemoryDraftFallback`.
+const dirtyFallbackBuckets = new Set<string>();
+const dirtyFallbackRawSnapshot = new Map<string, string | null>();
 
 function draftBucketKey(userId: string): string {
-  return desktopScopedKey(`${DRAFT_STORAGE_PREFIX}${userId}`);
+  const baseKey = `${DRAFT_STORAGE_PREFIX}${userId}`;
+  if (typeof desktopContext.desktopScopedKey === "function") {
+    return desktopContext.desktopScopedKey(baseKey);
+  }
+  const scope =
+    typeof desktopContext.getDesktopBootContext === "function"
+      ? desktopContext.getDesktopBootContext()?.storageKey
+      : undefined;
+  return scope ? `${baseKey}::${scope}` : baseKey;
+}
+
+function setQuotaWarningForBucket(bucketKey: string, active: boolean): void {
+  const cur = Boolean(useAnnotationDraftQuotaBuckets.getState()[bucketKey]);
+  if (cur === active) return;
+  useAnnotationDraftQuotaBuckets.setState(prev => {
+    if (active) return { ...prev, [bucketKey]: true };
+    if (!(bucketKey in prev)) return prev;
+    const next = { ...prev };
+    delete next[bucketKey];
+    return next;
+  });
+}
+
+/** Reactively read whether the signed-in user's draft bucket hit a localStorage quota failure. */
+export function useHasAnnotationStorageQuotaWarning(userId?: string | null): boolean {
+  const bucketKey = userId ? draftBucketKey(userId) : "";
+  return useAnnotationDraftQuotaBuckets(state => (bucketKey ? Boolean(state[bucketKey]) : false));
+}
+
+/** Check whether a browser `storage` event targets `userId`'s annotation draft bucket. */
+export function isAnnotationDraftStorageEvent(
+  event: Pick<StorageEvent, "key">,
+  userId?: string | null,
+): boolean {
+  if (!userId) return false;
+  if (event.key === null) return true;
+  return event.key === draftBucketKey(userId);
+}
+
+function cloneFallbackBucket(bucketKey: string): Record<string, QueuedDraftAnnotation[]> {
+  const fallbackBucket = inMemoryDraftFallback.get(bucketKey);
+  const fallback: Record<string, QueuedDraftAnnotation[]> = {};
+  if (fallbackBucket) {
+    for (const [k, v] of fallbackBucket.entries()) {
+      if (v.length > 0) fallback[k] = [...v];
+    }
+  }
+  return fallback;
+}
+
+function setFallbackBucketFromRecord(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): void {
+  const entries = Object.entries(all).filter(([, list]) => list.length > 0);
+  if (entries.length === 0) {
+    inMemoryDraftFallback.delete(bucketKey);
+    return;
+  }
+  const bucket = new Map<string, QueuedDraftAnnotation[]>();
+  for (const [k, v] of entries) {
+    bucket.set(k, [...v]);
+  }
+  inMemoryDraftFallback.set(bucketKey, bucket);
 }
 
 function readAllStoredDrafts(bucketKey: string): Record<string, QueuedDraftAnnotation[]> {
+  if (dirtyFallbackBuckets.has(bucketKey)) {
+    let currentRaw: string | null = null;
+    let canReadRaw = false;
+    if (typeof window !== "undefined") {
+      try {
+        currentRaw = window.localStorage.getItem(bucketKey);
+        canReadRaw = true;
+      } catch {
+        canReadRaw = false;
+      }
+    }
+    const staleRaw = dirtyFallbackRawSnapshot.get(bucketKey) ?? null;
+    if (!canReadRaw || currentRaw === staleRaw) {
+      return cloneFallbackBucket(bucketKey);
+    }
+    // External tab or `localStorage.clear()` modified the underlying storage since the quota error.
+    dirtyFallbackBuckets.delete(bucketKey);
+    dirtyFallbackRawSnapshot.delete(bucketKey);
+    setQuotaWarningForBucket(bucketKey, false);
+    inMemoryDraftFallback.delete(bucketKey);
+  }
+
   if (typeof window !== "undefined") {
     try {
       const raw = window.localStorage.getItem(bucketKey);
@@ -109,54 +204,66 @@ function readAllStoredDrafts(bucketKey: string): Record<string, QueuedDraftAnnot
                 Boolean((item as QueuedDraftAnnotation).anchor) &&
                 typeof (item as QueuedDraftAnnotation).anchor.kind === "string",
             );
-            if (valid.length > 0) out[k] = valid.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+            if (valid.length > 0) out[k] = valid;
           }
+          setFallbackBucketFromRecord(bucketKey, out);
           return out;
         }
+      } else {
+        inMemoryDraftFallback.delete(bucketKey);
+        return {};
       }
     } catch {
       // Fall back to in-memory store when localStorage is unavailable or corrupted.
     }
   }
-  const fallbackBucket = inMemoryDraftFallback.get(bucketKey);
-  const fallback: Record<string, QueuedDraftAnnotation[]> = {};
-  if (fallbackBucket) {
-    for (const [k, v] of fallbackBucket.entries()) {
-      if (v.length > 0) fallback[k] = v;
-    }
-  }
-  return fallback;
+  return cloneFallbackBucket(bucketKey);
 }
 
-function writeAllStoredDrafts(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): void {
-  const keys = Object.keys(all);
-  const trimmed: Record<string, QueuedDraftAnnotation[]> = {};
-  for (const key of keys.slice(-MAX_STORED_ATTACHMENTS)) {
-    const list = all[key];
+function writeAllStoredDrafts(bucketKey: string, all: Record<string, QueuedDraftAnnotation[]>): boolean {
+  const cleaned: Record<string, QueuedDraftAnnotation[]> = {};
+  for (const [key, list] of Object.entries(all)) {
     if (list && list.length > 0) {
-      trimmed[key] = list.slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+      cleaned[key] = [...list];
     }
   }
-  if (Object.keys(trimmed).length === 0) {
-    inMemoryDraftFallback.delete(bucketKey);
-  } else {
-    const bucket = new Map<string, QueuedDraftAnnotation[]>();
-    for (const [k, v] of Object.entries(trimmed)) {
-      bucket.set(k, v);
-    }
-    inMemoryDraftFallback.set(bucketKey, bucket);
-  }
+  setFallbackBucketFromRecord(bucketKey, cleaned);
   if (typeof window !== "undefined") {
     try {
-      if (Object.keys(trimmed).length === 0) {
+      if (Object.keys(cleaned).length === 0) {
         window.localStorage.removeItem(bucketKey);
       } else {
-        window.localStorage.setItem(bucketKey, JSON.stringify(trimmed));
+        window.localStorage.setItem(bucketKey, JSON.stringify(cleaned));
       }
+      dirtyFallbackBuckets.delete(bucketKey);
+      dirtyFallbackRawSnapshot.delete(bucketKey);
+      setQuotaWarningForBucket(bucketKey, false);
+      return false;
     } catch {
-      // Ignore quota / private-mode storage errors; in-memory fallback stays active.
+      let staleRaw: string | null = null;
+      try {
+        staleRaw = window.localStorage.getItem(bucketKey);
+      } catch {
+        staleRaw = null;
+      }
+      dirtyFallbackBuckets.add(bucketKey);
+      dirtyFallbackRawSnapshot.set(bucketKey, staleRaw);
+      setQuotaWarningForBucket(bucketKey, true);
+      return true;
     }
   }
+  return false;
+}
+
+/** Sync external `storage` mutations from other tabs into the shared version counter. */
+export function syncAnnotationDraftsFromExternalStorage(userId?: string | null): void {
+  if (!userId) return;
+  const bucketKey = draftBucketKey(userId);
+  dirtyFallbackBuckets.delete(bucketKey);
+  dirtyFallbackRawSnapshot.delete(bucketKey);
+  setQuotaWarningForBucket(bucketKey, false);
+  readAllStoredDrafts(bucketKey);
+  useQueuedDraftsVersion.setState(version => version + 1);
 }
 
 /** Load persisted queued draft annotations for one attachment scoped to the signed-in user & origin. */
@@ -174,17 +281,89 @@ export function saveQueuedDrafts(
   storageKey: string | null,
   drafts: readonly QueuedDraftAnnotation[],
   userId?: string | null,
-): void {
-  if (!storageKey || !userId) return;
+): SaveQueuedDraftsResult {
+  if (!storageKey || !userId) return { ok: false, reason: "noop" };
+  if (drafts.length > MAX_DRAFTS_PER_ATTACHMENT) {
+    return { ok: false, reason: "limit_exceeded" };
+  }
+  if (drafts.some(item => item.content.length > MAX_ANNOTATION_COMMENT_LENGTH)) {
+    return { ok: false, reason: "comment_too_long" };
+  }
   const bucketKey = draftBucketKey(userId);
   const all = readAllStoredDrafts(bucketKey);
   if (drafts.length === 0) {
     delete all[storageKey];
   } else {
-    all[storageKey] = [...drafts].slice(0, MAX_DRAFTS_PER_ATTACHMENT);
+    all[storageKey] = [...drafts];
+  }
+  const quotaExceeded = writeAllStoredDrafts(bucketKey, all);
+  useQueuedDraftsVersion.setState(version => version + 1);
+  return { ok: true, quotaExceeded };
+}
+
+/** Compare two queued draft arrays by `(id, content, anchor)` to detect cross-tab edits. */
+export function areQueuedDraftListsEqual(
+  a: readonly QueuedDraftAnnotation[],
+  b: readonly QueuedDraftAnnotation[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]!;
+    const right = b[i]!;
+    if (left.id !== right.id || left.content !== right.content) return false;
+    if (JSON.stringify(left.anchor) !== JSON.stringify(right.anchor)) return false;
+  }
+  return true;
+}
+
+/** Remove only persisted drafts whose `(id, content)` match the snapshot actually posted. */
+export function removeSentQueuedDrafts(
+  storageKey: string | null,
+  sentItems: readonly Pick<QueuedDraftAnnotation, "id" | "content">[],
+  userId?: string | null,
+): void {
+  if (!storageKey || !userId || sentItems.length === 0) return;
+  const bucketKey = draftBucketKey(userId);
+  const all = readAllStoredDrafts(bucketKey);
+  const current = all[storageKey];
+  if (!current || current.length === 0) return;
+  const sentContentById = new Map<string, string>();
+  for (const sent of sentItems) {
+    sentContentById.set(sent.id, sent.content);
+  }
+  const remaining = current.filter(item => {
+    const sentContent = sentContentById.get(item.id);
+    if (sentContent === undefined) return true;
+    return item.content !== sentContent;
+  });
+  if (remaining.length === current.length) return;
+  if (remaining.length === 0) {
+    delete all[storageKey];
+  } else {
+    all[storageKey] = remaining;
   }
   writeAllStoredDrafts(bucketKey, all);
   useQueuedDraftsVersion.setState(version => version + 1);
+}
+
+/** Stable string key identifying an annotation anchor for per-spot in-memory draft isolation. */
+export function serializeAnnotationAnchorKey(anchor: AttachmentAnnotationAnchor): string {
+  switch (anchor.kind) {
+    case "lines":
+      return `lines:${anchor.start}:${anchor.end}`;
+    case "csv-rows":
+      return `csv-rows:${anchor.start}:${anchor.end}`;
+    case "md-section":
+      return `md-section:${anchor.heading_id}:${anchor.quote?.trim() ?? ""}`;
+    case "pdf-page":
+      return `pdf-page:${anchor.page}:${anchor.quote?.trim() ?? ""}`;
+    case "html-region":
+      return `html-region:${Math.round(anchor.x)}:${Math.round(anchor.y)}:${Math.round(anchor.w)}:${Math.round(anchor.h)}`;
+    case "image-region":
+      return `image-region:${anchor.x.toFixed(4)}:${anchor.y.toFixed(4)}:${anchor.w.toFixed(4)}:${anchor.h.toFixed(4)}`;
+    case "media-timestamp":
+      return `media-timestamp:${anchor.time_sec.toFixed(1)}`;
+  }
 }
 
 /** Remove all queued annotation drafts for a revoked conversation belonging to `userId`. */
@@ -211,6 +390,9 @@ export function clearQueuedDraftsForUser(userId?: string | null): void {
   if (userId) {
     const bucketKey = draftBucketKey(userId);
     inMemoryDraftFallback.delete(bucketKey);
+    dirtyFallbackBuckets.delete(bucketKey);
+    dirtyFallbackRawSnapshot.delete(bucketKey);
+    setQuotaWarningForBucket(bucketKey, false);
     if (typeof window !== "undefined") {
       try {
         window.localStorage.removeItem(bucketKey);
@@ -222,6 +404,9 @@ export function clearQueuedDraftsForUser(userId?: string | null): void {
     return;
   }
   inMemoryDraftFallback.clear();
+  dirtyFallbackBuckets.clear();
+  dirtyFallbackRawSnapshot.clear();
+  useAnnotationDraftQuotaBuckets.setState({});
   if (typeof window !== "undefined") {
     try {
       const toRemove: string[] = [LEGACY_DRAFT_STORAGE_KEY];

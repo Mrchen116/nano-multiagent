@@ -62,6 +62,7 @@ export interface UseSidebarAgentWorkResult {
 }
 
 const PRIORITY_HYDRATE_TURNS = 5;
+const MAX_ITEM_PAGES_PER_TURN = 50;
 
 function mergeTurnsNewestFirst(existing: WorkTurn[], incoming: WorkTurn[]): WorkTurn[] {
   const byKey = new Map<string, WorkTurn>();
@@ -70,7 +71,12 @@ function mergeTurnsNewestFirst(existing: WorkTurn[], incoming: WorkTurn[]): Work
     const key = `${t.session_id}:${t.turn_id}`;
     const prev = byKey.get(key);
     if (prev && t.items_deferred && prev.items.length > 0 && t.items.length === 0) {
-      byKey.set(key, { ...t, items: prev.items, items_deferred: false });
+      byKey.set(key, {
+        ...t,
+        items: prev.items,
+        items_deferred: false,
+        next_items_cursor: prev.next_items_cursor,
+      });
     } else {
       byKey.set(key, t);
     }
@@ -244,9 +250,11 @@ export function useSidebarAgentWork(params: {
   const [view, setView] = useState<WorkView | null>(null);
   const [sessionStack, setSessionStack] = useState<string[]>(() => (initialSessionId ? [initialSessionId] : []));
   const [turnsBySession, setTurnsBySession] = useState<Record<string, WorkTurn[]>>({});
+  const turnsBySessionRef = useRef(turnsBySession);
+  turnsBySessionRef.current = turnsBySession;
   const [cursorBySession, setCursorBySession] = useState<Record<string, string | null>>({});
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const [liveStream, setLiveStream] = useState<SidebarLiveStreamState | null>(null);
+  const [liveStreamsBySession, setLiveStreamsBySession] = useState<Record<string, SidebarLiveStreamState>>({});
   const [error, setError] = useState<SidebarWorkError | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [recoveryNonce, setRecoveryNonce] = useState(0);
@@ -254,7 +262,14 @@ export function useSidebarAgentWork(params: {
   const localHandleRef = useRef<DesktopLocalWorkStreamHandle | null>(null);
   const itemCacheRef = useRef<Map<string, WorkItem>>(new Map());
   const hydratedSessionsRef = useRef<Set<string>>(new Set());
-  const hydratingTurnsRef = useRef<Set<string>>(new Set());
+  const hydratingTurnsRef = useRef<Map<string, { revision: number }>>(new Map());
+  const hydratedTurnRevisionRef = useRef<Map<string, { revision: number; status: string; toolCount?: number }>>(new Map());
+  const latestTurnSnapshotRef = useRef<Map<string, { turn: WorkTurn; revision: number }>>(new Map());
+  const latestImRevisionRef = useRef<number>(-1);
+  const latestAppliedImReqSeqRef = useRef<number>(0);
+  const imReqSeqCounterRef = useRef<number>(0);
+  const cachedCatalogSessionsRef = useRef<Map<string, WorkSession>>(new Map());
+  const probedCatalogTargetsRef = useRef<Set<string>>(new Set());
   const forceRefreshRef = useRef(false);
   const prevConnectionStateRef = useRef<string | undefined>(undefined);
   const prevInitialSessionRef = useRef<string | undefined>(initialSessionId);
@@ -277,12 +292,18 @@ export function useSidebarAgentWork(params: {
     itemCacheRef.current.clear();
     hydratedSessionsRef.current.clear();
     hydratingTurnsRef.current.clear();
+    hydratedTurnRevisionRef.current.clear();
+    latestTurnSnapshotRef.current.clear();
+    cachedCatalogSessionsRef.current.clear();
+    probedCatalogTargetsRef.current.clear();
+    latestImRevisionRef.current = -1;
+    latestAppliedImReqSeqRef.current = 0;
     prevConnectionStateRef.current = undefined;
     revokedRef.current = false;
     setView(null);
     setTurnsBySession({});
     setCursorBySession({});
-    setLiveStream(null);
+    setLiveStreamsBySession({});
     setError(null);
     setLoading(true);
     setSessionStack(initialSessionId ? [initialSessionId] : []);
@@ -294,15 +315,36 @@ export function useSidebarAgentWork(params: {
   activeSessionRef.current = activeSessionId;
 
   const hydrateDeferredTurnsIm = useCallback(
-    async (turns: WorkTurn[], signal: AbortSignal, force = false) => {
+    async (turns: WorkTurn[], signal: AbortSignal, force = false, snapshotRevision = 0) => {
+      const effectiveRevision = Math.max(0, snapshotRevision, latestImRevisionRef.current);
+      for (const t of turns) {
+        const key = `${t.session_id}:${t.turn_id}`;
+        const prevSnap = latestTurnSnapshotRef.current.get(key);
+        if (!prevSnap || effectiveRevision >= prevSnap.revision) {
+          latestTurnSnapshotRef.current.set(key, { turn: t, revision: effectiveRevision });
+        }
+      }
       const deferred = turns.filter(t => {
         const key = `${t.session_id}:${t.turn_id}`;
-        if (!force && hydratingTurnsRef.current.has(key)) return false;
-        return force || (t.items_deferred && t.items.length === 0);
+        const inFlight = hydratingTurnsRef.current.get(key);
+        if (!force && inFlight !== undefined) {
+          return effectiveRevision > inFlight.revision;
+        }
+        if (force) return true;
+        const hydrated = hydratedTurnRevisionRef.current.get(key);
+        if (!hydrated) {
+          return Boolean((t.items_deferred && t.items.length === 0) || t.next_items_cursor);
+        }
+        const wasActive = hydrated.status === "running" || hydrated.status === "waiting_permission";
+        const isActive = t.status === "running" || t.status === "waiting_permission";
+        if ((wasActive || isActive) && effectiveRevision > hydrated.revision) return true;
+        if (t.status !== hydrated.status) return true;
+        if (t.tool_count !== undefined && t.tool_count !== hydrated.toolCount) return true;
+        return Boolean(t.next_items_cursor);
       });
       if (deferred.length === 0) return;
       for (const turn of deferred) {
-        hydratingTurnsRef.current.add(`${turn.session_id}:${turn.turn_id}`);
+        hydratingTurnsRef.current.set(`${turn.session_id}:${turn.turn_id}`, { revision: effectiveRevision });
       }
       const concurrency = PRIORITY_HYDRATE_TURNS;
       for (let i = 0; i < deferred.length; i += concurrency) {
@@ -311,30 +353,107 @@ export function useSidebarAgentWork(params: {
         await Promise.all(
           batch.map(async turn => {
             const key = `${turn.session_id}:${turn.turn_id}`;
+            const runRevision = effectiveRevision;
             try {
-              const page = await workRequest(
-                workReads.items(
-                  { agent_id: agentId, session_id: turn.session_id, turn_id: turn.turn_id },
-                  { view: "preview", catalog: "separate", limit: 100 },
-                ),
-                signal,
-              );
-              if (signal.aborted) return;
-              let applied = false;
-              setTurnsBySession(prev => {
-                const list = prev[turn.session_id];
-                if (!list) return prev;
-                applied = true;
-                const next = list.map(candidate =>
-                  candidate.turn_id === turn.turn_id
-                    ? { ...candidate, items: page.items, items_deferred: false, next_items_cursor: page.next_cursor }
-                    : candidate,
+              const mergedById = new Map<string, WorkItem>();
+              const orderedIds: string[] = [];
+              if (!force && turn.items.length > 0 && turn.next_items_cursor) {
+                for (const existingItem of turn.items) {
+                  if (!mergedById.has(existingItem.item_id)) orderedIds.push(existingItem.item_id);
+                  mergedById.set(existingItem.item_id, existingItem);
+                }
+              }
+              let nextCursor: string | null =
+                !force && turn.items.length > 0 && turn.next_items_cursor ? turn.next_items_cursor : null;
+              const seenCursors = new Set<string>();
+              for (let pageIdx = 0; pageIdx < MAX_ITEM_PAGES_PER_TURN; pageIdx += 1) {
+                if (signal.aborted) return;
+                if (nextCursor) {
+                  if (seenCursors.has(nextCursor)) break;
+                  seenCursors.add(nextCursor);
+                }
+                const page = await workRequest(
+                  workReads.items(
+                    { agent_id: agentId, session_id: turn.session_id, turn_id: turn.turn_id },
+                    {
+                      view: "preview",
+                      catalog: "separate",
+                      limit: 100,
+                      ...(nextCursor ? { after_seq: nextCursor } : {}),
+                    },
+                  ),
+                  signal,
                 );
-                return { ...prev, [turn.session_id]: next };
+                if (signal.aborted) return;
+                for (const item of page.items) {
+                  if (!mergedById.has(item.item_id)) {
+                    orderedIds.push(item.item_id);
+                  }
+                  mergedById.set(item.item_id, item);
+                }
+                nextCursor = page.next_cursor;
+                if (!nextCursor) break;
+              }
+              if (signal.aborted) return;
+              const alreadyHydrated = hydratedTurnRevisionRef.current.get(key);
+              if (!force && alreadyHydrated && alreadyHydrated.revision > runRevision) {
+                return;
+              }
+              const mergedItems = orderedIds.map(id => mergedById.get(id)!);
+              const latestSnap = latestTurnSnapshotRef.current.get(key)?.turn;
+              const knownInState = Object.values(turnsBySessionRef.current).some(list =>
+                list.some(c => c.session_id === turn.session_id && c.turn_id === turn.turn_id),
+              );
+              if (knownInState || latestSnap) {
+                hydratedTurnRevisionRef.current.set(key, {
+                  revision: runRevision,
+                  status: latestSnap?.status ?? turn.status,
+                  toolCount: latestSnap?.tool_count ?? turn.tool_count,
+                });
+              }
+              setTurnsBySession(prev => {
+                let changed = false;
+                const nextBySession: Record<string, WorkTurn[]> = {};
+                for (const [bucketSessionId, list] of Object.entries(prev)) {
+                  let bucketChanged = false;
+                  const nextList = list.map(candidate => {
+                    if (candidate.session_id === turn.session_id && candidate.turn_id === turn.turn_id) {
+                      bucketChanged = true;
+                      return {
+                        ...candidate,
+                        items: mergedItems,
+                        items_deferred: false,
+                        next_items_cursor: nextCursor,
+                      };
+                    }
+                    return candidate;
+                  });
+                  nextBySession[bucketSessionId] = bucketChanged ? nextList : list;
+                  if (bucketChanged) changed = true;
+                }
+                if (changed) {
+                  turnsBySessionRef.current = nextBySession;
+                  return nextBySession;
+                }
+                return prev;
               });
-              if (!applied) hydratingTurnsRef.current.delete(key);
             } catch {
-              hydratingTurnsRef.current.delete(key);
+              // Transient item hydration failure will retry on next update or viewport observation.
+            } finally {
+              if (hydratingTurnsRef.current.get(key)?.revision === runRevision) {
+                hydratingTurnsRef.current.delete(key);
+              }
+              const latestTarget = latestTurnSnapshotRef.current.get(key);
+              const nowHydrated = hydratedTurnRevisionRef.current.get(key);
+              if (
+                !signal.aborted &&
+                latestTarget &&
+                latestTarget.revision > runRevision &&
+                (!nowHydrated || nowHydrated.revision < latestTarget.revision) &&
+                !hydratingTurnsRef.current.has(key)
+              ) {
+                void hydrateDeferredTurnsIm([latestTarget.turn], signal, false, latestTarget.revision);
+              }
             }
           }),
         );
@@ -345,8 +464,9 @@ export function useSidebarAgentWork(params: {
 
   const hydrateTurn = useCallback(
     (turn: WorkTurn) => {
-      if (transport !== "im" || !turn.items_deferred || turn.items.length > 0) return;
-      void hydrateDeferredTurnsIm([turn], new AbortController().signal);
+      if (transport !== "im") return;
+      if (!((turn.items_deferred && turn.items.length === 0) || Boolean(turn.next_items_cursor))) return;
+      void hydrateDeferredTurnsIm([turn], new AbortController().signal, false, Math.max(0, latestImRevisionRef.current));
     },
     [transport, hydrateDeferredTurnsIm],
   );
@@ -361,12 +481,34 @@ export function useSidebarAgentWork(params: {
     let handle: DesktopLocalWorkStreamHandle | null = null;
     setTransport("connecting");
 
+    const fallbackToIm = () => {
+      localHandleRef.current = null;
+      hydratedSessionsRef.current.clear();
+      hydratingTurnsRef.current.clear();
+      hydratedTurnRevisionRef.current.clear();
+      latestTurnSnapshotRef.current.clear();
+      latestImRevisionRef.current = -1;
+      latestAppliedImReqSeqRef.current = 0;
+      setCursorBySession({});
+      setLiveStreamsBySession({});
+      setTransport("im");
+    };
+
+    const clearSessionLiveStream = (sessionId: string) => {
+      setLiveStreamsBySession(prev => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+    };
+
     void (async () => {
       try {
         const prepared = await prepareDesktopLocalWork(agentId);
         if (cancelled) return;
         if (prepared.mode !== "local") {
-          setTransport("im");
+          fallbackToIm();
           return;
         }
         handle = openDesktopLocalWorkStream({
@@ -378,6 +520,9 @@ export function useSidebarAgentWork(params: {
             setLoading(false);
             setError(null);
             setView(snapshot);
+            for (const s of snapshot.other_executions) {
+              cachedCatalogSessionsRef.current.set(s.session_id, s);
+            }
             const mainId = snapshot.main_session_id;
             if (mainId) {
               hydratedSessionsRef.current.add(mainId);
@@ -392,7 +537,7 @@ export function useSidebarAgentWork(params: {
             if (cancelled) return;
             if (event.kind === "revoked") {
               revokedRef.current = true;
-              setLiveStream(null);
+              setLiveStreamsBySession({});
               setError({
                 kind: event.reason === "deleted" ? "deleted" : "access_lost",
                 message: event.reason === "deleted" ? "该助手的执行记录已被删除" : "已失去该助手工作记录的访问权限",
@@ -405,24 +550,33 @@ export function useSidebarAgentWork(params: {
               return;
             }
             if (event.kind === "stream") {
-              setLiveStream(prev => {
+              setLiveStreamsBySession(prev => {
+                const sid = event.session_id;
+                const cur = prev[sid];
                 if (event.phase === "start") {
-                  return { sessionId: event.session_id, turn: event.turn, text: "", reasoning: "", active: true };
+                  return {
+                    ...prev,
+                    [sid]: { sessionId: sid, turn: event.turn, text: "", reasoning: "", active: true },
+                  };
                 }
                 if (event.phase === "end") {
-                  return prev && prev.sessionId === event.session_id ? { ...prev, active: false } : null;
+                  if (!cur) return prev;
+                  return { ...prev, [sid]: { ...cur, active: false } };
                 }
-                const base =
-                  prev && prev.sessionId === event.session_id
-                    ? prev
-                    : { sessionId: event.session_id, turn: event.turn, text: "", reasoning: "", active: true };
+                const base: SidebarLiveStreamState = cur ?? {
+                  sessionId: sid,
+                  turn: event.turn,
+                  text: "",
+                  reasoning: "",
+                  active: true,
+                };
                 if (event.phase === "text_delta" && event.text) {
-                  return { ...base, active: true, text: base.text + event.text };
+                  return { ...prev, [sid]: { ...base, active: true, text: base.text + event.text } };
                 }
                 if (event.phase === "reasoning_delta" && event.text) {
-                  return { ...base, active: true, reasoning: base.reasoning + event.text };
+                  return { ...prev, [sid]: { ...base, active: true, reasoning: base.reasoning + event.text } };
                 }
-                return base;
+                return cur ? prev : { ...prev, [sid]: base };
               });
               return;
             }
@@ -460,6 +614,7 @@ export function useSidebarAgentWork(params: {
                         : {}),
                       has_work_records: true,
                     };
+                    cachedCatalogSessionsRef.current.set(targetSessionId, nextSession);
                     return {
                       ...prev,
                       revision: je.seq,
@@ -481,14 +636,14 @@ export function useSidebarAgentWork(params: {
                         : prev,
                     );
                   } else if (["turn_end", "run_completed", "run_failed", "run_cancelled"].includes(je.type)) {
-                    setLiveStream(prev => (prev && prev.sessionId === je.session_id ? null : prev));
+                    clearSessionLiveStream(je.session_id);
                     setView(prev =>
                       prev && prev.main_session_id === je.session_id
                         ? { ...prev, main_execution: "idle", revision: je.seq }
                         : prev,
                     );
                   } else if (je.type === "message") {
-                    setLiveStream(prev => (prev && prev.sessionId === je.session_id ? null : prev));
+                    clearSessionLiveStream(je.session_id);
                   }
                 }
               }
@@ -498,22 +653,19 @@ export function useSidebarAgentWork(params: {
             if (cancelled || revokedRef.current) return;
             if (code === "not_found" || code === "foreign_owner" || code === "unsupported" || code === "socket_error") {
               handle?.close();
-              localHandleRef.current = null;
-              setTransport("im");
+              fallbackToIm();
               return;
             }
             setError({ kind: "network", message });
           },
           onClose: () => {
             if (cancelled || revokedRef.current) return;
-            localHandleRef.current = null;
-            setLiveStream(null);
-            setTransport("im");
+            fallbackToIm();
           },
         });
         localHandleRef.current = handle;
       } catch {
-        if (!cancelled) setTransport("im");
+        if (!cancelled) fallbackToIm();
       }
     })();
 
@@ -529,7 +681,7 @@ export function useSidebarAgentWork(params: {
     if (transport !== "local_direct" || !focusedSessionId) return;
     if (hydratedSessionsRef.current.has(focusedSessionId)) return;
     const handle = localHandleRef.current;
-    if (!handle) return;
+    if (!handle || typeof handle.requestTurns !== "function") return;
     let cancelled = false;
     void handle
       .requestTurns({ sessionId: focusedSessionId, limit: 25 })
@@ -559,6 +711,7 @@ export function useSidebarAgentWork(params: {
 
     const fetchImSnapshot = async (showSpinner: boolean) => {
       if (disposed || revokedRef.current) return;
+      const reqSeq = ++imReqSeqCounterRef.current;
       if (showSpinner) setLoading(true);
       try {
         const nextView = await workRequest(
@@ -570,42 +723,105 @@ export function useSidebarAgentWork(params: {
         const nextConn = nextView.node_connection_state;
         const recoveredOnline = Boolean(prevConn && prevConn !== "online" && nextConn === "online");
         const manualRefresh = forceRefreshRef.current;
+        if (
+          !manualRefresh &&
+          !recoveredOnline &&
+          (nextView.revision < latestImRevisionRef.current ||
+            (nextView.revision === latestImRevisionRef.current && reqSeq < latestAppliedImReqSeqRef.current))
+        ) {
+          return;
+        }
         forceRefreshRef.current = false;
+        latestImRevisionRef.current = nextView.revision;
+        latestAppliedImReqSeqRef.current = reqSeq;
         const forceRehydrate = recoveredOnline || manualRefresh;
         if (nextConn) prevConnectionStateRef.current = nextConn;
         if (forceRehydrate) {
           itemCacheRef.current.clear();
           hydratingTurnsRef.current.clear();
+          hydratedTurnRevisionRef.current.clear();
+          latestTurnSnapshotRef.current.clear();
+          probedCatalogTargetsRef.current.clear();
           setRecoveryNonce(n => n + 1);
         }
 
-        setView(nextView);
+        for (const s of nextView.other_executions) {
+          cachedCatalogSessionsRef.current.set(s.session_id, s);
+        }
+
+        const targetSession = activeSessionRef.current ?? nextView.main_session_id;
+        if (
+          targetSession &&
+          targetSession !== nextView.main_session_id &&
+          !cachedCatalogSessionsRef.current.has(targetSession) &&
+          !probedCatalogTargetsRef.current.has(targetSession)
+        ) {
+          probedCatalogTargetsRef.current.add(targetSession);
+          try {
+            const catalogView = await workRequest(
+              workReads.view(agentId, { view: "summary" }),
+              controller.signal,
+            );
+            for (const s of catalogView.other_executions) {
+              cachedCatalogSessionsRef.current.set(s.session_id, s);
+            }
+          } catch {
+            // Best-effort catalog backfill; child turns can still render without catalog metadata.
+          }
+          if (disposed) return;
+          if (!manualRefresh && !recoveredOnline && nextView.revision < latestImRevisionRef.current) {
+            return;
+          }
+        }
+
+        const effectiveOtherExecutions = (() => {
+          if (cachedCatalogSessionsRef.current.size === 0) return nextView.other_executions;
+          const merged = new Map<string, WorkSession>();
+          for (const s of cachedCatalogSessionsRef.current.values()) merged.set(s.session_id, s);
+          for (const s of nextView.other_executions) merged.set(s.session_id, s);
+          return [...merged.values()];
+        })();
+        const effectiveView: WorkView =
+          effectiveOtherExecutions === nextView.other_executions
+            ? nextView
+            : { ...nextView, other_executions: effectiveOtherExecutions };
+
+        setView(effectiveView);
         setError(null);
         setLoading(false);
 
-        const targetSession = activeSessionRef.current ?? nextView.main_session_id;
-        if (nextView.main_session_id) {
-          const mainTurns = nextView.turns.filter(t => t.session_id === nextView.main_session_id);
-          const allInitial = mainTurns.length > 0 ? mainTurns : nextView.turns;
+        if (effectiveView.main_session_id) {
+          const allInitial =
+            effectiveView.timeline === "combined"
+              ? effectiveView.turns
+              : (() => {
+                  const mainTurns = effectiveView.turns.filter(t => t.session_id === effectiveView.main_session_id);
+                  return mainTurns.length > 0 ? mainTurns : effectiveView.turns;
+                })();
           setTurnsBySession(prev => ({
             ...prev,
-            [nextView.main_session_id!]: manualRefresh
+            [effectiveView.main_session_id!]: manualRefresh
               ? [...allInitial].sort((a, b) => b.seq - a.seq)
-              : mergeTurnsNewestFirst(prev[nextView.main_session_id!] ?? [], allInitial),
+              : mergeTurnsNewestFirst(prev[effectiveView.main_session_id!] ?? [], allInitial),
           }));
           setCursorBySession(prev => ({
             ...prev,
-            [nextView.main_session_id!]:
-              !forceRehydrate && nextView.main_session_id! in prev
-                ? prev[nextView.main_session_id!]
-                : nextView.next_cursor,
+            [effectiveView.main_session_id!]:
+              !forceRehydrate && effectiveView.main_session_id! in prev
+                ? prev[effectiveView.main_session_id!]
+                : effectiveView.next_cursor,
           }));
           // Fast first paint for 100-day continuous history: hydrate only the newest visible viewport turns upfront;
           // older turns hydrate lazily via IntersectionObserver or on click.
-          void hydrateDeferredTurnsIm(allInitial.slice(0, PRIORITY_HYDRATE_TURNS), controller.signal, forceRehydrate);
+          void hydrateDeferredTurnsIm(
+            allInitial.slice(0, PRIORITY_HYDRATE_TURNS),
+            controller.signal,
+            forceRehydrate,
+            effectiveView.revision,
+          );
         }
 
-        if (targetSession && targetSession !== nextView.main_session_id) {
+        if (targetSession && targetSession !== effectiveView.main_session_id) {
           const childPage = await workRequest(
             workReads.turns(agentId, targetSession, { view: "summary", catalog: "separate", limit: 20 }),
             controller.signal,
@@ -621,7 +837,12 @@ export function useSidebarAgentWork(params: {
             ...prev,
             [targetSession]: !forceRehydrate && targetSession in prev ? prev[targetSession] : childPage.next_cursor,
           }));
-          void hydrateDeferredTurnsIm(childPage.turns.slice(0, PRIORITY_HYDRATE_TURNS), controller.signal, forceRehydrate);
+          void hydrateDeferredTurnsIm(
+            childPage.turns.slice(0, PRIORITY_HYDRATE_TURNS),
+            controller.signal,
+            forceRehydrate,
+            effectiveView.revision,
+          );
         }
       } catch (err) {
         if (disposed || controller.signal.aborted) return;
@@ -713,20 +934,32 @@ export function useSidebarAgentWork(params: {
           : await workRequest(
               workReads.turns(agentId, activeSessionId, { before_turn: cursor, view: "summary", catalog: "separate", limit: 20 }),
             );
-        const pageTurns = isCombinedMain
-          ? page.turns.filter(t => t.session_id === activeSessionId || t.origin === "dreaming")
-          : page.turns;
+        const pageTurns = page.turns;
         setTurnsBySession(prev => ({
           ...prev,
           [activeSessionId]: mergeTurnsNewestFirst(prev[activeSessionId] ?? [], pageTurns),
         }));
         setCursorBySession(prev => ({ ...prev, [activeSessionId]: page.next_cursor }));
-        void hydrateDeferredTurnsIm(pageTurns.slice(0, PRIORITY_HYDRATE_TURNS), new AbortController().signal);
+        void hydrateDeferredTurnsIm(
+          pageTurns.slice(0, PRIORITY_HYDRATE_TURNS),
+          new AbortController().signal,
+          false,
+          Math.max(0, latestImRevisionRef.current),
+        );
       }
     } finally {
       setLoadingEarlier(false);
     }
-  }, [activeSessionId, agentId, cursor, hydrateDeferredTurnsIm, loadingEarlier, transport]);
+  }, [
+    activeSessionId,
+    agentId,
+    cursor,
+    hydrateDeferredTurnsIm,
+    loadingEarlier,
+    transport,
+    view?.main_session_id,
+    view?.timeline,
+  ]);
 
   const loadItemDetail = useCallback(
     async (target: WorkItemTarget, itemId: string, revision?: number): Promise<WorkItem | null> => {
@@ -766,6 +999,8 @@ export function useSidebarAgentWork(params: {
   const refresh = useCallback(() => {
     revokedRef.current = false;
     forceRefreshRef.current = true;
+    latestImRevisionRef.current = -1;
+    latestAppliedImReqSeqRef.current = 0;
     setError(null);
     setRefreshNonce(n => n + 1);
   }, []);
@@ -776,10 +1011,12 @@ export function useSidebarAgentWork(params: {
     return view.other_executions.find(s => s.session_id === activeSessionId) ?? null;
   }, [activeSessionId, view]);
 
+  const activeLiveStream = activeSessionId ? (liveStreamsBySession[activeSessionId] ?? null) : null;
+
   const isWorking = Boolean(
     view?.main_execution === "running" ||
       view?.main_execution === "waiting_permission" ||
-      liveStream?.active ||
+      activeLiveStream?.active ||
       turns.some(t => t.status === "running" || t.status === "waiting_permission"),
   );
 
@@ -793,7 +1030,7 @@ export function useSidebarAgentWork(params: {
     turns,
     hasEarlier,
     loadingEarlier,
-    liveStream: liveStream && (!activeSessionId || liveStream.sessionId === activeSessionId) ? liveStream : null,
+    liveStream: activeLiveStream,
     error,
     isWorking,
     recoveryNonce,

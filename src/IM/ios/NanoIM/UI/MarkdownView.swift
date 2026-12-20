@@ -126,9 +126,7 @@ struct TaskTagMarkdownTextView: UIViewRepresentable {
                 .replacingOccurrences(of: "\u{FFFC}", with: "")
                 .replacingOccurrences(of: "\u{2003}", with: "")
                 .replacingOccurrences(of: "\u{2060}", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleaned.isEmpty else { return "" }
-            return String(cleaned.prefix(1200))
+            return ChatReply.truncateQuotedText(cleaned)
         }
 
         func textView(

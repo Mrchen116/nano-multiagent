@@ -146,4 +146,98 @@ final class MessageReferencesTests: XCTestCase {
         XCTAssertFalse(rawURLPreview.contains("https://im.nanoim.win/chat/"))
         XCTAssertTrue(rawURLPreview.contains("[消息链接]") || rawURLPreview.contains("[Message link]"))
     }
+
+    func testForwardSheetClearsHiddenSelectionOnSearchFilterAndSummarizesBatchAnnotations() {
+        let origin = URL(string: "https://im.nanoim.win")!
+        let groupA = Conversation(
+            id: "c_alpha",
+            title: "研发群 Alpha",
+            participants: [ActorRef(type: "user", id: "u2", display_name: "Bob")],
+            participant_ids: ["u1", "u2"],
+            type: "group",
+            owner_id: "u1",
+            creator_id: "u1",
+            is_pinned: false,
+            is_muted: false,
+            unread_count: 0,
+            last_message_at: "2026-12-14T09:00:00Z",
+            created_at: "2026-12-14T08:00:00Z",
+            visibility: "public",
+            is_member: true,
+            can_write: true
+        )
+        var groupB = groupA
+        groupB.id = "c_beta"
+        groupB.title = "产品群 Beta"
+        groupB.participants = [ActorRef(type: "user", id: "u3", display_name: "Carol")]
+        groupB.participant_ids = ["u1", "u3"]
+
+        var readOnlyC = groupA
+        readOnlyC.id = "c_readonly"
+        readOnlyC.title = "公告群"
+        readOnlyC.can_write = false
+
+        let all = [groupA, groupB, readOnlyC]
+
+        // Initial state: user selects Group A ("c_alpha").
+        var selectedID: String? = "c_alpha"
+        let initialVisible = ForwardMessageSheet.writableConversations(from: all, search: "", viewerUserID: "u1")
+        XCTAssertEqual(initialVisible.map(\.id), ["c_alpha", "c_beta"])
+        selectedID = ForwardMessageSheet.reconciledSelectionID(selectedID, visibleConversations: initialVisible)
+        XCTAssertEqual(selectedID, "c_alpha")
+
+        // Searching "Alpha" keeps Group A visible and preserves selection.
+        let alphaVisible = ForwardMessageSheet.writableConversations(from: all, search: "Alpha", viewerUserID: "u1")
+        XCTAssertEqual(alphaVisible.map(\.id), ["c_alpha"])
+        selectedID = ForwardMessageSheet.reconciledSelectionID(selectedID, visibleConversations: alphaVisible)
+        XCTAssertEqual(selectedID, "c_alpha")
+
+        // Searching "Beta" hides Group A from the filtered list -> selection MUST clear to nil so user cannot blind-send to Group A!
+        let betaVisible = ForwardMessageSheet.writableConversations(from: all, search: "Beta", viewerUserID: "u1")
+        XCTAssertEqual(betaVisible.map(\.id), ["c_beta"])
+        selectedID = ForwardMessageSheet.reconciledSelectionID(selectedID, visibleConversations: betaVisible)
+        XCTAssertNil(selectedID)
+
+        // Empty-body atomic batch annotation message produces a readable non-empty forward sourceExcerpt and reply summary (#15-iOS).
+        let batchMessage = ChatMessage(
+            id: "m_batch",
+            conversation_id: "c_alpha",
+            sender: ActorRef(type: "user", id: "u2", display_name: "Bob"),
+            sender_user_id: "u2",
+            sender_type: "user",
+            content: "",
+            attachments: [],
+            delivery_status: "completed",
+            created_at: "2026-12-14T10:00:00Z",
+            attachment_annotations: [
+                ChatAttachmentAnnotationBatchItem(
+                    attachment_message_id: "m_root",
+                    attachment_url: "/im/v1/uploads/spec",
+                    file_name: "ios-client.md",
+                    content_type: "text/markdown",
+                    anchor: .object(["kind": .string("line"), "quote": .string("ForwardMessageSheet")]),
+                    comment: "搜索词过滤掉已选会话时必须自动清空选择并禁用发送按钮"
+                ),
+                ChatAttachmentAnnotationBatchItem(
+                    attachment_message_id: "m_root",
+                    attachment_url: "/im/v1/uploads/design",
+                    file_name: "design.md",
+                    content_type: "text/markdown",
+                    anchor: nil,
+                    comment: "转发源消息预览也应回退展示批量批注可读摘要"
+                ),
+            ]
+        )
+        let forwardExcerpt = ForwardMessageSheet.sourceExcerpt(for: batchMessage, in: groupA, origin: origin)
+        XCTAssertFalse(forwardExcerpt.isEmpty)
+        XCTAssertTrue(forwardExcerpt.contains("re: ios-client.md +1 (2)"))
+        XCTAssertTrue(forwardExcerpt.contains("搜索词过滤掉已选会话"))
+        XCTAssertLessThanOrEqual(forwardExcerpt.count, 120)
+
+        let reply = batchMessage.availableReply
+        XCTAssertNotNil(reply)
+        XCTAssertTrue(reply?.content.contains("re: ios-client.md +1 (2)") == true)
+        XCTAssertLessThanOrEqual(reply?.content.count ?? 0, 180)
+        XCTAssertEqual(reply?.preview(participants: groupA.participants), reply?.content)
+    }
 }

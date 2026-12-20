@@ -685,15 +685,19 @@ struct ForwardMessageSheet: View {
     @State private var errorMessage: String?
     @State private var idempotencyState: (signature: String, key: String)?
 
-    private var writableConversations: [Conversation] {
+    static func writableConversations(
+        from conversations: [Conversation],
+        search: String,
+        viewerUserID: String
+    ) -> [Conversation] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.conversations
+        return conversations
             .filter(\.isForwardWritable)
             .filter { conv in
                 guard !query.isEmpty else { return true }
                 if conv.title.localizedCaseInsensitiveContains(query) { return true }
                 return conv.participants.contains {
-                    $0.id != store.user.id && ($0.display_name ?? $0.id).localizedCaseInsensitiveContains(query)
+                    $0.id != viewerUserID && ($0.display_name ?? $0.id).localizedCaseInsensitiveContains(query)
                 }
             }
             .sorted { a, b in
@@ -701,23 +705,45 @@ struct ForwardMessageSheet: View {
             }
     }
 
-    private var selectedConversation: Conversation? {
+    static func reconciledSelectionID(
+        _ selectedID: String?,
+        visibleConversations: [Conversation]
+    ) -> String? {
         guard let selectedID else { return nil }
-        return store.conversations.first { $0.id == selectedID && $0.isForwardWritable }
+        return visibleConversations.contains(where: { $0.id == selectedID }) ? selectedID : nil
     }
 
-    private var sourceExcerpt: String {
+    static func sourceExcerpt(
+        for sourceMessage: ChatMessage,
+        in sourceConversation: Conversation,
+        origin: URL
+    ) -> String {
         if let sticker = sourceMessage.sticker {
             return DefaultEmojiCatalog.shared.formatStickerPreview(sticker)
         }
         let readable = ChatText.plainPreview(sourceMessage.content, participants: sourceConversation.participants)
-        let formatted = MessageReferenceParser.formatPreviewText(readable, origin: store.client.baseURL)
+        let formatted = MessageReferenceParser.formatPreviewText(readable, origin: origin)
         if !formatted.isEmpty { return String(formatted.prefix(120)) }
+        let annotationSummary = ChatAttachmentAnnotationBatchItem.summary(sourceMessage.attachment_annotations, maxChars: 120)
+        if !annotationSummary.isEmpty { return annotationSummary }
         if sourceMessage.interactive != nil { return L("交互卡片", "Interactive card") }
         if !sourceMessage.attachments.isEmpty {
             return L("\(sourceMessage.attachments.count) 个附件", "\(sourceMessage.attachments.count) attachments")
         }
         return ""
+    }
+
+    private var writableConversations: [Conversation] {
+        Self.writableConversations(from: store.conversations, search: search, viewerUserID: store.user.id)
+    }
+
+    private var selectedConversation: Conversation? {
+        guard let selectedID else { return nil }
+        return writableConversations.first { $0.id == selectedID }
+    }
+
+    private var sourceExcerpt: String {
+        Self.sourceExcerpt(for: sourceMessage, in: sourceConversation, origin: store.client.baseURL)
     }
 
     var body: some View {
@@ -780,6 +806,18 @@ struct ForwardMessageSheet: View {
                 }
             }
             .searchable(text: $search, prompt: L("搜索会话或成员", "Search conversations or members"))
+            .onChange(of: search) { _, _ in
+                if Self.reconciledSelectionID(selectedID, visibleConversations: writableConversations) == nil,
+                   selectedID != nil {
+                    selectedID = nil
+                }
+            }
+            .onChange(of: writableConversations.map(\.id)) { _, _ in
+                if Self.reconciledSelectionID(selectedID, visibleConversations: writableConversations) == nil,
+                   selectedID != nil {
+                    selectedID = nil
+                }
+            }
             .navigationTitle(L("转发消息", "Forward message"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

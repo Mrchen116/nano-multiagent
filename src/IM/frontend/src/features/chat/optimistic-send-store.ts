@@ -11,6 +11,7 @@ import {
 import type { Attachment, Message, MessageSticker, ReplyReference } from "./chat-types";
 import {
   registerComposerCleanupHooks,
+  type ComposerArtifactQuote,
   type ComposerDraftEmoji,
   type ComposerDraftMention,
   type ComposerDraftTaskLink,
@@ -48,6 +49,8 @@ export interface OptimisticSendItem {
   draftEmojis?: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
+  draftReplyTo?: ReplyReference;
+  draftArtifactQuote?: ComposerArtifactQuote;
   replyToMessageId?: string;
   replyQuotedText?: string;
   createdAt: string;
@@ -103,6 +106,7 @@ interface OwnerBucket {
   orderedKeys: string[];
   activeScopes: Set<string>;
   controllers: Map<string, AbortController>;
+  persistPromises: Map<string, Promise<boolean>>;
   dmBarrierReleases: Map<string, () => void>;
   customSenders: Map<string, NonNullable<EnqueueOptimisticSendInput["customSend"]>>;
   visualKeysByMessageId: Map<string, string>;
@@ -138,6 +142,7 @@ function getOrCreateBucket(userId: string): OwnerBucket {
       orderedKeys: [],
       activeScopes: new Set(),
       controllers: new Map(),
+      persistPromises: new Map(),
       dmBarrierReleases: new Map(),
       customSenders: new Map(),
       visualKeysByMessageId: new Map(),
@@ -200,6 +205,7 @@ function removeLocalItem(bucket: OwnerBucket, key: string, options?: { cancelInF
     cancelItemController(bucket, key);
   }
   releaseDmBarrier(bucket, key);
+  bucket.persistPromises.delete(key);
   bucket.customSenders.delete(key);
   bucket.items.delete(key);
   bucket.orderedKeys = bucket.orderedKeys.filter(existing => existing !== key);
@@ -331,6 +337,42 @@ async function verifyCommittedOnServer(
   }
 }
 
+function startPersistAttempt(bucket: OwnerBucket, item: OptimisticSendItem): Promise<boolean> {
+  return prepareSendAttempt(
+    bucket.userId,
+    item.conversationId,
+    {
+      revision: item.key,
+      draft: item.displayDraft,
+      draftMentions: item.draftMentions,
+      draftTaskLinks: item.draftTaskLinks ?? [],
+      draftEmojis: item.draftEmojis ?? [],
+      pending: item.attachments,
+      uploads: [],
+      replyTo: item.draftReplyTo,
+      ...(item.draftArtifactQuote ? { artifactQuote: { ...item.draftArtifactQuote } } : {}),
+      slashDismissed: false,
+    },
+    {
+      text: item.text,
+      ...(item.sticker ? { sticker: item.sticker } : {}),
+      attachments: item.attachments,
+      ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
+      ...(item.replyQuotedText ? { replyQuotedText: item.replyQuotedText } : {}),
+      ...(item.threadRootMessageId ? { threadRootMessageId: item.threadRootMessageId } : {}),
+    },
+    {
+      key: item.key,
+      replyTo: item.replyTo,
+      createdAt: item.createdAt,
+      enqueueSeq: item.enqueueSeq,
+    },
+  ).then(
+    () => true,
+    () => false,
+  );
+}
+
 async function processItem(bucket: OwnerBucket, generation: number, key: string): Promise<void> {
   const initial = bucket.items.get(key);
   if (!initial || bucket.generation !== generation) return;
@@ -352,39 +394,16 @@ async function processItem(bucket: OwnerBucket, generation: number, key: string)
 
   try {
     // Persist immutable attempt before first network POST (skip only for anonymous callers).
+    // Await the enqueue-time persistence task when available so queued items are already durable
+    // while an earlier message is in-flight without issuing duplicate writes.
     const customSend = bucket.customSenders.get(key);
     if (bucket.userId) {
-      try {
-        await prepareSendAttempt(
-          bucket.userId,
-          item.conversationId,
-          {
-            revision: item.key,
-            draft: item.displayDraft,
-            draftMentions: item.draftMentions,
-            draftTaskLinks: item.draftTaskLinks ?? [],
-            draftEmojis: item.draftEmojis ?? [],
-            pending: item.attachments,
-            uploads: [],
-            replyTo: item.replyTo,
-            slashDismissed: false,
-          },
-          {
-            text: item.text,
-            ...(item.sticker ? { sticker: item.sticker } : {}),
-            attachments: item.attachments,
-            ...(item.replyToMessageId ? { replyToMessageId: item.replyToMessageId } : {}),
-            ...(item.replyQuotedText ? { replyQuotedText: item.replyQuotedText } : {}),
-            ...(item.threadRootMessageId ? { threadRootMessageId: item.threadRootMessageId } : {}),
-          },
-          {
-            key: item.key,
-            replyTo: item.replyTo,
-            createdAt: item.createdAt,
-            enqueueSeq: item.enqueueSeq,
-          },
-        );
-      } catch {
+      const pendingPersist = bucket.persistPromises.get(key) ?? startPersistAttempt(bucket, item);
+      const persisted = await pendingPersist;
+      if (bucket.persistPromises.get(key) === pendingPersist) {
+        bucket.persistPromises.delete(key);
+      }
+      if (!persisted) {
         if (bucket.generation !== generation || !bucket.items.has(key)) return;
         await markFailed(bucket, item, "retryable", i18n.t("chat.messagePane.sendError"), "storage_unavailable");
         return;
@@ -616,6 +635,13 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
   const key = randomUuid();
   const createdAt = new Date().toISOString();
   const enqueueSeq = ++globalSeq;
+  const draftArtifactQuote = input.draftSnapshot.artifactQuote
+    ? { ...input.draftSnapshot.artifactQuote }
+    : undefined;
+  // Distinguish user's explicit composer replyTo from synthetic effectiveReplyTo built from artifactQuote.
+  const draftReplyTo = draftArtifactQuote
+    ? input.draftSnapshot.replyTo
+    : (input.draftSnapshot.replyTo ?? input.replyTo);
   const item: OptimisticSendItem = {
     key,
     userId: input.userId,
@@ -628,6 +654,8 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
     draftTaskLinks: [...(input.draftTaskLinks ?? [])],
     draftEmojis: [...(input.draftEmojis ?? [])],
     attachments: structuredClone(input.attachments),
+    ...(draftReplyTo ? { draftReplyTo } : {}),
+    ...(draftArtifactQuote ? { draftArtifactQuote } : {}),
     ...(input.replyTo
       ? {
           replyTo: input.replyTo,
@@ -651,6 +679,9 @@ export function enqueueOptimisticSend(input: EnqueueOptimisticSendInput): Optimi
   }
   bucket.items.set(key, item);
   bucket.orderedKeys = [...bucket.orderedKeys, key];
+  if (bucket.userId) {
+    bucket.persistPromises.set(key, startPersistAttempt(bucket, item));
+  }
   notify(bucket);
   void drainScope(bucket, scopeKeyFor(input.conversationId, input.threadRootMessageId));
   return item;
@@ -698,6 +729,7 @@ export interface ReeditDraftPayload {
   draftEmojis: ComposerDraftEmoji[];
   attachments: Attachment[];
   replyTo?: ReplyReference;
+  artifactQuote?: ComposerArtifactQuote;
   errorCode?: string;
 }
 
@@ -706,13 +738,25 @@ export function consumeOptimisticForReedit(userId: string, key: string): ReeditD
   const bucket = getOrCreateBucket(userId);
   const item = bucket.items.get(key);
   if (!item) return null;
+  const isReplyMissing = item.errorCode === "reply_target_not_found";
+  const originalReplyTo = item.draftArtifactQuote ? item.draftReplyTo : (item.draftReplyTo ?? item.replyTo);
+  let restoredArtifactQuote: ComposerArtifactQuote | undefined;
+  if (item.draftArtifactQuote) {
+    if (isReplyMissing && item.draftArtifactQuote.messageId && item.draftArtifactQuote.messageId === item.replyToMessageId) {
+      const { messageId: _deadMessageId, ...restQuote } = item.draftArtifactQuote;
+      restoredArtifactQuote = restQuote;
+    } else {
+      restoredArtifactQuote = { ...item.draftArtifactQuote };
+    }
+  }
   const payload: ReeditDraftPayload = {
     displayDraft: item.displayDraft,
     draftMentions: [...item.draftMentions],
     draftTaskLinks: [...(item.draftTaskLinks ?? [])],
     draftEmojis: [...(item.draftEmojis ?? [])],
     attachments: item.errorCode === "resource_not_found" ? [] : structuredClone(item.attachments),
-    replyTo: item.errorCode === "reply_target_not_found" ? undefined : item.replyTo,
+    replyTo: isReplyMissing ? undefined : originalReplyTo,
+    ...(restoredArtifactQuote ? { artifactQuote: restoredArtifactQuote } : {}),
     errorCode: item.errorCode,
   };
   deleteOptimisticSend(userId, key);
@@ -768,6 +812,12 @@ export async function hydrateOptimisticSends(
     for (const attempt of attempts) {
       if (bucket.items.has(attempt.key)) continue;
       const isNonRetryable = attempt.failureKind === "non_retryable";
+      const draftArtifactQuote = attempt.draft?.artifactQuote
+        ? { ...attempt.draft.artifactQuote }
+        : undefined;
+      const draftReplyTo = draftArtifactQuote
+        ? attempt.draft?.replyTo
+        : (attempt.draft?.replyTo ?? attempt.replyTo);
       const item: OptimisticSendItem = {
         key: attempt.key,
         userId,
@@ -780,6 +830,8 @@ export async function hydrateOptimisticSends(
         draftTaskLinks: attempt.draft?.draftTaskLinks ?? [],
         draftEmojis: attempt.draft?.draftEmojis ?? [],
         attachments: structuredClone(attempt.attachments ?? []),
+        ...(draftReplyTo ? { draftReplyTo } : {}),
+        ...(draftArtifactQuote ? { draftArtifactQuote } : {}),
         ...(attempt.replyTo ? { replyTo: attempt.replyTo } : attempt.draft?.replyTo ? { replyTo: attempt.draft.replyTo } : {}),
         ...(attempt.replyToMessageId ? { replyToMessageId: attempt.replyToMessageId } : {}),
         ...((attempt.replyQuotedText ?? attempt.replyTo?.quoted_text ?? attempt.draft?.replyTo?.quoted_text)
@@ -868,6 +920,7 @@ export function forgetOptimisticUser(userId: string | null | undefined): void {
     bucket.items.clear();
     bucket.orderedKeys = [];
     bucket.activeScopes.clear();
+    bucket.persistPromises.clear();
     bucket.customSenders.clear();
     bucket.visualKeysByMessageId.clear();
     bucket.hydrated = false;

@@ -30,6 +30,7 @@ import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { LocalWorkHub } from './local-work-hub.js';
+import { stitchLocalLongTurnItems } from './local-work-projection.js';
 import type { WorkItem, WorkTurnPage, WorkView } from '@nano/product-contracts/im-work-http';
 import { createDaemonModelImporter } from './solo-bridge.js';
 import { probeDesktopWorkers } from './local-admin.js';
@@ -2258,7 +2259,12 @@ const localBridge = new LocalNodeBridge({
       if (!res.ok) return null;
       const data = res.data as Record<string, unknown>;
       const mainSessionId = (data.main_session_id as string | null) ?? mainBinding?.sessionId ?? null;
-      const turns = Array.isArray(data.turns) ? (data.turns as WorkView['turns']) : [];
+      const turns = stitchLocalLongTurnItems(
+        inbox.workStore,
+        agentId,
+        ownerId,
+        Array.isArray(data.turns) ? (data.turns as WorkView['turns']) : [],
+      );
       const otherExecutions: WorkView['other_executions'] = inbox.workStore
         .allRegisteredSessions()
         .filter(s => s.root_agent_id === agentId && s.session_id !== mainSessionId)
@@ -2317,7 +2323,12 @@ const localBridge = new LocalNodeBridge({
       if (!res.ok) return null;
       const data = res.data as Record<string, unknown>;
       return {
-        turns: Array.isArray(data.turns) ? (data.turns as WorkTurnPage['turns']) : [],
+        turns: stitchLocalLongTurnItems(
+          inbox.workStore,
+          agentId,
+          ownerId,
+          Array.isArray(data.turns) ? (data.turns as WorkTurnPage['turns']) : [],
+        ),
         next_cursor: (data.next_cursor as string | null) ?? null,
         next_turn_id: (data.next_turn_id as string | null) ?? null,
         next_turn_seq: (data.next_turn_seq as number | null) ?? null,
