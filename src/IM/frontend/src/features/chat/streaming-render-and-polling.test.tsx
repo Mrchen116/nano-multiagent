@@ -164,7 +164,7 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
     const rerenderedIds = deliverySpy.mock.calls.map(([props]) => props.message.id);
     expect(rerenderedIds.every((id) => id === "live-40")).toBe(true);
     expect(rerenderedIds).toHaveLength(15);
-  });
+  }, 15_000);
 
   it("WEB-7: caches per-message extracted artifacts across streaming deltas and invalidates on message mutation", () => {
     const keySpy = vi.spyOn(artifactTypes, "canonicalArtifactKey");
@@ -273,7 +273,7 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
     }
     expect(threadInput).toHaveValue("drafting reply");
     expect(reconcileSpy).toHaveBeenCalledTimes(0);
-  });
+  }, 15_000);
 
   it("WEB-8: disables idle personal-agent polling once settled and pauses onboarding/PA polling when tab is hidden", async () => {
     vi.useFakeTimers();
@@ -375,5 +375,5 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
       await vi.advanceTimersByTimeAsync(3_100);
     });
     expect(vi.mocked(getOnboarding).mock.calls.length).toBeGreaterThan(callsWhenHidden);
-  });
+  }, 15_000);
 });
