@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { workHttp } from "@nano/product-contracts/im-work-http";
+import { workHttp, type WorkStopTarget } from "@nano/product-contracts/im-work-http";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -1042,7 +1042,7 @@ function SidebarTurnSection({
 
   // Lazily hydrate older off-screen turns only when they approach the scroll viewport.
   useEffect(() => {
-    if (!turn.items_deferred || turn.items.length > 0) return;
+    if (!((turn.items_deferred && turn.items.length === 0) || Boolean(turn.next_items_cursor))) return;
     if (workOpen || isLatestTurn || typeof IntersectionObserver === "undefined") {
       onHydrateTurn(turn);
       return;
@@ -1205,6 +1205,39 @@ function SidebarTurnSection({
   );
 }
 
+interface FrozenStopTargetSnapshot {
+  operationId: string;
+  stopTarget?: WorkStopTarget;
+  sessionId?: string;
+  turnId?: string;
+}
+
+function sameStopTarget(a?: WorkStopTarget, b?: WorkStopTarget): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.session_id === b.session_id &&
+    a.turn_id === b.turn_id &&
+    a.native_turn === b.native_turn &&
+    a.segment_id === b.segment_id &&
+    a.node_epoch === b.node_epoch
+  );
+}
+
+function stripWorkSessionParam(href: string): string {
+  try {
+    const parsed = new URL(href, "http://placeholder.local");
+    if (!parsed.searchParams.has("work_session")) return href;
+    parsed.searchParams.delete("work_session");
+    if (!parsed.searchParams.has("view")) {
+      parsed.searchParams.set("view", "work");
+    }
+    const qs = parsed.searchParams.toString();
+    return `${parsed.pathname}${qs ? `?${qs}` : ""}${parsed.hash}`;
+  } catch {
+    return href;
+  }
+}
+
 export interface SidebarAgentWorkViewProps {
   source: AgentWorkSource;
   isDrawer?: boolean;
@@ -1227,8 +1260,9 @@ export function SidebarAgentWorkView({
   const [showJumpBottom, setShowJumpBottom] = useState(false);
 
   const [stopDialogOpen, setStopDialogOpen] = useState(false);
-  const [stopOpId, setStopOpId] = useState<string | null>(null);
   const [stopState, setStopState] = useState<"idle" | "stopping" | "stopped" | "ended" | "stale" | "pending" | "forbidden">("idle");
+  const frozenStopTargetRef = useRef<FrozenStopTargetSnapshot | null>(null);
+  const pendingStopOpRef = useRef<FrozenStopTargetSnapshot | null>(null);
 
   const { names, people, canManage } = useConversationNameMaps(source.agentId, source.canManage);
 
@@ -1315,7 +1349,8 @@ export function SidebarAgentWorkView({
   // Reset transient stop notice when switching agents or after terminal feedback settles.
   useEffect(() => {
     setStopDialogOpen(false);
-    setStopOpId(null);
+    frozenStopTargetRef.current = null;
+    pendingStopOpRef.current = null;
     setStopState("idle");
   }, [source.agentId]);
 
@@ -1323,7 +1358,7 @@ export function SidebarAgentWorkView({
     if (stopState !== "stopped" && stopState !== "ended" && stopState !== "stale" && stopState !== "forbidden") return;
     const timer = window.setTimeout(() => {
       setStopState("idle");
-      setStopOpId(null);
+      pendingStopOpRef.current = null;
     }, 6000);
     return () => window.clearTimeout(timer);
   }, [stopState]);
@@ -1332,13 +1367,23 @@ export function SidebarAgentWorkView({
     if (isSubExecution && activeSessionId) {
       return `/settings/agents/${encodeURIComponent(source.agentId)}?view=work&work_session=${encodeURIComponent(activeSessionId)}`;
     }
-    return source.workHref || `/settings/agents/${encodeURIComponent(source.agentId)}?view=work`;
+    const baseHref = source.workHref || `/settings/agents/${encodeURIComponent(source.agentId)}?view=work`;
+    return stripWorkSessionParam(baseHref);
   }, [activeSessionId, isSubExecution, source.agentId, source.workHref]);
 
-  const runtimeLabel = formatWorkerRuntimeName(
-    activeSession?.runtime ?? view?.main_runtime,
-    activeSession?.runtime_display_name ?? view?.main_runtime_display_name,
-  );
+  const matchesSourceSession = Boolean(source.sessionId && activeSessionId === source.sessionId);
+  const subExecutionTitle =
+    activeSession?.title ||
+    (matchesSourceSession ? source.sessionTitle : null) ||
+    activeSessionId ||
+    "";
+  const runtimeLabel = isSubExecution
+    ? formatWorkerRuntimeName(
+        activeSession?.runtime ?? (matchesSourceSession ? source.sessionRuntime : undefined),
+        activeSession?.runtime_display_name ??
+          (matchesSourceSession ? source.sessionRuntimeDisplayName : undefined),
+      )
+    : formatWorkerRuntimeName(view?.main_runtime, view?.main_runtime_display_name);
   const isOffline = view?.node_connection_state === "offline";
   const isDisabled = Boolean(view?.lifecycle_disabled);
   const isStopping = Boolean(view?.lifecycle_stopping);
@@ -1351,43 +1396,104 @@ export function SidebarAgentWorkView({
   const showStopButton = Boolean(canManage && !isSubExecution && isWorking && !isOffline && !isDisabled && !isStopping);
 
   const openStopConfirm = () => {
-    setStopOpId(randomUuid());
+    frozenStopTargetRef.current = {
+      operationId: randomUuid(),
+      stopTarget: view?.progress?.stop_target,
+      sessionId: runningTurn?.session_id ?? activeSessionId ?? undefined,
+      turnId: runningTurn?.turn_id,
+    };
     setStopDialogOpen(true);
   };
 
-  const executeStop = async () => {
-    const operation_id = stopOpId ?? randomUuid();
-    setStopOpId(operation_id);
-    setStopDialogOpen(false);
+  const dispatchFrozenStopRequest = async (frozen: FrozenStopTargetSnapshot) => {
     setStopState("stopping");
     try {
-      const stopTarget = view?.progress?.stop_target;
-      if (stopTarget) {
+      if (frozen.stopTarget) {
         const res = await workRequest(
-          workHttp.stop.request({ params: { agent_id: source.agentId }, body: { operation_id, target: stopTarget } }),
+          workHttp.stop.request({
+            params: { agent_id: source.agentId },
+            body: { operation_id: frozen.operationId, target: frozen.stopTarget },
+          }),
         );
+        if (res.status === "pending") {
+          pendingStopOpRef.current = frozen;
+        } else {
+          pendingStopOpRef.current = null;
+        }
         setStopState(res.status);
       } else {
         const res = await workRequest(
           workHttp.cancel.request({
             params: { agent_id: source.agentId },
             body: {
-              operation_id,
-              ...(runningTurn?.session_id ?? activeSessionId ? { session_id: runningTurn?.session_id ?? activeSessionId! } : {}),
-              ...(runningTurn?.turn_id ? { turn_id: runningTurn.turn_id } : {}),
+              operation_id: frozen.operationId,
+              ...(frozen.sessionId ? { session_id: frozen.sessionId } : {}),
+              ...(frozen.turnId ? { turn_id: frozen.turnId } : {}),
             },
           }),
         );
-        setStopState(res.status === "idle" ? "ended" : res.status);
+        const nextStatus = res.status === "idle" ? "ended" : res.status;
+        if (nextStatus === "pending") {
+          pendingStopOpRef.current = frozen;
+        } else {
+          pendingStopOpRef.current = null;
+        }
+        setStopState(nextStatus);
       }
     } catch (err) {
       if (err instanceof WorkRequestError && (err.status === 403 || err.status === 404)) {
+        pendingStopOpRef.current = null;
         setStopState("forbidden");
+      } else if (err instanceof WorkRequestError && err.status === 409) {
+        pendingStopOpRef.current = null;
+        setStopState("stale");
       } else {
+        pendingStopOpRef.current = frozen;
         setStopState("pending");
       }
     }
     refresh();
+  };
+
+  const confirmStopFromDialog = async () => {
+    const frozen = frozenStopTargetRef.current;
+    frozenStopTargetRef.current = null;
+    setStopDialogOpen(false);
+    if (!frozen) return;
+
+    const currentStopTarget = view?.progress?.stop_target;
+    const stillMatches = (() => {
+      if (!isWorking) return false;
+      if (frozen.stopTarget) {
+        if (currentStopTarget) return sameStopTarget(frozen.stopTarget, currentStopTarget);
+        return Boolean(
+          runningTurn &&
+            runningTurn.session_id === frozen.stopTarget.session_id &&
+            runningTurn.turn_id === frozen.stopTarget.turn_id,
+        );
+      }
+      if (frozen.turnId) {
+        if (!runningTurn || runningTurn.turn_id !== frozen.turnId) return false;
+        if (frozen.sessionId && runningTurn.session_id !== frozen.sessionId) return false;
+        return true;
+      }
+      if (frozen.sessionId && activeSessionId && activeSessionId !== frozen.sessionId) return false;
+      return true;
+    })();
+
+    if (!stillMatches) {
+      setStopState("ended");
+      return;
+    }
+
+    pendingStopOpRef.current = frozen;
+    await dispatchFrozenStopRequest(frozen);
+  };
+
+  const checkPendingStopResult = async () => {
+    const pending = pendingStopOpRef.current;
+    if (!pending) return;
+    await dispatchFrozenStopRequest(pending);
   };
 
   const stopBannerText =
@@ -1473,8 +1579,8 @@ export function SidebarAgentWorkView({
                 <ArrowLeft size={13} aria-hidden="true" />
                 <span>{zh ? "返回上级" : "Back"}</span>
               </button>
-              <span className="saw-breadcrumb-title" title={activeSession?.title || activeSessionId || ""}>
-                {activeSession?.title || activeSessionId}
+              <span className="saw-breadcrumb-title" title={subExecutionTitle}>
+                {subExecutionTitle}
               </span>
               <button type="button" className="saw-back-main-btn" onClick={backToMainExecution}>
                 {zh ? "主执行" : "Main"}
@@ -1502,7 +1608,7 @@ export function SidebarAgentWorkView({
               {stopState === "stopping" && <LoaderCircle size={12.5} className="saw-spin" aria-hidden="true" />}
               <span>{stopBannerText}</span>
               {stopState === "pending" && (
-                <button type="button" className="saw-banner-action" onClick={() => void executeStop()}>
+                <button type="button" className="saw-banner-action" onClick={() => void checkPendingStopResult()}>
                   {zh ? "查询结果" : "Check result"}
                 </button>
               )}
@@ -1684,7 +1790,7 @@ export function SidebarAgentWorkView({
                       type="button"
                       className="chat-modal-btn-primary im-work-confirm-stop"
                       data-testid="sidebar-work-confirm-stop"
-                      onClick={() => void executeStop()}
+                      onClick={() => void confirmStopFromDialog()}
                     >
                       {zh ? "确认停止" : "Confirm stop"}
                     </button>

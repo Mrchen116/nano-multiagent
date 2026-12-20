@@ -14,6 +14,7 @@ import {
   workReads,
   workRequest,
 } from "../../settings/agents/agent-work-api";
+import type { WorkerRuntime } from "@nano/product-contracts/worker-runtimes";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import type { Actor } from "../chat-types";
 import type { Contact } from "../contacts-api";
@@ -382,7 +383,15 @@ function IdentityCardWorkSection({
   nodeName?: string | null;
   fallbackRuntimeState?: "running" | "idle" | "offline" | "unknown";
   onReadyState?(link: string | undefined): void;
-  onOpenWorkSession?(sessionId: string, fullHref: string): void;
+  onOpenWorkSession?(
+    sessionId: string,
+    fullHref: string,
+    meta?: {
+      sessionTitle?: string | null;
+      sessionRuntime?: WorkerRuntime;
+      sessionRuntimeDisplayName?: string | null;
+    },
+  ): void;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -580,6 +589,11 @@ function IdentityCardWorkSection({
                             onOpenWorkSession(
                               session.session_id,
                               `${profile}?view=work&work_session=${encodeURIComponent(session.session_id)}`,
+                              {
+                                sessionTitle: session.title ?? null,
+                                sessionRuntime: session.runtime,
+                                sessionRuntimeDisplayName: session.runtime_display_name ?? null,
+                              },
                             )
                           }
                         >
@@ -746,12 +760,25 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
   const hasFooter = showDmButton || showWorkLink || showAccountLink;
   const isUnavailableReadOnly = !subject.isSelf && !subject.contact && !subject.showWork && !subject.lifecycleDisabled;
 
-  const openWorkInSidebar = (sessionId?: string, fullHref?: string) => {
+  const openWorkInSidebar = (
+    sessionId?: string,
+    fullHref?: string,
+    sessionMeta?: {
+      sessionTitle?: string | null;
+      sessionRuntime?: WorkerRuntime;
+      sessionRuntimeDisplayName?: string | null;
+    },
+  ) => {
     if (!artifactWorkspace || !subject.agentId) return;
     artifactWorkspace.openAgentWork({
       agentId: subject.agentId,
       agentName: subject.displayName,
       ...(sessionId ? { sessionId } : {}),
+      ...(sessionId && sessionMeta?.sessionTitle !== undefined ? { sessionTitle: sessionMeta.sessionTitle } : {}),
+      ...(sessionId && sessionMeta?.sessionRuntime !== undefined ? { sessionRuntime: sessionMeta.sessionRuntime } : {}),
+      ...(sessionId && sessionMeta?.sessionRuntimeDisplayName !== undefined
+        ? { sessionRuntimeDisplayName: sessionMeta.sessionRuntimeDisplayName }
+        : {}),
       workHref: fullHref ?? workLink ?? `/settings/agents/${encodeURIComponent(subject.agentId)}?view=work`,
       canManage: subject.canConfigure,
     });
@@ -841,7 +868,9 @@ export function IdentityCardPopover({ anchor, subject, onMessage, onClose }: Ide
             nodeName={subject.nodeName}
             fallbackRuntimeState={anchor.fallbackRuntimeState}
             onReadyState={setWorkLink}
-            onOpenWorkSession={artifactWorkspace ? (sessionId, href) => openWorkInSidebar(sessionId, href) : undefined}
+            onOpenWorkSession={
+              artifactWorkspace ? (sessionId, href, meta) => openWorkInSidebar(sessionId, href, meta) : undefined
+            }
           />
         )}
 

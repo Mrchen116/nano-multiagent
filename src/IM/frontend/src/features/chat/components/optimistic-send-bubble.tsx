@@ -274,6 +274,7 @@ export function useOptimisticReedit({
         pending: payload.attachments,
         uploads: [],
         replyTo: payload.replyTo,
+        artifactQuote: payload.artifactQuote,
         slashDismissed: false,
         revision: randomUuid(),
       });
@@ -290,7 +291,8 @@ export function useOptimisticReedit({
           (current.draftEmojis?.length ?? 0) > 0 ||
           current.pending.length > 0 ||
           (current.uploads?.length ?? 0) > 0 ||
-          current.replyTo,
+          current.replyTo ||
+          current.artifactQuote,
       );
       if (hasConflict) {
         setPendingReeditKey(itemKey);

@@ -49,6 +49,7 @@ import {
 } from "./optimistic-send-bubble";
 import { AvatarIdentities } from "./avatar";
 import { ChatComposer } from "./chat-composer";
+import { formatBatchAnnotationsCopyText, summarizeBatchAnnotations } from "./forward-message-modal";
 import {
   isSystemMessage,
   canReplyMessage,
@@ -58,6 +59,7 @@ import {
   type MessageMenuRequestPayload,
 } from "./message-actions";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
+import { normalizeSelectedQuoteText } from "./message-selection-utils";
 import {
   buildReplacedInteractiveIds,
   MessageDeliveryStatus,
@@ -114,6 +116,7 @@ interface ThreadColumnProps {
     messageId: string;
     bodyElement?: HTMLElement;
     codeElement?: HTMLElement;
+    plainText?: string;
   }): void;
   onCopyPlainText?(text: string): void;
   onCopyLink?(message: Message): void;
@@ -149,6 +152,7 @@ function ThreadMessageRow({
   replacedIds,
   onReply,
   onCopyRequest,
+  onCopyPlainText,
   onCopyLink,
   onForward,
   onMenuRequest,
@@ -170,20 +174,27 @@ function ThreadMessageRow({
   replacedIds: ReadonlySet<string>;
   onReply?: () => void;
   onCopyRequest?: ThreadColumnProps["onCopyRequest"];
+  onCopyPlainText?: ThreadColumnProps["onCopyPlainText"];
   onCopyLink?: (message: Message) => void;
   onForward?: (message: Message) => void;
   onMenuRequest?: (payload: MessageMenuRequestPayload) => void;
   onQuickMention?: () => void;
   renderBody: (context: ThreadBodyRenderContext) => ReactNode;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const sender = message.sender;
   const name = sender.display_name || sender.id;
   const isHuman = sender.type === "user";
   const isUser = isHuman && Boolean(selfUserId) && (sender.id === selfUserId || message.sender_user_id === selfUserId);
   const isAgent = sender.type === "agent";
-  const hasCopyableBody = Boolean(message.content || message.sticker) && Boolean(onCopyRequest);
+  const batchCopyText =
+    !message.content && !message.sticker && message.attachment_annotations?.length
+      ? formatBatchAnnotationsCopyText(message.attachment_annotations, i18n.language.startsWith("zh"))
+      : "";
+  const hasCopyableBody =
+    (Boolean(message.content || message.sticker) && Boolean(onCopyRequest)) ||
+    (Boolean(batchCopyText) && Boolean(onCopyRequest || onCopyPlainText));
   const isStickerBubble = Boolean(message.sticker) && !message.content && !message.attachments?.length && !message.interactive;
   const shareEligible = canShareMessage(message) && Boolean(onCopyLink || onForward);
   const replyAvailable = canWrite && Boolean(onReply) && canReplyMessage(message);
@@ -197,9 +208,18 @@ function ThreadMessageRow({
   });
 
   const handleCopy = useCallback(() => {
-    if (!onCopyRequest || !bodyRef.current) return;
-    onCopyRequest({ conversationId, messageId: message.id, bodyElement: bodyRef.current });
-  }, [conversationId, message.id, onCopyRequest]);
+    if (bodyRef.current && onCopyRequest) {
+      onCopyRequest({ conversationId, messageId: message.id, bodyElement: bodyRef.current });
+      return;
+    }
+    if (batchCopyText) {
+      if (onCopyRequest) {
+        onCopyRequest({ conversationId, messageId: message.id, plainText: batchCopyText });
+      } else if (onCopyPlainText) {
+        onCopyPlainText(batchCopyText);
+      }
+    }
+  }, [batchCopyText, conversationId, message.id, onCopyPlainText, onCopyRequest]);
 
   const handleCopyCode = useCallback(
     (codeElement: HTMLElement) => {
@@ -760,8 +780,8 @@ export function ThreadColumn({
         effectiveReplyTo = {
           message_id: aq.messageId,
           sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
-          content: hostMsg?.content ?? aq.label,
-          quoted_text: quotedText.slice(0, 1200),
+          content: hostMsg?.content || summarizeBatchAnnotations(hostMsg?.attachment_annotations, 240) || aq.label,
+          quoted_text: normalizeSelectedQuoteText(quotedText),
           attachments: hostMsg?.attachments ?? [],
         };
       } else {
@@ -907,13 +927,14 @@ export function ThreadColumn({
   const replyToThreadMessage = useCallback(
     (message: Message, quotedText?: string) => {
       if (!canWrite || !canReplyMessage(message)) return;
-      const trimmedQuote = quotedText?.trim();
+      const trimmedQuote = quotedText ? normalizeSelectedQuoteText(quotedText) : undefined;
+      const fallbackContent = message.content || summarizeBatchAnnotations(message.attachment_annotations, 240);
       save({
         artifactQuote: undefined,
         replyTo: {
           message_id: message.id,
           sender: message.sender,
-          content: message.content,
+          content: fallbackContent,
           ...(trimmedQuote ? { quoted_text: trimmedQuote } : {}),
           attachments: message.attachments,
           ...(message.sticker ? { sticker: message.sticker } : {}),
@@ -1061,6 +1082,7 @@ export function ThreadColumn({
         replacedIds={replacedIds}
         onReply={canWrite ? () => replyToThreadMessage(message) : undefined}
         onCopyRequest={onCopyRequest}
+        onCopyPlainText={onCopyPlainText}
         onCopyLink={onCopyLink}
         onForward={onForward}
         onQuickMention={quickMentionFor?.(message)}

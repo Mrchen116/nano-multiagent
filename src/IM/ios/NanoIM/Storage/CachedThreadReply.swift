@@ -60,10 +60,12 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
     let sender_user_id: String
     let sender_type: String
     let content: String
+    let sticker: MessageSticker?
     let attachments: [ChatAttachment]
     let delivery_status: String
     let created_at: String
     let reply_to: ChatReply?
+    let attachment_annotations: [ChatAttachmentAnnotationBatchItem]?
     let pa_agent_id: String?
     let delegation: JSONValue?
     let task_cards: [TaskCardRef]?
@@ -95,10 +97,12 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
         self.sender_user_id = message.sender_user_id
         self.sender_type = message.sender_type
         self.content = Self.sanitizeContent(message.content)
+        self.sticker = message.sticker
         self.attachments = Self.sanitizeAttachments(message.attachments)
         self.delivery_status = message.delivery_status
         self.created_at = message.created_at
         self.reply_to = Self.sanitizeReply(message.reply_to)
+        self.attachment_annotations = Self.sanitizeAttachmentAnnotations(message.attachment_annotations)
         self.pa_agent_id = message.pa_agent_id
         self.delegation = message.delegation
         self.task_cards = (message.task_cards?.isEmpty == false) ? message.task_cards : nil
@@ -115,6 +119,7 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
             sender_user_id: sender_user_id,
             sender_type: sender_type,
             content: content,
+            sticker: sticker,
             attachments: attachments,
             delivery_status: delivery_status,
             created_at: created_at,
@@ -124,6 +129,7 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
             background_returns: nil,
             reply_process: nil,
             reply_to: reply_to,
+            attachment_annotations: attachment_annotations,
             work_record_deleted: nil,
             permission_requests: nil,
             event_source_proposals: nil,
@@ -179,16 +185,38 @@ struct CachedThreadMessage: Codable, Sendable, Equatable, Identifiable {
         guard let reply else { return nil }
         let cleanedContent = sanitizeContent(reply.content)
         let cleanedQuoted: String? = reply.quoted_text.flatMap { raw in
-            let cleaned = sanitizeContent(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-            return cleaned.isEmpty ? nil : String(cleaned.prefix(1200))
+            let truncated = ChatReply.truncateQuotedText(sanitizeContent(raw))
+            return truncated.isEmpty ? nil : truncated
         }
         return ChatReply(
             message_id: reply.message_id,
             sender: reply.sender,
             content: String(cleanedContent.prefix(180)),
             attachments: sanitizeAttachments(reply.attachments),
-            quoted_text: cleanedQuoted
+            quoted_text: cleanedQuoted,
+            sticker: reply.sticker
         )
+    }
+
+    private static func sanitizeAttachmentAnnotations(
+        _ items: [ChatAttachmentAnnotationBatchItem]?
+    ) -> [ChatAttachmentAnnotationBatchItem]? {
+        guard let items, !items.isEmpty else { return nil }
+        let cleaned = items.map { item -> ChatAttachmentAnnotationBatchItem in
+            let trimmedURL = item.attachment_url.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeURL = trimmedURL.lowercased().hasPrefix("data:") ? "" : item.attachment_url
+            let safeFileName = String(sanitizeContent(item.file_name).prefix(512))
+            let safeComment = String(sanitizeContent(item.comment).prefix(4_000))
+            return ChatAttachmentAnnotationBatchItem(
+                attachment_message_id: item.attachment_message_id,
+                attachment_url: safeURL,
+                file_name: safeFileName,
+                content_type: item.content_type,
+                anchor: item.anchor,
+                comment: safeComment
+            )
+        }
+        return cleaned.isEmpty ? nil : cleaned
     }
 }
 

@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { createMessage } from "../chat-api";
-import type { Conversation, Message } from "../chat-types";
+import { anchorQuoteText, formatAnchorBadgeLabel } from "../artifacts/attachment-annotations";
+import type { AttachmentAnnotationBatchItem, Conversation, Message } from "../chat-types";
 import {
   buildCanonicalMessageUrl,
   buildForwardMessageContent,
@@ -15,6 +16,63 @@ import {
 } from "../message-references";
 import { ConversationAvatar } from "./avatar";
 import { mentionNameMap, plainPreviewText } from "./mention-parser";
+
+/** Build a compact, readable single-line summary for an empty-body batched annotation message. */
+export function summarizeBatchAnnotations(
+  annotations: readonly AttachmentAnnotationBatchItem[] | null | undefined,
+  maxChars = 140,
+): string {
+  if (!annotations || annotations.length === 0) return "";
+  const files: string[] = [];
+  const comments: string[] = [];
+  for (const item of annotations) {
+    if (!item) continue;
+    const fileName = typeof item.file_name === "string" ? item.file_name.trim() : "";
+    if (fileName && !files.includes(fileName)) files.push(fileName);
+    const comment = typeof item.comment === "string" ? item.comment.replace(/\s+/g, " ").trim() : "";
+    if (comment) comments.push(comment);
+  }
+  if (files.length === 0 && comments.length === 0) return "";
+  const primaryFile = files[0] ?? "attachment";
+  const extraFiles = files.length > 1 ? ` +${files.length - 1}` : "";
+  const countBadge = annotations.length > 1 ? ` (${annotations.length})` : "";
+  const prefix = `re: ${primaryFile}${extraFiles}${countBadge}`;
+  const joinedComments = comments.join(" · ");
+  const raw = joinedComments ? `${prefix}: ${joinedComments}` : prefix;
+  const chars = Array.from(raw);
+  if (chars.length <= maxChars) return raw;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
+}
+
+/** Format an empty-body batched annotation message as readable multi-line plain text for clipboard copy. */
+export function formatBatchAnnotationsCopyText(
+  annotations: readonly AttachmentAnnotationBatchItem[] | null | undefined,
+  zh = true,
+): string {
+  if (!annotations || annotations.length === 0) return "";
+  const blocks: string[] = [];
+  for (const item of annotations) {
+    if (!item) continue;
+    const fileName = typeof item.file_name === "string" ? item.file_name.trim() : "";
+    const anchorLabel = item.anchor ? formatAnchorBadgeLabel(item.anchor, zh) : "";
+    const quote = item.anchor ? anchorQuoteText(item.anchor)?.trim() : "";
+    const comment = typeof item.comment === "string" ? item.comment.trim() : "";
+    const header = fileName
+      ? anchorLabel
+        ? `re: ${fileName} · ${anchorLabel}`
+        : `re: ${fileName}`
+      : anchorLabel
+        ? `re: ${anchorLabel}`
+        : "";
+    const lines = [
+      header,
+      quote ? `> ${quote.replace(/\r?\n/g, "\n> ")}` : "",
+      comment,
+    ].filter(Boolean);
+    if (lines.length > 0) blocks.push(lines.join("\n"));
+  }
+  return blocks.join("\n\n");
+}
 
 export interface ForwardMessageModalProps {
   open: boolean;
@@ -74,12 +132,15 @@ export function ForwardMessageModal({
   }, [conversations, query, selfUserId]);
 
   const selectedConversation = useMemo(
-    () =>
-      writableTargets.find((c) => c.id === selectedId)
-      ?? conversations.find((c) => c.id === selectedId && isForwardTargetWritable(c))
-      ?? null,
-    [writableTargets, conversations, selectedId],
+    () => (selectedId ? writableTargets.find((c) => c.id === selectedId) ?? null : null),
+    [writableTargets, selectedId],
   );
+
+  useEffect(() => {
+    if (selectedId && !writableTargets.some((c) => c.id === selectedId)) {
+      setSelectedId(null);
+    }
+  }, [selectedId, writableTargets]);
 
   const showPrivateNotice = isNonPublicSourceConversation(sourceConversation);
 
@@ -100,6 +161,8 @@ export function ForwardMessageModal({
       t("chat.messageReference.linkPlaceholder"),
     );
     if (formatted) return formatted.length > 140 ? `${formatted.slice(0, 139)}…` : formatted;
+    const batchSummary = summarizeBatchAnnotations(sourceMessage.attachment_annotations, 140);
+    if (batchSummary) return batchSummary;
     if (sourceMessage.interactive) return t("chat.toast.card");
     if (sourceMessage.attachments?.length) {
       return t("chat.messageReference.attachmentCount", { count: sourceMessage.attachments.length });

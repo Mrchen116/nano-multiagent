@@ -67,6 +67,7 @@ import {
 } from "./artifact-types";
 import {
   applyPersistentTextHighlights,
+  areQueuedDraftListsEqual,
   captureCodeLineAnchor,
   captureCsvRowAnchor,
   captureMarkdownSectionAnchor,
@@ -74,10 +75,15 @@ import {
   flashAnchorElements,
   formatMediaTimestamp,
   isAnnotatableArtifactKind,
+  isAnnotationDraftStorageEvent,
   loadQueuedDrafts,
+  removeSentQueuedDrafts,
   saveQueuedDrafts,
+  syncAnnotationDraftsFromExternalStorage,
+  useHasAnnotationStorageQuotaWarning,
   useQueuedDraftsVersion,
   type PersistentQuoteTarget,
+  type SaveQueuedDraftsResult,
 } from "./attachment-annotations";
 import {
   AttachmentAnnotationsPanel,
@@ -163,6 +169,7 @@ type LoadedContent =
       status: "video";
       srcUrl: string;
       byteLength: number;
+      expiresAtMs?: number;
     }
   | {
       status: "directory";
@@ -367,6 +374,11 @@ export function ArtifactContentView({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pendingMediaSeekRef = useRef<number | null>(null);
+  const pendingVideoResumePlayRef = useRef(false);
+  const videoRenewInFlightRef = useRef(false);
+  const videoAutoErrorAttemptsRef = useRef(0);
+  const videoErrorRetriedSrcsRef = useRef<Set<string>>(new Set());
+  const videoRenewAbortRef = useRef<AbortController | null>(null);
   const htmlHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const imageHighlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const localJumpNonceRef = useRef(0);
@@ -375,6 +387,20 @@ export function ArtifactContentView({
   const htmlSourceAbortRef = useRef<AbortController | null>(null);
   const lastFreshnessCheckRef = useRef(0);
   const loadedMtimeRef = useRef<{ mtimeMs: number; byteSize: number } | null>(null);
+
+  const sourceRef = useRef(tab.source);
+  sourceRef.current = tab.source;
+  const sourceKind = tab.source.kind;
+  const imHref = tab.source.kind === "im_attachment" ? tab.source.href : null;
+  const imFileName = tab.source.kind === "im_attachment" ? tab.source.fileName : null;
+  const imContentType = tab.source.kind === "im_attachment" ? (tab.source.contentType ?? null) : null;
+  const localFileObj = tab.source.kind === "local_file" ? tab.source.file : null;
+  const localFileName = tab.source.kind === "local_file" ? tab.source.fileName : null;
+  const localContentType = tab.source.kind === "local_file" ? (tab.source.contentType ?? null) : null;
+  const snippetContent = tab.source.kind === "inline_snippet" ? tab.source.content : null;
+  const snippetLanguage = tab.source.kind === "inline_snippet" ? (tab.source.language ?? null) : null;
+  const workspaceAgentId = tab.source.kind === "desktop_workspace" ? tab.source.agentId : null;
+  const workspacePath = tab.source.kind === "desktop_workspace" ? tab.source.path : null;
 
   const effectiveFileName = desktopMeta?.file_name ?? tab.title;
   const effectiveContentType =
@@ -428,6 +454,12 @@ export function ArtifactContentView({
     setMediaCurrentSec(0);
     setPendingLocalJump(null);
     pendingMediaSeekRef.current = null;
+    pendingVideoResumePlayRef.current = false;
+    videoRenewAbortRef.current?.abort();
+    videoRenewAbortRef.current = null;
+    videoRenewInFlightRef.current = false;
+    videoAutoErrorAttemptsRef.current = 0;
+    videoErrorRetriedSrcsRef.current.clear();
     if (htmlHighlightTimerRef.current) {
       clearTimeout(htmlHighlightTimerRef.current);
       htmlHighlightTimerRef.current = null;
@@ -457,6 +489,12 @@ export function ArtifactContentView({
     htmlSourceAbortRef.current = null;
     htmlSourceLoadedRef.current = false;
     setHtmlSourceState({ status: "idle" });
+    videoRenewAbortRef.current?.abort();
+    videoRenewAbortRef.current = null;
+    videoRenewInFlightRef.current = false;
+    videoAutoErrorAttemptsRef.current = 0;
+    videoErrorRetriedSrcsRef.current.clear();
+    pendingVideoResumePlayRef.current = false;
 
     const trackBlob = (blob: Blob) => {
       const url = URL.createObjectURL(blob);
@@ -466,7 +504,7 @@ export function ArtifactContentView({
 
     async function load() {
       try {
-        const src = tab.source;
+        const src = sourceRef.current;
 
         // 1. Inline code/artifact snippet from chat
         if (src.kind === "inline_snippet") {
@@ -805,10 +843,12 @@ export function ArtifactContentView({
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = op.decode(await response.json());
           if (controller.signal.aborted) return;
+          const parsedExpires = Date.parse(data.expires_at);
           setState({
             status: "video",
             srcUrl: new URL(data.url, window.location.origin).href,
             byteLength: data.byte_size,
+            expiresAtMs: Number.isFinite(parsedExpires) ? parsedExpires : undefined,
           });
           return;
         }
@@ -934,7 +974,7 @@ export function ArtifactContentView({
         });
       } catch (err) {
         if (controller.signal.aborted) return;
-        if (tab.source.kind === "desktop_workspace") {
+        if (sourceRef.current.kind === "desktop_workspace") {
           setState({ status: "error", message: localizeDesktopReadError(err, zhRef.current) });
         } else {
           setState({ status: "error" });
@@ -946,9 +986,116 @@ export function ArtifactContentView({
 
     return () => {
       controller.abort();
+      videoRenewAbortRef.current?.abort();
+      videoRenewAbortRef.current = null;
+      videoRenewInFlightRef.current = false;
       for (const url of createdBlobUrls) URL.revokeObjectURL(url);
     };
-  }, [tab.key, tab.source, tab.title, self, reloadSeq]);
+  }, [
+    tab.key,
+    tab.title,
+    sourceKind,
+    imHref,
+    imFileName,
+    imContentType,
+    localFileObj,
+    localFileName,
+    localContentType,
+    snippetContent,
+    snippetLanguage,
+    workspaceAgentId,
+    workspacePath,
+    self,
+    reloadSeq,
+  ]);
+
+  const renewProtectedVideoStream = useCallback(
+    async (
+      videoEl: HTMLVideoElement | null,
+      trigger: "play" | "seeking" | "error",
+      currentSrcUrl: string,
+    ) => {
+      if (sourceKind !== "im_attachment" || !imHref || !self) return;
+      const attachmentParams = parseProtectedAttachmentParams(imHref);
+      if (!attachmentParams) return;
+
+      if (videoEl) {
+        const resumeSec = Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0
+          ? videoEl.currentTime
+          : pendingMediaSeekRef.current;
+        if (resumeSec !== null && resumeSec >= 0) {
+          pendingMediaSeekRef.current = resumeSec;
+        }
+        if (trigger === "play" || !videoEl.paused) {
+          pendingVideoResumePlayRef.current = true;
+        }
+      } else if (trigger === "play") {
+        pendingVideoResumePlayRef.current = true;
+      }
+
+      if (videoRenewInFlightRef.current) return;
+
+      if (trigger === "error") {
+        if (
+          videoAutoErrorAttemptsRef.current >= 1 ||
+          (currentSrcUrl && videoErrorRetriedSrcsRef.current.has(currentSrcUrl))
+        ) {
+          setActionError(
+            zhRef.current
+              ? "视频加载失败，请重试或下载原文件。"
+              : "Video stream failed to load. Retry or download the original file.",
+          );
+          return;
+        }
+        videoAutoErrorAttemptsRef.current += 1;
+        if (currentSrcUrl) videoErrorRetriedSrcsRef.current.add(currentSrcUrl);
+      }
+
+      videoRenewInFlightRef.current = true;
+      videoRenewAbortRef.current?.abort();
+      const controller = new AbortController();
+      videoRenewAbortRef.current = controller;
+
+      try {
+        const op = mediaHttp.videoStreamUrl.request({ params: attachmentParams });
+        const response = await authFetch(op.path, {
+          signal: controller.signal,
+          cache: "no-store",
+          redirect: "error",
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = op.decode(await response.json());
+        if (controller.signal.aborted) return;
+        const parsedExpires = Date.parse(data.expires_at);
+        const nextSrcUrl = new URL(data.url, window.location.origin).href;
+        setActionError(null);
+        setState(prev =>
+          prev.status === "video"
+            ? {
+                status: "video",
+                srcUrl: nextSrcUrl,
+                byteLength: data.byte_size,
+                expiresAtMs: Number.isFinite(parsedExpires) ? parsedExpires : undefined,
+              }
+            : prev,
+        );
+      } catch {
+        if (!controller.signal.aborted) {
+          setActionError(
+            zhRef.current
+              ? "视频流续期失败，请重试或下载原文件。"
+              : "Unable to renew video stream. Retry or download the original file.",
+          );
+        }
+      } finally {
+        if (videoRenewAbortRef.current === controller) {
+          videoRenewAbortRef.current = null;
+          videoRenewInFlightRef.current = false;
+        }
+      }
+    },
+    [imHref, self, sourceKind],
+  );
 
   // Lazy-load raw HTML source when switching an `html_url` tab to Source view.
   useEffect(() => {
@@ -962,13 +1109,13 @@ export function ArtifactContentView({
     async function loadSource() {
       try {
         let response: Response;
-        if (tab.source.kind === "desktop_workspace") {
+        if (sourceKind === "desktop_workspace" && workspaceAgentId && workspacePath) {
           response = await readDesktopWorkspaceFile(
-            { agent_id: tab.source.agentId, path: tab.source.path, max_bytes: TEXT_PREVIEW_MAX_BYTES },
+            { agent_id: workspaceAgentId, path: workspacePath, max_bytes: TEXT_PREVIEW_MAX_BYTES },
             controller.signal,
           );
-        } else if (tab.source.kind === "im_attachment") {
-          const privateUrl = protectedResourceUrl(tab.source.href);
+        } else if (sourceKind === "im_attachment" && imHref) {
+          const privateUrl = protectedResourceUrl(imHref);
           if (!privateUrl) throw new Error("Invalid attachment URL");
           response = await authFetch(privateUrl, {
             signal: controller.signal,
@@ -1013,12 +1160,13 @@ export function ArtifactContentView({
         htmlSourceLoadedRef.current = false;
       }
     };
-  }, [state.status, viewMode, tab.source]);
+  }, [state.status, viewMode, sourceKind, workspaceAgentId, workspacePath, imHref]);
 
   // Throttled (>= 1500ms) freshness check on window focus / visibilitychange for Desktop local files.
   useEffect(() => {
-    if (tab.source.kind !== "desktop_workspace" || !self) return;
-    const { agentId, path } = tab.source;
+    if (sourceKind !== "desktop_workspace" || !workspaceAgentId || !workspacePath || !self) return;
+    const agentId = workspaceAgentId;
+    const path = workspacePath;
     const checkFreshness = () => {
       if (document.visibilityState === "hidden") return;
       const now = Date.now();
@@ -1042,7 +1190,7 @@ export function ArtifactContentView({
       window.removeEventListener("focus", checkFreshness);
       document.removeEventListener("visibilitychange", checkFreshness);
     };
-  }, [tab.source, self]);
+  }, [sourceKind, workspaceAgentId, workspacePath, self]);
 
   const activeText = useMemo(() => {
     if (state.status === "text") return state;
@@ -1291,31 +1439,80 @@ export function ArtifactContentView({
     ? `${annotationTarget.conversationId}:${annotationTarget.messageId}:${annotationTarget.attachmentUrl}`
     : null;
 
+  const storageQuotaWarning = useHasAnnotationStorageQuotaWarning(annotationStorageKey ? self : null);
+  const [externalSyncReviewGate, setExternalSyncReviewGate] = useState(false);
+  const [externalSyncNotice, setExternalSyncNotice] = useState<string | null>(null);
+
   const queuedDrafts = useMemo<QueuedDraftAnnotation[]>(() => {
     void queuedDraftsVersion;
     return loadQueuedDrafts(annotationStorageKey, self);
   }, [annotationStorageKey, queuedDraftsVersion, self]);
 
+  const annotationsOpenRef = useRef(annotationsOpen);
+  annotationsOpenRef.current = annotationsOpen;
+  const queuedDraftsRef = useRef(queuedDrafts);
+  queuedDraftsRef.current = queuedDrafts;
+  const annotationStorageKeyRef = useRef(annotationStorageKey);
+  annotationStorageKeyRef.current = annotationStorageKey;
+
+  useEffect(() => {
+    setExternalSyncReviewGate(false);
+    setExternalSyncNotice(null);
+  }, [annotationStorageKey]);
+
+  // Listen for cross-tab localStorage updates so review drafts stay live and stale blind submits are prevented.
+  useEffect(() => {
+    if (!self) return;
+    const onStorage = (event: StorageEvent) => {
+      if (!isAnnotationDraftStorageEvent(event, self)) return;
+      const key = annotationStorageKeyRef.current;
+      const prevDrafts = queuedDraftsRef.current;
+      syncAnnotationDraftsFromExternalStorage(self);
+      if (!key) return;
+      const latestDrafts = loadQueuedDrafts(key, self);
+      if (!areQueuedDraftListsEqual(prevDrafts, latestDrafts) && annotationsOpenRef.current) {
+        setExternalSyncReviewGate(true);
+        setExternalSyncNotice(
+          zhRef.current
+            ? "其他标签页已更新待发批注，请核对后再发送"
+            : "Pending annotations were updated in another tab. Please review before submitting.",
+        );
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [self]);
+
   const handleQueueDraft = useCallback(
-    (anchor: AttachmentAnnotationAnchor, content: string) => {
-      if (!annotationStorageKey || !self) return;
+    (anchor: AttachmentAnnotationAnchor, content: string): SaveQueuedDraftsResult => {
+      if (!annotationStorageKey || !self) return { ok: false, reason: "noop" };
       const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next: QueuedDraftAnnotation = {
         id: `draft_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         anchor,
         content,
       };
-      saveQueuedDrafts(annotationStorageKey, [...existing, next], self);
+      const res = saveQueuedDrafts(annotationStorageKey, [...existing, next], self);
+      if (res.ok) {
+        setExternalSyncReviewGate(false);
+        setExternalSyncNotice(null);
+      }
+      return res;
     },
     [annotationStorageKey, self],
   );
 
   const handleUpdateQueuedDraft = useCallback(
-    (draftId: string, content: string) => {
-      if (!annotationStorageKey || !self) return;
+    (draftId: string, content: string): SaveQueuedDraftsResult => {
+      if (!annotationStorageKey || !self) return { ok: false, reason: "noop" };
       const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next = existing.map((d) => (d.id === draftId ? { ...d, content } : d));
-      saveQueuedDrafts(annotationStorageKey, next, self);
+      const res = saveQueuedDrafts(annotationStorageKey, next, self);
+      if (res.ok) {
+        setExternalSyncReviewGate(false);
+        setExternalSyncNotice(null);
+      }
+      return res;
     },
     [annotationStorageKey, self],
   );
@@ -1326,13 +1523,60 @@ export function ArtifactContentView({
       const existing = loadQueuedDrafts(annotationStorageKey, self);
       const next = existing.filter((d) => d.id !== draftId);
       saveQueuedDrafts(annotationStorageKey, next, self);
+      setExternalSyncReviewGate(false);
+      setExternalSyncNotice(null);
     },
     [annotationStorageKey, self],
+  );
+
+  const handleRemoveSentQueuedDrafts = useCallback(
+    (sentItems: readonly QueuedDraftAnnotation[]) => {
+      if (!annotationStorageKey || !self) return;
+      removeSentQueuedDrafts(annotationStorageKey, sentItems, self);
+    },
+    [annotationStorageKey, self],
+  );
+
+  const handleBeforeSubmitQueued = useCallback(
+    (items: readonly QueuedDraftAnnotation[]): { ok: true } | { ok: false; message: string } => {
+      const msg = zhRef.current
+        ? "其他标签页已更新待发批注，请核对后再发送"
+        : "Pending annotations were updated in another tab. Please review before submitting.";
+      if (externalSyncReviewGate) {
+        setExternalSyncReviewGate(false);
+        setExternalSyncNotice(msg);
+        return { ok: false, message: msg };
+      }
+      if (annotationStorageKey && self) {
+        const latestStored = loadQueuedDrafts(annotationStorageKey, self);
+        const submittingAll = items.length === queuedDraftsRef.current.length;
+        const inSync = submittingAll
+          ? areQueuedDraftListsEqual(items, latestStored)
+          : items.every(item => {
+              const found = latestStored.find(s => s.id === item.id);
+              return Boolean(
+                found &&
+                  found.content === item.content &&
+                  JSON.stringify(found.anchor) === JSON.stringify(item.anchor),
+              );
+            });
+        if (!inSync) {
+          syncAnnotationDraftsFromExternalStorage(self);
+          setExternalSyncNotice(msg);
+          return { ok: false, message: msg };
+        }
+      }
+      setExternalSyncNotice(null);
+      return { ok: true };
+    },
+    [annotationStorageKey, externalSyncReviewGate, self],
   );
 
   const handleClearQueuedDrafts = useCallback(() => {
     if (!annotationStorageKey || !self) return;
     saveQueuedDrafts(annotationStorageKey, [], self);
+    setExternalSyncReviewGate(false);
+    setExternalSyncNotice(null);
   }, [annotationStorageKey, self]);
 
   const {
@@ -1726,8 +1970,45 @@ export function ArtifactContentView({
   useEffect(() => {
     const jump = artifactWorkspace?.pendingJump;
     if (!jump || jump.tabKey !== tab.key || state.status === "loading") return;
-    artifactWorkspace.clearPendingJump();
     setAnnotationsOpen(true);
+
+    if (jump.anchor.kind === "pdf-page") {
+      if (
+        state.status === "error" ||
+        state.status === "too_large" ||
+        state.status === "unsupported" ||
+        state.status === "binary"
+      ) {
+        artifactWorkspace.clearPendingJump();
+        return;
+      }
+      const root = bodyRef.current;
+      if (!root) return;
+      const targetPage = jump.anchor.page;
+      const tryCompletePdfJump = (): boolean => {
+        const pageEl = root.querySelector<HTMLElement>(`[data-pdf-page="${targetPage}"]`);
+        if (!pageEl) return false;
+        flashAnchorElements([pageEl]);
+        artifactWorkspace.clearPendingJump();
+        return true;
+      };
+      if (tryCompletePdfJump()) return;
+      if (typeof MutationObserver === "undefined") return;
+      const observer = new MutationObserver(() => {
+        if (tryCompletePdfJump()) {
+          observer.disconnect();
+        }
+      });
+      observer.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-pdf-page"],
+      });
+      return () => observer.disconnect();
+    }
+
+    artifactWorkspace.clearPendingJump();
     requestAnimationFrame(() => executeAnchorJump(jump.anchor));
   }, [artifactWorkspace, tab.key, state.status, executeAnchorJump]);
 
@@ -2623,10 +2904,47 @@ export function ArtifactContentView({
               src={state.srcUrl}
               className="artifact-video-player"
               aria-label={effectiveFileName}
+              onPlay={e => {
+                if (
+                  state.expiresAtMs !== undefined &&
+                  Number.isFinite(state.expiresAtMs) &&
+                  Date.now() >= state.expiresAtMs - 5_000
+                ) {
+                  void renewProtectedVideoStream(e.currentTarget, "play", state.srcUrl);
+                }
+              }}
+              onSeeking={e => {
+                if (
+                  state.expiresAtMs !== undefined &&
+                  Number.isFinite(state.expiresAtMs) &&
+                  Date.now() >= state.expiresAtMs - 5_000
+                ) {
+                  void renewProtectedVideoStream(e.currentTarget, "seeking", state.srcUrl);
+                }
+              }}
+              onError={e => {
+                void renewProtectedVideoStream(e.currentTarget, "error", state.srcUrl);
+              }}
               onLoadedMetadata={e => {
+                videoAutoErrorAttemptsRef.current = 0;
                 if (pendingMediaSeekRef.current !== null) {
-                  e.currentTarget.currentTime = pendingMediaSeekRef.current;
+                  try {
+                    e.currentTarget.currentTime = pendingMediaSeekRef.current;
+                  } catch {
+                    // Ignore non-seekable metadata mocks.
+                  }
                   pendingMediaSeekRef.current = null;
+                }
+                if (pendingVideoResumePlayRef.current) {
+                  pendingVideoResumePlayRef.current = false;
+                  try {
+                    const playPromise = e.currentTarget.play?.();
+                    if (playPromise && typeof playPromise.catch === "function") {
+                      playPromise.catch(() => {});
+                    }
+                  } catch {
+                    // Ignore unimplemented HTMLMediaElement.play in synthetic DOMs.
+                  }
                 }
               }}
               onTimeUpdate={e => setMediaCurrentSec(e.currentTarget.currentTime)}
@@ -2846,9 +3164,13 @@ export function ArtifactContentView({
           boundaryRef={shellRef}
           headingOrder={markdownHeadingOrder}
           queuedDrafts={queuedDrafts}
+          externalSyncNotice={externalSyncNotice}
+          storageQuotaWarning={storageQuotaWarning}
           onQueueDraft={handleQueueDraft}
           onUpdateQueuedDraft={handleUpdateQueuedDraft}
           onRemoveQueuedDraft={handleRemoveQueuedDraft}
+          onRemoveSentQueuedDrafts={handleRemoveSentQueuedDrafts}
+          onBeforeSubmitQueued={handleBeforeSubmitQueued}
           onClearQueuedDrafts={handleClearQueuedDrafts}
           onCountChange={setAnnotationCount}
           onPostedAnchorsChange={setPostedAnchors}

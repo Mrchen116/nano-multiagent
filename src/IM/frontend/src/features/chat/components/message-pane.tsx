@@ -22,7 +22,11 @@ import {
   StickerMessageBody,
 } from "../emoji/inline-emoji-text";
 import { canReplyMessage, canShareMessage, isSystemMessage, MessageActionList, useMessageActionTriggers, type MessageMenuRequestPayload } from "./message-actions";
-import { ForwardMessageModal } from "./forward-message-modal";
+import {
+  ForwardMessageModal,
+  formatBatchAnnotationsCopyText,
+  summarizeBatchAnnotations,
+} from "./forward-message-modal";
 import { MessageReferenceCards } from "./message-reference-cards";
 import {
   buildCanonicalMessageUrl,
@@ -113,6 +117,7 @@ import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
 import { MessageImage, messageImageUrlTransform } from "./message-image";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
+import { normalizeSelectedQuoteText } from "./message-selection-utils";
 import {
   editComposerDraft,
   useComposerDraft,
@@ -729,18 +734,24 @@ export function MessagePane({
     messageId: string;
     bodyElement?: HTMLElement;
     codeElement?: HTMLElement;
+    plainText?: string;
     surfaceToken?: number;
   }) => {
     if (payload.conversationId !== conversation.id) return;
     const currentGeneration = conversationGenerationRef.current;
 
-    const target = payload.codeElement ?? payload.bodyElement;
-    if (!target) return;
-    if (!target.isConnected) return;
-
-    const text = payload.codeElement
-      ? extractCodeText(payload.codeElement)
-      : serializeMessageBody(payload.bodyElement!);
+    let text: string;
+    if (payload.codeElement) {
+      if (!payload.codeElement.isConnected) return;
+      text = extractCodeText(payload.codeElement);
+    } else if (payload.bodyElement) {
+      if (!payload.bodyElement.isConnected) return;
+      text = serializeMessageBody(payload.bodyElement);
+    } else if (typeof payload.plainText === "string" && payload.plainText.trim().length > 0) {
+      text = payload.plainText;
+    } else {
+      return;
+    }
 
     const writeText = navigator.clipboard?.writeText;
     if (!writeText) {
@@ -762,8 +773,7 @@ export function MessagePane({
   }, [conversation.id, publishCopyResult]);
 
   const requestCopyPlainText = useCallback((text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!text.trim()) return;
     const currentGeneration = conversationGenerationRef.current;
     const writeText = navigator.clipboard?.writeText;
     attemptTokenRef.current += 1;
@@ -774,7 +784,7 @@ export function MessagePane({
       return;
     }
     writeText
-      .call(navigator.clipboard, trimmed)
+      .call(navigator.clipboard, text)
       .then(() => publishCopyResult(attemptToken, "success", null))
       .catch(() => publishCopyResult(attemptToken, "error", null));
   }, [publishCopyResult]);
@@ -807,13 +817,14 @@ export function MessagePane({
   function replyToMessage(message: Message, quotedText?: string) {
     if (composerBusy || conversation.can_write === false) return;
     closeActionSurface("branch");
-    const trimmedQuote = quotedText?.trim();
+    const trimmedQuote = quotedText ? normalizeSelectedQuoteText(quotedText) : undefined;
+    const fallbackContent = message.content || summarizeBatchAnnotations(message.attachment_annotations, 240);
     editDraft({
       artifactQuote: undefined,
       replyTo: {
         message_id: message.id,
         sender: message.sender,
-        content: message.content,
+        content: fallbackContent,
         ...(trimmedQuote ? { quoted_text: trimmedQuote } : {}),
         attachments: message.attachments,
         ...(message.sticker ? { sticker: message.sticker } : {}),
@@ -858,8 +869,8 @@ export function MessagePane({
         effectiveReplyTo = {
           message_id: aq.messageId,
           sender: hostMsg?.sender ?? { type: "user", id: selfUserId ?? "", display_name: aq.label },
-          content: hostMsg?.content ?? aq.label,
-          quoted_text: quotedText.slice(0, 1200),
+          content: hostMsg?.content || summarizeBatchAnnotations(hostMsg?.attachment_annotations, 240) || aq.label,
+          quoted_text: normalizeSelectedQuoteText(quotedText),
           attachments: hostMsg?.attachments ?? [],
         };
       } else {
@@ -2317,66 +2328,76 @@ export function MessagePane({
         onClose={() => setForwardingMessage(null)}
         onForwarded={handleForwarded}
       />
-      {activeSurface && activeMessage && (
-        <ContextMenu
-          anchor={activeSurface.anchor}
-          onClose={dismissActionSurface}
-        >
-          <MessageActionList
-            message={activeMessage}
-            workHref={workHrefFor(activeMessage)}
-            onOpenWork={dismissActionSurface}
-            onReply={
-              activeSurface.source === "thread"
-                ? activeSurface.onReply && canReplyMessage(activeMessage)
-                  ? () => {
-                      const handler = activeSurface.onReply!;
-                      closeActionSurface("branch");
-                      handler(activeMessage);
-                    }
+      {activeSurface && activeMessage && (() => {
+        const activeBatchCopyText =
+          activeSurface.bodyElement === null &&
+          !activeMessage.content &&
+          !activeMessage.sticker &&
+          activeMessage.attachment_annotations?.length
+            ? formatBatchAnnotationsCopyText(activeMessage.attachment_annotations, zh)
+            : "";
+        return (
+          <ContextMenu
+            anchor={activeSurface.anchor}
+            onClose={dismissActionSurface}
+          >
+            <MessageActionList
+              message={activeMessage}
+              workHref={workHrefFor(activeMessage)}
+              onOpenWork={dismissActionSurface}
+              onReply={
+                activeSurface.source === "thread"
+                  ? activeSurface.onReply && canReplyMessage(activeMessage)
+                    ? () => {
+                        const handler = activeSurface.onReply!;
+                        closeActionSurface("branch");
+                        handler(activeMessage);
+                      }
+                    : undefined
+                  : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
+                    ? () => replyToMessage(activeMessage)
+                    : undefined
+              }
+              onOpenThread={
+                activeSurface.source === "timeline" && canStartThread(activeMessage)
+                  ? () => { openThread(activeMessage.id); closeActionSurface("branch"); }
                   : undefined
-                : conversation.can_write !== false && !composerBusy && canReplyMessage(activeMessage)
-                  ? () => replyToMessage(activeMessage)
+              }
+              copyAvailable={activeSurface.bodyElement !== null || Boolean(activeBatchCopyText)}
+              readOnly={conversation.can_write === false}
+              isDirectChat={isDirectChat}
+              allowFork={activeSurface.source !== "thread"}
+              agentOnline={agentOnline}
+              forkPending={forkPending}
+              surface="context-menu"
+              testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
+              onCopy={() =>
+                requestCopy({
+                  conversationId: activeSurface.conversationId,
+                  messageId: activeSurface.messageId,
+                  bodyElement: activeSurface.bodyElement ?? undefined,
+                  ...(activeBatchCopyText ? { plainText: activeBatchCopyText } : {}),
+                  surfaceToken: activeSurface.surfaceToken,
+                })
+              }
+              onCopyLink={
+                canShareMessage(activeMessage)
+                  ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
                   : undefined
-            }
-            onOpenThread={
-              activeSurface.source === "timeline" && canStartThread(activeMessage)
-                ? () => { openThread(activeMessage.id); closeActionSurface("branch"); }
-                : undefined
-            }
-            copyAvailable={activeSurface.bodyElement !== null}
-            readOnly={conversation.can_write === false}
-            isDirectChat={isDirectChat}
-            allowFork={activeSurface.source !== "thread"}
-            agentOnline={agentOnline}
-            forkPending={forkPending}
-            surface="context-menu"
-            testIdPrefix={activeSurface.source === "thread" ? "thread-" : ""}
-            onCopy={() =>
-              requestCopy({
-                conversationId: activeSurface.conversationId,
-                messageId: activeSurface.messageId,
-                bodyElement: activeSurface.bodyElement ?? undefined,
-                surfaceToken: activeSurface.surfaceToken,
-              })
-            }
-            onCopyLink={
-              canShareMessage(activeMessage)
-                ? () => requestCopyLink(activeMessage, activeSurface.surfaceToken)
-                : undefined
-            }
-            onForward={
-              canShareMessage(activeMessage)
-                ? () => openForwardModal(activeMessage)
-                : undefined
-            }
-            onFork={() => {
-              closeActionSurface("branch");
-              onFork?.(activeSurface.messageId);
-            }}
-          />
-        </ContextMenu>
-      )}
+              }
+              onForward={
+                canShareMessage(activeMessage)
+                  ? () => openForwardModal(activeMessage)
+                  : undefined
+              }
+              onFork={() => {
+                closeActionSurface("branch");
+                onFork?.(activeSurface.messageId);
+              }}
+            />
+          </ContextMenu>
+        );
+      })()}
     </section>
     </AvatarIdentities>
   );
