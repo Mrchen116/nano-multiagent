@@ -619,3 +619,95 @@ export function projectLocalWork(
     mainSessionId: () => findMainSession()?.session_id ?? null,
   };
 }
+
+
+const LOCAL_WORK_RESPONSE_BUDGET_BYTES = 960 * 1024;
+const LOCAL_WORK_MAX_ITEM_PAGES = 50;
+
+export interface LocalTurnItemPageReader {
+  query(input: {
+    agent_id: string;
+    owner_id: string;
+    action: 'items';
+    session_id: string;
+    turn_id: string;
+    after_seq: number;
+    limit: number;
+    view_mode: 'preview';
+  }): { ok: boolean; data?: unknown };
+}
+
+/** Stitch remaining local turn items beyond NodeWorkStore's 40-item inline cap for Desktop `local_direct`.
+ *
+ * Args:
+ *   workStore: Local `NodeWorkStore` reader sharing the same local `seq` coordinate space (`delta = 0`).
+ *   agentId: Authorized root Agent identifier.
+ *   ownerId: Local node owner identifier.
+ *   turns: Initial `view` or `turns` slice from `NodeWorkStore`.
+ *
+ * Returns:
+ *   Turns with trailing items (including the final assistant reply) stitched within the 960 KiB response budget.
+ */
+export function stitchLocalLongTurnItems<T extends WorkView['turns'][number]>(
+  workStore: LocalTurnItemPageReader,
+  agentId: string,
+  ownerId: string,
+  turns: T[],
+): T[] {
+  if (!turns.some(turn => turn.next_items_cursor)) return turns;
+  let totalBytes = Buffer.byteLength(JSON.stringify(turns), 'utf8');
+  return turns.map(turn => {
+    if (!turn.next_items_cursor || totalBytes >= LOCAL_WORK_RESPONSE_BUDGET_BYTES) return turn;
+    const mergedItems = [...turn.items];
+    const seenIds = new Set(mergedItems.map(item => item.item_id));
+    let cursor: string | null = turn.next_items_cursor;
+    for (let page = 0; page < LOCAL_WORK_MAX_ITEM_PAGES && cursor; page += 1) {
+      const afterSeq = Number(cursor);
+      if (!Number.isFinite(afterSeq)) break;
+      const more = workStore.query({
+        agent_id: agentId,
+        owner_id: ownerId,
+        action: 'items',
+        session_id: turn.session_id,
+        turn_id: turn.turn_id,
+        after_seq: afterSeq,
+        limit: 200,
+        view_mode: 'preview',
+      });
+      if (!more.ok) break;
+      const payload = more.data as { items?: WorkItem[]; next_cursor?: string | null };
+      const pageItems = Array.isArray(payload.items) ? payload.items : [];
+      if (pageItems.length === 0) {
+        cursor = null;
+        break;
+      }
+      let budgetHit = false;
+      let lastAcceptedSeq: number | null = null;
+      for (const item of pageItems) {
+        if (seenIds.has(item.item_id)) {
+          lastAcceptedSeq = item.seq;
+          continue;
+        }
+        const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+        if (totalBytes + itemBytes > LOCAL_WORK_RESPONSE_BUDGET_BYTES) {
+          budgetHit = true;
+          break;
+        }
+        seenIds.add(item.item_id);
+        mergedItems.push(item);
+        totalBytes += itemBytes;
+        lastAcceptedSeq = item.seq;
+      }
+      if (budgetHit) {
+        cursor = lastAcceptedSeq !== null ? String(lastAcceptedSeq) : cursor;
+        break;
+      }
+      cursor = payload.next_cursor ?? null;
+    }
+    return {
+      ...turn,
+      items: mergedItems,
+      next_items_cursor: cursor,
+    };
+  });
+}

@@ -91,6 +91,7 @@ import {
 } from "./context.js";
 import { conversationAccess, conversationRowAccess, qualifiedUser, readableConversationIds } from "./conversation-access.js";
 import { searchMessages } from './message-search.js';
+import { extractAnnotationSearchText, summarizeBatchAnnotations } from './annotation-text.js';
 import { analyzeLexicalQuery } from './lexical-search.js';
 import { assertThreadQuote, clearThreadUnread, listUnread, listUnreadThreads, markThreadRead, threadAddressesAgent, threadRelayMetadata, threadRootOrFail, unreadThreadBreakdown } from './threads.js';
 import { validateTimeZone, type InteractionContext } from "@nano/product-contracts";
@@ -806,7 +807,10 @@ export class Messaging {
     if(!original||original.conversation_id!==conversationId)fail(404,'reply target not found');
     if(!['user','agent'].includes(original.sender_type)||!['completed','sent','pending'].includes(original.delivery_status))fail(422,'reply target is not available');
     const source=this.message(original.id);
-    return {message_id:source.id,sender:source.sender,content:source.content,
+    const replyContent = !source.content.trim() && source.attachment_annotations?.length
+      ? summarizeBatchAnnotations(source.attachment_annotations)
+      : source.content;
+    return {message_id:source.id,sender:source.sender,content:replyContent,
       ...(trimmedQuote ? {quoted_text:trimmedQuote} : {}),
       attachments:source.attachments,
       ...(source.sticker ? {sticker:source.sticker} : {}),
@@ -1849,9 +1853,12 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
     const messages = hits.map(({row, message, chat}) => {
       const readable = readableMentions(message.content, chat.participants, directory);
       const stickerLabel = !readable && message.sticker ? formatStickerPreview(message.sticker, 'zh') : '';
-      const content = !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
-        ? String(row.interactive_search_text)
-        : (readable || stickerLabel);
+      const annotationText = extractAnnotationSearchText(message.attachment_annotations ?? message.attachment_annotation);
+      const content = !findSnippetMatch(message.content, highlightTerms) && annotationText && findSnippetMatch(annotationText, highlightTerms)
+        ? (readable ? `${readable} · ${annotationText}` : annotationText)
+        : !findSnippetMatch(message.content, highlightTerms) && row.interactive_search_text
+          ? String(row.interactive_search_text)
+          : (readable || stickerLabel || annotationText);
       const hit = findSnippetMatch(content, highlightTerms);
       const position = hit ? hit.index : 0;
       const hitLength = hit ? hit.length : term.length;

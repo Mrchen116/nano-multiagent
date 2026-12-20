@@ -364,6 +364,123 @@ final class OptimisticSendTests: XCTestCase {
         store.resetProjection()
     }
 
+    // MARK: - Immediate Attempt Persistence While Preceding POST Hangs (#01-iOS + R1-R3)
+
+    func testQueuedMainAndThreadSendsPersistImmediatelyWhileFirstPostHangsIncludingStickerAndUnuploadedPhoto() async throws {
+        let slacking = MessageSticker(pack_id: DefaultEmojiCatalog.defaultStickerPackID, sticker_id: "slacking")
+
+        // 1. Degraded / Session handoff storage: main chat + thread (with sticker & unuploaded photo)
+        do {
+            let transport = OptimisticTransport(user: user)
+            await transport.setPostGate(forContent: "m1")
+            await transport.setPostGate(forContent: "t1")
+            let (store, session) = try await makeStore(transport: transport, type: "group")
+            let revision = await session.revision()
+
+            // Main chat: m1 hangs in POST /messages; m2 (text) and m3 (sticker) queue behind m1.
+            store.drafts["chat"] = "m1"
+            let k1 = try XCTUnwrap(store.enqueueSend("chat"))
+            await transport.waitForPosted(count: 1)
+
+            store.drafts["chat"] = "m2"
+            let k2 = try XCTUnwrap(store.enqueueSend("chat"))
+            let k3 = try XCTUnwrap(store.enqueueStickerSend("chat", sticker: slacking))
+
+            // Thread scope: t1 hangs in POST /messages; kt2 (thread sticker) and kt3 (thread reply with unuploaded DraftPhoto) queue behind t1.
+            let kt1 = try XCTUnwrap(store.enqueueThreadSend("chat", rootID: "root-1", text: "t1"))
+            await transport.waitForPosted(count: 2)
+
+            let kt2 = try XCTUnwrap(store.enqueueThreadStickerSend("chat", rootID: "root-1", sticker: slacking))
+            let unuploadedPhoto = DraftPhoto(data: Data("thread-photo-bytes".utf8), fileName: "thread.jpg", contentType: "image/jpeg")
+            XCTAssertNil(unuploadedPhoto.uploaded)
+            let kt3 = try XCTUnwrap(store.enqueueThreadSend("chat", rootID: "root-1", text: "t3 with photo", photos: [unuploadedPhoto]))
+
+            // While m1 and t1 are STILL hanging (only 2 POST /messages sent total), all 6 attempts MUST finish persisting!
+            try await waitUntil(timeout: 3.0) {
+                let saved = (try? await session.loadSendAttempts(userID: self.user.id, revision: revision)) ?? []
+                return saved.count == 6
+            }
+            let postedWhileHanging = await transport.postedContents()
+            XCTAssertEqual(Set(postedWhileHanging), Set(["m1", "t1"]), "Queued items must not POST while head-of-line request hangs")
+            let uploadsWhileHanging = await transport.uploadCount()
+            XCTAssertEqual(uploadsWhileHanging, 1, "Queued thread photo must upload immediately without waiting on t1 POST")
+
+            let saved = try await session.loadSendAttempts(userID: user.id, revision: revision)
+            let byKey = Dictionary(uniqueKeysWithValues: saved.map { ($0.draft.key, $0.draft) })
+            XCTAssertNotNil(byKey[k1]?.requestBody)
+            XCTAssertEqual(byKey[k2]?.content, "m2")
+            XCTAssertNotNil(byKey[k2]?.requestBody)
+            XCTAssertEqual(byKey[k3]?.sticker, slacking)
+            XCTAssertNotNil(byKey[k3]?.requestBody)
+            XCTAssertEqual(byKey[kt1]?.threadRootMessageID, "root-1")
+            XCTAssertEqual(byKey[kt2]?.threadRootMessageID, "root-1")
+            XCTAssertEqual(byKey[kt2]?.sticker, slacking)
+            XCTAssertNotNil(byKey[kt2]?.requestBody)
+            XCTAssertEqual(byKey[kt3]?.threadRootMessageID, "root-1")
+            XCTAssertEqual(byKey[kt3]?.attachments.map(\.url), ["/im/v1/uploads/u1"])
+            XCTAssertNotNil(byKey[kt3]?.requestBody)
+
+            // Simulate sudden app termination and cold restart: every queued item restores in exact enqueue order without auto-resending.
+            store.resetProjection()
+            await transport.releasePost(forContent: "m1", status: 503)
+            await transport.releasePost(forContent: "t1", status: 503)
+
+            let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
+            restored.conversations = store.conversations
+            await restored.restoreAttempts()
+            XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: nil).map(\.key), [k1, k2, k3])
+            XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: "root-1").map(\.key), [kt1, kt2, kt3])
+
+            let postsBeforeRecover = await transport.postedContents().count
+            await restored.recoverPending("chat")
+            let postsAfterRecover = await transport.postedContents().count
+            XCTAssertEqual(postsAfterRecover, postsBeforeRecover, "Cold restart recovery must only run read-only lookups, never auto-POST")
+            restored.resetProjection()
+        }
+
+        // 2. GRDB SQLite repository storage: queued items also persist immediately into pending_sends in exact enqueue order.
+        do {
+            let transport = OptimisticTransport(user: user)
+            await transport.setPostGate(forContent: "sql-1")
+            await transport.setPostGate(forContent: "sql-t1")
+            let (store, session) = try await makeStore(transport: transport, type: "group")
+            let partition = ChatPartition(origin: origin, userID: user.id)
+            let dbDir = rootDir.appendingPathComponent("sql-immediate-\(UUID().uuidString)", isDirectory: true)
+            let controller = ChatStorageController(client: store.client, opener: { part, loc in
+                try ChatRepository.open(part, location: loc, legacyAttemptRoot: dbDir.appendingPathComponent("legacy"))
+            }) { _ in ChatStorageLocation.directory(dbDir.appendingPathComponent("partition", isDirectory: true)) }
+            await controller.activate(partition)
+            let sqlStore = ChatStore(client: IMClient(baseURL: origin, session: session), user: user, controller: controller)
+            let repo = try XCTUnwrap(sqlStore.repository)
+            let ctx = try await repo.writeContext()
+            _ = try await repo.applySnapshot(store.conversations, maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
+            await sqlStore.loadSeed()
+
+            sqlStore.drafts["chat"] = "sql-1"
+            let s1 = try XCTUnwrap(sqlStore.enqueueSend("chat"))
+            let st1 = try XCTUnwrap(sqlStore.enqueueThreadSend("chat", rootID: "root-sql", text: "sql-t1"))
+            await transport.waitForPosted(count: 2)
+
+            sqlStore.drafts["chat"] = "sql-2"
+            let s2 = try XCTUnwrap(sqlStore.enqueueSend("chat"))
+            let s3 = try XCTUnwrap(sqlStore.enqueueStickerSend("chat", sticker: slacking))
+            let st2 = try XCTUnwrap(sqlStore.enqueueThreadStickerSend("chat", rootID: "root-sql", sticker: slacking))
+
+            try await waitUntil(timeout: 3.0) {
+                let rows = (try? await repo.pendingAttempts()) ?? []
+                return rows.count == 5
+            }
+            let persistedKeys = try await repo.pendingAttempts().map(\.draft.key)
+            XCTAssertEqual(persistedKeys, [s1, st1, s2, s3, st2])
+
+            sqlStore.resetProjection()
+            await transport.releasePost(forContent: "sql-1", status: 503)
+            await transport.releasePost(forContent: "sql-t1", status: 503)
+            try await repo.close()
+            store.resetProjection()
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeStore(transport: OptimisticTransport, type: String) async throws -> (ChatStore, Session) {
@@ -432,6 +549,7 @@ private actor OptimisticTransport: HTTPTransport {
     private var refreshDelay: TimeInterval = 0
     private var lookupStatus: Int = 404
     private var msgCounter = 0
+    private var uploads = 0
 
     init(user: AuthUser) { self.user = user }
 
@@ -443,6 +561,7 @@ private actor OptimisticTransport: HTTPTransport {
     func recordedTimeouts() -> [TimeInterval] { posted.map(\.timeout) }
     func recordedLookupTimeouts() -> [TimeInterval] { lookupTimeouts }
     func discardCount() -> Int { discards }
+    func uploadCount() -> Int { uploads }
 
     func waitForPosted(count: Int) async {
         if posted.count >= count { return }
@@ -476,6 +595,13 @@ private actor OptimisticTransport: HTTPTransport {
                     HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
 
+        if path == "/im/v1/uploads" && method == "POST" {
+            uploads += 1
+            let att = ChatAttachment(url: "/im/v1/uploads/u\(uploads)", content_type: "image/jpeg", file_name: "p\(uploads).jpg")
+            let data = try JSONEncoder().encode(att)
+            return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+
         if path.contains("/message-attempts/") {
             lookupTimeouts.append(request.timeoutInterval)
             return (Data(#"{"detail":"not found"}"#.utf8),
@@ -487,6 +613,11 @@ private actor OptimisticTransport: HTTPTransport {
             let bodyJSON = (try? JSONDecoder().decode(JSONValue.self, from: request.httpBody ?? Data())) ?? .null
             let content = bodyJSON["content"].stringValue ?? ""
             let threadRoot = bodyJSON["thread_root_message_id"].stringValue
+            let sticker: MessageSticker? = {
+                guard let packID = bodyJSON["sticker"]["pack_id"].stringValue,
+                      let stickerID = bodyJSON["sticker"]["sticker_id"].stringValue else { return nil }
+                return MessageSticker(pack_id: packID, sticker_id: stickerID)
+            }()
             posted.append((content: content, key: key, timeout: request.timeoutInterval))
             let ready = postedWaiters.filter { posted.count >= $0.0 }
             postedWaiters.removeAll { posted.count >= $0.0 }
@@ -518,6 +649,7 @@ private actor OptimisticTransport: HTTPTransport {
                 sender_user_id: user.id,
                 sender_type: "user",
                 content: content,
+                sticker: sticker,
                 attachments: [],
                 delivery_status: "sent",
                 created_at: "2026-05-01T00:00:1\(msgCounter)Z",

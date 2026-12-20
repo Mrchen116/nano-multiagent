@@ -1,19 +1,30 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { stickerSearchText, type MessageSticker } from '@nano/product-contracts';
+import { extractAnnotationSearchText } from './annotation-text.js';
 
-function messageSearchSource(content: string, stickerJson: string | null | undefined): string {
-  if (!stickerJson) return content;
-  try {
-    const sticker = JSON.parse(stickerJson) as MessageSticker;
-    const text = stickerSearchText(sticker);
-    return content ? `${content} ${text}` : text;
-  } catch {
-    return content;
+function messageSearchSource(
+  content: string,
+  stickerJson: string | null | undefined,
+  annotationJson?: string | null | undefined,
+): string {
+  const parts: string[] = [];
+  if (content) parts.push(content);
+  if (stickerJson) {
+    try {
+      const sticker = JSON.parse(stickerJson) as MessageSticker;
+      const text = stickerSearchText(sticker);
+      if (text) parts.push(text);
+    } catch {
+      // Ignore malformed sticker payload.
+    }
   }
+  const annotationText = extractAnnotationSearchText(annotationJson);
+  if (annotationText) parts.push(annotationText);
+  return parts.join(' ');
 }
 
 /** Current tokenizer version stored in `messages_fts_meta` for automatic rebuilds. */
-export const MESSAGE_FTS_TOKENIZER_VERSION = 'v1';
+export const MESSAGE_FTS_TOKENIZER_VERSION = 'v2';
 
 /** Default maximum character length for Agent `search_messages` hit snippets. */
 export const SEARCH_SNIPPET_LIMIT = 1200;
@@ -139,17 +150,25 @@ export function analyzeLexicalQuery(rawQuery: string): LexicalQueryPlan {
 export function syncMessageFts(db: DatabaseSync, messageId: string): void {
   const row = db
     .prepare(
-      `SELECT m.id, m.content, m.sticker_json, COALESCE(i.search_text, '') AS search_text
+      `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
        FROM messages m
        LEFT JOIN message_interactive i ON i.message_id = m.id
        WHERE m.id = ?`,
     )
-    .get(messageId) as { id: string; content: string; sticker_json: string | null; search_text: string } | undefined;
+    .get(messageId) as
+    | {
+        id: string;
+        content: string;
+        sticker_json: string | null;
+        attachment_annotation_json: string | null;
+        search_text: string;
+      }
+    | undefined;
   db.prepare('DELETE FROM messages_fts WHERE message_id = ?').run(messageId);
   if (!row) return;
   db.prepare('INSERT INTO messages_fts(message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?)').run(
     row.id,
-    tokenizeSearchText(messageSearchSource(row.content, row.sticker_json)),
+    tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
     tokenizeSearchText(row.search_text),
   );
 }
@@ -162,7 +181,7 @@ export function syncMessageFts(db: DatabaseSync, messageId: string): void {
  */
 export function syncMessagesFts(db: DatabaseSync, messageIds: Iterable<string>): void {
   const select = db.prepare(
-    `SELECT m.id, m.content, m.sticker_json, COALESCE(i.search_text, '') AS search_text
+    `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
      FROM messages m
      LEFT JOIN message_interactive i ON i.message_id = m.id
      WHERE m.id = ?`,
@@ -171,9 +190,21 @@ export function syncMessagesFts(db: DatabaseSync, messageIds: Iterable<string>):
   const ins = db.prepare('INSERT INTO messages_fts(message_id, content_tokens, interactive_tokens) VALUES(?, ?, ?)');
   for (const messageId of messageIds) {
     del.run(messageId);
-    const row = select.get(messageId) as { id: string; content: string; sticker_json: string | null; search_text: string } | undefined;
+    const row = select.get(messageId) as
+      | {
+          id: string;
+          content: string;
+          sticker_json: string | null;
+          attachment_annotation_json: string | null;
+          search_text: string;
+        }
+      | undefined;
     if (!row) continue;
-    ins.run(row.id, tokenizeSearchText(messageSearchSource(row.content, row.sticker_json)), tokenizeSearchText(row.search_text));
+    ins.run(
+      row.id,
+      tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
+      tokenizeSearchText(row.search_text),
+    );
   }
 }
 
@@ -194,13 +225,23 @@ export function ensureMessageFtsIndex(db: DatabaseSync): void {
     db.exec('DELETE FROM messages_fts');
     const rows = db
       .prepare(
-        `SELECT m.id, m.content, m.sticker_json, COALESCE(i.search_text, '') AS search_text
+        `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
          FROM messages m
          LEFT JOIN message_interactive i ON i.message_id = m.id`,
       )
-      .all() as { id: string; content: string; sticker_json: string | null; search_text: string }[];
+      .all() as {
+      id: string;
+      content: string;
+      sticker_json: string | null;
+      attachment_annotation_json: string | null;
+      search_text: string;
+    }[];
     for (const row of rows) {
-      ins.run(row.id, tokenizeSearchText(messageSearchSource(row.content, row.sticker_json)), tokenizeSearchText(row.search_text));
+      ins.run(
+        row.id,
+        tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
+        tokenizeSearchText(row.search_text),
+      );
     }
     db.prepare("INSERT OR REPLACE INTO messages_fts_meta(key, value) VALUES('tokenizer_version', ?)").run(
       MESSAGE_FTS_TOKENIZER_VERSION,
@@ -209,14 +250,24 @@ export function ensureMessageFtsIndex(db: DatabaseSync): void {
   }
   const missing = db
     .prepare(
-      `SELECT m.id, m.content, m.sticker_json, COALESCE(i.search_text, '') AS search_text
+      `SELECT m.id, m.content, m.sticker_json, m.attachment_annotation_json, COALESCE(i.search_text, '') AS search_text
        FROM messages m
        LEFT JOIN message_interactive i ON i.message_id = m.id
        WHERE NOT EXISTS (SELECT 1 FROM messages_fts f WHERE f.message_id = m.id)`,
     )
-    .all() as { id: string; content: string; sticker_json: string | null; search_text: string }[];
+    .all() as {
+    id: string;
+    content: string;
+    sticker_json: string | null;
+    attachment_annotation_json: string | null;
+    search_text: string;
+  }[];
   for (const row of missing) {
-    ins.run(row.id, tokenizeSearchText(messageSearchSource(row.content, row.sticker_json)), tokenizeSearchText(row.search_text));
+    ins.run(
+      row.id,
+      tokenizeSearchText(messageSearchSource(row.content, row.sticker_json, row.attachment_annotation_json)),
+      tokenizeSearchText(row.search_text),
+    );
   }
 }
 
