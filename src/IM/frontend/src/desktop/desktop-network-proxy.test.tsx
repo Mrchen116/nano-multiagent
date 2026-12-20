@@ -15,30 +15,27 @@ import { DesktopServerBar } from './desktop-server-bar';
 import { DesktopNetworkProxyHost, openDesktopNetworkProxyDialog } from './desktop-network-proxy-dialog';
 import type { DesktopNetworkProxySnapshot } from './desktop-api';
 
+function makeContextPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    im_origin: 'https://im.example.com', context_epoch: 1, platform: 'darwin-arm64',
+    seed_ready: true, seed_error: null, seed_error_guidance: null, host_log_path: '/tmp/host.log',
+    pending_server_switch: null, deep_link_error: null, workspace_mode: 'remote',
+    storage_key: 'https://im.example.com', solo_available: true, solo_startup_state: 'ready',
+    solo_startup_error: null, last_remote_im_origin: 'https://im.example.com',
+    ...overrides,
+  };
+}
+
 function makeSnapshot(overrides: Partial<DesktopNetworkProxySnapshot> = {}): DesktopNetworkProxySnapshot {
   return {
-    revision: 1,
-    mode: 'system',
-    manual: {
-      url: '',
-      no_proxy: 'localhost,127.0.0.1,::1',
-      has_password: false,
-    },
+    revision: 1, mode: 'system',
+    manual: { url: '', no_proxy: 'localhost,127.0.0.1,::1', has_password: false },
     system_observed: {
-      enabled: true,
-      http_url: 'http://127.0.0.1:7890',
-      https_url: 'http://127.0.0.1:7890',
-      socks_url: 'socks5://127.0.0.1:7891',
-      bypass_list: '127.0.0.1,localhost,*.local',
-      pac_detected: false,
-      active_origin: 'http://127.0.0.1:7890',
-      has_saved_password: false,
+      enabled: true, http_url: 'http://127.0.0.1:7890', https_url: 'http://127.0.0.1:7890',
+      socks_url: 'socks5://127.0.0.1:7891', bypass_list: '127.0.0.1,localhost,*.local',
+      pac_detected: false, active_origin: 'http://127.0.0.1:7890', has_saved_password: false,
     },
-    effective: {
-      route: 'system_proxy',
-      display_url: 'http://127.0.0.1:7890',
-      protocol: 'http',
-    },
+    effective: { route: 'system_proxy', display_url: 'http://127.0.0.1:7890', protocol: 'http' },
     auth_required: null,
     ...overrides,
   };
@@ -94,29 +91,16 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/desktop/v1/context') {
-        return Response.json({
-          im_origin: 'https://im.example.com',
-          context_epoch: 1,
-          platform: 'darwin-arm64',
-          seed_ready: true,
-          seed_error: null,
-          seed_error_guidance: null,
-          host_log_path: '/tmp/host.log',
-          pending_server_switch: null,
-          deep_link_error: null,
-          workspace_mode: 'remote',
-          storage_key: 'https://im.example.com',
-          solo_available: true,
-          solo_startup_state: 'ready',
-          solo_startup_error: null,
-          last_remote_im_origin: 'https://im.example.com',
-          network_proxy_effective: {
-            mode: snapshot.mode,
-            route: snapshot.effective.route,
-            display_url: snapshot.effective.display_url,
-          },
-          network_proxy_auth_required: null,
-        });
+        return Response.json(
+          makeContextPayload({
+            network_proxy_effective: {
+              mode: snapshot.mode,
+              route: snapshot.effective.route,
+              display_url: snapshot.effective.display_url,
+            },
+            network_proxy_auth_required: null,
+          }),
+        );
       }
       if (url === '/desktop/v1/network-proxy') {
         if (init?.method === 'PUT') {
@@ -202,29 +186,16 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === '/desktop/v1/context') {
-        return Response.json({
-          im_origin: 'https://im.example.com',
-          context_epoch: 1,
-          platform: 'darwin-arm64',
-          seed_ready: true,
-          seed_error: null,
-          seed_error_guidance: null,
-          host_log_path: '/tmp/host.log',
-          pending_server_switch: null,
-          deep_link_error: null,
-          workspace_mode: 'remote',
-          storage_key: 'https://im.example.com',
-          solo_available: true,
-          solo_startup_state: 'ready',
-          solo_startup_error: null,
-          last_remote_im_origin: 'https://im.example.com',
-          network_proxy_effective: {
-            mode: 'system',
-            route: 'system_proxy',
-            display_url: 'http://127.0.0.1:7890',
-          },
-          network_proxy_auth_required: authRequired,
-        });
+        return Response.json(
+          makeContextPayload({
+            network_proxy_effective: {
+              mode: 'system',
+              route: 'system_proxy',
+              display_url: 'http://127.0.0.1:7890',
+            },
+            network_proxy_auth_required: authRequired,
+          }),
+        );
       }
       if (url === '/desktop/v1/network-proxy') {
         if (init?.method === 'PUT') {
@@ -249,7 +220,7 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
 
     const router = createMemoryRouter([{ path: '/', element: <DesktopNetworkProxyHost /> }]);
     const user = userEvent.setup();
-    const firstView = render(withDataRouter(createTestQueryClient(), router));
+    render(withDataRouter(createTestQueryClient(), router));
 
     expect(screen.queryByTestId('desktop-proxy-auth-banner')).toBeNull();
 
@@ -301,25 +272,7 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/desktop/v1/network-proxy') return Response.json(makeSnapshot());
-      if (url === '/desktop/v1/context') {
-        return Response.json({
-          im_origin: 'https://im.example.com',
-          context_epoch: 1,
-          platform: 'darwin-arm64',
-          seed_ready: true,
-          seed_error: null,
-          seed_error_guidance: null,
-          host_log_path: '/tmp/host.log',
-          pending_server_switch: null,
-          deep_link_error: null,
-          workspace_mode: 'remote',
-          storage_key: 'https://im.example.com',
-          solo_available: true,
-          solo_startup_state: 'ready',
-          solo_startup_error: null,
-          last_remote_im_origin: 'https://im.example.com',
-        });
-      }
+      if (url === '/desktop/v1/context') return Response.json(makeContextPayload());
       if (url === '/desktop/v1/lan/status') {
         return Response.json({
           role: 'none', version: 0, previous_origin: null, current_origin: null, pending: false, error: null, node_running: false,
@@ -387,25 +340,7 @@ describe('Desktop unified network proxy multi-entry UI & 407 recovery', () => {
     let getCount = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === '/desktop/v1/context') {
-        return Response.json({
-          im_origin: 'https://im.example.com',
-          context_epoch: 1,
-          platform: 'darwin-arm64',
-          seed_ready: true,
-          seed_error: null,
-          seed_error_guidance: null,
-          host_log_path: '/tmp/host.log',
-          pending_server_switch: null,
-          deep_link_error: null,
-          workspace_mode: 'remote',
-          storage_key: 'https://im.example.com',
-          solo_available: true,
-          solo_startup_state: 'ready',
-          solo_startup_error: null,
-          last_remote_im_origin: 'https://im.example.com',
-        });
-      }
+      if (url === '/desktop/v1/context') return Response.json(makeContextPayload());
       if (url === '/desktop/v1/network-proxy') {
         if (init?.method === 'PUT') {
           return Response.json(
