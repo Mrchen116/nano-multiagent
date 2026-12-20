@@ -338,10 +338,6 @@ export class Gateway {
       }
       return;
     }
-    const workPersonalBinding = isWorkEvent && workProfile
-      ? one(db, "SELECT owner_user_id FROM personal_agent_bindings WHERE agent_id=?", workProfile.agent_id)
-      : undefined;
-
     const targetConversation = !chat && frame.conversation_id
       ? one(db, "SELECT * FROM conversations WHERE id=?", frame.conversation_id)
       : undefined;
@@ -386,20 +382,7 @@ export class Gateway {
       }
       const viewer = needUsers ? usersById.get(b.userId) : undefined;
       if (space !== undefined && !currentActorCanAccess(db, viewer, space)) continue;
-      if (isWorkEvent) {
-        if (!viewer || viewer.username?.startsWith('agent:') || !workProfile) continue;
-        if (workPersonalBinding) {
-          if (workPersonalBinding.owner_user_id !== viewer.id || !canAccessSpace(viewer, workProfile.space_id)) continue;
-        } else if (viewer.owner_id === workProfile.owner_id) {
-          if (!canAccessSpace(viewer, workProfile.space_id)) continue;
-        } else if (
-          (workProfile.collaboration_scope ?? 'team') !== 'team'
-          || viewer.membership_status !== 'active'
-          || workOwner?.membership_status !== 'active'
-        ) {
-          continue;
-        }
-      }
+      if (isWorkEvent && !canViewAgentWork(db, viewer, workProfile)) continue;
       if (targetConversation) {
         if (!viewer) continue;
         if (viewer.username?.startsWith('agent:')) {
@@ -500,28 +483,30 @@ export class Gateway {
         ),
       );
     } else if (heads.length) {
-      const replayFrames: Row[] = [];
-      for (const e of all(
+      const rawEvents = all(
         db,
         "SELECT * FROM conversation_events WHERE event_id IN (SELECT value FROM json_each(?)) ORDER BY event_id",
         JSON.stringify(heads.map(e => e.event_id)),
-      )) {
+      );
+      const replayData = rawEvents.map(e => {
         const data = JSON.parse(e.payload_json);
-        replayFrames.push({
-          op: "event",
-          event_type: e.event_type,
+        return {
+          ...data,
           event_id: e.event_id,
           conversation_id: e.conversation_id,
-          data: attachHumanAvatars(db, {
-            ...data,
-            event_id: e.event_id,
-            conversation_id: e.conversation_id,
-            message_id: e.message_id ?? data.message_id,
-            delivery_status: e.delivery_status,
-            created_at: e.event_type === "message.reconciled" ? data.created_at : e.created_at,
-          }),
-        });
-      }
+          message_id: e.message_id ?? data.message_id,
+          delivery_status: e.delivery_status,
+          created_at: e.event_type === "message.reconciled" ? data.created_at : e.created_at,
+        };
+      });
+      const hydratedData = attachHumanAvatars(db, replayData);
+      const replayFrames: Row[] = rawEvents.map((e, index) => ({
+        op: "event",
+        event_type: e.event_type,
+        event_id: e.event_id,
+        conversation_id: e.conversation_id,
+        data: hydratedData[index],
+      }));
       const hints = projectReplayNotificationHints(db, b.userId, replayFrames, {
         isNodeOnline: nodeId => this.isOnline(nodeId),
       });
@@ -1655,6 +1640,49 @@ export class Gateway {
   groupReply(messageId: string, options: {deferDelivery?: boolean} = {}) {
     return this.ctx.messaging.dispatchAgentMessageRelays(messageId, options);
   }
+  /** Replay submitted permission responses only for active running replies and active worker permission cards. */
+  replaySubmittedPermissions(c: Pick<Connection, "node_id" | "node_epoch">) {
+    for (const row of all(
+      this.ctx.db,
+      `SELECT id,permission_request_json FROM messages
+       WHERE delivery_status='running' AND permission_request_json LIKE '%submitted%'
+       UNION
+       SELECT m.id,m.permission_request_json FROM worker_permission_cards w
+       JOIN messages m ON m.id=w.message_id
+       WHERE w.pending_until IS NOT NULL AND m.permission_request_json LIKE '%submitted%'`,
+    )) {
+      for (const permission of JSON.parse(row.permission_request_json)) {
+        if (permission.worker) {
+          try {
+            this.ctx.messaging.workerPermissions.authorize(
+              this.ctx.messaging.message(row.id),
+              permission,
+              permission.decided_by,
+            );
+          } catch {
+            continue;
+          }
+        }
+        if (
+          permission.status === "submitted" &&
+          permission.node_id === c.node_id &&
+          permission.node_epoch === c.node_epoch
+        ) {
+          this.send(c.node_id, {
+            type: "node.streaming_delta",
+            payload: {
+              lifecycle_revision: permission.lifecycle_revision,
+              kind: "permission_response",
+              message_id: row.id,
+              request_id: permission.request_id,
+              decision: permission.decision,
+              reason: permission.reason ?? "",
+            },
+          });
+        }
+      }
+    }
+  }
   shutdown() {
     this.rpc.close();
     this.trajectory.shutdown();
@@ -1719,33 +1747,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             g.channelInitialize?.(c.node_id);
             g.eventSourceInitialize?.(c.node_id);
             ctx.messaging.workerPermissions.expire();
-            for (const row of all(
-              ctx.db,
-              "SELECT id,permission_request_json FROM messages WHERE permission_request_json LIKE '%submitted%'",
-            )) {
-              for (const permission of JSON.parse(row.permission_request_json)) {
-                if (permission.worker) {
-                  try { ctx.messaging.workerPermissions.authorize(ctx.messaging.message(row.id), permission, permission.decided_by); }
-                  catch { continue; }
-                }
-                if (
-                  permission.status === "submitted" &&
-                  permission.node_id === c.node_id &&
-                  permission.node_epoch === c.node_epoch
-                )
-                  g.send(c.node_id, {
-                    type: "node.streaming_delta",
-                    payload: {
-                      lifecycle_revision:permission.lifecycle_revision,
-                      kind: "permission_response",
-                      message_id: row.id,
-                      request_id: permission.request_id,
-                      decision: permission.decision,
-                      reason: permission.reason ?? "",
-                    },
-                  });
-              }
-            }
+            g.replaySubmittedPermissions(c);
             ctx.messaging.delivery.drain(c.node_id);
           }
         } catch (e) {
