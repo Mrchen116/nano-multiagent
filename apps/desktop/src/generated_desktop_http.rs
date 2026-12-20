@@ -68,6 +68,21 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .route("/desktop/ws/trajectory", get(handle_local_trajectory_ws))
         .route("/desktop/v1/work/prepare", post(handle_local_work_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_work_prepare_reply))))
         .route("/desktop/ws/work", get(handle_local_work_ws))
+        .route("/desktop/v1/sidebar/state", get(handle_sidebar_bootstrap).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_bootstrap_reply))))
+        .route("/desktop/v1/sidebar/preferences", put(handle_sidebar_update_prefs).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_update_prefs_reply))))
+        .route("/desktop/v1/sidebar/events/prepare", post(handle_sidebar_events_prepare).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_events_prepare_reply))))
+        .route("/desktop/ws/sidebar-events", get(handle_sidebar_events_ws))
+        .route("/desktop/v1/sidebar/browser/open", post(handle_sidebar_browser_open).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_browser_open_reply))))
+        .route("/desktop/v1/sidebar/browser/action", post(handle_sidebar_browser_action).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_browser_action_reply))))
+        .route("/desktop/v1/sidebar/browser/snapshot", post(handle_sidebar_browser_snapshot).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_browser_snapshot_reply))))
+        .route("/desktop/v1/sidebar/browser/snapshot", get(handle_sidebar_browser_snapshot_bytes))
+        .route("/desktop/v1/sidebar/browser/download/action", post(handle_sidebar_browser_download_action).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/sidebar/recent/delete", post(handle_sidebar_recent_delete).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/sidebar/conversation/close", post(handle_sidebar_conversation_close).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
+        .route("/desktop/v1/sidebar/terminal/create", post(handle_sidebar_terminal_create).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_terminal_create_reply))))
+        .route("/desktop/ws/terminal", get(handle_sidebar_terminal_ws))
+        .route("/desktop/v1/sidebar/terminal/status", get(handle_sidebar_terminal_status).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_sidebar_terminal_status_reply))))
+        .route("/desktop/v1/sidebar/terminal/close", post(handle_sidebar_terminal_close).layer(axum::middleware::map_response(|response: Response| checked_json_response(response, valid_dismiss_pending_server_reply))))
         .route("/im/v1/auth/login", post(handle_im_auth_login))
         .route("/im/v1/auth/register", post(handle_im_auth_register))
         .route("/im/v1/auth/setup", post(handle_im_auth_setup))
@@ -79,7 +94,7 @@ pub(super) fn routes() -> Router<Arc<HostSharedState>> {
         .fallback(get(handle_static_or_spa))
         .layer(axum::middleware::from_fn(|request: Request, next: axum::middleware::Next| async move {
             if request.uri().query().is_some_and(|q| !q.is_empty()) && matches!(request.uri().path(),
-                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/status" | "/desktop/v1/attachment/preview" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/workspace/file-meta" | "/desktop/v1/workspace/file-read" | "/desktop/v1/trajectory/prepare" | "/desktop/v1/work/prepare" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
+                "/desktop/internal/status" | "/desktop/internal/reload-assets" | "/desktop/internal/deep-link" | "/desktop/internal/window-attention" | "/desktop/internal/shutdown" | "/desktop/v1/context" | "/desktop/v1/usage/preference" | "/desktop/v1/usage/event" | "/desktop/ws/read-history" | "/desktop/v1/read-history/state" | "/desktop/v1/read-history/read" | "/desktop/v1/read-history/write" | "/desktop/v1/attention" | "/desktop/v1/updater" | "/desktop/v1/updater/check" | "/desktop/v1/updater/preferences" | "/desktop/v1/updater/apply" | "/desktop/v1/updater/cancel" | "/desktop/v1/updater/open-installer" | "/desktop/v1/updater/dismiss" | "/desktop/v1/server" | "/desktop/v1/workspaces" | "/desktop/v1/workspaces/manage" | "/desktop/v1/server/pending/dismiss" | "/desktop/v1/seed/retry" | "/desktop/v1/solo/retry" | "/desktop/v1/lan/status" | "/desktop/v1/lan/notice" | "/desktop/v1/lan/acknowledge" | "/desktop/v1/lan/retry" | "/desktop/v1/lan/verify" | "/desktop/v1/lan/commit" | "/desktop/v1/solo/network" | "/desktop/v1/solo/docker-export" | "/desktop/v1/solo/docker-export/reveal" | "/desktop/v1/open-external" | "/desktop/v1/open-mail" | "/desktop/v1/attachment/save" | "/desktop/v1/attachment/status" | "/desktop/v1/attachment/preview" | "/desktop/v1/attachment/cancel" | "/desktop/v1/attachment/action" | "/desktop/v1/local-node/solo-assets" | "/desktop/v1/local-node/import-solo-models" | "/desktop/v1/local-node/clone-solo-agent" | "/desktop/v1/local-node/probe-workers" | "/desktop/v1/local-node/refresh-workers" | "/desktop/v1/local-node/acp-workers/upsert" | "/desktop/v1/local-node/acp-workers/delete" | "/desktop/v1/local-node/browser" | "/desktop/v1/local-node/connect" | "/desktop/v1/local-node/lifecycle" | "/desktop/v1/local-node/config" | "/desktop/v1/workspace/open" | "/desktop/v1/workspace/file-meta" | "/desktop/v1/workspace/file-read" | "/desktop/v1/trajectory/prepare" | "/desktop/v1/work/prepare" | "/desktop/v1/sidebar/state" | "/desktop/v1/sidebar/preferences" | "/desktop/v1/sidebar/events/prepare" | "/desktop/v1/sidebar/browser/open" | "/desktop/v1/sidebar/browser/action" | "/desktop/v1/sidebar/browser/snapshot" | "/desktop/v1/sidebar/browser/download/action" | "/desktop/v1/sidebar/recent/delete" | "/desktop/v1/sidebar/conversation/close" | "/desktop/v1/sidebar/terminal/create" | "/desktop/v1/sidebar/terminal/close" | "/im/v1/auth/login" | "/im/v1/auth/register" | "/im/v1/auth/setup" | "/im/v1/auth/pair-redeem" | "/im/v1/auth/refresh" | "/im/v1/auth/logout") {
                 return json_error(StatusCode::BAD_REQUEST, "This operation accepts no query fields");
             }
             next.run(request).await
@@ -129,6 +144,33 @@ pub(crate) struct TrajectorySocketQuery {
 pub(crate) struct WorkSocketQuery {
     pub(crate) ticket: String,
     pub(crate) agent_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarEventsSocketQuery {
+    pub(crate) ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarBrowserSnapshotBytesQuery {
+    pub(crate) tab_id: String,
+    pub(crate) v: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarTerminalSocketQuery {
+    pub(crate) ticket: String,
+    pub(crate) session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SidebarTerminalStatusQuery {
+    pub(crate) session_id: String,
+    pub(crate) context_epoch: String,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +258,21 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "/desktop/ws/trajectory"),
     ("POST", "/desktop/v1/work/prepare"),
     ("GET", "/desktop/ws/work"),
+    ("GET", "/desktop/v1/sidebar/state"),
+    ("PUT", "/desktop/v1/sidebar/preferences"),
+    ("POST", "/desktop/v1/sidebar/events/prepare"),
+    ("GET", "/desktop/ws/sidebar-events"),
+    ("POST", "/desktop/v1/sidebar/browser/open"),
+    ("POST", "/desktop/v1/sidebar/browser/action"),
+    ("POST", "/desktop/v1/sidebar/browser/snapshot"),
+    ("GET", "/desktop/v1/sidebar/browser/snapshot"),
+    ("POST", "/desktop/v1/sidebar/browser/download/action"),
+    ("POST", "/desktop/v1/sidebar/recent/delete"),
+    ("POST", "/desktop/v1/sidebar/conversation/close"),
+    ("POST", "/desktop/v1/sidebar/terminal/create"),
+    ("GET", "/desktop/ws/terminal"),
+    ("GET", "/desktop/v1/sidebar/terminal/status"),
+    ("POST", "/desktop/v1/sidebar/terminal/close"),
     ("POST", "/im/v1/auth/login"),
     ("POST", "/im/v1/auth/register"),
     ("POST", "/im/v1/auth/setup"),
@@ -357,6 +414,32 @@ pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method
 pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview" };
 #[cfg(test)]
 pub(crate) const WORK_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/work/prepare" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/state" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/sidebar/preferences" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_EVENTS_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/events/prepare" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_BROWSER_OPEN: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/open" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_BROWSER_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/action" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_BROWSER_SNAPSHOT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/snapshot" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_BROWSER_SNAPSHOT_BYTES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/browser/snapshot" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_BROWSER_DOWNLOAD_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/download/action" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_RECENT_DELETE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/recent/delete" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_CONVERSATION_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/conversation/close" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_TERMINAL_CREATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/create" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_TERMINAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/terminal/status" };
+#[cfg(test)]
+pub(crate) const SIDEBAR_TERMINAL_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/close" };
 pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
 pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
 pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
@@ -1125,6 +1208,83 @@ pub(super) fn valid_work_prepare_reply(v: &Value) -> bool {
         obj.get("mode").is_some_and(|v| v.as_str() == Some("local"))
         && obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         && obj.get("node_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+pub(super) fn valid_sidebar_bootstrap_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("context_epoch").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("preferences").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("link_open_mode").is_some_and(|v| matches!(v.as_str(), Some("sidebar" | "external")))
+        && obj.get("search_engine").is_some_and(|v| matches!(v.as_str(), Some("google" | "bing" | "duckduckgo" | "baidu")))))
+        && obj.get("conversations").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("conversation_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("tabs").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("tab_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("url").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("title").is_some_and(|v| v.is_string())
+        && obj.get("favicon_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("updated_at").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))))))
+        && obj.get("recent_urls").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("url").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("title").is_some_and(|v| v.is_string())
+        && obj.get("host").is_some_and(|v| v.is_string())
+        && obj.get("favicon_url").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("last_visited_at").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))))))
+        && obj.get("active_audio").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("tab_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("conversation_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("is_playing").is_some_and(|v| v.is_boolean())
+        && obj.get("is_muted").is_some_and(|v| v.is_boolean()))))))
+}
+
+pub(super) fn valid_sidebar_update_prefs_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("preferences").is_some_and(|v| v.as_object().is_some_and(|obj|
+        obj.get("link_open_mode").is_some_and(|v| matches!(v.as_str(), Some("sidebar" | "external")))
+        && obj.get("search_engine").is_some_and(|v| matches!(v.as_str(), Some("google" | "bing" | "duckduckgo" | "baidu"))))))
+}
+
+pub(super) fn valid_sidebar_events_prepare_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+pub(super) fn valid_sidebar_browser_open_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("evicted_tab_ids").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.is_string()))))
+}
+
+pub(super) fn valid_sidebar_browser_action_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("zoom_percent").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("muted").is_none_or(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_sidebar_browser_snapshot_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("ok").is_some_and(|v| v.as_bool() == Some(true))
+        && obj.get("snapshot_seq").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("timed_out").is_some_and(|v| v.is_boolean()))
+}
+
+pub(super) fn valid_sidebar_terminal_create_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("session_id").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("ticket").is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        && obj.get("cwd").is_some_and(|v| v.is_string())
+        && obj.get("cwd_label").is_some_and(|v| v.is_string())
+        && obj.get("shell_name").is_some_and(|v| v.is_string()))
+}
+
+pub(super) fn valid_sidebar_terminal_status_reply(v: &Value) -> bool {
+    v.as_object().is_some_and(|obj|
+        obj.get("running").is_some_and(|v| v.is_boolean())
+        && obj.get("exit_code").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991) || v.is_null())
+        && obj.get("has_active_child").is_some_and(|v| v.is_boolean())
+        && obj.get("active_process_name").is_some_and(|v| v.is_string() || v.is_null()))
 }
 
 pub(crate) const SHELL_READY: &str = "__CREWDEN_SHELL_READY__";

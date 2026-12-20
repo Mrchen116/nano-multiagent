@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { getDesktopBootContext } from "../../../desktop/desktop-context";
+import { closeDesktopSidebarConversation, type DesktopSidebarConversationTabs } from "../../../desktop/desktop-api";
+import { getDesktopBootContext, isDesktopClient } from "../../../desktop/desktop-context";
+import { registerDesktopSidebarLinkOpener } from "../../../desktop/desktop-link-router";
 import { useAuthStore } from "../../auth/auth-store";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
 import {
@@ -10,6 +12,7 @@ import {
   type ArtifactSource,
   type ArtifactTab,
   type ConversationArtifactItem,
+  type SidebarWorkCandidate,
 } from "./artifact-types";
 
 export interface PendingArtifactJump {
@@ -18,10 +21,18 @@ export interface PendingArtifactJump {
   nonce: number;
 }
 
+export interface ConversationAudioSummary {
+  playingCount: number;
+  mutedCount: number;
+}
+
+export type ArtifactPanelView = "artifact" | "files" | "launcher";
+
 const WIDTH_STORAGE_KEY = "crewden:artifact-panel-width:v1";
 const DEFAULT_PANEL_WIDTH = 460;
 const MIN_PANEL_WIDTH = 340;
 const MAX_PANEL_WIDTH = 960;
+const MAX_CLOSED_STACK = 20;
 
 export interface ArtifactQuotePayload {
   label: string;
@@ -45,7 +56,8 @@ interface ConversationArtifactState {
   tabs: ArtifactTab[];
   activeKey: string | null;
   isOpen: boolean;
-  view: "artifact" | "files";
+  view: ArtifactPanelView;
+  closedStack: ArtifactTab[];
 }
 
 const EMPTY_CONV_STATE: ConversationArtifactState = {
@@ -53,6 +65,7 @@ const EMPTY_CONV_STATE: ConversationArtifactState = {
   activeKey: null,
   isOpen: false,
   view: "artifact",
+  closedStack: [],
 };
 
 function loadPersistedWidth(): number {
@@ -77,21 +90,55 @@ function savePersistedWidth(width: number): void {
   }
 }
 
+function makeUniqueTabId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeComparableUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return u.toString();
+  } catch {
+    return raw.trim();
+  }
+}
+
+function fallbackTitleForUrl(url: string | null): string {
+  if (!url) return "浏览器";
+  try {
+    const parsed = new URL(url);
+    return parsed.host || url;
+  } catch {
+    return url;
+  }
+}
+
+export type TabCloseInterceptor = (tab: ArtifactTab) => boolean | Promise<boolean>;
+
 export interface ArtifactWorkspaceContextValue {
   conversationId: string | null;
   isOpen: boolean;
   isExpanded: boolean;
-  view: "artifact" | "files";
+  view: ArtifactPanelView;
   panelWidth: number;
   tabs: ArtifactTab[];
   activeTab: ArtifactTab | null;
   inventory: ConversationArtifactItem[];
+  workCandidates: SidebarWorkCandidate[];
+  defaultTerminalAgentId: string | null;
   canWrite: boolean;
   composerTarget: "chat" | "thread";
   conversationSupportsAnnotations: boolean;
   pendingJump: PendingArtifactJump | null;
+  conversationAudioMap: ReadonlyMap<string, ConversationAudioSummary>;
   openArtifact(source: ArtifactSource): void;
   openAgentWork(source: Omit<Extract<ArtifactSource, { kind: "agent_work" }>, "kind">): void;
+  openBrowserTab(url: string | null, options?: { title?: string; tabId?: string; lazyRestore?: boolean }): string;
+  openTerminalTab(options?: { agentId?: string | null; title?: string }): string;
+  openLauncher(): void;
   openAttachmentAtAnchor(
     source: Extract<ArtifactSource, { kind: "im_attachment" }>,
     anchor: AttachmentAnnotationAnchor,
@@ -106,9 +153,20 @@ export interface ArtifactWorkspaceContextValue {
   setExpanded(expanded: boolean): void;
   toggleExpanded(): void;
   selectTab(key: string): void;
-  closeTab(key: string): void;
+  selectAdjacentTab(delta: 1 | -1): void;
+  selectTabByIndex(index: number): void;
+  reorderTabs(fromKey: string, toKey: string): void;
+  closeTab(key: string, options?: { force?: boolean }): void;
+  closeOtherTabs(key: string): void;
+  closeRightTabs(key: string): void;
+  reopenLastClosedTab(): boolean;
+  updateTab(key: string, updater: (tab: ArtifactTab) => ArtifactTab): void;
+  updateBrowserTabById(tabId: string, updater: (tab: ArtifactTab) => ArtifactTab): void;
+  setTabAudioState(tabId: string, audio: { isAudible: boolean; isMuted: boolean }): void;
+  hydratePersistedBrowserTabs(conversations: DesktopSidebarConversationTabs[]): void;
+  registerTabCloseInterceptor(interceptor: TabCloseInterceptor | null): () => void;
   setPanelWidth(width: number): void;
-  setView(view: "artifact" | "files"): void;
+  setView(view: ArtifactPanelView): void;
   quoteToChat(text: string, quote?: ArtifactQuotePayload): boolean;
   attachFileToChat(file: File): boolean;
   registerComposerBridge(bridge: ConversationComposerBridge | null): void;
@@ -130,6 +188,10 @@ function titleForSource(source: ArtifactSource): string {
       return source.fileName || source.file.name || "file";
     case "agent_work":
       return source.agentName || source.agentId;
+    case "browser":
+      return source.title?.trim() || fallbackTitleForUrl(source.url);
+    case "terminal":
+      return source.title?.trim() || (source.cwdLabel ? `终端 · ${source.cwdLabel}` : "终端");
   }
 }
 
@@ -145,7 +207,17 @@ function artifactKindForSource(source: ArtifactSource) {
       return classifyArtifactKind(source.fileName || source.file.name, source.contentType || source.file.type);
     case "agent_work":
       return "agent_work" as const;
+    case "browser":
+      return "browser" as const;
+    case "terminal":
+      return "terminal" as const;
   }
+}
+
+function pushClosedTabs(existing: ArtifactTab[], removed: ArtifactTab[]): ArtifactTab[] {
+  const restorable = removed.filter(tab => tab.source.kind !== "terminal");
+  if (restorable.length === 0) return existing;
+  return [...restorable.reverse(), ...existing].slice(0, MAX_CLOSED_STACK);
 }
 
 /** Per-(account, conversation) state provider for the side-by-side Artifact Workspace. */
@@ -153,18 +225,25 @@ export function ArtifactWorkspaceProvider({
   conversationId,
   conversationSupportsAnnotations = true,
   inventory,
+  workCandidates = [],
+  defaultTerminalAgentId = null,
   onPanelOpen,
+  onTabClosed,
   children,
 }: {
   conversationId: string | null;
   conversationSupportsAnnotations?: boolean;
   inventory: ConversationArtifactItem[];
+  workCandidates?: SidebarWorkCandidate[];
+  defaultTerminalAgentId?: string | null;
   onPanelOpen?(): void;
+  onTabClosed?(tab: ArtifactTab): void;
   children: React.ReactNode;
 }) {
   const userId = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
   const desktopStorageKey = getDesktopBootContext()?.storageKey ?? "";
   const accountKey = `${userId ?? ""}:${desktopStorageKey}`;
+  const desktop = isDesktopClient();
 
   const [byConversation, setByConversation] = useState<Record<string, ConversationArtifactState>>({});
   const byConversationRef = useRef(byConversation);
@@ -179,11 +258,14 @@ export function ArtifactWorkspaceProvider({
   const [pendingJump, setPendingJump] = useState<PendingArtifactJump | null>(null);
   const jumpNonceRef = useRef(0);
   const threadOpenerRef = useRef<((rootMessageId: string) => void) | null>(null);
+  const closeInterceptorRef = useRef<TabCloseInterceptor | null>(null);
   const prevAccountKeyRef = useRef(accountKey);
   const onPanelOpenRef = useRef(onPanelOpen);
   onPanelOpenRef.current = onPanelOpen;
+  const onTabClosedRef = useRef(onTabClosed);
+  onTabClosedRef.current = onTabClosed;
 
-  // Immediately wipe all open artifact tabs on logout, account switch, or Desktop server switch.
+  // Immediately wipe all open artifact/browser/terminal tabs on logout, account switch, or Desktop server switch.
   useEffect(() => {
     if (prevAccountKeyRef.current !== accountKey) {
       prevAccountKeyRef.current = accountKey;
@@ -197,6 +279,9 @@ export function ArtifactWorkspaceProvider({
     const onInvalidated = (event: Event) => {
       const revokedId = (event as CustomEvent<string>).detail;
       if (typeof revokedId !== "string" || !revokedId) return;
+      if (isDesktopClient()) {
+        void closeDesktopSidebarConversation(revokedId, "revoked").catch(() => {});
+      }
       const activeSnapshot = conversationId ? byConversationRef.current[conversationId] : undefined;
       const activeEmptied = Boolean(
         activeSnapshot &&
@@ -208,6 +293,9 @@ export function ArtifactWorkspaceProvider({
         const next: Record<string, ConversationArtifactState> = {};
         for (const [convKey, convStateEntry] of Object.entries(prev)) {
           if (convKey === revokedId) {
+            for (const tab of convStateEntry.tabs) {
+              onTabClosedRef.current?.(tab);
+            }
             changed = true;
             continue;
           }
@@ -225,6 +313,7 @@ export function ArtifactWorkspaceProvider({
               activeKey: null,
               isOpen: false,
               view: "files",
+              closedStack: [],
             };
           } else {
             const activeStillExists = remaining.some(t => t.key === convStateEntry.activeKey);
@@ -246,9 +335,21 @@ export function ArtifactWorkspaceProvider({
   }, [conversationId]);
 
   // Collapse expanded focus mode and clear stale anchor jumps when switching conversations.
+  // Also auto-collapse empty conversations if a launcher/files view was left open with 0 tabs.
   useEffect(() => {
     setIsExpanded(false);
     setPendingJump(null);
+    if (!conversationId) return;
+    setByConversation(all => {
+      const target = all[conversationId];
+      if (target && target.tabs.length === 0 && target.isOpen) {
+        return {
+          ...all,
+          [conversationId]: { ...target, isOpen: false },
+        };
+      }
+      return all;
+    });
   }, [conversationId]);
 
   const mergedInventoryRef = useRef<ConversationArtifactItem[]>(inventory);
@@ -274,8 +375,13 @@ export function ArtifactWorkspaceProvider({
       let source = rawSource;
       if (source.kind === "im_attachment" && (!source.messageId || !source.threadRootMessageId)) {
         const match = mergedInventoryRef.current.find(item => item.key === key);
-        const backfilledId = source.messageId ?? match?.messageId ?? (match?.source.kind === "im_attachment" ? match.source.messageId : undefined);
-        const backfilledRoot = source.threadRootMessageId ?? (match?.source.kind === "im_attachment" ? match.source.threadRootMessageId : undefined);
+        const backfilledId =
+          source.messageId ??
+          match?.messageId ??
+          (match?.source.kind === "im_attachment" ? match.source.messageId : undefined);
+        const backfilledRoot =
+          source.threadRootMessageId ??
+          (match?.source.kind === "im_attachment" ? match.source.threadRootMessageId : undefined);
         if (backfilledId !== source.messageId || backfilledRoot !== source.threadRootMessageId) {
           source = {
             ...source,
@@ -286,8 +392,6 @@ export function ArtifactWorkspaceProvider({
       }
       const title = titleForSource(source);
       const artifactKind = artifactKindForSource(source);
-      // Always open inside the currently viewed conversation so cross-conversation forwarded
-      // links/attachments open visibly, while keeping source.conversationId for revocation checks.
       const targetConvKey = activeConvKey;
 
       setByConversation(all => {
@@ -330,7 +434,6 @@ export function ArtifactWorkspaceProvider({
             mergedSource.kind !== "inline_snippet" &&
             mergedSource.kind !== "agent_work" &&
             !needsMetaBackfill;
-          // Preserve existing tab object identity on dedupe clicks so active viewers do not re-fetch/reset.
           nextTabs =
             existing.title === title && existing.artifactKind === artifactKind && (sameInline || sameAgentWork || sameNonInline)
               ? current.tabs
@@ -346,12 +449,14 @@ export function ArtifactWorkspaceProvider({
               source,
               artifactKind,
               openedAt: Date.now(),
+              faviconUrl: source.kind === "browser" ? source.faviconUrl ?? null : undefined,
             },
           ];
         }
         return {
           ...all,
           [targetConvKey]: {
+            ...current,
             tabs: nextTabs,
             activeKey: key,
             isOpen: true,
@@ -370,6 +475,93 @@ export function ArtifactWorkspaceProvider({
     },
     [openArtifact],
   );
+
+  const openBrowserTab = useCallback(
+    (url: string | null, options?: { title?: string; tabId?: string; lazyRestore?: boolean }): string => {
+      const normalized = url ? normalizeComparableUrl(url) : null;
+      const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+      if (normalized) {
+        const existing = current.tabs.find(
+          t => t.source.kind === "browser" && t.source.url && normalizeComparableUrl(t.source.url) === normalized,
+        );
+        if (existing && existing.source.kind === "browser") {
+          setByConversation(all => {
+            const cur = all[activeConvKey] ?? EMPTY_CONV_STATE;
+            const nextTabs =
+              existing.source.kind === "browser" &&
+              (existing.source.runtimeState === "lazy_restore" || existing.source.runtimeState === "hibernated")
+                ? cur.tabs.map(t =>
+                    t.key === existing.key && t.source.kind === "browser"
+                      ? { ...t, source: { ...t.source, runtimeState: "live" as const } }
+                      : t,
+                  )
+                : cur.tabs;
+            return {
+              ...all,
+              [activeConvKey]: {
+                ...cur,
+                tabs: nextTabs,
+                activeKey: existing.key,
+                isOpen: true,
+                view: "artifact",
+              },
+            };
+          });
+          onPanelOpenRef.current?.();
+          return existing.source.tabId;
+        }
+      }
+      const tabId = options?.tabId ?? makeUniqueTabId("web");
+      openArtifact({
+        kind: "browser",
+        tabId,
+        url: normalized,
+        title: options?.title ?? (normalized ? fallbackTitleForUrl(normalized) : "浏览器"),
+        runtimeState: !normalized ? "empty" : options?.lazyRestore ? "lazy_restore" : "live",
+        zoomPercent: 100,
+      });
+      return tabId;
+    },
+    [activeConvKey, openArtifact],
+  );
+
+  const openTerminalTab = useCallback(
+    (options?: { agentId?: string | null; title?: string }): string => {
+      const tabId = makeUniqueTabId("term");
+      const agentId = options?.agentId !== undefined ? options.agentId : defaultTerminalAgentId;
+      openArtifact({
+        kind: "terminal",
+        tabId,
+        sessionId: null,
+        agentId,
+        title: options?.title ?? "终端",
+      });
+      return tabId;
+    },
+    [defaultTerminalAgentId, openArtifact],
+  );
+
+  const openLauncher = useCallback(() => {
+    if (!isDesktopClient()) {
+      updateCurrent(prev => ({ ...prev, isOpen: true, view: "files" }));
+      onPanelOpenRef.current?.();
+      return;
+    }
+    updateCurrent(prev => ({
+      ...prev,
+      isOpen: true,
+      view: "launcher",
+    }));
+    onPanelOpenRef.current?.();
+  }, [updateCurrent]);
+
+  // Register active conversation's sidebar browser opener with unified Desktop link router.
+  useEffect(() => {
+    if (!desktop || !conversationId) return;
+    return registerDesktopSidebarLinkOpener((url, opts) => {
+      openBrowserTab(url, { title: opts?.title });
+    });
+  }, [desktop, conversationId, openBrowserTab]);
 
   const openAttachmentAtAnchor = useCallback(
     (source: Extract<ArtifactSource, { kind: "im_attachment" }>, anchor: AttachmentAnnotationAnchor) => {
@@ -437,7 +629,8 @@ export function ArtifactWorkspaceProvider({
     }
     setByConversation(all => {
       const cur = all[activeConvKey] ?? EMPTY_CONV_STATE;
-      const nextView: "artifact" | "files" = cur.tabs.length > 0 && cur.activeKey ? "artifact" : "files";
+      const nextView: ArtifactPanelView =
+        cur.tabs.length > 0 && cur.activeKey ? "artifact" : isDesktopClient() ? "launcher" : "files";
       return {
         ...all,
         [activeConvKey]: {
@@ -460,23 +653,69 @@ export function ArtifactWorkspaceProvider({
     [updateCurrent],
   );
 
-  const closeTab = useCallback(
+  const selectAdjacentTab = useCallback(
+    (delta: 1 | -1) => {
+      updateCurrent(prev => {
+        if (prev.tabs.length <= 1) return prev;
+        const curIdx = prev.activeKey ? prev.tabs.findIndex(t => t.key === prev.activeKey) : 0;
+        const base = curIdx >= 0 ? curIdx : 0;
+        const nextIdx = (base + delta + prev.tabs.length) % prev.tabs.length;
+        return { ...prev, activeKey: prev.tabs[nextIdx]!.key, view: "artifact", isOpen: true };
+      });
+    },
+    [updateCurrent],
+  );
+
+  const selectTabByIndex = useCallback(
+    (index: number) => {
+      if (index < 0) return;
+      updateCurrent(prev => {
+        const target = prev.tabs[index];
+        if (!target) return prev;
+        return { ...prev, activeKey: target.key, view: "artifact", isOpen: true };
+      });
+    },
+    [updateCurrent],
+  );
+
+  const reorderTabs = useCallback(
+    (fromKey: string, toKey: string) => {
+      if (fromKey === toKey) return;
+      updateCurrent(prev => {
+        const fromIdx = prev.tabs.findIndex(t => t.key === fromKey);
+        const toIdx = prev.tabs.findIndex(t => t.key === toKey);
+        if (fromIdx < 0 || toIdx < 0) return prev;
+        const nextTabs = [...prev.tabs];
+        const [moved] = nextTabs.splice(fromIdx, 1);
+        nextTabs.splice(toIdx, 0, moved!);
+        return { ...prev, tabs: nextTabs };
+      });
+    },
+    [updateCurrent],
+  );
+
+  const finalizeCloseTab = useCallback(
     (key: string) => {
       const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
-      const idx = current.tabs.findIndex(t => t.key === key);
-      if (idx !== -1 && current.tabs.length <= 1) {
+      const target = current.tabs.find(t => t.key === key);
+      if (!target) return;
+      if (current.tabs.length <= 1) {
         setIsExpanded(false);
       }
+      onTabClosedRef.current?.(target);
       updateCurrent(prev => {
         const prevIdx = prev.tabs.findIndex(t => t.key === key);
         if (prevIdx === -1) return prev;
+        const removed = prev.tabs[prevIdx]!;
         const nextTabs = prev.tabs.filter(t => t.key !== key);
+        const nextClosedStack = pushClosedTabs(prev.closedStack, [removed]);
         if (nextTabs.length === 0) {
           return {
             tabs: [],
             activeKey: null,
             isOpen: false,
-            view: "files",
+            view: isDesktopClient() ? "launcher" : "files",
+            closedStack: nextClosedStack,
           };
         }
         let nextActive = prev.activeKey;
@@ -488,11 +727,220 @@ export function ArtifactWorkspaceProvider({
           ...prev,
           tabs: nextTabs,
           activeKey: nextActive,
+          closedStack: nextClosedStack,
         };
       });
     },
     [activeConvKey, updateCurrent],
   );
+
+  const closeTab = useCallback(
+    (key: string, options?: { force?: boolean }) => {
+      const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+      const target = current.tabs.find(t => t.key === key);
+      if (!target) return;
+      if (!options?.force && closeInterceptorRef.current) {
+        const result = closeInterceptorRef.current(target);
+        if (result instanceof Promise) {
+          void result.then(allow => {
+            if (allow) finalizeCloseTab(key);
+          });
+          return;
+        }
+        if (!result) return;
+      }
+      finalizeCloseTab(key);
+    },
+    [activeConvKey, finalizeCloseTab],
+  );
+
+  const closeOtherTabs = useCallback(
+    (keepKey: string) => {
+      const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+      const removed = current.tabs.filter(t => t.key !== keepKey);
+      if (removed.length === 0) return;
+      for (const tab of removed) {
+        onTabClosedRef.current?.(tab);
+      }
+      updateCurrent(prev => {
+        const keep = prev.tabs.find(t => t.key === keepKey);
+        if (!keep) return prev;
+        const dropped = prev.tabs.filter(t => t.key !== keepKey);
+        return {
+          ...prev,
+          tabs: [keep],
+          activeKey: keep.key,
+          view: "artifact",
+          closedStack: pushClosedTabs(prev.closedStack, dropped),
+        };
+      });
+    },
+    [activeConvKey, updateCurrent],
+  );
+
+  const closeRightTabs = useCallback(
+    (anchorKey: string) => {
+      const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+      const idx = current.tabs.findIndex(t => t.key === anchorKey);
+      if (idx < 0 || idx === current.tabs.length - 1) return;
+      const removed = current.tabs.slice(idx + 1);
+      for (const tab of removed) {
+        onTabClosedRef.current?.(tab);
+      }
+      updateCurrent(prev => {
+        const anchorIdx = prev.tabs.findIndex(t => t.key === anchorKey);
+        if (anchorIdx < 0 || anchorIdx === prev.tabs.length - 1) return prev;
+        const kept = prev.tabs.slice(0, anchorIdx + 1);
+        const dropped = prev.tabs.slice(anchorIdx + 1);
+        const activeStillExists = kept.some(t => t.key === prev.activeKey);
+        return {
+          ...prev,
+          tabs: kept,
+          activeKey: activeStillExists ? prev.activeKey : anchorKey,
+          closedStack: pushClosedTabs(prev.closedStack, dropped),
+        };
+      });
+    },
+    [activeConvKey, updateCurrent],
+  );
+
+  const reopenLastClosedTab = useCallback((): boolean => {
+    const current = byConversationRef.current[activeConvKey] ?? EMPTY_CONV_STATE;
+    const candidate = current.closedStack.find(t => t.source.kind !== "terminal");
+    if (!candidate) return false;
+    updateCurrent(prev => {
+      const idx = prev.closedStack.findIndex(t => t.source.kind !== "terminal");
+      if (idx < 0) return prev;
+      const restoredRaw = prev.closedStack[idx]!;
+      const nextStack = prev.closedStack.filter((_, i) => i !== idx);
+      const restored: ArtifactTab =
+        restoredRaw.source.kind === "browser"
+          ? {
+              ...restoredRaw,
+              isAudible: false,
+              source: {
+                ...restoredRaw.source,
+                runtimeState: restoredRaw.source.url ? "live" : "empty",
+              },
+            }
+          : restoredRaw;
+      const exists = prev.tabs.some(t => t.key === restored.key);
+      const nextTabs = exists ? prev.tabs : [...prev.tabs, restored];
+      return {
+        ...prev,
+        tabs: nextTabs,
+        activeKey: restored.key,
+        isOpen: true,
+        view: "artifact",
+        closedStack: nextStack,
+      };
+    });
+    onPanelOpenRef.current?.();
+    return true;
+  }, [activeConvKey, updateCurrent]);
+
+  const updateTab = useCallback(
+    (key: string, updater: (tab: ArtifactTab) => ArtifactTab) => {
+      updateCurrent(prev => {
+        const idx = prev.tabs.findIndex(t => t.key === key);
+        if (idx < 0) return prev;
+        const oldTab = prev.tabs[idx]!;
+        const nextTab = updater(oldTab);
+        if (nextTab === oldTab) return prev;
+        const nextTabs = [...prev.tabs];
+        nextTabs[idx] = nextTab;
+        return { ...prev, tabs: nextTabs };
+      });
+    },
+    [updateCurrent],
+  );
+
+  const updateBrowserTabById = useCallback((tabId: string, updater: (tab: ArtifactTab) => ArtifactTab) => {
+    const targetKey = `browser:${tabId}`;
+    setByConversation(all => {
+      let changed = false;
+      const next: Record<string, ConversationArtifactState> = {};
+      for (const [convKey, convEntry] of Object.entries(all)) {
+        const idx = convEntry.tabs.findIndex(t => t.key === targetKey);
+        if (idx < 0) {
+          next[convKey] = convEntry;
+          continue;
+        }
+        const oldTab = convEntry.tabs[idx]!;
+        const updated = updater(oldTab);
+        if (updated === oldTab) {
+          next[convKey] = convEntry;
+          continue;
+        }
+        changed = true;
+        const nextTabs = [...convEntry.tabs];
+        nextTabs[idx] = updated;
+        next[convKey] = { ...convEntry, tabs: nextTabs };
+      }
+      return changed ? next : all;
+    });
+  }, []);
+
+  const setTabAudioState = useCallback(
+    (tabId: string, audio: { isAudible: boolean; isMuted: boolean }) => {
+      updateBrowserTabById(tabId, tab =>
+        tab.isAudible === audio.isAudible && tab.isMuted === audio.isMuted
+          ? tab
+          : { ...tab, isAudible: audio.isAudible, isMuted: audio.isMuted },
+      );
+    },
+    [updateBrowserTabById],
+  );
+
+  const hydratePersistedBrowserTabs = useCallback((conversations: DesktopSidebarConversationTabs[]) => {
+    if (conversations.length === 0) return;
+    setByConversation(all => {
+      const next = { ...all };
+      for (const conv of conversations) {
+        if (conv.tabs.length === 0) continue;
+        const existing = next[conv.conversation_id] ?? EMPTY_CONV_STATE;
+        const existingIds = new Set(existing.tabs.map(t => t.key));
+        const restoredTabs: ArtifactTab[] = [];
+        for (const pt of conv.tabs) {
+          const key = `browser:${pt.tab_id}`;
+          if (existingIds.has(key)) continue;
+          restoredTabs.push({
+            key,
+            title: pt.title || fallbackTitleForUrl(pt.url),
+            source: {
+              kind: "browser",
+              tabId: pt.tab_id,
+              url: pt.url,
+              title: pt.title,
+              faviconUrl: pt.favicon_url,
+              runtimeState: "lazy_restore",
+              zoomPercent: 100,
+            },
+            artifactKind: "browser",
+            openedAt: pt.updated_at * 1000,
+            faviconUrl: pt.favicon_url,
+          });
+        }
+        if (restoredTabs.length === 0) continue;
+        const mergedTabs = [...existing.tabs, ...restoredTabs];
+        next[conv.conversation_id] = {
+          ...existing,
+          tabs: mergedTabs,
+          activeKey: existing.activeKey ?? mergedTabs[0]!.key,
+        };
+      }
+      return next;
+    });
+  }, []);
+
+  const registerTabCloseInterceptor = useCallback((interceptor: TabCloseInterceptor | null) => {
+    closeInterceptorRef.current = interceptor;
+    return () => {
+      if (closeInterceptorRef.current === interceptor) {
+        closeInterceptorRef.current = null;
+      }
+    };
+  }, []);
 
   const setPanelWidth = useCallback((width: number) => {
     const clamped = Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, Math.round(width)));
@@ -501,7 +949,7 @@ export function ArtifactWorkspaceProvider({
   }, []);
 
   const setView = useCallback(
-    (view: "artifact" | "files") => {
+    (view: ArtifactPanelView) => {
       updateCurrent(prev => ({ ...prev, view }));
     },
     [updateCurrent],
@@ -510,6 +958,63 @@ export function ArtifactWorkspaceProvider({
   const toggleExpanded = useCallback(() => {
     setIsExpanded(prev => !prev);
   }, []);
+
+  // Workspace keyboard shortcuts (Cmd/Ctrl+\ toggle, Cmd/Ctrl+T launcher on Desktop,
+  // Cmd/Ctrl+Shift+T reopen closed non-terminal tab, Ctrl+Tab / Ctrl+Shift+Tab cycle,
+  // Cmd/Ctrl+1..9 when focus is inside right panel).
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const mod = event.metaKey || event.ctrlKey;
+
+      // Cmd/Ctrl + \ toggles right sidebar anywhere in chat workspace.
+      if (mod && !event.shiftKey && !event.altKey && (event.key === "\\" || event.code === "Backslash")) {
+        event.preventDefault();
+        togglePanel();
+        return;
+      }
+
+      // Cmd/Ctrl + Shift + T reopens last closed non-terminal tab in active conversation.
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "t") {
+        if (reopenLastClosedTab()) {
+          event.preventDefault();
+        }
+        return;
+      }
+
+      // Cmd/Ctrl + T opens Desktop "打开面板" launcher.
+      if (desktop && mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        openLauncher();
+        return;
+      }
+
+      // Ctrl + Tab / Ctrl + Shift + Tab cycles right-pane tabs when sidebar is open.
+      if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
+        const cur = byConversationRef.current[activeConvKey];
+        if (cur?.isOpen && cur.tabs.length > 1) {
+          event.preventDefault();
+          selectAdjacentTab(event.shiftKey ? -1 : 1);
+        }
+        return;
+      }
+
+      // Cmd/Ctrl + 1..9 switches right-pane tab when focus is inside the right panel.
+      if (mod && !event.shiftKey && !event.altKey && event.key >= "1" && event.key <= "9") {
+        const activeEl = document.activeElement;
+        if (activeEl instanceof Element && activeEl.closest('[data-testid="artifact-panel"]')) {
+          const idx = Number.parseInt(event.key, 10) - 1;
+          const cur = byConversationRef.current[activeConvKey];
+          if (cur && idx < cur.tabs.length) {
+            event.preventDefault();
+            selectTabByIndex(idx);
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeConvKey, desktop, openLauncher, reopenLastClosedTab, selectAdjacentTab, selectTabByIndex, togglePanel]);
 
   const registerComposerBridge = useCallback((bridge: ConversationComposerBridge | null) => {
     composerBridgeRef.current = bridge;
@@ -554,6 +1059,24 @@ export function ArtifactWorkspaceProvider({
     return out;
   }, [inventory, supplementalInventory]);
   mergedInventoryRef.current = mergedInventory;
+
+  const conversationAudioMap = useMemo(() => {
+    const map = new Map<string, ConversationAudioSummary>();
+    for (const [convKey, convEntry] of Object.entries(byConversation)) {
+      let playingCount = 0;
+      let mutedCount = 0;
+      for (const tab of convEntry.tabs) {
+        if (tab.source.kind === "browser" && tab.isAudible) {
+          if (tab.isMuted) mutedCount += 1;
+          else playingCount += 1;
+        }
+      }
+      if (playingCount > 0 || mutedCount > 0) {
+        map.set(convKey, { playingCount, mutedCount });
+      }
+    }
+    return map;
+  }, [byConversation]);
 
   const threadActiveForConv = Boolean(threadBridgeMeta && conversationId && threadBridgeMeta.conversationId === conversationId);
   const composerTarget: "chat" | "thread" = threadActiveForConv ? "thread" : "chat";
@@ -617,12 +1140,18 @@ export function ArtifactWorkspaceProvider({
       tabs: convState.tabs,
       activeTab,
       inventory: mergedInventory,
+      workCandidates,
+      defaultTerminalAgentId,
       canWrite,
       composerTarget,
       conversationSupportsAnnotations,
       pendingJump,
+      conversationAudioMap,
       openArtifact,
       openAgentWork,
+      openBrowserTab,
+      openTerminalTab,
+      openLauncher,
       openAttachmentAtAnchor,
       clearPendingJump,
       openHostThread,
@@ -634,7 +1163,18 @@ export function ArtifactWorkspaceProvider({
       setExpanded: setIsExpanded,
       toggleExpanded,
       selectTab,
+      selectAdjacentTab,
+      selectTabByIndex,
+      reorderTabs,
       closeTab,
+      closeOtherTabs,
+      closeRightTabs,
+      reopenLastClosedTab,
+      updateTab,
+      updateBrowserTabById,
+      setTabAudioState,
+      hydratePersistedBrowserTabs,
+      registerTabCloseInterceptor,
       setPanelWidth,
       setView,
       quoteToChat,
@@ -652,12 +1192,18 @@ export function ArtifactWorkspaceProvider({
       convState.tabs,
       activeTab,
       mergedInventory,
+      workCandidates,
+      defaultTerminalAgentId,
       canWrite,
       composerTarget,
       conversationSupportsAnnotations,
       pendingJump,
+      conversationAudioMap,
       openArtifact,
       openAgentWork,
+      openBrowserTab,
+      openTerminalTab,
+      openLauncher,
       openAttachmentAtAnchor,
       clearPendingJump,
       openHostThread,
@@ -668,7 +1214,18 @@ export function ArtifactWorkspaceProvider({
       closePanel,
       toggleExpanded,
       selectTab,
+      selectAdjacentTab,
+      selectTabByIndex,
+      reorderTabs,
       closeTab,
+      closeOtherTabs,
+      closeRightTabs,
+      reopenLastClosedTab,
+      updateTab,
+      updateBrowserTabById,
+      setTabAudioState,
+      hydratePersistedBrowserTabs,
+      registerTabCloseInterceptor,
       setPanelWidth,
       setView,
       quoteToChat,

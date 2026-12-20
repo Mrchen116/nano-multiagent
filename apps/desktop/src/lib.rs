@@ -12,6 +12,7 @@ mod mac_update;
 pub mod notifications;
 mod read_history;
 mod quit;
+pub mod sidebar_state;
 pub mod tray;
 pub mod updater;
 

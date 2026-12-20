@@ -26,6 +26,7 @@ import {
   type PreparedAvatarSource,
 } from "./avatar-crop-dialog";
 import { DesktopHistorySettings } from "../../chat/desktop-history-view";
+import { DesktopSidebarPreferencesCard } from "./desktop-sidebar-preferences";
 import { AccountSecurityCard } from "./account-security-card";
 import "../settings-surfaces.css";
 
@@ -467,6 +468,7 @@ export function AccountPage() {
         )}
 
         {!isSoloOwnerSession && <AccountSecurityCard />}
+        <DesktopSidebarPreferencesCard />
         <DesktopHistorySettings />
         <UsageConsentCard />
 

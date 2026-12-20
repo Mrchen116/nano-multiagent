@@ -165,6 +165,9 @@ pub struct HostSharedState {
     trajectory_tickets: Mutex<HashMap<String, LocalTrajectoryTicket>>,
     pub(crate) work_tickets: Mutex<HashMap<String, LocalWorkTicket>>,
     pub(crate) workspace_html_tickets: Mutex<HashMap<String, LocalWorkspaceHtmlTicket>>,
+    pub(crate) sidebar_store: Mutex<crate::sidebar_state::SidebarStore>,
+    pub(crate) sidebar_events_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarEventsTicket>>,
+    pub(crate) sidebar_terminal_tickets: Mutex<HashMap<String, crate::sidebar_state::SidebarTerminalTicket>>,
     pub session_tx: watch::Sender<Option<ActiveDaemonSession>>,
     pub session_epoch_tx: watch::Sender<u64>,
     pub notification_center: Arc<NotificationCenterState>,
@@ -718,6 +721,9 @@ pub async fn start_host_server_full(
         trajectory_tickets: Mutex::new(HashMap::new()),
         work_tickets: Mutex::new(HashMap::new()),
         workspace_html_tickets: Mutex::new(HashMap::new()),
+        sidebar_store: Mutex::new(crate::sidebar_state::SidebarStore::load(&paths)),
+        sidebar_events_tickets: Mutex::new(HashMap::new()),
+        sidebar_terminal_tickets: Mutex::new(HashMap::new()),
         session_tx,
         session_epoch_tx,
         notification_center: notification_center.clone(),
@@ -1421,6 +1427,8 @@ pub fn apply_server_switch(
     state.trajectory_tickets.lock().unwrap().clear();
     state.work_tickets.lock().unwrap().clear();
     state.workspace_html_tickets.lock().unwrap().clear();
+    state.sidebar_events_tickets.lock().unwrap().clear();
+    state.sidebar_terminal_tickets.lock().unwrap().clear();
     let _ = state.session_epoch_tx.send(next_cfg.context_epoch);
 
     let storage_key = next_cfg.storage_key();
@@ -1815,6 +1823,13 @@ async fn handle_post_workspaces_manage(
                 let _ = history.forget_origin(&target_key);
                 if target_key != trimmed_raw {
                     let _ = history.forget_origin(trimmed_raw);
+                }
+            }
+            {
+                let mut sidebar = state.sidebar_store.lock().unwrap();
+                let _ = sidebar.forget_origin(&target_key);
+                if target_key != trimmed_raw {
+                    let _ = sidebar.forget_origin(trimmed_raw);
                 }
             }
             crate::updater::forget_origin(&state, &target_key);
@@ -4719,6 +4734,7 @@ pub(crate) fn persist_auth_session_from_im(
         let mut history = state.read_history.lock().unwrap();
         if let Some(old) = previous {
             let _ = history.forget_identity(&HistoryScope::new(storage_key, &old.user_id));
+            let _ = state.sidebar_store.lock().unwrap().forget_identity(storage_key, &old.user_id);
         }
         // A fresh login cannot inherit a previously interrupted logout for this principal.
         let _ = history.forget_identity(&HistoryScope::new(storage_key, &user_id));
@@ -4732,6 +4748,8 @@ pub(crate) fn persist_auth_session_from_im(
     if user["membership_status"] != "active" { state.usage.invalidate(storage_key); }
     if replaces_active {
         state.work_tickets.lock().unwrap().clear();
+        state.sidebar_events_tickets.lock().unwrap().clear();
+        state.sidebar_terminal_tickets.lock().unwrap().clear();
         config.context_epoch += 1;
         let _ = state.session_epoch_tx.send(config.context_epoch);
     }
@@ -4776,6 +4794,7 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
         // Revocation proceeds even if the disk is full. The deletion is retried on
         // recovery and again before a fresh login can expose this principal.
         let _ = state.read_history.lock().unwrap().forget_identity(&HistoryScope::new(storage_key, &old.user_id));
+        let _ = state.sidebar_store.lock().unwrap().forget_identity(storage_key, &old.user_id);
     }
     sessions.by_origin.remove(storage_key);
     state.usage.invalidate(storage_key);
@@ -4789,6 +4808,8 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
     state.trajectory_tickets.lock().unwrap().clear();
     state.work_tickets.lock().unwrap().clear();
     state.workspace_html_tickets.lock().unwrap().clear();
+    state.sidebar_events_tickets.lock().unwrap().clear();
+    state.sidebar_terminal_tickets.lock().unwrap().clear();
     config.context_epoch += 1;
     let _ = state.session_epoch_tx.send(config.context_epoch);
     state.set_notification_session(None);
@@ -6197,6 +6218,467 @@ async fn handle_static_or_spa(
         .header("cache-control", "no-store")
         .body(Body::from(injected))
         .unwrap()
+}
+
+#[derive(Deserialize)]
+struct SidebarUpdatePrefsBody {
+    link_open_mode: Option<crate::sidebar_state::SidebarLinkOpenMode>,
+    search_engine: Option<crate::sidebar_state::SidebarSearchEngine>,
+}
+
+#[derive(Deserialize)]
+struct SidebarEpochBody {
+    context_epoch: u64,
+}
+
+#[derive(Deserialize)]
+struct SidebarBoundsBody {
+    x: i64,
+    y: i64,
+    width: i64,
+    height: i64,
+}
+
+#[derive(Deserialize)]
+struct SidebarBrowserOpenBody {
+    context_epoch: u64,
+    tab_id: String,
+    conversation_id: String,
+    url: String,
+    #[allow(dead_code)]
+    bounds: SidebarBoundsBody,
+}
+
+#[derive(Deserialize)]
+struct SidebarBrowserActionBody {
+    context_epoch: u64,
+    tab_id: String,
+    action: String,
+    #[allow(dead_code)]
+    url: Option<String>,
+    muted: Option<bool>,
+    zoom_percent: Option<i64>,
+    #[allow(dead_code)]
+    query: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SidebarBrowserSnapshotBody {
+    context_epoch: u64,
+    #[allow(dead_code)]
+    tab_id: String,
+    #[allow(dead_code)]
+    hide_after: bool,
+}
+
+#[derive(Deserialize)]
+struct SidebarBrowserDownloadActionBody {
+    context_epoch: u64,
+    #[allow(dead_code)]
+    download_id: String,
+    #[allow(dead_code)]
+    action: String,
+}
+
+#[derive(Deserialize)]
+struct SidebarRecentDeleteBody {
+    context_epoch: u64,
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct SidebarConversationCloseBody {
+    context_epoch: u64,
+    conversation_id: String,
+    #[allow(dead_code)]
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct SidebarTerminalCreateBody {
+    context_epoch: u64,
+    #[allow(dead_code)]
+    tab_id: String,
+    #[allow(dead_code)]
+    conversation_id: String,
+    #[allow(dead_code)]
+    agent_id: Option<String>,
+    #[allow(dead_code)]
+    cols: i64,
+    #[allow(dead_code)]
+    rows: i64,
+}
+
+#[derive(Deserialize)]
+struct SidebarTerminalCloseBody {
+    context_epoch: u64,
+    #[allow(dead_code)]
+    session_id: String,
+}
+
+fn json_error_with_code(status: StatusCode, code: &str, detail: impl Into<String>) -> Response {
+    (status, Json(json!({ "code": code, "detail": detail.into() }))).into_response()
+}
+
+fn sidebar_session_snapshot(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+    expected_epoch: Option<u64>,
+) -> Result<(u64, String, String), Response> {
+    verify_capability_guard(state, headers)?;
+    let cfg = state.host_config.read().unwrap();
+    let storage_key = cfg.storage_key();
+    let epoch = cfg.context_epoch;
+    if expected_epoch.is_some_and(|e| e != epoch) {
+        return Err(json_error_with_code(
+            StatusCode::CONFLICT,
+            "desktop_session_changed",
+            "桌面会话上下文已变更，请重试",
+        ));
+    }
+    let sessions = state.sessions.read().unwrap();
+    let user_id = sessions
+        .by_origin
+        .get(&storage_key)
+        .map(|entry| entry.user_id.clone())
+        .unwrap_or_default();
+    Ok((epoch, storage_key, user_id))
+}
+
+fn sidebar_blocked_solo_ports(state: &HostSharedState) -> Vec<u16> {
+    let mut ports = Vec::new();
+    let cfg_port = state.host_config.read().unwrap().solo_im_port;
+    if cfg_port > 0 {
+        ports.push(cfg_port);
+    }
+    if let Some(solo) = state.solo_im.lock().unwrap().as_ref() {
+        if solo.port > 0 && !ports.contains(&solo.port) {
+            ports.push(solo.port);
+        }
+    }
+    ports
+}
+
+async fn handle_sidebar_bootstrap(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Ok((epoch, storage_key, user_id)) = sidebar_session_snapshot(&state, &headers, None) else {
+        return json_error(StatusCode::FORBIDDEN, "Missing desktop capability");
+    };
+    let store = state.sidebar_store.lock().unwrap();
+    let prefs = store.preferences();
+    let account = if user_id.is_empty() {
+        crate::sidebar_state::SidebarAccountStateFile::default()
+    } else {
+        store.load_account_state(&storage_key, &user_id)
+    };
+    Json(json!({
+        "context_epoch": epoch,
+        "preferences": prefs,
+        "conversations": account.conversations,
+        "recent_urls": account.recent_urls,
+        "active_audio": [],
+    }))
+    .into_response()
+}
+
+async fn handle_sidebar_update_prefs(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarUpdatePrefsBody>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let mut store = state.sidebar_store.lock().unwrap();
+    match store.update_preferences(body.link_open_mode, body.search_engine) {
+        Ok(prefs) => Json(json!({ "ok": true, "preferences": prefs })).into_response(),
+        Err(msg) => json_error(StatusCode::INTERNAL_SERVER_ERROR, msg),
+    }
+}
+
+async fn handle_sidebar_events_prepare(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarEpochBody>,
+) -> Response {
+    let (epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let ticket = random_hex_token(24);
+    let mut tickets = state.sidebar_events_tickets.lock().unwrap();
+    let now = Instant::now();
+    tickets.retain(|_, v| v.expires_at > now);
+    tickets.insert(
+        ticket.clone(),
+        crate::sidebar_state::SidebarEventsTicket {
+            storage_key,
+            user_id,
+            epoch,
+            expires_at: now + crate::sidebar_state::SIDEBAR_TICKET_TTL,
+        },
+    );
+    Json(json!({ "ticket": ticket })).into_response()
+}
+
+async fn handle_sidebar_events_ws(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::SidebarEventsSocketQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let entry = {
+        let mut tickets = state.sidebar_events_tickets.lock().unwrap();
+        tickets.remove(&query.ticket)
+    };
+    let Some(entry) = entry else {
+        return json_error(StatusCode::UNAUTHORIZED, "Invalid or expired sidebar events ticket");
+    };
+    if entry.expires_at <= Instant::now() {
+        return json_error(StatusCode::UNAUTHORIZED, "Sidebar events ticket expired");
+    }
+    let epoch_rx = {
+        let cfg = state.host_config.read().unwrap();
+        if cfg.context_epoch != entry.epoch || cfg.storage_key() != entry.storage_key {
+            return json_error(StatusCode::CONFLICT, "桌面会话上下文已变更");
+        }
+        state.session_epoch_tx.subscribe()
+    };
+    let rx = state.sidebar_store.lock().unwrap().subscribe_events();
+    ws.on_upgrade(move |socket| run_sidebar_events_ws(socket, rx, epoch_rx))
+}
+
+async fn run_sidebar_events_ws(
+    mut ws: WebSocket,
+    mut rx: tokio::sync::broadcast::Receiver<Value>,
+    mut epoch_rx: watch::Receiver<u64>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            _ = epoch_rx.changed() => {
+                let _ = ws.send(AxumWsMessage::Text(json!({"type": "revoked", "reason": "session_changed"}).to_string())).await;
+                break;
+            }
+            ev = rx.recv() => {
+                match ev {
+                    Ok(payload) => {
+                        if ws.send(AxumWsMessage::Text(payload.to_string())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            incoming = ws.recv() => {
+                match incoming {
+                    Some(Ok(AxumWsMessage::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+}
+
+async fn handle_sidebar_browser_open(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarBrowserOpenBody>,
+) -> Response {
+    let (_epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    let blocked_ports = sidebar_blocked_solo_ports(&state);
+    match crate::sidebar_state::validate_sidebar_url(&body.url, state.port, &blocked_ports) {
+        crate::sidebar_state::SidebarUrlDecision::Allow(parsed) => {
+            if !user_id.is_empty() {
+                let store = state.sidebar_store.lock().unwrap();
+                let _ = store.record_loaded_tab(
+                    &storage_key,
+                    &user_id,
+                    &body.conversation_id,
+                    &body.tab_id,
+                    parsed.as_str(),
+                    parsed.host_str().unwrap_or(parsed.as_str()),
+                    None,
+                    None,
+                );
+            }
+            Json(json!({ "ok": true, "evicted_tab_ids": [] })).into_response()
+        }
+        crate::sidebar_state::SidebarUrlDecision::BlockedInternalPort(_) => json_error_with_code(
+            StatusCode::FORBIDDEN,
+            "blocked_internal_port",
+            "无法在侧边栏浏览应用内部受保护端口",
+        ),
+        crate::sidebar_state::SidebarUrlDecision::ExternalScheme { scheme, .. } => json_error_with_code(
+            StatusCode::BAD_REQUEST,
+            "external_scheme",
+            format!("外部协议 {scheme}: 需由系统应用打开"),
+        ),
+        crate::sidebar_state::SidebarUrlDecision::RejectedScheme(scheme) => json_error_with_code(
+            StatusCode::BAD_REQUEST,
+            "invalid_scheme",
+            format!("不支持在侧边栏打开 {scheme}: 协议"),
+        ),
+        crate::sidebar_state::SidebarUrlDecision::InvalidUrl(msg) => {
+            json_error_with_code(StatusCode::BAD_REQUEST, "invalid_scheme", msg)
+        }
+    }
+}
+
+async fn handle_sidebar_browser_action(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarBrowserActionBody>,
+) -> Response {
+    let (_epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if body.action == "close" && !user_id.is_empty() {
+        let store = state.sidebar_store.lock().unwrap();
+        let _ = store.remove_persisted_tab(&storage_key, &user_id, &body.tab_id);
+    }
+    let mut out = json!({ "ok": true });
+    if let Some(zoom) = body.zoom_percent {
+        out["zoom_percent"] = json!(zoom.clamp(50, 200));
+    }
+    if let Some(muted) = body.muted {
+        out["muted"] = json!(muted);
+    }
+    Json(out).into_response()
+}
+
+async fn handle_sidebar_browser_snapshot(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarBrowserSnapshotBody>,
+) -> Response {
+    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        return err;
+    }
+    Json(json!({ "ok": true, "snapshot_seq": 0, "timed_out": true })).into_response()
+}
+
+async fn handle_sidebar_browser_snapshot_bytes(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(_query): Query<desktop_http::SidebarBrowserSnapshotBytesQuery>,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn handle_sidebar_browser_download_action(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarBrowserDownloadActionBody>,
+) -> Response {
+    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        return err;
+    }
+    json_error_with_code(StatusCode::NOT_FOUND, "download_missing", "未找到对应下载记录")
+}
+
+async fn handle_sidebar_recent_delete(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarRecentDeleteBody>,
+) -> Response {
+    let (_epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if !user_id.is_empty() {
+        let store = state.sidebar_store.lock().unwrap();
+        if let Err(msg) = store.delete_recent_url(&storage_key, &user_id, &body.url) {
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, msg);
+        }
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn handle_sidebar_conversation_close(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarConversationCloseBody>,
+) -> Response {
+    let (_epoch, storage_key, user_id) = match sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        Ok(v) => v,
+        Err(err) => return err,
+    };
+    if !user_id.is_empty() {
+        let store = state.sidebar_store.lock().unwrap();
+        let _ = store.remove_conversation_tabs(&storage_key, &user_id, &body.conversation_id);
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn handle_sidebar_terminal_create(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarTerminalCreateBody>,
+) -> Response {
+    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        return err;
+    }
+    json_error_with_code(StatusCode::NOT_IMPLEMENTED, "terminal_not_ready", "本机终端尚未启用")
+}
+
+async fn handle_sidebar_terminal_ws(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::SidebarTerminalSocketQuery>,
+    _ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(err) = verify_capability_guard(&state, &headers) {
+        return err;
+    }
+    let _ = (query.ticket, query.session_id);
+    json_error(StatusCode::UNAUTHORIZED, "Invalid or expired terminal ticket")
+}
+
+async fn handle_sidebar_terminal_status(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Query(query): Query<desktop_http::SidebarTerminalStatusQuery>,
+) -> Response {
+    let Ok(epoch) = query.context_epoch.parse::<u64>() else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid context_epoch");
+    };
+    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(epoch)) {
+        return err;
+    }
+    let _ = query.session_id;
+    Json(json!({
+        "running": false,
+        "exit_code": null,
+        "has_active_child": false,
+        "active_process_name": null,
+    }))
+    .into_response()
+}
+
+async fn handle_sidebar_terminal_close(
+    State(state): State<Arc<HostSharedState>>,
+    headers: HeaderMap,
+    Json(body): Json<SidebarTerminalCloseBody>,
+) -> Response {
+    if let Err(err) = sidebar_session_snapshot(&state, &headers, Some(body.context_epoch)) {
+        return err;
+    }
+    Json(json!({ "ok": true })).into_response()
 }
 
 pub async fn wait_for_addr_ready(addr: SocketAddr) -> bool {

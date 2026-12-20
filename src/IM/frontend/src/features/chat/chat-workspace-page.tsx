@@ -28,6 +28,7 @@ import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents"
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifacts/artifact-context";
+import type { SidebarWorkCandidate } from "./artifacts/artifact-types";
 import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
 import { ArtifactPanel } from "./artifacts/artifact-panel";
 
@@ -1274,6 +1275,43 @@ export function ChatWorkspacePage() {
       localAgentIds: localIds,
     });
   }, [displayConversation, displayedTimeline, desktopLocalAgents]);
+
+  const conversationWorkCandidates = useMemo<SidebarWorkCandidate[]>(() => {
+    if (!displayConversation) return [];
+    const contactById = new Map((contactsQuery.data ?? []).map(c => [c.agent_id ?? c.user_id, c]));
+    const out: SidebarWorkCandidate[] = [];
+    const seen = new Set<string>();
+    for (const p of displayConversation.participants ?? []) {
+      if (p.type !== "agent" || p.is_deleted) continue;
+      const agentId = p.id;
+      if (!agentId || seen.has(agentId)) continue;
+      seen.add(agentId);
+      const contact = contactById.get(agentId);
+      const canManage = Boolean(
+        contact &&
+          ((contact.owner_user_id && contact.owner_user_id === selfUserId) ||
+            viewer?.team_role === "owner" ||
+            viewer?.team_role === "admin"),
+      );
+      out.push({
+        agentId,
+        agentName: p.display_name || contact?.display_name || agentId,
+        canManage,
+      });
+    }
+    return out;
+  }, [displayConversation, contactsQuery.data, selfUserId, viewer?.team_role]);
+
+  const defaultTerminalAgentId = useMemo<string | null>(() => {
+    if (!displayConversation || !isDesktopClient()) return null;
+    if (classifyConversationKind(displayConversation) !== "direct-agent") return null;
+    const agentParticipants = (displayConversation.participants ?? []).filter(
+      p => p.type === "agent" && !p.is_deleted,
+    );
+    if (agentParticipants.length !== 1) return null;
+    const targetId = agentParticipants[0]!.id;
+    return desktopLocalAgents.has(targetId) ? targetId : null;
+  }, [displayConversation, desktopLocalAgents]);
   const handleArtifactPanelOpen = useCallback(() => {
     if (!isMobile && desktopTasksOpen) {
       updateDesktopTasksOpen(false);
@@ -2350,6 +2388,8 @@ export function ChatWorkspacePage() {
       conversationId={displayConversation?.id ?? null}
       conversationSupportsAnnotations={Boolean(displayConversation && !displayConversation.external_source)}
       inventory={conversationArtifacts}
+      workCandidates={conversationWorkCandidates}
+      defaultTerminalAgentId={defaultTerminalAgentId}
       onPanelOpen={handleArtifactPanelOpen}
     >
     <ChatWorkspaceShell

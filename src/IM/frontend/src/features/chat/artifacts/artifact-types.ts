@@ -15,7 +15,23 @@ export type ArtifactKind =
   | "audio"
   | "video"
   | "agent_work"
+  | "browser"
+  | "terminal"
   | "unsupported";
+
+export type SidebarBrowserRuntimeState =
+  | "empty"
+  | "live"
+  | "hibernated"
+  | "lazy_restore"
+  | "crashed"
+  | "error";
+
+export interface SidebarWorkCandidate {
+  agentId: string;
+  agentName: string;
+  canManage?: boolean;
+}
 
 export type ArtifactSource =
   | {
@@ -57,6 +73,30 @@ export type ArtifactSource =
       waitTurnId?: string;
       workHref?: string;
       canManage?: boolean;
+    }
+  | {
+      kind: "browser";
+      tabId: string;
+      url: string | null;
+      title?: string;
+      faviconUrl?: string | null;
+      runtimeState?: SidebarBrowserRuntimeState;
+      errorMessage?: string | null;
+      isLoopbackError?: boolean;
+      canGoBack?: boolean;
+      canGoForward?: boolean;
+      zoomPercent?: number;
+    }
+  | {
+      kind: "terminal";
+      tabId: string;
+      sessionId: string | null;
+      agentId?: string | null;
+      cwd?: string;
+      cwdLabel?: string;
+      shellName?: string;
+      title?: string;
+      exitCode?: number | null;
     };
 
 export interface ArtifactTab {
@@ -66,6 +106,10 @@ export interface ArtifactTab {
   source: ArtifactSource;
   artifactKind: ArtifactKind;
   openedAt: number;
+  faviconUrl?: string | null;
+  isLoading?: boolean;
+  isAudible?: boolean;
+  isMuted?: boolean;
 }
 
 export interface ConversationArtifactItem {
@@ -225,6 +269,10 @@ export function canonicalArtifactKey(source: ArtifactSource): string {
       return `local:${source.id}`;
     case "agent_work":
       return `agent_work:${source.agentId}`;
+    case "browser":
+      return `browser:${source.tabId}`;
+    case "terminal":
+      return `terminal:${source.tabId}`;
   }
 }
 

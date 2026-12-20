@@ -36,7 +36,15 @@ const handlers = {
   localConfig: 'handle_local_config', workspaceOpen: 'handle_workspace_open',
   workspaceFileMeta: 'handle_workspace_file_meta', workspaceFileRead: 'handle_workspace_file_read',
   workspaceHtmlPreview: 'handle_workspace_html_preview', trajectoryPrepare: 'handle_local_trajectory_prepare',
-  trajectorySocket: 'handle_local_trajectory_ws', workPrepare: 'handle_local_work_prepare', workSocket: 'handle_local_work_ws', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
+  trajectorySocket: 'handle_local_trajectory_ws', workPrepare: 'handle_local_work_prepare', workSocket: 'handle_local_work_ws',
+  sidebarBootstrap: 'handle_sidebar_bootstrap', sidebarUpdatePrefs: 'handle_sidebar_update_prefs',
+  sidebarEventsPrepare: 'handle_sidebar_events_prepare', sidebarEventsSocket: 'handle_sidebar_events_ws',
+  sidebarBrowserOpen: 'handle_sidebar_browser_open', sidebarBrowserAction: 'handle_sidebar_browser_action',
+  sidebarBrowserSnapshot: 'handle_sidebar_browser_snapshot', sidebarBrowserSnapshotBytes: 'handle_sidebar_browser_snapshot_bytes',
+  sidebarBrowserDownloadAction: 'handle_sidebar_browser_download_action', sidebarRecentDelete: 'handle_sidebar_recent_delete',
+  sidebarConversationClose: 'handle_sidebar_conversation_close', sidebarTerminalCreate: 'handle_sidebar_terminal_create',
+  sidebarTerminalSocket: 'handle_sidebar_terminal_ws', sidebarTerminalStatus: 'handle_sidebar_terminal_status',
+  sidebarTerminalClose: 'handle_sidebar_terminal_close', authLogin: 'handle_im_auth_login', authRegister: 'handle_im_auth_register',
   authSetup: 'handle_im_auth_setup', authPairRedeem: 'handle_im_auth_pair_redeem', authRefresh: 'handle_im_auth_refresh', authLogout: 'handle_im_auth_logout', imWebSocketProxy: 'handle_im_ws_proxy',
   imHttpProxy: 'handle_im_http_proxy', staticFallback: 'handle_static_or_spa',
 } satisfies Record<DesktopHttpOperation, string>;
@@ -63,7 +71,8 @@ const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
   ...(['usagePreference','setUsagePreference','usageEvent','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
-    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare'] as const).map(op => constant(op, desktopHttp[op], true)),
+    'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',
+    'sidebarBootstrap','sidebarUpdatePrefs','sidebarEventsPrepare','sidebarBrowserOpen','sidebarBrowserAction','sidebarBrowserSnapshot','sidebarBrowserSnapshotBytes','sidebarBrowserDownloadAction','sidebarRecentDelete','sidebarConversationClose','sidebarTerminalCreate','sidebarTerminalStatus','sidebarTerminalClose'] as const).map(op => constant(op, desktopHttp[op], true)),
 ];
 for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
   if (name === 'nodeUpdate' || name === 'cancelNodeUpdate') {
