@@ -34,6 +34,10 @@ export function SidebarTerminalView({
   const instanceRef = useRef<PooledTerminalInstance | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const prevFindNonceRef = useRef(findNonce);
+  const onUpdateTabRef = useRef(onUpdateTab);
+  onUpdateTabRef.current = onUpdateTab;
+  const zhRef = useRef(zh);
+  zhRef.current = zh;
 
   const [restartSeq, setRestartSeq] = useState(0);
   const [meta, setMeta] = useState<PooledTerminalMetadata>({
@@ -49,27 +53,35 @@ export function SidebarTerminalView({
   const [showFind, setShowFind] = useState(false);
   const [findQuery, setFindQuery] = useState("");
 
-  const syncTabFromMeta = useCallback(
-    (next: PooledTerminalMetadata) => {
-      onUpdateTab(prev => {
-        if (prev.source.kind !== "terminal") return prev;
-        const nextTitle = next.cwdLabel ? `${zh ? "终端" : "Terminal"} · ${next.cwdLabel}` : prev.title;
-        return {
-          ...prev,
-          title: nextTitle,
-          source: {
-            ...prev.source,
-            sessionId: next.sessionId,
-            cwd: next.cwd,
-            cwdLabel: next.cwdLabel,
-            shellName: next.shellName,
-            exitCode: next.exitCode,
-          },
-        };
-      });
-    },
-    [onUpdateTab, zh],
-  );
+  // Ref-stabilized & idempotent tab metadata sync: avoids detaching xterm DOM on parent re-renders.
+  const syncTabFromMeta = useCallback((next: PooledTerminalMetadata) => {
+    onUpdateTabRef.current(prev => {
+      if (prev.source.kind !== "terminal") return prev;
+      const nextTitle = next.cwdLabel ? `${zhRef.current ? "终端" : "Terminal"} · ${next.cwdLabel}` : prev.title;
+      if (
+        prev.title === nextTitle &&
+        prev.source.sessionId === next.sessionId &&
+        prev.source.cwd === next.cwd &&
+        prev.source.cwdLabel === next.cwdLabel &&
+        prev.source.shellName === next.shellName &&
+        prev.source.exitCode === next.exitCode
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        title: nextTitle,
+        source: {
+          ...prev.source,
+          sessionId: next.sessionId,
+          cwd: next.cwd,
+          cwdLabel: next.cwdLabel,
+          shellName: next.shellName,
+          exitCode: next.exitCode,
+        },
+      };
+    });
+  }, []);
 
   // Dynamically load xterm runtime only when mounted on Desktop.
   useEffect(() => {
@@ -94,14 +106,18 @@ export function SidebarTerminalView({
 
       onMeta = (nextMeta: PooledTerminalMetadata) => {
         setMeta(nextMeta);
+        syncTabFromMeta(nextMeta);
       };
       entry.listeners.add(onMeta);
 
       const host = mountRef.current;
       if (host) {
-        host.innerHTML = "";
-        host.appendChild(entry.containerEl);
+        if (entry.containerEl.parentElement !== host) {
+          host.innerHTML = "";
+          host.appendChild(entry.containerEl);
+        }
         window.requestAnimationFrame(() => {
+          if (disposed) return;
           entry.fitAndSync();
           entry.focus();
         });

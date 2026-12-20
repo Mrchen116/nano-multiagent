@@ -14,6 +14,8 @@ export class DesktopTerminalStream {
   private readonly sessionId: string;
   private readonly ticket: string;
   private readonly callbacks: DesktopTerminalStreamCallbacks;
+  private pendingInput: string[] = [];
+  private pendingResize: { cols: number; rows: number } | null = null;
 
   constructor(sessionId: string, ticket: string, callbacks: DesktopTerminalStreamCallbacks) {
     this.sessionId = sessionId;
@@ -27,6 +29,21 @@ export class DesktopTerminalStream {
     const path = desktopSidebarTerminalSocketPath({ ticket: this.ticket, session_id: this.sessionId });
     const ws = new WebSocket(`${proto}//${window.location.host}${path}`);
     this.ws = ws;
+
+    ws.onopen = () => {
+      if (this.closed || this.ws !== ws) return;
+      if (this.pendingResize) {
+        const { cols, rows } = this.pendingResize;
+        this.pendingResize = null;
+        this.sendResize(cols, rows);
+      }
+      if (this.pendingInput.length > 0) {
+        const queued = this.pendingInput.splice(0, this.pendingInput.length);
+        for (const chunk of queued) {
+          this.sendInput(chunk);
+        }
+      }
+    };
 
     ws.onmessage = (event) => {
       if (typeof event.data !== "string") return;
@@ -67,7 +84,12 @@ export class DesktopTerminalStream {
   }
 
   sendInput(data: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.closed) return;
+    if (!this.ws || this.ws.readyState === WebSocket.CONNECTING) {
+      this.pendingInput.push(data);
+      return;
+    }
+    if (this.ws.readyState !== WebSocket.OPEN) return;
     try {
       this.ws.send(JSON.stringify({ type: "input", data }));
     } catch {
@@ -76,9 +98,15 @@ export class DesktopTerminalStream {
   }
 
   sendResize(cols: number, rows: number): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.closed) return;
+    const normalized = { cols: Math.max(10, Math.round(cols)), rows: Math.max(4, Math.round(rows)) };
+    if (!this.ws || this.ws.readyState === WebSocket.CONNECTING) {
+      this.pendingResize = normalized;
+      return;
+    }
+    if (this.ws.readyState !== WebSocket.OPEN) return;
     try {
-      this.ws.send(JSON.stringify({ type: "resize", cols: Math.max(10, Math.round(cols)), rows: Math.max(4, Math.round(rows)) }));
+      this.ws.send(JSON.stringify({ type: "resize", cols: normalized.cols, rows: normalized.rows }));
     } catch {
       // Ignore closed socket writes.
     }
@@ -86,6 +114,8 @@ export class DesktopTerminalStream {
 
   close(): void {
     this.closed = true;
+    this.pendingInput = [];
+    this.pendingResize = null;
     if (this.ws) {
       try {
         this.ws.close();

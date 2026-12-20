@@ -148,6 +148,64 @@ describe("feat-1031 M3: SidebarTerminalView & active-child close guard", () => {
     expect(onCloseTab).toHaveBeenCalled();
   });
 
+  it("does not detach or remount xterm container when parent re-renders with new inline onUpdateTab callbacks", async () => {
+    const fakeEntry = makeFakePooledTerminal("term-stable", { status: "running" });
+    const ensureSpy = vi.spyOn(terminalRuntime, "ensurePooledTerminal").mockReturnValue(fakeEntry);
+    const removeSpy = vi.spyOn(fakeEntry.containerEl, "remove");
+
+    const tab: ArtifactTab = {
+      key: "terminal:term-stable",
+      title: "终端 · ~/workspace",
+      source: {
+        kind: "terminal",
+        tabId: "term-stable",
+        sessionId: "term-sess-1",
+        cwd: "/Users/test/workspace",
+        cwdLabel: "~/workspace",
+        shellName: "zsh",
+        exitCode: null,
+      },
+      artifactKind: "terminal",
+      openedAt: Date.now(),
+    };
+
+    const { rerender } = render(
+      <SidebarTerminalView
+        tab={tab}
+        conversationId="conv-1"
+        findNonce={0}
+        onUpdateTab={() => {}}
+        onCloseTab={() => {}}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByTestId("fake-xterm-term-stable")).toBeTruthy());
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+
+    // Re-render multiple times with fresh inline callbacks (simulating host panel state updates during typing).
+    rerender(
+      <SidebarTerminalView
+        tab={tab}
+        conversationId="conv-1"
+        findNonce={0}
+        onUpdateTab={() => {}}
+        onCloseTab={() => {}}
+      />,
+    );
+    rerender(
+      <SidebarTerminalView
+        tab={tab}
+        conversationId="conv-1"
+        findNonce={0}
+        onUpdateTab={() => {}}
+        onCloseTab={() => {}}
+      />,
+    );
+
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+    expect(removeSpy).not.toHaveBeenCalled();
+  });
+
   it("prompts before closing a terminal with an active child process and closes idle terminals immediately", async () => {
     vi.spyOn(desktopApi, "getDesktopSidebarState").mockResolvedValue({
       context_epoch: 1,
