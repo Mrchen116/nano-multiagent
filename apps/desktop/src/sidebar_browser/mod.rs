@@ -666,14 +666,15 @@ impl SidebarBrowserManager {
             let app_c = app.clone();
             let label_c = label.clone();
             let rect = bounds.to_tauri_rect();
+            let mgr_c = self.clone();
             // Do NOT force re-navigation on an already-live tab so SPA pushState/hash, scroll, and forms stay intact.
             let _ = app.run_on_main_thread(move || {
                 if let Some(wv) = app_c.get_webview(&label_c) {
                     let _ = wv.set_bounds(rect);
                     let _ = wv.show();
                 }
+                mgr_c.emit_event(snap);
             });
-            self.emit_event(snap);
             return Ok(evicted);
         }
 

@@ -161,6 +161,7 @@ export function SidebarBrowserView({
   const [showFind, setShowFind] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [downloadActionBusy, setDownloadActionBusy] = useState(false);
+  const [failedFavicons, setFailedFavicons] = useState<Record<string, true>>({});
 
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
@@ -264,8 +265,9 @@ export function SidebarBrowserView({
         cb.onUpdateTab(prev => {
           if (prev.source.kind !== "browser") return prev;
           const isDefaultTitle = !prev.title || prev.title === "浏览器" || prev.title === "Browser";
+          const urlChanged = prev.source.url !== targetUrl;
           let nextTitle = prev.title;
-          if (isDefaultTitle || prev.source.url !== targetUrl) {
+          if (isDefaultTitle || urlChanged) {
             try {
               nextTitle = new URL(targetUrl).host || targetUrl;
             } catch {
@@ -275,7 +277,7 @@ export function SidebarBrowserView({
           return {
             ...prev,
             title: nextTitle,
-            isLoading: true,
+            isLoading: urlChanged,
             source: {
               ...prev.source,
               url: targetUrl,
@@ -920,8 +922,18 @@ export function SidebarBrowserView({
                     className="sidebar-browser-recent-btn"
                     onClick={() => void openOrNavigateUrl(entry.url)}
                   >
-                    {entry.favicon_url && /^https?:|^data:image\//i.test(entry.favicon_url) ? (
-                      <img className="sidebar-browser-recent-favicon" src={entry.favicon_url} alt="" />
+                    {entry.favicon_url &&
+                    !failedFavicons[entry.favicon_url] &&
+                    /^https?:|^data:image\//i.test(entry.favicon_url) ? (
+                      <img
+                        className="sidebar-browser-recent-favicon"
+                        src={entry.favicon_url}
+                        alt=""
+                        onError={() => {
+                          const bad = entry.favicon_url!;
+                          setFailedFavicons(prev => (prev[bad] ? prev : { ...prev, [bad]: true }));
+                        }}
+                      />
                     ) : (
                       <span className="sidebar-browser-recent-favicon-fallback">
                         <Globe size={13} />
