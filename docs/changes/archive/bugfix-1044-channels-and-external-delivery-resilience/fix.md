@@ -41,7 +41,7 @@
 ## 根因
 
 1. **提及命令解析与可见正文分离不足（`PA-5`）**：
-   - 原始设计意图（[`docs/specs/gateway/external-channels.md`](../../specs/gateway/external-channels.md) 与 [`docs/specs/gateway/routing-delivery.md`](../../specs/gateway/routing-delivery.md)）：`@Bot` 既是用户可见正文（不得从 IM 影子展示或模型输入中删去），也是群聊触发与控制命令寻址信号；`/stop` 同时支持 `@agent /stop` 与 `/stop @agent`。
+   - 原始设计意图（[`docs/specs/gateway/external-channels.md`](../../../specs/gateway/external-channels.md) 与 [`docs/specs/gateway/routing-delivery.md`](../../../specs/gateway/routing-delivery.md)）：`@Bot` 既是用户可见正文（不得从 IM 影子展示或模型输入中删去），也是群聊触发与控制命令寻址信号；`/stop` 同时支持 `@agent /stop` 与 `/stop @agent`。
    - 原实现仅在 `attention.ts:controlText()` 中处理了前置 Nano IM XML `<mention/>`，未在飞书解析阶段记录已验证指向当前 Bot 的 `@<name>` 提及标记，也未处理 `/stop` 尾随自提及。
    - **必须保住的不变量**：`input.message.content` 原文必须完整保留 `@Bot`，仅在 `controlText(input)` 命令提取时基于真实平台提及元数据剥离当前目标 Agent 的自提及；未真实 `@Bot` 的纯文本伪造 `@Bot /new` 或指向其他成员的提及绝不能误触发控制命令。
 2. **`flush()` 缺少逐行故障隔离与终态区分（`PA-6`）**：
