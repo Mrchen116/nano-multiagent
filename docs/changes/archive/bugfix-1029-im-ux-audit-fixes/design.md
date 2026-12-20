@@ -5,6 +5,8 @@
 ## Changelog
 
 - 2026-12-20 (M1): 将本机直连长轮次步骤续拉辅助函数 `stitchLocalLongTurnItems` 抽入 `apps/node/src/local-work-projection.ts` 并由 `apps/node/src/main.ts` 的 `work.snapshot` 与 `work.turns` 调用，使 `apps/node/tests/local-work-direct.test.ts` 直接调用生产实现验证 `> 40` 步拼齐与 `> 4 KiB` 输出骨架化。
+- 2026-12-20 (M1): 真实浏览器 E2E 联调捕获 `@radix-ui/react-dialog`（`@radix-ui/react-dismissable-layer` + `Presence`）在 React 19.2.4 生产构建下的无限 ref 重挂载崩溃（`Minified React error #185`），将本单涉及的 `ForwardMessageModal`、`ReeditConflictDialog` 与 `SidebarAgentWorkView` 停止确认弹窗收敛为原生 `createPortal` 无障碍弹窗（保留全部 `role="dialog"`、`aria-modal="true"`、`Escape` 与遮罩关闭语义）。
+- 2026-12-20 (M1): 为满足 `test_test_naming_and_size_contract.py` 新增测试文件 `<= 400` 行软上限，按职责将前端新增回归测试拆分为 `ux-probe-send.test.tsx`、`ux-probe-selection.test.tsx`、`ux-probe.test.tsx`、`ux-probe-work.test.tsx`、`ux-probe-file.test.tsx` 与 `ux-probe-desktop.test.tsx`。
 
 ## 现状分析
 
