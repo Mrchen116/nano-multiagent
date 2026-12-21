@@ -42,6 +42,12 @@ if ((Get-Acl $occupied.FullName).Sddl -ne $acl) { throw 'Installer changed an ex
 Set-Content "$occupied\keep.txt" 'unrelated'
 Run-Setup $installer @('/DIR="' + $occupied.FullName + '"') -reject
 if ((Get-Content "$occupied\keep.txt") -ne 'unrelated') { throw 'Unrelated directory changed' }
+$longPathsEnabled = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
+if ($longPathsEnabled -ne 1) {
+    $tooLong = "D:\CrewdenLong\" + ('a' * 40) + '\' + ('b' * 40) + '\bin'
+    Run-Setup $installer @('/DIR="' + $tooLong + '"') -reject
+    if (Test-Path $tooLong) { throw 'Installer created an overly long directory while LongPathsEnabled is off' }
+}
 
 $env:IM_OFFICIAL_RELEASE_FALLBACK = '0'
 $env:IM_NODE_RELEASE_DIR = (New-Item -Type Directory -Path "$env:RUNNER_TEMP\location-release").FullName

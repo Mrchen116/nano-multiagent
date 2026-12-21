@@ -24,7 +24,33 @@ internal static class DesktopGatewayHost {
     // Task Scheduler priority 4 gives interactive work normal CPU, I/O and memory priority.
     const int InteractiveTaskPriority = 4;
     const int BackgroundTaskPriority = 7;
+    // Bundled runtime + pnpm node_modules paths add ~160 chars beneath `<install_dir>\data`.
+    // Reject overly deep custom folders up front when Windows LongPathsEnabled is off.
+    const int MaxLegacyInstallPathLength = 80;
+    const int ExitCodePathTooLong = 2;
     static readonly string Exe = Assembly.GetExecutingAssembly().Location;
+
+    sealed class InstallPathTooLongException : IOException {
+        internal InstallPathTooLongException(string message) : base(message) {}
+    }
+
+    static bool WindowsLongPathsEnabled() {
+        object value = Microsoft.Win32.Registry.GetValue(
+            @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem",
+            "LongPathsEnabled",
+            0);
+        return value is int && (int)value == 1;
+    }
+
+    static void ValidateInstallPathLength(string rawPath, bool longPathsEnabled) {
+        if (longPathsEnabled || String.IsNullOrEmpty(rawPath)) return;
+        string trimmed = rawPath.TrimEnd('\\', '/');
+        if (trimmed.Length > MaxLegacyInstallPathLength) {
+            throw new InstallPathTooLongException(
+                "Install path length (" + trimmed.Length + ") exceeds " + MaxLegacyInstallPathLength +
+                " characters while Windows LongPathsEnabled is disabled.");
+        }
+    }
     static readonly string Package = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Exe), @"..\..\.."));
     static readonly SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
@@ -66,10 +92,14 @@ internal static class DesktopGatewayHost {
                     acl.SetAccessRuleProtection(true, false);
                     acl.AddAccessRule(new FileSystemAccessRule(User, FileSystemRights.FullControl,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    var dir = new DirectoryInfo(StripVerbatimPrefix(call.ArgDirectory));
+                    var rawDir = StripVerbatimPrefix(call.ArgDirectory);
                     if (call.Name == WindowsHostCall.PrepareInstall) {
-                        PrepareInstall(dir, acl);
-                    } else if (!dir.Exists) dir.Create(acl);
+                        ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());
+                        PrepareInstall(new DirectoryInfo(rawDir), acl);
+                        return 0;
+                    }
+                    var dir = new DirectoryInfo(rawDir);
+                    if (!dir.Exists) dir.Create(acl);
                     else if (call.ArgRepair == "managed") {
                         // Repair existing product connection roots, never an explicit shared config parent.
                         if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
@@ -153,6 +183,9 @@ internal static class DesktopGatewayHost {
             }
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.Message);
+            if (ex is InstallPathTooLongException || ex is PathTooLongException) {
+                return ExitCodePathTooLong;
+            }
             if (args.Length > 1 && (args[0] == "serve" || args[0] == "worker")) {
                 string errDir = Path.GetDirectoryName(StripVerbatimPrefix(args[1]));
                 if (!String.IsNullOrEmpty(errDir))
@@ -164,6 +197,7 @@ internal static class DesktopGatewayHost {
 
     // The program and its data both need a private parent on shared local drives.
     static void PrepareInstall(DirectoryInfo dir, DirectorySecurity acl) {
+        ValidateInstallPathLength(dir.FullName, WindowsLongPathsEnabled());
         var drive = new DriveInfo(dir.Root.FullName);
         if (dir.Parent == null || drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
             throw new IOException("Expected a local NTFS folder");
