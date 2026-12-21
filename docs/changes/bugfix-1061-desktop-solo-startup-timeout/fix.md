@@ -43,12 +43,12 @@ Windows 10/11 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录本
 - `apps/desktop/src/local_im.rs`：
   - 将 Solo IM `/health` 默认就绪超时从 `15s` 放宽至 `90s`（`DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS = 90`），将本机节点 `.gateway-state.json` 默认就绪超时从 `30s` 放宽至 `60s`（`DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS = 60`）；同时支持经 `CREWDEN_SOLO_IM_HEALTH_TIMEOUT_SECS` / `CREWDEN_SOLO_NODE_READY_TIMEOUT_SECS` 诊断覆盖并钳位在 `1..=600` 秒，非法值安全回退默认值。
   - 拆分内部可测试入口 `start_and_rebootstrap_solo_im_process_with_timeout`，并将超时报错文案更新为反映实际生效秒数（`等待本机工作区服务就绪超时（{N} 秒）` / `本机节点未能在预期时间内就绪（{N} 秒）`）。
-  - 增加自适应轮询退避（`solo_health_poll_interval`：前 2 秒保持 `80ms`，之后降频至 `250ms`；`solo_node_ready_poll_interval`：前 2 秒 `150ms`，之后 `300ms`），兼顾正常硬件冷/热启动响应速度与慢盘/杀毒扫描期间的 CPU/回环连接开销；子进程提前退出、端口占用重试与 `cancel_rx` 取消仍即时响应。
-  - 新增单元测试 `solo_startup_timeout_defaults_clamping_and_poll_backoff` 与端到端进程测试 `solo_im_startup_waits_for_slow_boot_fails_fast_on_crash_and_cleans_up_on_timeout`，验证默认值/钳位/退避、慢启动在足够超时内成功、不足超时时停止残留子进程，以及子进程崩溃提前退出时在 90 秒默认上限下仍于数秒内立即失败。
+  - 增加自适应轮询退避（`solo_health_poll_interval`：前 2 秒保持 `80ms`，之后降频至 `250ms`；`solo_node_ready_poll_interval`：前 2 秒 `150ms`，之后 `300ms`），并按剩余截止预算钳制单次 `/health` 探针超时（`remaining.min(1200ms)`）与轮询休眠时长，兼顾正常硬件响应速度、严格截止时间控制与慢盘/杀毒扫描期间的 CPU/回环连接开销；子进程提前退出、端口占用重试与 `cancel_rx` 取消仍即时响应。
+  - 新增单元测试 `solo_startup_timeout_defaults_clamping_and_poll_backoff` 与端到端进程测试 `solo_im_startup_waits_for_slow_boot_fails_fast_on_crash_and_cleans_up_on_timeout`，验证默认值/钳位/退避、独立不监听挂起子进程在 1s 预算超时后返回 `（1 秒）` 动态文案并清理 `.solo-im.pid` 且真实终止子进程 PID、慢启动子进程（600ms 延迟）在充足预算内成功就绪，以及子进程崩溃提前退出时在 90 秒默认上限下仍于数秒内立即失败。
 
 ## 验证
 
 - `git diff --check`：无空白或补丁格式异常。
-- `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml local_im::tests`：8 passed, 0 failed（含新增的超时策略单测与慢启动/超时清理/崩溃早退端到端测试）。
+- `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml local_im::tests`：8 passed, 0 failed（复验 R2 改动后最新运行 2.06s，含新增的超时策略单测与真实 PID 清理/慢启动/崩溃早退端到端测试）。
 - `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml -- --skip real_node_dsh_web_fetch`：122 passed, 0 failed, 2 ignored（跳过项依赖 worktree 内 `pnpm install` 安装的 DSH 包，与本改动无关）。
 - 说明：本改动不涉及 `#[cfg(windows)]` 专有代码与 `Cargo.toml`/`Cargo.lock` 变更；本机缺少 `x86_64-w64-mingw32-gcc` 无法交叉编译 `ring` C 依赖，Windows 原生目标编译与完整 `desktop` 测试由 PR 远端 CI 验证。

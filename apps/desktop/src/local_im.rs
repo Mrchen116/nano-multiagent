@@ -1942,7 +1942,10 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
         let health_deadline = health_started + health_timeout;
         let mut healthy = false;
         let mut addr_in_use = false;
-        while Instant::now() < health_deadline {
+        while let Some(remaining) = health_deadline.checked_duration_since(Instant::now()) {
+            if remaining.is_zero() {
+                break;
+            }
             if is_cancelled(cancel_rx.as_ref()) {
                 let paths = state.paths.clone();
                 let _ = tokio::task::spawn_blocking(move || stop_managed_solo_im_blocking(proc, &paths)).await;
@@ -1964,9 +1967,10 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
                 let _ = fs::remove_file(state.paths.solo_im_pid_path());
                 break;
             }
+            let probe_timeout = remaining.min(Duration::from_millis(1200));
             let health_fut = desktop_http::HEALTH
                 .request(&state.http_client(), &runtime_origin)
-                .timeout(Duration::from_millis(1200))
+                .timeout(probe_timeout)
                 .send();
             let health_res = if let Some(ref mut rx) = cancel_rx {
                 tokio::select! {
@@ -1989,7 +1993,13 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
                     break;
                 }
             }
-            let poll_delay = solo_health_poll_interval(health_started.elapsed());
+            let Some(sleep_remaining) = health_deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if sleep_remaining.is_zero() {
+                break;
+            }
+            let poll_delay = solo_health_poll_interval(health_started.elapsed()).min(sleep_remaining);
             if let Some(ref mut rx) = cancel_rx {
                 tokio::select! {
                     _ = rx.changed() => {
@@ -2199,7 +2209,10 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             let node_ready_started = std::time::Instant::now();
             let deadline = node_ready_started + node_ready_timeout;
             let mut node_online = false;
-            while std::time::Instant::now() < deadline {
+            while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+                if remaining.is_zero() {
+                    break;
+                }
                 if is_cancelled(cancel_rx.as_ref()) {
                     crate::host_server::stop_solo_node_only(state).await;
                     stop_active_solo_im(state).await;
@@ -2215,7 +2228,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
                         }
                     }
                 }
-                let poll_delay = solo_node_ready_poll_interval(node_ready_started.elapsed());
+                let poll_delay = solo_node_ready_poll_interval(node_ready_started.elapsed()).min(remaining);
                 if let Some(ref mut rx) = cancel_rx {
                     tokio::select! {
                         _ = rx.changed() => {
@@ -2911,9 +2924,55 @@ gateway:
             sha256: None,
         };
 
-        // 1. Slow-starting Solo IM (delays listening by 900ms) fails under a 400ms budget,
-        //    cleans up the child process, and reports the actual timeout seconds.
+        // 1. A hanging Solo IM (never listens) fails after a 1s budget, reports the dynamic timeout
+        //    seconds, removes `.solo-im.pid`, and stops the real spawned child process.
         let im_entry = fake_repo.join("apps/im-server/lib/main.js");
+        let spawned_pid_file = tmp.path().join("hanging-child.pid");
+        fs::write(
+            &im_entry,
+            format!(
+                r#"
+const fs = require('node:fs');
+fs.writeFileSync({pid_file:?}, String(process.pid));
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
+setInterval(() => {{}}, 60000);
+"#,
+                pid_file = spawned_pid_file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let err_short = start_and_rebootstrap_solo_im_process_with_timeout(
+            &host.state,
+            &bundle,
+            None,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        match err_short {
+            SoloStartFailure::Error(msg) => {
+                assert!(
+                    msg.contains("等待本机工作区服务就绪超时（1 秒）"),
+                    "unexpected timeout error: {msg}"
+                );
+            }
+            SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
+        }
+        assert!(
+            !paths.solo_im_pid_path().exists(),
+            "timed-out Solo IM must clean up .solo-im.pid"
+        );
+        let pid_raw = fs::read_to_string(&spawned_pid_file)
+            .expect("hanging Solo IM child should have recorded its PID before 1s timeout");
+        let child_pid: u32 = pid_raw.trim().parse().expect("valid child pid");
+        assert!(
+            !crate::is_os_pid_alive(child_pid),
+            "timed-out Solo IM child process {child_pid} must be terminated"
+        );
+
+        // 2. A slow-starting Solo IM (delays listening by 600ms) succeeds once the budget exceeds its boot delay.
         fs::write(
             &im_entry,
             r#"
@@ -2921,6 +2980,8 @@ const http = require('node:http');
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
 const port = Number(args[portIdx + 1]);
+process.stdin.resume();
+process.stdin.on('end', () => process.exit(0));
 setTimeout(() => {
   const srv = http.createServer((req, res) => {
     if (req.url === '/health') {
@@ -2955,34 +3016,11 @@ setTimeout(() => {
     res.end();
   });
   srv.listen(port, '127.0.0.1');
-}, 900);
+}, 600);
 "#,
         )
         .unwrap();
 
-        let err_short = start_and_rebootstrap_solo_im_process_with_timeout(
-            &host.state,
-            &bundle,
-            None,
-            Duration::from_millis(400),
-        )
-        .await
-        .unwrap_err();
-        match err_short {
-            SoloStartFailure::Error(msg) => {
-                assert!(
-                    msg.contains("等待本机工作区服务就绪超时"),
-                    "unexpected timeout error: {msg}"
-                );
-            }
-            SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
-        }
-        assert!(
-            !host.state.is_solo_process_running(),
-            "timed-out Solo IM child must be stopped"
-        );
-
-        // 2. The same slow-starting Solo IM succeeds once the budget exceeds its startup delay.
         let (session_view, _) = start_and_rebootstrap_solo_im_process_with_timeout(
             &host.state,
             &bundle,
