@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
@@ -8,9 +9,57 @@ import type { AgentRowProps } from './agent-row';
 import { AgentLifecycleRow as AgentRow } from './agent-lifecycle';
 import { isOwnedAgentContact, ownerIdForUser } from './agent-ownership';
 
+function useDocumentVisible(): boolean {
+  const [visible, setVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const sync = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, []);
+  return visible;
+}
+
+/**
+ * Compute adaptive polling interval for `/im/v1/personal-agent`:
+ * fast-poll only during active creation, pending/unavailable binding recovery, or error recovery
+ * while the document is visible; pause once settled because WebSocket events and mutations push updates.
+ */
+export function personalAgentRefetchInterval(
+  state: PersonalAgentState | undefined,
+  hasError: boolean,
+  isVisible: boolean,
+  fastIntervalMs: number,
+): number | false {
+  if (!isVisible || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) {
+    return false;
+  }
+  if (hasError) return fastIntervalMs;
+  if (!state) return false;
+  if (state.creation || state.binding?.status === 'pending' || state.binding?.status === 'unavailable') {
+    return fastIntervalMs;
+  }
+  return false;
+}
+
 export function usePersonalAgentEntry() {
   const self = useAuthStore(s => s.user?.id);
-  return useQuery({queryKey:['personal-agent',self],queryFn:getPersonalAgent,enabled:!!self,retry:false,refetchInterval:3000});
+  const isVisible = useDocumentVisible();
+  return useQuery({
+    queryKey: ['personal-agent', self],
+    queryFn: getPersonalAgent,
+    enabled: !!self,
+    retry: false,
+    refetchInterval: (query) =>
+      personalAgentRefetchInterval(
+        query.state.data,
+        query.state.status === 'error',
+        isVisible,
+        3000,
+      ),
+  });
 }
 
 export function configuredPersonalAgent(state?: PersonalAgentState) {

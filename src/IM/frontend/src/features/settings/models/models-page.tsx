@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { SoloToTeamBridgeDialog, useDesktopSoloBridgeAssets } from '../../../desktop/solo-to-team-bridge-dialog';
 import { useIsMobile } from '../../../hooks/use-is-mobile';
@@ -9,10 +9,24 @@ import { getOnboarding } from '../../onboarding/onboarding-api';
 import { ModelServicesPanel } from './model-services-panel';
 import { ModelSelect } from './model-select';
 
+function useDocumentVisible(): boolean {
+  const [visible, setVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const sync = () => setVisible(document.visibilityState === 'visible');
+    document.addEventListener('visibilitychange', sync);
+    return () => document.removeEventListener('visibilitychange', sync);
+  }, []);
+  return visible;
+}
+
 /** Provide a permanent, computer-scoped home for model service management. */
 export function ModelsPage() {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const isDocumentVisible = useDocumentVisible();
   const text = (zh: string, en: string) => getCurrentLanguage() === 'zh' ? zh : en;
   const userId = useAuthStore(s => s.user!.id);
   const [nodeId, setNodeId] = useState('');
@@ -33,7 +47,14 @@ export function ModelsPage() {
       {text('从其他团队导入模型', 'Import from another crew')}
     </button>
   ) : null;
-  const state = useQuery({ queryKey: ['onboarding', userId], queryFn: getOnboarding, refetchInterval: 3000 });
+  const state = useQuery({
+    queryKey: ['onboarding', userId],
+    queryFn: getOnboarding,
+    refetchInterval: () =>
+      isDocumentVisible && (typeof document === 'undefined' || document.visibilityState === 'visible')
+        ? 3000
+        : false,
+  });
   const hasData = state.data !== undefined;
   const node = state.data?.nodes.find(n => n.node_id === nodeId) ?? state.data?.nodes[0];
   const title = t('settings.models.title');
