@@ -258,14 +258,16 @@ def test_windows_desktop_offers_location_only_for_first_install():
 def test_windows_desktop_long_path_guard_and_manifest() -> None:
     import xml.etree.ElementTree as ET
 
-    host_cs = (
-        ROOT / "packaging/desktop/windows/DesktopGatewayHost.cs"
-    ).read_text(encoding="utf-8")
+    host_cs = (ROOT / "packaging/desktop/windows/DesktopGatewayHost.cs").read_text(
+        encoding="utf-8"
+    )
     assert "const int MaxLegacyInstallPathLength = 80;" in host_cs
     assert "const int ExitCodePathTooLong = 2;" in host_cs
     assert "LongPathsEnabled" in host_cs
     assert "ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());" in host_cs
-    assert "ValidateInstallPathLength(dir.FullName, WindowsLongPathsEnabled());" in host_cs
+    assert (
+        "ValidateInstallPathLength(dir.FullName, WindowsLongPathsEnabled());" in host_cs
+    )
     assert host_cs.index(
         "ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());"
     ) < host_cs.index("PrepareInstall(new DirectoryInfo(rawDir), acl);")
@@ -284,7 +286,9 @@ def test_windows_desktop_long_path_guard_and_manifest() -> None:
         "{urn:schemas-microsoft-com:asm.v3}windowsSettings/"
         "{http://schemas.microsoft.com/SMI/2016/WindowsSettings}longPathAware"
     )
-    assert long_path_node is not None and (long_path_node.text or "").strip() == "true", (
+    assert (
+        long_path_node is not None and (long_path_node.text or "").strip() == "true"
+    ), (
         f"Expected <longPathAware>true</longPathAware> under asm.v3 application/windowsSettings: {manifest_xml}"
     )
     assert any(
