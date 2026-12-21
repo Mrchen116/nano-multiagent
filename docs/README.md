@@ -126,6 +126,9 @@
 | [`research/brainstorms/`](research/brainstorms/README.md) | 脑暴与阶段性方案材料 |
 | [`research/architecture-reviews/`](research/architecture-reviews/README.md) | 带 commit 和 working-tree 状态的架构审查快照 |
 | [`research/studies/`](research/studies/README.md) | 带来源记录与结论文章的主体研究包 |
+| [PA 主动性与内部协调评测基准调研](research/studies/pa-proactivity-and-coordination-benchmarks-2026-11-28/README.md) | HALO、ClawArena-Team、MS-Eval、Collaborative Intelligence 等开源评测核验与 PA 协调/主动防打扰评测设计 |
+| [MemPABench 交互偏好记忆基准拆解](research/studies/mempabench-interaction-preferences-2026-11-28/README.md) | 14 维交互偏好评测、四条核心实验发现（检索失灵、文件记忆跨场景串味与知行鸿沟）及 Nano 吸收取舍 |
+| [Linger 记忆架构、公关叙事与内部评测拆解](research/studies/linger-memory-and-evaluation-2026-11-27/README.md) | Linger 通稿宣传与源码对账、三层记忆保缓存设计及浓缩生命周期/多路消融评测参考 |
 | [PA Context 来源与微信获取边界](research/studies/personal-agent-context-sources-2026-11-26/README.md) | Linger、Muse、Instinct、Persona 的用户 Context 渠道对比与微信获取风控边界实证 |
 | [Intelligent UI 开源选型](research/studies/intelligent-ui-open-source-2026-10-19/README.md) | feat-617 通用交互回复的选型证据、边界与实施验收入口 |
 | [2026-09-13 Skills 精简审计](research/studies/skills-gpt6-audit-2026-09-13/README.md) | Skill 触发、渐进披露与约束保留的改写记录 |

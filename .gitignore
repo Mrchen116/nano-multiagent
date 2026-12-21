@@ -301,3 +301,6 @@ node_modules/
 .node-update-handoff.json
 .node-update.lock/
 .im.process-start
+
+# WorkBuddy 本地项目数据（memory / 自动化 / skills 缓存等），非源码
+.workbuddy/
