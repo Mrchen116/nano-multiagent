@@ -2637,51 +2637,60 @@ async fn local_node_caller(
 }
 
 /// Authenticate pure-local Desktop loopback operations (`local-node/inspect` and `workspace/*`)
-/// against the active workspace's locally persisted Desktop session with zero IM network round-trips.
-fn authenticate_local_session_caller(
+/// against the active workspace's locally persisted Desktop session with zero IM network round-trips,
+/// falling back to live `IM_ME` Bearer verification only when no stored Desktop session exists yet.
+async fn authenticate_local_session_caller(
     state: &HostSharedState,
     headers: &HeaderMap,
 ) -> Result<(String, String, u64, VerifiedAuthIdentity), Response> {
     verify_capability_guard(state, headers)?;
     require_seed_ready(state)?;
-    // Preserve global lock order (`host_config` -> `sessions`) across session commit, logout, and read-history.
-    let config = state.host_config.read().unwrap();
-    let storage_key = config.storage_key();
-    let im_origin = config.runtime_im_origin();
-    let epoch = config.context_epoch;
-    let sessions = state.sessions.read().unwrap();
-    let Some(entry) = sessions.by_origin.get(&storage_key) else {
+    let (storage_key, im_origin, epoch, local_result) = {
+        // Preserve global lock order (`host_config` -> `sessions`) across session commit, logout, and read-history.
+        let config = state.host_config.read().unwrap();
+        let storage_key = config.storage_key();
+        let im_origin = config.runtime_im_origin();
+        let epoch = config.context_epoch;
+        let sessions = state.sessions.read().unwrap();
+        let local_result = sessions.by_origin.get(&storage_key).map(|entry| {
+            let user_id = entry.user_id.trim();
+            let owner_id = if entry.owner_id.trim().is_empty() {
+                user_id
+            } else {
+                entry.owner_id.trim()
+            };
+            if user_id.is_empty() || owner_id.is_empty() {
+                return Err(json_error(StatusCode::UNAUTHORIZED, "Incomplete account identity"));
+            }
+            if let Some(status) = entry
+                .cached_user
+                .as_ref()
+                .and_then(|u| u.get("membership_status"))
+                .and_then(Value::as_str)
+            {
+                if status != "active" {
+                    return Err(json_error(StatusCode::FORBIDDEN, "Account membership is inactive"));
+                }
+            }
+            Ok(VerifiedAuthIdentity {
+                user_id: user_id.to_string(),
+                owner_id: owner_id.to_string(),
+                cached_at: Instant::now(),
+            })
+        });
+        (storage_key, im_origin, epoch, local_result)
+    };
+    if let Some(res) = local_result {
+        return Ok((storage_key, im_origin, epoch, res?));
+    }
+    if extract_bearer_token(headers).is_none() {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Desktop login required"));
-    };
-    let user_id = entry.user_id.trim();
-    let owner_id = if entry.owner_id.trim().is_empty() {
-        user_id
-    } else {
-        entry.owner_id.trim()
-    };
-    if user_id.is_empty() || owner_id.is_empty() {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Incomplete account identity"));
     }
-    if let Some(status) = entry
-        .cached_user
-        .as_ref()
-        .and_then(|u| u.get("membership_status"))
-        .and_then(Value::as_str)
-    {
-        if status != "active" {
-            return Err(json_error(StatusCode::FORBIDDEN, "Account membership is inactive"));
-        }
+    let (_, caller) = authenticate_at(state, headers, &im_origin, &storage_key).await?;
+    if state.host_config.read().unwrap().context_epoch != epoch {
+        return Err(json_error(StatusCode::CONFLICT, "当前团队已切换"));
     }
-    Ok((
-        storage_key,
-        im_origin,
-        epoch,
-        VerifiedAuthIdentity {
-            user_id: user_id.to_string(),
-            owner_id: owner_id.to_string(),
-            cached_at: Instant::now(),
-        },
-    ))
+    Ok((storage_key, im_origin, epoch, caller))
 }
 
 impl IntoResponse for LocalAdminResult {
@@ -2734,7 +2743,7 @@ async fn handle_local_inspect(
     Query(query): Query<desktop_http::LocalInspectQuery>,
 ) -> Result<Response, Response> {
     let (storage_key, runtime_origin, epoch, caller) =
-        authenticate_local_session_caller(&state, &headers)?;
+        authenticate_local_session_caller(&state, &headers).await?;
     let owner_id = caller.owner_id;
     let log_query = query.log_query;
     let result = local_admin_task(move || {
@@ -3382,7 +3391,7 @@ async fn handle_workspace_open(
     Json(body): Json<WorkspaceOpenBody>,
 ) -> Response {
     let (storage_key, im_origin, epoch, caller) =
-        match authenticate_local_session_caller(&state, &headers) {
+        match authenticate_local_session_caller(&state, &headers).await {
             Ok(v) => v,
             Err(err) => return err,
         };
@@ -3725,7 +3734,7 @@ async fn authorize_and_resolve_workspace_read(
     target_path: &str,
 ) -> Result<AuthorizedWorkspaceTarget, Response> {
     let (storage_key, im_origin, epoch, caller) =
-        authenticate_local_session_caller(state, headers)?;
+        authenticate_local_session_caller(state, headers).await?;
 
     let paths = state.paths.clone();
     let dev_root = state.dev_repo_root.clone();

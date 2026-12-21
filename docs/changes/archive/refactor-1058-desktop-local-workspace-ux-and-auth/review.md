@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：[motivation.md](motivation.md)、[design.md](design.md)、[design-review.md](design-review.md)、[specs/im/desktop-client.md](specs/im/desktop-client.md)
 - 实际 `executed_base` / `validated_at`：`a8b1ead5273c9b94e2145a3faffb164aeec393c6` / `b9311004f542a4f32bee34ac3e129058b3d00ce8`
-- 最终 `effective_base` / `effective_through` 与保留依据：`a8b1ead5273c9b94e2145a3faffb164aeec393c6` / `b9311004f542a4f32bee34ac3e129058b3d00ce8`（受审提交之后仅新增本审查记录并归档至 `docs/changes/archive/`，无任何生产或测试代码改动，独立审查证据完整沿用）
+- 最终 `effective_base` / `effective_through` 与保留依据：`a8b1ead5273c9b94e2145a3faffb164aeec393c6` / 当前分支 HEAD（受审提交 `b9311004f542a4f32bee34ac3e129058b3d00ce8` 之后仅在 `authenticate_local_session_caller` 补充“本地 `sessions.by_origin[storage_key]` 尚未写入但请求显式携带 `Authorization: Bearer` 时回退 `authenticate_at` 实时身份核验并复核 `context_epoch`”的窄兼容分支，本地会话存在时的零 IM 往返离线行为与未登录 `401` 语义不变，且已补跑全部 98 项常规单测、2 项 `--ignored` 端到端协议契约单测与 Windows 交叉检查通过）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -23,7 +23,7 @@
 - 重要目标和关键设计覆盖：`motivation.md` 全部目标与不变性场景及 `design.md` 关键决策（纯本地零 IM 网络往返工作区与本机节点探测鉴权、`offline_cached` 端到端闭环与重连标签保持、聊天 `file://` 与全部工具/工作详情零按钮零尾部图标直点体验、向后兼容保留 `apps/im-server` 路由及契约归并）均已完整实现并经独立审查核实。
 - 开放问题：无
 - 最终 delta 校对：`aligned`（`docs/specs/im/desktop-client.md` 已完成归并并通过 `./scripts/docs-check` 校验）。
-- 版本变化后保留 / 补验的判断与依据：受审提交 `b9311004f542a4f32bee34ac3e129058b3d00ce8` 之后仅完成审查记录与归档文档提交，无任何源码或测试修改，原独立验证结论完整沿用。
+- 版本变化后保留 / 补验的判断与依据：针对 CI `Desktop wire contracts` 发现的无宿主持久化会话纯 Bearer 调用场景，在 `authenticate_local_session_caller` 补充 `sessions.by_origin[storage_key]` 缺失且存在 Bearer 头时的 `authenticate_at` 回退与 `context_epoch` 复核，补跑 `cargo test --locked --lib`（98/98）、`cargo test --locked --lib -- --ignored`（2/2，含 `desktop_node_cli_pipe_and_web_boot_roundtrip`）与 Windows `x86_64-pc-windows-gnu` 检查全部通过，其余前端与契约代码未变，独立审查结论完整有效。
 - 关键旅程录屏 / 视觉核验：真实构建产物 AFTER 画面（零行内三按钮、零尾部文件夹图标，聊天 `file://` 链接与工具卡片路径直点打开右侧工作台）已交由用户视觉验收通过，随后已清理本地未跟踪 `src/IM/frontend/dist/` 构建产物。
 - 测试资源回收结果：Rust 临时编译目录 `/tmp/cargo-target-desk-ux`、`windows-schema.json`、前端临时 `dist/`/`node_modules` 及单测临时目录/回环端口均已完整回收，已合入的前序 PR #841 worktree 已清理；当前 worktree `.worktrees/refactor-1058-desktop-local-workspace-ux-and-auth` 按规范保留待 PR 合入后清理。
 - 交付范围与剩余事项：本变更单元全部范围已完成归档收口，无遗留事项。
