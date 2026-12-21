@@ -1812,6 +1812,86 @@ pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), Stri
     Ok(())
 }
 
+const BLOCKED_EXTERNAL_APP_SCHEMES: &[&str] = &[
+    "http",
+    "https",
+    "file",
+    "javascript",
+    "data",
+    "blob",
+    "vbscript",
+    "about",
+    "chrome",
+    "edge",
+    "tauri",
+    "asset",
+    "ms-msdt",
+    "search-ms",
+    "smb",
+    "ftp",
+];
+
+/// Open a user-confirmed external app protocol URL (e.g. `mailto:`, `tel:`, `slack:`) via the OS handler.
+/// Strictly blocks dangerous internal/script/file schemes and logs every invocation.
+pub fn open_external_scheme_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), String> {
+    let trimmed = raw_url.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|_| "Invalid external protocol URL".to_string())?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme.is_empty() || BLOCKED_EXTERNAL_APP_SCHEMES.contains(&scheme.as_str()) {
+        return Err(format!("Unsupported or blocked external protocol: {scheme}:"));
+    }
+    let clean = parsed.as_str().to_string();
+    append_private_jsonl(
+        &paths.open_actions_log_path(),
+        &json!({
+            "action": "external_scheme",
+            "scheme": &scheme,
+            "url": &clean,
+        }),
+    );
+    if std::env::var("CREWDEN_SUPPRESS_OS_OPEN").as_deref() == Ok("1") {
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg(&clean)
+            .status()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use windows::{
+            core::{w, HSTRING, PCWSTR},
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        let target = HSTRING::from(clean.as_str());
+        let instance = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &target,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (instance.0 as isize) <= 32 {
+            return Err(format!(
+                "Failed to open external protocol URL (code {})",
+                instance.0 as isize
+            ));
+        }
+        return Ok(());
+    }
+
+    #[allow(unreachable_code)]
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 fn start_windows_upgrade(installer: &Path, desktop: &Path) -> Result<std::process::Child, String> {
     use std::io::{BufRead, BufReader};

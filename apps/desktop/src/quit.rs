@@ -115,6 +115,7 @@ pub async fn finish(state: &HostSharedState, history: impl std::future::Future<O
         );
     }
     state.set_notification_session(None);
+    state.sidebar_browser.teardown_live_all();
     if let Some(tx) = state.solo_start_cancel.lock().unwrap().as_ref() {
         let _ = tx.send(true);
     }
@@ -122,7 +123,9 @@ pub async fn finish(state: &HostSharedState, history: impl std::future::Future<O
     let stop = {
         let paths = paths.clone();
         let dev = state.dev_repo_root.clone();
+        let terminals = state.sidebar_terminal.clone();
         tokio::task::spawn_blocking(move || {
+            terminals.teardown_all_sync();
             crate::local_node::stop_all_managed_local_nodes(&paths, dev.as_deref());
         })
     };

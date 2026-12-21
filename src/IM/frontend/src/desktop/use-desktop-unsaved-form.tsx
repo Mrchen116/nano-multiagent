@@ -1,7 +1,9 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
-import { openDesktopExternal, reportDesktopAttention } from "./desktop-api";
+import { reportDesktopAttention } from "./desktop-api";
 import { getDesktopBootContext, getDesktopImOrigin, isDesktopClient } from "./desktop-context";
+import { DesktopLinkContextMenu, type DesktopExternalLinkMenuState } from "./desktop-link-context-menu";
+import { openDesktopWebLink } from "./desktop-link-router";
 import { DesktopNetworkProxyHost } from "./desktop-network-proxy-dialog";
 import { protectedResourceUrl } from "../features/chat/components/message-image";
 import {
@@ -91,6 +93,8 @@ export function useDesktopAttentionReporter(): void {
 function useDesktopGlobalLinkNavigation() {
   const location = useLocation();
   const navigate = useNavigate();
+  const [linkMenu, setLinkMenu] = useState<DesktopExternalLinkMenuState | null>(null);
+  const closeLinkMenu = useCallback(() => setLinkMenu(null), []);
 
   useEffect(() => {
     if (!isDesktopClient()) return;
@@ -98,8 +102,6 @@ function useDesktopGlobalLinkNavigation() {
       if (
         event.defaultPrevented ||
         event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
         event.shiftKey ||
         event.altKey
       ) {
@@ -111,8 +113,10 @@ function useDesktopGlobalLinkNavigation() {
       if (!rawHref.trim()) return;
 
       const desktopImOrigin = getDesktopImOrigin();
+      const hasOpenModifier = event.metaKey || event.ctrlKey;
       const inAppRoute = resolveInAppImRoute(rawHref, window.location.href, desktopImOrigin);
       if (inAppRoute) {
+        if (hasOpenModifier) return;
         event.preventDefault();
         if (inAppRoute.hasMessageLocation) {
           navigate(inAppRoute.appPath, {
@@ -135,22 +139,55 @@ function useDesktopGlobalLinkNavigation() {
       );
       if (externalUrl) {
         event.preventDefault();
-        void openDesktopExternal(externalUrl).catch(() => {});
+        void openDesktopWebLink(externalUrl, { forceExternal: hasOpenModifier }).catch(() => {});
       }
     };
+
+    const onDocContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      // Keep native Copy menu when user has a non-empty text selection spanning the link.
+      const selection = window.getSelection?.();
+      if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
+      const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor || anchor.hasAttribute("download")) return;
+      const rawHref = anchor.getAttribute("href") ?? "";
+      if (!rawHref.trim()) return;
+
+      const desktopImOrigin = getDesktopImOrigin();
+      if (resolveInAppImRoute(rawHref, window.location.href, desktopImOrigin)) return;
+      if (protectedResourceUrl(rawHref)) return;
+
+      const externalUrl = resolveDesktopExternalFallbackUrl(
+        rawHref,
+        window.location.href,
+        desktopImOrigin,
+      );
+      if (!externalUrl || !/^https?:\/\//i.test(externalUrl)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLinkMenu({ url: externalUrl, x: event.clientX, y: event.clientY });
+    };
+
     document.addEventListener("click", onDocClick);
-    return () => document.removeEventListener("click", onDocClick);
+    document.addEventListener("contextmenu", onDocContextMenu);
+    return () => {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("contextmenu", onDocContextMenu);
+    };
   }, [location.pathname, location.search, navigate]);
+
+  return { linkMenu, closeLinkMenu };
 }
 
 /** Root router layout wrapper ensuring standalone routes outside `AppShell` report Desktop route & dirty form state. */
 export function DesktopRouteAttentionLayout() {
   useDesktopAttentionReporter();
-  useDesktopGlobalLinkNavigation();
+  const { linkMenu, closeLinkMenu } = useDesktopGlobalLinkNavigation();
   return (
     <>
       <DesktopNetworkProxyHost />
       <Outlet />
+      <DesktopLinkContextMenu menu={linkMenu} onClose={closeLinkMenu} />
     </>
   );
 }

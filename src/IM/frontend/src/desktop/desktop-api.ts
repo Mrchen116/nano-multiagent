@@ -14,6 +14,15 @@ import {
   type DesktopNetworkProxySnapshot,
   type DesktopNetworkProxyUpdateInput,
   type DesktopReply,
+  type DesktopSidebarAudioItem,
+  type DesktopSidebarBounds,
+  type DesktopSidebarBrowserActionKind,
+  type DesktopSidebarConversationTabs,
+  type DesktopSidebarLinkOpenMode,
+  type DesktopSidebarPersistedTab,
+  type DesktopSidebarPreferences,
+  type DesktopSidebarRecentEntry,
+  type DesktopSidebarSearchEngine,
   type DesktopSoloBridgeAgentSummary,
   type DesktopSoloBridgeAssets,
   type DesktopSoloBridgeModelService,
@@ -39,6 +48,13 @@ export type DesktopHostContextResponse = DesktopReply<'context'>;
 export type DesktopConnectResponse = DesktopReply<'localConnect'>;
 export type DesktopTrajectoryPrepareResponse = DesktopReply<'trajectoryPrepare'>;
 export type DesktopWorkPrepareResponse = DesktopReply<'workPrepare'>;
+export type DesktopSidebarBootstrapResponse = DesktopReply<'sidebarBootstrap'>;
+export type DesktopSidebarPreferencesResponse = DesktopReply<'sidebarUpdatePrefs'>;
+export type DesktopSidebarBrowserOpenResponse = DesktopReply<'sidebarBrowserOpen'>;
+export type DesktopSidebarBrowserActionResponse = DesktopReply<'sidebarBrowserAction'>;
+export type DesktopSidebarBrowserSnapshotResponse = DesktopReply<'sidebarBrowserSnapshot'>;
+export type DesktopSidebarTerminalCreateResponse = DesktopReply<'sidebarTerminalCreate'>;
+export type DesktopSidebarTerminalStatusResponse = DesktopReply<'sidebarTerminalStatus'>;
 export type {
   DesktopCloneSoloAgentInput,
   DesktopCloneSoloAgentResponse,
@@ -51,6 +67,15 @@ export type {
   DesktopNetworkProxyProtocol,
   DesktopNetworkProxySnapshot,
   DesktopNetworkProxyUpdateInput,
+  DesktopSidebarAudioItem,
+  DesktopSidebarBounds,
+  DesktopSidebarBrowserActionKind,
+  DesktopSidebarConversationTabs,
+  DesktopSidebarLinkOpenMode,
+  DesktopSidebarPersistedTab,
+  DesktopSidebarPreferences,
+  DesktopSidebarRecentEntry,
+  DesktopSidebarSearchEngine,
   DesktopSoloBridgeAgentSummary,
   DesktopSoloBridgeAssets,
   DesktopSoloBridgeModelService,
@@ -511,4 +536,125 @@ export function prepareDesktopLocalWork(agentId: string): Promise<DesktopWorkPre
 /** Build the same-origin loopback WebSocket path for a prepared Desktop local-direct Work stream. */
 export function desktopWorkSocketPath(params: { ticket: string; agent_id: string }): string {
   return desktopQueryPath("workSocket", params);
+}
+
+/** Read current Desktop sidebar preferences, persisted lazy-restore browser tabs, recent URLs, and active audio states. */
+export function getDesktopSidebarState(): Promise<DesktopSidebarBootstrapResponse> {
+  return hostFetchJson(desktopRequest("sidebarBootstrap"), { cache: "no-store" });
+}
+
+/** Persist Desktop sidebar link-open mode or default search engine across restarts. */
+export function updateDesktopSidebarPreferences(input: {
+  link_open_mode?: DesktopSidebarLinkOpenMode;
+  search_engine?: DesktopSidebarSearchEngine;
+}): Promise<DesktopSidebarPreferencesResponse> {
+  return hostFetchJson(desktopRequest("sidebarUpdatePrefs", input));
+}
+
+/** Mint a 20s one-time ticket for the Desktop sidebar events WebSocket. */
+export async function prepareDesktopSidebarEvents(): Promise<{ ticket: string }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarEventsPrepare", { context_epoch }));
+}
+
+/** Build the loopback WebSocket path for Desktop sidebar events. */
+export function desktopSidebarEventsSocketPath(ticket: string): string {
+  return desktopQueryPath("sidebarEventsSocket", { ticket });
+}
+
+/** Create or activate a native sidebar child browser WebView for a conversation tab. */
+export async function openDesktopSidebarBrowser(input: {
+  tab_id: string;
+  conversation_id: string;
+  url: string;
+  bounds: DesktopSidebarBounds;
+}): Promise<DesktopSidebarBrowserOpenResponse> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserOpen", { ...input, context_epoch }));
+}
+
+/** Dispatch a control action (navigate, back/forward, reload, find, mute, zoom, show/hide/close) to a sidebar browser tab. */
+export async function actOnDesktopSidebarBrowser(input: {
+  tab_id: string;
+  action: DesktopSidebarBrowserActionKind;
+  url?: string;
+  muted?: boolean;
+  zoom_percent?: number;
+  query?: string;
+}): Promise<DesktopSidebarBrowserActionResponse> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserAction", { ...input, context_epoch }));
+}
+
+/** Capture an in-memory PNG snapshot of a sidebar browser tab before hiding it behind a main UI overlay or resize drag. */
+export async function snapshotDesktopSidebarBrowser(
+  tab_id: string,
+  hide_after: boolean,
+): Promise<DesktopSidebarBrowserSnapshotResponse> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserSnapshot", { context_epoch, tab_id, hide_after }));
+}
+
+/** Build the same-origin loopback URL for reading a captured sidebar browser snapshot PNG. */
+export function desktopSidebarSnapshotPath(tab_id: string, seq: number): string {
+  return desktopQueryPath("sidebarBrowserSnapshotBytes", { tab_id, v: String(seq) });
+}
+
+/** Trigger reveal, cancel, or retry for a host-tracked sidebar browser download. */
+export async function actOnDesktopSidebarDownload(
+  download_id: string,
+  action: "reveal" | "cancel" | "retry",
+): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarBrowserDownloadAction", { context_epoch, download_id, action }));
+}
+
+/** Remove one entry from the current account's sidebar browser Recent list. */
+export async function deleteDesktopSidebarRecent(url: string): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarRecentDelete", { context_epoch, url }));
+}
+
+/** Tear down all live browser WebViews and local terminals associated with a closed or revoked conversation. */
+export async function closeDesktopSidebarConversation(
+  conversation_id: string,
+  reason: "revoked" | "closed",
+): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarConversationClose", { context_epoch, conversation_id, reason }));
+}
+
+/** Spawn a native local interactive PTY terminal in the Desktop host. */
+export async function createDesktopSidebarTerminal(input: {
+  tab_id: string;
+  conversation_id: string;
+  agent_id?: string;
+  cols: number;
+  rows: number;
+}): Promise<DesktopSidebarTerminalCreateResponse> {
+  const context_epoch = await systemActionEpoch();
+  return authedDesktopJson(desktopRequest("sidebarTerminalCreate", { ...input, context_epoch }));
+}
+
+/** Build the loopback WebSocket path for a Desktop local terminal PTY stream. */
+export function desktopSidebarTerminalSocketPath(params: { ticket: string; session_id: string }): string {
+  return desktopQueryPath("sidebarTerminalSocket", params);
+}
+
+/** Query whether a local terminal still has running child processes before closing its tab. */
+export async function getDesktopSidebarTerminalStatus(
+  session_id: string,
+): Promise<DesktopSidebarTerminalStatusResponse> {
+  const context_epoch = await systemActionEpoch();
+  const request = desktopRequest("sidebarTerminalStatus");
+  return hostFetchJson(
+    { ...request, path: desktopQueryPath("sidebarTerminalStatus", { session_id, context_epoch: String(context_epoch) }) },
+    { cache: "no-store" },
+  );
+}
+
+/** Gracefully terminate a Desktop local terminal PTY session and release its process group. */
+export async function closeDesktopSidebarTerminal(session_id: string): Promise<{ ok: true }> {
+  const context_epoch = await systemActionEpoch();
+  return hostFetchJson(desktopRequest("sidebarTerminalClose", { context_epoch, session_id }));
 }

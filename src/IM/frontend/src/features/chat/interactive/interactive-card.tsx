@@ -25,7 +25,7 @@ import { listMessages, readInteractionDraft } from '../chat-api';
 import type { Message } from '../chat-types';
 import type { InteractionReplyInput } from './types';
 import { useTranslation } from '../../../i18n';
-import { openDesktopExternal } from '../../../desktop/desktop-api';
+import { openDesktopWebLink } from '../../../desktop/desktop-link-router';
 import { getDesktopImOrigin, isDesktopClient } from '../../../desktop/desktop-context';
 import { resolveInAppImRoute } from '../../navigation/in-app-im-link';
 import { TaskGraphLink } from '../../tasks/task-graph-link';
@@ -242,7 +242,9 @@ export function InteractiveCard({message, readOnly, isGroup, submittedMessageId,
           const externalHref = isSafeRelative && desktopImOrigin
             ? `${desktopImOrigin}${url.pathname}${url.search}${url.hash}`
             : url.href;
-          void openDesktopExternal(externalHref).catch(() => { if (viewActive.current) setError('action'); });
+          const domEvent = typeof window !== 'undefined' ? (window.event as MouseEvent | undefined) : undefined;
+          const forceExternal = Boolean(domEvent?.metaKey || domEvent?.ctrlKey);
+          void openDesktopWebLink(externalHref, { forceExternal }).catch(() => { if (viewActive.current) setError('action'); });
         } else {
           window.open(url.href, '_blank', 'noopener,noreferrer');
         }

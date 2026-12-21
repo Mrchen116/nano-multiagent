@@ -1,0 +1,333 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as desktopApi from "../../../desktop/desktop-api";
+import {
+  resetDesktopLinkRouterForTests,
+  setCachedDesktopSidebarPreferences,
+} from "../../../desktop/desktop-link-router";
+import type { ArtifactTab } from "./artifact-types";
+import { hasIntersectingOverlay } from "./overlay-occlusion";
+import { SidebarBrowserView, type SidebarBrowserViewProps } from "./sidebar-browser-view";
+
+function enableDesktopBoot(): void {
+  window.__CREWDEN_DESKTOP__ = {
+    appVersion: "0.1.0",
+    platform: "darwin-arm64",
+    imOrigin: "https://im.example.test",
+    storageKey: "https://im.example.test",
+    contextEpoch: 1,
+    workspaceMode: "remote",
+  };
+}
+
+function makeBrowserTab(overrides: Partial<Extract<ArtifactTab["source"], { kind: "browser" }>> = {}): ArtifactTab {
+  const source: Extract<ArtifactTab["source"], { kind: "browser" }> = {
+    kind: "browser",
+    tabId: "web-1",
+    url: null,
+    runtimeState: "empty",
+    canGoBack: false,
+    canGoForward: false,
+    zoomPercent: 100,
+    ...overrides,
+  };
+  return {
+    key: `browser:${source.tabId}`,
+    title: source.title ?? (source.url ? new URL(source.url).host : "浏览器"),
+    source,
+    artifactKind: "browser",
+    openedAt: Date.now(),
+  };
+}
+
+function renderBrowserView(overrides: Partial<SidebarBrowserViewProps> = {}) {
+  const onUpdateTab = vi.fn();
+  const onEvictedTabs = vi.fn();
+  const onDeleteRecent = vi.fn();
+  const onDismissNotice = vi.fn();
+  const onDismissDownload = vi.fn();
+  const onToggleMute = vi.fn();
+
+  const props: SidebarBrowserViewProps = {
+    tab: makeBrowserTab(),
+    conversationId: "conv-1",
+    eventsClient: null,
+    recentUrls: [],
+    notice: null,
+    download: null,
+    findState: { active: 0, total: 0 },
+    resizeDragging: false,
+    focusAddressNonce: 0,
+    toggleFindNonce: 0,
+    reloadNonce: 0,
+    onUpdateTab,
+    onEvictedTabs,
+    onDeleteRecent,
+    onDismissNotice,
+    onDismissDownload,
+    onToggleMute,
+    ...overrides,
+  };
+
+  const utils = render(<SidebarBrowserView {...props} />);
+  return { ...utils, props, onUpdateTab, onEvictedTabs, onDeleteRecent, onDismissNotice, onDismissDownload, onToggleMute };
+}
+
+describe("feat-1031 M2: SidebarBrowserView & Overlay Occlusion", () => {
+  beforeEach(() => {
+    enableDesktopBoot();
+    resetDesktopLinkRouterForTests();
+    setCachedDesktopSidebarPreferences({ link_open_mode: "sidebar", search_engine: "google" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete window.__CREWDEN_DESKTOP__;
+    vi.restoreAllMocks();
+  });
+
+  it("renders blank view with Recent URLs, normalizes domains/localhost/search, and rejects dangerous schemes", async () => {
+    const openSpy = vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+
+    const { onDeleteRecent } = renderBrowserView({
+      recentUrls: [
+        {
+          url: "https://v2.tauri.app/develop/",
+          title: "Tauri v2 Docs",
+          host: "v2.tauri.app",
+          favicon_url: null,
+          last_visited_at: Math.floor(Date.now() / 1000) - 120,
+        },
+      ],
+    });
+
+    expect(screen.getByTestId("sidebar-browser-blank")).toBeTruthy();
+    expect(screen.getByText("Tauri v2 Docs")).toBeTruthy();
+
+    // Remove a recent entry.
+    fireEvent.click(screen.getByLabelText(/移除 Tauri v2 Docs|Remove Tauri v2 Docs/i));
+    expect(onDeleteRecent).toHaveBeenCalledWith("https://v2.tauri.app/develop/");
+
+    // Dangerous scheme rejected inline without invoking backend open.
+    const input = screen.getByTestId("sidebar-browser-address-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "file:///etc/hosts" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("sidebar-browser-error-banner")).toBeTruthy();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // IME composition Enter does not prematurely submit.
+    fireEvent.change(input, { target: { value: "react hooks" } });
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Normal Enter submits search engine query.
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(openSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tab_id: "web-1",
+          url: "https://www.google.com/search?q=react%20hooks",
+        }),
+      ),
+    );
+  });
+
+  it("shows compact domain pill on live page, expands on click, and drives in-page Cmd+F search", async () => {
+    vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    const actSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+
+    const liveTab = makeBrowserTab({
+      url: "https://v2.tauri.app/develop/guides/",
+      runtimeState: "live",
+      canGoBack: true,
+      canGoForward: false,
+    });
+
+    const { rerender, props } = renderBrowserView({
+      tab: liveTab,
+      findState: { active: 2, total: 5 },
+    });
+
+    // Blurred state shows compact domain pill.
+    const pill = screen.getByTestId("sidebar-browser-domain-pill");
+    expect(pill.textContent).toContain("v2.tauri.app");
+
+    // Clicking domain pill enters edit mode with full URL; Esc restores compact pill.
+    fireEvent.click(pill);
+    const input = screen.getByTestId("sidebar-browser-address-input") as HTMLInputElement;
+    expect(input.value).toBe("https://v2.tauri.app/develop/guides/");
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.getByTestId("sidebar-browser-domain-pill")).toBeTruthy();
+
+    // Toggle find bar via shortcut nonce, type query, navigate next/prev, close on Esc.
+    rerender(<SidebarBrowserView {...props} toggleFindNonce={1} />);
+    const findInput = screen.getByTestId("sidebar-browser-find-input");
+    fireEvent.change(findInput, { target: { value: "tauri" } });
+    expect(actSpy).toHaveBeenCalledWith({ tab_id: "web-1", action: "find_start", query: "tauri" });
+    expect(screen.getByTestId("sidebar-browser-find-count").textContent).toBe("2 / 5");
+
+    fireEvent.keyDown(findInput, { key: "Enter" });
+    expect(actSpy).toHaveBeenCalledWith({ tab_id: "web-1", action: "find_next" });
+
+    fireEvent.keyDown(findInput, { key: "Enter", shiftKey: true });
+    expect(actSpy).toHaveBeenCalledWith({ tab_id: "web-1", action: "find_prev" });
+
+    fireEvent.keyDown(findInput, { key: "Escape" });
+    expect(actSpy).toHaveBeenCalledWith({ tab_id: "web-1", action: "find_stop" });
+  });
+
+  it("renders permission, external scheme, download reveal/cancel, crash, lazy restore, and localhost error states", async () => {
+    const dlActionSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarDownload").mockResolvedValue({ ok: true });
+    const extSpy = vi.spyOn(desktopApi, "openDesktopExternal").mockResolvedValue();
+
+    // 1. Lazy restore card does NOT auto-open on mount.
+    const openSpy = vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    const { rerender, props } = renderBrowserView({
+      tab: makeBrowserTab({ url: "https://example.com/docs", runtimeState: "lazy_restore", title: "Docs" }),
+    });
+    expect(screen.getByTestId("sidebar-browser-lazy-restore")).toBeTruthy();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Clicking Restore wakes the page.
+    fireEvent.click(screen.getByRole("button", { name: /恢复页面|Restore page/i }));
+    await waitFor(() => expect(openSpy).toHaveBeenCalledWith(expect.objectContaining({ url: "https://example.com/docs" })));
+
+    // 2. Crash recovery card.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={makeBrowserTab({ url: "https://heavy.example.com", runtimeState: "crashed" })}
+      />,
+    );
+    expect(screen.getByTestId("sidebar-browser-crashed")).toBeTruthy();
+
+    // 3. Loopback unreachable error shows multiplayer localhost sharing hint.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={makeBrowserTab({
+          url: "http://localhost:5173",
+          runtimeState: "error",
+          errorMessage: "Connection refused",
+          isLoopbackError: true,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("sidebar-browser-loopback-hint")).toBeTruthy();
+
+    // 4. External scheme banner & completed download reveal action.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={makeBrowserTab({ url: "https://example.com", runtimeState: "live" })}
+        notice={{ id: "n1", kind: "external_scheme", scheme: "mailto", url: "mailto:hi@example.com", message: "打开外部应用" }}
+        download={{
+          downloadId: "dl-1",
+          fileName: "report.pdf",
+          status: "completed",
+          receivedBytes: 2048,
+          totalBytes: 2048,
+        }}
+      />,
+    );
+    const actSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+    fireEvent.click(screen.getByRole("button", { name: /允许打开|Allow/i }));
+    expect(actSpy).toHaveBeenCalledWith({
+      tab_id: "web-1",
+      action: "open_external_scheme",
+      url: "mailto:hi@example.com",
+    });
+    expect(extSpy).not.toHaveBeenCalledWith("mailto:hi@example.com");
+
+    fireEvent.click(screen.getByRole("button", { name: /Finder|Explorer/i }));
+    expect(dlActionSpy).toHaveBeenCalledWith("dl-1", "reveal");
+  });
+
+  it("keeps blocked-internal-port banner visible and preserves blank tab state on 403 rejection", async () => {
+    vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockRejectedValue(
+      new desktopApi.DesktopApiError(403, "protected port", "blocked_internal_port"),
+    );
+    const blankTab = makeBrowserTab({ url: null, runtimeState: "empty" });
+    const onUpdateTab = vi.fn();
+    renderBrowserView({ tab: blankTab, onUpdateTab });
+    const input = screen.getByTestId("sidebar-browser-address-input");
+    fireEvent.change(input, { target: { value: "http://127.0.0.1:58229/chat" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("sidebar-browser-error-banner")).toBeTruthy());
+    expect(onUpdateTab).not.toHaveBeenCalled();
+  });
+
+  it("does not re-invoke openDesktopSidebarBrowser when props like findState or download re-render a live tab", async () => {
+    const openSpy = vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+    const liveTab = makeBrowserTab({ url: "https://example.com/live", runtimeState: "live" });
+    const { rerender, props } = renderBrowserView({ tab: liveTab, findState: { active: 0, total: 0 } });
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+
+    // Re-rendering with fresh callback closures + new download/findState MUST NOT re-open or re-download.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={liveTab}
+        findState={{ active: 1, total: 4 }}
+        download={{ downloadId: "dl-2", fileName: "a.txt", status: "downloading", receivedBytes: 10, totalBytes: 100 }}
+        onUpdateTab={vi.fn()}
+        onEvictedTabs={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId("sidebar-browser-download-banner")).toBeTruthy());
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("detects intersecting DOM portal overlays and triggers snapshot-before-hide occlusion", async () => {
+    vi.spyOn(desktopApi, "openDesktopSidebarBrowser").mockResolvedValue({ ok: true, evicted_tab_ids: [] });
+    const snapSpy = vi
+      .spyOn(desktopApi, "snapshotDesktopSidebarBrowser")
+      .mockResolvedValue({ ok: true, snapshot_seq: 42, timed_out: false });
+    const actSpy = vi.spyOn(desktopApi, "actOnDesktopSidebarBrowser").mockResolvedValue({ ok: true });
+
+    const { rerender, props } = renderBrowserView({
+      tab: makeBrowserTab({ url: "https://example.com", runtimeState: "live" }),
+      resizeDragging: false,
+    });
+
+    // Resize drag forces occlusion snapshot immediately.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={makeBrowserTab({ url: "https://example.com", runtimeState: "live" })}
+        resizeDragging={true}
+      />,
+    );
+
+    await waitFor(() => expect(snapSpy).toHaveBeenCalledWith("web-1", true));
+    await waitFor(() => {
+      const img = screen.getByTestId("sidebar-browser-snapshot-img") as HTMLImageElement;
+      expect(img.getAttribute("src")).toContain("tab_id=web-1");
+      expect(img.getAttribute("src")).toContain("v=42");
+    });
+
+    // Ending resize drag restores live native view via show.
+    rerender(
+      <SidebarBrowserView
+        {...props}
+        tab={makeBrowserTab({ url: "https://example.com", runtimeState: "live" })}
+        resizeDragging={false}
+      />,
+    );
+    await waitFor(() => expect(actSpy).toHaveBeenCalledWith({ tab_id: "web-1", action: "show" }));
+
+    // Direct portal geometry intersection check covers non-Radix createPortal overlays too.
+    const vp = document.createElement("div");
+    vp.getBoundingClientRect = () => new DOMRect(800, 80, 460, 700);
+    document.body.appendChild(vp);
+    const portalModal = document.createElement("div");
+    portalModal.className = "desktop-link-ctx-menu";
+    portalModal.getBoundingClientRect = () => new DOMRect(820, 120, 200, 120);
+    document.body.appendChild(portalModal);
+    expect(hasIntersectingOverlay(vp)).toBe(true);
+    portalModal.remove();
+    expect(hasIntersectingOverlay(vp)).toBe(false);
+    vp.remove();
+  });
+});

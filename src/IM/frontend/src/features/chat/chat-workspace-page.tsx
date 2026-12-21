@@ -24,13 +24,15 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
+import { actOnDesktopSidebarBrowser, closeDesktopSidebarTerminal } from "../../desktop/desktop-api";
 import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifacts/artifact-context";
+import type { ArtifactTab, SidebarWorkCandidate } from "./artifacts/artifact-types";
 import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
-import { ArtifactPanel } from "./artifacts/artifact-panel";
+import { DesktopSidebarHostPanel } from "./artifacts/desktop-sidebar-host-panel";
 
 import { InAppToast } from "./components/in-app-toast";
 
@@ -1293,6 +1295,43 @@ export function ChatWorkspacePage() {
       localAgentIds,
     });
   }, [displayConversation?.id, displayedTimeline, localAgentIds]);
+
+  const conversationWorkCandidates = useMemo<SidebarWorkCandidate[]>(() => {
+    if (!displayConversation) return [];
+    const contactById = new Map((contactsQuery.data ?? []).map(c => [c.agent_id ?? c.user_id, c]));
+    const out: SidebarWorkCandidate[] = [];
+    const seen = new Set<string>();
+    for (const p of displayConversation.participants ?? []) {
+      if (p.type !== "agent" || p.is_deleted) continue;
+      const agentId = p.id;
+      if (!agentId || seen.has(agentId)) continue;
+      seen.add(agentId);
+      const contact = contactById.get(agentId);
+      const canManage = Boolean(
+        contact &&
+          ((contact.owner_user_id && contact.owner_user_id === selfUserId) ||
+            viewer?.team_role === "owner" ||
+            viewer?.team_role === "admin"),
+      );
+      out.push({
+        agentId,
+        agentName: p.display_name || contact?.display_name || agentId,
+        canManage,
+      });
+    }
+    return out;
+  }, [displayConversation, contactsQuery.data, selfUserId, viewer?.team_role]);
+
+  const defaultTerminalAgentId = useMemo<string | null>(() => {
+    if (!displayConversation || !isDesktopClient()) return null;
+    if (classifyConversationKind(displayConversation) !== "direct-agent") return null;
+    const agentParticipants = (displayConversation.participants ?? []).filter(
+      p => p.type === "agent" && !p.is_deleted,
+    );
+    if (agentParticipants.length !== 1) return null;
+    const targetId = agentParticipants[0]!.id;
+    return desktopLocalAgents.has(targetId) ? targetId : null;
+  }, [displayConversation, desktopLocalAgents]);
   const handleArtifactPanelOpen = useCallback(() => {
     if (!isMobile && desktopTasksOpen) {
       updateDesktopTasksOpen(false);
@@ -2343,6 +2382,29 @@ export function ChatWorkspacePage() {
   const savedOnlyChats = historyDirectory?.conversations.filter(c => desktopHistory?.visible(c.conversation_id)
     && (conversationsQuery.data !== undefined || listCacheCheckedFor === selfUserId)
     && !localConversations.some(row => row.id === c.conversation_id));
+
+  const handleSidebarTabClosed = useCallback((tab: ArtifactTab) => {
+    if (!isDesktopClient()) return;
+    if (tab.source.kind === "browser") {
+      void actOnDesktopSidebarBrowser({ tab_id: tab.source.tabId, action: "close" }).catch(() => {});
+    } else if (tab.source.kind === "terminal") {
+      const tabId = tab.source.tabId;
+      const fallbackSessionId = tab.source.sessionId;
+      void import("./artifacts/sidebar-terminal-runtime")
+        .then(runtime => {
+          const sid = runtime.disposePooledTerminal(tabId) ?? fallbackSessionId;
+          if (sid) {
+            void closeDesktopSidebarTerminal(sid).catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (fallbackSessionId) {
+            void closeDesktopSidebarTerminal(fallbackSessionId).catch(() => {});
+          }
+        });
+    }
+  }, []);
+
   if (shouldAutoRouteSoloOnboarding) {
     return <Navigate to="/onboarding" replace />;
   }
@@ -2368,7 +2430,10 @@ export function ChatWorkspacePage() {
       conversationId={displayConversation?.id ?? null}
       conversationSupportsAnnotations={Boolean(displayConversation && !displayConversation.external_source)}
       inventory={conversationArtifacts}
+      workCandidates={conversationWorkCandidates}
+      defaultTerminalAgentId={defaultTerminalAgentId}
       onPanelOpen={handleArtifactPanelOpen}
+      onTabClosed={handleSidebarTabClosed}
     >
     <ChatWorkspaceShell
       chatRootRef={chatRootRef}
@@ -2702,7 +2767,7 @@ export function ChatWorkspacePage() {
       )}
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
       {!showFirstUseWelcome && showDetail && displayConversation && (
-        <ArtifactPanel
+        <DesktopSidebarHostPanel
           asDrawer={artifactAsDrawer}
           isMobile={isMobile}
           availableRowWidth={availableArtifactRowWidth}

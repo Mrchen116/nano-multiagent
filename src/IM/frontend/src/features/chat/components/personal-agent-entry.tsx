@@ -1,7 +1,8 @@
 import { localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { useState } from "react";
 import { useMentionDirectory } from "./mention-directory";
-import { Pin } from 'lucide-react';
+import { Pin, Volume2, VolumeX } from 'lucide-react';
+import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { useTranslation } from '../../../i18n';
 import type { Conversation } from '../chat-types';
 import { AssistantIllustration, Avatar, agentAvatarId, type AvatarStatus } from './avatar';
@@ -41,6 +42,8 @@ export function PersonalAgentEntry({
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const directory = useMentionDirectory();
+  const artifactWorkspace = useOptionalArtifactWorkspace();
+  const sidebarAudio = !active && !pending && conversation ? artifactWorkspace?.conversationAudioMap.get(conversation.id) : undefined;
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const title = (!pending ? conversation?.title : undefined) || name || t('pa.create');
   const preview = !pending && conversation ? conversationPreview(conversation, t, directory) : '';
@@ -75,6 +78,23 @@ export function PersonalAgentEntry({
           <span className="chat-sidebar-row-title">{title}</span>
           {disabled && !pending && <span className="im-agent-lifecycle-badge">{zh ? "已停用" : "Disabled"}</span>}
           <Pin className="pa-entry-pin" aria-hidden="true" />
+          {sidebarAudio && (sidebarAudio.playingCount > 0 || sidebarAudio.mutedCount > 0) && (
+            <span
+              className={`chat-sidebar-audio-badge${sidebarAudio.playingCount > 0 ? " is-playing" : " is-muted"}`}
+              data-testid={conversation ? `conv-audio-${conversation.id}` : "pa-conv-audio"}
+              title={
+                sidebarAudio.playingCount > 0
+                  ? zh
+                    ? "该会话侧边栏网页正在播放声音"
+                    : "Sidebar page playing audio in this chat"
+                  : zh
+                    ? "该会话侧边栏网页已静音"
+                    : "Sidebar page muted in this chat"
+              }
+            >
+              {sidebarAudio.playingCount > 0 ? <Volume2 size={12} /> : <VolumeX size={12} />}
+            </span>
+          )}
           {!pending && <ConversationMutedIcon muted={conversation?.is_muted} />}
           {time && <span className="chat-sidebar-row-time">{time}</span>}
         </span>

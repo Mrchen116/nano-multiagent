@@ -1,7 +1,7 @@
 import { buildHtmlPreviewCsp, htmlPreviewBridgeScript } from "@nano/product-contracts/window-bridge";
 import { Check, Copy, X } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { openDesktopExternal } from "../../../desktop/desktop-api";
+import { openDesktopWebLink } from "../../../desktop/desktop-link-router";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import {
   HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS,
@@ -118,7 +118,9 @@ export function HtmlPreviewFrame({
       if (now - lastAttemptAtRef.current < HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS) return;
       lastAttemptAtRef.current = now;
       setCopiedLink(false);
-      void openDesktopExternal(link.href).catch(() => setFailedExternalLink(link));
+      void openDesktopWebLink(link.href, { forceExternal: event.metaKey || event.ctrlKey }).catch(() =>
+        setFailedExternalLink(link),
+      );
     },
     [],
   );

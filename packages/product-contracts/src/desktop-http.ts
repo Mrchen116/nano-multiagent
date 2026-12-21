@@ -243,6 +243,103 @@ const savedAttachment = z.object({
   can_open: z.boolean(), remembered: z.boolean().optional(),
 });
 
+export const desktopSidebarLinkOpenMode = z.enum(['sidebar', 'external']);
+export const desktopSidebarSearchEngine = z.enum(['google', 'bing', 'duckduckgo', 'baidu']);
+export const desktopSidebarPreferences = z.object({
+  link_open_mode: desktopSidebarLinkOpenMode,
+  search_engine: desktopSidebarSearchEngine,
+});
+export const desktopSidebarPersistedTab = z.object({
+  tab_id: z.string().min(1),
+  url: z.string().min(1),
+  title: z.string(),
+  favicon_url: z.string().nullable(),
+  updated_at: z.number().int(),
+});
+export const desktopSidebarConversationTabs = z.object({
+  conversation_id: z.string().min(1),
+  tabs: z.array(desktopSidebarPersistedTab),
+});
+export const desktopSidebarRecentEntry = z.object({
+  url: z.string().min(1),
+  title: z.string(),
+  host: z.string(),
+  favicon_url: z.string().nullable(),
+  last_visited_at: z.number().int(),
+});
+export const desktopSidebarAudioItem = z.object({
+  tab_id: z.string().min(1),
+  conversation_id: z.string().min(1),
+  is_playing: z.boolean(),
+  is_muted: z.boolean(),
+});
+const sidebarBootstrap = z.object({
+  context_epoch: z.number().int(),
+  preferences: desktopSidebarPreferences,
+  conversations: z.array(desktopSidebarConversationTabs),
+  recent_urls: z.array(desktopSidebarRecentEntry),
+  active_audio: z.array(desktopSidebarAudioItem),
+});
+const sidebarPreferencesReply = z.object({
+  ok: z.literal(true),
+  preferences: desktopSidebarPreferences,
+});
+const sidebarTicketReply = z.object({
+  ticket: z.string().min(1),
+});
+const sidebarBrowserOpenReply = z.object({
+  ok: z.literal(true),
+  evicted_tab_ids: z.array(z.string()),
+});
+const sidebarBrowserActionReply = z.object({
+  ok: z.literal(true),
+  zoom_percent: z.number().int().optional(),
+  muted: z.boolean().optional(),
+});
+const sidebarBrowserSnapshotReply = z.object({
+  ok: z.literal(true),
+  snapshot_seq: z.number().int(),
+  timed_out: z.boolean(),
+});
+const sidebarTerminalCreateReply = z.object({
+  session_id: z.string().min(1),
+  ticket: z.string().min(1),
+  cwd: z.string(),
+  cwd_label: z.string(),
+  shell_name: z.string(),
+});
+const sidebarTerminalStatusReply = z.object({
+  running: z.boolean(),
+  exit_code: z.number().int().nullable(),
+  has_active_child: z.boolean(),
+  active_process_name: z.string().nullable(),
+});
+
+export type DesktopSidebarLinkOpenMode = z.output<typeof desktopSidebarLinkOpenMode>;
+export type DesktopSidebarSearchEngine = z.output<typeof desktopSidebarSearchEngine>;
+export type DesktopSidebarPreferences = z.output<typeof desktopSidebarPreferences>;
+export type DesktopSidebarPersistedTab = z.output<typeof desktopSidebarPersistedTab>;
+export type DesktopSidebarConversationTabs = z.output<typeof desktopSidebarConversationTabs>;
+export type DesktopSidebarRecentEntry = z.output<typeof desktopSidebarRecentEntry>;
+export type DesktopSidebarAudioItem = z.output<typeof desktopSidebarAudioItem>;
+export type DesktopSidebarBounds = { x: number; y: number; width: number; height: number };
+export type DesktopSidebarBrowserActionKind =
+  | 'navigate'
+  | 'back'
+  | 'forward'
+  | 'reload'
+  | 'stop'
+  | 'show'
+  | 'hide'
+  | 'close'
+  | 'set_muted'
+  | 'set_zoom'
+  | 'find_start'
+  | 'find_next'
+  | 'find_prev'
+  | 'find_stop'
+  | 'open_external_scheme';
+
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
   bootstrap: route('GET', '/desktop/bootstrap', 'none'),
@@ -325,6 +422,21 @@ export const desktopHttp = {
   trajectorySocket: route('GET', '/desktop/ws/trajectory', 'none'),
   workPrepare: jsonRoute('POST', '/desktop/v1/work/prepare', 'json', localWorkPrepare),
   workSocket: route('GET', '/desktop/ws/work', 'none'),
+  sidebarBootstrap: jsonRoute('GET', '/desktop/v1/sidebar/state', 'none', sidebarBootstrap),
+  sidebarUpdatePrefs: jsonRoute('PUT', '/desktop/v1/sidebar/preferences', 'json', sidebarPreferencesReply),
+  sidebarEventsPrepare: jsonRoute('POST', '/desktop/v1/sidebar/events/prepare', 'json', sidebarTicketReply),
+  sidebarEventsSocket: route('GET', '/desktop/ws/sidebar-events', 'none'),
+  sidebarBrowserOpen: jsonRoute('POST', '/desktop/v1/sidebar/browser/open', 'json', sidebarBrowserOpenReply),
+  sidebarBrowserAction: jsonRoute('POST', '/desktop/v1/sidebar/browser/action', 'json', sidebarBrowserActionReply),
+  sidebarBrowserSnapshot: jsonRoute('POST', '/desktop/v1/sidebar/browser/snapshot', 'json', sidebarBrowserSnapshotReply),
+  sidebarBrowserSnapshotBytes: rawRoute('GET', '/desktop/v1/sidebar/browser/snapshot', 'none'),
+  sidebarBrowserDownloadAction: jsonRoute('POST', '/desktop/v1/sidebar/browser/download/action', 'json', ok),
+  sidebarRecentDelete: jsonRoute('POST', '/desktop/v1/sidebar/recent/delete', 'json', ok),
+  sidebarConversationClose: jsonRoute('POST', '/desktop/v1/sidebar/conversation/close', 'json', ok),
+  sidebarTerminalCreate: jsonRoute('POST', '/desktop/v1/sidebar/terminal/create', 'json', sidebarTerminalCreateReply),
+  sidebarTerminalSocket: route('GET', '/desktop/ws/terminal', 'none'),
+  sidebarTerminalStatus: jsonRoute('GET', '/desktop/v1/sidebar/terminal/status', 'none', sidebarTerminalStatusReply),
+  sidebarTerminalClose: jsonRoute('POST', '/desktop/v1/sidebar/terminal/close', 'json', ok),
   authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
   authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
   authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
@@ -343,6 +455,10 @@ export const desktopQueries = {
   workspaceHtmlPreview: {required:['preview_token'], optional:['bridge_nonce','bridge_parent_origin']},
   trajectorySocket: {required:['ticket','agent_id','session_id'], optional:[]},
   workSocket: {required:['ticket','agent_id'], optional:[]},
+  sidebarEventsSocket: {required:['ticket'], optional:[]},
+  sidebarBrowserSnapshotBytes: {required:['tab_id','v'], optional:[]},
+  sidebarTerminalSocket: {required:['ticket','session_id'], optional:[]},
+  sidebarTerminalStatus: {required:['session_id','context_epoch'], optional:[]},
 } as const satisfies Partial<Record<keyof typeof desktopHttp, HttpQueryFields>>;
 
 type QueryOperation = keyof typeof desktopQueries;
@@ -435,6 +551,16 @@ interface Bodies {
   workspaceFileRead: {agent_id: string; path: string; max_bytes?: number};
   trajectoryPrepare: {agent_id: string; session_id: string};
   workPrepare: {agent_id: string};
+  sidebarUpdatePrefs: {link_open_mode?: DesktopSidebarLinkOpenMode; search_engine?: DesktopSidebarSearchEngine};
+  sidebarEventsPrepare: {context_epoch: number};
+  sidebarBrowserOpen: {context_epoch: number; tab_id: string; conversation_id: string; url: string; bounds: DesktopSidebarBounds};
+  sidebarBrowserAction: {context_epoch: number; tab_id: string; action: DesktopSidebarBrowserActionKind; url?: string; muted?: boolean; zoom_percent?: number; query?: string};
+  sidebarBrowserSnapshot: {context_epoch: number; tab_id: string; hide_after: boolean};
+  sidebarBrowserDownloadAction: {context_epoch: number; download_id: string; action: 'reveal' | 'cancel' | 'retry'};
+  sidebarRecentDelete: {context_epoch: number; url: string};
+  sidebarConversationClose: {context_epoch: number; conversation_id: string; reason: 'revoked' | 'closed'};
+  sidebarTerminalCreate: {context_epoch: number; tab_id: string; conversation_id: string; agent_id?: string; cols: number; rows: number};
+  sidebarTerminalClose: {context_epoch: number; session_id: string};
   authLogin: LoginInput;
   authRegister: RegisterInput;
   authSetup: SetupInput;

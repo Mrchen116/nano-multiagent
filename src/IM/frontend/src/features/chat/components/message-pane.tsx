@@ -2010,11 +2010,43 @@ export function MessagePane({
             className="chat-pane-config chat-pane-config-icon chat-pane-artifacts-toggle"
             onClick={() => artifactWorkspace.togglePanel()}
             aria-pressed={artifactWorkspace.isOpen}
-            aria-label={zh ? (artifactWorkspace.isOpen ? "关闭文件工作台" : "打开文件工作台") : artifactWorkspace.isOpen ? "Close files panel" : "Open files panel"}
-            title={zh ? (artifactWorkspace.isOpen ? "关闭文件工作台" : "本会话文件与产物") : artifactWorkspace.isOpen ? "Close files panel" : "Conversation files & artifacts"}
+            aria-label={
+              isDesktopClient()
+                ? zh
+                  ? artifactWorkspace.isOpen
+                    ? "收起右侧工作台"
+                    : "展开右侧工作台"
+                  : artifactWorkspace.isOpen
+                    ? "Close right workspace"
+                    : "Open right workspace"
+                : zh
+                  ? artifactWorkspace.isOpen
+                    ? "关闭文件工作台"
+                    : "打开文件工作台"
+                  : artifactWorkspace.isOpen
+                    ? "Close files panel"
+                    : "Open files panel"
+            }
+            title={
+              isDesktopClient()
+                ? zh
+                  ? `${artifactWorkspace.isOpen ? "收起右侧工作台" : "展开右侧工作台"} (${/mac/i.test(navigator.platform || navigator.userAgent) ? "⌘\\" : "Ctrl+\\"})`
+                  : `${artifactWorkspace.isOpen ? "Close right workspace" : "Open right workspace"} (${/mac/i.test(navigator.platform || navigator.userAgent) ? "⌘\\" : "Ctrl+\\"})`
+                : zh
+                  ? artifactWorkspace.isOpen
+                    ? "关闭文件工作台"
+                    : "本会话文件与产物"
+                  : artifactWorkspace.isOpen
+                    ? "Close files panel"
+                    : "Conversation files & artifacts"
+            }
             data-testid="chat-header-artifacts-toggle"
           >
-            <Files size={19} strokeWidth={1.7} aria-hidden="true" />
+            {isDesktopClient() ? (
+              <PanelRight size={19} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Files size={19} strokeWidth={1.7} aria-hidden="true" />
+            )}
           </button>
         )}
         {onOpenTasks && (

@@ -1,7 +1,8 @@
 import { localizeInlineEmojiPreview } from "@nano/product-contracts/default-emojis";
 import { useMentionDirectory } from "./mention-directory";
 import { memo } from "react";
-import { Pin } from "lucide-react";
+import { Pin, Volume2, VolumeX } from "lucide-react";
+import { useOptionalArtifactWorkspace, type ConversationAudioSummary } from "../artifacts/artifact-context";
 import { conversationPreview, formatConversationDate } from "./conversation-preview";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MessageSearchResult } from '../chat-api';
@@ -126,8 +127,8 @@ function SidebarRowContents({ avatar, avatarTestId, title, titleSuffix, detail, 
 }
 
 // Selection changes the row button. Keep the other conversations' message previews and avatars mounted.
-const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, agentDisabled = false, preview, draftPreview, query, reason, hasFailedSend}: {
-  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; agentDisabled?:boolean; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean;
+const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStatus, agentDisabled = false, preview, draftPreview, query, reason, hasFailedSend, sidebarAudio}: {
+  chat:Conversation; selfUserId:string|null; agentStatus:AvatarStatus|null; agentDisabled?:boolean; preview:string; draftPreview?:string; query:string; reason:string|null; hasFailedSend?:boolean; sidebarAudio?: ConversationAudioSummary;
 }) {
   const {t, i18n} = useTranslation();
   const zh = i18n.language.startsWith("zh");
@@ -140,6 +141,23 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
       <>
         {agentDisabled && <span className="im-agent-lifecycle-badge">{t("chat.identityCard.disabledBadge")}</span>}
         {chat.is_pinned && <Pin size={12} className="chat-sidebar-pin-icon" aria-hidden="true" data-testid={`conv-pin-${chat.id}`} />}
+        {sidebarAudio && (sidebarAudio.playingCount > 0 || sidebarAudio.mutedCount > 0) && (
+          <span
+            className={`chat-sidebar-audio-badge${sidebarAudio.playingCount > 0 ? " is-playing" : " is-muted"}`}
+            data-testid={`conv-audio-${chat.id}`}
+            title={
+              sidebarAudio.playingCount > 0
+                ? zh
+                  ? "该会话侧边栏网页正在播放声音"
+                  : "Sidebar page playing audio in this chat"
+                : zh
+                  ? "该会话侧边栏网页已静音"
+                  : "Sidebar page muted in this chat"
+            }
+          >
+            {sidebarAudio.playingCount > 0 ? <Volume2 size={12} /> : <VolumeX size={12} />}
+          </span>
+        )}
         <ConversationMutedIcon muted={chat.is_muted} />
       </>
     }
@@ -196,6 +214,8 @@ export function ConversationSidebar({
   onMarkRead,
 }: ConversationSidebarProps) {
   const { t } = useTranslation();
+  const artifactWorkspace = useOptionalArtifactWorkspace();
+  const conversationAudioMap = artifactWorkspace?.conversationAudioMap;
   const visibleFilters = useMemo(
     () => (soloMode ? FILTER_ORDER.filter((key) => key !== "direct-user") : FILTER_ORDER),
     [soloMode],
@@ -612,9 +632,10 @@ export function ConversationSidebar({
             const draftPreview = !active && !highlight ? draftPreviews?.get(c.id) : undefined;
             const itemKey = search.trim() && !distillMode ? `conv:${c.id}` : undefined;
             const keyboardActive = Boolean(itemKey && itemKey === activeSearchKey);
+            const sidebarAudio = !active ? conversationAudioMap?.get(c.id) : undefined;
             const content = <ChatRowSummary chat={c} selfUserId={selfUserId} agentStatus={agentStatus} agentDisabled={agentDisabled}
               preview={preview} draftPreview={draftPreview} query={highlight ? search : ""} reason={distillMode ? distillUnavailableReason : null}
-              hasFailedSend={failedSendConversationIds.has(c.id)} />;
+              hasFailedSend={failedSendConversationIds.has(c.id)} sidebarAudio={sidebarAudio} />;
             return (
               <li key={c.id}>
                 {distillMode ? (
