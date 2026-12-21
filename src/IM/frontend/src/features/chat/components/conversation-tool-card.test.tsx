@@ -1,8 +1,9 @@
 import { WorkNavigationContext } from "./work-thread-link";
-import { beforeEach } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { setLanguage } from "../../../i18n";
+import { useAuthStore } from "../../auth/auth-store";
 beforeEach(() => setLanguage("zh"));
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import type { ToolCall } from "../chat-types";
@@ -84,4 +85,95 @@ it("shows conversation members and external string message bodies",()=>{
  expect(screen.getByText(/Alice/)).toBeVisible();
  result.rerender(<MemoryRouter><ConversationToolCard call={{id:"read",name:"conversations",status:"completed",input:{action:"read",target:"chat"},detail:{messages:[{id:"external",content:"External original text",sender:{display_name:"Alice"},created_at:"2026-10-10T01:00:00Z",attachments:[]}]}}}/></MemoryRouter>);
  expect(screen.getByText("External original text")).toBeVisible();expect(screen.getByText(/Alice/)).toBeVisible();
+});
+
+describe("WEB-4: ConversationToolCard member-protected images and attachments", () => {
+  const originalFetch = globalThis.fetch;
+  const originalCreateObjectUrl = URL.createObjectURL;
+  const originalRevokeObjectUrl = URL.revokeObjectURL;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    URL.createObjectURL = originalCreateObjectUrl;
+    URL.revokeObjectURL = originalRevokeObjectUrl;
+    vi.restoreAllMocks();
+  });
+
+  it("renders member-protected IM images via MessageImage (authFetch + blob) and attachments via AttachmentLink without raw target=_blank links", async () => {
+    useAuthStore.setState({
+      user: { id: "u-reader" } as never,
+      accessToken: "secret-bearer",
+      revision: 1,
+    });
+    URL.createObjectURL = vi.fn(() => "blob:http://localhost/protected-asset");
+    URL.revokeObjectURL = vi.fn();
+
+    const requestedAuthHeaders: Array<string | null> = [];
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      requestedAuthHeaders.push(headers.get("Authorization"));
+      return new Response(new Blob(["protected-bytes"], { type: "image/png" }));
+    }) as unknown as typeof fetch;
+
+    const clickedDownloads: string[] = [];
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function mockClick(this: HTMLAnchorElement) {
+        clickedDownloads.push(this.download);
+      });
+
+    const protectedImageUrl = "/im/v1/conversations/group-a/images/img-secret";
+    const protectedDocUrl = "/im/v1/conversations/group-a/attachments/att-secret";
+
+    const { container } = render(
+      <MemoryRouter>
+        <ConversationToolCard
+          call={{
+            ...call,
+            status: "completed",
+            detail: {
+              messages: [
+                {
+                  id: "msg-protected",
+                  sender: { name: "Alice" },
+                  content: [
+                    {
+                      type: "image",
+                      url: protectedImageUrl,
+                      file_name: "architecture.png",
+                    },
+                    {
+                      type: "attachment",
+                      content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                      url: protectedDocUrl,
+                      file_name: "architecture.docx",
+                    },
+                  ],
+                },
+              ],
+            },
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    // Must never leak raw target="_blank" anchors pointing to protected IM endpoints.
+    expect(container.querySelector('a[target="_blank"]')).toBeNull();
+
+    // Protected image fetches thumbnail bytes through authFetch and renders blob URL.
+    await waitFor(() =>
+      expect(screen.getByRole("img", { name: "architecture.png" })).toHaveAttribute(
+        "src",
+        "blob:http://localhost/protected-asset",
+      ),
+    );
+    expect(requestedAuthHeaders[0]).toBe("Bearer secret-bearer");
+
+    // Protected attachment downloads through AttachmentLink with authFetch and preserves file_name.
+    fireEvent.click(screen.getByRole("button", { name: "architecture.docx" }));
+    await waitFor(() => expect(clickedDownloads).toEqual(["architecture.docx"]));
+    expect(requestedAuthHeaders[1]).toBe("Bearer secret-bearer");
+
+    clickSpy.mockRestore();
+  });
 });
