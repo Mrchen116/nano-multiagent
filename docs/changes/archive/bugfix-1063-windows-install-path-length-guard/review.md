@@ -4,19 +4,19 @@
 
 - 审查范围见 [fix.md](fix.md)，涵盖 `packaging/desktop/windows/DesktopGatewayHost.cs`、`packaging/desktop/windows/CrewdenDesktop.iss`、`apps/desktop/build.rs`、`packaging/desktop/windows/install-location.ps1` 与 `tests/unit/test_desktop_packaging.py`。
 - executed_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- validated_at: c3091a43369031a674e95e9aea40b99cada0da1a
+- validated_at: f716aeb39487f32d19ab4cd2cfee89845277bf60
 - effective_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- effective_through: c3091a43369031a674e95e9aea40b99cada0da1a
+- effective_through: f716aeb39487f32d19ab4cd2cfee89845277bf60
 - 整体结论：Approved
 
 ## 审查结果
 
 | 审查项 | 能力 | 判断 | 证据与说明 |
 |---|---|---|---|
-| `DesktopGatewayHost.cs` 长路径前置校验顺序、`LongPathsEnabled` 判定、`ExitCode = 2` 与 C# 5.0 / `windows-host` 契约兼容 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1063)` | `retained` | R1 受审版本 `dc41c1669217daec21fe07dd37cb4c5ba2716753`（R2 未改）：在 `new DirectoryInfo` 与 `dir.Create(acl)` 之前双重校验长度，捕获 `InstallPathTooLongException` / `PathTooLongException` 返回 `ExitCodePathTooLong = 2`，不影响 `PrivateDirectory` 与默认/升级路径，`vitest run apps/im-server/tests/windows-host-inventory.test.ts` 2 passed |
-| `CrewdenDesktop.iss` 退出码分流与中英文 `PathTooLong` 引导文案 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1063)` | `retained` | R1 受审版本 `dc41c1669`（R2 未改）：独立处理 `Exec` 失败与 `ExitCode = 2` 分支避免 Win32 `GetLastError() = 2` 误判，补齐 `en.PathTooLong` / `zh.PathTooLong` 且保持 Pascal 语法与既有安装约束 |
-| `apps/desktop/build.rs` `WINDOWS_APP_MANIFEST`（Common-Controls v6 + `longPathAware`） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1063)` | `retained` | R1 受审版本 `dc41c1669`（R2 未改）：XML 命名空间与层级符合 Win32 SxS 规范，`cargo check --locked` 与完整命名空间 `ElementTree` 断言均通过 |
-| `install-location.ps1`、`test_desktop_packaging.py` 回归覆盖与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1063)` | `no spec delta` | R2 受审版本 `c3091a43369031a674e95e9aea40b99cada0da1a`：`install-location.ps1` 在可抛弃 `github-hosted` Windows CI 上通过 `try/finally` 临时设置 `LongPathsEnabled = 0` 强制实测 `DesktopGatewayHost.exe prepare-install` 退出码 `2`（>80 与 >248 字符）及安装器零目录创建；`test_desktop_packaging.py` 13 passed，无对外 spec delta |
+| `DesktopGatewayHost.cs` 长路径前置校验顺序、`LongPathsEnabled` 判定、`ExitCode = 2` 与 C# 5.0 / `windows-host` 契约兼容 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1063)` | `retained` | R1 受审版本 `dc41c1669217daec21fe07dd37cb4c5ba2716753`（未改）：在 `new DirectoryInfo` 与 `dir.Create(acl)` 之前双重校验长度，捕获 `InstallPathTooLongException` / `PathTooLongException` 返回 `ExitCodePathTooLong = 2`，`windows-host-inventory.test.ts` 2 passed |
+| `CrewdenDesktop.iss` 目录页即时前置校验（`NextButtonClick`）、退出码分流与中英文 `PathTooLong` 文案 | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `pass` | R3 增量受审版本 `f716aeb39487f32d19ab4cd2cfee89845277bf60`：`NextButtonClick(wpSelectDir)` 纯只读读取 `WizardDirValue` 与 64 位注册表 `LongPathsEnabled`，在交互式安装目录页点下一步即拦截超长路径且不建目录、不误伤默认路径与升级安装；静默安装仍由 `PrepareToInstall` 兜底；中英文 `PathTooLong` 文案同步精简通用 |
+| `apps/desktop/build.rs` `WINDOWS_APP_MANIFEST`（Common-Controls v6 + `longPathAware`） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1063)` | `retained` | R1 受审版本 `dc41c1669`（未改）：XML 命名空间与层级符合 Win32 SxS 规范，`cargo check --locked` 与完整命名空间 `ElementTree` 断言均通过 |
+| `install-location.ps1`、`test_desktop_packaging.py` 回归覆盖与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `no spec delta` | `install-location.ps1` 强制 `LongPathsEnabled = 0` 实测校验保持不变；`test_desktop_packaging.py` 补齐 `NextButtonClick`/`wpSelectDir` 断言且 13 passed + `ruff format/check` 通过，无对外 spec delta |
 
 ## Findings 与关闭
 
