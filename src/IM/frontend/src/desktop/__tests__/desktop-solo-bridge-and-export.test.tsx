@@ -210,10 +210,11 @@ describe("Crewden Desktop Solo->Team asset bridge & 7x24 Docker migration export
     const user = userEvent.setup();
     renderRouter({ routes: appRoutes, initialEntries: ["/onboarding"], auth: TEAM_USER });
 
-    // With a ready CLI runtime, step 2 initially starts on the CLI tab once /setup loads.
+    // With a CLI runtime present, explicitly select the CLI tab so step2Tab is locked to 'cli' before reusing Solo models.
     await waitFor(() =>
       expect(screen.getByTestId("onboarding-tab-cli")).toHaveAttribute("aria-selected", "true"),
     );
+    await user.click(screen.getByTestId("onboarding-tab-cli"));
     const banner = await screen.findByTestId("onboarding-solo-models-banner");
     expect(banner).toHaveTextContent("检测到本机团队已配置模型服务（无需重新填写 API Key）");
     await user.click(within(banner).getByTestId("onboarding-import-solo-models-btn"));
