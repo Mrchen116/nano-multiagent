@@ -52,6 +52,8 @@ Windows 桌面端连接远端团队实测发现 5 个现象（来自会话附图
 
 **关键旅程录屏**: 不录：本次均为文案分流、重连退避状态机、节点校验 RPC 鲁棒性与已有错误提示滚入视口的针对性 Bugfix，无新增交互页面或流程改造。
 
+Platform-Parity-Exempt: Desktop (macOS) 与 Desktop (Windows) 主窗口直接复用 `src/IM/frontend` 前端包，且桌面原生通知流 `apps/desktop/src/notifications.rs` 已具备 `saw_healthy_frame || elapsed >= HEALTHY_STREAM_UPTIME` 退避重置保护，无需修改 `apps/desktop/`；iOS 已同步更新 `src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift`。
+
 ## 修复
 
 - **远端团队首次使用页文案分流**：
@@ -80,3 +82,5 @@ Windows 桌面端连接远端团队实测发现 5 个现象（来自会话附图
 - `npx tsc --noEmit`（`src/IM/frontend`）：通过。
 - `python3 -m pytest -q tests/contract/test_runtime_dependency_contract.py`：16 passed。
 - `swiftc -parse src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift`：语法解析通过。
+- `python3 scripts/docs_check.py`：通过（258 maintained Markdown sources, 77 required routes）。
+- `python3 scripts/check_platform_parity.py --base-ref origin/develop --head-ref HEAD`：通过（13 changed files verified against `origin/develop`）。

@@ -82,8 +82,21 @@ function localizeInvalidSetupMessage(message: string, text: (zh: string, en: str
       return text('此服务使用订阅授权，不能直接替换为 API Key。', message);
     case 'This model service no longer exists':
       return text('该模型服务已不存在，请刷新后重试。', message);
-    default:
+    case 'Choose a model service to remove':
+      return text('请选择要移除的模型服务。', message);
+    case 'Unsupported model setup action':
+      return text('不支持的模型配置操作，请刷新后重试。', message);
+    case 'Gemini API supports only minimal, low, medium, and high reasoning levels with fixed level values':
+      return text('Gemini API 仅支持 minimal、low、medium、high 四个固定推理档位。', message);
+    case 'Add at least one reasoning level besides off, or turn reasoning levels off':
+      return text('请至少保留一个除 off 以外的推理档位，或关闭推理等级配置。', message);
+    default: {
+      const unsupportedLevel = /^Unsupported reasoning level: (.+)$/.exec(message);
+      if (unsupportedLevel) return text(`不支持的推理档位：${unsupportedLevel[1]}。`, message);
+      const emptyLevel = /^Reasoning level "(.+)" requires a non-empty API value$/.exec(message);
+      if (emptyLevel) return text(`推理档位「${emptyLevel[1]}」需要填写非空的 API 参数值。`, message);
       return message;
+    }
   }
 }
 

@@ -155,8 +155,6 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     activeUserId = null;
     activeToken = null;
     reconnectAttempt = 0;
-    connectedAt = null;
-    sawHealthyFrame = false;
     recoveryInFlight = null;
     resyncInFlightGeneration = null;
     resyncHandledGeneration = null;

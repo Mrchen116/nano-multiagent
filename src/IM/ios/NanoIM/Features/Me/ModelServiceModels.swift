@@ -732,7 +732,28 @@ private func localizeInvalidModelServiceMessage(_ message: String) -> String {
         return L("此服务使用订阅授权，不能直接替换为 API Key。", message)
     case "This model service no longer exists":
         return L("该模型服务已不存在，请刷新后重试。", message)
+    case "Choose a model service to remove":
+        return L("请选择要移除的模型服务。", message)
+    case "Unsupported model setup action":
+        return L("不支持的模型配置操作，请刷新后重试。", message)
+    case "Gemini API supports only minimal, low, medium, and high reasoning levels with fixed level values":
+        return L("Gemini API 仅支持 minimal、low、medium、high 四个固定推理档位。", message)
+    case "Add at least one reasoning level besides off, or turn reasoning levels off":
+        return L("请至少保留一个除 off 以外的推理档位，或关闭推理等级配置。", message)
     default:
+        let unsupportedPrefix = "Unsupported reasoning level: "
+        if message.hasPrefix(unsupportedPrefix) {
+            let level = String(message.dropFirst(unsupportedPrefix.count))
+            return L("不支持的推理档位：\(level)。", message)
+        }
+        let emptyPrefix = "Reasoning level \""
+        let emptySuffix = "\" requires a non-empty API value"
+        if message.hasPrefix(emptyPrefix), message.hasSuffix(emptySuffix) {
+            let start = message.index(message.startIndex, offsetBy: emptyPrefix.count)
+            let end = message.index(message.endIndex, offsetBy: -emptySuffix.count)
+            let level = String(message[start..<end])
+            return L("推理档位「\(level)」需要填写非空的 API 参数值。", message)
+        }
         return message
     }
 }
