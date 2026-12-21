@@ -565,7 +565,7 @@ PA 为某 Agent 解析可选 Skill、prompt preview、下一轮新回复和 `ski
 
 #### Scenario: 自定义 API 支持四类协议、逐模型推理等级与上游模型发现
 - **WHEN** 节点收到自定义 API 的保存请求（协议为 `openai-completions`、`openai-responses`、`anthropic-messages` 或 `google-generative-ai`，模型可携带 `reasoning_efforts`），或收到只读上游模型发现请求
-- **THEN** 保存前校验地址、协议、`google-generative-ai` 新建与编辑均须具备有效密钥（不注入本地占位密钥）及 `reasoning_efforts` 合法性（至少包含一个非 `off` 档位、非 `off` 参数值非空、Gemini 仅限四档固定值），验证通过或满足下述显式例外后持久写入配置并同步至运行中 DSH；编辑既有模型服务时未改动的既有手写推理配置保持不变
+- **THEN** 保存前校验地址、协议及 `reasoning_efforts` 合法性（至少包含一个非 `off` 档位、非 `off` 参数值非空、Gemini 仅限四档固定值）；四类自定义 API 协议统一允许免密服务留空 API Key（编辑已有真实密钥的服务且更换 origin 时禁止向新地址复用旧密钥），验证通过或满足下述显式例外后持久写入配置并同步至运行中 DSH；编辑既有模型服务时未改动的既有手写推理配置保持不变
 - **AND** 只读模型发现请求通过节点本机调用上游列表接口，仅在编辑已有服务且本次 `base_url` 与原服务同源时才自动复用已存凭据（不同源绝不跨源发送旧密钥），返回候选模型列表或脱敏错误，不修改既有配置与凭据
 
 #### Scenario: 按实际变化验证

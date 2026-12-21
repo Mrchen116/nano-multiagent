@@ -44,6 +44,62 @@ export function formatSetupError(error: SetupError | null | undefined, text: (zh
     : message;
 }
 
+function localizeInvalidSetupMessage(message: string, text: (zh: string, en: string) => string): string {
+  switch (message) {
+    case 'Enter a valid API base URL':
+      return text('请输入有效的 API 地址。', message);
+    case 'Use an HTTP or HTTPS base URL without embedded credentials':
+      return text('请使用不含内嵌凭据的 HTTP 或 HTTPS 地址。', message);
+    case 'Enter an API base URL':
+      return text('请输入 API 地址。', message);
+    case 'Choose an API protocol':
+      return text('请选择 API 协议。', message);
+    case 'Enter an API key for Gemini API':
+      return text('Gemini API 协议必须填写 API Key。', message);
+    case 'Enter an API key for this service':
+      return text('请为此服务填写 API Key。', message);
+    case 'Enter an API key for the new address. The previous key cannot be sent to a different origin.':
+      return text('服务地址已更换，请输入新地址的 API Key。', message);
+    case 'Add at least one model':
+      return text('请至少添加一个模型。', message);
+    case 'Model IDs must be nonempty and unique within this service':
+      return text('模型 ID 不能为空，且同一服务内不能重复。', message);
+    case 'Token limits must be positive whole numbers':
+      return text('上下文窗口和最大输出 token 必须为正整数。', message);
+    case 'Choose text or image model input':
+      return text('模型输入能力仅支持文本或图片。', message);
+    case 'This service is already configured. Edit its connection or add a custom service.':
+      return text('此服务商已配置，请编辑现有连接或添加自定义服务。', message);
+    case 'Choose an installed API service':
+      return text('请选择可用的内置 API 服务商。', message);
+    case 'Choose an available ChatGPT model':
+      return text('请选择可用的 ChatGPT 模型。', message);
+    case 'Choose an unconfigured subscription service':
+      return text('请选择尚未配置的订阅服务。', message);
+    case 'Subscription services use the login flow':
+      return text('订阅服务请使用登录授权流程。', message);
+    case 'This service uses subscription authorization':
+      return text('此服务使用订阅授权，不能直接替换为 API Key。', message);
+    case 'This model service no longer exists':
+      return text('该模型服务已不存在，请刷新后重试。', message);
+    case 'Choose a model service to remove':
+      return text('请选择要移除的模型服务。', message);
+    case 'Unsupported model setup action':
+      return text('不支持的模型配置操作，请刷新后重试。', message);
+    case 'Gemini API supports only minimal, low, medium, and high reasoning levels with fixed level values':
+      return text('Gemini API 仅支持 minimal、low、medium、high 四个固定推理档位。', message);
+    case 'Add at least one reasoning level besides off, or turn reasoning levels off':
+      return text('请至少保留一个除 off 以外的推理档位，或关闭推理等级配置。', message);
+    default: {
+      const unsupportedLevel = /^Unsupported reasoning level: (.+)$/.exec(message);
+      if (unsupportedLevel) return text(`不支持的推理档位：${unsupportedLevel[1]}。`, message);
+      const emptyLevel = /^Reasoning level "(.+)" requires a non-empty API value$/.exec(message);
+      if (emptyLevel) return text(`推理档位「${emptyLevel[1]}」需要填写非空的 API 参数值。`, message);
+      return message;
+    }
+  }
+}
+
 function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => string): string {
   const statusTag = error.http_status ? ` (HTTP ${error.http_status})` : '';
   switch (error.code) {
@@ -119,6 +175,8 @@ function setupErrorMessage(error: SetupError, text: (zh: string, en: string) => 
       return text('这台电脑正在处理另一项模型修改，请等待完成。', error.message);
     case 'conflict':
       return text('模型配置已在另一页面更新，请核对最新配置后再保存。', error.message);
+    case 'invalid':
+      return localizeInvalidSetupMessage(error.message, text);
     default:
       return error.message;
   }
@@ -163,12 +221,12 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const testError = useRef<HTMLDivElement>(null);
   const discoveryAlert = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (discoverError && typeof discoverError !== 'string' && isProxyRecoverableError(discoverError)) {
+    if (discoverError) {
       discoveryAlert.current?.parentElement?.scrollIntoView?.({block:'nearest'});
     }
   }, [discoverError]);
   useEffect(() => {
-    if (isProxyRecoverableError(error)) testError.current?.scrollIntoView?.({block:'nearest'});
+    if (error) testError.current?.scrollIntoView?.({block:'nearest'});
   }, [error]);
 
   const data = status.data;
@@ -330,9 +388,6 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         return;
       }
     }
-    if (custom && draft.protocol === 'google-generative-ai' && !draft.api_key.trim() && !draft.credential_stored) {
-      setError({ code: 'invalid', message: text('Gemini API 协议必须填写 API Key。', 'Gemini API requires an API key.') }); return;
-    }
     if (!draft.models.length || draft.models.some(m => !m.id.trim()) || new Set(draft.models.map(m => m.id.trim())).size !== draft.models.length) {
       setError({ code: 'invalid', message: text('至少填写一个模型 ID，同一服务内不能重复。', 'Add at least one model ID; IDs must be unique within a service.') }); return;
     }
@@ -485,9 +540,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     ))}
   </>;
   const feedback = <>
-    {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
     {offline && !proxyOpen && <div className="model-notice model-error" role="alert"><strong>{text('电脑暂时无法连接', 'Computer unavailable')}</strong><p>{text('请在这台电脑上打开 Crewden。你的草稿和已保存配置都已保留。', 'Open Crewden on this computer. Your draft and saved configuration are preserved.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新检查连接', 'Check connection again')}</button> <Link to="/onboarding">{text('查看连接指引', 'Connection guide')}</Link></div>}
     {!authorization && operationFeedback}
+    {data?.catalog_error && <div className="model-notice" role="status"><p>{text('服务商目录暂不可用。可继续使用自定义 API，或重试读取目录。', 'The provider catalog is unavailable. Use a custom API or retry loading the catalog.')}</p><button type="button" onClick={() => void status.refetch()}>{text('重新读取目录', 'Retry catalog')}</button></div>}
   </>;
   const addButton = <button className="model-primary" disabled={!canWrite || !!removing} onClick={add}>{text('＋ 添加服务', '+ Add service')}</button>;
   const subscriptionFields = <>

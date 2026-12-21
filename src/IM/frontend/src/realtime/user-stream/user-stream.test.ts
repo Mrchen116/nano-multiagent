@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createUserStreamRuntime,
   FOREGROUND_LIVENESS_TIMEOUT_MS,
+  HEALTHY_CONNECTION_UPTIME_MS,
   UserStreamRecoveryError,
   UserStreamCooldownError,
   type UserStreamRuntimeDependencies
@@ -670,6 +671,59 @@ describe("user stream runtime", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await settle();
     expect(FakeSocket.instances).toHaveLength(2);
+    dispose();
+  });
+
+  it("backs off exponentially when sockets close immediately after open, and resets backoff after a healthy frame or sustained uptime", async () => {
+    const resolveUrl = vi.fn().mockResolvedValue("ws://im.test/stream");
+    const { runtime } = setup({ resolveUrl });
+    const dispose = runtime.subscribe({ onEvent: vi.fn() });
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Attempt 0: immediate close after open (e.g., server closes with 1008 after WS upgrade) -> 1s backoff.
+    FakeSocket.instances[0]!.open();
+    FakeSocket.instances[0]!.onclose?.({ code: 1008 });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(FakeSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+
+    // Attempt 1: immediate close after open -> 2s backoff (not reset to 1s by onopen).
+    FakeSocket.instances[1]!.open();
+    FakeSocket.instances[1]!.onclose?.({ code: 1008 });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(FakeSocket.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(3);
+
+    // Attempt 2: immediate close after open -> 4s backoff.
+    FakeSocket.instances[2]!.open();
+    FakeSocket.instances[2]!.onclose?.({ code: 1008 });
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(FakeSocket.instances).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(4);
+
+    // Receiving a valid server frame marks the connection healthy and resets backoff to 1s.
+    FakeSocket.instances[3]!.open();
+    FakeSocket.instances[3]!.message({ op: "pong" });
+    FakeSocket.instances[3]!.onclose?.({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(5);
+
+    // Staying open for >= HEALTHY_CONNECTION_UPTIME_MS without frames also resets backoff to 1s.
+    FakeSocket.instances[4]!.open();
+    await vi.advanceTimersByTimeAsync(HEALTHY_CONNECTION_UPTIME_MS);
+    FakeSocket.instances[4]!.onclose?.({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(6);
+
     dispose();
   });
 });

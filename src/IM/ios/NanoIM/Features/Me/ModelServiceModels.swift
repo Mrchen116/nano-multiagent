@@ -361,10 +361,6 @@ struct ModelServiceDraft: Equatable {
         if source == "custom" && base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请填写 API 地址。", "Enter an API URL.")
         }
-        if source == "custom" && protocolName == "google-generative-ai"
-            && api_key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !credential_stored {
-            return L("Gemini API 协议必须填写 API Key。", "Gemini API requires an API key.")
-        }
         let ids = models.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
         if ids.isEmpty || ids.contains("") || Set(ids).count != ids.count {
             return L("至少填写一个模型 ID，同一服务内不能重复。", "Add at least one model ID; IDs must be unique within a service.")
@@ -687,7 +683,73 @@ private func modelServiceErrorMessage(_ error: ModelServiceSetupError, computer:
         return L("此节点正在处理另一项模型修改，请等待完成后重读状态。", "The node is processing another model change. Wait for it to finish and reload status.")
     case "conflict":
         return L("模型配置已更新，请读取最新配置并与草稿核对后再保存。", "Model configuration changed. Read the latest version and compare it with your draft before saving.")
+    case "invalid":
+        return localizeInvalidModelServiceMessage(error.message)
     default:
         return error.message
+    }
+}
+
+private func localizeInvalidModelServiceMessage(_ message: String) -> String {
+    switch message {
+    case "Enter a valid API base URL":
+        return L("请输入有效的 API 地址。", message)
+    case "Use an HTTP or HTTPS base URL without embedded credentials":
+        return L("请使用不含内嵌凭据的 HTTP 或 HTTPS 地址。", message)
+    case "Enter an API base URL":
+        return L("请输入 API 地址。", message)
+    case "Choose an API protocol":
+        return L("请选择 API 协议。", message)
+    case "Enter an API key for Gemini API":
+        return L("Gemini API 协议必须填写 API Key。", message)
+    case "Enter an API key for this service":
+        return L("请为此服务填写 API Key。", message)
+    case "Enter an API key for the new address. The previous key cannot be sent to a different origin.":
+        return L("服务地址已更换，请输入新地址的 API Key。", message)
+    case "Add at least one model":
+        return L("请至少添加一个模型。", message)
+    case "Model IDs must be nonempty and unique within this service":
+        return L("模型 ID 不能为空，且同一服务内不能重复。", message)
+    case "Token limits must be positive whole numbers":
+        return L("上下文窗口和最大输出 token 必须为正整数。", message)
+    case "Choose text or image model input":
+        return L("模型输入能力仅支持文本或图片。", message)
+    case "This service is already configured. Edit its connection or add a custom service.":
+        return L("此服务商已配置，请编辑现有连接或添加自定义服务。", message)
+    case "Choose an installed API service":
+        return L("请选择可用的内置 API 服务商。", message)
+    case "Choose an available ChatGPT model":
+        return L("请选择可用的 ChatGPT 模型。", message)
+    case "Choose an unconfigured subscription service":
+        return L("请选择尚未配置的订阅服务。", message)
+    case "Subscription services use the login flow":
+        return L("订阅服务请使用登录授权流程。", message)
+    case "This service uses subscription authorization":
+        return L("此服务使用订阅授权，不能直接替换为 API Key。", message)
+    case "This model service no longer exists":
+        return L("该模型服务已不存在，请刷新后重试。", message)
+    case "Choose a model service to remove":
+        return L("请选择要移除的模型服务。", message)
+    case "Unsupported model setup action":
+        return L("不支持的模型配置操作，请刷新后重试。", message)
+    case "Gemini API supports only minimal, low, medium, and high reasoning levels with fixed level values":
+        return L("Gemini API 仅支持 minimal、low、medium、high 四个固定推理档位。", message)
+    case "Add at least one reasoning level besides off, or turn reasoning levels off":
+        return L("请至少保留一个除 off 以外的推理档位，或关闭推理等级配置。", message)
+    default:
+        let unsupportedPrefix = "Unsupported reasoning level: "
+        if message.hasPrefix(unsupportedPrefix) {
+            let level = String(message.dropFirst(unsupportedPrefix.count))
+            return L("不支持的推理档位：\(level)。", message)
+        }
+        let emptyPrefix = "Reasoning level \""
+        let emptySuffix = "\" requires a non-empty API value"
+        if message.hasPrefix(emptyPrefix), message.hasSuffix(emptySuffix) {
+            let start = message.index(message.startIndex, offsetBy: emptyPrefix.count)
+            let end = message.index(message.endIndex, offsetBy: -emptySuffix.count)
+            let level = String(message[start..<end])
+            return L("推理档位「\(level)」需要填写非空的 API 参数值。", message)
+        }
+        return message
     }
 }

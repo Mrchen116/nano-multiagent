@@ -2837,10 +2837,13 @@
   },
   "firstUse": {
     "eyebrow": "欢迎来到你的本机团队",
+    "remoteEyebrow": "欢迎来到你的团队",
+    "remoteEyebrowNamed": "欢迎来到 {{teamName}}",
     "title": "你的个人助手，从这里开始。",
     "intro": "先给助手准备一个工作位置，再聊聊你想做的事。我们一步一步来。",
     "setupTitle": "为助手准备一个位置",
     "accountReady": "账号已创建，本机团队已就绪",
+    "remoteAccountReady": "账号已创建，团队已就绪",
     "done": "已完成",
     "continue": "继续设置助手",
     "resume": "不用一次做完，随时回来接着设置。",

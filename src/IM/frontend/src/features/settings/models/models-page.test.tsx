@@ -329,7 +329,7 @@ it('keeps the open model editor and unsaved draft mounted when background comput
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
 });
 
-it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, enforces Gemini key, and edits custom reasoning levels', async () => {
+it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, allows keyless Gemini, and edits custom reasoning levels', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
   await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
@@ -347,7 +347,7 @@ it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, 
   await userEvent.click(protocolSelect);
   await userEvent.click(await screen.findByRole('option', { name: 'Gemini API' }));
   expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1beta');
-  expect(screen.getByText(/Gemini API requires an API key/i)).toBeInTheDocument();
+  expect(screen.queryByText(/Gemini API requires an API key/i)).toBeNull();
 
   await userEvent.type(screen.getByLabelText('Service name'), 'Gemini Custom');
   await userEvent.type(screen.getByLabelText('Model ID'), 'gemini-2.5-pro');
@@ -355,25 +355,19 @@ it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, 
   await userEvent.click(screen.getByLabelText('Reasoning levels'));
   expect(screen.getByText(/supports minimal, low, medium, and high/i)).toBeInTheDocument();
 
-  // Submitting Gemini without API key is blocked client-side.
-  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
-  expect(screen.getByRole('alert')).toHaveTextContent(/Gemini API requires an API key/i);
-  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'verify_save')).toHaveLength(0);
-
-  // Supplying API key sends reasoning_efforts with Gemini 4 fixed levels.
-  await userEvent.type(screen.getByLabelText('API Key'), 'gm-live-key');
+  // Submitting Gemini without API key succeeds like other custom protocols and sends Gemini 4 fixed levels.
   verifyThenSave(snapshot, 'r2');
   await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
   await screen.findByText(/Model service saved/);
   const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
   expect(saveCall).toMatchObject({
     protocol: 'google-generative-ai',
-    api_key: 'gm-live-key',
     models: [{
       id: 'gemini-2.5-pro',
       reasoning_efforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' },
     }],
   });
+  expect(saveCall).not.toHaveProperty('api_key');
 });
 
 it('fetches available models via independent read-only discover, filters, preserves unlisted manual models, and handles errors', async () => {
@@ -653,4 +647,53 @@ it('never echoes saved password when reopening ModelProxyDialog and handles opti
   await userEvent.click(screen.getByRole('button', { name: 'Clear saved password' }));
   await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
   expect(await screen.findByTestId('desktop-network-proxy-save-error')).toHaveTextContent(/updated elsewhere/i);
+});
+
+it('localizes invalid setup errors in zh, scrolls non-proxy errors into view, and places errors above catalog_error', async () => {
+  setLanguage('zh');
+  const zhText = (zh: string) => zh;
+  expect(formatSetupError({ code: 'invalid', message: 'Enter an API key for this service' }, zhText)).toBe('请为此服务填写 API Key。');
+  expect(formatSetupError({ code: 'invalid', message: 'Enter an API base URL' }, zhText)).toBe('请输入 API 地址。');
+
+  const scrollIntoView = vi.fn();
+  const originalScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const emptyWithCatalogError: SetupStatus = {
+      ...snapshot,
+      services: [],
+      models: [],
+      default_model: '',
+      catalog_error: 'The service catalog is unavailable. Retry or use a custom API.',
+    };
+    vi.mocked(setupNode).mockImplementation(async (_, input) => {
+      if (input.action === 'verify_save') {
+        return {
+          ...emptyWithCatalogError,
+          operation: {
+            id: input.operation_id,
+            state: 'failed',
+            error: { code: 'connection_failed', message: 'Connection failed' },
+          },
+        };
+      }
+      return emptyWithCatalogError;
+    });
+    const cache = createTestQueryClient({ queries: { gcTime: 0 } });
+    const router = createMemoryRouter([{ path: '/onboarding', element: <ModelServicesPanel node={computer} initialAdd /> }], { initialEntries: ['/onboarding'] });
+    render(withDataRouter(cache, router));
+
+    expect(await screen.findByText('仅保存在当前节点；免密服务可留空。')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '验证并继续' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/连接验证失败/);
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }));
+
+    const catalogBanner = screen.getByRole('status');
+    expect(catalogBanner).toHaveTextContent(/服务商目录暂不可用/);
+    expect(alert.compareDocumentPosition(catalogBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+  }
 });

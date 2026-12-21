@@ -260,7 +260,6 @@ function classifyProviderAuth(
   record: DshCredentialRecord | undefined,
 ): { authKind: 'api_key' | 'oauth' | 'local_keyless' | 'none'; credentialReady: boolean } {
   const isNative = Boolean(provider.native);
-  const protocol = effectiveProviderProtocol(provider);
   if (record?.kind === 'grant' || provider.name === 'openai-codex') {
     return { authKind: 'oauth', credentialReady: record?.kind === 'grant' };
   }
@@ -272,7 +271,6 @@ function classifyProviderAuth(
   }
   const isLocalKeyless =
     !isNative &&
-    protocol !== 'google-generative-ai' &&
     ((record?.kind === 'api-key' && record.key === LOCAL_PROXY_PLACEHOLDER_KEY) ||
       isLoopbackBaseUrl(provider.base_url));
   if (isLocalKeyless) {
@@ -314,10 +312,9 @@ export function mergeImportedSoloModels(input: {
     const rawRecord =
       input.soloCredentials[soloProvider.name] ??
       (soloProvider.api_key ? { kind: 'api-key', key: soloProvider.api_key } : undefined);
-    const protocol = effectiveProviderProtocol(soloProvider) as ModelProtocol | '';
     if (rawRecord) {
       targetCredentials[targetName] = structuredClone(rawRecord);
-    } else if (!isNative && protocol !== 'google-generative-ai') {
+    } else if (!isNative) {
       targetCredentials[targetName] = { kind: 'api-key', key: LOCAL_PROXY_PLACEHOLDER_KEY };
     }
 

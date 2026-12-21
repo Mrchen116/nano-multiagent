@@ -513,11 +513,9 @@ export function ModelServiceEditor({
       <small>
         {draft.credential_stored
           ? text('已保存 · 留空保留，输入新密钥则替换。', 'Key saved · leave blank to keep it, or enter a replacement.')
-          : isGemini
-            ? text('Gemini API 协议必须填写 API Key；凭据只保存在本机。', 'Gemini API requires an API key. Stored on this computer only.')
-            : firstRun
-              ? text('仅保存在当前节点；本地免密服务可留空。', 'Stored on this node only · leave blank for keyless local services.')
-              : text('凭据只保存在所选节点，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected node and are never shown again. Leave blank for a keyless service.')}
+          : firstRun
+            ? text('仅保存在当前节点；免密服务可留空。', 'Stored on this node only · leave blank for keyless services.')
+            : text('凭据只保存在所选节点，保存后不会回显。免密服务可留空。', 'Credentials stay on the selected node and are never shown again. Leave blank for a keyless service.')}
       </small>
     </div>
     {!firstRun && <>

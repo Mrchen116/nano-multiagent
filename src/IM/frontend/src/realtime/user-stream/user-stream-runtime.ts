@@ -71,6 +71,8 @@ const SOCKET_OPEN = 1;
 const MAX_BACKOFF_EXPONENT = 5;
 export const SILENT_RECONNECT_GRACE_MS = 5_000;
 export const FOREGROUND_LIVENESS_TIMEOUT_MS = 5_000;
+/** Require either a valid server frame or sustained socket uptime before resetting reconnect backoff. */
+export const HEALTHY_CONNECTION_UPTIME_MS = 10_000;
 
 export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependencies): UserStreamRuntime {
   const subscribers = new Set<UserStreamSubscriber>();
@@ -91,6 +93,8 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let pendingStatusKind: "reconnecting" | "cooldown" | null = null;
   let generation = 0;
   let reconnectAttempt = 0;
+  let connectedAt: number | null = null;
+  let sawHealthyFrame = false;
   let activeUserId: string | null = null;
   let activeToken: string | null = null;
   let recoveryInFlight: Promise<void> | null = null;
@@ -145,6 +149,8 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     clearTimers();
     const previous = socket;
     socket = null;
+    connectedAt = null;
+    sawHealthyFrame = false;
     previous?.close();
     activeUserId = null;
     activeToken = null;
@@ -271,13 +277,19 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     }
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) return;
     const record = frame as Record<string, unknown>;
-    if (record.op === userPong.op) return;
+    if (record.op === userPong.op) {
+      sawHealthyFrame = true;
+      reconnectAttempt = 0;
+      return;
+    }
     if (record.op === "membership_changed") {
       dependencies.onMembershipChanged?.();
       invalidateConnection();
       return;
     }
     if (record.op === userResync.schema.shape.op.value) {
+      sawHealthyFrame = true;
+      reconnectAttempt = 0;
       const frame = userResync.schema.safeParse(record);
       void handleResync(currentGeneration, userId, frame.success ? frame.data.reason : undefined);
       return;
@@ -293,6 +305,8 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       }
       return;
     }
+    sawHealthyFrame = true;
+    reconnectAttempt = 0;
     if ((event.eventType === "conversation.membership_changed" || event.eventType === "conversation.deleted") && typeof event.payload.conversation_id === "string") {
       window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: event.payload.conversation_id }));
     }
@@ -440,6 +454,8 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     clearTimers();
     const previous = socket;
     socket = null;
+    connectedAt = null;
+    sawHealthyFrame = false;
     previous?.close();
     activeUserId = snapshot.userId;
     activeToken = snapshot.accessToken;
@@ -496,7 +512,8 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     socket = nextSocket;
     nextSocket.onopen = () => {
       if (currentGeneration !== generation || socket !== nextSocket) return;
-      reconnectAttempt = 0;
+      connectedAt = Date.now();
+      sawHealthyFrame = false;
       clearGraceState();
       setConnectionStatus(null);
       setReadContinuity(readiness.userId);
@@ -516,6 +533,10 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     nextSocket.onerror = () => dependencies.reportError(new Error("user stream socket error"));
     nextSocket.onclose = (event) => {
       if (currentGeneration !== generation || socket !== nextSocket) return;
+      const wasHealthy = sawHealthyFrame || (connectedAt !== null && Date.now() - connectedAt >= HEALTHY_CONNECTION_UPTIME_MS);
+      connectedAt = null;
+      sawHealthyFrame = false;
+      if (wasHealthy) reconnectAttempt = 0;
       clearTimers();
       socket = null;
       scheduleReconnect(event?.code === 1013 ? 30_000 : 0, event?.code === 1013 ? "cooldown" : "reconnecting");
