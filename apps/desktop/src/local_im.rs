@@ -1720,6 +1720,46 @@ pub async fn rebootstrap_active_solo_session(
     Ok((view, refresh_token))
 }
 
+const DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS: u64 = 90;
+const DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS: u64 = 60;
+const MIN_SOLO_STARTUP_TIMEOUT_SECS: u64 = 1;
+const MAX_SOLO_STARTUP_TIMEOUT_SECS: u64 = 600;
+
+fn parse_solo_startup_timeout(raw: Option<&str>, default_secs: u64) -> Duration {
+    let secs = raw
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|value| value.clamp(MIN_SOLO_STARTUP_TIMEOUT_SECS, MAX_SOLO_STARTUP_TIMEOUT_SECS))
+        .unwrap_or(default_secs);
+    Duration::from_secs(secs)
+}
+
+fn solo_im_health_timeout() -> Duration {
+    let raw = std::env::var("CREWDEN_SOLO_IM_HEALTH_TIMEOUT_SECS").ok();
+    parse_solo_startup_timeout(raw.as_deref(), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS)
+}
+
+fn solo_node_ready_timeout() -> Duration {
+    let raw = std::env::var("CREWDEN_SOLO_NODE_READY_TIMEOUT_SECS").ok();
+    parse_solo_startup_timeout(raw.as_deref(), DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS)
+}
+
+/// Keep fast-machine health checks snappy while avoiding socket/CPU thrash during slow cold boots.
+fn solo_health_poll_interval(elapsed: Duration) -> Duration {
+    if elapsed < Duration::from_secs(2) {
+        Duration::from_millis(80)
+    } else {
+        Duration::from_millis(250)
+    }
+}
+
+fn solo_node_ready_poll_interval(elapsed: Duration) -> Duration {
+    if elapsed < Duration::from_secs(2) {
+        Duration::from_millis(150)
+    } else {
+        Duration::from_millis(300)
+    }
+}
+
 fn is_cancelled(rx: Option<&watch::Receiver<bool>>) -> bool {
     crate::quit::started().is_some() || rx.is_some_and(|r| *r.borrow())
 }
@@ -1730,7 +1770,22 @@ fn is_cancelled(rx: Option<&watch::Receiver<bool>>) -> bool {
 pub async fn start_and_rebootstrap_solo_im_process(
     state: &Arc<HostSharedState>,
     bundle: &ActiveBundlePaths,
+    cancel_rx: Option<watch::Receiver<bool>>,
+) -> Result<(Value, u16), SoloStartFailure> {
+    start_and_rebootstrap_solo_im_process_with_timeout(
+        state,
+        bundle,
+        cancel_rx,
+        solo_im_health_timeout(),
+    )
+    .await
+}
+
+async fn start_and_rebootstrap_solo_im_process_with_timeout(
+    state: &Arc<HostSharedState>,
+    bundle: &ActiveBundlePaths,
     mut cancel_rx: Option<watch::Receiver<bool>>,
+    health_timeout: Duration,
 ) -> Result<(Value, u16), SoloStartFailure> {
     if is_cancelled(cancel_rx.as_ref()) {
         return Err(SoloStartFailure::Cancelled);
@@ -1882,8 +1937,9 @@ pub async fn start_and_rebootstrap_solo_im_process(
             job_handle,
         };
 
-        // Poll GET /health up to 15s, racing against cancellation and early child exit.
-        let health_deadline = Instant::now() + Duration::from_secs(15);
+        // Poll GET /health up to `health_timeout` (default 90s), racing against cancellation and early child exit.
+        let health_started = Instant::now();
+        let health_deadline = health_started + health_timeout;
         let mut healthy = false;
         let mut addr_in_use = false;
         while Instant::now() < health_deadline {
@@ -1933,6 +1989,7 @@ pub async fn start_and_rebootstrap_solo_im_process(
                     break;
                 }
             }
+            let poll_delay = solo_health_poll_interval(health_started.elapsed());
             if let Some(ref mut rx) = cancel_rx {
                 tokio::select! {
                     _ = rx.changed() => {
@@ -1942,10 +1999,10 @@ pub async fn start_and_rebootstrap_solo_im_process(
                             return Err(SoloStartFailure::Cancelled);
                         }
                     }
-                    _ = tokio::time::sleep(Duration::from_millis(80)) => {}
+                    _ = tokio::time::sleep(poll_delay) => {}
                 }
             } else {
-                tokio::time::sleep(Duration::from_millis(80)).await;
+                tokio::time::sleep(poll_delay).await;
             }
         }
 
@@ -1955,10 +2012,11 @@ pub async fn start_and_rebootstrap_solo_im_process(
         }
         if proc.child.try_wait().ok().flatten().is_none() {
             let tail = read_log_tail(&log_path, 6);
+            let timeout_secs = health_timeout.as_secs();
             last_err = if tail.is_empty() {
-                "等待本机工作区服务就绪超时（15 秒）。".to_string()
+                format!("等待本机工作区服务就绪超时（{} 秒）。", timeout_secs)
             } else {
-                format!("等待本机工作区服务就绪超时：{}", tail)
+                format!("等待本机工作区服务就绪超时（{} 秒）：{}", timeout_secs, tail)
             };
             let paths = state.paths.clone();
             let _ = tokio::task::spawn_blocking(move || stop_managed_solo_im_blocking(proc, &paths)).await;
@@ -2134,10 +2192,12 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         };
 
         // `manageGateway(..., 'ensure-started')` acknowledges process spawn immediately while DSH
-        // boots and completes its WebSocket `node.register` handshake with Solo IM (~1-3s).
+        // boots and completes its WebSocket `node.register` handshake with Solo IM (~1-3s, longer on slow disks/AV).
         let gw_state_path = state.paths.solo_connection_dir().join(".gateway-state.json");
         if !(already_ready && !gw_state_path.exists()) {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let node_ready_timeout = solo_node_ready_timeout();
+            let node_ready_started = std::time::Instant::now();
+            let deadline = node_ready_started + node_ready_timeout;
             let mut node_online = false;
             while std::time::Instant::now() < deadline {
                 if is_cancelled(cancel_rx.as_ref()) {
@@ -2155,6 +2215,7 @@ pub async fn start_and_bootstrap_solo_for_bundle(
                         }
                     }
                 }
+                let poll_delay = solo_node_ready_poll_interval(node_ready_started.elapsed());
                 if let Some(ref mut rx) = cancel_rx {
                     tokio::select! {
                         _ = rx.changed() => {
@@ -2164,18 +2225,19 @@ pub async fn start_and_bootstrap_solo_for_bundle(
                                 return Err(SoloStartFailure::Cancelled);
                             }
                         }
-                        _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+                        _ = tokio::time::sleep(poll_delay) => {}
                     }
                 } else {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    tokio::time::sleep(poll_delay).await;
                 }
             }
             if !node_online {
                 crate::host_server::stop_solo_node_only(state).await;
                 stop_active_solo_im(state).await;
-                return Err(SoloStartFailure::Error(
-                    "本机节点未能在预期时间内就绪。".to_string(),
-                ));
+                return Err(SoloStartFailure::Error(format!(
+                    "本机节点未能在预期时间内就绪（{} 秒）。",
+                    node_ready_timeout.as_secs()
+                )));
             }
         }
     }
@@ -2734,5 +2796,228 @@ gateway:
             })),
             Https443ServeTarget::OtherTarget(_)
         ));
+    }
+
+    #[test]
+    fn solo_startup_timeout_defaults_clamping_and_poll_backoff() {
+        assert_eq!(
+            parse_solo_startup_timeout(None, DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            parse_solo_startup_timeout(None, DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            parse_solo_startup_timeout(Some(" 180 "), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            parse_solo_startup_timeout(Some("0"), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+            Duration::from_secs(MIN_SOLO_STARTUP_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            parse_solo_startup_timeout(Some("9999"), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+            Duration::from_secs(MAX_SOLO_STARTUP_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            parse_solo_startup_timeout(Some("not-a-number"), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            solo_health_poll_interval(Duration::from_millis(0)),
+            Duration::from_millis(80)
+        );
+        assert_eq!(
+            solo_health_poll_interval(Duration::from_millis(1999)),
+            Duration::from_millis(80)
+        );
+        assert_eq!(
+            solo_health_poll_interval(Duration::from_secs(2)),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            solo_node_ready_poll_interval(Duration::from_millis(500)),
+            Duration::from_millis(150)
+        );
+        assert_eq!(
+            solo_node_ready_poll_interval(Duration::from_secs(3)),
+            Duration::from_millis(300)
+        );
+    }
+
+    #[tokio::test]
+    async fn solo_im_startup_waits_for_slow_boot_fails_fast_on_crash_and_cleans_up_on_timeout() {
+        use crate::config::{DesktopCliOptions, DesktopPaths};
+        use crate::host_server::start_host_server_full;
+        use crate::NoopUiBridge;
+
+        let node_out = if cfg!(windows) {
+            Command::new("where.exe").arg("node.exe").output().ok()
+        } else {
+            Command::new("which").arg("node").output().ok()
+        };
+        let Some(node_bin) = node_out
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(PathBuf::from)
+            })
+            .filter(|p| p.is_file())
+        else {
+            return;
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("fake-repo");
+        fs::create_dir_all(fake_repo.join("apps/im-server/lib")).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::create_dir_all(fake_repo.join("ui/frontend")).unwrap();
+        fs::create_dir_all(fake_repo.join("ui/trajectory")).unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "// stub\n").unwrap();
+
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths.clone(),
+            Some("https://remote.example.test"),
+            None,
+            Some(fake_repo.clone()),
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        // Reserve an ephemeral loopback port so parallel Solo tests on default 18011 cannot collide.
+        let free_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        host.state.host_config.write().unwrap().solo_im_port = free_port;
+
+        let bundle = ActiveBundlePaths {
+            version_root: fake_repo.clone(),
+            node_bin,
+            cli_js: fake_repo.join("apps/node/lib/cli.js"),
+            ui_frontend: fake_repo.join("ui/frontend"),
+            ui_trajectory: fake_repo.join("ui/trajectory"),
+            version: "0.1.0-test".to_string(),
+            sha256: None,
+        };
+
+        // 1. Slow-starting Solo IM (delays listening by 900ms) fails under a 400ms budget,
+        //    cleans up the child process, and reports the actual timeout seconds.
+        let im_entry = fake_repo.join("apps/im-server/lib/main.js");
+        fs::write(
+            &im_entry,
+            r#"
+const http = require('node:http');
+const args = process.argv.slice(2);
+const portIdx = args.indexOf('--port');
+const port = Number(args[portIdx + 1]);
+setTimeout(() => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    if (req.url === '/im/v1/auth/solo-bootstrap') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        access_token: 'tok-1',
+        refresh_token: 'ref-1',
+        user: {
+          id: 'u1',
+          username: 'owner',
+          owner_id: 'u1',
+          display_name: 'Owner',
+          locale: 'zh-CN',
+          default_entry_node_id: null,
+          owned_node_ids: [],
+          created_at: '2026-12-21T00:00:00Z',
+          membership_status: 'active',
+          team_role: 'owner',
+          is_company_admin: false,
+          personal_space_enabled: true,
+          is_solo_owner: true
+        }
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  srv.listen(port, '127.0.0.1');
+}, 900);
+"#,
+        )
+        .unwrap();
+
+        let err_short = start_and_rebootstrap_solo_im_process_with_timeout(
+            &host.state,
+            &bundle,
+            None,
+            Duration::from_millis(400),
+        )
+        .await
+        .unwrap_err();
+        match err_short {
+            SoloStartFailure::Error(msg) => {
+                assert!(
+                    msg.contains("等待本机工作区服务就绪超时"),
+                    "unexpected timeout error: {msg}"
+                );
+            }
+            SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
+        }
+        assert!(
+            !host.state.is_solo_process_running(),
+            "timed-out Solo IM child must be stopped"
+        );
+
+        // 2. The same slow-starting Solo IM succeeds once the budget exceeds its startup delay.
+        let (session_view, _) = start_and_rebootstrap_solo_im_process_with_timeout(
+            &host.state,
+            &bundle,
+            None,
+            Duration::from_secs(8),
+        )
+        .await
+        .expect("slow Solo IM should succeed with adequate timeout");
+        assert_eq!(session_view["user"]["id"], json!("u1"));
+        stop_active_solo_im(&host.state).await;
+
+        // 3. An early-crashing child fails immediately without waiting for the 90s default timeout.
+        fs::write(&im_entry, "process.exit(42);\n").unwrap();
+        let crash_started = Instant::now();
+        let err_crash = start_and_rebootstrap_solo_im_process_with_timeout(
+            &host.state,
+            &bundle,
+            None,
+            Duration::from_secs(DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            crash_started.elapsed() < Duration::from_secs(5),
+            "early child exit should fail fast, took {:?}",
+            crash_started.elapsed()
+        );
+        match err_crash {
+            SoloStartFailure::Error(msg) => {
+                assert!(
+                    msg.contains("提前退出"),
+                    "unexpected early-exit message: {msg}"
+                );
+            }
+            SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
+        }
     }
 }
