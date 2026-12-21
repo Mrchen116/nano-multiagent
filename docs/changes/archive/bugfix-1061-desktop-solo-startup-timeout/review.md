@@ -4,19 +4,19 @@
 
 - 审查范围见 [fix.md](fix.md)，涵盖 `apps/desktop/src/local_im.rs` 中 Solo IM `/health` 与本机节点 `.gateway-state.json` 就绪超时策略、环境变量诊断覆盖边界、自适应轮询退避、剩余截止预算钳制与回归测试。
 - executed_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- validated_at: e0fc0881ea85fb0af67c8eb9b536bb106b4121aa
+- validated_at: b04ac1ded641d651f1b9888f6e7eba5d502dfb61
 - effective_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- effective_through: e0fc0881ea85fb0af67c8eb9b536bb106b4121aa
+- effective_through: b04ac1ded641d651f1b9888f6e7eba5d502dfb61
 - 整体结论：Approved
 
 ## 审查结果
 
 | 审查项 | 能力 | 判断 | 证据与说明 |
 |---|---|---|---|
-| Solo IM `/health`（90s）与本机节点（60s）超时策略、环境变量覆盖钳位与剩余预算控制 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1061)` | `pass` | 受审版本 `e0fc0881ea85fb0af67c8eb9b536bb106b4121aa`：`local_im.rs` 默认超时放宽至 90s/60s，支持 `CREWDEN_SOLO_IM_HEALTH_TIMEOUT_SECS` / `CREWDEN_SOLO_NODE_READY_TIMEOUT_SECS` 并钳位 `1..=600` 秒、非法值回退默认值；R2 引入 `checked_duration_since` 将单次 `/health` 探针超时钳制为 `remaining.min(1200ms)` 并钳制轮询休眠，消除越界与 Windows 回环重传竞态 |
-| 启动响应与生命周期不变量（快启动、提前退出、`EADDRINUSE` 重试、`cancel_rx`、超时清理、`--locked`） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1061)` | `pass` | 前 2 秒保持 `80ms`/`150ms` 快速轮询，2 秒后退避至 `250ms`/`300ms`；子进程提前退出、`EADDRINUSE` 换端口与 `cancel_rx` 取消均即时生效；超时后正确终止子进程并删除 `.solo-im.pid`；`Cargo.toml`/`Cargo.lock` 未改动 |
-| 单元测试与端到端进程回归测试覆盖及并发隔离 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1061)` | `pass` | `local_im::tests`（8 passed, 0 failed, 2.06s）验证默认值/钳位/退避、独立不监听挂起子进程 1s 超时后的 `（1 秒）` 动态文案、`.solo-im.pid` 清除及 `!crate::is_os_pid_alive(child_pid)` 真实终止校验、600ms 慢启动成功与提前退出快失败；动态临时端口避免并发冲突；R1 全量桌面库测试 122 passed, 0 failed |
-| `fix.md` 一致性与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1061)` | `no spec delta` | `fix.md` 与最终 diff 及原始日志完全一致，所有调用方兼容，无对外产品契约变化 |
+| Solo IM `/health`（90s）与本机节点（60s）超时策略、环境变量覆盖钳位与剩余预算控制 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1061)` | `retained` | R2 受审版本 `e0fc0881e`（未改）：默认超时放宽至 90s/60s，支持环境变量覆盖钳位 `1..=600` 秒，单次 `/health` 探针与轮询休眠均按剩余截止预算钳制 |
+| 启动响应与生命周期不变量（快启动、提前退出、`EADDRINUSE` 重试、`cancel_rx`、超时清理、`--locked`） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1061)` | `retained` | R2 受审版本 `e0fc0881e`（未改）：前 2 秒保持高频探测，2 秒后退避；提前退出、换端口与取消即时生效；`Cargo.toml`/`Cargo.lock` 未改动 |
+| 慢启动等待页分阶段安抚文案与 Node VM 回归测试 | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `pass` | R3 增量受审版本 `b04ac1ded641d651f1b9888f6e7eba5d502dfb61`：`host_server.rs` 中 `soloStartingSince` / `soloStartingCopy` 按 0–12s / 12–35s / ≥35s 渐进更新 `.textContent` 安抚文案，退出或重试正确重置计时；`seed_preparation_splash` + `local_im::tests` 10 passed, 0 failed |
+| `fix.md` 一致性与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `no spec delta` | `fix.md` 与最终 diff 及原始日志一致，不改变 `/desktop/v1/context` schema 或对外产品契约 |
 
 ## Findings 与关闭
 
