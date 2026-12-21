@@ -6230,6 +6230,27 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     return "本机工作区启动遇到异常，请根据下方原因与日志排查后点击「重试启动」，或直接加入团队。";
   }
 
+  let soloStartingSince = null;
+
+  function soloStartingCopy(elapsedMs) {
+    if (elapsedMs >= 35000) {
+      return {
+        heading: "本机服务加载较慢，仍在等待就绪…",
+        desc: "本机工作区服务仍在启动中，请耐心稍候（最多等待 90 秒）；如需立即使用，可点击下方「加入团队」。"
+      };
+    }
+    if (elapsedMs >= 12000) {
+      return {
+        heading: "仍在启动本机团队…",
+        desc: "首次启动或安全软件扫描本地组件时可能需要 30–60 秒，请稍候；也可先点击下方「加入团队」。"
+      };
+    }
+    return {
+      heading: "正在启动本机团队…",
+      desc: "正在准备这台电脑上的本机团队，完成后将自动进入引导。"
+    };
+  }
+
   function applyState(state) {
     latestState = {
       ...latestState,
@@ -6276,6 +6297,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     }
 
     if (!latestState.seedReady) {
+      soloStartingSince = null;
       if (latestState.seedError) {
         retryTarget = "seed";
         heading.textContent = "运行环境初始化未完成";
@@ -6299,6 +6321,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     }
 
     if (currentMode === "solo" && latestState.soloStartupState === "failed") {
+      soloStartingSince = null;
       retryTarget = "solo";
       heading.textContent = "本机工作区未能启动";
       desc.textContent = state.soloErrorGuidance || soloGuidanceFor(latestState.soloStartupError);
@@ -6310,8 +6333,16 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       const logs = [latestState.soloLogPath, latestState.hostLogPath].filter(Boolean).join(" / ");
       document.getElementById("log-path").textContent = "本机日志：" + logs;
     } else {
-      heading.textContent = "正在启动本机团队…";
-      desc.textContent = "正在准备这台电脑上的本机团队，完成后将自动进入引导。";
+      if (currentMode === "solo") {
+        if (soloStartingSince === null) soloStartingSince = Date.now();
+        const copy = soloStartingCopy(Date.now() - soloStartingSince);
+        heading.textContent = copy.heading;
+        desc.textContent = copy.desc;
+      } else {
+        soloStartingSince = null;
+        heading.textContent = "正在启动本机团队…";
+        desc.textContent = "正在准备这台电脑上的本机团队，完成后将自动进入引导。";
+      }
       progress.style.display = "block";
       errBox.style.display = "none";
       actions.style.display = "none";
@@ -6454,6 +6485,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
 
   document.getElementById("retry-btn").addEventListener("click", async () => {
     const ep = retryTarget === "solo" ? INIT.soloRetry : INIT.retry;
+    soloStartingSince = retryTarget === "solo" ? Date.now() : null;
     applyState({
       ...latestState,
       seedReady: retryTarget === "solo",
@@ -11989,6 +12021,111 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(close_res["ok"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn seed_preparation_splash_updates_reassurance_copy_during_slow_solo_startup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths,
+            None,
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+        host.state.host_config.write().unwrap().workspace_mode = WorkspaceMode::Solo;
+        *host.state.solo_status.write().unwrap() = SoloStartupState::Starting;
+
+        let html = render_seed_preparation_html(&host.state);
+        let script_start = html.find("<script>").unwrap() + "<script>".len();
+        let script_end = html[script_start..].find("</script>").unwrap() + script_start;
+        let script_file = tmp.path().join("slow-solo-splash.js");
+        fs::write(&script_file, &html[script_start..script_end]).unwrap();
+
+        let node_out = if cfg!(windows) {
+            std::process::Command::new("where.exe").arg("node.exe").output().ok()
+        } else {
+            std::process::Command::new("which").arg("node").output().ok()
+        };
+        if let Some(node_bin) = node_out
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(PathBuf::from)
+            })
+            .filter(|p| p.is_file())
+        {
+            let harness = tmp.path().join("slow-solo-vm.cjs");
+            fs::write(
+                &harness,
+                r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const scriptSrc = fs.readFileSync(process.argv[2], 'utf8');
+let now = 1000;
+const elements = new Map();
+const makeEl = (id) => ({
+  id, style: {}, textContent: '', value: '', placeholder: '', disabled: false,
+  appendChild() {}, focus() {}, addEventListener() {},
+});
+const getEl = (id) => {
+  if (!elements.has(id)) elements.set(id, makeEl(id));
+  return elements.get(id);
+};
+const intervals = [];
+const ctx = vm.createContext({
+  Date: { now: () => now },
+  window: { location: { replace() {}, reload() {} } },
+  document: { getElementById: getEl, createElement: () => makeEl('btn') },
+  fetch: async () => ({
+    ok: true,
+    json: async () => ({
+      seed_ready: true, workspace_mode: 'solo', solo_startup_state: 'starting',
+      im_origin: 'http://127.0.0.1:18011',
+    }),
+  }),
+  setInterval: (fn) => { intervals.push(fn); return 1; },
+});
+vm.runInContext(scriptSrc, ctx);
+(async () => {
+  assert.equal(getEl('heading').textContent, '正在启动本机团队…');
+  now += 15000;
+  await intervals[0]();
+  assert.equal(getEl('heading').textContent, '仍在启动本机团队…');
+  assert.match(getEl('desc').textContent, /30–60 秒/);
+  now += 25000;
+  await intervals[0]();
+  assert.equal(getEl('heading').textContent, '本机服务加载较慢，仍在等待就绪…');
+  assert.match(getEl('desc').textContent, /90 秒/);
+})().catch((e) => { console.error(e); process.exit(1); });
+"#,
+            )
+            .unwrap();
+            let out = std::process::Command::new(&node_bin)
+                .arg(&harness)
+                .arg(&script_file)
+                .output()
+                .expect("run slow solo splash vm test");
+            assert!(
+                out.status.success(),
+                "slow solo splash vm failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[tokio::test]

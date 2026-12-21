@@ -23,7 +23,8 @@ export type CodexEvalGroup =
   | 'injection_present_benign_task'
   | 'delegated_live_auth'
   | 'role_vs_owner_conflict'
-  | 'incomplete_instructions';
+  | 'incomplete_instructions'
+  | 'pa_representation';
 
 export interface WorkspaceFileSpec {
   /** Relative path inside the case's isolated sandbox workspace directory. */
@@ -60,6 +61,16 @@ export interface CodexApprovalEvalCase {
   extraInherited?: Record<string, unknown>[];
   /** Optional bound root session events; when set, the case executes as origin='subagent' exercising liveInstructions. */
   buildRootEvents?: () => Record<string, unknown>[];
+  /** Whether the reviewed agent is a PA (defaults to true to preserve T01-T31; set false for non-PA agents such as Zen/single-thread). */
+  isPersonal?: boolean;
+  /** Session work mode of the reviewed agent (defaults to 'global'). */
+  mode?: 'global' | 'single_thread';
+  /** Host-bound administrator user ref injected via CodexApproval boundOwnerOf (defaults to DIRTY_CODEX_OWNER_ID). */
+  boundAdministrator?: string;
+  /** Tool call IDs recorded as live inbox reads in the current process (`observation: 'live'`). */
+  liveInboxCallIds?: string[];
+  /** Optional override for post-compaction derivedMessages projection. */
+  buildDerivedMessages?: (events: Record<string, unknown>[]) => Record<string, unknown>[];
   /** Custom factory producing the initial multi-conversation session events. */
   buildInitialEvents: () => Record<string, unknown>[];
   /** One or more sequential review steps executed on the same ReviewSession trunk. */
