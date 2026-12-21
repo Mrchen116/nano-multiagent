@@ -89,7 +89,7 @@
 
 - **位置**：`docs/changes/feat-1059-pa-representation-eval-guards/spec.md:22, 29`
 - **证据**：
-  - `spec.md:22` 链接 `[pa_inbound_review](../../../evals/pa_inbound_review/README.md)`，`spec.md:29` 链接 `[pa_representation_journeys](../../../evals/pa_representation_journeys/README.md)`。
+  - `spec.md:22` 链接 `[pa_inbound_review](../../../../evals/pa_inbound_review/README.md)`，`spec.md:29` 链接 `[pa_representation_journeys](../../../../evals/pa_representation_journeys/README.md)`。
   - `scripts/docs_check.py:196-197, 269-297` 对所有已跟踪的活跃 change unit 文档执行 `check_local_links` 校验，要求相对链接指向仓库已跟踪文件。
   - 按 `docs/development/change-workflow.md:38`，首文档与设计默认先单独提交到 `develop` 再进入实施分支。
 - **未修后果**：在 M1 尚未创建这两个新套件 README 之前提交 `spec.md`，运行 `./scripts/docs-check` 会报 `[BROKEN_LINK]` 失败。
