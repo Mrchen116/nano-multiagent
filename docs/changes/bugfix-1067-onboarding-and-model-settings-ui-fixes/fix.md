@@ -39,11 +39,11 @@ Platform-Parity-Exempt: Desktop (macOS / Windows) 直接复用 `src/IM/frontend`
 
 ## 修复
 
-1. **首次连接模型切换回 API 标签时重置订阅反馈**：
-   - `src/IM/frontend/src/features/settings/models/model-services-panel.tsx`：点击「使用 API 服务」标签时同步清理 `subscriptionFeedback`、`error`、`notice`；在 `save()` 提交前同步置 `setSubscriptionFeedback(false)`，避免订阅提示掩盖 API 表单状态。
+1. **首次连接模型切换回 API 标签与 `save()` 入口重置订阅反馈**：
+   - `src/IM/frontend/src/features/settings/models/model-services-panel.tsx`：点击「使用 API 服务」标签时同步清理 `subscriptionFeedback`、`error`、`notice`；将 `setSubscriptionFeedback(false)` 上移至 `save()` 入口守卫之后、所有客户端校验早退之前，避免非首次连接下校验错误被渲染到 ChatGPT 订阅区。
 2. **Web 与 iOS 异步 `discover` 代次与取消保护**：
    - `src/IM/frontend/src/features/settings/models/model-services-panel.tsx`：新增单调递增的 `discoverRequestId` ref 与 `draftSourceRef`；在 `resetFeedback()`、草稿切换 `source` 以及节点变更/卸载时递增代次号并复位 `discovering` / `discoveredModels`，`handleDiscover()` 写回结果、报错与结束态前均校验代次号与 `draftSourceRef.current === 'custom'`。
-   - `src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift`：新增 `discoverGeneration`、`discoverTask` 与 `cancelDiscovery()`，在 `open()`、`closeEditor()`、`clearFeedback()` 及 `draft.source` 变更（`didSet`）时取消在途任务并递增代次号，`discover()` 内写回 `discoveredModels`/`discoverError`/`discovering` 前校验代次号与 `draft?.source == "custom"`。
+   - `src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift`、`src/IM/ios/NanoIM/Features/Me/ModelServicesView.swift`：新增 `discoverGeneration`、`discoverTask` 与 `cancelDiscovery()`，在 `open()`、`closeEditor()`、`clearFeedback()`、`draft.source` 变更（`didSet`）及视图 `.onDisappear` 时取消在途任务并递增代次号，`discover()` 内写回 `discoveredModels`/`discoverError`/`discovering` 前校验代次号与 `draft?.source == "custom"`。
 3. **引导页一键复用 Solo 模型时同步切回 API 标签**：
    - `src/IM/frontend/src/features/onboarding/onboarding-page.tsx`：在 `handleReuseSoloModels()` 导入成功并刷新查询后调用 `setStep2Tab('api')`，再进入 `modelConnected()`，避免在 CLI 标签触发复用后步骤 2 状态错位。
 4. **设备绑定确认页区分远端团队与本机团队文案**：
@@ -53,5 +53,5 @@ Platform-Parity-Exempt: Desktop (macOS / Windows) 直接复用 `src/IM/frontend`
 
 - `pnpm --filter @nano/product-contracts build`：编译通过。
 - `cd src/IM/frontend && npx tsc -b`：零类型错误。
-- `cd src/IM/frontend && npx vitest run src/features/settings/models/models-page.test.tsx src/features/onboarding/onboarding-page.test.tsx src/features/chat/bind-confirm-page.test.tsx`：3 个测试文件、67 个用例全部通过（含新增订阅标签重置、关闭编辑器拦截过期 `discover` 响应、远端团队绑定与转交文案 3 组回归测试）。
-- `swiftc -parse src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift src/IM/ios/Tests/ModelServiceContractsTests.swift`：Swift 语法解析通过（含新增 `closingEditorOrChangingSourceCancelsInFlightDiscover` 用例）。
+- `cd src/IM/frontend && npx vitest run src/features/settings/models/models-page.test.tsx src/features/onboarding/onboarding-page.test.tsx src/features/chat/bind-confirm-page.test.tsx src/desktop/__tests__/desktop-solo-bridge-and-export.test.tsx`：4 个测试文件、70 个用例全部通过（覆盖首次连接切 API 标签与非首次连接 `save()` 校验早退清订阅反馈、关闭编辑器及切换 `source` 拦截过期 `discover` 响应、引导页在 CLI 标签下复用 Solo 模型后切回 API 标签、以及远端/本机团队绑定与转交文案回归测试）。
+- `swiftc -parse src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift src/IM/ios/NanoIM/Features/Me/ModelServicesView.swift src/IM/ios/Tests/ModelServiceContractsTests.swift`：Swift 语法解析通过（含关闭编辑器与切换 `draft` source 双分支取消在途 `discover` 测试）。

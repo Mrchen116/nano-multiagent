@@ -388,6 +388,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   }
   function save() {
     if (!draft || !canWrite || conflict || pendingSave.current) return;
+    setSubscriptionFeedback(false);
     const custom = draft.source === 'custom';
     if (draft.credential_stored && !draft.api_key.trim()) {
       const savedURL = data?.services.find(service => service.provider === draft.provider)?.base_url;
@@ -406,7 +407,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         setError({ code: 'invalid', message: reasoningErr }); return;
       }
     }
-    setSubscriptionFeedback(false); setNotice(''); setError(null); setDiscoverError(null);
+    setNotice(''); setError(null); setDiscoverError(null);
     const derivedCustomName = (() => {
       if (!custom) return '';
       try {
