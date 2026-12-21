@@ -41,27 +41,63 @@ export function chatDelivery(input: RelayInput, config: AgentConfiguration, owne
   });
 }
 
-/** Read a command after the host-resolved mention of this input's target Agent. */
-export function controlText(input:RelayInput):string {
+/** Read a command after or before the host-resolved mention of this input's target Agent. */
+export function controlText(input: RelayInput): string {
   // A represented message is conversation input, never a fresh human control command.
-  if(input.message.pa_agent_id)return '';
+  if (input.message.pa_agent_id) return '';
   if (input.message.sender_type === 'system') return '';
-  const text=input.message.content.trim();
-  const selfUserId=input.participants?.find(member=>member.type==='agent'&&member.id===input.agent_id)?.user_id
-    ?? (typeof input.metadata.agent_user_id==='string'&&input.metadata.agent_user_id ? input.metadata.agent_user_id : undefined);
-  const mention=/^<mention type="user" target_id="([^"<>]+)"\s*\/>\s*/.exec(text);
-  if (!mention) return text;
-  if (selfUserId) return mention[1]===selfUserId ? text.slice(mention[0].length).trim() : text;
+  const text = input.message.content.trim();
+  const selfUserId = input.participants?.find(member => member.type === 'agent' && member.id === input.agent_id)?.user_id
+    ?? (typeof input.metadata.agent_user_id === 'string' && input.metadata.agent_user_id ? input.metadata.agent_user_id : undefined);
   const mentionedAgents = Array.isArray(input.metadata.explicit_mentioned_agent_ids)
     ? input.metadata.explicit_mentioned_agent_ids
     : Array.isArray(input.metadata.mentioned_agent_ids) ? input.metadata.mentioned_agent_ids : undefined;
-  const soleAddressedMention = !input.participants && !/<mention\b/.test(text.slice(mention[0].length)) && (
-    (mentionedAgents?.length === 1 && mentionedAgents[0] === input.agent_id)
-    || (!mentionedAgents && input.metadata.addressed_to_agent === true && !input.message.reply_to && !input.message.interaction_reply)
-  );
-  if (soleAddressedMention) {
-    return text.slice(mention[0].length).trim();
+  const isSelfXmlMention = (targetId: string, remaining: string): boolean => {
+    if (selfUserId) return targetId === selfUserId;
+    return !input.participants && !/<mention\b/.test(remaining) && (
+      (mentionedAgents?.length === 1 && mentionedAgents[0] === input.agent_id)
+      || (!mentionedAgents && input.metadata.addressed_to_agent === true && !input.message.reply_to && !input.message.interaction_reply)
+    );
+  };
+
+  const leadingXml = /^<mention type="user" target_id="([^"<>]+)"\s*\/>\s*/.exec(text);
+  if (leadingXml) {
+    const rest = text.slice(leadingXml[0].length);
+    return isSelfXmlMention(leadingXml[1]!, rest) ? rest.trim() : text;
   }
+
+  const trailingStopXml = /^\/stop\s*<mention type="user" target_id="([^"<>]+)"\s*\/>$/.exec(text);
+  if (trailingStopXml) {
+    return isSelfXmlMention(trailingStopXml[1]!, '/stop') ? '/stop' : text;
+  }
+
+  if (input.metadata.channel === 'feishu') {
+    const botMentions = Array.isArray(input.metadata.bot_mentions)
+      ? input.metadata.bot_mentions
+        .filter((token): token is string => typeof token === 'string' && token.startsWith('@') && token.length > 1)
+        .sort((a, b) => b.length - a.length)
+      : [];
+    for (const token of botMentions) {
+      if (text.startsWith(token)) {
+        const after = text.slice(token.length);
+        if (!after || /^\s/.test(after)) return after.trim();
+      }
+      if (text.endsWith(token)) {
+        const before = text.slice(0, text.length - token.length);
+        if (before === '/stop' || /^\/stop\s+$/.test(before)) return '/stop';
+      }
+    }
+    const soleFeishuBotMention = botMentions.length === 0 && (
+      input.metadata.sole_bot_mention === true
+      || (mentionedAgents?.length === 1 && mentionedAgents[0] === input.agent_id && !input.metadata.mentioned_owner)
+    );
+    if (soleFeishuBotMention) {
+      const leadingPlain = /^@\S+\s+(\/[\s\S]*)$/.exec(text);
+      if (leadingPlain) return leadingPlain[1]!.trim();
+      if (/^\/stop\s+@\S+$/.test(text)) return '/stop';
+    }
+  }
+
   return text;
 }
 

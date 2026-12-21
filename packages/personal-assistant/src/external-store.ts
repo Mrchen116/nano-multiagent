@@ -30,6 +30,7 @@ export interface ExternalStoredMessage {
   time: string;
   parentId?: string;
   mentionIds?: string[];
+  botMentions?: string[];
   senderName?: string;
   chatName?: string;
   contextOnly?: boolean;
@@ -102,6 +103,8 @@ export class ExternalStore {
       this.db.exec('ALTER TABLE inbound ADD COLUMN im_receipt_stage TEXT');
     if (!inboundCols.includes('im_receipt_confirmed'))
       this.db.exec('ALTER TABLE inbound ADD COLUMN im_receipt_confirmed TEXT');
+    if (!inboundCols.includes('mirror_failed'))
+      this.db.exec('ALTER TABLE inbound ADD COLUMN mirror_failed TEXT');
     const imageCols = (this.db.prepare('PRAGMA table_info(images)').all() as {name:string}[]).map(c => c.name);
     if (!imageCols.includes('file_name'))
       this.db.exec('ALTER TABLE images ADD COLUMN file_name TEXT');
@@ -178,7 +181,11 @@ export class ExternalStore {
       .all(...(agentId ? [agentId] : [])) as { id: string; agentId: string }[];
   }
   pendingMirrors(): ExternalInbound[] {
-    return (this.db.prepare(selectInbound + " WHERE mirror IS NULL OR mirror='' ORDER BY rowid").all() as InboundRow[]).map(decodeInbound);
+    return (this.db.prepare(selectInbound + " WHERE (mirror IS NULL OR mirror='') AND mirror_failed IS NULL ORDER BY rowid").all() as InboundRow[]).map(decodeInbound);
+  }
+  /** Record a deterministic client-error rejection without fabricating an IM message identity in `mirror`. */
+  failMirrorInput(id: string, reason: string): void {
+    this.db.prepare('UPDATE inbound SET mirror_failed=? WHERE id=?').run(reason, id);
   }
   /** Read the most recent 50 arrivals in their original presentation order. */
   recentInbound(chatId: string): ExternalInbound[] {
