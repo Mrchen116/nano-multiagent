@@ -8,6 +8,7 @@ import {
   type CredentialMountSpec,
   type CredentialTargetBinding,
 } from '@nano/product-contracts';
+import { mergeCliEnvironment } from '../drivers/cli-environment.js';
 import { atomicWrite } from '../knowledge/atomic-write.js';
 import type { HostCredentialVault } from './host-credential-vault.js';
 import type { SecretRedactionCore } from './redaction-core.js';
@@ -80,6 +81,37 @@ function expandSecretTemplate(
     }
     return urlEncode ? encodeURIComponent(raw) : raw;
   });
+}
+
+/**
+ * Merge ambient environment and expanded MCP `env_template` entries using OS-appropriate
+ * case sensitivity so Windows never receives duplicate `Path`/`PATH` keys.
+ *
+ * Args:
+ *   baseEnv: Ambient process environment.
+ *   envTemplate: Optional template map from the dynamic MCP mount spec.
+ *   values: Resolved credential field values.
+ *   platform: Target OS platform.
+ * Returns:
+ *   String-valued environment dictionary ready for `StdioClientTransport`.
+ */
+export function buildDynamicMcpStdioEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  envTemplate: Readonly<Record<string, string>> | undefined,
+  values: Readonly<Record<string, string>>,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const overrides: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(envTemplate ?? {})) {
+    overrides[k] = expandSecretTemplate(v, values, false);
+  }
+  const normalizedBase = platform === 'win32' ? mergeCliEnvironment({}, baseEnv, 'win32') : { ...baseEnv };
+  const merged = mergeCliEnvironment(normalizedBase, overrides, platform);
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(merged)) {
+    if (typeof v === 'string') env[k] = v;
+  }
+  return env;
 }
 
 function mountKey(agentId: string, serverName: string): string {
@@ -277,13 +309,7 @@ export class HostDynamicMcpProxy {
       });
     } else {
       const args = (spec.args_template ?? []).map(a => expandSecretTemplate(a, values, false));
-      const env: Record<string, string> = {};
-      for (const [k, v] of Object.entries(process.env)) {
-        if (typeof v === 'string') env[k] = v;
-      }
-      for (const [k, v] of Object.entries(spec.env_template ?? {})) {
-        env[k] = expandSecretTemplate(v, values, false);
-      }
+      const env = buildDynamicMcpStdioEnv(process.env, spec.env_template, values);
       transport = new StdioClientTransport({
         command: spec.command,
         args,

@@ -1,12 +1,77 @@
-import {link, mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
-import {homedir, tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import type {ExternalCliMainRuntime, ResolvedAcpWorkerLaunchConfig} from '@nano/product-contracts';
-import {cliSearchPath, mergeCliEnvironment, nativeCliEnvironment} from './cli-environment.js';
-import {acknowledged, CliProcess} from './cli-process.js';
-import {resolveWorkerExecutable} from './worker-executable.js';
+import { copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { ExternalCliMainRuntime, ResolvedAcpWorkerLaunchConfig } from '@nano/product-contracts';
+import { cliSearchPath, mergeCliEnvironment, nativeCliEnvironment } from './cli-environment.js';
+import { acknowledged, CliProcess } from './cli-process.js';
+import { isWindowsBatch, resolveWorkerExecutable } from './worker-executable.js';
 
 const unavailable = () => new Error('Signature unavailable');
+
+/**
+ * Expose Codex `auth.json` inside an isolated temporary `CODEX_HOME` without copying
+ * credentials into the workspace, falling back to `copyFile` when Windows `link()` crosses drives (`EXDEV`).
+ *
+ * Args:
+ *   authPath: Source `auth.json` path.
+ *   targetPath: Destination `auth.json` path inside the ephemeral `0700` temp root.
+ *   platform: Target OS platform.
+ *   ops: Optional filesystem hooks for cross-platform unit tests.
+ */
+export async function stageCodexSignatureAuth(
+  authPath: string,
+  targetPath: string,
+  platform: NodeJS.Platform = process.platform,
+  ops: {
+    link: typeof link;
+    copyFile: typeof copyFile;
+    symlink: typeof symlink;
+  } = { link, copyFile, symlink },
+): Promise<void> {
+  if (platform === 'win32') {
+    try {
+      await ops.link(authPath, targetPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') return;
+      if (code === 'EXDEV') {
+        await ops.copyFile(authPath, targetPath).catch((copyError: NodeJS.ErrnoException) => {
+          if (copyError.code !== 'ENOENT') throw copyError;
+        });
+        return;
+      }
+      throw error;
+    }
+  } else {
+    await ops.symlink(authPath, targetPath);
+  }
+}
+
+/**
+ * Format Codex `-c model_instructions_file=...` as valid TOML across POSIX and Windows.
+ *
+ * Non-batch executables receive `JSON.stringify(instructionsPath)` (a TOML basic string that
+ * escapes Windows backslashes). Windows `.cmd`/`.bat` wrappers reject `"` in batch arguments,
+ * so they use a TOML literal single-quoted string where backslashes are preserved verbatim.
+ *
+ * Args:
+ *   instructionsPath: Absolute path to the temporary `instructions.md` file.
+ *   windowsBatch: Whether the resolved Codex executable is a Windows `.cmd`/`.bat` shim.
+ * Returns:
+ *   TOML key-value override string for Codex `-c`.
+ */
+export function formatCodexModelInstructionsOverride(
+  instructionsPath: string,
+  windowsBatch = false,
+): string {
+  if (windowsBatch) {
+    const literal = instructionsPath.includes("'")
+      ? `'''${instructionsPath}'''`
+      : `'${instructionsPath}'`;
+    return `model_instructions_file=${literal}`;
+  }
+  return `model_instructions_file=${JSON.stringify(instructionsPath)}`;
+}
 
 // Ignoring config.toml alone still loads global AGENTS.md and skills. Expose only
 // the CLI's own login file, without copying credentials into the working directory.
@@ -16,11 +81,7 @@ async function codexHome(root: string) {
   await mkdir(home);
   const auth = resolve(env.CODEX_HOME || join(homedir(), '.codex'), 'auth.json');
   const target = join(home, 'auth.json');
-  if (process.platform === 'win32') {
-    await link(auth, target).catch(error => { if (error.code !== 'ENOENT') throw error; });
-  } else {
-    await symlink(auth, target);
-  }
+  await stageCodexSignatureAuth(auth, target);
   return {CODEX_HOME:home, HOME:root, USERPROFILE:root};
 }
 
@@ -121,7 +182,7 @@ export async function cliSignature(runtime:ExternalCliMainRuntime, model:string,
       await writeFile(instructions, system);
       proc = new CliProcess(executable, ['exec','--json','--ephemeral','--ignore-user-config','--ignore-rules',
         '--skip-git-repo-check','--sandbox','read-only','-c','project_doc_max_bytes=0','-c','web_search=disabled',
-        '-c',`model_instructions_file=${instructions}`, '-c','skills.bundled.enabled=false',
+        '-c',formatCodexModelInstructionsOverride(instructions, isWindowsBatch(executable)), '-c','skills.bundled.enabled=false',
         '-c','tools.experimental_request_user_input.enabled=false',
         ...['shell_tool','memories','apps','plugins','hooks','multi_agent','view_image','goals','image_generation']
           .flatMap(feature => ['--disable',feature]),...selection,'-'], cwd, {env:await codexHome(root)});

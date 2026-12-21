@@ -5,9 +5,10 @@ use crate::host_server::HostSharedState;
 use reqwest::{header, Client, StatusCode};
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{watch, Mutex};
 
 enum Failure {
     Network(String),
@@ -76,12 +77,38 @@ fn looks_like_html(data: &[u8]) -> bool {
     })
 }
 
+enum InstallerWriteCmd {
+    Chunk(bytes::Bytes, tokio::sync::oneshot::Sender<io::Result<()>>),
+    Flush(tokio::sync::oneshot::Sender<io::Result<()>>),
+    AbortAndRemove(tokio::sync::oneshot::Sender<io::Result<()>>),
+}
+
+async fn join_active_writer(active_writer: &Mutex<Option<tokio::task::JoinHandle<()>>>) {
+    let mut guard = active_writer.lock().await;
+    if let Some(handle) = guard.as_mut() {
+        let _ = handle.await;
+    }
+    *guard = None;
+}
+
+async fn remove_file_blocking(path: PathBuf) -> Result<(), Failure> {
+    tokio::task::spawn_blocking(move || match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    })
+    .await
+    .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))?
+    .map_err(Failure::from)
+}
+
 async fn receive(
     client: &Client,
     url: &str,
     part: &Path,
     size: u64,
     offset: u64,
+    active_writer: &Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     progress: &impl Fn(u64) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let mut request = client.get(url).header(header::ACCEPT_ENCODING, "identity");
@@ -105,7 +132,7 @@ async fn receive(
             offset
         }
         StatusCode::RANGE_NOT_SATISFIABLE if offset > 0 => {
-            fs::remove_file(part)?;
+            remove_file_blocking(part.to_path_buf()).await?;
             return Err(Failure::Size(format!(
                 "Source rejected byte offset {offset}"
             )));
@@ -137,32 +164,105 @@ async fn receive(
             size - received
         )));
     }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .append(received > 0)
-        .truncate(received == 0)
-        .open(part)?;
+
+    let part_owned = part.to_path_buf();
+    let append_mode = received > 0;
+    let (open_tx, open_rx) = tokio::sync::oneshot::channel::<io::Result<()>>();
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<InstallerWriteCmd>(16);
+    let writer_join = tokio::task::spawn_blocking(move || {
+        let mut file_opt = match fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(append_mode)
+            .truncate(!append_mode)
+            .open(&part_owned)
+        {
+            Ok(f) => {
+                let _ = open_tx.send(Ok(()));
+                Some(f)
+            }
+            Err(e) => {
+                let _ = open_tx.send(Err(e));
+                return;
+            }
+        };
+        while let Some(cmd) = cmd_rx.blocking_recv() {
+            match cmd {
+                InstallerWriteCmd::Chunk(bytes, ack) => {
+                    let res = file_opt
+                        .as_mut()
+                        .unwrap()
+                        .write_all(&bytes)
+                        .and_then(|()| file_opt.as_mut().unwrap().flush());
+                    let failed = res.is_err();
+                    let _ = ack.send(res);
+                    if failed {
+                        break;
+                    }
+                }
+                InstallerWriteCmd::Flush(ack) => {
+                    let res = match file_opt.take() {
+                        Some(mut f) => f.flush(),
+                        None => Ok(()),
+                    };
+                    let _ = ack.send(res);
+                    break;
+                }
+                InstallerWriteCmd::AbortAndRemove(ack) => {
+                    drop(file_opt.take());
+                    let _ = ack.send(fs::remove_file(&part_owned));
+                    break;
+                }
+            }
+        }
+        drop(file_opt);
+    });
+    *active_writer.lock().await = Some(writer_join);
+
+    open_rx
+        .await
+        .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
     progress(received)?;
     while let Some(bytes) = chunk {
         if bytes.len() as u64 > size - received {
-            drop(file);
-            fs::remove_file(part)?;
+            let (rm_tx, rm_rx) = tokio::sync::oneshot::channel();
+            let _ = cmd_tx.send(InstallerWriteCmd::AbortAndRemove(rm_tx)).await;
+            drop(cmd_tx);
+            rm_rx
+                .await
+                .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
+            join_active_writer(active_writer).await;
             return Err(Failure::Size(format!(
                 "Response exceeds manifest length {size}"
             )));
         }
-        file.write_all(&bytes)?;
-        received += bytes.len() as u64;
+        let chunk_len = bytes.len() as u64;
+        let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+        cmd_tx
+            .send(InstallerWriteCmd::Chunk(bytes, ack_tx))
+            .await
+            .map_err(|_| Failure::Disk(io::Error::other("Installer writer closed")))?;
+        ack_rx
+            .await
+            .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
+        received += chunk_len;
         progress(received)?;
         chunk = response.chunk().await?;
     }
     if received != size {
+        drop(cmd_tx);
+        join_active_writer(active_writer).await;
         return Err(Failure::Network(format!(
             "Transfer ended after {received} of {size} bytes"
         )));
     }
-    file.flush()?;
+    let (flush_tx, flush_rx) = tokio::sync::oneshot::channel();
+    let _ = cmd_tx.send(InstallerWriteCmd::Flush(flush_tx)).await;
+    drop(cmd_tx);
+    flush_rx
+        .await
+        .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
+    join_active_writer(active_writer).await;
     Ok(())
 }
 
@@ -176,23 +276,47 @@ pub(super) async fn download(
     epoch: u64,
     on_progress: impl Fn(u64),
 ) -> Result<(), (String, &'static str)> {
+    let cancel_probe = cancel_rx.clone();
     let progress = |bytes| {
+        if *cancel_probe.borrow() {
+            return Err(Failure::Cancelled);
+        }
         let cfg = state.host_config.read().unwrap();
         if (cfg.storage_key() != origin && cfg.im_origin != origin) || cfg.context_epoch != epoch {
             return Err(Failure::Cancelled);
         }
         drop(cfg);
         on_progress(bytes);
+        if *cancel_probe.borrow() {
+            return Err(Failure::Cancelled);
+        }
         Ok(())
     };
-    let transfer = async {
-        if dest.is_file()
-            && fs::metadata(dest)?.len() == installer.size
-            && file_sha256(dest)? == installer.sha256
-        {
+    let active_writer: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let active_writer_transfer = active_writer.clone();
+    let transfer = async move {
+        let dest_check = dest.to_path_buf();
+        let expected_size = installer.size;
+        let expected_sha = installer.sha256.clone();
+        let cached_hit = tokio::task::spawn_blocking(move || -> Result<bool, Failure> {
+            if dest_check.is_file()
+                && fs::metadata(&dest_check)?.len() == expected_size
+                && file_sha256(&dest_check)? == expected_sha
+            {
+                return Ok(true);
+            }
+            fs::create_dir_all(
+                dest_check
+                    .parent()
+                    .expect("installer has cache directory"),
+            )?;
+            Ok(false)
+        })
+        .await
+        .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
+        if cached_hit {
             return Ok(());
         }
-        fs::create_dir_all(dest.parent().expect("installer has cache directory"))?;
         // dest already includes the manifest SHA. A changed target cannot append to this partial.
         let part = dest.with_added_extension(format!("{}.part", installer.size));
         let url = resolve_effective_download_url(&installer.download_url);
@@ -201,16 +325,33 @@ pub(super) async fn download(
             .read_timeout(Duration::from_secs(30))
             .build()?;
         for attempt in 0..3 {
-            let mut offset = partial_size(&part)?;
-            if offset > installer.size {
-                fs::remove_file(&part)?;
-                offset = 0;
-            }
+            let part_probe = part.clone();
+            let max_size = installer.size;
+            let offset = tokio::task::spawn_blocking(move || -> Result<u64, Failure> {
+                let current = partial_size(&part_probe)?;
+                if current > max_size {
+                    fs::remove_file(&part_probe)?;
+                    Ok(0)
+                } else {
+                    Ok(current)
+                }
+            })
+            .await
+            .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
             progress(offset)?;
             if offset < installer.size {
-                if let Err(error) =
-                    receive(&client, &url, &part, installer.size, offset, &progress).await
-                {
+                let recv_res = receive(
+                    &client,
+                    &url,
+                    &part,
+                    installer.size,
+                    offset,
+                    &active_writer_transfer,
+                    &progress,
+                )
+                .await;
+                join_active_writer(&active_writer_transfer).await;
+                if let Err(error) = recv_res {
                     if attempt < 2 && error.retryable() {
                         tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
                         continue;
@@ -219,22 +360,40 @@ pub(super) async fn download(
                 }
             }
             // Hash the entire file, including bytes left on disk by an earlier process.
-            if file_sha256(&part)? != installer.sha256 {
-                fs::remove_file(&part)?;
+            let part_verify = part.clone();
+            let expected_sha = installer.sha256.clone();
+            let digest_ok = tokio::task::spawn_blocking(move || -> Result<bool, Failure> {
+                let digest = file_sha256(&part_verify)?;
+                if digest != expected_sha {
+                    fs::remove_file(&part_verify)?;
+                    return Ok(false);
+                }
+                Ok(true)
+            })
+            .await
+            .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
+            if !digest_ok {
                 return Err(Failure::Digest);
             }
             progress(installer.size)?;
-            crate::file_io::rename_with_retry(&part, dest)?;
+            let part_rename = part.clone();
+            let dest_rename = dest.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                crate::file_io::rename_with_retry(&part_rename, &dest_rename)
+            })
+            .await
+            .map_err(|e| Failure::Disk(io::Error::other(e.to_string())))??;
             return Ok(());
         }
         unreachable!("final attempt returns its result")
     };
-    tokio::select! {
+    let outcome = tokio::select! {
         biased;
         _ = cancel_rx.wait_for(|cancel| *cancel) => Err(Failure::Cancelled),
         result = transfer => result,
-    }
-    .map_err(Failure::report)
+    };
+    join_active_writer(&active_writer).await;
+    outcome.map_err(Failure::report)
 }
 
 #[cfg(test)]

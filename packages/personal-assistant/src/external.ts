@@ -61,6 +61,10 @@ export interface ExternalDelivery {
   dispatch(text: string, card?: Record<string, unknown>): Promise<string>;
 }
 
+export type ResolvedExternalAttachment =
+  | { source: 'staged'; data: Buffer; mediaType: string; fileName?: string }
+  | { source: 'mirrored'; canonicalUrl: string; mediaType: string; fileName?: string };
+
 interface Options {
   nodeId: string;
   ownerId: string;
@@ -251,13 +255,13 @@ export class ExternalChannels {
     for (const part of rawMessage.parts) {
       if (part.type === 'image' && 'data' in part && Buffer.isBuffer(part.data)) {
         const url = `${eventId}:${part.key}`;
-        if (!this.state.image(url, agentId)) {
-          this.state.saveImage(url, agentId, part.data, part.mediaType, 'fileName' in part ? part.fileName : undefined);
+        if (!this.state.imageMeta(url, agentId)) {
+          this.state.saveImage(url, agentId, part.data, part.mediaType, 'fileName' in part ? part.fileName : undefined, eventId);
         }
       } else if (part.type === 'file' && 'data' in part && Buffer.isBuffer(part.data)) {
         const url = `${eventId}:${part.key}`;
-        if (!this.state.image(url, agentId)) {
-          this.state.saveImage(url, agentId, part.data, part.mediaType, part.fileName);
+        if (!this.state.imageMeta(url, agentId)) {
+          this.state.saveImage(url, agentId, part.data, part.mediaType, part.fileName, eventId);
         }
       }
     }
@@ -461,14 +465,14 @@ export class ExternalChannels {
     for (const part of row.message.parts) {
       if (part.type === 'image') {
         const url = `${id}:${part.key}`;
-        if (!this.state.image(url, chat.agentId)) {
+        if (!this.state.imageMeta(url, chat.agentId)) {
           const image = await connection.image(row.message.messageId, part.key);
-          this.state.saveImage(url, chat.agentId, image.data, image.mediaType);
+          this.state.saveImage(url, chat.agentId, image.data, image.mediaType, part.fileName, id);
         }
       }
     }
     for (const attachment of row.input.message.attachments) {
-      attachment.content_type = this.state.image(attachment.url, chat.agentId)!.mediaType;
+      attachment.content_type = this.state.imageMeta(attachment.url, chat.agentId)!.mediaType;
     }
     this.options.store.lifecycle.assert(chat.agentId);
     if (this.state.inbound(id)?.input.metadata.scope_skipped) row.input.metadata.scope_skipped = true;
@@ -482,7 +486,35 @@ export class ExternalChannels {
       await this.options.receive(row.input);
     }
     this.state.accept(id);
+    this.state.releaseInboundBlobsForInbound(id);
     void this.flush().catch(this.options.onError);
+  }
+
+  /** Resolve an Agent-owned external attachment into local staged bytes or its mirrored canonical IM URL.
+   *
+   * Args:
+   *   url: External attachment identifier (`external:<agentId>:...`).
+   *   agentId: Requesting Agent identity checked against `ExternalStore` ownership.
+   * Returns:
+   *   Staged bytes before IM mirroring completes, or the canonical `/im/v1/conversations/...` URL afterward.
+   */
+  resolveAttachment(url: string, agentId: string): ResolvedExternalAttachment {
+    const record = this.state.attachmentRecord(url, agentId);
+    if (!record) throw new Error('Image is outside the authenticated external input');
+    if (record.source === 'mirrored') {
+      return {
+        source: 'mirrored',
+        canonicalUrl: record.canonicalUrl,
+        mediaType: record.mediaType,
+        ...(record.fileName ? { fileName: record.fileName } : {}),
+      };
+    }
+    return {
+      source: 'staged',
+      data: record.data,
+      mediaType: record.mediaType,
+      ...(record.fileName ? { fileName: record.fileName } : {}),
+    };
   }
 
   image(url: string, agentId: string): { data: Buffer; mediaType: string } {
@@ -515,7 +547,7 @@ export class ExternalChannels {
     this.options.store.lifecycle.assert(input.agentId, input.lifecycleRevision);
     const url = `external:out:${input.operationId}:${input.index}`;
     const name = basename(input.path);
-    const existing = this.state.image(url, input.agentId);
+    const existing = this.state.imageMeta(url, input.agentId);
     if (existing) {
       return { url, content_type: existing.mediaType, file_name: existing.fileName ?? name };
     }
@@ -864,6 +896,23 @@ export class ExternalChannels {
     return Boolean(this.options.runtimeFooter);
   }
 
+  private pruneSettledOutboundAttachments(
+    outputId: string,
+    agentId: string,
+    attachments?: readonly ChatAttachment[],
+    frameMirrored = true,
+  ): void {
+    if (!frameMirrored || !attachments?.length) return;
+    const current = this.state.output(outputId);
+    if (!current) return;
+    if (current.reply && current.state !== 'confirmed' && current.state !== 'unknown') return;
+    for (const att of attachments) {
+      if (att.url?.startsWith('external:out:')) {
+        this.state.deleteOutboundStagingImage(att.url, agentId);
+      }
+    }
+  }
+
   private async finish(output: ExternalOutput, payload: CompletedMessage, taskCards?: TaskCardRef[]): Promise<void> {
     const chat = this.state.chat(output.chatId)!;
     const provider = chatProvider(chat);
@@ -872,18 +921,20 @@ export class ExternalChannels {
       if (output.reply && (String(enrichedPayload.final_content ?? '').trim() || enrichedPayload.attachments?.length || taskCards?.length)) {
         await this.publish(output, String(enrichedPayload.final_content ?? ''), enrichedPayload, taskCards);
       }
-      this.state.frame(output.id, enrichedPayload);
+      const completedFrame = this.state.frame(output.id, enrichedPayload);
+      this.pruneSettledOutboundAttachments(output.id, chat.agentId, enrichedPayload.attachments, completedFrame.mirrored);
       await this.stopTyping(chat);
     } catch (error) {
       await this.stopTyping(chat);
       if (error instanceof RelayDeliveryError && error.delivery === 'unknown') {
         const providerLabel = provider === 'wechat' ? '微信' : '飞书';
-        this.state.frame(output.id, {
+        const failedFrame = this.state.frame(output.id, {
           ...enrichedPayload,
           delivery_status: 'failed',
           external_delivery_status: 'unknown',
           final_content: `${enrichedPayload.final_content ?? ''}\n\n${providerLabel}发送结果未知，未自动重发。`,
         });
+        this.pruneSettledOutboundAttachments(output.id, chat.agentId, enrichedPayload.attachments, failedFrame.mirrored);
         if (output.reply) await this.removeReaction(output.reply);
         void this.flush().catch(this.options.onError);
       }
@@ -1134,6 +1185,7 @@ export class ExternalChannels {
               } else {
                 if (!output.imId) return;
                 let streamBody = frame.body;
+                const originalAttachments = streamBody.kind === 'message_completed' ? streamBody.attachments : undefined;
                 if (streamBody.kind === 'message_completed' && streamBody.attachments?.length) {
                   const uploadedAttachments: ChatAttachment[] = [];
                   for (const att of streamBody.attachments) {
@@ -1143,11 +1195,13 @@ export class ExternalChannels {
                       uploadedAttachments.push(att);
                       continue;
                     }
-                    const blob = this.state.image(attUrl, chat.agentId);
-                    if (!blob) continue;
-                    if (blob.uploaded) {
-                      uploadedAttachments.push(JSON.parse(blob.uploaded) as ChatAttachment);
+                    const meta = this.state.imageMeta(attUrl, chat.agentId);
+                    if (!meta) continue;
+                    if (meta.uploaded) {
+                      uploadedAttachments.push(JSON.parse(meta.uploaded) as ChatAttachment);
                     } else {
+                      const blob = this.state.image(attUrl, chat.agentId);
+                      if (!blob) continue;
                       const fileName = att.file_name || blob.fileName || 'image.png';
                       const upload = mediaHttp.uploadImage.request({
                         params:{conversation_id:chat.shadowId!}, contentType:blob.mediaType, body:new Uint8Array(blob.data),
@@ -1168,6 +1222,9 @@ export class ExternalChannels {
                     ? { ...streamBody, node_id: this.options.nodeId }
                     : { ...streamBody, node_id: this.options.nodeId, message_id: output.imId },
                 );
+                this.state.confirmFrame(frame.id);
+                this.pruneSettledOutboundAttachments(output.id, chat.agentId, originalAttachments, true);
+                return;
               }
               this.state.confirmFrame(frame.id);
             });
@@ -1175,6 +1232,7 @@ export class ExternalChannels {
             this.options.onError(error);
           }
         }
+        this.state.sweepSettledImages();
       }
     })().finally(() => { this.flushing = undefined; });
     this.flushing = task;
@@ -1206,10 +1264,11 @@ export class ExternalChannels {
     }
     const attachments = [];
     for (const attachment of row.input.message.attachments) {
-      const blob = this.state.image(attachment.url, chat.agentId)!;
-      if (blob.uploaded) {
-        attachments.push(JSON.parse(blob.uploaded));
+      const meta = this.state.imageMeta(attachment.url, chat.agentId)!;
+      if (meta.uploaded) {
+        attachments.push(JSON.parse(meta.uploaded));
       } else {
+        const blob = this.state.image(attachment.url, chat.agentId)!;
         const fileName = attachment.file_name || (blob.mediaType.startsWith('image/') ? 'image.png' : 'attachment.bin');
         const query = {conversation_id:chat.shadowId!, agent_id:chat.agentId, file_name:fileName, lifecycle_revision:this.options.store.lifecycle.current()?.revision,
           external_incoming:this.options.personalAgent?.(chat.agentId) ? '1' : undefined};
@@ -1249,6 +1308,7 @@ export class ExternalChannels {
     headers.set('Idempotency-Key',`shadow:${row.id}`);
     const result = route.receipt.parse(await this.options.im(op.path,{...op.init,headers}));
     this.state.mirrorInput(row.id, result.id);
+    this.state.releaseInboundBlobsForInbound(row.id);
   }
 
   private async approval(output: ExternalOutput, payload: Extract<ChatStreamFact, { kind: 'permission_request' }>): Promise<void> {

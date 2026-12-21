@@ -1,5 +1,5 @@
 import { CancelIcon, DownloadActions, useDesktopDownload } from "./desktop-download";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { authFetch } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { useTranslation } from "../../../i18n";
@@ -7,6 +7,19 @@ import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { baseNameFromPath, classifyArtifactKind } from "../artifacts/artifact-types";
 import { protectedResourceUrl } from "../components/message-image";
 import { parseProtectedAttachmentParams } from "./attachment-preview";
+
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractNodeText).join("");
+  }
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return "";
+}
 
 /** Download member-protected bytes through authFetch, or open previewable links in the Artifact Panel. */
 export function AttachmentLink({
@@ -37,7 +50,9 @@ export function AttachmentLink({
   const [busy, setBusy] = useState(false);
   const request = useRef<AbortController | null>(null);
   const url = protectedResourceUrl(href);
-  const inferredName = fileName ?? (typeof children === "string" && children.trim() ? children.trim() : baseNameFromPath(href));
+  const explicitFileName = fileName?.trim() || "";
+  const childText = extractNodeText(children).trim();
+  const inferredName = explicitFileName || childText || baseNameFromPath(href);
   const previewableInWorkspace =
     !forceDownload &&
     Boolean(artifactWorkspace) &&
@@ -64,7 +79,7 @@ export function AttachmentLink({
       if (controller.signal.aborted) return;
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
-      anchor.href = objectUrl; anchor.download = fileName ?? "attachment";
+      anchor.href = objectUrl; anchor.download = inferredName || "attachment";
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     } catch { if (!controller.signal.aborted) setFailed(true); }

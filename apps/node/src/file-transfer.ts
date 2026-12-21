@@ -175,21 +175,121 @@ function appendFallbackExtension(name: string, contentType: string): string {
   return fallback ? `${name}${fallback}` : name;
 }
 
-/** Stream-download one authorized native IM attachment into the Agent's managed download folder.
+export type ExternalAttachmentResolution =
+  | { source: 'staged'; data: Buffer; mediaType: string; fileName?: string }
+  | { source: 'mirrored'; canonicalUrl: string; mediaType: string; fileName?: string }
+  | { data: Buffer; mediaType: string; fileName?: string };
+
+async function openAuthorizedMediaResponse(
+  config: {
+    baseUrl: string;
+    token: () => string;
+    authorize?: () => Promise<AbortSignal>;
+  },
+  targetUrl: string,
+  agentId: string,
+  callerSignal?: AbortSignal,
+  originError = 'Attachment must come from the authenticated IM media service',
+): Promise<{ target: URL; response: Response }> {
+  const base = new URL(config.baseUrl);
+  base.protocol = base.protocol === 'wss:' ? 'https:' : base.protocol === 'ws:' ? 'http:' : base.protocol;
+  const target = new URL(targetUrl, base);
+  if (target.origin !== base.origin || !NATIVE_ATTACHMENT_URL_RE.test(target.pathname)) {
+    throw new Error(originError);
+  }
+  setMediaDownloadAgent(target, agentId);
+  const generation = await config.authorize?.();
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+    ...(callerSignal ? [callerSignal] : []),
+    ...(generation ? [generation] : []),
+  ]);
+  const response = await fetchImHttp(target, {
+    signal,
+    ...(generation ? { redirect: 'error' } : {}),
+    headers: { Authorization: `Bearer ${config.token()}` },
+  });
+  return { target, response };
+}
+
+/** Fetch an authorized native IM or external-channel image as a base64 payload for multimodal model input.
  *
  * Args:
- *   config: Authenticated IM base URL, token provider, and node home fallback.
- *   input: Short attachment reference, resolved canonical IM URL, and Agent workspace context.
+ *   config: Authenticated IM base URL, token provider, optional LAN guard, and external staging resolver.
+ *   input: Canonical IM or `external:` image URL, owning Agent ID, and optional cancellation signal.
+ * Returns:
+ *   Base64-encoded image bytes read from local pre-mirror staging or streamed from IM Server.
+ */
+export async function fetchAuthorizedImageBase64(config: {
+  baseUrl: string;
+  token: () => string;
+  authorize?: () => Promise<AbortSignal>;
+  resolveExternalAttachment?: (url: string, agentId: string) => ExternalAttachmentResolution;
+}, input: {
+  url: string;
+  agentId: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  let targetUrl = input.url;
+  if (targetUrl.startsWith('external:')) {
+    if (!config.resolveExternalAttachment) {
+      throw new Error('Image must come from the authenticated IM media service');
+    }
+    const resolved = config.resolveExternalAttachment(targetUrl, input.agentId);
+    if (!('source' in resolved) || resolved.source === 'staged') {
+      if (resolved.data.byteLength > MAX_IMAGE_BYTES) {
+        throw new Error('Image exceeds maximum downloadable size (10 MiB)');
+      }
+      return resolved.data.toString('base64');
+    }
+    targetUrl = resolved.canonicalUrl;
+  }
+
+  const { response } = await openAuthorizedMediaResponse(
+    config,
+    targetUrl,
+    input.agentId,
+    input.signal,
+    'Image must come from the authenticated IM media service',
+  );
+  if (!response.ok || !response.body) {
+    throw new Error(`Image download failed: ${response.status}`);
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  const reader = response.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const bytes = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      size += bytes.length;
+      if (size > MAX_IMAGE_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Image exceeds maximum downloadable size (10 MiB)');
+      }
+      chunks.push(bytes);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, size).toString('base64');
+}
+
+/** Stream-download one authorized native IM or external-channel attachment into the Agent's managed download folder.
+ *
+ * Args:
+ *   config: Authenticated IM base URL, token provider, node home fallback, and external staging resolver.
+ *   input: Short attachment reference, resolved canonical IM or `external:` URL, and Agent workspace context.
  * Returns:
  *   Saved local path and verified transfer metadata.
  */
-
 export async function downloadAttachment(config: {
   baseUrl: string;
   token: () => string;
   authorize?: () => Promise<AbortSignal>;
   nodeHome: string;
-  resolveExternalAttachment?: (url: string, agentId: string) => { data: Buffer; mediaType: string; fileName?: string };
+  resolveExternalAttachment?: (url: string, agentId: string) => ExternalAttachmentResolution;
 }, input: {
   agentId: string;
   attachmentId: string;
@@ -219,61 +319,56 @@ export async function downloadAttachment(config: {
     return { safeName, safeId, destDir, destination };
   }
 
-  if (input.url.startsWith('external:')) {
+  let targetUrl = input.url;
+  let fallbackFileName = input.fileName;
+
+  if (targetUrl.startsWith('external:')) {
     if (!config.resolveExternalAttachment) {
       throw new Error('Only native Nano IM attachments can be downloaded with download_attachment');
     }
-    const local = config.resolveExternalAttachment(input.url, input.agentId);
-    if (local.data.byteLength > MAX_FILE_BYTES) {
-      throw new Error('Attachment exceeds maximum downloadable size (25 MiB)');
-    }
-    const contentType = (local.mediaType || 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
-    const rawName = local.fileName ?? input.fileName ?? 'attachment';
-    const { safeName, safeId, destDir, destination } = await downloadDestination(rawName, contentType);
-    const sha256 = createHash('sha256').update(local.data).digest('hex');
-    const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
-    const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
-    let committed = false;
-    try {
-      await handle.writeFile(local.data);
-      await handle.close();
-      await rename(temporary, destination);
-      committed = true;
-      return {
-        attachment_id: input.attachmentId,
-        local_path: destination,
-        file_name: safeName,
-        content_type: contentType,
-        byte_size: local.data.byteLength,
-        sha256,
-      };
-    } finally {
-      if (!committed) {
-        await handle.close().catch(() => {});
-        if (existsSync(temporary)) {
-          try { unlinkSync(temporary); } catch { /* Best-effort temp cleanup. */ }
+    const resolved = config.resolveExternalAttachment(targetUrl, input.agentId);
+    if ('source' in resolved && resolved.source === 'mirrored') {
+      targetUrl = resolved.canonicalUrl;
+      fallbackFileName = input.fileName ?? resolved.fileName;
+    } else {
+      if (resolved.data.byteLength > MAX_FILE_BYTES) {
+        throw new Error('Attachment exceeds maximum downloadable size (25 MiB)');
+      }
+      const contentType = (resolved.mediaType || 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
+      const rawName = resolved.fileName ?? input.fileName ?? 'attachment';
+      const { safeName, safeId, destDir, destination } = await downloadDestination(rawName, contentType);
+      const sha256 = createHash('sha256').update(resolved.data).digest('hex');
+      const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
+      const handle = await open(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+      let committed = false;
+      try {
+        await handle.writeFile(resolved.data);
+        await handle.close();
+        await rename(temporary, destination);
+        committed = true;
+        return {
+          attachment_id: input.attachmentId,
+          local_path: destination,
+          file_name: safeName,
+          content_type: contentType,
+          byte_size: resolved.data.byteLength,
+          sha256,
+        };
+      } finally {
+        if (!committed) {
+          await handle.close().catch(() => {});
+          if (existsSync(temporary)) {
+            try { unlinkSync(temporary); } catch { /* Best-effort temp cleanup. */ }
+          }
         }
       }
     }
   }
 
-  if (!NATIVE_ATTACHMENT_URL_RE.test(input.url)) {
+  if (!NATIVE_ATTACHMENT_URL_RE.test(targetUrl)) {
     throw new Error('Only native Nano IM attachments can be downloaded with download_attachment');
   }
-  const base = new URL(config.baseUrl);
-  base.protocol = base.protocol === 'wss:' ? 'https:' : base.protocol === 'ws:' ? 'http:' : base.protocol;
-  const target = new URL(input.url, base);
-  if (target.origin !== base.origin || !NATIVE_ATTACHMENT_URL_RE.test(target.pathname)) {
-    throw new Error('Attachment must come from the authenticated IM media service');
-  }
-  setMediaDownloadAgent(target, input.agentId);
-
-  const generation = await config.authorize?.();
-  const signal = AbortSignal.any([AbortSignal.timeout(TRANSFER_TIMEOUT_MS), input.signal, ...(generation ? [generation] : [])]);
-  const response = await fetchImHttp(target, {
-    signal, ...(generation ? {redirect:'error'} : {}),
-    headers: { Authorization: `Bearer ${config.token()}` },
-  });
+  const { target, response } = await openAuthorizedMediaResponse(config, targetUrl, input.agentId, input.signal);
   if (!response.ok || !response.body) {
     const error = await response.json().catch(() => undefined) as { detail?: unknown; message?: unknown } | undefined;
     const detail = error?.detail ?? error?.message;
@@ -281,7 +376,7 @@ export async function downloadAttachment(config: {
   }
 
   const contentType = (response.headers.get('content-type') ?? 'application/octet-stream').split(';')[0]!.trim().toLowerCase() || 'application/octet-stream';
-  const rawName = filenameFromDisposition(response.headers.get('content-disposition')) ?? input.fileName ?? basename(target.pathname);
+  const rawName = filenameFromDisposition(response.headers.get('content-disposition')) ?? fallbackFileName ?? basename(target.pathname);
   const { safeName, safeId, destDir, destination } = await downloadDestination(rawName, contentType);
   const temporary = join(destDir, `.${safeId}-${randomUUID()}.tmp`);
   const output = createWriteStream(temporary, { flags: 'wx', mode: 0o600 });

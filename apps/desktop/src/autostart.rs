@@ -10,6 +10,23 @@ use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 const MACOS_PLIST_LABEL: &str = "work.crewden.desktop";
 
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_STARTUP_APPROVED_RUN_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_RUN_VALUE_NAME: &str = "CrewdenDesktop";
+
+/// Decode Windows `Explorer\StartupApproved\Run` status bytes.
+///
+/// Windows preserves the `CurrentVersion\Run` entry when a user disables login startup in Task
+/// Manager or Settings and writes an odd status byte (`0x01`, `0x03`, `0x07`, ...) at index 0.
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_startup_approved_bytes(bytes: &[u8]) -> bool {
+    bytes.first().map(|status| (status & 1) == 0).unwrap_or(true)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TestAutostartMarker {
     enabled: bool,
@@ -112,15 +129,22 @@ pub fn set_desktop_login_autostart(
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let (run_key, _) = hkcu
-            .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+            .create_subkey(WINDOWS_RUN_SUBKEY)
             .map_err(|e| e.to_string())?;
         if enabled {
             let cmd = format!("\"{}\" --background", exe_path.to_string_lossy());
             run_key
-                .set_value("CrewdenDesktop", &cmd)
+                .set_value(WINDOWS_RUN_VALUE_NAME, &cmd)
                 .map_err(|e| e.to_string())?;
         } else {
-            ignore_missing(run_key.delete_value("CrewdenDesktop"))?;
+            ignore_missing(run_key.delete_value(WINDOWS_RUN_VALUE_NAME))?;
+        }
+        match hkcu.open_subkey_with_flags(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY, KEY_SET_VALUE) {
+            Ok(approved_key) => {
+                ignore_missing(approved_key.delete_value(WINDOWS_RUN_VALUE_NAME))?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.to_string()),
         }
         return Ok(());
     }
@@ -147,13 +171,71 @@ pub fn get_desktop_login_autostart(paths: &DesktopPaths) -> bool {
         use winreg::enums::*;
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        if let Ok(run_key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
-            let val: Result<String, _> = run_key.get_value("CrewdenDesktop");
-            return val.is_ok();
+        let has_run_entry = hkcu
+            .open_subkey(WINDOWS_RUN_SUBKEY)
+            .and_then(|run_key| run_key.get_value::<String, _>(WINDOWS_RUN_VALUE_NAME))
+            .map(|cmd| !cmd.trim().is_empty())
+            .unwrap_or(false);
+        if !has_run_entry {
+            return false;
         }
-        return false;
+        if let Ok(approved_key) = hkcu.open_subkey(WINDOWS_STARTUP_APPROVED_RUN_SUBKEY) {
+            if let Ok(raw) = approved_key.get_raw_value(WINDOWS_RUN_VALUE_NAME) {
+                if !is_windows_startup_approved_bytes(&raw.bytes) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     #[allow(unreachable_code)]
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_startup_approved_bytes_respect_even_enabled_and_odd_disabled_flags() {
+        assert_eq!(
+            WINDOWS_RUN_SUBKEY,
+            r"Software\Microsoft\Windows\CurrentVersion\Run"
+        );
+        assert_eq!(
+            WINDOWS_STARTUP_APPROVED_RUN_SUBKEY,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+        );
+        assert_eq!(WINDOWS_RUN_VALUE_NAME, "CrewdenDesktop");
+        assert!(is_windows_startup_approved_bytes(&[]));
+        assert!(is_windows_startup_approved_bytes(&[0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(is_windows_startup_approved_bytes(&[0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(is_windows_startup_approved_bytes(&[0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!is_windows_startup_approved_bytes(&[
+            0x03, 0, 0, 0, 0x80, 0x51, 0x01, 0x99, 0x10, 0x20, 0xdb, 0x01
+        ]));
+        assert!(!is_windows_startup_approved_bytes(&[0x01, 0, 0, 0]));
+        assert!(!is_windows_startup_approved_bytes(&[0x07, 0, 0, 0]));
+    }
+
+    #[test]
+    fn test_autostart_marker_roundtrip_toggles_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(dir.path().join("iso")),
+            ..Default::default()
+        })
+        .expect("resolve paths");
+        paths.test_autostart_dir = Some(dir.path().to_path_buf());
+        let fake_exe = dir.path().join("CrewdenDesktop.exe");
+
+        assert!(!get_desktop_login_autostart(&paths));
+        set_desktop_login_autostart(&paths, &fake_exe, true).expect("enable autostart");
+        assert!(get_desktop_login_autostart(&paths));
+        set_desktop_login_autostart(&paths, &fake_exe, false).expect("disable autostart");
+        assert!(!get_desktop_login_autostart(&paths));
+        // Disabling a second time must remain idempotent when marker is already absent.
+        set_desktop_login_autostart(&paths, &fake_exe, false).expect("idempotent disable");
+    }
 }

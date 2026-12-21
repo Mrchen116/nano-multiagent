@@ -116,11 +116,14 @@ begin
   end;
   RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
   if RegQueryStringValue(HKCU, RunKey, 'CrewdenDesktop', RunValue) and
-      (CompareText(RunValue, '"' + AppExe + '" --background') = 0) then
+      (CompareText(RunValue, '"' + AppExe + '" --background') = 0) then begin
     if not RegDeleteValue(HKCU, RunKey, 'CrewdenDesktop') then begin
       SuppressibleMsgBox(CustomMessage('RemoveAutostartFailed'), mbError, MB_OK, IDOK);
       Abort;
     end;
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'CrewdenDesktop');
+  end else if not RegValueExists(HKCU, RunKey, 'CrewdenDesktop') then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run', 'CrewdenDesktop');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

@@ -232,6 +232,128 @@ describe('ManagedEventSources', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('purges paused/webhook/disabled cached sources on Agent deletion, stops before resetCursor on pauseAgent, and coalesces offline status outbox', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-es-purge-coalesce-'));
+    try {
+      const key = await ChannelKey.load(join(dir, 'key.pem'));
+      let relayReady = false;
+      const sent: { type: string; payload: Record<string, unknown> }[] = [];
+      const purged: string[] = [];
+      const lifecycleOrder: string[] = [];
+      let statusCb: ((report: { state: 'running' | 'error'; code?: string | null; message?: string | null; accountEmail?: string | null; lastActivityAt?: string | null }) => void) | undefined;
+
+      const manager = new ManagedEventSources(join(dir, 'es.sqlite3'), {
+        nodeId: 'node-1',
+        ownerId: 'owner-1',
+        key,
+        relay: {
+          get ready() { return relayReady; },
+          async request(type, payload) {
+            sent.push({ type, payload });
+            return { type: `${type}.result`, payload: { ok: true } };
+          },
+        },
+        hasAgent: id => id === 'pa',
+        isAgentEnabled: () => true,
+        onError: () => {},
+        onEvent: async () => 'inbox',
+        purgeSource: async ({ sourceId, sourceType }) => {
+          purged.push(`${sourceType}:${sourceId}`);
+        },
+        create: (source, _secret, callbacks) => {
+          statusCb = callbacks.status;
+          return {
+            async start() {
+              callbacks.status({ state: 'running', accountEmail: 'alice@gmail.com', lastActivityAt: '2026-12-01T10:00:00Z' });
+            },
+            async stop() {
+              await new Promise(r => setTimeout(r, 15));
+              lifecycleOrder.push(`stop:${source.source_id}`);
+            },
+            async resetCursor() {
+              lifecycleOrder.push(`resetCursor:${source.source_id}`);
+            },
+          };
+        },
+      });
+
+      await manager.reconcile({
+        request_id: 'req-p1',
+        node_id: 'node-1',
+        owner_id: 'owner-1',
+        manifest_revision: 1,
+        sources: [
+          {
+            source_id: 'es-gmail-active',
+            node_id: 'node-1',
+            agent_id: 'pa',
+            source_type: 'gmail',
+            display_name: 'Gmail',
+            enabled: true,
+            config: { poll_interval_seconds: 60 },
+            secret_revision: 0,
+            source_revision: 1,
+          },
+          {
+            source_id: 'es-hook-edge',
+            node_id: 'node-1',
+            agent_id: 'pa',
+            source_type: 'webhook',
+            display_name: 'Webhook',
+            enabled: true,
+            config: {},
+            secret_revision: 0,
+            source_revision: 1,
+          },
+          {
+            source_id: 'es-local-disabled',
+            node_id: 'node-1',
+            agent_id: 'pa',
+            source_type: 'local_plugin',
+            display_name: 'Disabled Local',
+            enabled: false,
+            config: { command: 'node', args: ['noop.js'] },
+            secret_revision: 0,
+            source_revision: 1,
+          },
+        ],
+        removals: [],
+      });
+
+      // Emit repeated offline status bounces on es-gmail-active; must coalesce into 1 row preserving account_email & last_activity_at!
+      for (let i = 0; i < 12; i++) {
+        statusCb!({ state: 'error', code: 'sync_error', message: `fail-${i}` });
+        statusCb!({ state: 'running' });
+      }
+      relayReady = true;
+      await manager.flush();
+      const gmailStatuses = sent.filter(f => f.type === 'event_source.status' && f.payload.source_id === 'es-gmail-active');
+      expect(gmailStatuses).toHaveLength(1);
+      expect(gmailStatuses[0]!.payload).toMatchObject({
+        source_id: 'es-gmail-active',
+        runtime_state: 'running',
+        account_email: 'alice@gmail.com',
+        last_activity_at: '2026-12-01T10:00:00Z',
+      });
+
+      // pauseAgent MUST await stop() completely BEFORE calling resetCursor()!
+      await manager.pauseAgent('pa');
+      expect(lifecycleOrder).toEqual(['stop:es-gmail-active', 'resetCursor:es-gmail-active']);
+
+      // Deleting an already-paused Agent MUST still invoke purgeSource for all cached sources (gmail + webhook + disabled local_plugin)!
+      await manager.purgeAgent('pa');
+      expect(purged.sort()).toEqual([
+        'gmail:es-gmail-active',
+        'local_plugin:es-local-disabled',
+        'webhook:es-hook-edge',
+      ]);
+      expect(manager.listAgentSources('pa')).toEqual([]);
+      await manager.stop();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('GmailEventSourceDriver', () => {
@@ -364,6 +486,122 @@ describe('GmailEventSourceDriver', () => {
       await driver2.start();
       expect(statuses.some(s => s.state === 'auth_expired' && s.code === 'invalid_grant')).toBe(true);
       driver2.stop();
+    } finally {
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('paginates multi-page users.history.list via nextPageToken, times out hung requests, and prevents stop/resetCursor write races', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nano-gmail-page-stop-'));
+    const { stat } = await import('node:fs/promises');
+    let hangHistory = false;
+    let blockInFlightHistory: (() => void) | undefined;
+    let notifyHistoryEntered: (() => void) | undefined;
+
+    const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/token') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'tok-page', expires_in: 3600 }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/profile') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ emailAddress: 'bob@gmail.com', historyId: '500' }));
+        return;
+      }
+      if (url.pathname === '/gmail/v1/users/me/history') {
+        if (hangHistory) {
+          // Intentionally leave socket open to verify requestTimeoutMs aborts hung TCP!
+          return;
+        }
+        if (notifyHistoryEntered) {
+          const notify = notifyHistoryEntered;
+          notifyHistoryEntered = undefined;
+          notify();
+          blockInFlightHistory = () => {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ historyId: '999', history: [] }));
+          };
+          return;
+        }
+        const pageToken = url.searchParams.get('pageToken');
+        res.writeHead(200, { 'content-type': 'application/json' });
+        if (!pageToken) {
+          res.end(JSON.stringify({
+            historyId: '510',
+            nextPageToken: 'page-2',
+            history: [{ messagesAdded: [{ message: { id: 'm-p1' } }] }],
+          }));
+        } else if (pageToken === 'page-2') {
+          res.end(JSON.stringify({
+            historyId: '520',
+            nextPageToken: 'page-3',
+            history: [{ messagesAdded: [{ message: { id: 'm-p2' } }] }],
+          }));
+        } else {
+          res.end(JSON.stringify({
+            historyId: '530',
+            history: [{ messagesAdded: [{ message: { id: 'm-p3' } }] }],
+          }));
+        }
+        return;
+      }
+      if (url.pathname.startsWith('/gmail/v1/users/me/messages/')) {
+        const msgId = url.pathname.split('/').pop()!;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          id: msgId,
+          labelIds: ['INBOX'],
+          snippet: `Body of ${msgId}`,
+          payload: { headers: [{ name: 'Subject', value: `Subject ${msgId}` }, { name: 'From', value: 'sender@example.com' }] },
+        }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const emitted: string[] = [];
+    const statuses: string[] = [];
+
+    try {
+      const driver = new GmailEventSourceDriver({
+        sourceId: 'es-gmail-page',
+        stateDir: dir,
+        config: { poll_interval_seconds: 3600 },
+        secret: { refresh_token: 'ref-tok' },
+        oauthTokenUrl: `http://127.0.0.1:${port}/token`,
+        gmailApiBaseUrl: `http://127.0.0.1:${port}/gmail/v1`,
+        requestTimeoutMs: 60,
+        onStatus: r => statuses.push(r.state),
+        onEmit: async ev => { emitted.push(ev.external_event_id); },
+      });
+
+      // 1. Bootstrap cursor at 500, then paginated sync across 3 pages must emit ALL 3 messages!
+      await driver.start();
+      await driver.triggerSyncNow();
+      expect(emitted).toEqual(['gmail:m-p1', 'gmail:m-p2', 'gmail:m-p3']);
+
+      // 2. Hung TCP request aborts via requestTimeoutMs and reports transient error without wedging syncing!
+      hangHistory = true;
+      await driver.triggerSyncNow();
+      expect(statuses.at(-1)).toBe('error');
+      hangHistory = false;
+
+      // 3. Stopping while a poll is in flight + resetCursor() MUST NOT write gmail-cursor.json back!
+      const entered = new Promise<void>(resolve => { notifyHistoryEntered = resolve; });
+      const inFlightSync = driver.triggerSyncNow();
+      await entered;
+      const stopPromise = driver.stop();
+      blockInFlightHistory?.();
+      await stopPromise;
+      await driver.resetCursor();
+      await inFlightSync;
+      await expect(stat(join(dir, 'gmail-cursor.json'))).rejects.toThrow();
     } finally {
       server.close();
       await rm(dir, { recursive: true, force: true });

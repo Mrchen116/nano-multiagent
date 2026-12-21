@@ -112,6 +112,37 @@ export async function renameSkillDirectoryWithRetry(
   }
 }
 
+/** Remove a managed builtin skill or staging directory, retrying transient Windows file-scanner/indexer locks.
+ *
+ * Args:
+ *   target: Directory path to remove recursively.
+ *   options: Optional platform/rm overrides for deterministic cross-OS testing.
+ */
+export async function removeSkillDirectoryWithRetry(
+  target: string,
+  options: {
+    platform?: NodeJS.Platform;
+    rmFn?: (path: string, opts: { recursive: boolean; force: boolean }) => Promise<void>;
+    baseDelayMs?: number;
+  } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform;
+  const rmFn = options.rmFn ?? ((path, opts) => rm(path, opts));
+  const baseDelayMs = options.baseDelayMs ?? 25;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rmFn(target, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (platform !== "win32" || attempt >= 8 || !TRANSIENT_WIN32_RENAME_CODES.has(code)) {
+        throw error;
+      }
+      await delay(baseDelayMs * Math.min(2 ** attempt, 32));
+    }
+  }
+}
+
 async function replaceSkillDirectory(
   destination: string,
   name: string,
@@ -141,7 +172,7 @@ async function replaceSkillDirectory(
     }
     previous = false;
   } finally {
-    if (!previous) await rm(staging, { recursive: true, force: true });
+    if (!previous) await removeSkillDirectoryWithRetry(staging);
   }
 }
 
@@ -154,9 +185,13 @@ async function pruneStaleManagedEntries(
     throw error;
   });
   for (const entry of entries) {
-    if (entry.name.startsWith(".builtin-staging-") || entry.name.startsWith(".")) continue;
+    if (entry.name.startsWith(".builtin-staging-")) {
+      await removeSkillDirectoryWithRetry(join(destination, entry.name));
+      continue;
+    }
+    if (entry.name.startsWith(".")) continue;
     if (!expectedNames.has(entry.name)) {
-      await rm(join(destination, entry.name), { recursive: true, force: true });
+      await removeSkillDirectoryWithRetry(join(destination, entry.name));
     }
   }
 }
@@ -266,6 +301,11 @@ export async function installBuiltinSkills(
       await access(join(origin, "SKILL.md"));
       await replaceSkillDirectory(destination, entry.name, origin);
       installed.push(entry.name);
+    }
+    for (const entry of await readdir(destination, { withFileTypes: true })) {
+      if (entry.name.startsWith(".builtin-staging-")) {
+        await removeSkillDirectoryWithRetry(join(destination, entry.name));
+      }
     }
     return installed;
   } finally {

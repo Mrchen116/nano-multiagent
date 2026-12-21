@@ -10,11 +10,23 @@
 
 ## 1. 最小只读环境与架构探测（第一步）
 
-先执行只读探测（检查 `PATH`、官方默认安装路径 `~/.local/bin/douyin-open-cli` 与当前 Agent 私有技能目录 `<agentSkillsDir>/douyin-open-cli`）：
+先按当前节点操作系统执行只读探测（检查系统架构、`PATH`、官方默认安装路径与当前 Agent 私有技能目录 `<agentSkillsDir>/douyin-open-cli`）：
+
+### macOS / Linux
 
 ```bash
 uname -s -m && (command -v douyin-open-cli || ls -la "$HOME/.local/bin/douyin-open-cli" 2>/dev/null || true)
 ls -la "<agentSkillsDir>/douyin-open-cli/SKILL.md" 2>/dev/null || true
+```
+
+### Windows（PowerShell）
+
+```powershell
+"Windows $($env:PROCESSOR_ARCHITECTURE)"
+$cli = Get-Command douyin-open-cli -ErrorAction SilentlyContinue
+if ($cli) { $cli.Source } elseif (Test-Path "$env:LOCALAPPDATA\douyin-open-cli\bin\douyin-open-cli.exe") { "$env:LOCALAPPDATA\douyin-open-cli\bin\douyin-open-cli.exe" }
+$skillMd = Join-Path "<agentSkillsDir>" "douyin-open-cli\SKILL.md"
+if (Test-Path $skillMd) { $skillMd }
 ```
 
 - **Linux `arm64` / `aarch64` 限制**：当前抖音官方 CLI 在 **Linux arm64 架构上不支持扫码登录与续期**。若探测到 Linux `aarch64`/`arm64`，必须立即如实告知用户「本节点受平台架构限制，无法执行抖音官方扫码登录」，并停止继续安装或编造结果。
@@ -71,7 +83,7 @@ if (Test-Path $globalSkill) {
 }
 ```
 
-- 默认 CLI 位置：`%LOCALAPPDATA%\douyin-open-cli\bin\douyin-open-cli.exe`；配套 Skill 收口至 `<agentSkillsDir>\douyin-open-cli\`。
+- 默认 CLI 位置：`%LOCALAPPDATA%\douyin-open-cli\bin\douyin-open-cli.exe`；配套 Skill 收口至 `<agentSkillsDir>\douyin-open-cli\`。若当前 PowerShell 会话 `PATH` 尚未刷新，直接调用 `"$env:LOCALAPPDATA\douyin-open-cli\bin\douyin-open-cli.exe"`。
 
 ## 3. 扫码登录前的必须告知与非阻塞扫码流程（强约束）
 

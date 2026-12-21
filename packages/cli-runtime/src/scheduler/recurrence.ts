@@ -619,19 +619,100 @@ function daysOfMonthMatching(rule: ParsedRRule, year: number, month: number): Ar
   return days.map(day => ({ year, month, day }));
 }
 
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInCalendarYear(year: number): number {
+  return isLeapYear(year) ? 366 : 365;
+}
+
+/**
+ * Compute the 0-based day offset from Jan 1 of `year` where RFC 5545 Week 1 begins
+ * (the first `wkst`-aligned week containing at least 4 days in `year`, in `[-3, 3]`).
+ */
+function week1StartOffset(year: number, wkst: number): number {
+  const jan1Dow = dayOfWeek(year, 1, 1);
+  const offset = (jan1Dow - wkst + 7) % 7;
+  return offset <= 3 ? -offset : 7 - offset;
+}
+
+/**
+ * Test whether 0-based `dayIndex` (`0` = Jan 1) of calendar `year` falls in any of the
+ * positive (`1..53`) or negative (`-53..-1`) RFC 5545 week numbers in `byWeekNoSet`.
+ */
+function dayMatchesByWeekNo(
+  year: number,
+  dayIndex: number,
+  wkst: number,
+  byWeekNoSet: ReadonlySet<number>,
+): boolean {
+  const yearDays = daysInCalendarYear(year);
+  const w1Curr = week1StartOffset(year, wkst);
+  const w1Next = yearDays + week1StartOffset(year + 1, wkst);
+
+  let weekNo: number;
+  let totalWeeks: number;
+  if (dayIndex < w1Curr) {
+    const prevYearDays = daysInCalendarYear(year - 1);
+    const w1Prev = week1StartOffset(year - 1, wkst);
+    const w1CurrFromPrev = prevYearDays + w1Curr;
+    totalWeeks = (w1CurrFromPrev - w1Prev) / 7;
+    weekNo = Math.floor((prevYearDays + dayIndex - w1Prev) / 7) + 1;
+  } else if (dayIndex >= w1Next) {
+    const w1NextRel = week1StartOffset(year + 1, wkst);
+    const w1Next2Rel = daysInCalendarYear(year + 1) + week1StartOffset(year + 2, wkst);
+    totalWeeks = (w1Next2Rel - w1NextRel) / 7;
+    weekNo = Math.floor((dayIndex - w1Next) / 7) + 1;
+  } else {
+    totalWeeks = (w1Next - w1Curr) / 7;
+    weekNo = Math.floor((dayIndex - w1Curr) / 7) + 1;
+  }
+
+  const negWeekNo = weekNo - totalWeeks - 1;
+  return byWeekNoSet.has(weekNo) || byWeekNoSet.has(negWeekNo);
+}
+
 function daysOfYearMatching(rule: ParsedRRule, year: number): Array<{ year: number; month: number; day: number }> {
-  const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-  const totalDays = isLeap ? 366 : 365;
+  const totalDays = daysInCalendarYear(year);
   const months = rule.byMonth ?? (rule.byYearDay || rule.byWeekNo ? undefined : [rule.dtstart.month]);
+  const weekNoSet = rule.byWeekNo ? new Set(rule.byWeekNo) : undefined;
 
   if (rule.byYearDay) {
     const out: Array<{ year: number; month: number; day: number }> = [];
+    const seen = new Set<number>();
     for (const yd of rule.byYearDay) {
       const idx = yd > 0 ? yd : totalDays + 1 + yd;
-      if (idx < 1 || idx > totalDays) continue;
-      const d = addDays(year, 1, 1, idx - 1);
+      if (idx < 1 || idx > totalDays || seen.has(idx)) continue;
+      const dayIndex = idx - 1;
+      if (weekNoSet && !dayMatchesByWeekNo(year, dayIndex, rule.wkst, weekNoSet)) continue;
+      const d = addDays(year, 1, 1, dayIndex);
       if (months && !months.includes(d.month)) continue;
+      if (rule.byMonthDay) {
+        const mTotal = daysInMonth(d.year, d.month);
+        const matchesMd = rule.byMonthDay.some(md => (md > 0 ? md : mTotal + 1 + md) === d.day);
+        if (!matchesMd) continue;
+      }
       if (rule.byDay && !rule.byDay.some(bd => bd.dow === dayOfWeek(d.year, d.month, d.day))) continue;
+      seen.add(idx);
+      out.push(d);
+    }
+    return out.sort((a, b) => a.month - b.month || a.day - b.day);
+  }
+
+  if (weekNoSet) {
+    const allowedDows = rule.byDay ? new Set(rule.byDay.map(d => d.dow)) : undefined;
+    const out: Array<{ year: number; month: number; day: number }> = [];
+    for (let dayIndex = 0; dayIndex < totalDays; dayIndex++) {
+      if (!dayMatchesByWeekNo(year, dayIndex, rule.wkst, weekNoSet)) continue;
+      const d = addDays(year, 1, 1, dayIndex);
+      if (months && !months.includes(d.month)) continue;
+      if (rule.byMonthDay) {
+        const mTotal = daysInMonth(d.year, d.month);
+        const matchesMd = rule.byMonthDay.some(md => (md > 0 ? md : mTotal + 1 + md) === d.day);
+        if (!matchesMd) continue;
+      }
+      if (allowedDows && !allowedDows.has(dayOfWeek(d.year, d.month, d.day))) continue;
       out.push(d);
     }
     return out;
