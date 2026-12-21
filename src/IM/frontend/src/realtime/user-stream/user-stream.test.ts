@@ -726,4 +726,41 @@ describe("user stream runtime", () => {
 
     dispose();
   });
+
+  it("keeps open sockets and active cooldowns intact on same-user access token refresh, and resets state on account switch", async () => {
+    const statuses: Array<string | null> = [];
+    const { runtime, updateSession } = setup();
+    const dispose = runtime.subscribe({
+      onEvent: vi.fn(),
+      onConnectionStatus: (status) => statuses.push(status?.kind ?? null),
+    });
+    await settle();
+    const first = FakeSocket.instances[0]!;
+    first.open();
+
+    // Same-user access token refresh while socket is OPEN must not tear down or reopen the WS.
+    updateSession({ userId: "user-a", accessToken: "token-a-refreshed" });
+    await settle();
+    expect(first.closed).toBe(false);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Server closes with 1013 -> enters 30s cooldown.
+    first.onclose?.({ code: 1013 });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(statuses.at(-1)).toBe("cooldown");
+
+    // Another access token refresh for the same user during cooldown must NOT break cooldown early.
+    updateSession({ userId: "user-a", accessToken: "token-a-refreshed-2" });
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Switching to a different account clears the previous user's cooldown status and opens a fresh socket.
+    updateSession({ userId: "user-b", accessToken: "token-b" });
+    await settle();
+    expect(statuses.at(-1)).toBeNull();
+    expect(FakeSocket.instances).toHaveLength(2);
+    expect(FakeSocket.instances[1]!.url).toContain("token-b");
+
+    dispose();
+  });
 });

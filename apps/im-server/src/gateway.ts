@@ -39,7 +39,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import nodeProcess from "node:process";
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
-import { all, chatId, one, now, fail, query, transaction, type Row, type ImContext } from "./context.js";
+import { all, chatId, one, now, fail, query, rateLimitSource, transaction, type Row, type ImContext } from "./context.js";
 import { threadAddressesAgent, threadRelayMetadata } from "./threads.js";
 import { TaskGraphService, TaskGraphError } from "./task-graphs.js";
 import { Work } from "./work.js";
@@ -66,6 +66,7 @@ type Browser = {
   sessionId: string;
   ready: boolean;
   cursor: number;
+  lastSeen: number;
 };
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
@@ -1831,7 +1832,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       return;
     }
     try {
-      ctx.identity.rateLimit(`ws:source:${req.ip}`, 30, 60);
+      ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
     } catch {
       socket.close(1013);
       return;
@@ -1853,8 +1854,12 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       sessionId: session.session_id,
       ready: false,
       cursor: 0,
+      lastSeen: Date.now(),
     };
     g.browsers.add(b);
+    socket.on("pong", () => {
+      b.lastSeen = Date.now();
+    });
     const timer = setTimeout(() => {
       if (g.browserValid(b)) g.replay(b, 0);
       else socket.close(1008);
@@ -1878,6 +1883,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         socket.close(1008);
         return;
       }
+      b.lastSeen = Date.now();
       try {
         const p = userControl(JSON.parse(raw.toString()));
         if (p?.op === "resume") {
