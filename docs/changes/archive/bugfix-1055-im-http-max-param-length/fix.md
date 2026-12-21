@@ -41,7 +41,7 @@ Platform-Parity-Exempt: Route parameter length ceiling raised uniformly from 100
 1. `packages/product-contracts/src/im-http-routes.ts`：将 `imHttpMaxParamLength` 从 `100` 提升至 `512`。
 2. `apps/im-server/src/server.ts`：在 `Fastify({ ... })` 初始化配置中显式传入 `routerOptions: { maxParamLength: imHttpMaxParamLength }`，与共享契约保持单一真源绑定。
 3. 运行 `tsx scripts/generate-client-contracts.ts` 重新生成 `src/IM/ios/NanoIM/Client/GeneratedContracts.swift`（`static let maxParamLength = 512`）与 `src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`。
-4. 新增 `apps/im-server/tests/im-http-max-param-length.test.ts`，覆盖 `> 100` 字符复合外部联系人 `:actorId`、`512` 字符边界值、`> 512` 字符拒绝，以及长 `:item_id` Work 详情路由回归验证。
+4. 新增 `apps/im-server/tests/im-http-max-param-length.test.ts`，覆盖 `> 100` 字符复合外部联系人 `:actorId`、`512` 字符边界值、`> 512` 字符拒绝，以及长 `:item_id` Work 详情路由回归验证；同步更新 `src/IM/ios/Tests/SessionTests.swift` 预检参数长度断言至 `IMHTTPRoute.maxParamLength + 1`（`513` 字符拒绝、`150`/`512` 字符放行）。
 
 ## 验证
 
