@@ -95,7 +95,7 @@ export async function copyPreparedMemory(sourceWorkspace: string, targetWorkspac
   };
   await check(source);
   await mkdir(join(targetWorkspace, '.nanoassistant/maintenance'), { recursive: true });
-  await cp(source, join(targetWorkspace, '.nanoassistant/memory'), { recursive: true, filter: path => !path.split('/').includes('.git') });
+  await cp(source, join(targetWorkspace, '.nanoassistant/memory'), { recursive: true, filter: path => !path.split(/[\\/]/).includes('.git') });
   const metadata = join(sourceWorkspace, '.nanoassistant/maintenance/documents.json');
   if (documents === 'required' || existsSync(metadata)) {
     await cp(metadata, join(targetWorkspace, '.nanoassistant/maintenance/documents.json'));
