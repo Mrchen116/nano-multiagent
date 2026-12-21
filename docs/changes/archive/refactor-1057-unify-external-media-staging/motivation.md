@@ -23,9 +23,9 @@ Agent 解读（已获用户确认）：外部渠道（飞书、个人微信）�
 ## 现状痛点
 
 1. **双份永久持久化导致节点 SQLite 无限膨胀**：
-   - 在 [`packages/personal-assistant/src/external-store.ts`](../../../packages/personal-assistant/src/external-store.ts)（`images` 表）与 [`packages/personal-assistant/src/external.ts`](../../../packages/personal-assistant/src/external.ts) 中，飞书与个人微信入站图片、通用文件、视频与原声语音（单文件最高 25 MiB）在上传并镜像至 IM Server（`mediaHttp.upload` 落入 IM `message_images` / `attachment_storage`，受中心 1 GiB/主人与 10 GiB/服务配额统一管理）后，`external.sqlite3` 仍永久保留完整 `images.data` 二进制 BLOB（Personal Agent 更是仅消费中心 IM 转发消息却在本地永久留存冗余副本）；出站暂存 `external:out:*` 图片在双端投递完成后亦未在主干统一清理。
+   - 在 [`packages/personal-assistant/src/external-store.ts`](../../../../packages/personal-assistant/src/external-store.ts)（`images` 表）与 [`packages/personal-assistant/src/external.ts`](../../../../packages/personal-assistant/src/external.ts) 中，飞书与个人微信入站图片、通用文件、视频与原声语音（单文件最高 25 MiB）在上传并镜像至 IM Server（`mediaHttp.upload` 落入 IM `message_images` / `attachment_storage`，受中心 1 GiB/主人与 10 GiB/服务配额统一管理）后，`external.sqlite3` 仍永久保留完整 `images.data` 二进制 BLOB（Personal Agent 更是仅消费中心 IM 转发消息却在本地永久留存冗余副本）；出站暂存 `external:out:*` 图片在双端投递完成后亦未在主干统一清理。
 2. **下载与多模态读取分叉为两套平行逻辑**：
-   - [`apps/node/src/file-transfer.ts`](../../../apps/node/src/file-transfer.ts) `downloadAttachment()` 与 [`apps/node/src/main.ts`](../../../apps/node/src/main.ts) `downloadImage()` 按 `url.startsWith('external:')` 永久分叉：原生 IM 附件走实时 HTTP 流式鉴权下载（含 `ctx.messaging.access` 会话实时权限核验、60s 超时与 25 MiB 流式边读边算 `sha256`），而外部渠道附件即使早已镜像到 IM 影子会话，仍全量同步把 SQLite BLOB 读入 Node 内存再写盘，既重复占用内存与磁盘，也绕过了中心会话撤权/解散后的统一媒体访问控制。
+   - [`apps/node/src/file-transfer.ts`](../../../../apps/node/src/file-transfer.ts) `downloadAttachment()` 与 [`apps/node/src/main.ts`](../../../../apps/node/src/main.ts) `downloadImage()` 按 `url.startsWith('external:')` 永久分叉：原生 IM 附件走实时 HTTP 流式鉴权下载（含 `ctx.messaging.access` 会话实时权限核验、60s 超时与 25 MiB 流式边读边算 `sha256`），而外部渠道附件即使早已镜像到 IM 影子会话，仍全量同步把 SQLite BLOB 读入 Node 内存再写盘，既重复占用内存与磁盘，也绕过了中心会话撤权/解散后的统一媒体访问控制。
 
 ## 目标状态
 

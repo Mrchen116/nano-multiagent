@@ -1,6 +1,6 @@
 # Gateway Routing and Delivery (delta for refactor-1057)
 
-> 目标契约: [Gateway Routing and Delivery](../../../../specs/gateway/routing-delivery.md)
+> 目标契约: [Gateway Routing and Delivery](../../../../../specs/gateway/routing-delivery.md)
 
 ## MODIFIED Requirements
 

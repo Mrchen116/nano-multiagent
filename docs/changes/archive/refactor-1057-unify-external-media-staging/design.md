@@ -8,21 +8,21 @@
 
 ### 涉及范围
 
-- [`packages/personal-assistant/src/external-store.ts`](../../../packages/personal-assistant/src/external-store.ts)：管理节点本地 `external.sqlite3`，其中 `images(url PRIMARY KEY, agent_id, data BLOB NOT NULL, media_type, uploaded, file_name)` 同时存放外部渠道入站媒体（`external:<agentId>:...`）与出站图片暂存（`external:out:...`），当前无任何 BLOB 释放或回收生命周期。
-- [`packages/personal-assistant/src/external.ts`](../../../packages/personal-assistant/src/external.ts)：`ExternalChannels` 负责入站媒体暂存（`receiveNew`、`admitInput`）、向中心 IM 上传与创建影子会话消息（`mirrorAdmitted`）、出站图文发送与影子帧同步（`stageOutboundImage`、`publishAdmitted`、`flush`），并向宿主提供 `image()` 与 `attachment()` 查询。
-- [`apps/node/src/file-transfer.ts`](../../../apps/node/src/file-transfer.ts) 与 [`apps/node/src/main.ts`](../../../apps/node/src/main.ts)：`file-transfer.ts:downloadAttachment` 实现 `download_attachment(attachment_id)` 落盘（L222-258 为独立的 `external:` 本地 Buffer 分支，L260-332 为原生 Nano IM `/im/v1/conversations/...` HTTP 流式下载管线）；`main.ts:downloadImage`（L1326-1335）向 `SingleThread` 与 `GlobalAgent` 提供多模态图片的 Base64 读取，L1327 对 `external:` 永久走本地 SQLite `external.image()`。
-- [`evals/`](../../../evals/)：全量检索确认所有评测宿主均不挂载 `ExternalChannels` 或 `file-transfer.ts`，`test_evaluation_worker_wire.py` 零受影响。
+- [`packages/personal-assistant/src/external-store.ts`](../../../../packages/personal-assistant/src/external-store.ts)：管理节点本地 `external.sqlite3`，其中 `images(url PRIMARY KEY, agent_id, data BLOB NOT NULL, media_type, uploaded, file_name)` 同时存放外部渠道入站媒体（`external:<agentId>:...`）与出站图片暂存（`external:out:...`），当前无任何 BLOB 释放或回收生命周期。
+- [`packages/personal-assistant/src/external.ts`](../../../../packages/personal-assistant/src/external.ts)：`ExternalChannels` 负责入站媒体暂存（`receiveNew`、`admitInput`）、向中心 IM 上传与创建影子会话消息（`mirrorAdmitted`）、出站图文发送与影子帧同步（`stageOutboundImage`、`publishAdmitted`、`flush`），并向宿主提供 `image()` 与 `attachment()` 查询。
+- [`apps/node/src/file-transfer.ts`](../../../../apps/node/src/file-transfer.ts) 与 [`apps/node/src/main.ts`](../../../../apps/node/src/main.ts)：`file-transfer.ts:downloadAttachment` 实现 `download_attachment(attachment_id)` 落盘（L222-258 为独立的 `external:` 本地 Buffer 分支，L260-332 为原生 Nano IM `/im/v1/conversations/...` HTTP 流式下载管线）；`main.ts:downloadImage`（L1326-1335）向 `SingleThread` 与 `GlobalAgent` 提供多模态图片的 Base64 读取，L1327 对 `external:` 永久走本地 SQLite `external.image()`。
+- [`evals/`](../../../../evals/)：全量检索确认所有评测宿主均不挂载 `ExternalChannels` 或 `file-transfer.ts`，`test_evaluation_worker_wire.py` 零受影响。
 
 ### 既有约束
 
-- **架构依赖边界**（[`SPEC.md`](../../../SPEC.md)、[`test_runtime_dependency_contract.py`](../../../tests/contract/test_runtime_dependency_contract.py)）：`apps/node` 负责真实 IM HTTP 传输（`fetchImHttp`、`setMediaDownloadAgent`、`authorizeLan`）；`packages/personal-assistant` 仅依赖 `@nano/channels` 与 `@nano/product-contracts`，不在 `ExternalStore` 内直接持有宿主 `authorizeLan` 或 `gateway_access_token` 流式下载句柄。
-- **离线自治与重放幂等**（[`docs/specs/gateway/external-channels.md`](../../specs/gateway/external-channels.md)）：普通 Agent 在中心 IM 离线期间收到外部渠道图文/文件时，必须能从本机暂存正常完成多模态读取与 `download_attachment`，且重连补镜像时必须仍有完整字节可供 `mediaHttp.upload` 上传。
-- **跨 Agent 安全隔离与短引用稳定**（[`docs/specs/gateway/routing-delivery.md`](../../specs/gateway/routing-delivery.md)）：`NodeStore.toolReferences` 与 `inbox.sqlite3` 已将入站附件 `a_xxxxxx` 短引用绑定到 `external:<agentId>:...` 标识；本地 BLOB 释放后，旧短引用仍须能先按 `agentId` 校验归属，再透明解析到规范 `/im/v1/conversations/<shadowId>/...` URL，严禁允许 Agent B 借 `external:<agentA>:...` 越权解析或绕过中心 IM `ctx.messaging.access` 会话权限校验。
+- **架构依赖边界**（[`SPEC.md`](../../../../SPEC.md)、[`test_runtime_dependency_contract.py`](../../../../tests/contract/test_runtime_dependency_contract.py)）：`apps/node` 负责真实 IM HTTP 传输（`fetchImHttp`、`setMediaDownloadAgent`、`authorizeLan`）；`packages/personal-assistant` 仅依赖 `@nano/channels` 与 `@nano/product-contracts`，不在 `ExternalStore` 内直接持有宿主 `authorizeLan` 或 `gateway_access_token` 流式下载句柄。
+- **离线自治与重放幂等**（[`docs/specs/gateway/external-channels.md`](../../../specs/gateway/external-channels.md)）：普通 Agent 在中心 IM 离线期间收到外部渠道图文/文件时，必须能从本机暂存正常完成多模态读取与 `download_attachment`，且重连补镜像时必须仍有完整字节可供 `mediaHttp.upload` 上传。
+- **跨 Agent 安全隔离与短引用稳定**（[`docs/specs/gateway/routing-delivery.md`](../../../specs/gateway/routing-delivery.md)）：`NodeStore.toolReferences` 与 `inbox.sqlite3` 已将入站附件 `a_xxxxxx` 短引用绑定到 `external:<agentId>:...` 标识；本地 BLOB 释放后，旧短引用仍须能先按 `agentId` 校验归属，再透明解析到规范 `/im/v1/conversations/<shadowId>/...` URL，严禁允许 Agent B 借 `external:<agentA>:...` 越权解析或绕过中心 IM `ctx.messaging.access` 会话权限校验。
 - **SQLite 存量库向后兼容**：既有节点磁盘上的 `external.sqlite3` 中 `images.data` 定义为 `BLOB NOT NULL`；SQLite `ALTER TABLE` 不支持原地移除 `NOT NULL`，释放字节必须保持列非空约束合法。
 
 ### 可复用能力
 
-- **用**：[`apps/im-server/src/media.ts`](../../../apps/im-server/src/media.ts)（L106-138, L389-519）与 [`apps/im-server/src/collaboration.ts`](../../../apps/im-server/src/collaboration.ts)（L68-85 `isFeishuBoundOwnerShadow` 已同时覆盖飞书与微信影子会话权限）：`mirrorAdmitted` 调用 `mediaHttp.upload` 成功后，`uploaded` JSON 即包含规范的 `/im/v1/conversations/<shadowId>/attachments/<id>`（及 `content_type`、`file_name`），中心 `GET` 路由已完整支持 Gateway Bearer 鉴权、`?agent_id=` 实时会话权限核验、`Content-Disposition` 原始文件名返回与流式读取。
+- **用**：[`apps/im-server/src/media.ts`](../../../../apps/im-server/src/media.ts)（L106-138, L389-519）与 [`apps/im-server/src/collaboration.ts`](../../../../apps/im-server/src/collaboration.ts)（L68-85 `isFeishuBoundOwnerShadow` 已同时覆盖飞书与微信影子会话权限）：`mirrorAdmitted` 调用 `mediaHttp.upload` 成功后，`uploaded` JSON 即包含规范的 `/im/v1/conversations/<shadowId>/attachments/<id>`（及 `content_type`、`file_name`），中心 `GET` 路由已完整支持 Gateway Bearer 鉴权、`?agent_id=` 实时会话权限核验、`Content-Disposition` 原始文件名返回与流式读取。
 - **改**：`ExternalStore`（新增暂存释放状态与渐进回收）、`ExternalChannels`（暴露二态 `resolveAttachment` 并在准入+镜像收敛时释放暂存）、`apps/node/src/file-transfer.ts` 与 `apps/node/src/main.ts`（将已镜像 `external:` 引用统一汇入原生 IM 流式下载与图片获取管线）。
 - **不用**：不引入本地 TTL/LRU 双缓存淘汰器，不在 `packages/personal-assistant` 内复制第二套 `fetchImHttp` 下载客户端，也不做破坏 `a_xxxxxx -> external:...` 既有持久引用的 URL 重写迁移。
 
@@ -134,9 +134,9 @@ sequenceDiagram
 
 ## 契约层增量 (delta-spec)
 
-- Gateway Routing and Delivery：[specs/gateway/routing-delivery.md](specs/gateway/routing-delivery.md) 修改 `### Requirement: Agent 可通过短标识下载受保护会话附件`（对应 [`docs/specs/gateway/routing-delivery.md`](../../specs/gateway/routing-delivery.md) L601-613，Requirement 总数保持 27 不变），明确外部通道已验权入站附件在镜像至中心 IM 前由节点本地暂存支撑离线读取与下载，镜像完成后释放节点本地暂存字节并通过映射的规范 IM 附件地址统一走中心 IM 实时鉴权流式下载管线。
-- Gateway External Channels（[`docs/specs/gateway/external-channels.md`](../../specs/gateway/external-channels.md)）：`no spec delta`，外部渠道离线对话自治、影子会话同步及受控附件来源约束均保持不变。
-- IM Conversations & Messages：[`docs/specs/im/conversations-messages.md`](../../specs/im/conversations-messages.md) `no spec delta`，中心 IM 附件上传、配额与鉴权读取接口零改动。
+- Gateway Routing and Delivery：[specs/gateway/routing-delivery.md](specs/gateway/routing-delivery.md) 修改 `### Requirement: Agent 可通过短标识下载受保护会话附件`（对应 [`docs/specs/gateway/routing-delivery.md`](../../../specs/gateway/routing-delivery.md) L601-613，Requirement 总数保持 27 不变），明确外部通道已验权入站附件在镜像至中心 IM 前由节点本地暂存支撑离线读取与下载，镜像完成后释放节点本地暂存字节并通过映射的规范 IM 附件地址统一走中心 IM 实时鉴权流式下载管线。
+- Gateway External Channels（[`docs/specs/gateway/external-channels.md`](../../../specs/gateway/external-channels.md)）：`no spec delta`，外部渠道离线对话自治、影子会话同步及受控附件来源约束均保持不变。
+- IM Conversations & Messages：[`docs/specs/im/conversations-messages.md`](../../../specs/im/conversations-messages.md) `no spec delta`，中心 IM 附件上传、配额与鉴权读取接口零改动。
 
 ## 风险与回退
 
