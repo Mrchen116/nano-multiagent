@@ -338,6 +338,10 @@ export class Gateway {
       }
       return;
     }
+    const workPersonalBinding = isWorkEvent && workProfile
+      ? one(db, "SELECT owner_user_id FROM personal_agent_bindings WHERE agent_id=?", workProfile.agent_id)
+      : undefined;
+
     const targetConversation = !chat && frame.conversation_id
       ? one(db, "SELECT * FROM conversations WHERE id=?", frame.conversation_id)
       : undefined;
@@ -350,6 +354,25 @@ export class Gateway {
 
     const needUsers = space !== undefined || isWorkEvent || !!targetConversation;
     const uniqueRecipientUserIds = [...new Set(recipients.map(b => b.userId))];
+    const workScope = isWorkEvent && workProfile ? (workProfile.collaboration_scope ?? "team") : undefined;
+    const workProjectViewerIds =
+      isWorkEvent && workProfile && !workPersonalBinding && workScope === "project" && uniqueRecipientUserIds.length
+        ? new Set(
+            all(
+              db,
+              `SELECT DISTINCT p_viewer.user_id
+               FROM conversation_participants p_viewer
+               JOIN conversations c ON c.id=p_viewer.conversation_id
+               JOIN conversation_participants p_agent ON p_agent.conversation_id=c.id
+               JOIN users u_agent ON u_agent.id=p_agent.user_id
+               WHERE c.type='group' AND c.visibility='private' AND c.external_source IS NULL AND c.dissolved_at IS NULL
+                 AND u_agent.username=?
+                 AND p_viewer.user_id IN (SELECT value FROM json_each(?))`,
+              `agent:${workProfile.agent_id}`,
+              JSON.stringify(uniqueRecipientUserIds),
+            ).map(r => String(r.user_id)),
+          )
+        : undefined;
     const usersById = new Map<string, Row>();
     if (needUsers && uniqueRecipientUserIds.length) {
       for (const row of all(
@@ -382,7 +405,20 @@ export class Gateway {
       }
       const viewer = needUsers ? usersById.get(b.userId) : undefined;
       if (space !== undefined && !currentActorCanAccess(db, viewer, space)) continue;
-      if (isWorkEvent && !canViewAgentWork(db, viewer, workProfile)) continue;
+      if (isWorkEvent) {
+        if (!viewer || viewer.username?.startsWith('agent:') || !workProfile) continue;
+        if (workPersonalBinding) {
+          if (workPersonalBinding.owner_user_id !== viewer.id || !canAccessSpace(viewer, workProfile.space_id)) continue;
+        } else if (viewer.owner_id === workProfile.owner_id) {
+          if (!canAccessSpace(viewer, workProfile.space_id)) continue;
+        } else if (
+          viewer.membership_status !== 'active'
+          || workOwner?.membership_status !== 'active'
+          || (workScope === 'project' ? !workProjectViewerIds?.has(viewer.id) : workScope !== 'team')
+        ) {
+          continue;
+        }
+      }
       if (targetConversation) {
         if (!viewer) continue;
         if (viewer.username?.startsWith('agent:')) {

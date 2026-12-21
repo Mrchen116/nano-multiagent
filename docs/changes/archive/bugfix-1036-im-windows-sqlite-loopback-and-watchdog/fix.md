@@ -64,13 +64,17 @@ Platform-Parity-Exempt: Backend-only IM server Windows NTFS/SQLite shutdown hygi
   - 新增 `defaultLoopbackPublicUrl(listenHost, port)` 按字面量回环地址（`127.0.0.1` / `::1`）推导默认 `publicUrl`；在 `loopback_http` 下将 `localhost`、`127.0.0.1`、`[::1]` 同端口 HTTP/WS Origin 纳入 `allowedBrowserOrigins` 与 CSP `connectHosts`；
   - 静态资源回退使用 `isRegularFile(file)`（`statSync(file).isFile()`）替代 `existsSync(file)`，避免带点目录触发 `EISDIR`。
 - `apps/im-server/src/gateway.ts`、`apps/im-server/src/server.ts`（`IM-5`、`IM-6`、`IM-12a`）：
-  - `Gateway.broadcast()` 对 `agent.work.updated` 统一复用 `canViewAgentWork(db, viewer, workProfile)`，恢复 `project` 范围同项目成员的实时 Work 更新；
+  - `Gateway.broadcast()` 对 `agent.work.updated` 在循环外按单次批量 SQL 预取 `workProjectViewerIds`（共享活跃原生私密群成员），既恢复 `project` 范围同项目成员的实时 Work 更新，又严格保持广播阶段 `O(1)` SQLite 查询次数不随在线接收人数增长；
   - Relay watchdog 超时更新消息为 `failed` 时同步将 `permission_request_json` 中 `pending`/`submitted` 条目置为 `invalidated`（`reason: 'relay_watchdog_timeout'`）并清空 `awaiting_permission_at`；`Gateway.replaySubmittedPermissions()`（供 `node.register` 调用）通过 `UNION` 仅查询 `delivery_status='running'` 消息及 `worker_permission_cards.pending_until IS NOT NULL` 的活跃审批卡；
   - `Gateway.replay()` 将 `attachHumanAvatars(db, replayData)` 移出事件循环进行单次批量投影。
+- `apps/im-server/tests/windows-sqlite-and-loopback.test.ts`、`apps/im-server/tests/project-work-ws-and-watchdog-permissions.test.ts`、`apps/im-server/tests/selfhost-bootstrap.test.ts`：
+  - 按行为拆分为两个 `<300` 行的专项回归测试文件，并同步更新 `selfhost-bootstrap.test.ts` 的同端口三元组回环（`localhost` / `127.0.0.1` / `[::1]`）断言。
 
 ## 验证
 
-- 修复前先运行 `pnpm exec vitest run apps/im-server/tests/windows-sqlite-loopback-and-watchdog.test.ts` 复现全部 4 组缺陷（`:memory:.work-sync` 落入当前目录、`Usage` Worker 关闭未等待、`[::1]` Origin/CSP 与带点目录 500、`project` 同事收不到 `agent.work.updated` 且 `replay()` 触发 15 次头像查询、watchdog 未失效审批卡且重连重放死消息）。
+- 修复前先运行新增回归测试复现全部 4 组缺陷（`:memory:.work-sync` 落入当前目录、`Usage` Worker 关闭未等待、`[::1]` Origin/CSP 与带点目录 500、`project` 同事收不到 `agent.work.updated` 且 `replay()` 触发 15 次头像查询、watchdog 未失效审批卡且重连重放死消息）。
 - 修复后通过：
-  - `pnpm exec vitest run apps/im-server/tests/windows-sqlite-loopback-and-watchdog.test.ts apps/im-server/tests/windows-static-and-error-logging.test.ts apps/im-server/tests/watchdog.test.ts apps/im-server/tests/solo-access-policy.test.ts apps/im-server/tests/usage-telemetry.test.ts apps/im-server/tests/usage-http.test.ts apps/im-server/tests/work-sync.test.ts`
+  - `pnpm exec vitest run apps/im-server/tests/windows-sqlite-and-loopback.test.ts apps/im-server/tests/project-work-ws-and-watchdog-permissions.test.ts apps/im-server/tests/notification-parity.test.ts apps/im-server/tests/selfhost-bootstrap.test.ts`
+  - 全量 `apps/im-server` Vitest 套件（`pnpm exec vitest run apps/im-server/tests`）
+  - `NANO_TEST_BASE_REF=origin/develop pytest -q tests/contract/test_test_naming_and_size_contract.py`
   - `pnpm --filter @nano/im-server typecheck`
