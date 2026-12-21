@@ -18,12 +18,40 @@ interface Pending<Connection> {
 
 /** Allow CLI authentication and cold ACP probes to settle before the control request expires. */
 export const CLI_PROBE_REQUEST_TIMEOUT_MS = 60_000;
+/** Bound online node runtime settings and custom ACP worker deletion mutations. */
+export const NODE_CONTROL_MUTATION_TIMEOUT_MS = 15_000;
 
 const WINDOWS_SLOW_MUTATION_COMMANDS = new Set<NodeCommand>([
   'agent.create',
   'agent.config.apply',
   'agent.config.operation.status',
+  'agent.runtime.restart',
+  'agent.runtime.reconnect',
   'node.setup.request',
+]);
+
+const CONFIGURATION_COMMANDS = new Set<NodeCommand>([
+  'agent.create',
+  'agent.config.apply',
+  'agent.config.operation.status',
+  'agent.config.get',
+]);
+
+const DURABLE_CONFIGURATION_REPLIES = new Set<string>([
+  nodeCommands['agent.create'].responseType,
+  nodeCommands['agent.config.apply'].responseType,
+  nodeCommands['agent.config.operation.status'].responseType,
+]);
+
+const CONSUMED_LATE_REPLIES = new Set<string>([
+  'node.work.query.result',
+  'node.runtime.verify.result',
+  'agent.runtime.restart.result',
+  'agent.runtime.reconnect.result',
+  'node.workers.refresh.result',
+  'node.runtime_settings.update.result',
+  'node.acp_workers.upsert.result',
+  'node.acp_workers.delete.result',
 ]);
 
 /** Own request correlation and timers, independently of IM persistence and business services. */
@@ -44,9 +72,14 @@ export class NodeRpc<Connection> {
     const workQuery = command === 'node.work.query';
     const verification = command === 'node.runtime.verify';
     const applying = command === 'agent.runtime.restart' || command === 'agent.runtime.reconnect' || command === 'agent.config.apply' || command === 'agent.create';
-    const carriesDeadline = workQuery || verification || applying || inspection || slowReply || waitsForCliProbe;
-    const timeoutMs = workQuery ? 5_000 : verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : 10_000);
-    if (inspection && signal?.aborted) return Promise.reject(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
+    const controlMutation = command === 'node.runtime_settings.update' || command === 'node.acp_workers.delete';
+    const abortable = inspection || !CONFIGURATION_COMMANDS.has(command);
+    const carriesDeadline = workQuery || verification || applying || inspection || slowReply || waitsForCliProbe || controlMutation;
+    const timeoutMs = workQuery ? 5_000 : verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : controlMutation ? NODE_CONTROL_MUTATION_TIMEOUT_MS : 10_000);
+    const abortError = () => inspection
+      ? Object.assign(new Error('Catalog request cancelled'), {statusCode:503})
+      : (signal?.reason instanceof Error ? signal.reason : Object.assign(new Error('Node request cancelled'), {statusCode:503, code:'request_cancelled'}));
+    if (abortable && signal?.aborted) return Promise.reject(abortError());
     return new Promise((resolve, reject) => {
       const connection = this.transport.current(nodeId);
       const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort',abort); this.pending.delete(requestId); };
@@ -56,7 +89,7 @@ export class NodeRpc<Connection> {
           this.transport.send(nodeId,{type:'node.request.cancel',payload:{target_request_id:requestId}});
         reject(error);
       };
-      const abort = () => stop(Object.assign(new Error('Catalog request cancelled'), {statusCode:503}));
+      const abort = () => stop(abortError());
       const timer = setTimeout(() => stop(Object.assign(new Error('node response timeout'), {statusCode:504})),timeoutMs);
       this.pending.set(requestId, {
         connection,
@@ -72,7 +105,7 @@ export class NodeRpc<Connection> {
         },
         stop,
       });
-      if (inspection) signal?.addEventListener('abort',abort,{once:true});
+      if (abortable) signal?.addEventListener('abort',abort,{once:true});
       if (!this.transport.send(nodeId, {type:command, payload:{...payload,request_id:requestId,...(carriesDeadline ? {deadline_at:Date.now()+timeoutMs} : {})}})) {
         cleanup();
         reject(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
@@ -80,20 +113,23 @@ export class NodeRpc<Connection> {
     });
   };
 
-  /** Consume authenticated inspection late replies; durable receipts retain dispatcher semantics. */
+  /** Consume authenticated inspection and non-durable late replies; durable receipts retain dispatcher semantics. */
   accept(connection: Connection, type: string, payload: unknown): boolean {
     if (!isRecord(payload) || typeof payload.request_id !== 'string') return false;
     const waiter = this.pending.get(payload.request_id);
-    if (!waiter) return inspectionReplies.has(type) || type === 'node.work.query.result' || type === 'node.runtime.verify.result' || type === 'agent.runtime.restart.result' || type === 'agent.runtime.reconnect.result';
+    if (!waiter) return inspectionReplies.has(type) || CONSUMED_LATE_REPLIES.has(type);
     if (waiter.connection !== connection || waiter.responseType !== type) return false;
     waiter.complete(payload);
     return true;
   }
 
-  /** Release inspections and on-demand work queries immediately on disconnect without changing durable mutation recovery. */
+  /** Release non-durable requests immediately on disconnect without changing durable mutation recovery. */
   disconnect(connection: Connection): void {
-    for (const waiter of this.pending.values()) if (waiter.connection === connection && (inspectionReplies.has(waiter.responseType) || waiter.responseType === 'node.work.query.result'))
-      waiter.stop(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
+    for (const waiter of [...this.pending.values()]) {
+      if (waiter.connection === connection && !DURABLE_CONFIGURATION_REPLIES.has(waiter.responseType)) {
+        waiter.stop(Object.assign(new Error('node offline'), {statusCode:503, code:'node_offline'}));
+      }
+    }
   }
 
   /** Reject callers and cancel temporary inspections before sockets are released. */
