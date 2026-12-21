@@ -365,7 +365,8 @@ it('isolates failing mirrorInput rows in flush(), settles deterministic 4xx reje
     await external.receive('a', { messageId: 'm_bad', chatId: 'c1', senderId: 'u1', isGroup: false, mentioned: false, time: '1000', parts: [{ type: 'text', text: 'bad-415' }] });
     await external.receive('a', { messageId: 'm_trans', chatId: 'c2', senderId: 'u2', isGroup: false, mentioned: false, time: '1001', parts: [{ type: 'text', text: 'transient-503' }] });
     await external.receive('a', { messageId: 'm_good', chatId: 'c3', senderId: 'u3', isGroup: false, mentioned: false, time: '1002', parts: [{ type: 'text', text: 'good-ok' }] });
-    await external.recover();
+    // Transient 503 still surfaces via recover()/flush() rejection without head-of-line blocking m_good!
+    await expect(external.recover()).rejects.toThrow('503');
 
     // Neither 415 nor 503 blocked m_good!
     expect(mirroredMessages).toEqual(['good-ok']);
@@ -467,8 +468,8 @@ it('preserves Feishu inline data:image/ text-image order on platform while stagi
     expect(controlText(admitted[0]!)).toBe('/compact 保留进展');
     // Inbound image was loaded once to upload to IM shadow, not re-read during admitInput metadata check.
     expect(imageSpy).toHaveBeenCalledTimes(1);
-    // Settled inbound external:<agent>:* BLOB remains preserved for offline download_attachment.
-    expect(state.imageMeta('external:a:app:m_grp_img:img_in_1', 'a')).toMatchObject({ mediaType: 'image/png' });
+    // Settled inbound external:<agent>:* staging BLOB is released after IM mirroring (unified with refactor-1057) while preserving lightweight metadata mapping.
+    expect(state.imageMeta('external:a:app:m_grp_img:img_in_1', 'a')).toMatchObject({ mediaType: 'image/png', blobReleased: true });
 
     // 2. Feishu inline data:image/ reply preserves inline markdown for Feishu post (no split standalone images) and prunes external:out:% once mirrored!
     const turn = await external.request('node.streaming_delta', {

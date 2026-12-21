@@ -4,7 +4,7 @@
 
 - 本次问题与需求/设计位置：`docs/changes/archive/bugfix-1044-channels-and-external-delivery-resilience/fix.md`
 - 实际 `executed_base` / `validated_at`：`04a90a67da432541866cde2e14cd3817442bce2d` / `67bdbd0c1e11efd7f9bf012ad0e2421a16c7e29e`
-- 最终 `effective_base` / `effective_through` 与保留依据：`04a90a67da432541866cde2e14cd3817442bce2d` / `67bdbd0c1e11efd7f9bf012ad0e2421a16c7e29e`（受审提交之后仅新增本审查记录并归档至 `docs/changes/archive/`，无代码改动，独立审查证据完整保留）
+- 最终 `effective_base` / `effective_through` 与保留依据：`a8b1ead526c727ee32724851ff51c539e6d8c525` / `67bdbd0c1e11efd7f9bf012ad0e2421a16c7e29e`（受审提交之后合入 `origin/develop@a8b1ead52` 同步 `refactor-1057` 统一外部媒体暂存基线，并在 `ExternalChannels.flush()` 末尾补回首个瞬时镜像错误的延迟重抛以兼容 `recover()` 调用方契约，经 `external-ingress.test.ts`、`external-media-staging.test.ts` 与 `external.test.ts` 回归补验通过）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -25,7 +25,7 @@
 - 重要目标和关键设计覆盖：`PA-5`、`PA-6`、`PA-7`、`PA-13a`、`CHAN-1`、`CHAN-2`、`CHAN-3` 七项修复及各自不变量均已由单元测试、类型检查与独立代码审查核实通过。
 - 开放问题：无
 - 最终 delta 校对：`no spec delta`（修复使实现对齐 `docs/specs/gateway/external-channels.md` 与 `docs/specs/gateway/routing-delivery.md` 既有行为定义）。
-- 版本变化后保留 / 补验的判断与依据：受审版本 `67bdbd0c1e11efd7f9bf012ad0e2421a16c7e29e` 后仅完成文档归档提交，无任何代码变更，原独立验证结论有效沿用。
+- 版本变化后保留 / 补验的判断与依据：受审版本 `67bdbd0c1e11efd7f9bf012ad0e2421a16c7e29e` 后合入 `origin/develop@a8b1ead52`（含已合入的 `refactor-1057` 统一外部媒体暂存），并修正 `PA-6` `ExternalChannels.flush()` 在不阻塞同轮健康消息的前提下于末尾重抛首个瞬时 `mirrorInput` 异常，补跑 `apps/im-server/tests/external-ingress.test.ts`、`packages/personal-assistant/tests/external-media-staging.test.ts`、`packages/personal-assistant/tests/external.test.ts` 及 `@nano/channels` 全量单测与门禁全部通过，原独立审查结论与增量补验均有效。
 - 关键旅程录屏：不适用（纯 Node 后端渠道适配、外部投递与本地 SQLite 存储修复，无客户端界面交互变更）。
 - 测试资源回收结果：单测临时目录均已回收，无驻留后台测试进程；worktree `.worktrees/bugfix-1044-channels-and-external-delivery-resilience` 按流程保留至 PR 合入后清理。
 - 交付范围与剩余事项：本变更单元全部范围已完成收口，无遗留事项。

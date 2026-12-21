@@ -203,6 +203,11 @@ struct ChatListView: View {
                 if !enabled && category == "people" { category = "all" }
             }
             .task { await readPersonal() }
+            .onChange(of: store.connection.isOnline) { _, isOnline in
+                if Self.shouldRecoverPersonalState(isOnline: isOnline, personal: personal) {
+                    Task { await readPersonal() }
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .crewdenContactStatus)) { note in
                 guard note.object as? IMClient === store.client,
                       let data = note.userInfo?["data"] as? JSONValue,
@@ -240,13 +245,29 @@ struct ChatListView: View {
             .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
     }
     private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }
-    private func readPersonal() async {
+    static func shouldRecoverPersonalState(isOnline: Bool, personal: NativePersonalAgentState?) -> Bool {
+        isOnline && personal == nil
+    }
+
+    static func resolvePersonalState(
+        existing: NativePersonalAgentState?,
+        fetch: () async throws -> NativePersonalAgentState
+    ) async -> NativePersonalAgentState? {
         do {
-            let state: NativePersonalAgentState = try await store.client.get("/im/v1/personal-agent")
+            let state = try await fetch()
             try Task.checkCancellation()
-            personal = state
-        } catch let error as APIError where error.status == 403 { personal = nil }
-        catch { }
+            return state
+        } catch let error as APIError where error.status == 403 {
+            return nil
+        } catch {
+            return existing
+        }
+    }
+
+    private func readPersonal() async {
+        personal = await Self.resolvePersonalState(existing: personal) {
+            try await store.client.get("/im/v1/personal-agent")
+        }
     }
     private var searchRow: some View {
         HStack(spacing: 10) {

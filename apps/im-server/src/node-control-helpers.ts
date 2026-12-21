@@ -15,7 +15,7 @@ import { fail, type ImContext } from './context.js';
 import { requireOwnedNode } from './agent-creation.js';
 import { settingsConnection } from './agent-settings.js';
 import { catalogReads } from './catalog-reads.js';
-import { CLI_PROBE_REQUEST_TIMEOUT_MS } from './node-rpc.js';
+import { CLI_PROBE_REQUEST_TIMEOUT_MS, NODE_CONTROL_MUTATION_TIMEOUT_MS } from './node-rpc.js';
 import { isRecord } from './node-rpc-values.js';
 
 export type NormalizedWorkerRuntimeItem = WorkerRuntimeCatalogItem & {
@@ -177,7 +177,13 @@ export async function refreshNodeWorkers(
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
     };
   } catch (error) {
-    if (controller.signal.aborted) {
+    if (isRecord(error) && error.code === 'node_offline') {
+      if (options?.structuredErrors) {
+        fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+      }
+      fail(503, 'target_node_id is not connected');
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
       if (options?.structuredErrors) {
         fail(504, { code: 'worker_refresh_timeout', message: 'Worker refresh timed out' });
       }
@@ -242,7 +248,7 @@ export async function updateNodeRuntimeSettings(
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Node runtime settings update timed out'), { statusCode: 504 })),
-    15_000,
+    NODE_CONTROL_MUTATION_TIMEOUT_MS,
   );
   try {
     const response = await ctx.gateway.request(nodeId, 'node.runtime_settings.update', payload, controller.signal);
@@ -263,7 +269,12 @@ export async function updateNodeRuntimeSettings(
       tool_approval_model: response.tool_approval_model ?? null,
     };
   } catch (error) {
-    if (controller.signal.aborted) fail(504, { code: 'runtime_settings_timeout', message: 'Node runtime settings update timed out' });
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'runtime_settings_timeout', message: 'Node runtime settings update timed out' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -326,7 +337,12 @@ export async function upsertNodeAcpWorker(
       catalog_item: catalogItem,
     };
   } catch (error) {
-    if (controller.signal.aborted) fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker save timed out' });
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker save timed out' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);
@@ -354,7 +370,7 @@ export async function deleteNodeAcpWorker(
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort(Object.assign(new Error('Custom ACP worker delete timed out'), { statusCode: 504 })),
-    15_000,
+    NODE_CONTROL_MUTATION_TIMEOUT_MS,
   );
   try {
     const response = await ctx.gateway.request(nodeId, 'node.acp_workers.delete', { runtime_id: runtimeId }, controller.signal);
@@ -375,7 +391,12 @@ export async function deleteNodeAcpWorker(
       worker_runtimes: normalizeNodeWorkerRuntimeCatalog(response.worker_runtimes ?? []),
     };
   } catch (error) {
-    if (controller.signal.aborted) fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker delete timed out' });
+    if (isRecord(error) && error.code === 'node_offline') {
+      fail(503, { code: 'node_offline', message: 'target_node_id is not connected' });
+    }
+    if (controller.signal.aborted || (isRecord(error) && error.statusCode === 504)) {
+      fail(504, { code: 'acp_worker_timeout', message: 'Custom ACP worker delete timed out' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);

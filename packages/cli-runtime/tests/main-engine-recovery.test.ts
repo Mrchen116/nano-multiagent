@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentConfiguration, ExternalCliMainRuntime } from '@nano/product-contracts';
-import { CliMainRuntime, HostEventLedger, verifyCliReply } from '../src/index.js';
+import { CliMainRuntime, HostEventLedger, resolveCodexVerificationLaunch, verifyCliReply } from '../src/index.js';
 
 const waitFor = (assertion: () => unknown) => vi.waitFor(assertion, { timeout: 5000 });
 const cleanups: (() => Promise<void>)[] = [];
@@ -258,21 +258,68 @@ describe.each(engines)('%s main engine', runtime => {
   });
 });
 
-it('isolates global Codex instructions or declines before launching', async () => {
+it('isolates global Codex instructions on macOS sandbox-exec and verifies directly on Windows/Linux', async () => {
   const f = fixture('codex');
+  const cli = join(f.root, 'cli.mjs');
+  expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform: 'darwin', sandboxExecutable: cli }))
+    .toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
+
   writeFileSync(join(f.root, 'AGENTS.md'), 'PRIVATE');
+  const darwinWrapped = resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform: 'darwin', sandboxExecutable: cli });
+  expect(darwinWrapped.executable).toBe(cli);
+  expect(darwinWrapped.args.slice(0, 5)).toEqual([
+    '-D', expect.stringMatching(/MAIN=.*AGENTS\.md$/),
+    '-D', expect.stringMatching(/OVERRIDE=.*AGENTS\.override\.md$/),
+    '-p',
+  ]);
+  expect(darwinWrapped.args.slice(-4)).toEqual([cli, 'app-server', '--listen', 'stdio://']);
+  for (const platform of ['win32', 'linux'] as const) {
+    expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform, sandboxExecutable: cli }))
+      .toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
+  }
+  expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, {
+    platform: 'darwin', sandboxExecutable: join(f.root, 'missing-sandbox-exec'),
+  })).toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
+
+  writeFileSync(join(f.root, 'AGENTS.override.md'), 'PRIVATE');
   if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
     f.mode('probe-instructions');
-    writeFileSync(join(f.root, 'AGENTS.override.md'), 'PRIVATE');
     await f.verify();
-    for (const name of ['AGENTS.md','AGENTS.override.md']) {
+    for (const name of ['AGENTS.md', 'AGENTS.override.md']) {
       expect(readFileSync(join(f.root, name), 'utf8')).toBe('PRIVATE');
     }
     expect(f.wire().filter(m => m.method === 'turn/start')).toHaveLength(1);
-    return;
+    rmSync(join(f.root, 'wire'), { force: true });
   }
-  await expect(f.verify()).rejects.toMatchObject({ code: 'unsupported' });
-  expect(existsSync(join(f.root, 'wire'))).toBe(false);
+
+  f.mode('ok');
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (process.platform === 'darwin') {
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+  }
+  try {
+    await f.verify();
+  } finally {
+    if (process.platform !== originalPlatform?.value && originalPlatform) {
+      Object.defineProperty(process, 'platform', originalPlatform);
+    }
+  }
+  for (const name of ['AGENTS.md', 'AGENTS.override.md']) {
+    expect(readFileSync(join(f.root, name), 'utf8')).toBe('PRIVATE');
+  }
+  const directWire = f.wire();
+  expect(directWire.find(m => m.pid)?.args).toEqual(['app-server', '--listen', 'stdio://']);
+  expect(directWire.find(m => m.method === 'thread/start')?.params).toMatchObject({
+    ephemeral: true,
+    sandbox: 'read-only',
+    approvalPolicy: 'never',
+    config: {
+      mcp_servers: { external: { enabled: false } },
+      project_doc_max_bytes: 0,
+      'features.shell_tool': false,
+    },
+  });
+  expect(directWire.filter(m => m.method === 'turn/start')).toHaveLength(1);
 });
 
 describe('Global ACP recovery', () => {
@@ -479,7 +526,7 @@ describe('Global ACP recovery', () => {
   });
 });
 
-it('returns one handback through the CLI root, reuses its worker and releases on idle process exit', async () => {
+it('returns one handback through the CLI root, re-opens its closed worker session and releases on worker turn crash', async () => {
   const f = fixture();
   const terminations: unknown[] = [];
   f.rt.onNotification((method, params) => {
@@ -533,7 +580,7 @@ it('returns one handback through the CLI root, reuses its worker and releases on
   await f.submit('new material');
   await waitFor(() => expect(prompts()).toHaveLength(4));
   await waitFor(async () => expect(await call('nano-host', 'read_worker', { worker_id })).toMatchObject({ state: 'completed' }));
-  f.mode('idle-exit');
+  f.mode('restore-crash');
   const rebound = await call('nano-host', 'delegate_worker', { action: 'send', worker_id, thread_target: target, prompt: 'resume' });
   expect(rebound).toMatchObject({ worker_id, thread_target: target });
   expect(product.mock.calls.at(-1)?.[0]).toMatchObject({ args: { rebind: true, worker_id }, sessionId: 's', agentId: 'a' });

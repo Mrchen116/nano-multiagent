@@ -30,6 +30,15 @@ internal static class DesktopGatewayHost {
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
 
+    static string StripVerbatimPrefix(string path) {
+        if (String.IsNullOrEmpty(path)) return path;
+        if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + path.Substring(8);
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal) && path.Length >= 6 && path[5] == ':')
+            return path.Substring(4);
+        return path;
+    }
+
     static int Main(string[] args) {
         Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), Utf8) {AutoFlush = true});
         Console.SetError(new StreamWriter(Console.OpenStandardError(), Utf8) {AutoFlush = true});
@@ -37,7 +46,7 @@ internal static class DesktopGatewayHost {
             var call = WindowsHostCall.Parse(args, true);
             switch (call.Name) {
                 case WindowsHostCall.PrepareOverwrite:
-                case WindowsHostCall.Uninstall: StopInstallation(call.ArgApp, call.ArgDesktopHome, call.Name == WindowsHostCall.Uninstall); return 0;
+                case WindowsHostCall.Uninstall: StopInstallation(StripVerbatimPrefix(call.ArgApp), StripVerbatimPrefix(call.ArgDesktopHome), call.Name == WindowsHostCall.Uninstall); return 0;
                 case WindowsHostCall.Birth: call.Write(Birth(Int32.Parse(call.ArgPid))); return 0;
                 case WindowsHostCall.Boot:
                 case WindowsHostCall.BootFiletime:
@@ -57,7 +66,7 @@ internal static class DesktopGatewayHost {
                     acl.SetAccessRuleProtection(true, false);
                     acl.AddAccessRule(new FileSystemAccessRule(User, FileSystemRights.FullControl,
                         InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-                    var dir = new DirectoryInfo(call.ArgDirectory);
+                    var dir = new DirectoryInfo(StripVerbatimPrefix(call.ArgDirectory));
                     if (call.Name == WindowsHostCall.PrepareInstall) {
                         PrepareInstall(dir, acl);
                     } else if (!dir.Exists) dir.Create(acl);
@@ -71,11 +80,11 @@ internal static class DesktopGatewayHost {
                     }
                     return 0;
             }
-            string config = Path.GetFullPath(call.ArgConfig);
+            string config = Path.GetFullPath(StripVerbatimPrefix(call.ArgConfig));
             string taskKey = TaskKey(config);
             string pipeKey = PipeKey(config);
             if (call.Name == WindowsHostCall.Serve) return Serve(config, taskKey, pipeKey, Int32.Parse(call.ArgGraceMs), call.ArgEncodedOrigin);
-            if (call.Name == WindowsHostCall.Worker) return Worker(config, call.ArgOperation, call.ArgPackage);
+            if (call.Name == WindowsHostCall.Worker) return Worker(config, call.ArgOperation, StripVerbatimPrefix(call.ArgPackage));
             if (call.Name == WindowsHostCall.LaunchWorker) {
                 Request(pipeKey, WindowsPipeCall.Worker(call.ArgPid, call.ArgBirth, call.ArgOperation));
                 return 0;
@@ -144,8 +153,11 @@ internal static class DesktopGatewayHost {
             }
         } catch (Exception ex) {
             Console.Error.WriteLine(ex.Message);
-            if (args.Length > 1 && (args[0] == "serve" || args[0] == "worker"))
-                File.AppendAllText(Path.Combine(Path.GetDirectoryName(args[1]), "gateway.log"), ex.ToString() + Environment.NewLine);
+            if (args.Length > 1 && (args[0] == "serve" || args[0] == "worker")) {
+                string errDir = Path.GetDirectoryName(StripVerbatimPrefix(args[1]));
+                if (!String.IsNullOrEmpty(errDir))
+                    File.AppendAllText(Path.Combine(errDir, "gateway.log"), ex.ToString() + Environment.NewLine);
+            }
             return 1;
         }
     }
@@ -246,10 +258,20 @@ internal static class DesktopGatewayHost {
         if (!uninstall) {
             // Existing shells understand --stop. Check for active updates before
             // draining the gateway they may still be using for their handoff.
-            using (var stop = Process.Start(new ProcessStartInfo(shell, "--stop") {UseShellExecute = false})) {
+            using (var stop = Process.Start(new ProcessStartInfo(shell, "--stop") {UseShellExecute = false, CreateNoWindow = true})) {
                 stop.WaitForExit();
                 if (stop.ExitCode != 0) throw new IOException("Could not stop the installed desktop");
             }
+        } else if (!String.IsNullOrEmpty(shell) && File.Exists(shell)) {
+            // Allow up to 35s (above Desktop's 30s internal shutdown deadline) for Solo IM,
+            // Tailscale serve, and pending token rotation to drain before falling back to Kill().
+            try {
+                using (var stop = Process.Start(new ProcessStartInfo(shell, "--stop") {UseShellExecute = false, CreateNoWindow = true})) {
+                    if (stop != null && !stop.WaitForExit(35000)) {
+                        try { stop.Kill(); } catch { }
+                    }
+                }
+            } catch { }
         }
         // Stop the tray supervisor first so it cannot recreate a gateway task.
         foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(shell))) {
@@ -290,6 +312,7 @@ internal static class DesktopGatewayHost {
     }
 
     static void RemoveOwnedPointers(string install, string versions) {
+        install = StripVerbatimPrefix(install);
         string connections = Path.Combine(install, "connections");
         if (!Directory.Exists(connections)) return;
         foreach (string connection in Directory.GetDirectories(connections)) {
@@ -297,7 +320,7 @@ internal static class DesktopGatewayHost {
             object owner, root;
             if (active != null && active.TryGetValue("managed_by", out owner) && Equals(owner, "crewden-desktop") &&
                 active.TryGetValue("version_root", out root) && root is string &&
-                String.Equals(Path.GetDirectoryName((string)root), versions, StringComparison.OrdinalIgnoreCase))
+                String.Equals(Path.GetDirectoryName(StripVerbatimPrefix((string)root)), versions, StringComparison.OrdinalIgnoreCase))
                 File.Delete(Path.Combine(connection, ".desktop-active.json"));
         }
     }
@@ -376,17 +399,22 @@ internal static class DesktopGatewayHost {
         "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
         "NODE_USE_ENV_PROXY", "CREWDEN_DESKTOP_PROXY_BROKER_URL", "CREWDEN_DESKTOP_PROXY_GENERATION"
     };
+    static bool IsLiveCrewdenDesktopProcessName(string processName) {
+        return String.Equals(processName, "CrewdenDesktop", StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(processName, "crewden-desktop", StringComparison.OrdinalIgnoreCase);
+    }
     static bool IsLiveCrewdenDesktopPid(int pid) {
         if (pid <= 0) return false;
         try {
             using (var proc = Process.GetProcessById(pid)) {
-                return !proc.HasExited && proc.ProcessName.Equals("crewden-desktop", StringComparison.OrdinalIgnoreCase);
+                return !proc.HasExited && IsLiveCrewdenDesktopProcessName(proc.ProcessName);
             }
         } catch {
             return false;
         }
     }
     static void ApplyDesktopProxyBrokerEnv(string desktopHome) {
+        desktopHome = StripVerbatimPrefix(desktopHome);
         foreach (string key in DesktopProxyEnvKeys) {
             Environment.SetEnvironmentVariable(key, null);
         }
@@ -487,8 +515,8 @@ internal static class DesktopGatewayHost {
         if (sha != null && Regex.IsMatch(sha, @"\A[a-f0-9]{64}\z")) {
             string versionsDir = Path.GetDirectoryName(Package);
             if (active != null && active.ContainsKey("version_root") && active["version_root"] is string && ((string)active["version_root"]).Length > 0) {
-                string candidateParent = Path.GetDirectoryName((string)active["version_root"]);
-                if (Directory.Exists(candidateParent)) versionsDir = candidateParent;
+                string candidateParent = Path.GetDirectoryName(StripVerbatimPrefix((string)active["version_root"]));
+                if (!String.IsNullOrEmpty(candidateParent) && Directory.Exists(candidateParent)) versionsDir = candidateParent;
             }
             string selected = Path.Combine(versionsDir, sha);
             if (File.ReadAllText(Path.Combine(selected, ".ready")).Trim() != sha)
@@ -496,7 +524,7 @@ internal static class DesktopGatewayHost {
             return selected;
         }
         if (active != null && active.ContainsKey("version_root") && active["version_root"] is string) {
-            string root = (string)active["version_root"];
+            string root = StripVerbatimPrefix((string)active["version_root"]);
             if (!String.IsNullOrEmpty(root) && File.Exists(Path.Combine(root, @"apps\node\lib\cli.js")))
                 return root;
         }

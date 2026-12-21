@@ -13,10 +13,10 @@ const target = 'c_short:m_short';
 const canonical = 'conversation-123:message-456';
 const binding = { ok: true, thread_target: target, canonical_thread_target: canonical };
 
-async function setup() {
+async function setup(initialSessionId = 'original') {
   let driverOptions!: CliWorkerOptions;
   let thread!: WorkerThreadBridge;
-  const driver = { sessionId: 'original', ended: false, send: vi.fn(async (_prompt: string) => 'turn'), stop: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+  const driver = { sessionId: initialSessionId, ended: false, send: vi.fn(async (_prompt: string) => 'turn'), stop: vi.fn(async () => {}), close: vi.fn(async () => {}) };
   vi.mocked(openCliWorker).mockImplementation(async options => { driverOptions = options; return driver; });
   vi.mocked(workerReportBridge).mockImplementation(async (_report, _computer, _plugins, tools) => {
     thread = tools!;
@@ -70,7 +70,8 @@ it('reuses only the idle original driver and gates its thread bridge and callbac
   expect(result).toMatchObject({ worker_id: f.worker_id, thread_target: target });
   expect(JSON.stringify(result)).not.toContain(canonical);
   expect(f.product.mock.calls.at(-1)?.[1]).toMatchObject({ worker_id: f.worker_id, thread_target: target, rebind: true });
-  expect(openCliWorker).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(openCliWorker).mock.calls.slice(1).map(([opts]) => opts.sessionId)).toEqual(['original', 'original', 'original']);
+  expect(f.driver.close).toHaveBeenCalledTimes(3);
   expect(f.driver.send.mock.calls.at(-1)?.[0]).toContain('new material');
   await f.end();
   expect(f.callback).toHaveBeenCalledTimes(2);
@@ -102,11 +103,15 @@ it('refuses missing, empty, conflicting and inadmissible rebinds without launchi
   await expect(first).rejects.toThrow('approval unavailable');
   f.product.mockResolvedValueOnce({ ok: false, message: 'unread' });
   await expect(f.rebind()).rejects.toThrow('unread');
-  f.driver.ended = true;
-  await expect(f.rebind()).rejects.toThrow();
+  const unestablished = await setup('');
+  await unestablished.handback();
+  await unestablished.end();
+  unestablished.product.mockClear();
+  await expect(unestablished.rebind()).rejects.toThrow(/unavailable/i);
+  expect(unestablished.product).not.toHaveBeenCalled();
   expect(f.product.mock.calls.map(([method]) => method)).toEqual(['thread_delegation.bind', 'thread_delegation.bind']);
   expect(f.driver.send).toHaveBeenCalledTimes(1);
-  expect(openCliWorker).toHaveBeenCalledTimes(1);
+  expect(openCliWorker).toHaveBeenCalledTimes(2);
 });
 
 it('compensates an unaccepted send and permits a retry without duplicate termination', async () => {

@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   approvalDefaults,
   type AgentConfiguration as ProductConfiguration,
@@ -272,7 +273,7 @@ export class NanoHaloEvaluationController {
 
     const socketDir = await mkdtemp(join(tmpdir(), 'nhalo-'));
     const socketPath = join(socketDir, 'control');
-    const runtimePluginPath = new URL('./halo-runtime.js', import.meta.url).pathname;
+    const runtimePluginPath = fileURLToPath(new URL('./halo-runtime.js', import.meta.url));
     await prepareProfile(home, [
       ...this.options.providerPatch,
       {

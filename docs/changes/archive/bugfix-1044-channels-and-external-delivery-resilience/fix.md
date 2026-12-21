@@ -78,11 +78,11 @@
    - `packages/personal-assistant/src/attention.ts`：`controlText()` 补齐内置 IM `/stop <mention .../>` 尾随自提及识别，以及飞书真实 `@Bot /stop`、`/stop @Bot`、`@Bot /new`、`@Bot /compact <关注点>` 命令提取，严格校验空白边界防止前缀碰撞或未提及纯文本伪造。
 2. **`ExternalChannels.flush()` 逐行故障隔离与确定性 4xx 收口（`PA-6`）**：
    - `packages/personal-assistant/src/external-store.ts`：`inbound` 表新增 `mirror_failed` 列与 `failMirrorInput()`，`pendingMirrors()` 过滤已标记失败行，保持 `inbound.mirror = NULL` 不写入伪造消息 ID；
-   - `packages/personal-assistant/src/external.ts`：`flush()` 对每条 `mirrorInput(row)` 增加独立 `try/catch` 并上报 `onError`，对确定性 4xx（400/403/404/410/413/415/422）标记 `mirror_failed` 停止无限重试，保留 401/429/5xx 与网络异常在后续恢复中重试。
+   - `packages/personal-assistant/src/external.ts`：`flush()` 对每条 `mirrorInput(row)` 增加独立 `try/catch`，对确定性 4xx（400/403/404/410/413/415/422）标记 `mirror_failed` 并上报 `onError`、停止无限重试且不拒绝 `flush()`；对 401/429/5xx 与网络异常（含已提交后回执丢失）不中断后续健康消息的入站/出站同步（避免队头阻塞），并在当轮待处理工作完成后重新抛出首个瞬时异常（使显式等待 `recover()` / `flush()` 的调用方感知瞬时故障，后台 `void this.flush().catch(onError)` 仍单次上报）。
 3. **飞书内联图文保序投递与审批卡片中文状态（`PA-7`）**：
    - `packages/personal-assistant/src/external.ts`：`finish()` 对飞书外部投递保留正文中的内联 `![alt](data:image/...)` 交由 `FeishuConnection.send()` -> `renderFeishuImages()` 在单条 `post` / 卡片中原位上传渲染（微信保持剥离为独立图片消息），同时 IM 影子帧继续使用剥离 Base64 后的暂存图片附件，并跳过代码块/行内代码中的图片示例；`approvalStatus()` 将 `allow_once` / `allow` / `allow_session` / `deny` 本地化为 `已允许` / `已拒绝`。
 4. **轻量附件元数据查询与出站暂存 BLOB 回收（`PA-13a`）**：
-   - `packages/personal-assistant/src/external-store.ts` 与 `packages/personal-assistant/src/external.ts`：新增无 BLOB 的 `imageMeta()` 供入站落盘判重、`content_type` 回填、出站幂等暂存及已上传附件复用；新增 `deleteOutboundStagingImage()` 在外部平台无需发送或已终态（`confirmed` / `unknown`）且 IM 影子 `message_completed` 帧已确认（`mirrored = 1`）后立即删除 `external:out:%` 暂存 BLOB，保留入站 `external:<agent>:%` 附件供离线下载。
+   - `packages/personal-assistant/src/external-store.ts` 与 `packages/personal-assistant/src/external.ts`：新增无 BLOB 的 `imageMeta()` 供入站落盘判重、`content_type` 回填、出站幂等暂存及已上传附件复用；新增 `deleteOutboundStagingImage()` 在外部平台无需发送或已终态（`confirmed` / `unknown`）且 IM 影子 `message_completed` 帧已确认（`mirrored = 1`）后立即删除 `external:out:%` 暂存 BLOB，并与 `refactor-1057`（统一外部媒体暂存转 Nano IM 原生流式读取，`origin/develop@a8b1ead52`）协同在入站消息镜像至 IM 后释放已结算入站暂存 BLOB。
 5. **微信扫码确认宽限期幂等读取（`CHAN-1`）**：
    - `packages/channels/src/wechat/login.ts`：`WeChatLoginCoordinator` 在 `confirmed` 后保留默认 60s 宽限窗口使并发 `verify_code` 与 `status` 轮询/重试幂等读取同一 `binding`，不影响 `failed` / `expired` 状态读取与 `busy` 判定，并在宽限期届满、重新 `start`、`cancel` 或 `stop()` 时立即擦除内存 `binding`。
 6. **飞书入站图片流式限制、空 `post` 守卫与 `$` 替换防护（`CHAN-2`）**：

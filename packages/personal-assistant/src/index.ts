@@ -17,7 +17,7 @@ export {ScheduleDeletions,type ScheduleDeletionIntent} from './schedule-deletion
 export { ConfigurationOperations, diffCanonicalConfigurationFields, type ConfigurationConflictDiagnostic } from './configuration.js';
 export { Heartbeat } from './heartbeat.js';
 export { heartbeatTasks, heartbeatDue, withinActiveHours, type HeartbeatSettings } from './heartbeat-policy.js';
-export { ExternalChannels } from './external.js';
+export { ExternalChannels, type ResolvedExternalAttachment } from './external.js';
 export { needsAttention, chatDelivery, isOwnerDirectMessage } from './attention.js';
 export { ManagedChannels, type ManagedChannel, type ChannelManifest } from './managed-channels.js';
 export { EventInboxStore, type IngestExternalEventInput, type StoredExternalEvent } from './event-inbox.js';
@@ -39,7 +39,7 @@ export {
 
 export { WorkflowResults } from './workflows.js';
 
-export { ExternalStore } from './external-store.js';
+export { ExternalStore, type ExternalAttachmentRecord } from './external-store.js';
 
 
 export { WorkSync } from './work-sync.js';

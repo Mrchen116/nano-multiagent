@@ -139,6 +139,7 @@ export class NodeWorkStore {
       CREATE INDEX IF NOT EXISTS node_work_items_turn_seq ON node_work_items(session_id, turn_id, seq);
       CREATE INDEX IF NOT EXISTS node_work_items_turn_rev ON node_work_items(session_id, turn_id, revision);
       CREATE INDEX IF NOT EXISTS node_work_items_root ON node_work_items(root_agent_id);
+      CREATE INDEX IF NOT EXISTS node_work_items_control_seq ON node_work_items(root_agent_id, session_id, seq DESC) WHERE turn_id='';
       CREATE TABLE IF NOT EXISTS node_work_reply_anchors(
         root_agent_id TEXT NOT NULL,
         message_id TEXT NOT NULL,
@@ -548,7 +549,9 @@ export class NodeWorkStore {
     const journalRetainMs = options.journalRetainMs ?? WORK_STORAGE_BOUNDS.nodeJournalRetainMs;
 
     let prunedTurns = 0;
-    const agents = this.db.prepare('SELECT DISTINCT root_agent_id FROM node_work_turns').all() as { root_agent_id: string }[];
+    const agents = this.db
+      .prepare("SELECT DISTINCT root_agent_id FROM node_work_turns UNION SELECT DISTINCT root_agent_id FROM node_work_items WHERE turn_id=''")
+      .all() as { root_agent_id: string }[];
     for (const { root_agent_id: agentId } of agents) {
       // Fetch completed turns oldest-first with their combined turn + item bytes.
       const turns = this.db
@@ -586,7 +589,27 @@ export class NodeWorkStore {
           prunedTurns++;
         }
       }
+      // Bound turn-less control/cron records (`turn_id = ''`) per agent to the newest `maxTurns` entries.
+      this.db
+        .prepare(`DELETE FROM node_work_items
+          WHERE root_agent_id=? AND turn_id=''
+            AND rowid NOT IN (
+              SELECT rowid FROM node_work_items
+              WHERE root_agent_id=? AND turn_id=''
+              ORDER BY seq DESC LIMIT ?
+            )`)
+        .run(agentId, agentId, maxTurns);
     }
+
+    // Evict reply anchors whose target turn was pruned or no longer exists.
+    this.db
+      .prepare(`DELETE FROM node_work_reply_anchors
+        WHERE NOT EXISTS (
+          SELECT 1 FROM node_work_turns t
+          WHERE t.session_id = node_work_reply_anchors.session_id
+            AND t.turn_id = node_work_reply_anchors.turn_id
+        )`)
+      .run();
 
     // Prune non-durable dedup entries older than 30 days.
     const dedupCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
@@ -988,9 +1011,11 @@ export class NodeWorkStore {
         ? []
         : (
             this.db
-              .prepare("SELECT * FROM node_work_items WHERE root_agent_id=? AND session_id=? AND turn_id='' ORDER BY seq LIMIT 100")
+              .prepare("SELECT * FROM node_work_items WHERE root_agent_id=? AND session_id=? AND turn_id='' ORDER BY seq DESC LIMIT 100")
               .all(agentId, request.session_id) as ItemRow[]
-          ).map(r => formatItem(r, false));
+          )
+            .reverse()
+            .map(r => formatItem(r, false));
       return {
         ok: true,
         data: {
@@ -1098,9 +1123,11 @@ export class NodeWorkStore {
       ? []
       : (
           this.db
-            .prepare("SELECT * FROM node_work_items WHERE root_agent_id=? AND session_id=? AND turn_id='' ORDER BY seq LIMIT 100")
+            .prepare("SELECT * FROM node_work_items WHERE root_agent_id=? AND session_id=? AND turn_id='' ORDER BY seq DESC LIMIT 100")
             .all(agentId, main.session_id) as ItemRow[]
-        ).map(r => formatItem(r, false));
+        )
+          .reverse()
+          .map(r => formatItem(r, false));
 
     const hasMore = mergedTurns.length > limit;
     const slice = mergedTurns.slice(0, limit);
