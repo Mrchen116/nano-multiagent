@@ -42,12 +42,14 @@ export const credentialResumeSchema = z.discriminatedUnion('status', [
   }),
 ]);
 export type CredentialResumeContext = z.infer<typeof credentialResumeSchema>;
+const representedPrincipalSchema = z.object({ id, name: text });
 const source = z.object({
-  kind: z.enum(['human','system']), actorId: id, channel: id, messageId: id,
+  kind: z.enum(['human','represented','system']), actorId: id, channel: id, messageId: id,
   lifecycle_revision: count.optional(), nanoTeamChat: bool.optional(), directHumanText: text.optional(), computerOwnerRequest: text.optional(),
   taskSignals: z.array(z.object({messageId:id,human:bool})).optional(),
   humanTaskControl: dataObject.optional(), contextEnvelope: text.optional(), conversationId: id.optional(),
-  sender: dataObject.optional(), pa_agent_id: id.optional(), roleAccountId: id.optional(),
+  sender: dataObject.optional(), represents: representedPrincipalSchema.optional(), representedAccountId: id.optional(),
+  pa_agent_id: id.optional(), roleAccountId: id.optional(),
   senderSessionId: id.optional(), background_returns: z.array(dataObject).optional(),
   credentialResume: credentialResumeSchema.optional(),
 });

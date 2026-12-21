@@ -376,6 +376,7 @@ Other Agents in Nano IM may run on different nodes. A local path shared by anoth
         this.host.tools.get('send_message'),
         isThreadWorker,
         config.features?.intelligent_ui !== false,
+        Boolean(config.personal),
       );
     }
     else if (!internal && config.mode === 'global') {

@@ -115,7 +115,7 @@ export function apply(ctx) {
       const stageMatch = all.match(/<memory_repository>\\n([^\\n]+)\\n<\\/memory_repository>/);
       if (stageMatch) {
         const stage = stageMatch[1];
-        const isGlobal = all.includes('<bound_administrator>');
+        const isGlobal = all.includes('<role_content>');
         const calls = isGlobal
           ? [
               ['write', { file_path: stage + '/entities/bob.md', content: '# Bob\\n\\n临时脚本问题习惯直接给命令行排查步骤。\\n' }],
@@ -295,7 +295,7 @@ export function apply(ctx) {
       const allCalls = (await readFile(join(home, 'calls.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
       expect(allCalls.find(c => c.sessionId === 'q-root' && c.msgText.includes('q-nightly-1'))?.msgText).toContain('<updated-formal-memory');
 
-      const globalDreamCall = allCalls.find(c => c.sessionId.startsWith('dreaming-') && c.msgText.includes('<bound_administrator>'));
+      const globalDreamCall = allCalls.find(c => c.sessionId.startsWith('dreaming-') && c.msgText.includes('<role_content>'));
       expect(globalDreamCall?.msgText).toContain('<bound_administrator>u_admin1</bound_administrator>');
       expect(globalDreamCall?.msgText).toContain('conversationId: c_bobdm1');
       expect(globalDreamCall?.msgText).not.toContain('conv-raw-bob-dm-0001');

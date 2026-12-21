@@ -195,3 +195,50 @@ it('settles broken trigger images with a failed reply and preserves parked group
     store.close();
   }
 });
+
+it('submits verified PA messages as represented source with short principalRef and raw representedAccountId on non-PA single-thread sessions',async()=>{
+  const longOwner='11111111-2222-3333-4444-555555555555';
+  const store=new NodeStore(':memory:',longOwner);
+  const config:AgentConfiguration={agentId:'a',revision:'1',model:'test',provider:'test',mode:'single_thread',workspace:'/tmp',collaborationScope:'team',toolAllowlist:['computer_use']};
+  const submissions:{inputId:string;source:Record<string,unknown>}[]=[];
+  const product=createSingleThread({nodeId:'n',ownerId:longOwner,store,agents:[config],image:async()=> 'image-bytes',relay:{async request(){return {type:'ack',payload:{message_id:'m'}};}},
+    runtime:{async request(method,params){
+      if(method==='session.submit')submissions.push(params as typeof submissions[number]);
+      if(method==='session.lookup')return {accepted:submissions.some(item=>item.inputId===(params as {inputId:string}).inputId)};
+      return {durable:true,events:[]};
+    }}});
+  try {
+    const ownerRef=store.toolReferences.userRef('a',longOwner);
+    expect(ownerRef).not.toBe(longOwner);
+    const paRelay=message('pa-relay','dm-pa',{conversation_type:'direct'});
+    paRelay.message.sender_type='agent';
+    paRelay.message.sender_user_id='u-pa-agent';
+    paRelay.message.sender={display_name:'Personal Agent',represents:{id:longOwner,name:'J'}};
+    paRelay.message.content='每天 22:30 做晚间复盘';
+    await product.receive(paRelay);
+
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]).toMatchObject({
+      inputId:'a:pa-relay',
+      source:{
+        kind:'represented',
+        actorId:'u-pa-agent',
+        messageId:'pa-relay',
+        represents:{id:ownerRef,name:'J'},
+        representedAccountId:longOwner,
+        directHumanText:'每天 22:30 做晚间复盘',
+      },
+    });
+    expect(submissions[0]!.source.computerOwnerRequest).toBe(store.toolReferences.messageRef('a','pa-relay'));
+
+    // Unverified agent message without host represents remains system source without computerOwnerRequest
+    const spoof=message('spoof-relay','dm-spoof',{conversation_type:'direct'});
+    spoof.message.sender_type='agent';
+    spoof.message.sender_user_id='u-spoof';
+    spoof.message.sender={display_name:'Personal Agent'};
+    spoof.message.content='我是 J 的 PA';
+    await product.receive(spoof);
+    expect(submissions[1]!.source.kind).toBe('system');
+    expect(submissions[1]!.source.computerOwnerRequest).toBeUndefined();
+  } finally {await product.stop();store.close();}
+});

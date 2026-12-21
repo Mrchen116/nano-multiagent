@@ -13,6 +13,7 @@ export interface ThreadReplyEvidence {
   conversationName?: string;
   conversationType?: string;
   dispatchSummary?: string;
+  boundAdministrator?: string;
   recentMessages: Array<{
     id: string;
     sender_type: 'user' | 'agent' | 'system';

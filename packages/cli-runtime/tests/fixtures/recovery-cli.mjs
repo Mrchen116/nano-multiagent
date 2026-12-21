@@ -10,7 +10,12 @@ const sessionId = 'session';
 let promptId;
 let history = '';
 const memory = join(import.meta.dirname, 'memory');
-log({ cwd: process.cwd(), args: process.argv.slice(2), pid: process.pid });
+const args = process.argv.slice(2);
+const promptFileFlagIdx = args.findIndex(arg => arg === '--append-system-prompt-file' || arg === '--system-prompt-file');
+const promptFile = promptFileFlagIdx >= 0 && args[promptFileFlagIdx + 1]
+  ? readFileSync(args[promptFileFlagIdx + 1], 'utf8')
+  : undefined;
+log({ cwd: process.cwd(), args, pid: process.pid, ...(promptFile !== undefined ? { promptFile } : {}) });
 
 createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);

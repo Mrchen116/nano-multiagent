@@ -9,7 +9,7 @@ import type { NanoWorkflowEngine } from "./engine.js";
 import type { WorkflowMeta } from "@deepseek-ai/dsh-workflow";
 import type { AgentConfiguration } from "../index.js";
 import type { WorkflowRecord } from "./state.js";
-import { isHumanSource } from "../input-source.js";
+import { isHumanSource, isPrincipalSource } from "../input-source.js";
 
 /** Keep replay/accounting identities in storage, outside model-facing run results. */
 function presentRun(record: WorkflowRecord) {
@@ -43,17 +43,18 @@ export function registerWorkflowTool(
     const decision = await next();
     if (decision.kind === "reject" || !ctx.tools.get("workflow", agent))
       return decision;
+    const isPersonal = Boolean(configuration(agent)?.personal);
     const inputs = [
       ...messages
-        .filter((message) => isHumanSource(message.source))
+        .filter((message) => (isPersonal ? isHumanSource(message.source) : isPrincipalSource(message.source)))
         .map((message) => ({
           id: message.id as string,
-          text: (isHumanSource(message.source) ? message.source.directHumanText : undefined) ?? message.content
+          text: (isPrincipalSource(message.source) ? message.source.directHumanText : undefined) ?? message.content
             .filter((block) => block.type === "text")
             .map((block) => block.text)
             .join("\n"),
         })),
-      ...ctx.nanoApproval.sources.humanInputs(agent),
+      ...ctx.nanoApproval.sources.humanInputs(agent, { personal: isPersonal }),
     ];
     const seen = new Set(
       agent.session
@@ -205,7 +206,7 @@ export function registerWorkflowTool(
       if (ctx.nanoModels.ultracode(agent))
         return "Ultracode is on: use Workflow for every substantive task and optimize for exhaustive correctness. Solo work is appropriate for conversational turns and trivial edits. This standing opt-in does not grant child tools additional permissions.";
       return ctx.nanoApproval.sources
-        .humanText(agent)
+        .humanText(agent, { personal: Boolean(configuration(agent)?.personal) })
         .toLowerCase()
         .includes("ultracode")
         ? "The human included ultracode in the current input, opting this turn into multi-agent orchestration. Use the workflow tool to fulfill the request."

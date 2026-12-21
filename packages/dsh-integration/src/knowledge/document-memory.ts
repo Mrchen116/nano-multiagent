@@ -8,7 +8,7 @@ import * as ObservationPolicy from '@deepseek-ai/dsh-fs-observation-policy';
 import { parsePatch } from '@deepseek-ai/dsh-fs-patch';
 import type {} from '@deepseek-ai/dsh-working-directory';
 import type {} from '../policy/approval.js';
-import { isHumanSource, scopedChatEvents } from '../input-source.js';
+import { isHumanSource, isPrincipalSource, scopedChatEvents } from '../input-source.js';
 import { canonicalAgentPath, resolveAgentHome } from '../agent-home.js';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { MemoryDocuments, proactivityPolicyLimit, type MemoryConsolidationRole, type SourceEligibility } from './memory-documents.js';
@@ -378,9 +378,10 @@ export class DocumentMemory {
     if (args.action === 'status') return { mode: 'document', ...await this.status(documents), maintenance: await this.maintenanceStatus?.(config.agentId) };
     if (this.options.held?.(config.agentId)) throw new Error('Memory maintenance is paused for this Agent.');
     const directRequest = (sourceId: unknown) => scopedChatEvents(agent.session.snapshotEvents()).findLast(event =>
-      event.type === 'user/message' && isHumanSource(event.data.source) &&
-      (event.data.id === args.request_ref || event.data.source.messageId === sourceId) &&
-      (!config.personal || event.data.source.actorId === config.personal.ownerId));
+      event.type === 'user/message' &&
+      isPrincipalSource(event.data.source) &&
+      (!config.personal || (isHumanSource(event.data.source) && event.data.source.actorId === config.personal.ownerId)) &&
+      (event.data.id === args.request_ref || event.data.source.messageId === sourceId));
     let direct = directRequest(args.request_ref);
     if (!direct && args.request_ref && !config.personal && config.mode !== 'global') {
       const sourceId = await this.ctx.nanoProduct.call('memory.resolve_request', { ref: args.request_ref }, exec);
@@ -393,7 +394,7 @@ export class DocumentMemory {
         return page.delivery === 'participant' && page.messages?.some(message => message.id === args.request_ref);
       } catch { return false; }
     });
-    const human = this.ctx.nanoApproval.sources.humanInputs(agent).find(input => participantRequest && input.id === args.request_ref && (!config.personal || input.sender?.is_owner === true));
+    const human = this.ctx.nanoApproval.sources.humanInputs(agent, { personal: Boolean(config.personal) }).find(input => participantRequest && input.id === args.request_ref && (!config.personal || input.sender?.is_owner === true));
     const requestRef = direct?.type === 'user/message' ? direct.data.id : human?.id;
     if (!requestRef) throw new Error('An actual applicable human request reference is required.');
     if (args.action !== 'run') throw new Error('Unsupported memory maintenance action.');

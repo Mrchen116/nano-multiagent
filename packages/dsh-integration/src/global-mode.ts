@@ -131,10 +131,13 @@ export const delegation = {name:'nano-global-delegation',inject:['tools','nanoWo
 
 /** Global mode supplies root Inbox access and explicit product communication. */
 export function apply(ctx: Context, config: { mode?: string; executionMode?: AgentConfiguration['executionMode']; personal?: boolean; proactiveCare?: boolean; workerRuntime?: WorkerRuntime }) {
+  const rootInboxSourceText = config.personal ? personalRootInboxSourceInstructions : inboxSourceInstructions;
   ctx.systemPrompt.section({
     name: 'nano-inbox-source',
     order: 801,
-    text: config.personal ? personalRootInboxSourceInstructions : inboxSourceInstructions,
+    text: config.mode === 'global'
+      ? rootInboxSourceText
+      : ({ agent }) => (isOrdinaryChild(agent) ? '' : rootInboxSourceText),
   });
   const superMode = config.mode === 'global' && config.executionMode !== 'native';
   const nativeSend = ctx.tools.get('send_message');
@@ -425,7 +428,7 @@ export function registerUserMessage(ctx: Context): void {
  *   completeTaskOwner: Whether this ordinary Global/PA first-level child owns the
  *     complete delegated matter. Defaults to the existing child guidance.
  */
-export function registerChildGuidance(ctx: Context, inheritedProductSend = false, completeTaskOwner = false, nativeSend?: ToolDefinition, isThreadWorker = false, intelligentUiEnabled = true): (() => void) | undefined {
+export function registerChildGuidance(ctx: Context, inheritedProductSend = false, completeTaskOwner = false, nativeSend?: ToolDefinition, isThreadWorker = false, intelligentUiEnabled = true, personal = false): (() => void) | undefined {
   if (inheritedProductSend) {
     if (nativeSend) ctx.tools.register(nativeSend);
     else {
@@ -435,7 +438,7 @@ export function registerChildGuidance(ctx: Context, inheritedProductSend = false
   }
   ctx.systemPrompt.section({ name: 'nano-global-child', order: 800, text: ({ agent }) => {
     if (completeTaskOwner && agent && typeof ctx.get === 'function' && ctx.get('nanoWorkers')?.isThreadDelegated(agent.id)) {
-      return threadWorkerInstructions({ runtime: 'dsh', intelligentUiEnabled });
+      return threadWorkerInstructions({ runtime: 'dsh', intelligentUiEnabled, personal });
     }
     return completeTaskOwner
     ? `You own the complete delegated matter end-to-end. Choose the approach, follow applicable workspace or project workflows, carry out and verify the work, and organize your own internal helpers or subagents (including independent reviews or parallel checks when needed) instead of bouncing internal workflow stages back to your parent to split across another worker. Handle routine decisions and recoverable problems yourself. Whenever the task has material ambiguities, requires a user decision, or hits a workflow checkpoint that requires user confirmation before proceeding, pause and ask your parent to confirm with the user rather than assuming or skipping ahead. Apply the parent's corrections and stops to your work and helpers.
@@ -452,7 +455,7 @@ During continuable execution, message the parent only for information or a decis
 
 When coordinating your own children, send only new information, decisions or corrections that change their next action. Continue within the delegated task and current corrections; cancellation or late results do not authorize restarting. Ordinary tools retain the same approval and source restrictions. Do not bypass a denied action by switching tools or disguising the same action.`;
   } });
-  ctx.systemPrompt.section({ name: 'nano-inbox-source', order: 801, text: completeTaskOwner ? delegatedSourceInstructions : inboxSourceInstructions.split('\n\nDelivery results')[0]! });
+  ctx.systemPrompt.section({ name: 'nano-inbox-source', order: 801, text: delegatedSourceInstructions });
   return isThreadWorker ? registerThreadTools(ctx) : undefined;
 }
 

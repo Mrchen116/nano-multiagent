@@ -1838,6 +1838,7 @@ export class GlobalAgent {
         const start = events.findLast(event => event.type === 'turn/start');
         const human = events.filter(event => event.seq > (start?.seq ?? Infinity) && event.type === 'user/message')
           .map(event => event.data.source as { kind: string; messageId?: string }).filter(source => source?.kind === 'nano-human'
+            || (!personalConfig && (source?.kind === 'nano-represented' || source?.kind === 'represented'))
             || (source?.kind === 'user' || source?.kind === 'human') && 'actorId' in source && 'channel' in source && 'messageId' in source).at(-1)?.messageId;
         const { action, target, ...args } = call.args;
         const bound = config?.mode === 'single_thread' && !binding.conversationId.startsWith('owner:') ? binding.conversationId : undefined;
@@ -2894,6 +2895,7 @@ export class GlobalAgent {
       const rawMessages = rootMsg
         ? [rootMsg, ...dedupedReplies.slice(-14)]
         : dedupedReplies.slice(-15);
+      const ownerRef = this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId);
       for (const msg of rawMessages) {
         const sender = (msg.sender && typeof msg.sender === 'object' ? msg.sender : {}) as Record<string, unknown>;
         const rawType = String(sender.kind ?? sender.type ?? msg.sender_type ?? 'system').toLowerCase();
@@ -2901,7 +2903,13 @@ export class GlobalAgent {
           rawType === 'user' || rawType === 'human' ? 'user' : rawType === 'agent' ? 'agent' : 'system';
         const senderId = typeof sender.id === 'string' ? sender.id : typeof msg.sender_user_id === 'string' ? msg.sender_user_id : undefined;
         const senderName = String(sender.name ?? sender.display_name ?? sender.username ?? senderId ?? senderType);
-        const isOwner = senderType === 'user' && (sender.is_owner === true || senderId === binding.ownerId);
+        const isOwner = senderType === 'user' && (sender.is_owner === true || senderId === binding.ownerId || senderId === ownerRef);
+        const rawRep = senderType === 'agent' && sender.represents && typeof sender.represents === 'object'
+          ? (sender.represents as PaPrincipal)
+          : undefined;
+        const projectedRep = rawRep
+          ? { id: this.options.store.toolReferences.userRef(binding.agentId, rawRep.id), name: rawRep.name }
+          : undefined;
         const time = typeof msg.source_time === 'string' ? msg.source_time : typeof msg.created_at === 'string' ? msg.created_at : undefined;
         const contentText = extractEvidenceText(msg.content);
         recent.push({
@@ -2909,26 +2917,36 @@ export class GlobalAgent {
           sender_type: senderType,
           sender_name: senderName,
           ...(senderId ? { sender_id: senderId } : {}),
-          ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
+          ...(projectedRep ? { represents: projectedRep } : {}),
           ...(senderType === 'user' ? { is_owner: isOwner } : {}),
           ...(time ? { time } : {}),
           text: contentText.slice(0, 1600),
         });
       }
     } catch {
+      const ownerRef = this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId);
       for (const item of this.options.store.threadDelegations.recentMessages(binding.agentId, workerId, 15)) {
         const rawType = String(item.message.sender_type ?? 'system').toLowerCase();
         const senderType: 'user' | 'agent' | 'system' =
           rawType === 'user' || rawType === 'human' ? 'user' : rawType === 'agent' ? 'agent' : 'system';
         const sender = (item.message.sender ?? {}) as Record<string, unknown>;
-        const senderId = typeof sender.id === 'string' ? sender.id : item.message.sender_user_id;
+        const rawSenderId = typeof sender.id === 'string' ? sender.id : item.message.sender_user_id;
+        const projectedSenderId = rawSenderId
+          ? (senderType === 'user' ? this.options.store.toolReferences.userRef(binding.agentId, rawSenderId) : rawSenderId)
+          : undefined;
+        const rawRep = senderType === 'agent' && sender.represents && typeof sender.represents === 'object'
+          ? (sender.represents as PaPrincipal)
+          : undefined;
+        const projectedRep = rawRep
+          ? { id: this.options.store.toolReferences.userRef(binding.agentId, rawRep.id), name: rawRep.name }
+          : undefined;
         recent.push({
-          id: item.message.id,
+          id: this.options.store.toolReferences.messageRef(binding.agentId, item.message.id),
           sender_type: senderType,
-          sender_name: String(sender.name ?? sender.display_name ?? sender.username ?? senderId ?? senderType),
-          ...(senderId ? { sender_id: senderId } : {}),
-          ...(senderType === 'agent' && sender.represents ? { represents: sender.represents as PaPrincipal } : {}),
-          ...(senderType === 'user' ? { is_owner: senderId === binding.ownerId } : {}),
+          sender_name: String(sender.name ?? sender.display_name ?? sender.username ?? projectedSenderId ?? senderType),
+          ...(projectedSenderId ? { sender_id: projectedSenderId } : {}),
+          ...(projectedRep ? { represents: projectedRep } : {}),
+          ...(senderType === 'user' ? { is_owner: rawSenderId === binding.ownerId || rawSenderId === ownerRef } : {}),
           ...(item.message.created_at ? { time: item.message.created_at } : {}),
           text: String(item.message.content || (item.message.sticker ? formatStickerForAgent(item.message.sticker) : '')).slice(0, 1600),
         });
@@ -2939,6 +2957,7 @@ export class GlobalAgent {
       conversation_id: active.conversationId,
       ...(conversationName ? { conversation_name: conversationName } : {}),
       ...(conversationType ? { conversation_type: conversationType } : {}),
+      bound_administrator: this.options.store.toolReferences.userRef(binding.agentId, binding.ownerId),
       recent_messages: recent,
     };
   }

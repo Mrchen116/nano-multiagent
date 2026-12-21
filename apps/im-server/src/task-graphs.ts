@@ -27,6 +27,7 @@ import { conversationName, listConversationTitleMembers } from "./conversation-n
 import { taskContextEligible } from "./task-context-access.js";
 import { taskNotices } from "./task-notifications.js";
 import { attachHumanAvatars } from "./human-avatar-projection.js";
+import { paPrincipal } from "./pa-principal.js";
 
 type Obj = Record<string, any>;
 export const EXPIRED_EVENT_CUE_CHANGE_NOTE = '等待窗口已过，自动收口';
@@ -679,12 +680,22 @@ export class TaskGraphService {
     };
   }
 
-  private source(id: string, user: string) {
-    return this.row(
-      "SELECT m.*,c.external_source FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=? WHERE m.id=? AND m.sender_type='user'",
+  private source(id: string, user: string, allowRepresentedPa = false) {
+    const candidate = this.row(
+      "SELECT m.*,c.external_source FROM messages m JOIN conversations c ON c.id=m.conversation_id JOIN conversation_participants p ON p.conversation_id=c.id AND p.user_id=? WHERE m.id=?",
       user,
       id,
     );
+    if (!candidate) return null;
+    if (candidate.sender_type === "user") return candidate;
+    if (
+      allowRepresentedPa &&
+      candidate.sender_type === "agent" &&
+      paPrincipal(this.db, String(candidate.conversation_id), String(candidate.id))
+    ) {
+      return candidate;
+    }
+    return null;
   }
 
   /** Return the sole eligible human peer ID when conversationId is a 1-on-1 direct chat with an Agent. */
@@ -998,7 +1009,18 @@ export class TaskGraphService {
     if (chat !== null) this.writable(text(chat, "conversation_id"), user);
     if (action === "create" && !chat) fail("conversation_required", "Choose a writable conversation for the task");
     const before = action === "create" ? null : doc;
-    const source = actor.source_message_id ? this.source(actor.source_message_id, user) : null;
+    const actorIsPersonalAgent =
+      Boolean(delegatedOwner) ||
+      (actor.kind === "agent" &&
+        Boolean(
+          this.row(
+            "SELECT 1 FROM personal_agent_bindings WHERE agent_id=?",
+            actor.id,
+          ),
+        ));
+    const source = actor.source_message_id
+      ? this.source(actor.source_message_id, user, actor.kind === "agent" && !actorIsPersonalAgent)
+      : null;
     if (actor.source_message_id && !source) forbidden();
     const provenance = {
       agent_id: actor.kind === "agent" ? actor.id : null,

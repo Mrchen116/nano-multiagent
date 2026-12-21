@@ -61,6 +61,7 @@ ALLOWED = {
         "@nano/product-contracts/serialization",
         "@nano/channels",
         "@nano/product-contracts/im-chat-http",
+        "@nano/product-contracts/pa-representation",
         "@nano/product-contracts/work-payload-bounds",
     },
     "packages/cli-runtime": {
@@ -77,6 +78,7 @@ ALLOWED = {
         "@nano/product-contracts/task-graphs",
         "@nano/product-contracts/worker-runtimes",
         "@nano/product-contracts/agent-health",
+        "@nano/product-contracts/pa-representation",
     },
     "packages/dsh-integration": {
         "@nano/product-contracts/runtime-rpc",
@@ -84,6 +86,7 @@ ALLOWED = {
         "@nano/product-contracts",
         "@nano/product-contracts/capabilities",
         "@nano/product-contracts/builtin-model-catalog",
+        "@nano/product-contracts/pa-representation",
         "@nano/cli-runtime",
     },
     "packages/dsh-trajectory-viewer": {

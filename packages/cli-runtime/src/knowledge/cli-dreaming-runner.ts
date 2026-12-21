@@ -522,9 +522,17 @@ export class CliDreamingRunner {
       ? this.options.resolveAcpLaunch?.(runtime)
       : undefined;
     const childSessionId = `dreaming-${runId}`;
+    const agentSessions = ledger.listSessionsForAgent(agentId);
     const resolvedRootSessionId = this.options.resolveRootSessionId?.(agentId)
-      || ledger.listSessionsForAgent(agentId)[0]?.sessionId
+      || agentSessions[0]?.sessionId
       || `global:${agentId}`;
+    const rootSession = ledger.getSession(resolvedRootSessionId) ?? agentSessions[0];
+    const boundAdministrator = (
+      rootSession?.ownerRef?.trim()
+      || rootSession?.ownerId?.trim()
+      || cfg.personal?.ownerId?.trim()
+      || ''
+    );
     const startedAt = this.nowFn();
     const initialModel = cfg.model || acpLaunch?.display_name || runtime;
     let toolCount = 0;
@@ -688,6 +696,13 @@ export class CliDreamingRunner {
     };
 
     const role = roleForConfig(cfg);
+    const mainAgentBackground = [
+      '<main_agent_background>',
+      `<agent_id>${agentId}</agent_id>`,
+      `<role>${role}</role>`,
+      ...(boundAdministrator ? [`<bound_administrator>${boundAdministrator}</bound_administrator>`] : []),
+      '</main_agent_background>',
+    ].join('\n');
     const agentHome = formalDocs.agentHome;
     const stageRoot = mkdtempSync(join(tmpdir(), 'nano-cli-dream-'));
     const stageMemoryDir = join(stageRoot, 'memory');
@@ -721,6 +736,8 @@ export class CliDreamingRunner {
         prompt: [
           'Extract durable memory facts from the following recent conversation transcript.',
           'Return ONLY the JSON object with `rollout_summary` and `rollout_slug`.',
+          '',
+          mainAgentBackground,
           '',
           '<recent-transcript>',
           batch.transcript,
@@ -792,6 +809,8 @@ export class CliDreamingRunner {
         instructions: consolidateSystem,
         prompt: [
           `Consolidate the extracted rollout summary below into the staged memory repository at ${stageMemoryDir}.`,
+          '',
+          mainAgentBackground,
           '',
           '<rollout-summary>',
           rolloutSummary,

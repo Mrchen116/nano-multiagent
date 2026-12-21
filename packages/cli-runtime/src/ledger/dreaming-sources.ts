@@ -1,3 +1,4 @@
+import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import type { SourceEligibility } from '../knowledge/memory-documents.js';
 
 export interface DreamingRequest {
@@ -40,7 +41,7 @@ function textOf(content: unknown): string {
   return content.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
 }
 
-/** Only host receipts and direct human submissions can contribute message text. */
+/** Only host receipts and verified human or non-PA represented submissions can contribute message text. */
 function* messages(events: Iterable<SourceEvent>, agentId: string, refs: DreamingReferences, personal: boolean) {
   const calls = new Map<string, { name: string; args: Row }>();
   for (const event of events) {
@@ -49,12 +50,33 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
     if (event.type === 'user/message') {
       // PA and Global IM wakes are system inputs. PA ownership comes exclusively from the Inbox.
       const source = record(data.source);
-      if (personal || source.kind !== 'human' || source.pa_agent_id || source.credentialResume ||
+      const isHuman = source.kind === 'human';
+      const represented = !personal && source.kind === 'represented'
+        ? (representedPrincipal({ type: 'agent', represents: source.represents }) ?? representedPrincipal(source.sender))
+        : undefined;
+      if (personal || (!isHuman && !represented) || source.pa_agent_id || source.credentialResume ||
           typeof source.messageId !== 'string' || /^event(:|$)|^external_event$/.test(String(source.channel))) continue;
       const id = refs.messageRef(agentId, source.messageId);
       const target = refs.conversationRef(agentId, event.conversation_id);
       const text = typeof source.directHumanText === 'string' ? source.directHumanText : textOf(data.content);
-      yield { session, turn, request: true, part: 1, text, facts: { id, target, time, source: 'direct', sender: source.actorId } };
+      const directSender = record(source.sender);
+      const senderName = typeof directSender.name === 'string' && directSender.name.trim() ? directSender.name.trim() : undefined;
+      const facts = represented
+        ? {
+            id,
+            target,
+            time,
+            source: 'direct',
+            sender: {
+              id: directSender.id ?? directSender.source_id ?? source.actorId,
+              type: 'agent',
+              ...(senderName ? { name: senderName } : {}),
+              represents: represented,
+            },
+            represents: represented,
+          }
+        : { id, target, time, source: 'direct', sender: source.actorId };
+      yield { session, turn, request: true, part: 1, text, facts };
       continue;
     }
     const result = record(data.message);
@@ -93,16 +115,25 @@ function* messages(events: Iterable<SourceEvent>, agentId: string, refs: Dreamin
       const sender = record(msg.sender);
       const kind = sender.type ?? sender.kind;
       const human = kind === 'user' && !msg.pa_agent_id;
+      const represented = !personal && !msg.pa_agent_id ? representedPrincipal(sender) : undefined;
       const participant = source.delivery === 'participant' || (!personal && source.delivery === undefined);
       const owner = personal && human && sender.is_owner === true;
-      const request = inbox && participant && human && (!personal || owner);
+      const request = inbox && participant && (personal ? owner : (human || Boolean(represented)));
       // History folds consecutive parts into content[] and removes the internal part_key.
       // Index all blocks before filtering text so a media block still occupies its position.
       const first = Number(inbox ? msg.part ?? 1 : record(msg.partial).first_part ?? 1);
       const blocks = !inbox && Array.isArray(msg.content) ? msg.content.map(block => textOf([block])) : [textOf(msg.content)];
+      const senderName = typeof sender.name === 'string' && sender.name.trim() ? sender.name.trim() : undefined;
       const facts = {
         id, target, time: msg.time ?? msg.source_time ?? time, source: call.name, delivery: source.delivery,
-        sender: { id: sender.id ?? sender.source_id, type: msg.pa_agent_id ? 'proxy' : kind, owner },
+        sender: {
+          id: sender.id ?? sender.source_id,
+          type: msg.pa_agent_id ? 'proxy' : kind,
+          ...(represented && senderName ? { name: senderName } : {}),
+          owner,
+          ...(represented ? { represents: represented } : {}),
+        },
+        ...(represented ? { represents: represented } : {}),
       };
       for (const [index, text] of blocks.entries()) {
         const part = inbox ? first : 1 + (first - 1 + index) * historyPartSize / inboxPartSize;

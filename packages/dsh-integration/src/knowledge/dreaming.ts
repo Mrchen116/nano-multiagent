@@ -630,16 +630,20 @@ export class Dreaming {
           ['nano-product-identity','nano-global-mode','nano-communication','nano-personal-agent'].includes(section.name))});
         const role=await this.readRole?.(currentConfig);
         const parentBinding=this.options.bindings.get(parent.id);
-        const boundAdmin=!currentConfig.personal&&currentConfig.mode==='global'
+        const boundAdmin=!currentConfig.personal
           ? ((parentBinding as {ownerRef?:string}|undefined)?.ownerRef ?? parentBinding?.ownerId)
           : undefined;
+        const includeRoleContent=currentConfig.mode==='global'||Boolean(role);
         const roleContext=[
           '<main_agent_background>',
           `<system_role>\n${systemRole}\n</system_role>`,
           ...(boundAdmin?[`<bound_administrator>${boundAdmin}</bound_administrator>`]:[]),
-          `<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`,
+          ...(includeRoleContent?[`<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`]:[]),
           '</main_agent_background>',
         ];
+        const extractContext=boundAdmin
+          ? ['<main_agent_background>', `<bound_administrator>${boundAdmin}</bound_administrator>`, '</main_agent_background>']
+          : [];
         // Reuse the main Agent's current role definitions; freeze all background with this batch for budgeting and recovery.
         const render=()=>this.renderInput(current,library,owner,roleContext);
         let remaining:TaskSummary[]=[];
@@ -686,7 +690,7 @@ export class Dreaming {
               }else{
                 const childWork:Active={automatic:work.automatic,controller:work.controller,promise:Promise.resolve()};
                 const child=this.newRun(parent,config,childWork,library,target,cycleId,{...batch,id:randomUUID(),units:[],ranges:[],text:material.text},'extract');
-                try{summaries.push(await this.extract(parent,config,childWork,child,library,owner,material));}
+                try{summaries.push(await this.extract(parent,config,childWork,child,library,owner,material,extractContext));}
                 catch(error){
                   child.state=signal.aborted?'cancelled':'failed';child.error=String(error);child.endedAt=Date.now();child.summary=this.summary(child);
                   await this.saveRun(child);await this.publish(child,childWork.handle);throw error;
@@ -735,16 +739,16 @@ export class Dreaming {
       state:'prepared',at:this.now(),generation:target.generation,directory:join(library.agentHome,'maintenance/dreaming',batch.id),
       target,batch,summaries:[],receipts:[]};
   }
-  private async extract(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,material:ChildMaterial):Promise<TaskSummary>{
+  private async extract(parent:Agent,config:AgentConfiguration,work:Active,run:DreamingRun,library:MemoryDocuments,owner:DreamingOwner,material:ChildMaterial,roleContext:string[]=[]):Promise<TaskSummary>{
     await this.prepare(run,library);await this.saveRun(run);
     const result=await this.model(parent,config,work,run,library,owner,async capacity=>{
       let budget=Math.min(capacity.limit,config.knowledge?.dreaming?.maxInputTokens??capacity.limit);
-      let input=await this.renderInput(run,library,owner);
+      let input=await this.renderInput(run,library,owner,roleContext);
       while(await capacity.measure(input)>capacity.limit){
         budget-=await capacity.measure(input)-capacity.limit+512;
         if(budget<=0)throw new Error('Task extraction fixed input exceeds its model capacity.');
         run.batch.text=selectChildMaterial(material,budget).text;
-        input=await this.renderInput(run,library,owner);
+        input=await this.renderInput(run,library,owner,roleContext);
       }
       return input;
     });

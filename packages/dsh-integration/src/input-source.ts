@@ -10,6 +10,8 @@ interface NanoInputIdentity {
   computerOwnerRequest?: string;
   nanoTeamChat?: boolean;
   sender?: Record<string, unknown>;
+  represents?: { id: string; name: string };
+  representedAccountId?: string;
   pa_agent_id?: string;
   background_returns?: Record<string, unknown>[];
 }
@@ -19,6 +21,7 @@ declare module '@deepseek-ai/dsh-llm' {
     'nano-user': { kind: 'user' } & NanoInputIdentity;
     // Read existing logs and pending inputs without rewriting their provenance.
     'nano-human': { kind: 'nano-human' } & NanoInputIdentity;
+    'nano-represented': { kind: 'nano-represented' } & NanoInputIdentity;
   }
 }
 
@@ -37,6 +40,32 @@ export function isIdleRestartNotice(source: MessageSource): boolean {
 export function isHumanSource(source: MessageSource): source is MessageSourceMap['nano-user' | 'nano-human'] {
   return source.kind === 'nano-human' || source.kind === 'user'
     && 'actorId' in source && 'channel' in source && 'messageId' in source;
+}
+
+/**
+ * Identify single-session messages submitted by a host-verified PA on behalf of a user.
+ *
+ * Args:
+ *   source: Candidate message source from a DSH session event or derived message.
+ *
+ * Returns:
+ *   True when `source` carries `kind === 'nano-represented'`.
+ */
+export function isRepresentedSource(source: MessageSource | undefined): source is MessageSourceMap['nano-represented'] {
+  return source?.kind === 'nano-represented';
+}
+
+/**
+ * Identify either a direct human message or a host-verified PA-represented user message.
+ *
+ * Args:
+ *   source: Candidate message source from a DSH session event or derived message.
+ *
+ * Returns:
+ *   True when `source` satisfies `isHumanSource` or `isRepresentedSource`.
+ */
+export function isPrincipalSource(source: MessageSource | undefined): source is MessageSourceMap['nano-user' | 'nano-human' | 'nano-represented'] {
+  return source !== undefined && (isHumanSource(source) || isRepresentedSource(source));
 }
 
 /** Apply Nano chat withdrawals to original turn evidence while preserving native display projections. */

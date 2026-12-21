@@ -8,20 +8,40 @@ export type TurnInputSource =
   | 'runtime-recovery'
   | 'credential_resume';
 
+export type TurnApprovalRoute = 'interactive' | 'return_to_agent' | 'unattended';
+
 export interface ActiveTurnContext {
   turnId: string;
   sessionId: string;
   conversationId: string;
   inputSource: TurnInputSource;
-  /** True only when triggered by a real-time human message turn. */
+  /** Explicit three-state security routing; falls back to `interactive ? 'interactive' : 'unattended'` when omitted by legacy test fixtures. */
+  route?: TurnApprovalRoute;
+  /** True only when triggered by a real-time human message turn (`route === 'interactive'`). */
   interactive: boolean;
   /** True when the turn carries or mixed any external event source input. */
   isExternalEvent: boolean;
   hasDirectOwnerRequest: boolean;
   /** Only governs routine non-fail-closed actions during unattended runs. */
   unattendedFallback: 'deny' | 'allow';
-  /** Verified human message IDs admitted into this turn/window. */
+  /** Verified human (or non-PA represented) message IDs admitted into this turn/window. */
   ownerRequestRefs: ReadonlySet<string>;
+}
+
+/** Resolve the effective three-state approval route for an active turn. */
+export function resolveTurnRoute(
+  turn: Pick<ActiveTurnContext, 'route' | 'interactive'> | undefined,
+): TurnApprovalRoute {
+  if (!turn) return 'unattended';
+  if (turn.route) return turn.route;
+  return turn.interactive ? 'interactive' : 'unattended';
+}
+
+/** Merge two turn approval routes when inputs are steered or batched together. */
+export function mergeTurnRoutes(a: TurnApprovalRoute, b: TurnApprovalRoute): TurnApprovalRoute {
+  if (a === 'interactive' || b === 'interactive') return 'interactive';
+  if (a === 'return_to_agent' || b === 'return_to_agent') return 'return_to_agent';
+  return 'unattended';
 }
 
 export interface HostApprovalRequest {
@@ -84,16 +104,18 @@ export class HostToolSecurityGate {
       sessionId: 'none',
       conversationId: '',
       inputSource: 'schedule',
+      route: 'unattended',
       interactive: false,
       isExternalEvent: false,
       hasDirectOwnerRequest: false,
       unattendedFallback: 'deny',
       ownerRequestRefs: new Set(),
     };
+    const route = resolveTurnRoute(effectiveTurn);
 
     if (toolName === 'send_user_message') {
       // Ground the speaker in this turn. The CLI must still check what the owner actually authorized.
-      if (!effectiveTurn.interactive || effectiveTurn.isExternalEvent ||
+      if (route !== 'interactive' || effectiveTurn.isExternalEvent ||
           typeof args.request_ref !== 'string' || !effectiveTurn.ownerRequestRefs.has(args.request_ref)) {
         return {
           allow: false,
@@ -117,12 +139,19 @@ export class HostToolSecurityGate {
           reason: 'external_credential mutating/execution actions are unconditionally blocked during external_event turns.',
         };
       }
-      if (!effectiveTurn.interactive) {
+      if (route === 'unattended') {
         // Independent fail-closed: ignores unattendedFallback: 'allow'!
         return {
           allow: false,
           code: 'fail_closed',
           reason: 'external_credential request/clear/run_cli is blocked during unattended turns.',
+        };
+      }
+      if (route === 'return_to_agent') {
+        return {
+          allow: false,
+          code: 'fail_closed',
+          reason: `external_credential(${action}) changes or uses protected credentials and requires direct confirmation from the represented user in person.`,
         };
       }
       if (action === 'request') {
@@ -153,12 +182,19 @@ export class HostToolSecurityGate {
             reason: `dynamic_mcp(${action}) is unconditionally blocked during external_event turns.`,
           };
         }
-        if (!effectiveTurn.interactive) {
+        if (route === 'unattended') {
           // Independent fail-closed: ignores unattendedFallback: 'allow'!
           return {
             allow: false,
             code: 'fail_closed',
             reason: `dynamic_mcp(${action}) is blocked during unattended turns.`,
+          };
+        }
+        if (route === 'return_to_agent') {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `dynamic_mcp(${action}) modifies MCP tool mounts/permissions and requires direct confirmation from the represented user in person.`,
           };
         }
         return {
@@ -168,14 +204,14 @@ export class HostToolSecurityGate {
         };
       }
       if (action === 'call') {
-        return this.evaluateDynamicMcpCall(String(args.tool ?? 'dynamic_mcp_tool'), effectiveTurn);
+        return this.evaluateDynamicMcpCall(String(args.tool ?? 'dynamic_mcp_tool'), effectiveTurn, route);
       }
       return { allow: true, requiresHumanApproval: false };
     }
 
     // 3. Direct proxied third-party MCP tools `mcp__<alias>__*`
     if (isDynamicProxy) {
-      return this.evaluateDynamicMcpCall(toolName, effectiveTurn);
+      return this.evaluateDynamicMcpCall(toolName, effectiveTurn, route);
     }
 
     // 4. computer_use (`nano-computer`)
@@ -190,7 +226,17 @@ export class HostToolSecurityGate {
         };
       }
       const isReadOnly = READ_ONLY_COMPUTER_ACTIONS.has(action);
-      if (!effectiveTurn.interactive) {
+      if (route === 'return_to_agent') {
+        if (!isReadOnly) {
+          return {
+            allow: false,
+            code: 'fail_closed',
+            reason: `computer_use(${surface}:${action}) requires direct confirmation from the represented user in person.`,
+          };
+        }
+        return { allow: true, requiresHumanApproval: false };
+      }
+      if (route === 'unattended') {
         if (!isReadOnly && effectiveTurn.unattendedFallback !== 'allow') {
           return {
             allow: false,
@@ -237,7 +283,7 @@ export class HostToolSecurityGate {
           reason: `${toolName} is unconditionally blocked during external_event turns.`,
         };
       }
-      if ((toolName === 'agent_management' || toolName === 'node_management' || !isReadOnly) && !effectiveTurn.interactive) {
+      if ((toolName === 'agent_management' || toolName === 'node_management' || !isReadOnly) && route !== 'interactive') {
         return {
           allow: false,
           code: 'fail_closed',
@@ -267,7 +313,7 @@ export class HostToolSecurityGate {
     return { allow: true, requiresHumanApproval: false };
   }
 
-  private evaluateDynamicMcpCall(targetTool: string, turn: ActiveTurnContext): GateDecision {
+  private evaluateDynamicMcpCall(targetTool: string, turn: ActiveTurnContext, route: TurnApprovalRoute): GateDecision {
     if (turn.isExternalEvent) {
       return {
         allow: false,
@@ -275,7 +321,7 @@ export class HostToolSecurityGate {
         reason: `Proxied third-party MCP tool "${targetTool}" is unconditionally blocked during external_event turns.`,
       };
     }
-    if (!turn.interactive && turn.unattendedFallback !== 'allow') {
+    if (route === 'unattended' && turn.unattendedFallback !== 'allow') {
       return {
         allow: false,
         code: 'fail_closed',
@@ -301,6 +347,11 @@ export class HostToolSecurityGate {
       throw new Error(`[host-security-gate:${decision.code}] ${decision.reason}`);
     }
     if (!decision.requiresHumanApproval) return;
+    if (resolveTurnRoute(turn) === 'return_to_agent') {
+      throw new Error(
+        `[host-security-gate:fail_closed] ${decision.summary} requires direct confirmation from the represented user in person.`,
+      );
+    }
     const outcome = await this.options.requestHumanApproval(
       {
         toolName,

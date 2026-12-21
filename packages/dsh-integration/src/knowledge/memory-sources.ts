@@ -5,7 +5,7 @@ import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import type { SessionBinding } from '../index.js';
 import { isTaskContext, isWorkerReport, qualifiedEvents, safeBoundary, sourceConversations } from './memory-source-view.js';
 import { estimateInputTokens } from './dreaming-budget.js';
-import { isHumanSource } from '../input-source.js';
+import { isPrincipalSource } from '../input-source.js';
 import { batchToolResult, historyLocators, nativeMaterial, renderMaterial, renderSessionMaterials, type HistoryLocators } from './memory-trajectory.js';
 export { renderMaterial, renderSessionMaterials } from './memory-trajectory.js';
 
@@ -116,7 +116,7 @@ export class MemorySources {
               : undefined;
             if (taskMessageId && options.excludeTaskContextIds?.has(taskMessageId)) {
               result.filtered++;
-            } else if (isHumanSource(source) || isTaskContext(source) || source.kind === 'agent-message' || source.kind === 'subagent-settled' || isWorkerReport(source)) {
+            } else if (isPrincipalSource(source) || isTaskContext(source) || source.kind === 'agent-message' || source.kind === 'subagent-settled' || isWorkerReport(source)) {
               const conversation = 'conversationId' in source ? String(source.conversationId) : '';
               if(conversation)(result.conversations??=[]).push(conversation);
               selected.push(nativeMaterial(event, locators[event.seq]));

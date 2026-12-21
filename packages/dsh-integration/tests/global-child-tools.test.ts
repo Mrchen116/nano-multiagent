@@ -223,7 +223,8 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     const root=wire.find(row=>row.depth===0)!;
     for(const row of [root,wire.find(row=>row.depth===1)!]){
       const system=JSON.stringify(row.system);
-      expect(system.includes('sender.is_owner')).toBe(personal);
+      expect(system.includes('sender.is_owner establishes identity')).toBe(personal);
+      expect(system.includes('Nano PA representation rule')).toBe(!personal && row.depth === 0);
       expect(system.includes('delivery=observer')).toBe(personal);
       expect(system.includes('pursue goals across work and everyday life')).toBe(personal && row.depth === 0);
     }

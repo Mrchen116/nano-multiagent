@@ -4,13 +4,13 @@ import type {Agent} from '@deepseek-ai/dsh-agent';
 import {freezeMessage,MessageId,type UserMessage} from '@deepseek-ai/dsh-llm';
 import type {TaskExecutionSnapshot,TaskWait} from '@nano/product-contracts';
 import type {AgentConfiguration,SessionBinding} from './index.js';
-import {isHumanSource,isRestartContinuation} from './input-source.js';
+import {isHumanSource,isPrincipalSource,isRestartContinuation} from './input-source.js';
 import type {RpcPeer} from './rpc.js';
 import {scheduleEvidence} from './schedule-evidence.js';
 import {subagentRecoveryChannel} from './subagent-recovery.js';
 
 const channel=(m:UserMessage)=>m.source.kind==='nano-system'?m.source.channel:undefined;
-const externalWake=(m:UserMessage)=>m.source.kind==='user'||m.source.kind==='schedule'||
+const externalWake=(m:UserMessage)=>isPrincipalSource(m.source)||m.source.kind==='user'||m.source.kind==='schedule'||
   m.source.kind==='nano-system'&&!isRestartContinuation(m.source)&&!['task-human-control','task-context','task-reminder','task-recovery','task-context-limitation','schedule-change','revalidation','personal-state','external_event',subagentRecoveryChannel].includes(m.source.channel);
 const freshWake=(message:UserMessage,stoppedAt:number|undefined)=>{const admittedAt=(message.source as {admittedAt?:number}).admittedAt;return externalWake(message)&&typeof admittedAt==='number'&&admittedAt>(stoppedAt??Infinity);};
 
@@ -235,10 +235,11 @@ export class TaskExecutionDriver {
     // Trigger 2: long same-window anti-drift refresh for unscheduled waiting tasks.
     const unscheduledWaiting = activeTasks.filter(task => task.status === 'waiting' && !task.wait?.schedule_id);
     if (!unscheduledWaiting.length) return undefined;
-    const isGlobal = this.options.configuration(agent)?.mode === 'global';
+    const cfg = this.options.configuration(agent);
+    const isGlobal = cfg?.mode === 'global';
     const eligibleWake = ordinary.some(m => isGlobal
       ? m.source.kind === 'nano-system' && (m.source.channel === 'inbox' || m.source.channel === 'external_event')
-      : isHumanSource(m.source));
+      : (cfg?.personal ? isHumanSource(m.source) : isPrincipalSource(m.source)));
     if (!eligibleWake) return undefined;
     let lastAnchorIndex = -1;
     let lastAnchorSeq = -1;
