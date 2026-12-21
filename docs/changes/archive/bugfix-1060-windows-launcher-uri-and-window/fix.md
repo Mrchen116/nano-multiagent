@@ -30,7 +30,7 @@ Windows 10/11 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录节
 
 原始设计意图与修复必须保住的不变量（溯源 `feat-781-windows-node-install`）：
 - `crewden://` 仅接受单一 `origin` 参数、禁止 shell 注入与额外参数（长度 `<= 4096`，禁止 `&`、`#`、`\`、`"`、`\r`、`\n`，仅允许完整 HTTPS origin，不放宽任何安全校验）。
-- 单实例锁仅作用于无参 `Manage()` 管理窗口，不阻断 `install` / `uri` / `connect` / `prepare` 等命令行/协议动作。
+- 单实例锁按作用面隔离（`Manage()` 与顶层 `uri` 连接入口 `Connect(confirmed == false)` 各用独立互斥锁），不阻断候选重分派（`connect`，`confirmed == true`）及 `install` / `prepare` 等命令行动作。
 - 必须保持 `.NET Framework 4.0/4.7.2` 自带 `csc.exe`（C# 5.0 语法）与既有编译引用列表兼容，不新增外部依赖或扩展安装器 5 MiB 预算。
 
 ## 本次审查安排

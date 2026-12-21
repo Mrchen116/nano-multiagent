@@ -4,19 +4,19 @@
 
 - 审查范围见 [fix.md](fix.md)，涵盖 Windows 节点版引导器 `packaging/windows/Launcher.cs` 协议解析兼容（W2）、对话框/窗口置前与管理窗口单实例（W5）及 `packaging/windows/Smoke.cs` 回归校验。
 - executed_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- validated_at: e52e4bf6829df25193dce99c4bcfa4085e27e758
+- validated_at: 24c3bcd682286c855626b8cad7353c3400ee23fa
 - effective_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- effective_through: e52e4bf6829df25193dce99c4bcfa4085e27e758
+- effective_through: 24c3bcd682286c855626b8cad7353c3400ee23fa
 - 整体结论：Approved
 
 ## 审查结果
 
 | 审查项 | 能力 | 判断 | 证据与说明 |
 |---|---|---|---|
-| `ParseUri` 规范化兼容与安全不变量 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1060)` | `pass` | 受审版本 `e52e4bf6829df25193dce99c4bcfa4085e27e758`：`packaging/windows/Launcher.cs:115-128` 兼容 `crewden://connect?origin=` 与 Windows 规范化补斜杠 `crewden://connect/?origin=`，保留 `raw != null`、`Length <= 4096`、禁字符过滤、非空编码值与 `Package.Origin` 强制 HTTPS 校验，无绕过风险 |
-| `ShowDialogBox` / `BringToFront` 置前与 `Manage()` 单实例互斥/唤醒 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1060)` | `pass` | `Launcher.cs:22-56,133-143,194-308`：`ShowDialogBox` 用 `using` 托管不可见 `TopMost` owner `Form` 确保无句柄泄漏并保留取消默认按钮及 `unattended` 无弹窗边界；`Manage()` 用 `Local\CrewdenManage-<SID>` 互斥锁与 `EventWaitHandle` + `AllowSetForegroundWindow` 唤醒，有界 1 秒 `Unregister` 防挂起且采用 `BeginInvoke` 避免死锁，不阻塞 `install`/`uri`/`connect`/`prepare` |
-| C# 5.0 / `.NET Framework 4.0/4.7.2` `csc.exe` 语法与 `/r:` 引用兼容及 `Smoke.cs` 断言 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1060)` | `pass` | 核对 `Launcher.cs`、`Smoke.cs`、`scripts/build-windows-installer.ps1` 与 `packaging/windows/smoke.ps1`：严格遵循 C# 5.0 语法与既有程序集引用，`Smoke.cs` 补充 12 组正反 URI 断言，将在 PR 远端 Windows CI (`windows-candidate`) 实测编译与执行 |
-| `fix.md` 一致性与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1060)` | `no spec delta` | 实际 diff 与 `fix.md` 完全一致；`git diff --check`、`docs_check.py` 与 `tests/contract/test_ci_feedback.py`（29 passed）全部通过，不改变对外产品契约 |
+| `ParseUri` 规范化兼容与安全不变量 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1060)` | `retained` | R1 受审版本 `e52e4bf68`（未改）：兼容 `crewden://connect?origin=` 与 Windows 补斜杠 `crewden://connect/?origin=`，保留全部安全校验与 `Package.Origin` 强制 HTTPS 校验 |
+| `ShowDialogBox` / `BringToFront` 置前与 `Manage()` / `Connect()` 单实例互斥唤醒 | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `pass` | R2 增量受审版本 `24c3bcd682286c855626b8cad7353c3400ee23fa`：`Connect` 仅在 `!confirmed` 顶层 `uri` 入口持有 `Local\CrewdenConnect-<SID>` 互斥锁与唤醒事件，重复点击网页链接不再叠弹多个确认框且不阻塞 `confirmed == true` 候选子进程重分派；有界 `Unregister` 与 `ReleaseMutex` 清理完整 |
+| C# 5.0 / `.NET Framework 4.0/4.7.2` `csc.exe` 语法与 `/r:` 引用兼容及 `Smoke.cs` 断言 | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `pass` | 增量改动严格符合 C# 5.0 语法与既有程序集引用，`SignalExistingWindow` 调用点完整同步；首轮已由远端 Windows CI `windows-candidate` 实测通过，增量待推送后由远端 CI 复验 |
+| `fix.md` 一致性与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `no spec delta` | 实际 diff 与 `fix.md` 一致，`git diff --check`、`docs_check.py` 与 `tests/contract/test_ci_feedback.py`（29 passed）全部通过 |
 
 ## Findings 与关闭
 
