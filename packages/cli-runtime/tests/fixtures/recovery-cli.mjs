@@ -68,7 +68,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   promptId = id;
   if (method === 'turn/start') answer({ turn: { id: 't' } });
-  if (mode === 'crash') process.exit(9);
+  if (mode === 'crash' || mode === 'restore-crash') process.exit(9);
   if (mode === 'reject') return send({ id, error: { code: -32002, message: 'model unavailable' } });
   if (mode === 'disconnect') {
     process.stdout.end();
