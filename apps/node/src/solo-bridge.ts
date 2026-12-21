@@ -692,10 +692,19 @@ function defaultExpertMemorySeed(workMode: 'global' | 'single_thread'): string {
     : '# Expert memory\n\nDomain knowledge, environments, collaboration by audience, and verified work experience. No requester is implicitly the owner.\n\n## 当前项目焦点\n\n暂无已整理的长期记忆。\n';
 }
 
-async function copyCleanMemorySnapshot(
+/** Copy a clean Markdown memory snapshot into a newly cloned Team Agent home.
+ *
+ * Args:
+ *   sourceMemoryRoot: Source Solo Agent `memory/` directory.
+ *   targetMemoryRoot: Target Team Agent `memory/` directory.
+ *   workMode: Cloned Team Agent work mode (`global` or `single_thread`).
+ *   options: Optional git executable override for deterministic tests on hosts with git installed.
+ */
+export async function copyCleanMemorySnapshot(
   sourceMemoryRoot: string,
   targetMemoryRoot: string,
   workMode: 'global' | 'single_thread',
+  options: { gitBinary?: string } = {},
 ): Promise<void> {
   await mkdir(targetMemoryRoot, { recursive: true });
   const sourceEntryPath = join(sourceMemoryRoot, 'MEMORY.md');
@@ -725,24 +734,30 @@ async function copyCleanMemorySnapshot(
   const cleanGitEnv: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')),
   );
-  execFileSync('git', ['init', '--quiet'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe' });
-  execFileSync('git', ['add', '-A'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe' });
-  execFileSync(
-    'git',
-    [
-      '-c',
-      'user.name=Crewden',
-      '-c',
-      'user.email=memory@crewden.local',
-      '-c',
-      'commit.gpgsign=false',
-      'commit',
-      '--quiet',
-      '-m',
-      'Import memory snapshot',
-    ],
-    { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe' },
-  );
+  const gitBin = options.gitBinary ?? 'git';
+  try {
+    execFileSync(gitBin, ['init', '--quiet'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true });
+    execFileSync(gitBin, ['add', '-A'], { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true });
+    execFileSync(
+      gitBin,
+      [
+        '-c',
+        'user.name=Crewden',
+        '-c',
+        'user.email=memory@crewden.local',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '--quiet',
+        '-m',
+        'Import memory snapshot',
+      ],
+      { cwd: targetMemoryRoot, env: cleanGitEnv, stdio: 'pipe', windowsHide: true },
+    );
+  } catch {
+    // Consumer Windows installations may not have git.exe; MemoryDocuments degrades cleanly without .git.
+    await rm(join(targetMemoryRoot, '.git'), { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 function collectAgentRequiredProviders(
