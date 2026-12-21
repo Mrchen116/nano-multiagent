@@ -72,6 +72,7 @@ test(
       (await exec(standaloneHost, args, { windowsHide: true, timeout: 15_000 })).stdout.trim();
 
     let controller;
+    let fakeDesktop;
     try {
       await mkdir(dirname(cli), { recursive: true });
       await mkdir(join(desktopRoot, 'runtime'), { recursive: true });
@@ -87,7 +88,8 @@ test(
         const home = path.dirname(process.argv[2]);
         fs.writeFileSync(path.join(home, 'worker-result'), JSON.stringify({
           op: process.argv[3],
-          desktopManaged: process.env.CREWDEN_DESKTOP_MANAGED
+          desktopManaged: process.env.CREWDEN_DESKTOP_MANAGED,
+          proxyBrokerUrl: process.env.CREWDEN_DESKTOP_PROXY_BROKER_URL || ''
         }));
         process.exit(0);
       `,
@@ -127,12 +129,31 @@ test(
         await rm(join(connDir, 'drained'), { force: true });
       }
 
-      // 2. Verify DesktopGatewayHost serve, birth check, worker launch, and graceful drain
+      // 2. Verify DesktopGatewayHost serve, verbatim \\?\ path stripping, CrewdenDesktop.exe proxy broker PID recognition, worker launch, and graceful drain
+      const fakeDesktopExe = join(temp, 'CrewdenDesktop.exe');
+      await copyFile(process.execPath, fakeDesktopExe);
+      fakeDesktop = spawn(fakeDesktopExe, ['-e', 'setInterval(() => {}, 5000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      await writeFile(
+        join(temp, 'desktop', 'proxy-broker.json'),
+        JSON.stringify({
+          port: 19090,
+          token: 'broker-test-token',
+          generation: 'gen-1',
+          pid: fakeDesktop.pid,
+        }),
+      );
       await writeFile(
         join(connDir, '.desktop-active.json'),
-        JSON.stringify({ managed_by: 'crewden-desktop', sha256: sha, version_root: desktopRoot }),
+        JSON.stringify({
+          managed_by: 'crewden-desktop',
+          sha256: sha,
+          version_root: '\\\\?\\' + desktopRoot,
+        }),
       );
-      controller = serve(desktopHost, config);
+      controller = serve(desktopHost, '\\\\?\\' + config);
       const [gwPid, dshPid, managedFlag] = await waitJson(join(connDir, 'pids.json'));
       assert.equal(managedFlag, '1');
       const birth = await runDesktop('birth', String(gwPid));
@@ -143,6 +164,7 @@ test(
       const workerResult = await waitJson(join(connDir, 'worker-result'));
       assert.equal(workerResult.op, op);
       assert.equal(workerResult.desktopManaged, '1');
+      assert.equal(workerResult.proxyBrokerUrl, 'http://crewden:broker-test-token@127.0.0.1:19090');
 
       await assert.rejects(runDesktop('stop', config, String(gwPid), 'wrong-birth'), /identity changed/);
       await runDesktop('stop', config, String(gwPid), birth);
@@ -178,6 +200,7 @@ test(
         assert.equal(await runDesktop('birth',String(pid)), '');
       }
     } finally {
+      if (fakeDesktop && fakeDesktop.exitCode === null) fakeDesktop.kill();
       if (controller && controller.process.exitCode === null) controller.process.kill();
       await exec(
         'powershell.exe',
@@ -192,3 +215,23 @@ test(
     }
   },
 );
+
+test('DesktopGatewayHost.cs preserves release CrewdenDesktop process name, verbatim path stripping, and bounded uninstall stop', async () => {
+  const source = await readFile(
+    resolve('packaging/desktop/windows/DesktopGatewayHost.cs'),
+    'utf8',
+  );
+  assert.match(
+    source,
+    /String\.Equals\(processName,\s*"CrewdenDesktop",\s*StringComparison\.OrdinalIgnoreCase\)/,
+  );
+  assert.match(
+    source,
+    /String\.Equals\(processName,\s*"crewden-desktop",\s*StringComparison\.OrdinalIgnoreCase\)/,
+  );
+  assert.match(source, /static string StripVerbatimPrefix\(string path\)/);
+  assert.match(source, /path\.StartsWith\(@"\\\\\?\\UNC\\",\s*StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(source, /string config = Path\.GetFullPath\(StripVerbatimPrefix\(call\.ArgConfig\)\);/);
+  assert.match(source, /stop\.WaitForExit\(35000\)/);
+  assert.match(source, /new ProcessStartInfo\(shell,\s*"--stop"\)\s*\{UseShellExecute = false,\s*CreateNoWindow = true\}/);
+});
