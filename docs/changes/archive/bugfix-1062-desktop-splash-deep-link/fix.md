@@ -58,5 +58,5 @@ Windows 10/11 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录桌
 - `git diff --check`：无空白或补丁格式异常。
 - `tsx scripts/generate-desktop-http.ts`：重新生成 `generated_desktop_http.rs` 与当前提交完全一致。
 - `node --check`：校验 `render_seed_preparation_html` 内嵌 `<script>` 语法无误。
-- `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml -- seed_preparation_splash enforces_deep_link pair_redeem`：4 passed, 0 failed（R2 含 Node VM 真实脚本状态机 4 场景验证，耗时 0.13s）。
+- `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml -- seed_preparation_splash enforces_deep_link pair_redeem`：4 passed, 0 failed（R3 含 Node VM 真实脚本状态机 5 场景验证，耗时 0.16s）。
 - `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml host_server::tests::mounted_http_contract`：1 passed, 0 failed。

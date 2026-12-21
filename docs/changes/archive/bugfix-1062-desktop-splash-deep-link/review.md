@@ -4,19 +4,19 @@
 
 - 审查范围见 [fix.md](fix.md)，涵盖 `scripts/generate-desktop-http.ts`、`apps/desktop/src/generated_desktop_http.rs` 与 `apps/desktop/src/host_server.rs`（`render_seed_preparation_html` 深链确认/安全拦截浮层、竞态与路由守卫及回归测试）。
 - executed_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- validated_at: 199fd53880ccf3f3a609004b94f56e8e0d495bd1
+- validated_at: 1eb43d3d256fe309cf6cead80e9bb5bcaa0def7f
 - effective_base: 8c622a52b9e2add9727ff97fef242de42794c1ec
-- effective_through: 199fd53880ccf3f3a609004b94f56e8e0d495bd1
+- effective_through: 1eb43d3d256fe309cf6cead80e9bb5bcaa0def7f
 - 整体结论：Approved
 
 ## 审查结果
 
 | 审查项 | 能力 | 判断 | 证据与说明 |
 |---|---|---|---|
-| 四种宿主内嵌页状态下深链确认与安全拦截渲染、XSS/转义防护 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1062)` | `pass` | 受审版本 `199fd53880ccf3f3a609004b94f56e8e0d495bd1`：覆盖解压中、初始化失败、Solo 启动中、Solo 启动失败全状态；动态文本全部经 `.textContent` 渲染、`INIT` 经 `escape_inline_script_json` 转义，已含 `</script>` 与 `U+2028` 逃逸断言；`dlModalKey` 保障切错/切目标时清理残留 `#dl-action-err` |
-| 确认切换/取消并发竞态守卫与跨解压配对路由隔离 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1062)` | `pass` | 引入 `ctxSeq` + `dlBusy` 在 `refreshContext()` 入口及两次 `await` 后守卫，杜绝切服在途被并发轮询抢跳 `/login` 丢失 `pairing_code`；底部手动“加入团队”与已保存团队快捷切服同步重置 `pendingPostSeedRoute = "/login"` 并清理挂起深链状态 |
-| `generate-desktop-http.ts` 契约一致性与端到端 + Node VM 状态机测试 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1062)` | `pass` | `scripts/generate-desktop-http.ts --check`、`tests/contract/test_client_contract_parity.py`（11 passed）、`mounted_http_contract`（1 passed）与 `seed_preparation_splash` 等 4 项测试（含 Node VM 真实执行 4 个内嵌脚本交互场景，0.13s）全过 |
-| `fix.md` 一致性与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1062)` | `no spec delta` | `fix.md` 与最终实现、测试和原始日志一致，不改变 HTTP 路由路径、schema 或对外产品契约 |
+| 四种宿主内嵌页状态下深链确认与安全拦截渲染、焦点/键盘关闭与 XSS/转义防护 | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `pass` | R3 增量受审版本 `1eb43d3d256fe309cf6cead80e9bb5bcaa0def7f`：保留全状态渲染、`</script>`/`U+2028` 转义与 `dlModalKey` 清理，新增首次打开聚焦安全按钮（`dismissBtn`，轮询不抢焦点）与 `Escape` 键复用 `dismissDeepLinkModal()` 关闭 |
+| 确认切换/取消并发竞态守卫与跨解压配对路由隔离 | `change-code-review`，独立审查者 `Independent Code Reviewer (bugfix-1062)` | `retained` | R2 受审版本 `199fd5388`（保留有效）：`ctxSeq` + `dlBusy` 双重守卫与手动切服重置 `pendingPostSeedRoute = "/login"` |
+| `generate-desktop-http.ts` 契约一致性与端到端 + Node VM 状态机测试 | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `pass` | `generate-desktop-http.ts --check`、`test_client_contract_parity.py`（11 passed）、`mounted_http_contract`（1 passed）保留有效；R3 补齐 Node VM 场景 `(e)`（首次聚焦 + 轮询保焦点 + `Escape` 关闭），4 passed, 0 failed（0.16s） |
+| `fix.md` 一致性与契约校对（corrected-delta） | `change-code-review`，独立审查者 `Independent Polish Delta Reviewer` | `no spec delta` | `fix.md` 与最终实现、测试和原始日志一致，不改变 HTTP 路由路径、schema 或对外产品契约 |
 
 ## Findings 与关闭
 
