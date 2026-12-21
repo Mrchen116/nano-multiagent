@@ -1,8 +1,9 @@
-import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyGatewayEnvironment } from '../src/lifecycle.js';
+import { probeDesktopWorkers } from '../src/local-admin.js';
 import { buildServicePath, buildWorkerProbeEnv, splitServicePath } from '../src/service-path.js';
 
 const tempDirs: string[] = [];
@@ -151,6 +152,31 @@ describe('service-path unification', () => {
         expect(parts).toContain('/opt/homebrew/bin');
         expect(parts).toContain('/usr/bin');
       }
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
+
+  it('honors an explicit empty candidatePath in probeDesktopWorkers while inheriting ambient PATH when omitted', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nano-probe-empty-path-'));
+    tempDirs.push(root);
+    const bin = join(root, 'worker-bin');
+    await mkdir(bin, { recursive: true });
+    if (process.platform === 'win32') {
+      await writeFile(join(bin, 'codex.cmd'), '@echo off\r\necho ok\r\n');
+    } else {
+      await writeFile(join(bin, 'codex'), '#!/bin/sh\necho ok\n');
+      await chmod(join(bin, 'codex'), 0o755);
+    }
+    const prevPath = process.env.PATH;
+    try {
+      process.env.PATH = bin;
+      const inherited = await probeDesktopWorkers();
+      expect(inherited.find(w => w.runtime === 'codex')?.resolved_path).toBe(
+        join(bin, process.platform === 'win32' ? 'codex.cmd' : 'codex'),
+      );
+      const restricted = await probeDesktopWorkers('');
+      expect(restricted.find(w => w.runtime === 'codex')?.available).toBe(false);
     } finally {
       process.env.PATH = prevPath;
     }

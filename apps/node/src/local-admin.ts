@@ -59,10 +59,13 @@ export async function probeDesktopWorkers(
   candidatePath?: string,
   acpWorkers?: readonly (StoredAcpWorkerConfig | ResolvedAcpWorkerLaunchConfig)[],
 ): Promise<DesktopWorkerProbeItem[]> {
-  const effectiveSearchPath = buildServicePath({
-    configuredPath: candidatePath,
-    basePath: cliSearchPath(process.env),
-  });
+  const explicitEmptyPath = candidatePath !== undefined && candidatePath.trim() === '';
+  const effectiveSearchPath = explicitEmptyPath
+    ? ''
+    : buildServicePath({
+        configuredPath: candidatePath,
+        basePath: cliSearchPath(process.env),
+      });
   const uniqueDirs = splitServicePath(effectiveSearchPath);
 
   const findBinary = async (binary: string): Promise<string | null> => {

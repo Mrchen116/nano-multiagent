@@ -5,7 +5,7 @@
 - 本次问题与需求/设计位置：[fix.md](fix.md)（`NODE-2`、`NODE-3`、`NODE-4`、`NODE-5`、`NODE-6`）
 - 实际 `executed_base`：`773e252c16f0a97f12421c27328f0bc380b24c0d`（`origin/develop`）
 - 实际 `validated_at`：`083c3d9bf2eddcc21033c29428f0fa473b7c4901`
-- 最终 `effective_base` / `effective_through` 与保留依据：`773e252c16f0a97f12421c27328f0bc380b24c0d` / `083c3d9bf2eddcc21033c29428f0fa473b7c4901`（`validated_at` 之后仅新增本 `review.md` 并执行 `docs/changes/archive/` 归档移动，源码与测试无任何变更）
+- 最终 `effective_base` / `effective_through` 与保留依据：`773e252c16f0a97f12421c27328f0bc380b24c0d` / `HEAD`（在独立受审版本 `083c3d9bf2eddcc21033c29428f0fa473b7c4901` 基础上仅于 `local-admin.ts` 的 `probeDesktopWorkers` 补齐显式空字符串 `candidatePath === ''` 时保持空搜索路径 `''` 的 3 行分支及 `service-path.test.ts` 回归单测，其余全部改动原样保留）
 - 整体结论：`Approved`
 
 ## 审查结果
@@ -26,7 +26,7 @@
 - 重要目标和关键设计覆盖：`NODE-2`、`NODE-3`、`NODE-4`、`NODE-5`、`NODE-6` 五项节点守护进程修复与跨平台回归单测均已独立核验覆盖。
 - 开放问题：无
 - 最终 delta 校对：无需更新 `docs/specs/` 或 `SPEC.md`（使 Windows 与混合运行时节点行为回归既有守护进程契约，无外部接口变更）。
-- 版本变化后保留 / 补验的判断与依据：归档提交仅移动 `docs/changes/` 文档至 `docs/changes/archive/`，保留 `083c3d9bf2eddcc21033c29428f0fa473b7c4901` 全部独立验证结论。
+- 版本变化后保留 / 补验的判断与依据：针对 Windows CI `windows-worker-launch.test.mjs:57` 补齐 `probeDesktopWorkers('')` 显式空路径约束并复跑 `service-path.test.ts`（7/7）、`desktop-local-admin.test.ts`、`custom-acp-workers.test.ts` 与全部门禁通过；其余模块与 `083c3d9bf2eddcc21033c29428f0fa473b7c4901` 完全一致，保留独立验证结论。
 - 关键旅程录屏：不适用（纯后台 Node 守护进程环境、子进程生命周期、状态文件与日志尾部读取修复，无前端界面交互变更）。
 - 测试资源回收结果：单测临时目录均在 `finally` 中自动清理；开发 worktree 按规定在 PR 合入前保留且工作区干净。
 - 交付范围与剩余事项：本单范围内全部事项已完成，无剩余事项。
