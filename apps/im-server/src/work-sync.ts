@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { closeSync, createReadStream, fsyncSync, mkdirSync, openSync, readdirSync } from 'node:fs';
+import { closeSync, createReadStream, fsyncSync, mkdirSync, mkdtempSync, openSync, readdirSync } from 'node:fs';
 import { open, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DatabaseSync } from 'node:sqlite';
@@ -17,6 +18,12 @@ const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).dige
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const sha256 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const activeUploads = new WeakMap<DatabaseSync, Map<string, Promise<void>>>();
+const workSyncDirectories = new WeakMap<DatabaseSync, string>();
+
+/** Return the active work-sync staging directory associated with `db`, if initialized. */
+export function getWorkSyncDirectory(db: DatabaseSync): string | undefined {
+  return workSyncDirectories.get(db);
+}
 
 /** Authenticate the current durable machine binding independently of WebSocket state. */
 export function authenticateWorkSync(ctx: ImContext, request: FastifyRequest): RuntimeIdentity {
@@ -73,10 +80,11 @@ export async function registerWorkRedactions(
     }
     return files;
   });
+  const directory = workSyncDirectories.get(db) ?? (ctx.dbPath === ':memory:' ? undefined : `${ctx.dbPath}.work-sync`);
   for (const id of staged) {
     // A concurrent PUT may still have this file open. Its next persistence check sees the receipt.
     await activeUploads.get(db)?.get(id);
-    await rm(join(`${ctx.dbPath}.work-sync`, id), { recursive: true, force: true });
+    if (directory) await rm(join(directory, id), { recursive: true, force: true });
     db.prepare('DELETE FROM work_sync_parts WHERE upload_id=?').run(id);
     db.prepare('DELETE FROM work_sync_uploads WHERE id=?').run(id);
   }
@@ -89,8 +97,13 @@ export async function registerWorkRedactions(
  *   ctx: Existing center database and Work owner; no second event projection is created.
  */
 export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): void {
-  const db = ctx.db, directory = `${ctx.dbPath}.work-sync`;
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const db = ctx.db;
+  const ephemeralDirectory = ctx.dbPath === ':memory:';
+  const directory = ephemeralDirectory
+    ? mkdtempSync(join(tmpdir(), 'nano-im-work-sync-'))
+    : `${ctx.dbPath}.work-sync`;
+  workSyncDirectories.set(db, directory);
+  if (!ephemeralDirectory) mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') {
     const parent = openSync(dirname(directory), 'r');
     try { fsyncSync(parent); } finally { closeSync(parent); }
@@ -151,7 +164,12 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
   cleanup();
   const pendingIds = new Set(all(db, 'SELECT id FROM work_sync_uploads WHERE committed=0').map(row => row.id));
   for (const entry of readdirSync(directory)) if (!pendingIds.has(entry)) removeFiles(entry);
-  app.addHook('onClose', async () => { await Promise.all(removals); });
+  app.addHook('onClose', async () => {
+    await Promise.all(removals);
+    if (ephemeralDirectory) {
+      await rm(directory, { recursive: true, force: true }).catch(() => {});
+    }
+  });
 
   const through = (node: string, journal: string): number => one(db,
     'SELECT through_seq FROM agent_work_journals WHERE node_id=? AND journal_id=?', node, journal)?.through_seq ?? 0;

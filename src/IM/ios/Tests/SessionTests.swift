@@ -159,7 +159,7 @@ final class SessionTests: XCTestCase {
             ("POST", "/im/v1/company/join", .binary(json, contentType: "application/json")),
             ("POST", "/im/v1/uploads", .json(json)),
             ("GET", "/im/v1/nodes", .json(json)),
-            ("GET", "/im/v1/agents/" + String(repeating: "a", count: 101) + "/role", .none),
+            ("GET", "/im/v1/agents/" + String(repeating: "a", count: IMHTTPRoute.maxParamLength + 1) + "/role", .none),
         ]
         for (method, path, payload) in calls {
             do {
@@ -171,6 +171,14 @@ final class SessionTests: XCTestCase {
         }
         let recorded = await transport.recorded()
         XCTAssertTrue(recorded.isEmpty)
+
+        let acceptedLongPath = "/im/v1/agents/" + String(repeating: "a", count: 150) + "/role"
+        _ = try await session.request(path: acceptedLongPath, method: "GET", body: .none)
+        let acceptedBoundaryPath = "/im/v1/agents/" + String(repeating: "a", count: IMHTTPRoute.maxParamLength) + "/role"
+        _ = try await session.request(path: acceptedBoundaryPath, method: "GET", body: .none)
+        let dispatchedPaths = await transport.recorded().compactMap { $0.url?.path }
+        XCTAssertTrue(dispatchedPaths.contains(acceptedLongPath))
+        XCTAssertTrue(dispatchedPaths.contains(acceptedBoundaryPath))
     }
 
     func testEncodedParameterAndFileBytesSurviveTheProductionRequestBuilder() async throws {

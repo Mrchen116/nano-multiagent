@@ -52,6 +52,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Link } from "react-router-dom";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -122,6 +123,7 @@ import {
   editComposerDraft,
   useComposerDraft,
   persistDesktopComposerDrafts,
+  subscribeComposerStore,
   EMPTY_COMPOSER_SNAPSHOT,
   threadDraftKey,
   writeComposerSnapshot,
@@ -379,10 +381,30 @@ export function MessagePane({
   const canStartThread = (message: Message) => !conversation.external_source && conversation.can_write !== false && canReplyMessage(message) &&
     (message.sender.type !== "agent" || message.delivery_status === "completed");
   const rows = useMemo(() => readingTimeline(renderedTimeline, saved?.messages, null), [renderedTimeline, saved]);
-  const timeDividers = timelineTimeDividers(rows, i18n.language);
-  const topics = new Map(saved?.topics.map(topic => [topic.root_id, topic]));
-  const missingRoots = saved?.topics.filter(topic => !rows.some(row => row.type !== "agent_config_changed" && row.message.id === topic.root_id));
-  const anchoredMessageIds = new Set(messages.map((message) => message.id));
+  const timeDividers = useMemo(() => timelineTimeDividers(rows, i18n.language), [rows, i18n.language]);
+  const rowFormattedHM = useMemo(
+    () => rows.map(row => (row.type === "agent_config_changed" ? "" : formatHM(row.message.created_at))),
+    [rows],
+  );
+  const topics = useMemo(() => new Map(saved?.topics.map(topic => [topic.root_id, topic])), [saved?.topics]);
+  const missingRoots = useMemo(() => {
+    if (!saved?.topics.length) return saved?.topics;
+    const presentIds = new Set<string>();
+    for (const row of rows) {
+      if (row.type !== "agent_config_changed") presentIds.add(row.message.id);
+    }
+    return saved.topics.filter(topic => !presentIds.has(topic.root_id));
+  }, [rows, saved?.topics]);
+  const prevAnchoredIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const anchoredMessageIds = useMemo(() => {
+    const prev = prevAnchoredIdsRef.current;
+    if (prev.size === messages.length && messages.every(message => prev.has(message.id))) {
+      return prev;
+    }
+    const next = new Set(messages.map((message) => message.id));
+    prevAnchoredIdsRef.current = next;
+    return next;
+  }, [messages]);
   const {session:desktopHistory} = useDesktopHistory();
   const directory = useMentionDirectory();
   const optimisticOwner = selfUserId ?? "";
@@ -399,13 +421,38 @@ export function MessagePane({
     () => optimisticItems.filter(item => !confirmedMessageKeys.has(item.key)),
     [optimisticItems, confirmedMessageKeys],
   );
-  const submittedMessages = new Map(messages.filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply).map(m => [m.interaction_reply!.source_message_id, m.id]));
-  const replacedIds = buildReplacedInteractiveIds(messages);
+  const submittedMessages = useMemo(
+    () =>
+      new Map(
+        messages
+          .filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply)
+          .map(m => [m.interaction_reply!.source_message_id, m.id]),
+      ),
+    [messages, selfUserId],
+  );
+  const replacedIds = useMemo(() => buildReplacedInteractiveIds(messages), [messages]);
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
-  const { snapshot, readDraft } = useComposerDraft(composerSnapshots, conversation.id);
-  const { draft, draftMentions, draftTaskLinks = [], draftEmojis = [], replyTo, artifactQuote, pending, slashDismissed } = snapshot;
-  const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
+  const readDraft = useCallback(
+    () => composerSnapshots.get(conversation.id) ?? EMPTY_COMPOSER_SNAPSHOT,
+    [composerSnapshots, conversation.id],
+  );
+  const subscribeMainComposer = useCallback(
+    (notify: () => void) =>
+      subscribeComposerStore(composerSnapshots, changed => {
+        if (changed === conversation.id) notify();
+      }),
+    [composerSnapshots, conversation.id],
+  );
+  const composerBlocksCooperationStart = useSyncExternalStore(subscribeMainComposer, () => {
+    const snap = composerSnapshots.get(conversation.id) ?? EMPTY_COMPOSER_SNAPSHOT;
+    const snapUploads = snap.uploads ?? EMPTY_UPLOADS;
+    return (
+      Boolean(snap.draft.trim()) ||
+      snap.pending.length > 0 ||
+      snapUploads.some(item => item.status === "queued" || item.status === "uploading" || item.status === "failed")
+    );
+  });
   const editDraft = useCallback((patch: Partial<ComposerSnapshot>) =>
     editComposerDraft(composerSnapshots, conversation.id, patch), [composerSnapshots, conversation.id]);
   const [openThreadId, setOpenThreadId] = useState<string | null>(initialThreadId ?? null);
@@ -424,9 +471,6 @@ export function MessagePane({
     artifactWorkspace.registerThreadOpener(openThread);
     return () => artifactWorkspace.registerThreadOpener(null);
   }, [artifactWorkspace, openThread]);
-  const failed = uploads.filter(item => item.status === "failed");
-  const uploading = uploads.filter(item => item.status === "queued" || item.status === "uploading").length;
-  const retryClock = useUploadRetryClock(uploads);
   const currentOwnerRef = useRef(selfUserId);
   currentOwnerRef.current = selfUserId;
   const onRecoveredRef = useRef(onRecovered);
@@ -789,14 +833,22 @@ export function MessagePane({
       .catch(() => publishCopyResult(attemptToken, "error", null));
   }, [publishCopyResult]);
 
-  function requestMessageMenu(payload: MessageMenuRequestPayload & {
+  const mainMessagesById = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const msg of messages) map.set(msg.id, msg);
+    return map;
+  }, [messages]);
+  const mainMessagesByIdRef = useRef(mainMessagesById);
+  mainMessagesByIdRef.current = mainMessagesById;
+
+  const requestMessageMenu = useCallback((payload: MessageMenuRequestPayload & {
     message?: Message;
     source?: "timeline" | "thread";
     onReply?: (message: Message, quotedText?: string) => void;
-  }) {
+  }) => {
     if (payload.trigger?.isConnected !== true) return;
     if (payload.bodyElement !== null && !payload.bodyElement.isConnected) return;
-    const resolvedMessage = payload.message ?? messages.find((m) => m.id === payload.messageId);
+    const resolvedMessage = payload.message ?? mainMessagesByIdRef.current.get(payload.messageId);
     if (!resolvedMessage) return;
     surfaceTokenRef.current += 1;
     const next: ActiveMessageAction = {
@@ -812,9 +864,9 @@ export function MessagePane({
     };
     activeMessageActionRef.current = next;
     setActiveMessageAction(next);
-  }
+  }, [conversation.id]);
 
-  function replyToMessage(message: Message, quotedText?: string) {
+  const replyToMessage = useCallback((message: Message, quotedText?: string) => {
     if (composerBusy || conversation.can_write === false) return;
     closeActionSurface("branch");
     const trimmedQuote = quotedText ? normalizeSelectedQuoteText(quotedText) : undefined;
@@ -831,13 +883,7 @@ export function MessagePane({
       },
     });
     requestAnimationFrame(() => composerRef.current?.focus());
-  }
-
-  const mainMessagesById = useMemo(() => {
-    const map = new Map<string, Message>();
-    for (const msg of messages) map.set(msg.id, msg);
-    return map;
-  }, [messages]);
+  }, [closeActionSurface, composerBusy, conversation.can_write, editDraft]);
 
   const kind = classifyConversationKind(conversation);
   const isGroup = conversation.type === "group";
@@ -1068,10 +1114,15 @@ export function MessagePane({
     return () => registerComposerBridge(null);
   }, [registerComposerBridge, conversation.id, canWriteConversation]);
 
-  function removeUpload(item: ComposerUpload) {
+  const removeUpload = useCallback((item: ComposerUpload) => {
     if (conversation.can_write === false || conversation.dissolved_at) return;
-    editDraft({ uploads: uploads.filter(file => file.id !== item.id), pending: pending.filter(file => file.url !== item.attachment?.url) });
-  }
+    const current = readDraftRef.current();
+    const currentUploads = current.uploads ?? EMPTY_UPLOADS;
+    editDraft({
+      uploads: currentUploads.filter(file => file.id !== item.id),
+      pending: current.pending.filter(file => file.url !== item.attachment?.url),
+    });
+  }, [conversation.can_write, conversation.dissolved_at, editDraft]);
 
   function retryUpload(item: ComposerUpload) {
     void uploadFiles([item]);
@@ -1623,41 +1674,112 @@ export function MessagePane({
       ? [[contact.agent_id, contact.signature.trim()] as const] : []
   )), [contacts]);
 
+  const handleQuickMentionTimelineSender = useCallback(
+    (message: Message) => {
+      const target = quickMentionTargetFor(message, "timeline");
+      if (target) insertMention(target);
+    },
+    [quickMentionTargetFor, insertMention],
+  );
+
+  const historyProcessLoadRef = useRef(historyProcess?.load);
+  historyProcessLoadRef.current = historyProcess?.load;
+  const hasHistoryProcess = Boolean(historyProcess);
+  const stableHistoryProcess = useMemo(
+    () =>
+      hasHistoryProcess && historyProcess
+        ? {
+            accountId: historyProcess.accountId,
+            revision: historyProcess.revision,
+            load: (id: string, signal: AbortSignal) => historyProcessLoadRef.current!(id, signal),
+          }
+        : undefined,
+    [hasHistoryProcess, historyProcess?.accountId, historyProcess?.revision],
+  );
+  const onForkRef = useRef(onFork);
+  onForkRef.current = onFork;
+  const handleForkMessage = useCallback((messageId: string) => {
+    onForkRef.current?.(messageId);
+  }, []);
+  const onComposeMessageRef = useRef(onComposeMessage);
+  onComposeMessageRef.current = onComposeMessage;
+  const handleComposeFromBubble = useCallback(
+    (target: string, text: string) =>
+      onComposeMessageRef.current ? onComposeMessageRef.current(target, text) : Promise.resolve(),
+    [],
+  );
+  const onCredentialConvergedRef = useRef(onCredentialConverged);
+  onCredentialConvergedRef.current = onCredentialConverged;
+  const handleCredentialConverged = useCallback(
+    (messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest) => {
+      onCredentialConvergedRef.current?.(messageId, updated);
+    },
+    [],
+  );
+  const onRetryProcessingRef = useRef(onRetryProcessing);
+  onRetryProcessingRef.current = onRetryProcessing;
+  const handleRetryProcessing = useCallback(
+    (noticeMessageId: string) =>
+      onRetryProcessingRef.current ? onRetryProcessingRef.current(noticeMessageId) : Promise.resolve(),
+    [],
+  );
+  const handleInteractionSend = useCallback(
+    (input: InteractionReplyInput, key: string) => Promise.resolve(onSendRef.current("", [], input, key)),
+    [],
+  );
+
+  const renderAvatarForSurface = useCallback(
+    (message: Message, surface: "timeline" | "thread", expanded: boolean) => {
+      const { sender } = message;
+      const name = sender.display_name ?? sender.id;
+      // The same root message can be visible in both panes at once.
+      const anchorKey = `${surface}:${message.id}`;
+      const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
+        <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
+      </span>;
+
+      if (sender.type === "system" || isExternalUnmappedActor(sender)) {
+        return avatar;
+      }
+
+      const actorWithUserId: Actor = sender.user_id ? sender : { ...sender, user_id: message.sender_user_id };
+      const mobileQuickTarget = isMobile ? quickMentionTargetFor(message, surface) : null;
+
+      return (
+        <AvatarTriggerButton
+          ariaLabel={t("chat.identityCard.trigger", { name })}
+          ariaExpanded={expanded}
+          dataAnchor={anchorKey}
+          onClick={element =>
+            openIdentityCard(actorWithUserId, element, {
+              inDirectWithPeer: isDirectPeerActor(actorWithUserId, message.sender_user_id),
+              workRecordDeleted: Boolean(message.work_record_deleted),
+            })
+          }
+          onLongPress={
+            mobileQuickTarget
+              ? () => insertMention(mobileQuickTarget, surface === "thread" ? openThreadId ?? undefined : undefined)
+              : undefined
+          }
+        >
+          {avatar}
+        </AvatarTriggerButton>
+      );
+    },
+    [t, isMobile, quickMentionTargetFor, openIdentityCard, isDirectPeerActor, insertMention, openThreadId],
+  );
+
+  const renderTimelineAvatar = useCallback(
+    (message: Message, expanded: boolean) => renderAvatarForSurface(message, "timeline", expanded),
+    [renderAvatarForSurface],
+  );
+
   function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
-    const { sender } = message;
-    const name = sender.display_name ?? sender.id;
-    // The same root message can be visible in both panes at once.
     const anchorKey = `${surface}:${message.id}`;
-    const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
-      <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
-    </span>;
-
-    if (sender.type === "system" || isExternalUnmappedActor(sender)) {
-      return avatar;
-    }
-
-    const actorWithUserId: Actor = sender.user_id ? sender : { ...sender, user_id: message.sender_user_id };
-    const mobileQuickTarget = isMobile ? quickMentionTargetFor(message, surface) : null;
-
-    return (
-      <AvatarTriggerButton
-        ariaLabel={t("chat.identityCard.trigger", { name })}
-        ariaExpanded={identityAnchor?.element.dataset.identityAnchor === anchorKey}
-        dataAnchor={anchorKey}
-        onClick={element =>
-          openIdentityCard(actorWithUserId, element, {
-            inDirectWithPeer: isDirectPeerActor(actorWithUserId, message.sender_user_id),
-            workRecordDeleted: Boolean(message.work_record_deleted),
-          })
-        }
-        onLongPress={
-          mobileQuickTarget
-            ? () => insertMention(mobileQuickTarget, surface === "thread" ? openThreadId ?? undefined : undefined)
-            : undefined
-        }
-      >
-        {avatar}
-      </AvatarTriggerButton>
+    return renderAvatarForSurface(
+      message,
+      surface,
+      identityAnchor?.element.dataset.identityAnchor === anchorKey,
     );
   }
 
@@ -1979,7 +2101,7 @@ export function MessagePane({
           )}
           {!rows.length && initialHistoryStatus}
           {rows.length === 0 && tailOptimistic.length === 0 && !initialHistoryStatus && cooperationAgent && <CooperationGuide key={conversation.id} agent={cooperationAgent}
-            canStart={!composerBusy && !draft.trim() && pending.length === 0 && uploading === 0 && failed.length === 0}
+            canStart={!composerBusy && !composerBlocksCooperationStart}
             onStart={text => { editDraft({ draft: text }); composerRef.current?.focus(); }} />}
           {rows.length === 0 && tailOptimistic.length === 0 ? (initialHistoryStatus !== undefined ? null : (cooperationAgent ? null : (
             <div className="chat-pane-empty">
@@ -2006,8 +2128,8 @@ export function MessagePane({
                 const m = item.message;
                 const renderKey = visualMessageKey(optimisticOwner, m);
                 const previous = rows[index - 1];
-                const repeatedTime = timeDividers.has(m.id) || (previous && previous.type !== "agent_config_changed"
-                  && formatHM(previous.message.created_at) === formatHM(m.created_at));
+                const repeatedTime = timeDividers.has(m.id) || Boolean(previous && previous.type !== "agent_config_changed"
+                  && rowFormattedHM[index - 1] === rowFormattedHM[index]);
                 const prevGroupable: GroupableMessage | null =
                   previous && previous.type !== "agent_config_changed"
                     ? previous.type === "text"
@@ -2021,9 +2143,6 @@ export function MessagePane({
                 const grouped = shouldGroupWithPreviousMessage(prevGroupable, currGroupable, timeDividers.has(m.id));
                 const thread = item.type === "message" ? item.message.thread : undefined;
                 const topic = topics.get(m.id);
-                const entry = (thread || topic) && <ThreadEntry rootId={m.id} thread={thread}
-                  preview={topic?.preview} participants={conversation.participants}
-                  expanded={openThreadId === m.id} onOpen={() => openThread(m.id)} />;
 
                 return (
                   <React.Fragment key={renderKey}>
@@ -2037,27 +2156,36 @@ export function MessagePane({
                       <ReadTextMessage message={item.message}
                         conversationId={conversation.id} selfUserId={selfUserId} repeatedTime={repeatedTime} grouped={grouped}
                         selected={openThreadId === m.id} showSender={isGroup || !!conversation.is_observer || !conversation.participants.length}>
-                        {entry}
+                        {(thread || topic) && (
+                          <ThreadEntry
+                            rootId={m.id}
+                            thread={thread}
+                            preview={topic?.preview}
+                            participants={conversation.participants}
+                            expanded={openThreadId === m.id}
+                            onOpen={() => openThread(m.id)}
+                          />
+                        )}
                       </ReadTextMessage>
                     ) : (
                       <MessageBubble
-                        threadEntry={entry}
+                        hasTopic={Boolean(topic)}
+                        topicPreview={topic?.preview}
+                        onOpenThreadEntry={openThread}
                         availableMessageIds={anchoredMessageIds}
                         key={renderKey}
                         message={item.message}
                         repeatedTime={repeatedTime}
                         grouped={grouped}
                         threadSelected={openThreadId === item.message.id}
-                        historyProcess={historyProcess}
+                        historyProcess={stableHistoryProcess}
                         selfUserId={selfUserId}
                         workHref={workHrefFor(item.message)}
-                        avatar={renderMessageAvatar(item.message, "timeline")}
+                        renderTimelineAvatar={renderTimelineAvatar}
+                        avatarIdentityExpanded={identityAnchor?.element.dataset.identityAnchor === `timeline:${item.message.id}`}
                         onActorClick={handleActorClick}
                         onMentionClick={handleMentionChipClick}
-                        onQuickMentionSender={!isMobile ? (() => {
-                          const target = quickMentionTargetFor(item.message, "timeline");
-                          return target ? () => insertMention(target) : undefined;
-                        })() : undefined}
+                        onQuickMentionMessage={!isMobile && Boolean(quickMentionTargetFor(item.message, "timeline")) ? handleQuickMentionTimelineSender : undefined}
                         conversationId={conversation.id}
                         readOnly={conversation.can_write === false}
                         participants={conversation.participants}
@@ -2067,7 +2195,7 @@ export function MessagePane({
                         agentOnline={agentOnline}
                         onReply={composerBusy ? undefined : replyToMessage}
                         onOpenThread={canStartThread(item.message) || Boolean(item.message.thread) ? openThread : undefined}
-                        onFork={onFork}
+                        onFork={onFork ? handleForkMessage : undefined}
                         forkPending={forkPending}
                         onCopyRequest={requestCopy}
                         onCopyLink={requestCopyLink}
@@ -2075,10 +2203,10 @@ export function MessagePane({
                         onMenuRequest={requestMessageMenu}
                         interactiveReadOnly={conversation.can_write === false || Boolean(item.message.interactive?.read_only || item.message.interactive?.superseded_by || replacedIds.has(item.message.id))}
                         interactiveSubmissionId={submittedMessages.get(item.message.id)}
-                        onComposeMessage={onComposeMessage}
-                        onCredentialConverged={onCredentialConverged}
-                        onRetryProcessing={onRetryProcessing}
-                        onInteractionSend={(input, key) => Promise.resolve(onSend("", [], input, key))}
+                        onComposeMessage={onComposeMessage ? handleComposeFromBubble : undefined}
+                        onCredentialConverged={onCredentialConverged ? handleCredentialConverged : undefined}
+                        onRetryProcessing={onRetryProcessing ? handleRetryProcessing : undefined}
+                        onInteractionSend={handleInteractionSend}
                       />
                     )}
                   </React.Fragment>
@@ -2181,9 +2309,11 @@ export function MessagePane({
         onCopy={requestCopyPlainText}
       />
       {conversation.can_write !== false && (
-        <ChatComposer
-          draftScopeKey={conversation.id}
-          userId={selfUserId}
+        <MessagePaneComposerHost
+          composerSnapshots={composerSnapshots}
+          conversationId={conversation.id}
+          conversationParticipants={conversation.participants}
+          selfUserId={selfUserId}
           isGroup={isGroup}
           isMobile={isMobile}
           visible={!(isMobile && openThreadId)}
@@ -2191,26 +2321,14 @@ export function MessagePane({
           placeholder={placeholder}
           title={isMobile ? undefined : t(isGroup ? "chat.messagePane.helpDesktopGroup" : "chat.messagePane.helpDesktop")}
           cancelReplyLabel={zh ? "取消回复" : "Cancel reply"}
-          sendAriaLabel="Send"
-          replyTestId="composer-reply"
+          zh={zh}
+          directory={directory}
           inputRef={composerRef}
-          draft={draft}
-          draftMentions={draftMentions}
-          draftTaskLinks={draftTaskLinks}
-          draftEmojis={draftEmojis}
-          replyTo={replyTo}
-          artifactQuote={artifactQuote}
-          pending={pending}
-          uploads={uploads}
-          retryClock={retryClock}
-          slashDismissed={slashDismissed}
           mentionCandidates={mentionCandidates}
           slashSkills={slashSkills}
           slashCommands={slashCommands}
-          renderReplyPreview={reply => replyPreview(reply, conversation.participants, zh, directory)}
           onDraftPatch={editDraft}
           onAddFiles={handleAdd}
-          onRemovePending={url => editDraft({ pending: pending.filter(value => value.url !== url) })}
           onRemoveUpload={removeUpload}
           onRetryUpload={retryUpload}
           onSubmit={onlyText => void commit(onlyText)}
@@ -2640,15 +2758,130 @@ function MessageReceipt({ receipts: cached, load }: {
   );
 }
 
-function MessageBubble({
-  message, threadEntry, threadSelected, repeatedTime, grouped,
+function MessagePaneComposerHost({
+  composerSnapshots,
+  conversationId,
+  conversationParticipants,
+  selfUserId,
+  isGroup,
+  isMobile,
+  visible,
+  disabled,
+  placeholder,
+  title,
+  cancelReplyLabel,
+  zh,
+  directory,
+  inputRef,
+  mentionCandidates,
+  slashSkills,
+  slashCommands,
+  onDraftPatch,
+  onAddFiles,
+  onRemoveUpload,
+  onRetryUpload,
+  onSubmit,
+  onSendSticker,
+  onPickerOpenChange,
+}: {
+  composerSnapshots: Map<string, ComposerSnapshot>;
+  conversationId: string;
+  conversationParticipants: Conversation["participants"];
+  selfUserId: string | null;
+  isGroup: boolean;
+  isMobile: boolean;
+  visible: boolean;
+  disabled: boolean;
+  placeholder: string;
+  title?: string;
+  cancelReplyLabel: string;
+  zh: boolean;
+  directory: ReadonlyMap<string, string>;
+  inputRef: React.RefObject<HTMLTextAreaElement | null>;
+  mentionCandidates: MentionCandidate[];
+  slashSkills: SlashSkillCandidate[];
+  slashCommands: SlashCommandCandidate[];
+  onDraftPatch: (patch: Partial<ComposerSnapshot>) => void;
+  onAddFiles: (files: File[]) => void;
+  onRemoveUpload: (item: ComposerUpload) => void;
+  onRetryUpload: (item: ComposerUpload) => void;
+  onSubmit: (onlyText?: boolean) => void;
+  onSendSticker: (sticker: MessageSticker) => void;
+  onPickerOpenChange: (open: boolean) => void;
+}) {
+  const { snapshot } = useComposerDraft(composerSnapshots, conversationId);
+  const {
+    draft,
+    draftMentions,
+    draftTaskLinks = [],
+    draftEmojis = [],
+    replyTo,
+    artifactQuote,
+    pending,
+    slashDismissed,
+  } = snapshot;
+  const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
+  const retryClock = useUploadRetryClock(uploads);
+
+  return (
+    <ChatComposer
+      draftScopeKey={conversationId}
+      userId={selfUserId}
+      isGroup={isGroup}
+      isMobile={isMobile}
+      visible={visible}
+      disabled={disabled}
+      placeholder={placeholder}
+      title={title}
+      cancelReplyLabel={cancelReplyLabel}
+      sendAriaLabel="Send"
+      replyTestId="composer-reply"
+      inputRef={inputRef}
+      draft={draft}
+      draftMentions={draftMentions}
+      draftTaskLinks={draftTaskLinks}
+      draftEmojis={draftEmojis}
+      replyTo={replyTo}
+      artifactQuote={artifactQuote}
+      pending={pending}
+      uploads={uploads}
+      retryClock={retryClock}
+      slashDismissed={slashDismissed}
+      mentionCandidates={mentionCandidates}
+      slashSkills={slashSkills}
+      slashCommands={slashCommands}
+      renderReplyPreview={reply => replyPreview(reply, conversationParticipants, zh, directory)}
+      onDraftPatch={onDraftPatch}
+      onAddFiles={onAddFiles}
+      onRemovePending={url => onDraftPatch({ pending: pending.filter(value => value.url !== url) })}
+      onRemoveUpload={onRemoveUpload}
+      onRetryUpload={onRetryUpload}
+      onSubmit={onSubmit}
+      onSendSticker={onSendSticker}
+      onPickerOpenChange={onPickerOpenChange}
+    />
+  );
+}
+
+const MessageBubble = React.memo(function MessageBubble({
+  message,
+  threadEntry,
+  hasTopic = false,
+  topicPreview,
+  onOpenThreadEntry,
+  threadSelected,
+  repeatedTime,
+  grouped,
   historyProcess,
   selfUserId,
   workHref,
   avatar,
+  renderTimelineAvatar,
+  avatarIdentityExpanded = false,
   onActorClick,
   onMentionClick,
   onQuickMentionSender,
+  onQuickMentionMessage,
   availableMessageIds,
   conversationId,
   participants,
@@ -2663,10 +2896,20 @@ function MessageBubble({
   onCopyLink,
   onForward,
   onMenuRequest,
-  interactiveReadOnly, interactiveSubmissionId, onInteractionSend, onComposeMessage, onCredentialConverged, onRetryProcessing, isGroup = false, showSender = true,
+  interactiveReadOnly,
+  interactiveSubmissionId,
+  onInteractionSend,
+  onComposeMessage,
+  onCredentialConverged,
+  onRetryProcessing,
+  isGroup = false,
+  showSender = true,
 }: {
   message: Message;
   threadEntry?: React.ReactNode;
+  hasTopic?: boolean;
+  topicPreview?: string;
+  onOpenThreadEntry?(rootId: string): void;
   threadSelected?: boolean;
   repeatedTime?: boolean;
   grouped?: boolean;
@@ -2681,10 +2924,13 @@ function MessageBubble({
   onInteractionSend(input: InteractionReplyInput, key: string): Promise<unknown>;
   selfUserId?: string | null;
   workHref?: string;
-  avatar: React.ReactNode;
+  avatar?: React.ReactNode;
+  renderTimelineAvatar?(message: Message, expanded: boolean): React.ReactNode;
+  avatarIdentityExpanded?: boolean;
   onActorClick?(actor: Actor, element: HTMLElement): void;
   onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
   onQuickMentionSender?(): void;
+  onQuickMentionMessage?(message: Message): void;
   availableMessageIds?: ReadonlySet<string>;
   conversationId: string;
   participants?: Actor[];
@@ -2769,20 +3015,36 @@ function MessageBubble({
     );
   }
 
+  const resolvedAvatar = avatar ?? renderTimelineAvatar?.(message, avatarIdentityExpanded);
+  const resolvedQuickMention =
+    onQuickMentionSender ?? (onQuickMentionMessage ? () => onQuickMentionMessage(message) : undefined);
+  const resolvedThreadEntry =
+    threadEntry ??
+    ((message.thread || hasTopic) ? (
+      <ThreadEntry
+        rootId={message.id}
+        thread={message.thread}
+        preview={topicPreview}
+        participants={participants}
+        expanded={Boolean(threadSelected)}
+        onOpen={() => onOpenThreadEntry?.(message.id)}
+      />
+    ) : undefined);
+
   return (
-    <MessageFrame message={message} self={isUser} avatar={avatar} selected={threadSelected} repeatedTime={repeatedTime} grouped={grouped}
+    <MessageFrame message={message} self={isUser} avatar={resolvedAvatar} selected={threadSelected} repeatedTime={repeatedTime} grouped={grouped}
       receipt={isUser && !!message.receipts?.length && <MessageReceipt receipts={message.receipts}
         load={historyProcess && (signal => historyProcess.load(message.id, signal))} />}
       status={<MessageDeliveryStatus message={message} isUser={isUser} isAgent={isAgent} />}
       sender={(!isUser || message.pa_agent_id) && (showSender || message.pa_agent_id || message.delegation) && (
           <div className="chat-bubble-meta" aria-label={message.pa_agent_id ? t('pa.senderLabel', {name:message.sender.display_name ?? message.sender.id}) : undefined}>
-            {!isUser && onQuickMentionSender ? (
+            {!isUser && resolvedQuickMention ? (
               <button
                 type="button"
                 className="chat-bubble-sender chat-sender-mention-btn"
                 aria-label={t("chat.identityCard.mentionSender", { name: message.sender.display_name ?? message.sender.id })}
                 title={t("chat.identityCard.mentionSender", { name: message.sender.display_name ?? message.sender.id })}
-                onClick={onQuickMentionSender}
+                onClick={resolvedQuickMention}
               >
                 {message.sender.display_name ?? message.sender.id}
               </button>
@@ -2844,12 +3106,12 @@ function MessageBubble({
               />
             </div>
           )}
-          {threadEntry}
+          {resolvedThreadEntry}
         </div>
         <MessageUpdateWaitNotice message={message} alignRight={isUser} />
     </MessageFrame>
   );
-}
+});
 
 function ThreadEntry({rootId, thread, preview, participants, expanded, onOpen}: {
   rootId: string; thread?: Message["thread"]; preview?: string; participants?: Conversation["participants"]; expanded: boolean; onOpen(): void;

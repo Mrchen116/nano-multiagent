@@ -5,9 +5,9 @@ import {runtimeVerification} from '@nano/product-contracts/node-rpc';
 import { personalHttp } from '@nano/product-contracts/im-personal-http';
 import { jsonRouteOptions } from './json-response.js';
 import { externalAvatarId, isSoloPersonalOnly } from "./identity.js";
-import { CHAT_BACKGROUND_DELAY_MS, formatStickerForAgent, isPersonalCollaborationScope, isMainAgentRuntime } from '@nano/product-contracts';
+import { CHAT_BACKGROUND_DELAY_MS, formatStickerForAgent, isPersonalCollaborationScope, isMainAgentRuntime, type ChatMessage } from '@nano/product-contracts';
 import { externalChannelOwnerId, matchesExternalChannel } from './channels.js';
-import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts } from './collaboration.js';
+import { chatAllowed, isOwnerInternalConversation, isPureOwnerPrivateConversation, ownerDirect, storedProviderFacts, type ProviderFacts } from './collaboration.js';
 import { conversationName } from './conversation-name.js';
 import {parseAvatarVariant} from './configuration-input.js';
 import {configurationOperations} from './configuration-assembly.js';
@@ -20,6 +20,7 @@ import { requireSettingsNodeOnline, settingsConnection } from './agent-settings.
 import { readNodeCapabilitiesRaw, requireMainRuntime } from './agent-creation.js';
 import { changeCapability, definitionsForRole, sanitizeStaticToolAllowlist } from '@nano/product-contracts/capabilities';
 import { createHash, randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
 import type { FastifyInstance } from 'fastify';
 import { all, one, now, chatId, fail, body, params, transaction, type Row, type ImContext } from './context.js';
 import { conversationAccess } from './conversation-access.js';
@@ -35,9 +36,122 @@ const contactReadable = `(c.type='group' OR NOT EXISTS (
   SELECT 1 FROM pa_contact_blocks block WHERE block.binding_id=? AND block.actor_id=CASE
     WHEN COALESCE(m.sender_source_id,'')!='' THEN 'external:'||m.conversation_id||':'||m.sender_source_id ELSE m.sender_user_id END))`;
 
+const MENTION_TARGET_RE = /<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g;
+
+interface AuthInputTracker {
+  revision: number;
+}
+
+const authInputTrackers = new WeakMap<DatabaseSync, AuthInputTracker>();
+
+function getAuthInputTracker(db: DatabaseSync): AuthInputTracker {
+  let tracker = authInputTrackers.get(db);
+  if (tracker) return tracker;
+  tracker = { revision: 1 };
+  db.function('__pa_bump_auth_input_rev', () => {
+    tracker!.revision++;
+    return 0;
+  });
+  db.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_messages_ins
+    AFTER INSERT ON main.messages WHEN NEW.sender_type = 'user'
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_messages_upd
+    AFTER UPDATE OF conversation_id, sender_user_id, sender_type, content, attachments_json, sticker_json,
+      sender_display_name, sender_source_id, interaction_reply_json, reply_to_json, attachment_annotation_json,
+      thread_root_id, system_notice_json ON main.messages
+    WHEN OLD.sender_type = 'user' OR NEW.sender_type = 'user'
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_messages_del
+    AFTER DELETE ON main.messages
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_conversations_ins
+    AFTER INSERT ON main.conversations
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_conversations_upd
+    AFTER UPDATE OF visibility, dissolved_at, type, owner_id, space_id, config_agent_id, external_source, external_chat_id ON main.conversations
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_conversations_del
+    AFTER DELETE ON main.conversations
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_cp_ins
+    AFTER INSERT ON main.conversation_participants
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_cp_upd
+    AFTER UPDATE OF conversation_id, user_id ON main.conversation_participants
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_cp_del
+    AFTER DELETE ON main.conversation_participants
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_tf_ins
+    AFTER INSERT ON main.thread_follows
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_tf_upd
+    AFTER UPDATE OF conversation_id, root_message_id, user_id, following ON main.thread_follows
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_tf_del
+    AFTER DELETE ON main.thread_follows
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_users_ins
+    AFTER INSERT ON main.users
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_users_upd
+    AFTER UPDATE OF username, display_name, owner_id, membership_status, is_company_admin, personal_space_enabled ON main.users
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+
+    CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_users_del
+    AFTER DELETE ON main.users
+    BEGIN SELECT __pa_bump_auth_input_rev(); END;
+  `);
+  for (const table of [
+    'pa_delegated_messages',
+    'message_interactive',
+    'provider_message_facts',
+    'conversation_participation_history',
+    'conversation_historical_readers',
+    'pa_policies',
+    'pa_contact_blocks',
+    'personal_agent_bindings',
+    'pa_binding_scopes',
+    'agent_profiles',
+    'agent_channels',
+    'company_initialization',
+    'agent_deletions',
+  ]) {
+    db.exec(`
+      CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_${table}_ins AFTER INSERT ON main.${table} BEGIN SELECT __pa_bump_auth_input_rev(); END;
+      CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_${table}_upd AFTER UPDATE ON main.${table} BEGIN SELECT __pa_bump_auth_input_rev(); END;
+      CREATE TEMP TRIGGER IF NOT EXISTS __pa_auth_rev_${table}_del AFTER DELETE ON main.${table} BEGIN SELECT __pa_bump_auth_input_rev(); END;
+    `);
+  }
+  authInputTrackers.set(db, tracker);
+  return tracker;
+}
+
+interface GuardCacheEntry {
+  bindingSignature: string;
+  policyRevision: number;
+  authInputRevision: number;
+  guard: string;
+}
+
 /** Personal authority and source access are resolved from the authenticated node. */
 export class PersonalAgents {
   readonly actions: PersonalActions;
+  private readonly guardCache = new Map<string, GuardCacheEntry>();
   constructor(readonly ctx: ImContext) { this.actions = new PersonalActions(this); }
   get db() { return this.ctx.db; }
   binding(owner: string) {
@@ -256,11 +370,22 @@ export class PersonalAgents {
     return [...new Set([...this.ctx.messaging.messageMentionedAgents(message),...(reply?.agent_id?[reply.agent_id]:[]),...(quoted?.sender.type==='agent'?[quoted.sender.id]:[]),...annotationAgentIds])];
   }
   private representedBy(id:string):string|undefined {return one(this.db,'SELECT agent_id FROM pa_delegated_messages WHERE message_id=? AND representation_operation_id IS NOT NULL',id)?.agent_id;}
-  directOwnerMessage(b:Row,message:Row):boolean {
-    if(message.sender_type!=='user')return false;
-    const facts=this.sourceFacts(b,message);
-    return !this.representedBy(message.id) && facts.is_owner && facts.delivery==='participant' && (facts.conversation_type==='direct' && this.ownerConversation(b,message.conversation_id)
-      || facts.conversation_type==='group' && facts.addressed_to_agent);
+  directOwnerMessage(
+    b: Row,
+    message: Row,
+    precomputedFacts?: ReturnType<PersonalAgents['sourceFacts']>,
+    isRepresented?: boolean,
+  ): boolean {
+    if (message.sender_type !== 'user') return false;
+    const represented = isRepresented ?? Boolean(this.representedBy(message.id));
+    if (represented) return false;
+    const facts = precomputedFacts ?? this.sourceFacts(b, message);
+    return (
+      facts.is_owner
+      && facts.delivery === 'participant'
+      && ((facts.conversation_type === 'direct' && this.ownerConversation(b, message.conversation_id))
+        || (facts.conversation_type === 'group' && facts.addressed_to_agent))
+    );
   }
   private systemEvidence(message: Row, notice: unknown): Row {
     const system = notice as Row | undefined;
@@ -285,16 +410,29 @@ export class PersonalAgents {
    * Returns:
    *   Original text, sender and conversation context without intent classification.
    */
-  messageEvidence(b:Row,message:Row):Row {
-    const original=this.ctx.messaging.message(message.id),facts=this.sourceFacts(b,message);
-    if(facts.trusted_system_notice)return {...this.systemEvidence(message,original.system_notice),conversation_id:message.conversation_id,...facts};
-    return {id:message.id,conversation_id:message.conversation_id,...facts,
-      sender:this.inputActor(message, original.sender.display_name, facts.is_owner),
-      ...(original.pa_agent_id?{pa_agent_id:original.pa_agent_id}:{}),
-      content:message.content || (original.sticker ? formatStickerForAgent(original.sticker) : ''),created_at:message.created_at,attachments:original.attachments,
-      ...(original.reply_to?{reply_to:original.reply_to}:{}),
-      ...(original.interaction_reply?{interaction_reply:original.interaction_reply}:{}),
-      ...(original.interactive?{interactive:original.interactive}:{})};
+  messageEvidence(
+    b: Row,
+    message: Row,
+    precomputedFacts?: ReturnType<PersonalAgents['sourceFacts']>,
+    preloadedOriginal?: ChatMessage,
+  ): Row {
+    const original = preloadedOriginal ?? this.ctx.messaging.message(message.id);
+    const facts = precomputedFacts ?? this.sourceFacts(b, message);
+    if (facts.trusted_system_notice)
+      return { ...this.systemEvidence(message, original.system_notice), conversation_id: message.conversation_id, ...facts };
+    return {
+      id: message.id,
+      conversation_id: message.conversation_id,
+      ...facts,
+      sender: this.inputActor(message, original.sender.display_name, facts.is_owner),
+      ...(original.pa_agent_id ? { pa_agent_id: original.pa_agent_id } : {}),
+      content: message.content || (original.sticker ? formatStickerForAgent(original.sticker) : ''),
+      created_at: message.created_at,
+      attachments: original.attachments,
+      ...(original.reply_to ? { reply_to: original.reply_to } : {}),
+      ...(original.interaction_reply ? { interaction_reply: original.interaction_reply } : {}),
+      ...(original.interactive ? { interactive: original.interactive } : {}),
+    };
   }
   /** Project per-message facts without repeating shared conversation boilerplate in batch reviews. */
   compactMessageEvidence(b: Row, message: Row, needsDecision?: boolean): Row {
@@ -498,8 +636,14 @@ export class PersonalAgents {
   }
   ownerMessage(b:Row,id:string) {
     const m=one(this.db,'SELECT * FROM messages WHERE id=?',id);
-    if(!m || !this.directOwnerMessage(b,m) || !this.messageAllowed(b,m)) fail(403,'direct_owner_evidence_required');
-    return this.messageEvidence(b,m);
+    if (!m || m.sender_type !== 'user') fail(403, 'direct_owner_evidence_required');
+    const represented = Boolean(this.representedBy(m.id));
+    if (represented) fail(403, 'direct_owner_evidence_required');
+    const facts = this.sourceFacts(b, m);
+    if (!this.directOwnerMessage(b, m, facts, false) || !this.messageAllowed(b, m)) {
+      fail(403, 'direct_owner_evidence_required');
+    }
+    return this.messageEvidence(b, m, facts);
   }
   /** Detect changes to original owner constraints without exporting their history.
    *
@@ -509,12 +653,274 @@ export class PersonalAgents {
    *   Fingerprint of currently accessible direct owner messages, not authorization.
    */
   authorizationGuard(b:Row):string {
-    const hash=createHash('sha256');
-    for(const row of this.db.prepare("SELECT * FROM messages WHERE sender_user_id=? AND sender_type='user' ORDER BY rowid").iterate(b.owner_user_id)) {
-      const message=row as Row;
-      if(this.directOwnerMessage(b,message)&&this.messageAllowed(b,message))hash.update(JSON.stringify(this.messageEvidence(b,message))+'\n');
+    const tracker = getAuthInputTracker(this.db);
+    const policyRow = one(this.db, 'SELECT revision, excluded_json FROM pa_policies WHERE binding_id=?', b.binding_id)!;
+    const policyRevision = Number(policyRow.revision);
+    const bindingSignature = `${b.binding_id}|${b.owner_id}|${b.owner_user_id}|${b.agent_id}|${b.node_id}|${b.node_epoch}|${b.conversation_id}`;
+    const cached = this.guardCache.get(String(b.binding_id));
+    if (
+      cached
+      && cached.bindingSignature === bindingSignature
+      && cached.policyRevision === policyRevision
+      && cached.authInputRevision === tracker.revision
+    ) {
+      return cached.guard;
     }
-    return hash.digest('hex');
+
+    const excludedIds = new Set<string>(JSON.parse(String(policyRow.excluded_json)));
+    const ownerMessages = all(
+      this.db,
+      "SELECT * FROM messages WHERE sender_user_id=? AND sender_type='user' ORDER BY rowid",
+      b.owner_user_id,
+    );
+    const hash = createHash('sha256');
+    if (ownerMessages.length) {
+      const agentUser = this.ctx.messaging.agentUser(b.agent_id);
+      const representedIds = new Set<string>(
+        all(
+          this.db,
+          `SELECT d.message_id FROM pa_delegated_messages d
+           JOIN messages m ON m.id=d.message_id
+           WHERE m.sender_user_id=? AND m.sender_type='user' AND d.representation_operation_id IS NOT NULL`,
+          b.owner_user_id,
+        ).map(row => String(row.message_id)),
+      );
+      const blockedActors = new Set<string>(
+        all(this.db, 'SELECT actor_id FROM pa_contact_blocks WHERE binding_id=?', b.binding_id).map(row =>
+          String(row.actor_id),
+        ),
+      );
+      const providerFactsByMessage = new Map<string, ProviderFacts>(
+        all(
+          this.db,
+          `SELECT f.message_id, f.facts_json FROM provider_message_facts f
+           JOIN messages m ON m.id=f.message_id
+           WHERE m.sender_user_id=? AND m.sender_type='user'`,
+          b.owner_user_id,
+        ).map(row => [String(row.message_id), JSON.parse(String(row.facts_json)) as ProviderFacts]),
+      );
+      const ownerDirectIds = new Set<string>(
+        all(this.db, 'SELECT message_id FROM owner_direct_agent_messages WHERE agent_id=?', b.agent_id).map(row =>
+          String(row.message_id),
+        ),
+      );
+
+      interface EligibleConversationMeta {
+        eligible: true;
+        chat: Row;
+        channel: Row | undefined;
+        providerOwner: string | undefined;
+        isOwnerConv: boolean;
+        ownerInternal: boolean;
+        members?: Row[];
+        followedThreads?: Set<string>;
+      }
+      type ConversationMeta = EligibleConversationMeta | { eligible: false };
+      const convMetaCache = new Map<string, ConversationMeta>();
+      const hostAuthorAgentCache = new Map<string, string | null>();
+
+      const getConversationMeta = (cid: string): ConversationMeta => {
+        const existing = convMetaCache.get(cid);
+        if (existing) return existing;
+        if (excludedIds.has(cid)) {
+          const ineligible: ConversationMeta = { eligible: false };
+          convMetaCache.set(cid, ineligible);
+          return ineligible;
+        }
+        const chat = one(this.db, 'SELECT * FROM conversations WHERE id=?', cid);
+        if (!chat) {
+          const ineligible: ConversationMeta = { eligible: false };
+          convMetaCache.set(cid, ineligible);
+          return ineligible;
+        }
+        const channel = this.externalChannel(b, chat);
+        const participant = chat.external_source
+          ? Boolean(channel && channel.agent_id === b.agent_id && channel.node_id === b.node_id)
+          : Boolean(
+              one(
+                this.db,
+                'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?',
+                cid,
+                agentUser.id,
+              ),
+            );
+        if (!participant) {
+          const ineligible: ConversationMeta = { eligible: false };
+          convMetaCache.set(cid, ineligible);
+          return ineligible;
+        }
+        const providerOwner = channel ? externalChannelOwnerId(channel) : undefined;
+        const isOwnerConv =
+          cid === b.conversation_id
+          || Boolean(
+            chat.config_agent_id === b.agent_id
+              && channel
+              && channel.node_id === b.node_id
+              && providerOwner
+              && chat.type === 'direct'
+              && String(chat.external_chat_id ?? '').endsWith(`:dm:${providerOwner}`),
+          );
+        if (chat.type === 'direct' && !isOwnerConv) {
+          const ineligible: ConversationMeta = { eligible: false };
+          convMetaCache.set(cid, ineligible);
+          return ineligible;
+        }
+        if (!personalSourceAccess(this.db, b, cid, 'read')) {
+          const ineligible: ConversationMeta = { eligible: false };
+          convMetaCache.set(cid, ineligible);
+          return ineligible;
+        }
+        const eligibleMeta: EligibleConversationMeta = {
+          eligible: true,
+          chat,
+          channel,
+          providerOwner,
+          isOwnerConv,
+          ownerInternal: isOwnerInternalConversation(this.db, cid, b.owner_id),
+        };
+        convMetaCache.set(cid, eligibleMeta);
+        return eligibleMeta;
+      };
+
+      const getHostAgentId = (cid: string, hostMessageId: string): string | null => {
+        const key = `${cid}\0${hostMessageId}`;
+        if (hostAuthorAgentCache.has(key)) return hostAuthorAgentCache.get(key)!;
+        const host = one(
+          this.db,
+          'SELECT u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=? AND m.conversation_id=?',
+          hostMessageId,
+          cid,
+        );
+        const agentId = host?.username?.startsWith('agent:') ? String(host.username).slice(6) : null;
+        hostAuthorAgentCache.set(key, agentId);
+        return agentId;
+      };
+
+      const qualifying: Array<{ message: Row; facts: ReturnType<PersonalAgents['sourceFacts']> }> = [];
+      for (const message of ownerMessages) {
+        const messageId = String(message.id);
+        if (representedIds.has(messageId)) continue;
+        const cid = String(message.conversation_id);
+        const meta = getConversationMeta(cid);
+        if (!meta.eligible) continue;
+        if (message.sender_source_id && message.sender_source_id !== meta.providerOwner) continue;
+        if (meta.chat.type !== 'group' && blockedActors.size > 0) {
+          const actorId = message.sender_source_id
+            ? `external:${cid}:${message.sender_source_id}`
+            : String(message.sender_user_id);
+          if (blockedActors.has(actorId)) continue;
+        }
+
+        const provider = providerFactsByMessage.get(messageId);
+        const sourceId = message.sender_source_id;
+        let explicit: string[];
+        if (provider) {
+          explicit = provider.mentioned_bot && meta.channel ? [String(meta.channel.agent_id)] : [];
+        } else if (typeof message.content === 'string' && message.content.includes('<mention')) {
+          const targets = new Set(
+            [...message.content.matchAll(MENTION_TARGET_RE)].map(match => match[1]),
+          );
+          if (targets.size > 0) {
+            const members = (meta.members ??= this.ctx.messaging.members(cid));
+            explicit = members
+              .filter(u => targets.has(u.id) && String(u.username).startsWith('agent:'))
+              .map(u => String(u.username).slice(6));
+          } else {
+            explicit = [];
+          }
+        } else {
+          explicit = [];
+        }
+
+        const threadRoot = message.thread_root_id ?? message.thread_root_message_id;
+        let followedThread = false;
+        if (threadRoot && meta.chat.type === 'group') {
+          const followed = (meta.followedThreads ??= new Set<string>(
+            all(
+              this.db,
+              'SELECT root_message_id FROM thread_follows WHERE conversation_id=? AND user_id=? AND following=1',
+              cid,
+              agentUser.id,
+            ).map(r => String(r.root_message_id)),
+          ));
+          followedThread = followed.has(String(threadRoot));
+        }
+
+        let addressedAgent: boolean;
+        if (followedThread || meta.chat.type === 'direct') {
+          addressedAgent = true;
+        } else if (provider) {
+          addressedAgent = Boolean(provider.mentioned_bot || provider.replied_to_bot);
+        } else if (explicit.includes(String(b.agent_id))) {
+          addressedAgent = true;
+        } else {
+          const interactionReply = message.interaction_reply_json
+            ? JSON.parse(message.interaction_reply_json)
+            : message.interaction_reply;
+          const quoted = message.reply_to_json ? JSON.parse(message.reply_to_json) : message.reply_to;
+          if (
+            interactionReply?.agent_id === b.agent_id
+            || (quoted?.sender?.type === 'agent' && quoted.sender.id === b.agent_id)
+          ) {
+            addressedAgent = true;
+          } else {
+            const rawAnnotation = message.attachment_annotation_json
+              ? JSON.parse(message.attachment_annotation_json)
+              : (message.attachment_annotations ?? message.attachment_annotation);
+            const annotationItems = Array.isArray(rawAnnotation)
+              ? rawAnnotation
+              : rawAnnotation
+                ? [rawAnnotation]
+                : [];
+            addressedAgent = annotationItems.some(
+              ann =>
+                typeof ann?.attachment_message_id === 'string'
+                && ann.attachment_message_id
+                && getHostAgentId(cid, ann.attachment_message_id) === b.agent_id,
+            );
+          }
+        }
+
+        if (meta.chat.type === 'group' && !addressedAgent) continue;
+
+        const facts: ReturnType<PersonalAgents['sourceFacts']> = {
+          is_owner: true,
+          delivery: 'participant',
+          conversation_type: meta.chat.type,
+          channel: !sourceId ? 'web' : (meta.chat.external_source ?? 'web'),
+          owner_direct: ownerDirectIds.has(messageId),
+          owner_internal: meta.ownerInternal,
+          addressed_to_owner: false,
+          addressed_to_agent: addressedAgent,
+          explicit_mentioned_agent_ids: explicit,
+          ...(provider || sourceId
+            ? { provider_source_time: provider?.source_time ?? null, context_only: provider?.context_only === true }
+            : {}),
+        };
+        qualifying.push({ message, facts });
+      }
+
+      if (qualifying.length) {
+        const originals = this.ctx.messaging.records.messagesByIds(
+          qualifying.map(item => String(item.message.id)),
+        );
+        for (let i = 0; i < qualifying.length; i++) {
+          const item = qualifying[i]!;
+          hash.update(JSON.stringify(this.messageEvidence(b, item.message, item.facts, originals[i]!)) + '\n');
+        }
+      }
+    }
+
+    const guard = hash.digest('hex');
+    if (!this.db.isTransaction) {
+      this.guardCache.set(String(b.binding_id), {
+        bindingSignature,
+        policyRevision,
+        authInputRevision: tracker.revision,
+        guard,
+      });
+    }
+    return guard;
   }
   /** Return original owner inputs and accessible conversation context; private drafts are not authorization. */
   authorization(principal: Row, args: Row) {

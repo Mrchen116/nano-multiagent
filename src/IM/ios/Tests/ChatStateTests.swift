@@ -407,19 +407,29 @@ final class ChatStateTests: XCTestCase {
         XCTAssertNil(store.timelines["chat"])
     }
 
-    func testReconnectFillsMoreThanOnePageGapBeforeKeepingOlderCursor() async throws {
-        let latest = try (62...121).map { try message($0) }
-        let bridge = try (2...61).map { try message($0) }
+    func testReconnectReplacesUnanchoredMoreThanOnePageGapInSingleRequestAndPagesOlderOnDemand() async throws {
+        let latest = try (201...260).map { try message($0) }
+        let olderPage = try (141...200).map { try message($0) }
         let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
-        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: try wireFixture(MessagePage(items: latest, next_before_message_id: "m62")), bridge: try wireFixture(MessagePage(items: bridge, next_before_message_id: "m2")))
+        let transport = HistoryTransport(
+            pair: try pair.responseFixture(),
+            latest: try wireFixture(MessagePage(items: latest, next_before_message_id: "m201")),
+            bridge: try wireFixture(MessagePage(items: olderPage, next_before_message_id: "m141"))
+        )
         let store = try await authenticatedStore(transport)
         store.timelines["chat"] = try (1...60).map { try message($0) }
         store.before["chat"] = "m1"
         await store.loadChat("chat")
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), (1...121).map { "m\($0)" })
-        XCTAssertEqual(store.before["chat"], "m1")
-        let cursors = await transport.cursors
-        XCTAssertEqual(cursors, [nil, "m62"])
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), (201...260).map { "m\($0)" })
+        XCTAssertEqual(store.before["chat"], "m201")
+        let initialCursors = await transport.cursors
+        XCTAssertEqual(initialCursors, [nil])
+
+        await store.loadChat("chat", older: true)
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), (141...260).map { "m\($0)" })
+        XCTAssertEqual(store.before["chat"], "m141")
+        let pagedCursors = await transport.cursors
+        XCTAssertEqual(pagedCursors, [nil, "m201"])
         store.resetProjection()
     }
 
@@ -940,6 +950,9 @@ private actor LostSendTransport: HTTPTransport {
 private actor HistoryTransport: HTTPTransport {
     let pair: Data; let latest: Data; let bridge: Data; let list: Data
     var cursors: [String?] = []
+    var listReads = 0
+    var pagedResponses: [String?: Data] = [:]
+    func setPagedResponses(_ values: [String?: Data]) { pagedResponses = values }
     var receiptBatches: [[String]] = []
     var detail: Data?
     var detailStatus = 200
@@ -966,7 +979,10 @@ private actor HistoryTransport: HTTPTransport {
         let url = request.url!
         let body: Data
         if url.path.contains("/auth/") { body = pair }
-        else if url.path == "/im/v1/conversations" { body = list }
+        else if url.path == "/im/v1/conversations" {
+            listReads += 1
+            body = list
+        }
         else if url.path == "/im/v1/message-receipts" {
             let payload = try JSONDecoder().decode([String: [String]].self, from: request.httpBody ?? Data())
             receiptBatches.append(payload["message_ids"] ?? [])
@@ -1006,7 +1022,12 @@ private actor HistoryTransport: HTTPTransport {
                 await withCheckedContinuation { heldPage = $0; started() }
             }
             let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "before_message_id" }?.value
-            cursors.append(cursor); body = cursor == nil ? latest : bridge
+            cursors.append(cursor)
+            if let mapped = pagedResponses[cursor] {
+                body = mapped
+            } else {
+                body = cursor == nil ? latest : bridge
+            }
         }
         return (body, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }
@@ -1035,5 +1056,186 @@ extension ChatStateTests {
             XCTAssertEqual(store.currentWait?.messageID, index == 0 ? "m1" : nil)
             XCTAssertNil(store.timelines["chat"]?.first?.message?.agent_wait)
         }
+    }
+
+    func testUnanchoredGapReplacesSQLiteWindowAndPreservesOlderNeedsNetwork() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("perf1051-gap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let baseURL = URL(string: "https://im.example.test")!
+        let partition = ChatPartition(origin: baseURL, userID: user.id)
+        let location = ChatStorageLocation.directory(tempRoot.appendingPathComponent("db", isDirectory: true))
+        let repository = try ChatRepository.open(partition, location: location, legacyAttemptRoot: tempRoot.appendingPathComponent("legacy"))
+        let chatJSON = Data(#"{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8)
+        let chat = try JSONDecoder().decode(Conversation.self, from: chatJSON)
+        let seedContext = try await repository.writeContext()
+        _ = try await repository.applySnapshot([chat], maxEventID: 1, snapshotSeq: seedContext.snapshotSeq + 1, write: seedContext)
+        let pageContext = try await repository.writeContext()
+        _ = try await repository.applyPage("chat", items: try (1...60).map { try message($0) }, hasEarlierMessages: false, write: pageContext)
+
+        let latest = try (201...260).map { try message($0) }
+        let pair = TokenPair(access_token: "test", refresh_token: "test", user: user)
+        let transport = HistoryTransport(
+            pair: try pair.responseFixture(),
+            latest: try wireFixture(MessagePage(items: latest, next_before_message_id: "m201")),
+            bridge: Data()
+        )
+        let store = try await authenticatedStore(transport)
+        defer {
+            store.stop()
+            Task { try? await repository.close() }
+        }
+        store.storage = .ready(repository)
+        store.conversations = [chat]
+        await store.loadChat("chat")
+
+        let cursors = await transport.cursors
+        XCTAssertEqual(cursors, [nil])
+        XCTAssertEqual(store.timelines["chat"]?.map(\.id), (201...260).map { "m\($0)" })
+        XCTAssertEqual(store.before["chat"], "m201")
+        let cached = try await repository.timeline("chat")
+        let cachedIDs = cached.items.map(\.id)
+        XCTAssertEqual(cachedIDs, (201...260).map { "m\($0)" })
+        XCTAssertTrue(cached.olderNeedsNetwork)
+    }
+
+    func testAnchoredReadingPositionBridgesUpToMaxPageCapWithoutUnboundedWaterfall() async throws {
+        let pair = TokenPair(access_token: "test-access", refresh_token: "test-refresh", user: user)
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","execution_cleanup_revision":2}]}"#.utf8)
+        var pages: [String?: Data] = [:]
+        // 8 pages of 60 messages each (m1..m480); m1 sits 7 bridge pages back, exceeding maxReadingPositionBridgePages (5).
+        for pageIndex in 0..<8 {
+            let upper = 480 - pageIndex * 60
+            let lower = upper - 59
+            let cursorKey: String? = pageIndex == 0 ? nil : "m\(upper + 1)"
+            let nextBefore: String? = lower > 1 ? "m\(lower)" : nil
+            let items = try (lower...upper).map { try message($0) }
+            pages[cursorKey] = try wireFixture(MessagePage(items: items, next_before_message_id: nextBefore, execution_cleanup_revision: 2))
+        }
+        let transport = HistoryTransport(pair: try pair.responseFixture(), latest: pages[nil]!, bridge: Data(), list: list)
+        await transport.setPagedResponses(pages)
+        let store = try await authenticatedStore(transport)
+        defer { store.stop() }
+        store.timelines["chat"] = [try message(1)]
+        store.recordReadingPosition("m1", in: "chat")
+
+        await store.loadConversations()
+        await store.loadChat("chat")
+
+        let cursors = await transport.cursors
+        XCTAssertEqual(cursors.count, 1 + ChatStore.maxReadingPositionBridgePages)
+        XCTAssertEqual(cursors, [nil, "m421", "m361", "m301", "m241", "m181"])
+        XCTAssertNil(store.restoreReadingPositions["chat"])
+        XCTAssertEqual(store.timelines["chat"]?.first?.id, "m121")
+        XCTAssertEqual(store.timelines["chat"]?.last?.id, "m480")
+        XCTAssertEqual(store.before["chat"], "m121")
+    }
+
+    func testPureStreamingDeltasSkipConversationListRefetchAndCoalesceSQLiteCursorWrites() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("perf1051-stream-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let baseURL = URL(string: "https://im.example.test")!
+        let partition = ChatPartition(origin: baseURL, userID: user.id)
+        let location = ChatStorageLocation.directory(tempRoot.appendingPathComponent("db", isDirectory: true))
+        let repository = try ChatRepository.open(partition, location: location, legacyAttemptRoot: tempRoot.appendingPathComponent("legacy"))
+
+        let pair = try TokenPair(access_token: "test", refresh_token: "test", user: user).responseFixture()
+        let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
+        let latest = try wireFixture(MessagePage(items: [try message(1)]))
+        let transport = HistoryTransport(pair: pair, latest: latest, bridge: latest, list: list)
+        let store = try await authenticatedStore(transport)
+        defer {
+            store.stop()
+            Task { try? await repository.close() }
+        }
+        store.storage = .ready(repository)
+        store.selectedID = "chat"
+        await store.loadConversations()
+        let baselineListReads = await transport.listReads
+        XCTAssertEqual(baselineListReads, 1)
+
+        let streamingTypes = [
+            "message.delta",
+            "thinking.segment",
+            "reply_process.upserted",
+            "reply_process.updated",
+            "tool_call.upserted",
+            "tool_call.completed",
+        ]
+        for index in 1...20 {
+            let type = streamingTypes[(index - 1) % streamingTypes.count]
+            let raw = Data(#"{"op":"event","event_id":\#(index),"event_type":"\#(type)","data":{"conversation_id":"chat","message_id":"m1"}}"#.utf8)
+            await store.consume(try JSONDecoder().decode(UserEvent.self, from: raw))
+        }
+        let immediateWrites = await repository.cursorWriteCount
+        XCTAssertEqual(immediateWrites, 0)
+
+        for _ in 0..<80 {
+            if (try await repository.connectionSeed().maxEventID) == 20 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let afterStreamingListReads = await transport.listReads
+        let coalescedWrites = await repository.cursorWriteCount
+        let cursorAfterDeltas = try await repository.connectionSeed().maxEventID
+        XCTAssertEqual(afterStreamingListReads, 1)
+        XCTAssertEqual(coalescedWrites, 1)
+        XCTAssertEqual(cursorAfterDeltas, 20)
+
+        let completed = Data(#"{"op":"event","event_id":21,"event_type":"message.completed","data":{"conversation_id":"chat","message_id":"m1","content":"done"}}"#.utf8)
+        await store.consume(try JSONDecoder().decode(UserEvent.self, from: completed))
+        for _ in 0..<80 {
+            if await transport.listReads >= 2 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let finalListReads = await transport.listReads
+        let finalCursor = try await repository.connectionSeed().maxEventID
+        XCTAssertEqual(finalListReads, 2)
+        XCTAssertEqual(finalCursor, 21)
+    }
+
+    func testDissolvedPollingPolicyAndDraftObservationIsolation() throws {
+        func decodeChat(isMember: Bool, dissolved: Bool) throws -> Conversation {
+            let raw = """
+            {"id":"chat","title":"History","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","visibility":"public","is_member":\(isMember),"can_write":false,"dissolved_at":\(dissolved ? "\"now\"" : "null")}
+            """
+            return try JSONDecoder().decode(Conversation.self, from: Data(raw.utf8))
+        }
+
+        let activeMember = ConversationView.visitorPollingActions(for: try decodeChat(isMember: true, dissolved: false))
+        XCTAssertEqual(activeMember.inspectAccess, false)
+        XCTAssertEqual(activeMember.reloadTimeline, false)
+
+        let dissolvedMember = ConversationView.visitorPollingActions(for: try decodeChat(isMember: true, dissolved: true))
+        XCTAssertEqual(dissolvedMember.inspectAccess, false)
+        XCTAssertEqual(dissolvedMember.reloadTimeline, false)
+
+        let activeVisitor = ConversationView.visitorPollingActions(for: try decodeChat(isMember: false, dissolved: false))
+        XCTAssertEqual(activeVisitor.inspectAccess, true)
+        XCTAssertEqual(activeVisitor.reloadTimeline, true)
+
+        let dissolvedVisitor = ConversationView.visitorPollingActions(for: try decodeChat(isMember: false, dissolved: true))
+        XCTAssertEqual(dissolvedVisitor.inspectAccess, true)
+        XCTAssertEqual(dissolvedVisitor.reloadTimeline, false)
+
+        let mentionActor = ActorRef(type: "agent", id: "agent-1", display_name: "Helper")
+        let firstCommand = ComposerExternalCommand(kind: .appendMention(mentionActor))
+        var pendingCommand: ComposerExternalCommand? = firstCommand
+        var lastAppliedCommandID: UUID?
+
+        let consumedFirst = ComposerExternalCommand.consume(&pendingCommand, lastAppliedID: &lastAppliedCommandID)
+        XCTAssertEqual(consumedFirst, firstCommand)
+        XCTAssertNil(pendingCommand)
+        XCTAssertEqual(lastAppliedCommandID, firstCommand.id)
+
+        // Remount / onAppear with nil or stale identical command ID must never replay @mention or focus.
+        XCTAssertNil(ComposerExternalCommand.consume(&pendingCommand, lastAppliedID: &lastAppliedCommandID))
+        var staleReplay: ComposerExternalCommand? = firstCommand
+        XCTAssertNil(ComposerExternalCommand.consume(&staleReplay, lastAppliedID: &lastAppliedCommandID))
+        XCTAssertNil(staleReplay)
+
+        // A fresh explicit command executes once and immediately clears pending state.
+        let secondCommand = ComposerExternalCommand(kind: .focusEnd)
+        pendingCommand = secondCommand
+        XCTAssertEqual(ComposerExternalCommand.consume(&pendingCommand, lastAppliedID: &lastAppliedCommandID), secondCommand)
+        XCTAssertNil(pendingCommand)
     }
 }

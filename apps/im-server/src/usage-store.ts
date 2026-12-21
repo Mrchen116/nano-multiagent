@@ -15,7 +15,8 @@ export class UsageStore {
  readonly db:DatabaseSync;
  private closed=false;
  constructor(readonly path:string,readonly receiver:string,readonly channel:string,readonly defaultMode:'personal'|'team'='personal') {
-  mkdirSync(dirname(path),{recursive:true});this.db=new DatabaseSync(path);
+  if (path !== ':memory:') mkdirSync(dirname(path),{recursive:true});
+  this.db=new DatabaseSync(path);
   this.db.exec(`PRAGMA busy_timeout=50; PRAGMA journal_mode=DELETE; PRAGMA max_page_count=16384;
    CREATE TABLE IF NOT EXISTS consent(owner TEXT PRIMARY KEY,receiver TEXT,subject TEXT,since TEXT,enabled INTEGER);
    CREATE TABLE IF NOT EXISTS outgoing(key TEXT PRIMARY KEY,owner TEXT,day TEXT,payload TEXT,sent_revision INTEGER DEFAULT 0,sent_at INTEGER DEFAULT 0);

@@ -1407,6 +1407,18 @@ fn build_context_payload(state: &HostSharedState) -> Value {
     let seed_err = state.seed_error();
     let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
     let solo_state = state.effective_solo_state(&cfg);
+    let solo_failed = cfg.is_solo() && solo_state.as_str() == "failed";
+    let include_failure_logs = seed_err.is_some() || solo_failed;
+    let host_log_tail = if include_failure_logs {
+        read_log_tail(&state.paths.host_log_path(), 4096)
+    } else {
+        None
+    };
+    let solo_log_tail = if include_failure_logs {
+        read_log_tail(&state.paths.solo_im_log_path(), 4096)
+    } else {
+        None
+    };
     let (network_proxy_effective, network_proxy_auth_required) =
         state.network_proxy.context_fields();
     json!({
@@ -1417,6 +1429,8 @@ fn build_context_payload(state: &HostSharedState) -> Value {
         "seed_error": seed_err,
         "seed_error_guidance": seed_guidance,
         "host_log_path": state.paths.host_log_path().to_string_lossy(),
+        "host_log_tail": host_log_tail,
+        "solo_log_tail": solo_log_tail,
         "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
         "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
         "workspace_mode": cfg.workspace_mode.as_str(),
@@ -2530,6 +2544,7 @@ async fn handle_solo_docker_export_reveal(
             "未找到该迁移包文件，可能已被移动或删除",
         );
     }
+    let target = crate::local_node::normalize_windows_verbatim_path(target);
     match open_or_reveal_workspace_path(&state.paths, &target, true) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
@@ -2620,7 +2635,7 @@ pub(crate) fn set_managed_login(
     requested: Option<bool>,
 ) -> Result<LocalAdminResult, String> {
     let paths = &state.paths;
-    let inspect = run_local_admin_sync(
+    let inspect = match run_local_admin_sync(
         paths,
         bundle,
         runtime_origin,
@@ -2629,8 +2644,19 @@ pub(crate) fn set_managed_login(
         None,
         None,
         Some(storage_key),
-    )?;
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            state
+                .ui_bridge
+                .login_autostart_changed(get_desktop_login_autostart(paths));
+            return Err(err);
+        }
+    };
     if !inspect.ok {
+        state
+            .ui_bridge
+            .login_autostart_changed(get_desktop_login_autostart(paths));
         return Ok(inspect);
     }
     match inspect.body["ownership"].as_str() {
@@ -2653,7 +2679,9 @@ pub(crate) fn set_managed_login(
     let enabled = requested.unwrap_or(!effective);
     let previous = get_desktop_login_autostart(paths);
     if let Err(error) = register_login(state, enabled) {
-        state.ui_bridge.login_autostart_changed(effective);
+        state
+            .ui_bridge
+            .login_autostart_changed(get_desktop_login_autostart(paths));
         return Err(error);
     }
     let action = if enabled {
@@ -2672,8 +2700,11 @@ pub(crate) fn set_managed_login(
         Some(storage_key),
     );
     if !matches!(&result, Ok(out) if out.ok) {
-        register_login(state, previous)?;
-        state.ui_bridge.login_autostart_changed(effective);
+        let rollback = register_login(state, previous);
+        state
+            .ui_bridge
+            .login_autostart_changed(get_desktop_login_autostart(paths));
+        rollback?;
     } else {
         state.ui_bridge.login_autostart_changed(enabled);
     }
@@ -3429,13 +3460,24 @@ async fn handle_workspace_open(
         if !resolved.ok {
             return Ok::<_, String>(resolved);
         }
-        let target_str = resolved.body["resolved_path"]
-            .as_str()
-            .ok_or_else(|| "Missing resolved_path".to_string())?;
+        let mut resolved = resolved;
+        let normalized_target = {
+            let raw_target = resolved.body["resolved_path"]
+                .as_str()
+                .ok_or_else(|| "Missing resolved_path".to_string())?;
+            crate::local_node::strip_windows_verbatim_prefix(raw_target)
+        };
+        if let Some(obj) = resolved.body.as_object_mut() {
+            obj.insert("resolved_path".to_string(), json!(normalized_target));
+            if let Some(raw_root) = obj.get("workspace_root").and_then(Value::as_str) {
+                let normalized_root = crate::local_node::strip_windows_verbatim_prefix(raw_root);
+                obj.insert("workspace_root".to_string(), json!(normalized_root));
+            }
+        }
         // Keep the authorized workspace current through the local side effect.
         let cfg = state.host_config.read().unwrap();
         if cfg.context_epoch != epoch { return Err("团队连接已变更".to_string()); }
-        open_or_reveal_workspace_path(&paths, Path::new(target_str), reveal)?;
+        open_or_reveal_workspace_path(&paths, Path::new(&normalized_target), reveal)?;
         Ok::<_, String>(resolved)
     })
     .await;
@@ -3849,6 +3891,8 @@ async fn authorize_and_resolve_workspace_read(
         }
         let meta = fs::metadata(&canonical_path)
             .map_err(|_| "Target file no longer exists on this computer".to_string())?;
+        let canonical_path = crate::local_node::normalize_windows_verbatim_path(canonical_path);
+        let canonical_root = crate::local_node::normalize_windows_verbatim_path(canonical_root);
         Ok(Ok((canonical_path, canonical_root, meta.is_dir())))
     })
     .await
@@ -3956,7 +4000,9 @@ async fn handle_workspace_file_meta(
         "ok": true,
         "file_name": file_name,
         "relative_path": relative_path,
-        "resolved_path": target.canonical_path.to_string_lossy(),
+        "resolved_path": crate::local_node::strip_windows_verbatim_prefix(
+            &target.canonical_path.to_string_lossy()
+        ),
         "is_directory": is_directory,
         "byte_size": byte_size,
         "mtime_ms": mtime_ms,
@@ -5798,6 +5844,14 @@ fn inject_desktop_boot_script(html: &str, state: &HostSharedState, cfg: &Persist
     }
 }
 
+fn escape_inline_script_json(value: &Value) -> String {
+    value
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
 fn read_log_tail(path: &Path, max_bytes: usize) -> Option<String> {
     let bytes = fs::read(path).ok()?;
     if bytes.is_empty() {
@@ -5986,8 +6040,20 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   </main>
 <script>
   const INIT = __CREWDEN_SEED_INIT__;
+  let latestState = { ...INIT };
   let currentMode = INIT.workspaceMode || "solo";
   let retryTarget = "seed";
+
+  function formatLogDetail(state) {
+    const parts = [];
+    if (state.soloLogPath) {
+      parts.push("[Solo IM 日志] " + state.soloLogPath + (state.soloLogTail ? "\n" + state.soloLogTail : ""));
+    }
+    if (state.hostLogPath) {
+      parts.push("[Desktop 宿主日志] " + state.hostLogPath + (state.hostLogTail ? "\n" + state.hostLogTail : ""));
+    }
+    return parts.join("\n\n") || "暂无更多日志输出";
+  }
 
   function soloGuidanceFor(err) {
     if (!err) return "";
@@ -6001,34 +6067,54 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   }
 
   function applyState(state) {
-    currentMode = state.workspaceMode || "solo";
+    latestState = {
+      ...latestState,
+      ...state,
+      hostLogPath: state.hostLogPath || latestState.hostLogPath || INIT.hostLogPath,
+      soloLogPath: state.soloLogPath || latestState.soloLogPath || INIT.soloLogPath,
+      hostLogTail: state.hostLogTail !== undefined && state.hostLogTail !== null
+        ? state.hostLogTail
+        : latestState.hostLogTail,
+      soloLogTail: state.soloLogTail !== undefined && state.soloLogTail !== null
+        ? state.soloLogTail
+        : latestState.soloLogTail
+    };
+    currentMode = latestState.workspaceMode || "solo";
+    const hasFailure = (!latestState.seedReady && Boolean(latestState.seedError))
+      || (currentMode === "solo" && latestState.soloStartupState === "failed");
     const progress = document.getElementById("progress");
     const errBox = document.getElementById("error-box");
     const actions = document.getElementById("actions");
     const logDetail = document.getElementById("log-detail");
-    if (logDetail) logDetail.style.display = "none";
+    if (logDetail) {
+      if (!hasFailure) {
+        logDetail.style.display = "none";
+      } else if (logDetail.style.display === "block") {
+        logDetail.textContent = formatLogDetail(latestState);
+      }
+    }
     const retryBtn = document.getElementById("retry-btn");
     const heading = document.getElementById("heading");
     const desc = document.getElementById("desc");
     const hint = document.getElementById("team-status-hint");
 
     if (currentMode === "remote") {
-      hint.textContent = "目标团队地址：" + (state.imOrigin || "");
+      hint.textContent = "目标团队地址：" + (latestState.imOrigin || "");
     } else {
       hint.textContent = "已有团队账号？";
     }
 
-    if (!state.seedReady) {
-      if (state.seedError) {
+    if (!latestState.seedReady) {
+      if (latestState.seedError) {
         retryTarget = "seed";
         heading.textContent = "运行环境初始化未完成";
-        desc.textContent = state.seedErrorGuidance || "初始化过程中遇到异常，请根据下方错误说明排查后点击重试。";
+        desc.textContent = latestState.seedErrorGuidance || "初始化过程中遇到异常，请根据下方错误说明排查后点击重试。";
         retryBtn.textContent = "重试初始化";
         progress.style.display = "none";
         errBox.style.display = "block";
         actions.style.display = "flex";
-        document.getElementById("error-text").textContent = state.seedError;
-        document.getElementById("log-path").textContent = "日志文件：" + (state.hostLogPath || "");
+        document.getElementById("error-text").textContent = latestState.seedError;
+        document.getElementById("log-path").textContent = "日志文件：" + (latestState.hostLogPath || "");
       } else {
         heading.textContent = "正在准备运行环境…";
         desc.textContent = currentMode === "remote"
@@ -6041,16 +6127,16 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       return;
     }
 
-    if (currentMode === "solo" && state.soloStartupState === "failed") {
+    if (currentMode === "solo" && latestState.soloStartupState === "failed") {
       retryTarget = "solo";
       heading.textContent = "本机工作区未能启动";
-      desc.textContent = state.soloErrorGuidance || soloGuidanceFor(state.soloStartupError);
+      desc.textContent = state.soloErrorGuidance || soloGuidanceFor(latestState.soloStartupError);
       retryBtn.textContent = "重试启动";
       progress.style.display = "none";
       errBox.style.display = "block";
       actions.style.display = "flex";
-      document.getElementById("error-text").textContent = state.soloStartupError || "本机工作区服务启动失败";
-      const logs = [state.soloLogPath, state.hostLogPath].filter(Boolean).join(" / ");
+      document.getElementById("error-text").textContent = latestState.soloStartupError || "本机工作区服务启动失败";
+      const logs = [latestState.soloLogPath, latestState.hostLogPath].filter(Boolean).join(" / ");
       document.getElementById("log-path").textContent = "本机日志：" + logs;
     } else {
       heading.textContent = "正在启动本机团队…";
@@ -6095,7 +6181,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloStartupError: data.solo_startup_error,
         imOrigin: data.im_origin,
         hostLogPath: data.host_log_path,
-        soloLogPath: INIT.soloLogPath
+        soloLogPath: INIT.soloLogPath,
+        hostLogTail: data.host_log_tail,
+        soloLogTail: data.solo_log_tail
       });
     } catch {
       errEl.textContent = "连接切换失败，请稍后重试";
@@ -6162,7 +6250,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloStartupError: data.solo_startup_error,
         imOrigin: data.im_origin,
         hostLogPath: data.host_log_path,
-        soloLogPath: INIT.soloLogPath
+        soloLogPath: INIT.soloLogPath,
+        hostLogTail: data.host_log_tail,
+        soloLogTail: data.solo_log_tail
       });
     } catch {
       errEl.textContent = "连接切换失败，请稍后重试";
@@ -6179,21 +6269,20 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       box.style.display = "none";
       return;
     }
-    const parts = [];
-    if (INIT.soloLogPath) parts.push("[Solo IM 日志] " + INIT.soloLogPath + (INIT.soloLogTail ? "\n" + INIT.soloLogTail : ""));
-    if (INIT.hostLogPath) parts.push("[Desktop 宿主日志] " + INIT.hostLogPath + (INIT.hostLogTail ? "\n" + INIT.hostLogTail : ""));
-    box.textContent = parts.join("\n\n") || "暂无更多日志输出";
+    box.textContent = formatLogDetail(latestState);
     box.style.display = "block";
   });
 
   document.getElementById("retry-btn").addEventListener("click", async () => {
     const ep = retryTarget === "solo" ? INIT.soloRetry : INIT.retry;
     applyState({
-      ...INIT,
+      ...latestState,
       seedReady: retryTarget === "solo",
       seedError: null,
+      seedErrorGuidance: null,
       soloStartupState: "starting",
       soloStartupError: null,
+      soloErrorGuidance: null,
       workspaceMode: currentMode
     });
     try { await fetch(ep.path, { method: ep.method }); } catch {}
@@ -6221,14 +6310,16 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloStartupError: ctx.solo_startup_error,
         imOrigin: ctx.im_origin,
         hostLogPath: ctx.host_log_path,
-        soloLogPath: INIT.soloLogPath
+        soloLogPath: INIT.soloLogPath,
+        hostLogTail: ctx.host_log_tail,
+        soloLogTail: ctx.solo_log_tail
       });
     } catch {}
   }, 600);
 </script>
 </body>
 </html>"##;
-    template.replace("__CREWDEN_SEED_INIT__", &init.to_string())
+    template.replace("__CREWDEN_SEED_INIT__", &escape_inline_script_json(&init))
 }
 
 async fn handle_static_or_spa(
@@ -6908,7 +6999,8 @@ async fn resolve_terminal_cwd(
             return None;
         }
         let path_str = res.body["resolved_path"].as_str()?;
-        let candidate = PathBuf::from(path_str);
+        let candidate =
+            crate::local_node::normalize_windows_verbatim_path(PathBuf::from(path_str));
         if candidate.is_dir() {
             Some(candidate)
         } else {
@@ -11395,14 +11487,19 @@ process.stdin.on('end', () => {{
         ws_req.headers_mut().insert("Origin", host_origin.parse().unwrap());
         let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
 
+        let echo_cmd = if cfg!(windows) {
+            "echo CREWDEN_WS_TERM_42\r\n"
+        } else {
+            "echo CREWDEN_WS_TERM_42\n"
+        };
         ws.send(tokio_tungstenite::tungstenite::Message::Text(
-            json!({ "type": "input", "data": "echo CREWDEN_WS_TERM_42\n" }).to_string(),
+            json!({ "type": "input", "data": echo_cmd }).to_string(),
         ))
         .await
         .unwrap();
 
         let mut collected = String::new();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 15 } else { 5 });
         while Instant::now() < deadline && !collected.contains("CREWDEN_WS_TERM_42") {
             if let Ok(Some(Ok(msg))) =
                 tokio::time::timeout(Duration::from_millis(400), ws.next()).await
@@ -11453,5 +11550,122 @@ process.stdin.on('end', () => {{
             .await
             .unwrap();
         assert_eq!(close_res["ok"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn seed_preparation_splash_escapes_script_breakouts_and_exposes_post_failure_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        // 1. While Preparing / Ready without failure, /desktop/v1/context omits log tails (null).
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Preparing;
+        let preparing_ctx = build_context_payload(&host.state);
+        assert!(desktop_http::valid_context_reply(&preparing_ctx));
+        assert!(preparing_ctx["host_log_tail"].is_null());
+        assert!(preparing_ctx["solo_log_tail"].is_null());
+
+        // 2. Simulate post-T=0 failure logs containing case-insensitive `</script>` and JS line separators.
+        fs::create_dir_all(paths.host_log_path().parent().unwrap()).unwrap();
+        fs::create_dir_all(paths.solo_im_log_path().parent().unwrap()).unwrap();
+        fs::write(
+            paths.host_log_path(),
+            "FATAL: upstream returned <html></SCRIPT><script>window.pwned=1</script>\u{2028}line2\n",
+        )
+        .unwrap();
+        fs::write(
+            paths.solo_im_log_path(),
+            "Solo IM crashed on port bind <!-- </script> -->\u{2029}tail\n",
+        )
+        .unwrap();
+        {
+            let mut cfg = host.state.host_config.write().unwrap();
+            cfg.saved_workspaces.push(crate::config::SavedWorkspaceEntry {
+                storage_key: "https://team.example.com".to_string(),
+                mode: WorkspaceMode::Remote,
+                im_origin: "https://team.example.com".to_string(),
+                label: "Team </script> Alpha".to_string(),
+                keep_alive_in_background: false,
+                last_used_at: 1,
+            });
+        }
+        *host.state.seed_status.write().unwrap() =
+            SeedPreparationState::Failed("Archive corrupt </script>".to_string());
+
+        // 3. Context payload now exposes fresh post-failure `host_log_tail` & `solo_log_tail`.
+        let failed_ctx = build_context_payload(&host.state);
+        assert!(desktop_http::valid_context_reply(&failed_ctx));
+        assert!(
+            failed_ctx["host_log_tail"]
+                .as_str()
+                .unwrap()
+                .contains("</SCRIPT><script>window.pwned=1"),
+            "post-failure host_log_tail must be included in /desktop/v1/context"
+        );
+        assert!(
+            failed_ctx["solo_log_tail"]
+                .as_str()
+                .unwrap()
+                .contains("Solo IM crashed on port bind"),
+            "post-failure solo_log_tail must be included in /desktop/v1/context"
+        );
+
+        // 4. Rendered splash HTML escapes `<` and U+2028/U+2029 inside `<script>` and remains valid JSON.
+        let html = render_seed_preparation_html(&host.state);
+        let script_start = html.find("<script>").unwrap() + "<script>".len();
+        let script_end = html[script_start..].find("</script>").unwrap() + script_start;
+        assert!(
+            html[script_end + "</script>".len()..]
+                .to_ascii_lowercase()
+                .find("</script>")
+                .is_none(),
+            "inline INIT JSON must never terminate the <script> block early"
+        );
+        let script_body = &html[script_start..script_end];
+        assert!(!script_body.contains('\u{2028}'));
+        assert!(!script_body.contains('\u{2029}'));
+        let init_prefix = "const INIT = ";
+        let init_pos = script_body.find(init_prefix).unwrap() + init_prefix.len();
+        let init_end = script_body[init_pos..].find(";\n").unwrap() + init_pos;
+        let parsed_init: Value =
+            serde_json::from_str(&script_body[init_pos..init_end]).expect("valid escaped INIT JSON");
+        assert_eq!(parsed_init["seedError"], "Archive corrupt </script>");
+        assert!(
+            parsed_init["savedRemoteWorkspaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|ws| ws["label"] == "Team </script> Alpha"),
+            "savedRemoteWorkspaces={}",
+            parsed_init["savedRemoteWorkspaces"]
+        );
+
+        // 5. When seed is Ready in Solo mode and Solo startup fails, context also exposes fresh log tails.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+        host.state.host_config.write().unwrap().workspace_mode = WorkspaceMode::Solo;
+        host.state
+            .set_solo_failed("Solo IM bind failed".to_string());
+        let solo_failed_ctx = build_context_payload(&host.state);
+        assert!(desktop_http::valid_context_reply(&solo_failed_ctx));
+        assert!(
+            solo_failed_ctx["solo_log_tail"]
+                .as_str()
+                .unwrap()
+                .contains("Solo IM crashed on port bind"),
+            "Solo startup failure must expose solo_log_tail in /desktop/v1/context"
+        );
     }
 }

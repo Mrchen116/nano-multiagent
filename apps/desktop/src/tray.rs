@@ -2,7 +2,6 @@ use crate::generated_desktop_local::LocalAdminCommand;
 use crate::autostart::get_desktop_login_autostart;
 use crate::config::{
     append_host_log, random_hex_token, show_error_dialog, show_fatal_startup_dialog_async,
-    DesktopPaths,
 };
 use crate::host_server::{desktop_http, register_login, set_managed_login, HostSharedState};
 use crate::local_node::{
@@ -10,7 +9,6 @@ use crate::local_node::{
 };
 use crate::notifications::{DesktopUiBridge, WindowAttentionState};
 use serde_json::json;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::image::Image;
@@ -612,12 +610,25 @@ impl DesktopUiBridge for TauriUiCoordinator {
     }
 
     fn login_autostart_changed(&self, enabled: bool) {
-        if let Some(item) = self.autostart_item.lock().unwrap().clone() {
-            let _ = item.set_checked(enabled);
-        }
-        if let Some(wv) = self.app_handle.lock().unwrap().as_ref().and_then(|app| app.get_webview(MAIN_WEBVIEW_LABEL)) {
-            let _ = wv.eval(&format!("window.dispatchEvent(new Event('{}'))", desktop_http::WINDOW_AUTOSTART));
-        }
+        let item = self.autostart_item.lock().unwrap().clone();
+        let Some(app) = self.app_handle.lock().unwrap().clone() else {
+            if let Some(item) = item {
+                let _ = item.set_checked(enabled);
+            }
+            return;
+        };
+        let app_clone = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(item) = item {
+                let _ = item.set_checked(enabled);
+            }
+            if let Some(wv) = app_clone.get_webview(MAIN_WEBVIEW_LABEL) {
+                let _ = wv.eval(&format!(
+                    "window.dispatchEvent(new Event('{}'))",
+                    desktop_http::WINDOW_AUTOSTART
+                ));
+            }
+        });
     }
 
     fn set_locale(&self, locale: &str) {
@@ -897,23 +908,7 @@ pub fn install_system_tray(
                         "node_restart" => "restart",
                         _ => "stop",
                     };
-                    let (storage_key, runtime_origin, owner) = {
-                        let config = state_for_menu.host_config.read().unwrap();
-                        let key = config.storage_key();
-                        let sessions = state_for_menu.sessions.read().unwrap();
-                        let owner = sessions.by_origin.get(&key).map(|s| s.owner_id.clone());
-                        (key, config.runtime_im_origin(), owner)
-                    };
-                    let lock = state_for_menu.node_lifecycle_lock(&storage_key);
-                    spawn_tray_lifecycle_action(
-                        state_for_menu.paths.clone(),
-                        state_for_menu.dev_repo_root.clone(),
-                        storage_key,
-                        runtime_origin,
-                        owner,
-                        action,
-                        lock,
-                    );
+                    spawn_tray_lifecycle_action(state_for_menu.clone(), action);
                 }
                 "toggle_autostart" => {
                     spawn_tray_login_toggle(state_for_menu.clone());
@@ -931,36 +926,63 @@ pub fn install_system_tray(
     Ok(())
 }
 
-fn spawn_tray_lifecycle_action(
-    paths: DesktopPaths,
-    dev_repo_root: Option<PathBuf>,
-    storage_key: String,
-    runtime_origin: String,
-    owner_id: Option<String>,
-    action: &'static str,
-    lock: Arc<Mutex<()>>,
-) {
-    let Some(owner) = owner_id else {
-        return;
+fn execute_tray_lifecycle_action(state: &HostSharedState, action: &str) -> Result<(), String> {
+    let (storage_key, runtime_origin, owner) = {
+        let config = state.host_config.read().unwrap();
+        let key = config.storage_key();
+        let sessions = state.sessions.read().unwrap();
+        let owner = sessions
+            .by_origin
+            .get(&key)
+            .map(|s| s.owner_id.clone())
+            .filter(|id| !id.trim().is_empty());
+        (key, config.runtime_im_origin(), owner)
     };
+    let Some(owner) = owner else {
+        return Err("请先登录本机节点所属账号".into());
+    };
+    let lock = state.node_lifecycle_lock(&storage_key);
+    let _guard = lock.lock().unwrap();
+    let bundle = resolve_active_bundle(
+        &state.paths,
+        &storage_key,
+        state.dev_repo_root.as_deref(),
+    )?;
+    let out = run_local_admin_sync(
+        &state.paths,
+        &bundle,
+        &runtime_origin,
+        LocalAdminCommand::Lifecycle,
+        Some(&owner),
+        None,
+        Some(&json!({ "action": action })),
+        Some(&storage_key),
+    );
+    state.ui_bridge.notify_host_context_updated();
+    match out {
+        Ok(res) if res.ok => Ok(()),
+        Ok(res) => Err(res.body["detail"]
+            .as_str()
+            .unwrap_or("本机后台节点操作失败")
+            .to_owned()),
+        Err(err) => Err(err),
+    }
+}
+
+fn spawn_tray_lifecycle_action(state: Arc<HostSharedState>, action: &'static str) {
     std::thread::spawn(move || {
-        let _guard = lock.lock().unwrap();
-        if let Ok(bundle) = resolve_active_bundle(&paths, &storage_key, dev_repo_root.as_deref()) {
-            let _ = run_local_admin_sync(
-                &paths,
-                &bundle,
-                &runtime_origin,
-                LocalAdminCommand::Lifecycle,
-                Some(&owner),
-                None,
-                Some(&json!({ "action": action })),
-                Some(&storage_key),
+        if let Err(error) = execute_tray_lifecycle_action(&state, action) {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!("Tray node {action} failed: {error}"),
             );
+            show_error_dialog(&error);
         }
     });
 }
 
-fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
+fn execute_tray_login_toggle(state: &HostSharedState) -> Result<(), String> {
     let (storage_key, runtime_origin) = {
         let cfg = state.host_config.read().unwrap();
         (cfg.storage_key(), cfg.runtime_im_origin())
@@ -971,46 +993,60 @@ fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
         .unwrap()
         .by_origin
         .get(&storage_key)
-        .map(|s| s.owner_id.clone());
-    std::thread::spawn(move || {
-        let result = {
-            let lock = state.node_lifecycle_lock(&storage_key);
-            let _guard = lock.lock().unwrap();
-            let enabled = !get_desktop_login_autostart(&state.paths);
-            (|| {
-                if !state.paths.desktop_active_path(&storage_key)?.is_file() {
-                    let result = register_login(&state, enabled);
-                    state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&state.paths));
-                    return result;
-                }
-                let Some(owner) = owner.as_deref() else {
-                    state.ui_bridge.login_autostart_changed(!enabled);
-                    return Err("请先登录本机节点所属账号".into());
-                };
-                let bundle = resolve_active_bundle(
-                    &state.paths,
-                    &storage_key,
-                    state.dev_repo_root.as_deref(),
-                )?;
-                let out = set_managed_login(
-                    &state,
-                    &bundle,
-                    &storage_key,
-                    &runtime_origin,
-                    owner,
-                    None,
-                )?;
-                if out.ok {
-                    Ok(())
-                } else {
-                    Err(out.body["detail"]
-                        .as_str()
-                        .unwrap_or("本机设置失败")
-                        .to_owned())
-                }
-            })()
+        .map(|s| s.owner_id.clone())
+        .filter(|id| !id.trim().is_empty());
+    let lock = state.node_lifecycle_lock(&storage_key);
+    let _guard = lock.lock().unwrap();
+    let enabled = !get_desktop_login_autostart(&state.paths);
+    let result = (|| -> Result<(), String> {
+        if !state.paths.desktop_active_path(&storage_key)?.is_file() {
+            let result = register_login(state, enabled);
+            state
+                .ui_bridge
+                .login_autostart_changed(get_desktop_login_autostart(&state.paths));
+            return result;
+        }
+        let Some(owner) = owner.as_deref() else {
+            return Err("请先登录本机节点所属账号".into());
         };
-        if let Err(error) = result {
+        let bundle = resolve_active_bundle(
+            &state.paths,
+            &storage_key,
+            state.dev_repo_root.as_deref(),
+        )?;
+        let out = set_managed_login(
+            state,
+            &bundle,
+            &storage_key,
+            &runtime_origin,
+            owner,
+            None,
+        )?;
+        if out.ok {
+            Ok(())
+        } else {
+            Err(out.body["detail"]
+                .as_str()
+                .unwrap_or("本机设置失败")
+                .to_owned())
+        }
+    })();
+    if result.is_err() {
+        state
+            .ui_bridge
+            .login_autostart_changed(get_desktop_login_autostart(&state.paths));
+    }
+    result
+}
+
+fn spawn_tray_login_toggle(state: Arc<HostSharedState>) {
+    std::thread::spawn(move || {
+        if let Err(error) = execute_tray_login_toggle(&state) {
+            append_host_log(
+                Some(&state.paths),
+                "WARN",
+                &format!("Tray autostart toggle failed: {error}"),
+            );
             show_error_dialog(&error);
         }
     });
@@ -1081,5 +1117,141 @@ mod tests {
             .unwrap();
         assert!(busted.as_str().contains("_cb=reload123"), "{busted}");
         assert!(busted.as_str().contains("next=%2Fsettings%2Fnodes"), "{busted}");
+    }
+
+    #[derive(Default)]
+    struct RecordingTrayBridge {
+        autostart_updates: Mutex<Vec<bool>>,
+        context_updates: Mutex<u64>,
+    }
+
+    impl DesktopUiBridge for RecordingTrayBridge {
+        fn login_autostart_changed(&self, enabled: bool) {
+            self.autostart_updates.lock().unwrap().push(enabled);
+        }
+
+        fn notify_host_context_updated(&self) {
+            *self.context_updates.lock().unwrap() += 1;
+        }
+
+        fn window_attention(&self) -> WindowAttentionState {
+            WindowAttentionState::default()
+        }
+
+        fn update_current_route(&self, _route: &str) -> Option<String> {
+            None
+        }
+
+        fn update_unread_badge(&self, _total_unread: u64) {}
+
+        fn activate_route(&self, _target_route: &str) {}
+
+        fn reload_webview(&self, _target_route: Option<&str>) {}
+    }
+
+    #[tokio::test]
+    async fn tray_lifecycle_and_login_toggle_surface_errors_revert_checkmark_and_notify_context() {
+        use crate::config::{
+            write_private_json, DesktopCliOptions, DesktopPaths, StoredSessionEntry,
+        };
+        use crate::host_server::start_host_server_full;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let fake_repo = tmp.path().join("fake-repo");
+        std::fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let mode_file = tmp.path().join("cli-mode.txt");
+        let cli_script = format!(
+            r#"const fs = require('node:fs');
+const mode = fs.existsSync({mode:?}) ? fs.readFileSync({mode:?}, 'utf8').trim() : 'ok';
+const sub = process.argv[3];
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  if (mode === 'supervise_fail' && sub === 'inspect') {{
+    process.stdout.write(JSON.stringify({{ ok: false, status: 409, error_code: 'node_locked', message: '本机节点正在切换中' }}) + '\n');
+    process.exit(2);
+  }}
+  if (mode === 'lifecycle_fail' && sub === 'lifecycle') {{
+    process.stdout.write(JSON.stringify({{ ok: false, status: 409, error_code: 'not_managed', message: '请先连接本机节点' }}) + '\n');
+    process.exit(2);
+  }}
+  if (sub === 'lifecycle') {{
+    process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ok: true, autostart: true, running: true, active_tasks: 0 }} }}) + '\n');
+    return;
+  }}
+  process.stdout.write(JSON.stringify({{ ok: true, status: 200, data: {{ ownership: 'managed_online', node_id: 'n1', autostart: false, running: true, active_tasks: 0 }} }}) + '\n');
+}});
+"#,
+            mode = mode_file.to_string_lossy()
+        );
+        std::fs::write(fake_repo.join("apps/node/lib/cli.js"), cli_script).unwrap();
+
+        let origin = "https://team.example.com";
+        let bridge = Arc::new(RecordingTrayBridge::default());
+        let host = start_host_server_full(
+            paths.clone(),
+            Some(origin),
+            None,
+            Some(fake_repo),
+            None,
+            bridge.clone(),
+        )
+        .await
+        .unwrap();
+
+        // 1. Signed-out tray lifecycle returns explicit prompt instead of silent no-op.
+        let signed_out_err = execute_tray_lifecycle_action(&host.state, "start").unwrap_err();
+        assert_eq!(signed_out_err, "请先登录本机节点所属账号");
+
+        // 2. Managed active pointer exists while signed out -> login toggle reverts CheckMenuItem checkmark.
+        let active_path = paths.desktop_active_path(origin).unwrap();
+        std::fs::create_dir_all(active_path.parent().unwrap()).unwrap();
+        write_private_json(&active_path, &json!({ "managed_by": "crewden-desktop" })).unwrap();
+        let toggle_signed_out = execute_tray_login_toggle(&host.state).unwrap_err();
+        assert_eq!(toggle_signed_out, "请先登录本机节点所属账号");
+        assert_eq!(*bridge.autostart_updates.lock().unwrap(), vec![false]);
+
+        // 3. Sign in owner: failed Supervise precheck reverts CheckMenuItem checkmark and surfaces message.
+        host.state.sessions.write().unwrap().by_origin.insert(
+            origin.to_string(),
+            StoredSessionEntry {
+                user_id: "u-owner".to_string(),
+                owner_id: "u-owner".to_string(),
+                username: "owner".to_string(),
+                refresh_token: "rt".to_string(),
+                cached_user: None,
+                updated_at: 1,
+            },
+        );
+        bridge.autostart_updates.lock().unwrap().clear();
+        std::fs::write(&mode_file, "supervise_fail").unwrap();
+        let supervise_err = execute_tray_login_toggle(&host.state).unwrap_err();
+        assert_eq!(supervise_err, "本机节点正在切换中");
+        assert!(
+            bridge
+                .autostart_updates
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|&v| !v)
+                && !bridge.autostart_updates.lock().unwrap().is_empty(),
+            "failed Supervise precheck must revert tray CheckMenuItem to actual autostart state"
+        );
+
+        // 4. Lifecycle failure surfaces detail & notifies context; success notifies context.
+        std::fs::write(&mode_file, "lifecycle_fail").unwrap();
+        let life_err = execute_tray_lifecycle_action(&host.state, "restart").unwrap_err();
+        assert_eq!(life_err, "请先连接本机节点");
+        assert_eq!(*bridge.context_updates.lock().unwrap(), 1);
+
+        std::fs::write(&mode_file, "ok").unwrap();
+        execute_tray_lifecycle_action(&host.state, "start").unwrap();
+        assert_eq!(*bridge.context_updates.lock().unwrap(), 2);
     }
 }

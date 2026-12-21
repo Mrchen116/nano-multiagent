@@ -249,3 +249,106 @@ def test_windows_desktop_offers_location_only_for_first_install():
     assert "DefaultDirName={localappdata}\\CrewdenDesktop\\bin" in setup
     assert "PrepareInstallHostArgs(" in setup
     assert "uninsdeletevalue" in setup
+
+
+def test_inno_setup_uninstall_clears_startup_approved_run_when_owned() -> None:
+    setup = (ROOT / "packaging/desktop/windows/CrewdenDesktop.iss").read_text(
+        encoding="utf-8"
+    )
+    approved_delete = (
+        "RegDeleteValue(HKCU, "
+        "'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run', "
+        "'CrewdenDesktop');"
+    )
+    assert setup.count(approved_delete) == 2
+    assert "else if not RegValueExists(HKCU, RunKey, 'CrewdenDesktop') then" in setup
+
+
+def test_attach_platform_runtime_and_host_requires_compiled_windows_gateway_host(
+    tmp_path: Path,
+) -> None:
+    bda = _load_module("build_desktop_archives", "scripts/build-desktop-archives.py")
+    node_root = tmp_path / "node"
+    node_root.mkdir()
+
+    mac_app: dict[str, object] = {}
+    mac_runtime: dict[str, object] = {}
+    bda.attach_platform_runtime_and_host(
+        "desktop-darwin-arm64", mac_app, mac_runtime, node_root, tmp_path
+    )
+    assert mac_runtime["bin/node"] == node_root / "bin/node"
+    assert "apps/node/lib/DesktopGatewayHost.exe" not in mac_app
+
+    win_app: dict[str, object] = {}
+    win_runtime: dict[str, object] = {}
+    with pytest.raises(RuntimeError, match="DesktopGatewayHost.exe"):
+        bda.attach_platform_runtime_and_host(
+            "desktop-win32-x64", win_app, win_runtime, node_root, tmp_path
+        )
+
+    host_exe = tmp_path / "dist/desktop-windows-build/DesktopGatewayHost.exe"
+    host_exe.parent.mkdir(parents=True)
+    host_exe.write_bytes(b"MZ")
+    bda.attach_platform_runtime_and_host(
+        "desktop-win32-x64", win_app, win_runtime, node_root, tmp_path
+    )
+    assert win_runtime["node.exe"] == node_root / "node.exe"
+    assert win_app["apps/node/lib/DesktopGatewayHost.exe"] == host_exe
+
+
+def test_dev_host_probe_command_windows_python_fallback_and_exit_code_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    dev_host = _load_module("dev_host", "scripts/dev_host.py")
+
+    store_stub = r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\python3.exe"
+    real_python = r"C:\Users\alice\AppData\Local\Programs\Python\Python312\python.exe"
+
+    monkeypatch.setattr(
+        dev_host.shutil,
+        "which",
+        lambda name: {
+            "python3": store_stub,
+            "python": real_python,
+        }.get(name),
+    )
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[0] == store_stub:
+            return subprocess.CompletedProcess(
+                cmd, 9009, stdout="", stderr="Python was not found"
+            )
+        if cmd[0] == real_python:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout="Python 3.12.8\n", stderr=""
+            )
+        raise AssertionError(f"unexpected command {cmd}")
+
+    monkeypatch.setattr(dev_host.subprocess, "run", fake_run)
+    assert dev_host._probe_command("python3", is_windows=True) == {
+        "path": real_python,
+        "version": "Python 3.12.8",
+    }
+    # On POSIX, `python3` must never silently fall back to an unversioned `python`.
+    assert dev_host._probe_command("python3", is_windows=False) == {
+        "path": None,
+        "version": None,
+    }
+
+    # If only a broken Store execution alias exists on Windows, fail closed instead of false-green.
+    monkeypatch.setattr(
+        dev_host.shutil,
+        "which",
+        lambda name: store_stub if name == "python3" else None,
+    )
+
+    def broken_alias(cmd, **_kwargs):
+        raise OSError("WinError 1920: The file cannot be accessed by the system")
+
+    monkeypatch.setattr(dev_host.subprocess, "run", broken_alias)
+    assert dev_host._probe_command("python3", is_windows=True) == {
+        "path": None,
+        "version": None,
+    }

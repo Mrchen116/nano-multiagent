@@ -1998,10 +1998,9 @@ export class GlobalAgent {
     };
     const revalidate = () => {
       signal.throwIfAborted();
-      const inputs = currentSingleGroup ? store.inputs(binding.sessionId) : [];
-      const correction = inputs.slice(inputs.findLastIndex(input => input.turn === turn) + 1).some(input =>
-        !input.input.metadata.context_only && !input.terminal?.includes('cancelled_by_scope')
-        && (typeof input.input.metadata.thread_root_message_id === 'string' ? input.input.metadata.thread_root_message_id : undefined) === inThread);
+      const correction = currentSingleGroup
+        ? store.hasLaterSubstantiveInput(binding.sessionId, turn, inThread)
+        : false;
       const unread = global ? reviewTargets.filter(id => inbox.blocking(binding.agentId, id)) : [];
       if (!reviewTargets.length || !(global ? unread.length : correction)) return undefined;
       const result = {status:'held_for_revalidation', target, ...(global ? {inbox_targets:unread} : {}), message:global
@@ -2042,7 +2041,7 @@ export class GlobalAgent {
     const singleThreadImTrigger = !global
       && rawRequestedBase === 'current'
       && !!resolvedShadowId
-      && store.inputs(binding.sessionId).at(-1)?.input.metadata.trigger_source === 'im';
+      && store.latestInputTriggerSource(binding.sessionId) === 'im';
     const globalImShadowTrigger = global
       && !rawRequestedBase.startsWith('external:')
       && !!resolvedShadowId

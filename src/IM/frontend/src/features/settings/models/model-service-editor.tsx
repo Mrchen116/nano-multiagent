@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { CatalogProvider, DiscoveredModel, ModelProtocol, ModelService, ServiceModel } from '../../onboarding/onboarding-api';
+import { isImeComposing } from '../../chat/ime-guard';
 import { ModelIdCombobox, ModelSelect } from './model-select';
 
 type Text = (zh: string, en: string) => string;
@@ -255,7 +256,10 @@ export function ModelDiscoveryModal({
   }, [candidates, existingModels]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
+      if (e.key === 'Escape') onClose();
+    };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);

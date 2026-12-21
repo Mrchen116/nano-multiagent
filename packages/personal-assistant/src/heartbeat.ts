@@ -1,5 +1,5 @@
 import type { AgentLifecycleAuthority } from './agent-lifecycle.js';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,6 +23,13 @@ export class Heartbeat {
   private readonly holds = new Map<string, string>();
   private readonly admitting = new Set<string>();
   private readonly subscriptions = new Set<string>();
+  private readonly fileCache = new Map<string, {
+    path: string;
+    mtimeMs: number;
+    size: number;
+    settingsKey: string;
+    tasks: ReturnType<typeof heartbeatTasks>;
+  }>();
   private timer?: ReturnType<typeof setTimeout>;
   private active?: Promise<void>;
   private running = false;
@@ -50,6 +57,7 @@ export class Heartbeat {
   purgeAgent(agentId:string):void {
     this.subscriptions.delete(agentId);
     this.holds.delete(agentId);
+    this.fileCache.delete(agentId);
     for (const table of ['due','pending','resets']) this.db.prepare(`DELETE FROM ${table} WHERE agent=?`).run(agentId);
   }
   private reset(agentId:string):{generation:number;time?:number} {
@@ -80,41 +88,107 @@ export class Heartbeat {
     const task = this.evaluate(agentId, manual, now).finally(() => { this.active = undefined; }); this.active = task; return task;
   }
   private async evaluate(agentId: string | undefined, manual: boolean, now: number) {
+    let firstError: unknown;
     for (const agent of this.options.agents) {
       if (agentId && agent.agentId !== agentId) continue;
-      if (!this.options.available(agent.agentId) || this.holds.has(agent.agentId)) continue;
-      if (!agent.features?.heartbeat || !this.subscriptions.has(agent.agentId)) { if (manual) throw new Error('Heartbeat Feature is disabled'); continue; }
-      const reset=this.reset(agent.agentId),revision=this.options.lifecycle?.assert(agent.agentId);
-      const settings = this.options.settings(agent.agentId);
-      const timezone = settings.timezone ?? settings.active_hours?.timezone;
-      if (!withinActiveHours(now, settings)) continue;
-      const pending = this.db.prepare('SELECT intent FROM pending WHERE agent=?').get(agent.agentId) as { intent: string } | undefined;
-      if (pending) { await this.admit(JSON.parse(pending.intent) as Intent); continue; }
-      const heartbeatPath = agent.agentHome
-        ? join(agent.agentHome, 'HEARTBEAT.md')
-        : join(agent.workspace, '.nanoassistant', 'HEARTBEAT.md');
-      let content: string;
-      try { content = await readFile(heartbeatPath, 'utf8'); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      if(!this.valid(agent.agentId,reset.generation,revision))continue;
-      const tasks = heartbeatTasks(content, settings);
-      if (!tasks.length) continue;
-      const binding = await this.options.binding(agent);
-      if(!this.valid(agent.agentId,reset.generation,revision))continue;
-      for (const task of tasks) {
-        const previous = this.db.prepare('SELECT time FROM due WHERE agent=? AND task=?').get(agent.agentId, task.name) as { time: number } | undefined;
-        const due = manual ? now : heartbeatDue(task, previous?.time??reset.time, now, timezone);
-        if (due === undefined || !manual && reset.time!==undefined && due<=reset.time) continue;
-        const hash = createHash('sha256').update(task.name + '\0' + task.prompt).digest('hex').slice(0, 16);
-        const inputId = `heartbeat:${agent.agentId}:${due}:${hash}`;
-        const intent: Intent = { generation:reset.generation,lifecycle_revision:revision,agentId: agent.agentId, task: task.name, due, sessionId: binding.sessionId, inputId, mode: 'followup', onlyIfIdle: true,
-          content: [{ type: 'text', text: `Current time: ${formatLocalTime(now, timezone)}${timezone ? ` (${timezone})` : ' (user timezone unknown)'}.\nRead ${heartbeatPath} if it exists. Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.\n\n${task.prompt}` }],
-          source: { kind: 'system', actorId: agent.agentId, channel: 'heartbeat', messageId: inputId } };
-        if (this.holds.has(agent.agentId)) break;
-        this.db.prepare('INSERT INTO pending VALUES(?,?)').run(agent.agentId, JSON.stringify(intent));
-        await this.admit(intent);
+      try {
+        if (!this.options.available(agent.agentId) || this.holds.has(agent.agentId)) continue;
+        if (!agent.features?.heartbeat || !this.subscriptions.has(agent.agentId)) { if (manual) throw new Error('Heartbeat Feature is disabled'); continue; }
+        const reset = this.reset(agent.agentId);
+        const revision = this.options.lifecycle?.assert(agent.agentId);
+        const settings = this.options.settings(agent.agentId);
+        const timezone = settings.timezone ?? settings.active_hours?.timezone;
+        if (!withinActiveHours(now, settings)) continue;
+        const pending = this.db.prepare('SELECT intent FROM pending WHERE agent=?').get(agent.agentId) as { intent: string } | undefined;
+        if (pending) { await this.admit(JSON.parse(pending.intent) as Intent); continue; }
+        const heartbeatPath = agent.agentHome
+          ? join(agent.agentHome, 'HEARTBEAT.md')
+          : join(agent.workspace, '.nanoassistant', 'HEARTBEAT.md');
+        let fileStat;
+        try { fileStat = await stat(heartbeatPath); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            this.fileCache.delete(agent.agentId);
+            continue;
+          }
+          throw error;
+        }
+        const settingsKey = JSON.stringify(settings);
+        const cached = this.fileCache.get(agent.agentId);
+        let tasks: ReturnType<typeof heartbeatTasks>;
+        if (
+          cached
+          && cached.path === heartbeatPath
+          && cached.mtimeMs === fileStat.mtimeMs
+          && cached.size === fileStat.size
+          && cached.settingsKey === settingsKey
+        ) {
+          tasks = cached.tasks;
+        } else {
+          let content: string;
+          try { content = await readFile(heartbeatPath, 'utf8'); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              this.fileCache.delete(agent.agentId);
+              continue;
+            }
+            throw error;
+          }
+          tasks = heartbeatTasks(content, settings);
+          this.fileCache.set(agent.agentId, {
+            path: heartbeatPath,
+            mtimeMs: fileStat.mtimeMs,
+            size: fileStat.size,
+            settingsKey,
+            tasks,
+          });
+        }
+        if (!this.valid(agent.agentId, reset.generation, revision) || !tasks.length) continue;
+
+        const dueCandidates: { task: (typeof tasks)[number]; due: number }[] = [];
+        for (const task of tasks) {
+          const previous = this.db.prepare('SELECT time FROM due WHERE agent=? AND task=?').get(agent.agentId, task.name) as { time: number } | undefined;
+          const due = manual ? now : heartbeatDue(task, previous?.time ?? reset.time, now, timezone);
+          if (due === undefined || (!manual && reset.time !== undefined && due <= reset.time)) continue;
+          dueCandidates.push({ task, due });
+        }
+        if (!dueCandidates.length) continue;
+
+        const binding = await this.options.binding(agent);
+        if (!this.valid(agent.agentId, reset.generation, revision)) continue;
+        for (const { task } of dueCandidates) {
+          const previous = this.db.prepare('SELECT time FROM due WHERE agent=? AND task=?').get(agent.agentId, task.name) as { time: number } | undefined;
+          const due = manual ? now : heartbeatDue(task, previous?.time ?? reset.time, now, timezone);
+          if (due === undefined || (!manual && reset.time !== undefined && due <= reset.time)) continue;
+          const hash = createHash('sha256').update(task.name + '\0' + task.prompt).digest('hex').slice(0, 16);
+          const inputId = `heartbeat:${agent.agentId}:${due}:${hash}`;
+          const intent: Intent = {
+            generation: reset.generation,
+            lifecycle_revision: revision,
+            agentId: agent.agentId,
+            task: task.name,
+            due,
+            sessionId: binding.sessionId,
+            inputId,
+            mode: 'followup',
+            onlyIfIdle: true,
+            content: [{ type: 'text', text: `Current time: ${formatLocalTime(now, timezone)}${timezone ? ` (${timezone})` : ' (user timezone unknown)'}.\nRead ${heartbeatPath} if it exists. Follow it strictly. Do not infer or repeat old tasks from prior chats. If nothing needs attention, reply HEARTBEAT_OK.\n\n${task.prompt}` }],
+            source: { kind: 'system', actorId: agent.agentId, channel: 'heartbeat', messageId: inputId },
+          };
+          if (this.holds.has(agent.agentId)) break;
+          this.db.prepare('INSERT INTO pending VALUES(?,?)').run(agent.agentId, JSON.stringify(intent));
+          await this.admit(intent);
+        }
+      } catch (error) {
+        if (manual) throw error;
+        if (firstError === undefined) {
+          firstError = error;
+        } else {
+          this.options.onError(error);
+        }
       }
     }
+    if (firstError !== undefined) throw firstError;
   }
   private async admit(intent: Intent) {
     if(!this.valid(intent.agentId,intent.generation??0,intent.lifecycle_revision))return;

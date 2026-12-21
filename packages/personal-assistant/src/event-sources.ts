@@ -91,6 +91,7 @@ export class ManagedEventSources {
   }>();
   private chain: Promise<unknown> = Promise.resolve();
   private flushing?: Promise<void>;
+  private inFlightOutboxSeq?: number;
   private timer?: ReturnType<typeof setInterval>;
   private closed = false;
   private revoked = false;
@@ -115,7 +116,41 @@ export class ManagedEventSources {
   }
 
   private enqueue(type: string, payload: Record<string, unknown>): void {
-    this.db.prepare('INSERT INTO outbox(type, payload) VALUES(?,?)').run(type, JSON.stringify(payload));
+    if (this.closed || this.revoked) return;
+    let nextPayload = payload;
+    if (type === 'event_source.status' && typeof payload.source_id === 'string') {
+      const existing = (this.inFlightOutboxSeq === undefined
+        ? this.db.prepare("SELECT seq, payload FROM outbox WHERE type='event_source.status' AND json_extract(payload,'$.source_id')=? ORDER BY seq ASC")
+          .all(payload.source_id)
+        : this.db.prepare("SELECT seq, payload FROM outbox WHERE type='event_source.status' AND json_extract(payload,'$.source_id')=? AND seq!=? ORDER BY seq ASC")
+          .all(payload.source_id, this.inFlightOutboxSeq)) as { seq: number; payload: string }[];
+      if (existing.length > 0) {
+        let carriedEmail = typeof payload.account_email === 'string' && payload.account_email ? payload.account_email : undefined;
+        let carriedActivity = typeof payload.last_activity_at === 'string' && payload.last_activity_at ? payload.last_activity_at : undefined;
+        for (const row of existing) {
+          try {
+            const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+            if (parsed.observed_revision !== payload.observed_revision) continue;
+            if (!carriedEmail && typeof parsed.account_email === 'string' && parsed.account_email) {
+              carriedEmail = parsed.account_email;
+            }
+            if (!carriedActivity && typeof parsed.last_activity_at === 'string' && parsed.last_activity_at) {
+              carriedActivity = parsed.last_activity_at;
+            }
+          } catch {
+            /* ignore malformed legacy payload */
+          }
+        }
+        nextPayload = {
+          ...payload,
+          ...(carriedActivity ? { last_activity_at: carriedActivity } : {}),
+          ...(carriedEmail ? { account_email: carriedEmail } : {}),
+        };
+        const del = this.db.prepare('DELETE FROM outbox WHERE seq=?');
+        for (const row of existing) del.run(row.seq);
+      }
+    }
+    this.db.prepare('INSERT INTO outbox(type, payload) VALUES(?,?)').run(type, JSON.stringify(nextPayload));
   }
 
   private generation(item: ManagedEventSourceItem): string {
@@ -156,12 +191,12 @@ export class ManagedEventSources {
     return this.serialize(async () => {
       for (const [sourceId, instance] of [...this.instances.entries()]) {
         if (instance.source.agent_id !== agentId) continue;
+        await this.drop(sourceId);
         try {
           await instance.runtime.resetCursor?.();
         } catch (error) {
           this.options.onError(error);
         }
-        await this.drop(sourceId);
         this.lastStatus.set(sourceId, {
           state: 'disabled',
           errorCode: null,
@@ -234,13 +269,24 @@ export class ManagedEventSources {
   purgeAgent(agentId: string): Promise<void> {
     return this.serialize(async () => {
       const cached = this.get<EventSourceManifest>('manifest');
+      const purgedIds = new Set<string>();
       for (const [sourceId, instance] of [...this.instances.entries()]) {
         if (instance.source.agent_id !== agentId) continue;
         await this.drop(sourceId);
         await this.options.purgeSource?.({ sourceId, agentId, sourceType: instance.source.source_type });
         this.lastStatus.delete(sourceId);
+        this.db.prepare("DELETE FROM outbox WHERE json_extract(payload,'$.source_id')=?").run(sourceId);
+        purgedIds.add(sourceId);
       }
       if (cached) {
+        for (const item of cached.sources) {
+          if (item.agent_id !== agentId || purgedIds.has(item.source_id)) continue;
+          await this.drop(item.source_id);
+          await this.options.purgeSource?.({ sourceId: item.source_id, agentId, sourceType: item.source_type });
+          this.lastStatus.delete(item.source_id);
+          this.db.prepare("DELETE FROM outbox WHERE json_extract(payload,'$.source_id')=?").run(item.source_id);
+          purgedIds.add(item.source_id);
+        }
         const remaining = cached.sources.filter(item => item.agent_id !== agentId);
         this.put('manifest', { ...cached, sources: remaining });
       }
@@ -319,6 +365,7 @@ export class ManagedEventSources {
           | { seq: number; type: string; payload: string }
           | undefined;
         if (!row) break;
+        this.inFlightOutboxSeq = row.seq;
         try {
           await this.options.relay.request(row.type, {
             node_id: this.options.nodeId,
@@ -328,6 +375,8 @@ export class ManagedEventSources {
         } catch (error) {
           this.options.onError(error);
           break;
+        } finally {
+          this.inFlightOutboxSeq = undefined;
         }
       }
     })().finally(() => { this.flushing = undefined; });

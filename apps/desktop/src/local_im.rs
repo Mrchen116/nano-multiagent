@@ -50,6 +50,10 @@ pub struct PersistedSoloImPid {
     pub entry_path: String,
     pub started_at: u64,
     pub command_hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_start: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_image: Option<String>,
 }
 
 #[cfg(windows)]
@@ -321,6 +325,113 @@ pub fn is_rfc1918_private_ipv4(ip: std::net::Ipv4Addr) -> bool {
         && ip.is_private()
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct WindowsLanCandidate {
+    ip: std::net::Ipv4Addr,
+    if_type: u32,
+    oper_up: bool,
+    ip_row_flags: u32,
+    has_default_gateway: bool,
+    description: String,
+    interface_name: String,
+}
+
+#[cfg(any(windows, test))]
+fn c_char_slice_to_string(buf: &[i8]) -> String {
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&ch| ch != 0)
+        .map(|&ch| ch as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+#[cfg(any(windows, test))]
+fn has_valid_ipv4_gateway_str(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed != "0.0.0.0"
+        && trimmed
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| !ip.is_unspecified())
+            .unwrap_or(false)
+}
+
+#[cfg(any(windows, test))]
+fn is_windows_host_virtual_switch_label(label_lower: &str) -> bool {
+    const HOST_VIRTUAL_KEYWORDS: &[&str] = &[
+        "vethernet",
+        "hyper-v virtual ethernet",
+        "wsl",
+        "host-only",
+        "vboxnet",
+        "vmnet",
+        "docker",
+        "tap-windows",
+        "wintun",
+        "tailscale",
+        "zerotier",
+        "npcap",
+        "loopback",
+    ];
+    HOST_VIRTUAL_KEYWORDS
+        .iter()
+        .any(|kw| label_lower.contains(kw))
+}
+
+#[cfg(any(windows, test))]
+fn rank_windows_lan_ipv4_candidates(
+    candidates: &[WindowsLanCandidate],
+) -> Vec<std::net::Ipv4Addr> {
+    // Win32 IpHelper constants: MIB_IPADDR_DISCONNECTED (8) | MIB_IPADDR_DELETED (64) | MIB_IPADDR_TRANSIENT (128).
+    const INACTIVE_IPADDR_MASK: u32 = 8 | 64 | 128;
+    // MIB_IF_TYPE_ETHERNET (6), IF_TYPE_IEEE80211 (71), MIB_IF_TYPE_LOOPBACK (24).
+    const IF_TYPE_ETHERNET: u32 = 6;
+    const IF_TYPE_WIFI: u32 = 71;
+    const IF_TYPE_LOOPBACK: u32 = 24;
+
+    let mut ranked: Vec<(u8, usize, std::net::Ipv4Addr)> = Vec::new();
+    for (idx, cand) in candidates.iter().enumerate() {
+        if !cand.oper_up
+            || cand.if_type == IF_TYPE_LOOPBACK
+            || (cand.ip_row_flags & INACTIVE_IPADDR_MASK) != 0
+            || !is_rfc1918_private_ipv4(cand.ip)
+        {
+            continue;
+        }
+        let label = format!("{} {}", cand.description, cand.interface_name).to_ascii_lowercase();
+        let is_virtual_switch = is_windows_host_virtual_switch_label(&label);
+        if is_virtual_switch && !cand.has_default_gateway {
+            // Host-side virtual switches (WSL2, Hyper-V Default/Internal Switch, VirtualBox
+            // Host-Only, VMware VMnet, VPN tunnels) have no default gateway and are unreachable
+            // from phones/tablets on the physical LAN.
+            continue;
+        }
+        let is_physical = matches!(cand.if_type, IF_TYPE_ETHERNET | IF_TYPE_WIFI);
+        let tier = if is_virtual_switch {
+            // External Hyper-V bridged switches carry the host's real LAN IP + default gateway.
+            2
+        } else {
+            match (cand.has_default_gateway, is_physical) {
+                (true, true) => 0,
+                (true, false) => 1,
+                (false, true) => 3,
+                (false, false) => 4,
+            }
+        };
+        ranked.push((tier, idx, cand.ip));
+    }
+    ranked.sort_by_key(|(tier, idx, _)| (*tier, *idx));
+    let mut out = Vec::with_capacity(ranked.len());
+    for (_, _, ip) in ranked {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
+}
+
 /// Detect active RFC1918 private IPv4 addresses on this host without probing network destinations.
 pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
     if let Ok(override_raw) = std::env::var("CREWDEN_TEST_LAN_IPS") {
@@ -335,6 +446,7 @@ pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
         return out;
     }
 
+    #[cfg(unix)]
     let mut ips: Vec<std::net::Ipv4Addr> = Vec::new();
     #[cfg(unix)]
     unsafe {
@@ -361,25 +473,129 @@ pub fn detect_lan_ipv4_addresses() -> Vec<std::net::Ipv4Addr> {
             libc::freeifaddrs(ifap);
         }
     }
+    #[cfg(unix)]
+    return ips;
 
     #[cfg(windows)]
     unsafe {
-        // Query the local IPv4 table without launching a shell or binding a socket.
-        use windows::Win32::NetworkManagement::IpHelper::{GetIpAddrTable, MIB_IPADDRTABLE};
-        let mut bytes = 0;
-        GetIpAddrTable(None, &mut bytes, false);
-        let mut buf = vec![0u32; (bytes as usize).div_ceil(4)];
-        let table = buf.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
-        if bytes > 0 && GetIpAddrTable(Some(table), &mut bytes, false) == 0 {
-            let rows = std::slice::from_raw_parts((*table).table.as_ptr(), (*table).dwNumEntries as usize);
-            for row in rows {
-                let ip = std::net::Ipv4Addr::from(row.dwAddr.to_ne_bytes());
-                if is_rfc1918_private_ipv4(ip) && !ips.contains(&ip) { ips.push(ip); }
+        // Query the local IPv4 table, operational interface status, and adapter gateways without
+        // launching a shell or binding a socket.
+        use windows::Win32::NetworkManagement::IpHelper::{
+            GetAdaptersInfo, GetIfEntry, GetIpAddrTable, IF_OPER_STATUS_CONNECTED,
+            IF_OPER_STATUS_OPERATIONAL, IP_ADAPTER_INFO, IP_ADDR_STRING, MIB_IFROW,
+            MIB_IF_TYPE_LOOPBACK, MIB_IPADDRTABLE, MIB_IPADDR_DELETED, MIB_IPADDR_DISCONNECTED,
+            MIB_IPADDR_TRANSIENT,
+        };
+        const ERROR_BUFFER_OVERFLOW: u32 = 111;
+        const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+        let mut adapter_meta: std::collections::HashMap<u32, (bool, String)> =
+            std::collections::HashMap::new();
+        let mut adapter_bytes: u32 = 0;
+        let first_rc = GetAdaptersInfo(None, &mut adapter_bytes);
+        if first_rc == ERROR_BUFFER_OVERFLOW && adapter_bytes > 0 {
+            for _ in 0..4 {
+                let mut adapter_buf = vec![0u64; (adapter_bytes as usize).div_ceil(8)];
+                let head = adapter_buf.as_mut_ptr().cast::<IP_ADAPTER_INFO>();
+                let rc = GetAdaptersInfo(Some(head), &mut adapter_bytes);
+                if rc == 0 {
+                    let mut cur = head;
+                    while !cur.is_null() {
+                        let desc = c_char_slice_to_string(&(*cur).Description);
+                        let mut has_gw = false;
+                        let mut gw: *const IP_ADDR_STRING = &(*cur).GatewayList;
+                        while !gw.is_null() {
+                            if has_valid_ipv4_gateway_str(&c_char_slice_to_string(
+                                &(*gw).IpAddress.String,
+                            )) {
+                                has_gw = true;
+                                break;
+                            }
+                            gw = (*gw).Next;
+                        }
+                        adapter_meta.insert((*cur).Index, (has_gw, desc));
+                        cur = (*cur).Next;
+                    }
+                    break;
+                }
+                if rc != ERROR_BUFFER_OVERFLOW || adapter_bytes == 0 {
+                    break;
+                }
             }
         }
+
+        let mut candidates: Vec<WindowsLanCandidate> = Vec::new();
+        let mut table_bytes: u32 = 0;
+        let table_rc = GetIpAddrTable(None, &mut table_bytes, false);
+        if (table_rc == ERROR_INSUFFICIENT_BUFFER || table_rc == 0) && table_bytes > 0 {
+            for _ in 0..4 {
+                let mut buf = vec![0u32; (table_bytes as usize).div_ceil(4)];
+                let table = buf.as_mut_ptr().cast::<MIB_IPADDRTABLE>();
+                let rc = GetIpAddrTable(Some(table), &mut table_bytes, false);
+                if rc == 0 {
+                    let rows = std::slice::from_raw_parts(
+                        (*table).table.as_ptr(),
+                        (*table).dwNumEntries as usize,
+                    );
+                    for row in rows {
+                        let ip = std::net::Ipv4Addr::from(row.dwAddr.to_ne_bytes());
+                        if !is_rfc1918_private_ipv4(ip) {
+                            continue;
+                        }
+                        let row_flags = row.wType as u32;
+                        let mut if_row = MIB_IFROW {
+                            dwIndex: row.dwIndex,
+                            ..Default::default()
+                        };
+                        let (if_type, oper_up, interface_name) = if GetIfEntry(&mut if_row) == 0 {
+                            if if_row.dwType == MIB_IF_TYPE_LOOPBACK {
+                                continue;
+                            }
+                            let up = if_row.dwOperStatus == IF_OPER_STATUS_OPERATIONAL
+                                || if_row.dwOperStatus == IF_OPER_STATUS_CONNECTED;
+                            let end = if_row
+                                .wszName
+                                .iter()
+                                .position(|&c| c == 0)
+                                .unwrap_or(if_row.wszName.len());
+                            let name = String::from_utf16_lossy(&if_row.wszName[..end])
+                                .trim()
+                                .to_string();
+                            (if_row.dwType, up, name)
+                        } else {
+                            let up = (row_flags
+                                & (MIB_IPADDR_DISCONNECTED
+                                    | MIB_IPADDR_DELETED
+                                    | MIB_IPADDR_TRANSIENT))
+                                == 0;
+                            (0, up, String::new())
+                        };
+                        let (has_default_gateway, description) = adapter_meta
+                            .get(&row.dwIndex)
+                            .cloned()
+                            .unwrap_or((false, String::new()));
+                        candidates.push(WindowsLanCandidate {
+                            ip,
+                            if_type,
+                            oper_up,
+                            ip_row_flags: row_flags,
+                            has_default_gateway,
+                            description,
+                            interface_name,
+                        });
+                    }
+                    break;
+                }
+                if rc != ERROR_INSUFFICIENT_BUFFER || table_bytes == 0 {
+                    break;
+                }
+            }
+        }
+        return rank_windows_lan_ipv4_candidates(&candidates);
     }
 
-    ips
+    #[allow(unreachable_code)]
+    Vec::new()
 }
 
 pub fn build_lan_origins(port: u16) -> (Vec<String>, Option<String>) {
@@ -935,8 +1151,10 @@ fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
     }
-    fs::rename(&tmp, path)
-        .map_err(|e| format!("Rename {} to {}: {e}", tmp.display(), path.display()))?;
+    if let Err(e) = crate::file_io::rename_with_retry(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Rename {} to {}: {e}", tmp.display(), path.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1035,12 +1253,153 @@ pub fn sync_solo_connection_config_origin(
     Ok(true)
 }
 
-fn verify_solo_im_process_identity(pid: u32, entry_path: &str) -> bool {
+#[cfg(windows)]
+fn query_windows_process_identity(pid: u32) -> Option<(u64, String)> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn GetProcessTimes(
+            h_process: *mut std::ffi::c_void,
+            lp_creation_time: *mut FileTime,
+            lp_exit_time: *mut FileTime,
+            lp_kernel_time: *mut FileTime,
+            lp_user_time: *mut FileTime,
+        ) -> i32;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut std::ffi::c_void,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    }
+
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        let times_ok =
+            GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+
+        let mut buf = vec![0u16; 1024];
+        let mut size = buf.len() as u32;
+        let image_ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) != 0;
+        let _ = CloseHandle(handle);
+
+        if !times_ok || !image_ok || size == 0 {
+            return None;
+        }
+        let creation_ticks =
+            ((creation.dw_high_date_time as u64) << 32) | (creation.dw_low_date_time as u64);
+        let image_path = String::from_utf16_lossy(&buf[..size as usize]);
+        Some((creation_ticks, image_path))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_identity_path(raw: &str) -> String {
+    crate::config::strip_windows_verbatim_prefix(raw.trim())
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+#[cfg(any(windows, test))]
+fn is_windows_subpath(child_norm: &str, root_norm: &str) -> bool {
+    !root_norm.is_empty()
+        && (child_norm == root_norm
+            || (child_norm.starts_with(root_norm)
+                && child_norm.as_bytes().get(root_norm.len()) == Some(&b'/')))
+}
+
+#[cfg(any(windows, test))]
+fn matches_windows_solo_im_identity(
+    info: &PersistedSoloImPid,
+    desktop_home: &Path,
+    actual_creation_ticks: u64,
+    actual_image_path: &str,
+) -> bool {
+    // 100-nanosecond ticks between 1601-01-01T00:00:00Z and 1970-01-01T00:00:00Z.
+    const WINDOWS_TO_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
+    let actual_norm = normalize_windows_identity_path(actual_image_path);
+    if actual_norm != "node.exe" && !actual_norm.ends_with("/node.exe") {
+        return false;
+    }
+
+    if let Some(expected_ticks) = info.process_start {
+        if actual_creation_ticks != expected_ticks {
+            return false;
+        }
+        if let Some(ref expected_image) = info.process_image {
+            let expected_norm = normalize_windows_identity_path(expected_image);
+            if !expected_norm.is_empty() && actual_norm != expected_norm {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Legacy `.solo-im.pid` fallback (written before `process_start` was persisted): require
+    // creation timestamp within +/-5s of `started_at` AND a `node.exe` binary inside Crewden's
+    // managed desktop runtime/version directory.
+    if info.started_at == 0 {
+        return false;
+    }
+    let Some(created_unix_secs) = actual_creation_ticks
+        .checked_sub(WINDOWS_TO_UNIX_EPOCH_TICKS)
+        .map(|ticks| ticks / 10_000_000)
+    else {
+        return false;
+    };
+    if created_unix_secs < info.started_at.saturating_sub(5)
+        || created_unix_secs > info.started_at.saturating_add(5)
+    {
+        return false;
+    }
+    let home_norm = normalize_windows_identity_path(&desktop_home.to_string_lossy());
+    if is_windows_subpath(&actual_norm, &home_norm) {
+        return true;
+    }
+    let entry_norm = normalize_windows_identity_path(&info.entry_path);
+    if let Some(bundle_root) = entry_norm.strip_suffix("/apps/im-server/lib/main.js") {
+        if is_windows_subpath(&actual_norm, bundle_root) {
+            return true;
+        }
+    }
+    false
+}
+
+fn verify_solo_im_process_identity(info: &PersistedSoloImPid, paths: &DesktopPaths) -> bool {
+    let pid = info.pid;
     if pid == 0 || pid == std::process::id() {
         return false;
     }
     #[cfg(unix)]
     {
+        let _ = paths;
+        let entry_path = info.entry_path.as_str();
         let Ok(out) = Command::new("/bin/ps")
             .args(["-p", &pid.to_string(), "-o", "command="])
             .output()
@@ -1055,20 +1414,10 @@ fn verify_solo_im_process_identity(pid: u32, entry_path: &str) -> bool {
     }
     #[cfg(windows)]
     {
-        let _ = entry_path;
-        let mut cmd = Command::new("tasklist.exe");
-        configure_hidden_command(&mut cmd);
-        let Ok(out) = cmd
-            .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
-            .output()
-        else {
+        let Some((creation_ticks, image_path)) = query_windows_process_identity(pid) else {
             return false;
         };
-        if !out.status.success() {
-            return false;
-        }
-        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-        text.contains("node.exe")
+        matches_windows_solo_im_identity(info, &paths.desktop_home, creation_ticks, &image_path)
     }
 }
 
@@ -1111,9 +1460,7 @@ pub fn reap_persisted_solo_im(paths: &DesktopPaths) {
         return;
     };
     if let Ok(info) = serde_json::from_str::<PersistedSoloImPid>(&raw) {
-        if crate::is_os_pid_alive(info.pid)
-            && verify_solo_im_process_identity(info.pid, &info.entry_path)
-        {
+        if crate::is_os_pid_alive(info.pid) && verify_solo_im_process_identity(&info, paths) {
             append_host_log(
                 Some(paths),
                 "INFO",
@@ -1501,6 +1848,12 @@ pub async fn start_and_rebootstrap_solo_im_process(
         let stdin_guard = child.stdin.take();
         #[cfg(windows)]
         let job_handle = attach_kill_on_close_job(&child);
+        #[cfg(windows)]
+        let (process_start, process_image) = query_windows_process_identity(pid)
+            .map(|(ticks, img)| (Some(ticks), Some(img)))
+            .unwrap_or((None, None));
+        #[cfg(not(windows))]
+        let (process_start, process_image): (Option<u64>, Option<String>) = (None, None);
 
         write_private_json(
             &state.paths.solo_im_pid_path(),
@@ -1510,6 +1863,8 @@ pub async fn start_and_rebootstrap_solo_im_process(
                 entry_path: entry_str.clone(),
                 started_at: now_secs(),
                 command_hint: "im-server".to_string(),
+                process_start,
+                process_image,
             },
         )
         .map_err(SoloStartFailure::Error)?;
@@ -2087,12 +2442,224 @@ gateway:
                 entry_path: "/nonexistent/apps/im-server/lib/main.js".to_string(),
                 started_at: 1,
                 command_hint: "im-server".to_string(),
+                process_start: None,
+                process_image: None,
             },
         )
         .unwrap();
         assert!(paths.solo_im_pid_path().is_file());
         reap_persisted_solo_im(&paths);
         assert!(!paths.solo_im_pid_path().exists());
+    }
+
+    #[test]
+    fn windows_solo_im_identity_rejects_recycled_pids_and_preserves_legacy_upgrade_fallback() {
+        let desktop_home = Path::new(r"C:\Users\Alice\AppData\Local\CrewdenDesktop");
+        let managed_node =
+            r"C:\Users\Alice\AppData\Local\CrewdenDesktop\runtimes\abc123\node.exe";
+        let foreign_node = r"C:\Program Files\nodejs\node.exe";
+        let started_unix = 1_750_000_000u64;
+        let exact_ticks = 116_444_736_000_000_000u64 + started_unix * 10_000_000 + 42;
+
+        let modern = PersistedSoloImPid {
+            pid: 4242,
+            port: 18011,
+            entry_path: r"C:\Users\Alice\AppData\Local\CrewdenDesktop\versions\v1\apps\im-server\lib\main.js".into(),
+            started_at: started_unix,
+            command_hint: "im-server".into(),
+            process_start: Some(exact_ticks),
+            process_image: Some(managed_node.into()),
+        };
+
+        assert!(matches_windows_solo_im_identity(
+            &modern,
+            desktop_home,
+            exact_ticks,
+            &format!(r"\\?\{managed_node}"),
+        ));
+        let cjk_home = Path::new(r"D:\软件\CrewdenDesktop");
+        let cjk_node = r"D:\软件\CrewdenDesktop\runtimes\abc123\node.exe";
+        let cjk_modern = PersistedSoloImPid {
+            process_image: Some(cjk_node.into()),
+            ..modern.clone()
+        };
+        assert!(matches_windows_solo_im_identity(
+            &cjk_modern,
+            cjk_home,
+            exact_ticks,
+            &format!(r"\\?\{cjk_node}"),
+        ));
+        // Recycled PID spawned 1ms later with the exact same managed node.exe binary must be rejected.
+        assert!(!matches_windows_solo_im_identity(
+            &modern,
+            desktop_home,
+            exact_ticks + 10_000,
+            managed_node,
+        ));
+        // Recycled PID running an unrelated node.exe or non-node executable must be rejected.
+        assert!(!matches_windows_solo_im_identity(
+            &modern,
+            desktop_home,
+            exact_ticks,
+            foreign_node,
+        ));
+        assert!(!matches_windows_solo_im_identity(
+            &modern,
+            desktop_home,
+            exact_ticks,
+            r"C:\Windows\System32\svchost.exe",
+        ));
+
+        // Legacy `.solo-im.pid` without `process_start` accepts managed node.exe within +/-5s,
+        // but rejects foreign node.exe or recycled PIDs created later.
+        let legacy: PersistedSoloImPid = serde_json::from_value(json!({
+            "pid": 4242,
+            "port": 18011,
+            "entry_path": r"C:\Users\Alice\AppData\Local\CrewdenDesktop\versions\v1\apps\im-server\lib\main.js",
+            "started_at": started_unix,
+            "command_hint": "im-server"
+        }))
+        .unwrap();
+        assert!(matches_windows_solo_im_identity(
+            &legacy,
+            desktop_home,
+            exact_ticks + 20_000_000,
+            managed_node,
+        ));
+        assert!(!matches_windows_solo_im_identity(
+            &legacy,
+            desktop_home,
+            exact_ticks,
+            foreign_node,
+        ));
+        assert!(!matches_windows_solo_im_identity(
+            &legacy,
+            desktop_home,
+            exact_ticks + 300_000_000,
+            managed_node,
+        ));
+    }
+
+    #[test]
+    fn windows_lan_candidates_exclude_gatewayless_virtual_switches_and_prioritize_physical_gateways()
+    {
+        use std::net::Ipv4Addr;
+
+        let raw_c_str = [b'1' as i8, b'9' as i8, b'2' as i8, b'.' as i8, b'1' as i8, b'6' as i8, b'8' as i8, b'.' as i8, b'1' as i8, b'.' as i8, b'1' as i8, 0, b'x' as i8];
+        assert_eq!(c_char_slice_to_string(&raw_c_str), "192.168.1.1");
+        assert!(has_valid_ipv4_gateway_str("192.168.1.1"));
+        assert!(!has_valid_ipv4_gateway_str("0.0.0.0"));
+        assert!(!has_valid_ipv4_gateway_str(""));
+
+        let wsl = WindowsLanCandidate {
+            ip: Ipv4Addr::new(172, 24, 16, 1),
+            if_type: 6,
+            oper_up: true,
+            ip_row_flags: 1,
+            has_default_gateway: false,
+            description: "Hyper-V Virtual Ethernet Adapter".into(),
+            interface_name: "vEthernet (WSL (Hyper-V firewall))".into(),
+        };
+        let vbox = WindowsLanCandidate {
+            ip: Ipv4Addr::new(192, 168, 56, 1),
+            if_type: 6,
+            oper_up: true,
+            ip_row_flags: 1,
+            has_default_gateway: false,
+            description: "VirtualBox Host-Only Ethernet Adapter".into(),
+            interface_name: "Ethernet 2".into(),
+        };
+        let wifi = WindowsLanCandidate {
+            ip: Ipv4Addr::new(192, 168, 1, 42),
+            if_type: 71,
+            oper_up: true,
+            ip_row_flags: 1,
+            has_default_gateway: true,
+            description: "Intel(R) Wi-Fi 6E AX211 160MHz".into(),
+            interface_name: "Wi-Fi".into(),
+        };
+        let disconnected_eth = WindowsLanCandidate {
+            ip: Ipv4Addr::new(10, 0, 0, 99),
+            if_type: 6,
+            oper_up: true,
+            ip_row_flags: 8, // MIB_IPADDR_DISCONNECTED
+            has_default_gateway: true,
+            description: "Realtek PCIe GbE Family Controller".into(),
+            interface_name: "Ethernet".into(),
+        };
+
+        assert_eq!(
+            rank_windows_lan_ipv4_candidates(&[
+                wsl.clone(),
+                vbox.clone(),
+                disconnected_eth,
+                wifi.clone()
+            ]),
+            vec![Ipv4Addr::new(192, 168, 1, 42)]
+        );
+
+        // During a brief Wi-Fi drop, returning empty rather than latching onto WSL2 prevents
+        // `lan.rs` from falsely disabling Solo LAN access with "内网地址已改变".
+        let mut dropped_wifi = wifi;
+        dropped_wifi.oper_up = false;
+        assert_eq!(
+            rank_windows_lan_ipv4_candidates(&[wsl, vbox, dropped_wifi]),
+            Vec::<Ipv4Addr>::new()
+        );
+
+        // Hyper-V External Switch (or Hyper-V guest NIC) WITH a default gateway and offline
+        // physical Ethernet LANs must both remain reachable.
+        let hyperv_external = WindowsLanCandidate {
+            ip: Ipv4Addr::new(192, 168, 10, 18),
+            if_type: 6,
+            oper_up: true,
+            ip_row_flags: 1,
+            has_default_gateway: true,
+            description: "Hyper-V Virtual Ethernet Adapter #2".into(),
+            interface_name: "vEthernet (External)".into(),
+        };
+        let airgapped_eth = WindowsLanCandidate {
+            ip: Ipv4Addr::new(10, 10, 0, 5),
+            if_type: 6,
+            oper_up: true,
+            ip_row_flags: 1,
+            has_default_gateway: false,
+            description: "Intel(R) Ethernet Connection".into(),
+            interface_name: "Ethernet".into(),
+        };
+        assert_eq!(
+            rank_windows_lan_ipv4_candidates(&[airgapped_eth, hyperv_external]),
+            vec![
+                Ipv4Addr::new(192, 168, 10, 18),
+                Ipv4Addr::new(10, 10, 0, 5)
+            ]
+        );
+    }
+
+    #[test]
+    fn write_private_bytes_cleans_up_temp_file_when_target_is_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let target_file = dir.path().join("config.yaml");
+        write_private_bytes(&target_file, b"im_service:\n  url: http://127.0.0.1:18011\n")
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&target_file).unwrap(),
+            "im_service:\n  url: http://127.0.0.1:18011\n"
+        );
+
+        let dir_collision = dir.path().join("occupied-dir");
+        fs::create_dir_all(&dir_collision).unwrap();
+        assert!(write_private_bytes(&dir_collision, b"invalid").is_err());
+
+        let leaked_tmps: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("tmp-"))
+            .collect();
+        assert!(
+            leaked_tmps.is_empty(),
+            "Expected zero leaked temp files after failed rename, found {leaked_tmps:?}"
+        );
     }
 
     #[test]

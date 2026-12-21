@@ -514,6 +514,7 @@ CREATE TABLE IF NOT EXISTS agent_work_item_previews (
  PRIMARY KEY(session_id,turn_id,item_id),
  FOREIGN KEY(session_id,turn_id,item_id) REFERENCES agent_work_items(session_id,turn_id,item_id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS task_graphs_owner ON task_graphs(owner_id,updated_at DESC,graph_id DESC);
+CREATE INDEX IF NOT EXISTS task_graphs_conversation ON task_graphs(conversation_id,updated_at DESC,graph_id DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_config_operation_per_agent
 ON agent_config_operations(agent_id)
 WHERE status IN ('pending', 'gateway_applied');
@@ -527,12 +528,16 @@ CREATE INDEX IF NOT EXISTS auth_rate_expiry ON auth_rate_limits(expires_at);
 CREATE INDEX IF NOT EXISTS relay_tasks_pending_node
 ON relay_tasks(target_node_id,updated_at,created_at)
 WHERE receipt_status IS NULL AND status IN ('queued','sent','accepted');
+CREATE INDEX IF NOT EXISTS relay_tasks_active_node
+ON relay_tasks(target_node_id,message_id,conversation_id,status)
+WHERE status IN ('queued','sent','accepted');
 CREATE INDEX IF NOT EXISTS relay_tasks_message ON relay_tasks(message_id,status);
 CREATE INDEX IF NOT EXISTS conversation_events_message ON conversation_events(message_id,event_type);
 CREATE INDEX IF NOT EXISTS conversation_events_latest ON conversation_events(message_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS participants_by_user ON conversation_participants(user_id,conversation_id);
 CREATE INDEX IF NOT EXISTS public_groups ON conversations(id) WHERE type='group' AND visibility='public';
 CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id);
+CREATE INDEX IF NOT EXISTS messages_by_sender ON messages(sender_user_id,sender_type);
 CREATE INDEX IF NOT EXISTS messages_owner_activity ON messages(conversation_id,sender_user_id,created_at) WHERE sender_type='user';
 CREATE INDEX IF NOT EXISTS messages_running ON messages(id,conversation_id,created_at) WHERE delivery_status='running';
 CREATE INDEX IF NOT EXISTS messages_running_conversation ON messages(conversation_id) WHERE delivery_status='running';
@@ -1228,10 +1233,11 @@ CREATE TABLE IF NOT EXISTS messages_fts_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
-CREATE TRIGGER IF NOT EXISTS trg_messages_fts_delete
+DROP TRIGGER IF EXISTS trg_messages_fts_delete;
+CREATE TRIGGER trg_messages_fts_delete
 AFTER DELETE ON messages
 BEGIN
-  DELETE FROM messages_fts WHERE message_id = OLD.id;
+  DELETE FROM messages_fts WHERE rowid = OLD.rowid;
 END;
 
 CREATE TABLE IF NOT EXISTS agent_health (

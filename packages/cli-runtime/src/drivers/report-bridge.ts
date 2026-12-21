@@ -150,6 +150,30 @@ export const THREAD_WORKER_TOOLS: readonly WorkerPluginToolSchema[] = [
 
 const THREAD_TOOL_NAMES = new Set(THREAD_WORKER_TOOLS.map(tool => tool.name));
 
+/**
+ * Build the private IPC endpoint for a worker report bridge.
+ *
+ * Args:
+ *   dir: Temporary socket directory on POSIX (unused on Windows).
+ *   platform: Target OS platform.
+ *   id: Unique pipe identifier for Windows Named Pipes.
+ * Returns:
+ *   Windows Named Pipe path on `win32`, or `report.sock` inside `dir` on POSIX.
+ */
+export function resolveWorkerReportEndpoint(
+  dir: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+  id: string = randomUUID(),
+): string {
+  if (platform === 'win32') {
+    return `\\\\.\\pipe\\nano-worker-${id}`;
+  }
+  if (!dir) {
+    throw new Error('POSIX worker report bridge requires a socket directory');
+  }
+  return join(dir, 'report.sock');
+}
+
 /** Bind this activation's stdio tools to host callbacks through a private local socket. */
 export async function workerReportBridge(
   report: (id: string, message: string) => Promise<void>,
@@ -157,8 +181,9 @@ export async function workerReportBridge(
   plugins?: WorkerPluginBridge,
   thread?: WorkerThreadBridge,
 ) {
-  const dir = await mkdtemp(join(tmpdir(), 'nano-w-'));
-  const path = join(dir, 'report.sock');
+  const isWindows = process.platform === 'win32';
+  const dir = isWindows ? undefined : await mkdtemp(join(tmpdir(), 'nano-w-'));
+  const path = resolveWorkerReportEndpoint(dir);
   const key = computer ? randomUUID() : undefined;
   const toolsKey = plugins ? randomUUID() : undefined;
   const threadKey = thread ? randomUUID() : undefined;
@@ -216,10 +241,13 @@ export async function workerReportBridge(
   try {
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
-      server.listen(path, resolve);
+      server.listen(path, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
     });
   } catch (error) {
-    await rm(dir, {recursive: true, force: true});
+    if (dir) await rm(dir, {recursive: true, force: true});
     throw error;
   }
   const command = process.execPath;
@@ -232,7 +260,7 @@ export async function workerReportBridge(
     close: async () => {
       server.close();
       for (const socket of connections) socket.destroy();
-      await rm(dir, {recursive: true, force: true});
+      if (dir) await rm(dir, {recursive: true, force: true});
     },
   };
 }

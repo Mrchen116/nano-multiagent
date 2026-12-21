@@ -21,8 +21,10 @@ import {
 } from '@nano/product-contracts';
 import { SecretRedactionCore } from './redaction-core.js';
 import { assertCliInvocationMatchesBinding, assertTargetBindingAndMountSpec, formatTargetDisplay } from './target-binding.js';
+import { cliEnvironmentKey, mergeCliEnvironment } from '../drivers/cli-environment.js';
 import { spawnWindowsSafe } from '../drivers/cli-process.js';
 import { terminateRuntimeTree } from '../drivers/process-tree.js';
+import { resolveWorkerExecutable } from '../drivers/worker-executable.js';
 
 const MAX_CLI_FIELD_LENGTH = 8192;
 const DEFAULT_CLI_TIMEOUT_MS = 30_000;
@@ -847,7 +849,7 @@ export class HostCredentialVault {
     const cwd = input.cwd && input.cwd.trim() ? (isAbsolute(input.cwd) ? input.cwd : resolve(process.cwd(), input.cwd)) : process.cwd();
     const timeoutMs = Math.max(1_000, Math.min(MAX_CLI_TIMEOUT_MS, Math.trunc(input.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS)));
 
-    const childEnv: NodeJS.ProcessEnv = { ...process.env };
+    const envOverrides: NodeJS.ProcessEnv = {};
     let effectiveArgs = [...input.args];
     let tempDir: string | undefined;
     let tempFile: string | undefined;
@@ -860,7 +862,7 @@ export class HostCredentialVault {
         }
         const fieldEntries = Object.entries(slot.values);
         if (declared.length === 1 && fieldEntries.length === 1) {
-          childEnv[declared[0]!] = fieldEntries[0]![1];
+          envOverrides[declared[0]!] = fieldEntries[0]![1];
         } else {
           for (const envName of declared) {
             const matched =
@@ -870,7 +872,7 @@ export class HostCredentialVault {
             if (matched === undefined) {
               throw new Error(`Missing credential field value for declared env variable "${envName}".`);
             }
-            childEnv[envName] = matched;
+            envOverrides[envName] = matched;
           }
         }
       } else {
@@ -883,13 +885,16 @@ export class HostCredentialVault {
         tempFile = join(tempDir, 'credential');
         await writeFile(tempFile, serializeCredentialFilePayload(slot.values), { encoding: 'utf8', mode: 0o600 });
         if (process.platform !== 'win32') await chmod(tempFile, 0o600);
-        childEnv.NANO_CREDENTIAL_FILE = tempFile;
+        envOverrides.NANO_CREDENTIAL_FILE = tempFile;
         const placeholder = `\${credential_file:${input.slotId}}`;
         effectiveArgs = effectiveArgs.map(arg => (arg.includes(placeholder) ? arg.split(placeholder).join(tempFile!) : arg));
       }
 
+      const childEnv = buildControlledCliEnvironment(process.env, envOverrides);
+      const executable = await resolveControlledCliExecutable(input.command, childEnv);
+
       return await new Promise<HostControlledCliResult>((resolveResult, rejectResult) => {
-        const proc = spawnWindowsSafe(input.command, effectiveArgs, {
+        const proc = spawnWindowsSafe(executable, effectiveArgs, {
           cwd,
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -982,4 +987,45 @@ export class HostCredentialVault {
   close(): void {
     this.db.close();
   }
+}
+
+/**
+ * Build a normalized child environment for controlled CLI execution without duplicate
+ * case-variant keys on Windows.
+ *
+ * Args:
+ *   baseEnv: Ambient host environment.
+ *   overrides: Injected credential or file variables.
+ *   platform: Target OS platform.
+ * Returns:
+ *   Merged environment dictionary preserving target OS key casing semantics.
+ */
+export function buildControlledCliEnvironment(
+  baseEnv: NodeJS.ProcessEnv,
+  overrides: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const normalizedBase = platform === 'win32' ? mergeCliEnvironment({}, baseEnv, 'win32') : { ...baseEnv };
+  return mergeCliEnvironment(normalizedBase, overrides, platform);
+}
+
+/**
+ * Resolve a validated controlled CLI command to its concrete Windows `.exe`/`.cmd`/`.bat`
+ * entry point before invoking `spawnWindowsSafe`.
+ *
+ * Args:
+ *   command: Validated CLI command name or path.
+ *   env: Effective child environment carrying `PATH`/`Path`.
+ *   platform: Target OS platform.
+ * Returns:
+ *   Resolved executable path when found on Windows, or original `command`.
+ */
+export async function resolveControlledCliExecutable(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string> {
+  if (platform !== 'win32') return command;
+  const searchPath = env[cliEnvironmentKey(env, 'PATH', 'win32')] ?? '';
+  return (await resolveWorkerExecutable(command, searchPath, 'win32')) ?? command;
 }

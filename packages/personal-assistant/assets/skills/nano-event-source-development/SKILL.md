@@ -71,7 +71,7 @@ Always use a **stable, deterministic `external_event_id`** from the upstream SDK
 Before calling `propose_event_source`, run a bounded local dry-run of your script (for example with a `--dry-run` or `--once` flag or against a sample payload) and verify:
 1. Syntax and SDK imports succeed with the exact interpreter (`command` + `args`) you will propose.
 2. `stdout` emits valid NDJSON matching the schema above and nothing else (no stray `print()` logs on `stdout`).
-3. Clean exit on `SIGTERM` without leaving zombie child processes.
+3. Clean shutdown when terminated (`SIGTERM` on macOS/Linux; process termination on Windows) without spawning detached/zombie child processes.
 
 ## 6. Proposing Activation & Diagnosing Issues
 
@@ -80,7 +80,7 @@ Before calling `propose_event_source`, run a bounded local dry-run of your scrip
    - `request_key`: stable idempotency key for this proposal
    - `source_message_id`: the owner's original message ID requesting this listener
    - `draft`: `{ source_type: "local_plugin" | "webhook" | "gmail", display_name: "...", summary_note?: "..." }` plus the matching strict config block:
-     - `local_plugin`: `{ command: "python3", args?: ["./event-plugins/<name>.py"], cwd?: "<workspace>", summary_note?: "..." }`
+     - `local_plugin`: `{ command: "node" | "python3" | "python", args?: ["./event-plugins/<name>.mjs"], cwd?: "<workspace>", summary_note?: "..." }` (remember the node spawns `command` with `shell: false`: `"node"` with an `.mjs` script works uniformly across macOS/Windows/Linux; for Python, use `"python3"` on macOS/Linux, and on Windows verify the real `"python"` executable path first because `python3.exe` under `WindowsApps` is often a Microsoft Store alias stub that exits with code 9009)
      - `webhook`: `{ default_delivery?: "silent_inbox" | "immediate_wake", override_delivery?: "silent_inbox" | "immediate_wake" | null, note?: "..." }`
      - `gmail`: `{ poll_interval_seconds?: 15..3600, wake_keywords?: string[], wake_senders?: string[], ignore_categories?: string[], account_email?: string }` (emits `gmail_message_id`, `thread_id`, `snippet` pointers; `ignore_categories` expects exact Gmail API label IDs such as `CATEGORY_PROMOTIONS`, `CATEGORY_SOCIAL`, `CATEGORY_FORUMS`, `SPAM`, `TRASH`, and any non-empty array **replaces** the default `['CATEGORY_PROMOTIONS', 'SPAM', 'TRASH']` — include `SPAM`/`TRASH` when customizing; unmatched inbox mail defaults to `silent_inbox`; verify live mail state/bodies via Gmail MCP/Skill/CLI when available)
 2. Wait for the owner to confirm on the private chat card — nothing runs until the owner clicks confirm.

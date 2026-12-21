@@ -1,12 +1,17 @@
-//! Native Desktop sidebar local interactive PTY terminal manager (`portable-pty`).
+//! Native Desktop sidebar local interactive PTY terminal manager.
 //!
-//! Spawns real local login shells on macOS and Windows with host-validated `cwd`,
-//! maintains a 256 KiB replay ring buffer for tab/conversation switches, detects active
-//! child processes before tab close, and terminates process trees cleanly on close/logout/quit.
+//! Spawns real local login shells on macOS/Unix (`portable-pty`) and Windows (native Win32 ConPTY
+//! with `dwFlags = 0`, avoiding `portable-pty`'s `PSEUDOCONSOLE_INHERIT_CURSOR` DSR deadlock) with
+//! host-validated `cwd`, maintains a 256 KiB replay ring buffer for tab/conversation switches,
+//! detects active child processes before tab close, and terminates process trees cleanly on
+//! close/logout/quit.
 
+#[cfg(unix)]
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+#[cfg(any(windows, test))]
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,11 +111,17 @@ struct LiveTerminalSession {
     shell_pid: Option<u32>,
     #[cfg(unix)]
     master_raw_fd: Option<std::os::unix::io::RawFd>,
+    #[cfg(unix)]
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    #[cfg(unix)]
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
     #[cfg(windows)]
+    conpty: Arc<Mutex<Option<win_conpty::WinConPtyHandle>>>,
+    #[cfg(windows)]
+    proc_handle: Arc<win_conpty::WinProcessHandle>,
+    #[cfg(windows)]
     _job_handle: Mutex<Option<crate::win_job::WindowsJobObject>>,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
     state: Arc<Mutex<TerminalRuntimeState>>,
     closed: Arc<AtomicBool>,
     tx: broadcast::Sender<TerminalStreamEvent>,
@@ -119,20 +130,37 @@ struct LiveTerminalSession {
 impl LiveTerminalSession {
     fn write_input(&self, data: &[u8]) -> Result<(), String> {
         let mut guard = self.writer.lock().unwrap();
-        guard.write_all(data).map_err(|e| e.to_string())?;
-        guard.flush().map_err(|e| e.to_string())
+        let Some(writer) = guard.as_mut() else {
+            return Err("终端会话已关闭".into());
+        };
+        writer.write_all(data).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())
     }
 
     fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        let guard = self.master.lock().unwrap();
-        guard
-            .resize(PtySize {
-                rows: rows.clamp(4, 500),
-                cols: cols.clamp(10, 500),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| e.to_string())
+        let clamped_cols = cols.clamp(10, 500);
+        let clamped_rows = rows.clamp(4, 500);
+        #[cfg(unix)]
+        {
+            let guard = self.master.lock().unwrap();
+            guard
+                .resize(PtySize {
+                    rows: clamped_rows,
+                    cols: clamped_cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| e.to_string())
+        }
+        #[cfg(windows)]
+        {
+            let guard = self.conpty.lock().unwrap();
+            if let Some(ref con) = *guard {
+                con.resize(clamped_cols, clamped_rows)
+            } else {
+                Ok(())
+            }
+        }
     }
 
     fn subscribe_with_replay(&self) -> (String, bool, Option<i32>, broadcast::Receiver<TerminalStreamEvent>) {
@@ -207,14 +235,21 @@ impl LiveTerminalSession {
             }
         }
 
+        #[cfg(unix)]
+        if let Ok(mut killer) = self.killer.lock() {
+            let _ = killer.kill();
+        }
+
         #[cfg(windows)]
         {
             // Dropping the Job Object immediately terminates the entire process tree.
             let _ = self._job_handle.lock().unwrap().take();
-        }
-
-        if let Ok(mut killer) = self.killer.lock() {
-            let _ = killer.kill();
+            self.proc_handle.terminate();
+            // Close stdin pipe before closing the ConPTY so conhost exits cleanly while the
+            // reader thread drains stdout to EOF.
+            let _ = self.writer.lock().unwrap().take();
+            let con = self.conpty.lock().unwrap().take();
+            drop(con);
         }
     }
 }
@@ -240,58 +275,16 @@ impl SidebarTerminalManager {
         cols: u16,
         rows: u16,
     ) -> Result<CreatedTerminalInfo, String> {
-        let effective_cwd = if cwd.is_dir() {
+        let effective_cwd = crate::local_node::normalize_windows_verbatim_path(if cwd.is_dir() {
             cwd
         } else {
             default_home_dir()
-        };
+        });
         let cwd_str = effective_cwd.to_string_lossy().to_string();
         let cwd_label = abbreviate_cwd(&effective_cwd);
         let (shell_program, shell_args, shell_name) = resolve_default_shell();
-
-        let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: rows.clamp(4, 500),
-                cols: cols.clamp(10, 500),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| format!("无法初始化本机终端 PTY: {e}"))?;
-
-        let mut cmd = CommandBuilder::new(&shell_program);
-        for arg in &shell_args {
-            cmd.arg(arg);
-        }
-        cmd.cwd(&effective_cwd);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        if std::env::var_os("LANG").is_none() {
-            cmd.env("LANG", "en_US.UTF-8");
-        }
-
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| format!("无法启动本机 Shell ({shell_program}): {e}"))?;
-        let shell_pid = child.process_id();
-        let killer = child.clone_killer();
-        drop(pair.slave);
-
-        #[cfg(windows)]
-        let job_handle = shell_pid.and_then(crate::win_job::attach_kill_on_close_job_for_pid);
-
-        #[cfg(unix)]
-        let master_raw_fd = pair.master.as_raw_fd();
-
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("无法读取本机终端输出: {e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("无法写入本机终端输入: {e}"))?;
+        let clamped_cols = cols.clamp(10, 500);
+        let clamped_rows = rows.clamp(4, 500);
 
         let session_id = format!("term-{}", Uuid::new_v4().simple());
         let (tx, _) = broadcast::channel(512);
@@ -302,23 +295,94 @@ impl SidebarTerminalManager {
         }));
         let closed = Arc::new(AtomicBool::new(false));
 
-        let session = Arc::new(LiveTerminalSession {
-            session_id: session_id.clone(),
-            conversation_id: conversation_id.to_string(),
-            storage_key: storage_key.to_string(),
-            user_id: user_id.to_string(),
-            shell_pid,
-            #[cfg(unix)]
-            master_raw_fd,
-            master: Mutex::new(pair.master),
-            writer: Mutex::new(writer),
-            killer: Mutex::new(killer),
-            #[cfg(windows)]
-            _job_handle: Mutex::new(job_handle),
-            state: state.clone(),
-            closed: closed.clone(),
-            tx: tx.clone(),
-        });
+        #[cfg(unix)]
+        let (mut reader, session, mut child_wait) = {
+            let pty_system = native_pty_system();
+            let pair = pty_system
+                .openpty(PtySize {
+                    rows: clamped_rows,
+                    cols: clamped_cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| format!("无法初始化本机终端 PTY: {e}"))?;
+
+            let mut cmd = CommandBuilder::new(&shell_program);
+            for arg in &shell_args {
+                cmd.arg(arg);
+            }
+            cmd.cwd(&effective_cwd);
+            cmd.env("TERM", "xterm-256color");
+            cmd.env("COLORTERM", "truecolor");
+            if std::env::var_os("LANG").is_none() {
+                cmd.env("LANG", "en_US.UTF-8");
+            }
+
+            let child = pair
+                .slave
+                .spawn_command(cmd)
+                .map_err(|e| format!("无法启动本机 Shell ({shell_program}): {e}"))?;
+            let shell_pid = child.process_id();
+            let killer = child.clone_killer();
+            drop(pair.slave);
+
+            let master_raw_fd = pair.master.as_raw_fd();
+            let reader = pair
+                .master
+                .try_clone_reader()
+                .map_err(|e| format!("无法读取本机终端输出: {e}"))?;
+            let writer = pair
+                .master
+                .take_writer()
+                .map_err(|e| format!("无法写入本机终端输入: {e}"))?;
+
+            let session = Arc::new(LiveTerminalSession {
+                session_id: session_id.clone(),
+                conversation_id: conversation_id.to_string(),
+                storage_key: storage_key.to_string(),
+                user_id: user_id.to_string(),
+                shell_pid,
+                master_raw_fd,
+                master: Mutex::new(pair.master),
+                killer: Mutex::new(killer),
+                writer: Mutex::new(Some(writer)),
+                state: state.clone(),
+                closed: closed.clone(),
+                tx: tx.clone(),
+            });
+            (reader, session, child)
+        };
+
+        #[cfg(windows)]
+        let (mut reader, session, proc_wait, conpty_wait) = {
+            let spawned = win_conpty::spawn_conpty(
+                &shell_program,
+                &shell_args,
+                &effective_cwd,
+                clamped_cols,
+                clamped_rows,
+            )?;
+            let job_handle = spawned
+                .shell_pid
+                .and_then(crate::win_job::attach_kill_on_close_job_for_pid);
+            let conpty = Arc::new(Mutex::new(Some(spawned.conpty)));
+            let proc_handle = Arc::new(spawned.proc_handle);
+            let session = Arc::new(LiveTerminalSession {
+                session_id: session_id.clone(),
+                conversation_id: conversation_id.to_string(),
+                storage_key: storage_key.to_string(),
+                user_id: user_id.to_string(),
+                shell_pid: spawned.shell_pid,
+                conpty: conpty.clone(),
+                proc_handle: proc_handle.clone(),
+                _job_handle: Mutex::new(job_handle),
+                writer: Mutex::new(Some(spawned.writer)),
+                state: state.clone(),
+                closed: closed.clone(),
+                tx: tx.clone(),
+            });
+            (spawned.reader, session, proc_handle, conpty)
+        };
 
         self.sessions
             .lock()
@@ -361,9 +425,19 @@ impl SidebarTerminalManager {
         std::thread::Builder::new()
             .name(format!("pty-wait-{}", &session_id[..12.min(session_id.len())]))
             .spawn(move || {
-                let exit_code = match child.wait() {
+                #[cfg(unix)]
+                let exit_code = match child_wait.wait() {
                     Ok(status) => Some(status.exit_code() as i32),
                     Err(_) => None,
+                };
+                #[cfg(windows)]
+                let exit_code = {
+                    let code = proc_wait.wait_for_exit();
+                    // Close the pseudo console once the shell has exited so conhost releases the
+                    // output pipe and the reader thread terminates cleanly.
+                    let con = conpty_wait.lock().unwrap().take();
+                    drop(con);
+                    code
                 };
                 {
                     let mut st = state_wait.lock().unwrap();
@@ -792,6 +866,342 @@ fn detect_active_child_process(
     None
 }
 
+#[cfg(any(windows, test))]
+fn os_str_to_utf16(s: &OsStr) -> Vec<u16> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        s.encode_wide().collect()
+    }
+    #[cfg(not(windows))]
+    {
+        s.to_string_lossy().encode_utf16().collect()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn quote_windows_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_cmdline(program: &str, args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(quote_windows_arg(program));
+    for arg in args {
+        parts.push(quote_windows_arg(arg));
+    }
+    parts.join(" ")
+}
+
+#[cfg(any(windows, test))]
+fn build_windows_env_block(base_env: Vec<(OsString, OsString)>) -> Vec<u16> {
+    let mut entries: HashMap<String, (OsString, OsString)> = HashMap::new();
+    for (k, v) in base_env {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if upper.is_empty() {
+            continue;
+        }
+        entries.insert(upper, (k, v));
+    }
+    entries.insert(
+        "TERM".into(),
+        (OsString::from("TERM"), OsString::from("xterm-256color")),
+    );
+    entries.insert(
+        "COLORTERM".into(),
+        (OsString::from("COLORTERM"), OsString::from("truecolor")),
+    );
+    entries
+        .entry("LANG".into())
+        .or_insert_with(|| (OsString::from("LANG"), OsString::from("en_US.UTF-8")));
+
+    let mut sorted: Vec<(String, OsString, OsString)> = entries
+        .into_iter()
+        .map(|(upper, (k, v))| (upper, k, v))
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut block = Vec::new();
+    for (_, k, v) in sorted {
+        block.extend(os_str_to_utf16(&k));
+        block.push(b'=' as u16);
+        block.extend(os_str_to_utf16(&v));
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+#[cfg(windows)]
+mod win_conpty {
+    use super::{build_windows_cmdline, build_windows_env_block, os_str_to_utf16};
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::windows::io::FromRawHandle;
+    use std::path::Path;
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows::Win32::System::Console::{
+        ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
+    };
+    use windows::Win32::System::Pipes::CreatePipe;
+    use windows::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+        InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
+        WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+        LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    };
+
+    pub struct WinConPtyHandle(HPCON);
+    unsafe impl Send for WinConPtyHandle {}
+
+    impl WinConPtyHandle {
+        pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+            unsafe {
+                ResizePseudoConsole(
+                    self.0,
+                    COORD {
+                        X: cols as i16,
+                        Y: rows as i16,
+                    },
+                )
+            }
+            .map_err(|e| format!("无法调整本机终端尺寸: {e}"))
+        }
+    }
+
+    impl Drop for WinConPtyHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    ClosePseudoConsole(self.0);
+                }
+            }
+        }
+    }
+
+    pub struct WinProcessHandle(HANDLE);
+    unsafe impl Send for WinProcessHandle {}
+    unsafe impl Sync for WinProcessHandle {}
+
+    impl WinProcessHandle {
+        pub fn terminate(&self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = TerminateProcess(self.0, 1);
+                }
+            }
+        }
+
+        pub fn wait_for_exit(&self) -> Option<i32> {
+            if self.0.is_invalid() {
+                return None;
+            }
+            unsafe {
+                let _ = WaitForSingleObject(self.0, INFINITE);
+                let mut code = 0u32;
+                if GetExitCodeProcess(self.0, &mut code).is_ok() {
+                    Some(code as i32)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    impl Drop for WinProcessHandle {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    struct RawHandleGuard(Option<HANDLE>);
+    impl RawHandleGuard {
+        fn new(h: HANDLE) -> Self {
+            Self(Some(h))
+        }
+        fn handle(&self) -> HANDLE {
+            self.0.unwrap_or(INVALID_HANDLE_VALUE)
+        }
+        fn into_raw(mut self) -> HANDLE {
+            self.0.take().unwrap_or(INVALID_HANDLE_VALUE)
+        }
+    }
+    impl Drop for RawHandleGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                if !h.is_invalid() {
+                    unsafe {
+                        let _ = CloseHandle(h);
+                    }
+                }
+            }
+        }
+    }
+
+    struct AttrListGuard(LPPROC_THREAD_ATTRIBUTE_LIST);
+    impl Drop for AttrListGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                unsafe {
+                    DeleteProcThreadAttributeList(self.0);
+                }
+            }
+        }
+    }
+
+    pub struct SpawnedWinPty {
+        pub conpty: WinConPtyHandle,
+        pub proc_handle: WinProcessHandle,
+        pub shell_pid: Option<u32>,
+        pub reader: Box<dyn Read + Send>,
+        pub writer: Box<dyn Write + Send>,
+    }
+
+    pub fn spawn_conpty(
+        program: &str,
+        args: &[String],
+        cwd: &Path,
+        cols: u16,
+        rows: u16,
+    ) -> Result<SpawnedWinPty, String> {
+        unsafe {
+            let mut in_read = HANDLE::default();
+            let mut in_write = HANDLE::default();
+            CreatePipe(&mut in_read, &mut in_write, None, 0)
+                .map_err(|e| format!("无法创建终端输入管道: {e}"))?;
+            let in_read_guard = RawHandleGuard::new(in_read);
+            let in_write_guard = RawHandleGuard::new(in_write);
+
+            let mut out_read = HANDLE::default();
+            let mut out_write = HANDLE::default();
+            CreatePipe(&mut out_read, &mut out_write, None, 0)
+                .map_err(|e| format!("无法创建终端输出管道: {e}"))?;
+            let out_read_guard = RawHandleGuard::new(out_read);
+            let out_write_guard = RawHandleGuard::new(out_write);
+
+            // Standard `dwFlags = 0` avoids `PSEUDOCONSOLE_INHERIT_CURSOR` (which emits `\x1b[6n`
+            // and blocks `CreatePseudoConsole` / conhost until a terminal replies) and avoids
+            // `PSEUDOCONSOLE_WIN32_INPUT_MODE` so standard xterm.js VT input works natively.
+            let hpc = CreatePseudoConsole(
+                COORD {
+                    X: cols as i16,
+                    Y: rows as i16,
+                },
+                in_read_guard.handle(),
+                out_write_guard.handle(),
+                0,
+            )
+            .map_err(|e| format!("无法初始化本机终端 ConPTY: {e}"))?;
+            let conpty = WinConPtyHandle(hpc);
+
+            // Parent must close the child-side pipe ends immediately after `CreatePseudoConsole`
+            // duplicates them so `out_read` cleanly observes EOF when conhost exits.
+            drop(in_read_guard);
+            drop(out_write_guard);
+
+            let mut attr_size: usize = 0;
+            let _ = InitializeProcThreadAttributeList(None, 1, Some(0), &mut attr_size);
+            if attr_size == 0 {
+                return Err("无法分配本机终端属性列表".into());
+            }
+            let mut attr_buf = vec![0usize; attr_size.div_ceil(std::mem::size_of::<usize>())];
+            let attr_list = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr().cast());
+            InitializeProcThreadAttributeList(Some(attr_list), 1, Some(0), &mut attr_size)
+                .map_err(|e| format!("无法初始化本机终端属性列表: {e}"))?;
+            let _attr_guard = AttrListGuard(attr_list);
+
+            UpdateProcThreadAttribute(
+                attr_list,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                Some(hpc.0 as *const std::ffi::c_void),
+                std::mem::size_of::<HPCON>(),
+                None,
+                None,
+            )
+            .map_err(|e| format!("无法绑定本机终端 ConPTY 属性: {e}"))?;
+
+            let mut si = STARTUPINFOEXW::default();
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = INVALID_HANDLE_VALUE;
+            si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
+            si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
+            si.lpAttributeList = attr_list;
+
+            let cmdline = build_windows_cmdline(program, args);
+            let mut cmdline_utf16: Vec<u16> = cmdline.encode_utf16().chain(Some(0)).collect();
+            let mut cwd_utf16 = os_str_to_utf16(cwd.as_os_str());
+            cwd_utf16.push(0);
+            let env_block = build_windows_env_block(std::env::vars_os().collect());
+
+            let mut pi = PROCESS_INFORMATION::default();
+            CreateProcessW(
+                PCWSTR::null(),
+                Some(PWSTR(cmdline_utf16.as_mut_ptr())),
+                None,
+                None,
+                false,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                Some(env_block.as_ptr().cast()),
+                PCWSTR(cwd_utf16.as_ptr()),
+                &si.StartupInfo as *const STARTUPINFOW,
+                &mut pi,
+            )
+            .map_err(|e| format!("无法启动本机 Shell ({program}): {e}"))?;
+
+            if !pi.hThread.is_invalid() {
+                let _ = CloseHandle(pi.hThread);
+            }
+            let proc_handle = WinProcessHandle(pi.hProcess);
+            let reader_file = File::from_raw_handle(out_read_guard.into_raw().0);
+            let writer_file = File::from_raw_handle(in_write_guard.into_raw().0);
+
+            Ok(SpawnedWinPty {
+                conpty,
+                proc_handle,
+                shell_pid: (pi.dwProcessId > 0).then_some(pi.dwProcessId),
+                reader: Box::new(reader_file),
+                writer: Box::new(writer_file),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -821,18 +1231,29 @@ mod tests {
         mgr.resize(&created.session_id, "sk", "u1", 100, 30).unwrap();
 
         // Spawn a short child process to verify active-child detection, then exit shell cleanly.
-        mgr.write_input(&created.session_id, "sk", "u1", b"echo CREWDEN_PTY_OK\n")
+        let echo_cmd: &[u8] = if cfg!(windows) {
+            b"echo CREWDEN_PTY_OK\r\n"
+        } else {
+            b"echo CREWDEN_PTY_OK\n"
+        };
+        mgr.write_input(&created.session_id, "sk", "u1", echo_cmd)
             .unwrap();
+        let max_polls = if cfg!(windows) { 300 } else { 40 };
         let mut saw_marker = false;
-        for _ in 0..40 {
+        let mut last_replay = String::new();
+        for _ in 0..max_polls {
             let (replay, _, _, _) = mgr.subscribe_session(&created.session_id, "sk", "u1").unwrap();
             if replay.contains("CREWDEN_PTY_OK") {
                 saw_marker = true;
                 break;
             }
+            last_replay = replay;
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(saw_marker, "expected PTY output replay to contain echo marker");
+        assert!(
+            saw_marker,
+            "expected PTY output replay to contain echo marker, got: {last_replay:?}"
+        );
 
         #[cfg(target_os = "macos")]
         {
@@ -854,6 +1275,30 @@ mod tests {
         // Graceful teardown terminates shell & child without hanging.
         mgr.teardown_all_sync();
         assert!(mgr.status(&created.session_id, "sk", "u1").is_none());
+    }
+
+    #[test]
+    fn windows_cmdline_and_env_block_format_paths_with_spaces_and_terminal_vars() {
+        let cmdline = build_windows_cmdline(
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            &["-NoLogo".to_string()],
+        );
+        assert_eq!(cmdline, r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo"#);
+
+        let block = build_windows_env_block(vec![
+            (OsString::from("Path"), OsString::from(r"C:\Windows\System32")),
+            (OsString::from("term"), OsString::from("dumb")),
+        ]);
+        assert_eq!(&block[block.len() - 2..], &[0, 0]);
+        let decoded: Vec<String> = block[..block.len() - 1]
+            .split(|&u| u == 0)
+            .filter(|s| !s.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        assert!(decoded.contains(&"TERM=xterm-256color".to_string()));
+        assert!(decoded.contains(&"COLORTERM=truecolor".to_string()));
+        assert!(decoded.contains(&"LANG=en_US.UTF-8".to_string()));
+        assert!(!decoded.iter().any(|s| s.starts_with("term=")));
     }
 
     #[test]

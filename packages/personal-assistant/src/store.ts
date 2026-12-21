@@ -151,9 +151,11 @@ export class NodeStore {
       ON runtime_events(session_id,json_extract(event,'$.data.callId'),seq)
       WHERE json_extract(event,'$.type')='tool/call'`);
     this.db.exec('CREATE INDEX IF NOT EXISTS inputs_evidence_pending ON inputs(session_id,evidence_final)');
-    this.db.exec(`CREATE INDEX IF NOT EXISTS inputs_group_session ON inputs(session_id)
+    this.db.exec(`CREATE INDEX IF NOT EXISTS sessions_by_agent ON sessions(agent_id);
+      CREATE INDEX IF NOT EXISTS inputs_group_session ON inputs(session_id)
       WHERE json_extract(payload,'$.metadata.conversation_type')='group';
       CREATE INDEX IF NOT EXISTS inputs_session_turn ON inputs(session_id,turn);
+      CREATE INDEX IF NOT EXISTS inputs_non_terminal ON inputs(session_id) WHERE terminal IS NULL OR terminal='';
       CREATE INDEX IF NOT EXISTS inputs_unsubmitted ON inputs(session_id) WHERE accepted=0 AND (terminal IS NULL OR terminal='');`);
     this.toolReferences = new ToolReferences(this.db);
     this.lifecycle = new AgentLifecycleAuthority(this.db);
@@ -327,9 +329,9 @@ export class NodeStore {
       this.db.prepare("DELETE FROM command_results WHERE (id GLOB ? AND instr(substr(id,?),':')=0) OR id GLOB ?")
         .run(`${agentId}:*`,agentId.length+2,`${agentId}:external:${agentId}:*`);
       const sessionCommands=this.db.prepare(`DELETE FROM command_results
-        WHERE id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ?`);
+        WHERE id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ? OR id GLOB ?`);
       for (const id of sessionIds) sessionCommands.run(`published:${id}:*`,`interactive-delivered:${id}:*`,
-        `task-approval-visible:${id}:*`,`model-placeholder:${id}:*`,`${id}:*:failure:*`,`${id}:*:switched`);
+        `task-approval-visible:${id}:*`,`model-placeholder:${id}:*`,`image-failed:${id}:*`,`${id}:*:failure:*`,`${id}:*:switched`);
       this.db.prepare('DELETE FROM sessions WHERE agent_id=?').run(agentId);
     });
   }
@@ -690,6 +692,26 @@ export class NodeStore {
       }
     });
   }
+  /** Terminally settle an unsubmitted trigger input after a pre-submit attachment failure while preserving its parked group siblings. */
+  failUnsubmittedInput(binding: SessionBinding, nativeId: string, parked: RelayInput[], reason: string): void {
+    writeTransaction(this.db, () => {
+      for (const item of parked) {
+        const due = item.metadata.parked_due_at;
+        const { parked_due_at: _parkedDueAt, ...restMeta } = item.metadata;
+        const restored: RelayInput = {
+          ...item,
+          metadata: typeof due === 'number' ? { ...restMeta, context_only: false } : restMeta,
+        };
+        this.db
+          .prepare('DELETE FROM inputs WHERE session_id=? AND native_input_id=? AND input_id=? AND accepted=0')
+          .run(binding.sessionId, nativeId, `${item.agent_id}:${item.message.id}`);
+        this.bufferGroup(restored, typeof due === 'number' ? due : null);
+      }
+      this.db
+        .prepare('UPDATE inputs SET terminal=?, evidence_final=1 WHERE session_id=? AND input_id=? AND accepted=0')
+        .run(JSON.stringify({ kind: 'failed', reason }), binding.sessionId, nativeId);
+    });
+  }
   batchInputs(sessionId:string, nativeId:string):RelayInput[] {
     return (this.db.prepare('SELECT payload FROM inputs WHERE session_id=? AND native_input_id=? AND scope_blocked=0 ORDER BY rowid')
       .all(sessionId,nativeId) as {payload:string}[]).map(row=>JSON.parse(row.payload));
@@ -758,6 +780,50 @@ export class NodeStore {
   /** Check one input receipt without decoding unrelated input bodies. */
   inputTerminal(sessionId: string, inputId: string): string | null | undefined {
     return (this.db.prepare('SELECT terminal FROM inputs WHERE session_id=? AND input_id=?').get(sessionId, inputId) as {terminal:string|null}|undefined)?.terminal;
+  }
+  /** Check whether any single-thread session for `agentIds` has non-terminal inputs or active streaming deliveries without decoding payloads. */
+  hasActiveSingleThreadWork(agentIds: readonly string[]): boolean {
+    if (agentIds.length === 0) return false;
+    return !!this.db
+      .prepare(`SELECT 1 FROM sessions s
+        WHERE s.agent_id IN (SELECT value FROM json_each(?))
+          AND (
+            EXISTS(SELECT 1 FROM inputs i WHERE i.session_id = s.session_id AND (i.terminal IS NULL OR i.terminal = ''))
+            OR EXISTS(SELECT 1 FROM deliveries d WHERE d.session_id = s.session_id AND d.state = 'sending' AND d.message_id IS NOT NULL)
+          )
+        LIMIT 1`)
+      .get(JSON.stringify(agentIds));
+  }
+  /** Return the earliest active non-terminal logical turn for `sessionId` without loading historical payloads. */
+  activeInputTurn(sessionId: string): number | undefined {
+    const row = this.db
+      .prepare('SELECT turn FROM inputs WHERE session_id=? AND turn IS NOT NULL AND terminal IS NULL ORDER BY rowid LIMIT 1')
+      .get(sessionId) as { turn: number } | undefined;
+    return row?.turn;
+  }
+  /** Read the `metadata.trigger_source` of the most recent input in `sessionId` without loading prior history. */
+  latestInputTriggerSource(sessionId: string): string | undefined {
+    const row = this.db
+      .prepare("SELECT json_extract(payload,'$.metadata.trigger_source') AS src FROM inputs WHERE session_id=? ORDER BY rowid DESC LIMIT 1")
+      .get(sessionId) as { src: string | null } | undefined;
+    return typeof row?.src === 'string' ? row.src : undefined;
+  }
+  /** Check whether any non-context-only, non-scope-cancelled input in the same thread arrived after `turn`. */
+  hasLaterSubstantiveInput(sessionId: string, turn: number | undefined, threadRoot: string | undefined): boolean {
+    const last = turn === undefined
+      ? undefined
+      : (this.db.prepare('SELECT max(rowid) AS r FROM inputs WHERE session_id=? AND turn=?').get(sessionId, turn) as { r: number | null } | undefined);
+    const afterRowid = last?.r ?? 0;
+    const rows = this.db
+      .prepare('SELECT payload, terminal FROM inputs WHERE session_id=? AND rowid>? ORDER BY rowid')
+      .all(sessionId, afterRowid) as { payload: string; terminal: string | null }[];
+    return rows.some(row => {
+      if (row.terminal?.includes('cancelled_by_scope')) return false;
+      const parsed = JSON.parse(row.payload) as RelayInput;
+      if (parsed.metadata.context_only) return false;
+      const itemRoot = typeof parsed.metadata.thread_root_message_id === 'string' ? parsed.metadata.thread_root_message_id : undefined;
+      return itemRoot === threadRoot;
+    });
   }
 
   /** Select admitted turns that can still publish a notice, output, or missing receipt.

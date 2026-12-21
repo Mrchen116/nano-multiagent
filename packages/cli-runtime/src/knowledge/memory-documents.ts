@@ -11,6 +11,12 @@ import {
   hasSecondaryCatalogPages,
   MEMORY_INDEX_FILENAME,
 } from './memory-index.js';
+import { sameCanonicalPath } from './role-document.js';
+
+/** Normalize a memory-repository relative path to canonical POSIX `/` separators on Windows. */
+export function toMemoryRelativePath(rawRel: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? rawRel.replace(/\\/g, '/') : rawRel;
+}
 
 export const memoryEntryLimit = 8000;
 export const proactiveEntrySectionLimit = 2000;
@@ -88,7 +94,7 @@ function memoryEntryPreview(text: string): string {
 function command(cwd: string, args: string[], input?: string, extraEnv?: Record<string, string>,
   {raw = false, signal}: {raw?: boolean; signal?: AbortSignal} = {}): Promise<string> {
   return new Promise((accept, reject) => {
-    const child = spawn('git', args, { cwd, env: { ...process.env, ...extraEnv }, stdio: 'pipe', signal });
+    const child = spawn('git', args, { cwd, env: { ...process.env, ...extraEnv }, stdio: 'pipe', windowsHide: true, signal });
     let stdout = ''; let stderr = '';
     child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
     child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
@@ -130,7 +136,7 @@ export class MemoryDocuments {
     await mkdir(agentHome, { recursive: true });
     const owner = new MemoryDocuments(await realpath(agentHome), normalizedRole, fs);
     await mkdir(owner.root, { recursive: true });
-    if (await realpath(owner.root) !== owner.root) throw new Error('Memory root must not be a symbolic link.');
+    if (!sameCanonicalPath(await realpath(owner.root), owner.root)) throw new Error('Memory root must not be a symbolic link.');
     try {
       const {generation, sources, receipts} = JSON.parse(await readFile(owner.statePath, 'utf8')) as DocumentState;
       owner.state = {generation, sources, receipts};
@@ -179,7 +185,7 @@ export class MemoryDocuments {
     try {
       owner.watcher = watch(owner.root, { recursive: true, persistent: false }, (_event, name) => {
         if (!name) { owner.rescan = true; return; }
-        const path = String(name); if (path === '.git' || path.startsWith('.git/')) return;
+        const path = toMemoryRelativePath(String(name)); if (path === '.git' || path.startsWith('.git/')) return;
         if (path.endsWith('.md')) owner.dirty.add(path); else owner.rescan = true;
       });
       owner.watcher.on('error', () => { owner.rescan = true; owner.watcher?.close(); owner.watcher = undefined; });
@@ -197,8 +203,19 @@ export class MemoryDocuments {
   }
   /** Resolve a document without allowing aliases to escape its owner library. */
   async path(path: string): Promise<string> {
-    const absolute = resolve(this.root, path); const rel = relative(this.root, absolute);
-    if (!rel || rel.startsWith('..') || isAbsolute(rel) || !rel.endsWith('.md') || rel.split('/').some(part => part.startsWith('.'))) throw new Error('Expected a Markdown document inside this memory library.');
+    const normalizedInput = toMemoryRelativePath(path);
+    const absolute = resolve(this.root, normalizedInput);
+    const rawRel = relative(this.root, absolute);
+    const rel = toMemoryRelativePath(rawRel);
+    if (
+      !rel ||
+      rel.startsWith('..') ||
+      isAbsolute(rawRel) ||
+      !rel.endsWith('.md') ||
+      rel.split('/').some(part => !part || part === '..' || part.startsWith('.'))
+    ) {
+      throw new Error('Expected a Markdown document inside this memory library.');
+    }
     const target = await this.fs.resolve(absolute); const root = await this.fs.resolve(this.root);
     if (!this.fs.contains(root, target)) throw new Error('Memory path escapes its library.');
     return rel;
@@ -211,7 +228,7 @@ export class MemoryDocuments {
     const walk = async (directory: string) => {
       for (const item of await readdir(join(this.root, directory), { withFileTypes: true })) {
         if (item.name.startsWith('.')) continue;
-        const path = join(directory, item.name);
+        const path = directory ? `${directory}/${item.name}` : item.name;
         if (item.isDirectory()) await walk(path);
         else if (item.isFile() && path.endsWith('.md')) paths.push(path);
       }
@@ -282,7 +299,7 @@ export class MemoryDocuments {
             throw error;
           });
           supported = await this.path(path) === path && (info
-            ? info.isFile() && await realpath(absolute) === absolute
+            ? info.isFile() && sameCanonicalPath(await realpath(absolute), absolute)
             : status.includes('D'));
         } catch { /* Unsupported changes are reported without modifying them. */ }
       }
@@ -366,7 +383,7 @@ export class MemoryDocuments {
     const walk = async (directory: string) => {
       for (const item of await readdir(join(this.root, directory), {withFileTypes:true})) {
         if (!directory && (item.name === '.git' || item.name === 'MEMORY.md' || item.name === MEMORY_INDEX_FILENAME)) continue;
-        const path = join(directory, item.name);
+        const path = directory ? `${directory}/${item.name}` : item.name;
         if (item.name.startsWith('.')) issues.push({path,reason:'Expected a regular Markdown file'});
         else if (item.isDirectory()) await walk(path);
         else if (!item.isFile() || !path.endsWith('.md')) issues.push({path,reason:'Expected a regular Markdown file'});
@@ -412,7 +429,7 @@ export class MemoryDocuments {
         if (item.isDirectory()) {
           await collectMarkdown(rel);
         } else if (item.isFile() && rel.endsWith('.md')) {
-          const isReal = await realpath(abs).then(real => real === abs, () => false);
+          const isReal = await realpath(abs).then(real => sameCanonicalPath(real, abs), () => false);
           if (isReal) regularMarkdownPaths.push(rel);
         }
       }
@@ -663,7 +680,7 @@ export class MemoryDocuments {
           }
           continue;
         }
-        const exists = await lstat(targetAbs).then(info => info.isFile() && realpath(targetAbs).then(real => real === targetAbs), () => false);
+        const exists = await lstat(targetAbs).then(info => info.isFile() && realpath(targetAbs).then(real => sameCanonicalPath(real, targetAbs)), () => false);
         if (!exists) {
           issues.push({ path: relPath, reason: `Broken relative link "${rawUrl}" -> missing "${targetRel}"` });
         }

@@ -7,6 +7,7 @@ import {
 } from "@nano/product-contracts/worker-runtimes";
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { useTranslation } from "../../../i18n";
+import { isImeComposing } from "../../chat/ime-guard";
 import "./custom-acp-worker-modal.css";
 
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -102,6 +103,7 @@ export function CustomAcpWorkerModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape" && !submitting) {
         onClose();
       }

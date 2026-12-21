@@ -9,6 +9,7 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import type { WorkflowMeta } from "@deepseek-ai/dsh-workflow";
 
 export interface WorkflowDefinition {
@@ -69,7 +70,7 @@ export class WorkflowCatalog {
     const found = new Map<string, WorkflowDefinition>();
     const roots = [
       {
-        path: new URL("../../assets/workflows/", import.meta.url).pathname,
+        path: fileURLToPath(new URL("../../assets/workflows/", import.meta.url)),
         scope: "builtin",
       },
       { path: this.personal, scope: "personal" },

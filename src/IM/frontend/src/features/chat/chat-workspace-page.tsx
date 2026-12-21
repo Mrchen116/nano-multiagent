@@ -5,6 +5,7 @@ import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from './components/workspace-welcome';
 import { AgentLifecycleChatNotice } from '../settings/agents/agent-lifecycle';
+import { personalAgentRefetchInterval } from '../settings/agents/personal-agent-entry';
 import { PersonalAgentDialog } from '../personal-agent/personal-agent-dialog';
 import { FirstUseWelcome } from '../onboarding/first-use-welcome';
 import { directAgentStatus, PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
@@ -486,6 +487,15 @@ export function ChatWorkspacePage() {
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
   const isSingleMemberOwner = useAuthStore((s) => s.user?.team_role === "owner" && s.user.team?.active_member_count === 1 && !s.user.team.invite_enabled && !s.user.team.public_application_enabled && s.user.team.pending_request_count === 0);
   const readingPositions = readingPositionStoreFor(selfUserId);
+  const [isDocumentVisible, setIsDocumentVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState === "visible",
+  );
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncVisibility = () => setIsDocumentVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
   const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
   const personalAgent = useQuery({
     queryKey: ['personal-agent', selfUserId],
@@ -501,7 +511,13 @@ export function ChatWorkspacePage() {
     },
     enabled: isOnlineAuth,
     retry: false,
-    refetchInterval: () => (isOnlineAuth && document.visibilityState === 'visible' ? 5000 : false),
+    refetchInterval: (query) =>
+      personalAgentRefetchInterval(
+        query.state.data,
+        query.state.status === 'error',
+        isOnlineAuth && isDocumentVisible,
+        5000,
+      ),
   });
   useEffect(() => {
     setPaConsecutiveFailures(0);
@@ -1267,15 +1283,18 @@ export function ChatWorkspacePage() {
       .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
   }, [hasContextWindow, context.data, visibleTimeline]);
   const displayedTimeline = hasContextWindow ? contextTimeline : visibleTimeline;
+  const localAgentIds = useMemo(
+    () => new Set(desktopLocalAgents.keys()),
+    [desktopLocalAgents],
+  );
   const conversationArtifacts = useMemo(() => {
     if (!displayConversation) return [];
-    const localIds = new Set(desktopLocalAgents.keys());
     return extractConversationArtifacts(displayedTimeline, {
       conversationId: displayConversation.id,
       isDesktop: isDesktopClient(),
-      localAgentIds: localIds,
+      localAgentIds,
     });
-  }, [displayConversation, displayedTimeline, desktopLocalAgents]);
+  }, [displayConversation?.id, displayedTimeline, localAgentIds]);
 
   const conversationWorkCandidates = useMemo<SidebarWorkCandidate[]>(() => {
     if (!displayConversation) return [];

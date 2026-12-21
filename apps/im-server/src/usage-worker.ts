@@ -5,7 +5,7 @@ import { UsageStore } from './usage-store.js';
 import { usageHttp, type UsageDaily } from '@nano/product-contracts/im-usage-http';
 
 const port=parentPort!;
-const config=workerData as {source:string;path:string;receiver:string;channel:string;token:string;mode:'personal'|'team'};
+const config=workerData as {source?:string;path:string;receiver:string;channel:string;token:string;mode:'personal'|'team'};
 let store:UsageStore;
 let team:TeamUsage;
 let teamFlight:AbortController|undefined;
@@ -141,6 +141,14 @@ port.on('message',async ({id,op,args}:{id:number;op:string;args:any[]})=>{
    case 'summary':value=store.summary(args[0],args[1],args[2]);break;
    case 'download':store.download(args[0],args[1]);break;
    case 'flush':await flush();break;
+   case 'close':
+    clearInterval(timer);
+    accounts.flight?.controller.abort(withdrawn);
+    localAgents.flight?.controller.abort(withdrawn);
+    teamFlight?.abort(withdrawn);
+    store.close();
+    port.postMessage({closed:true});
+    return;
    default:throw new Error('invalid_usage_operation');
   }
   port.postMessage({id,value});
