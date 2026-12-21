@@ -654,3 +654,52 @@ it('never echoes saved password when reopening ModelProxyDialog and handles opti
   await userEvent.click(screen.getByTestId('desktop-network-proxy-save-btn'));
   expect(await screen.findByTestId('desktop-network-proxy-save-error')).toHaveTextContent(/updated elsewhere/i);
 });
+
+it('localizes invalid setup errors in zh, scrolls non-proxy errors into view, and places errors above catalog_error', async () => {
+  setLanguage('zh');
+  const zhText = (zh: string) => zh;
+  expect(formatSetupError({ code: 'invalid', message: 'Enter an API key for this service' }, zhText)).toBe('请为此服务填写 API Key。');
+  expect(formatSetupError({ code: 'invalid', message: 'Enter an API base URL' }, zhText)).toBe('请输入 API 地址。');
+
+  const scrollIntoView = vi.fn();
+  const originalScroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const emptyWithCatalogError: SetupStatus = {
+      ...snapshot,
+      services: [],
+      models: [],
+      default_model: '',
+      catalog_error: 'The service catalog is unavailable. Retry or use a custom API.',
+    };
+    vi.mocked(setupNode).mockImplementation(async (_, input) => {
+      if (input.action === 'verify_save') {
+        return {
+          ...emptyWithCatalogError,
+          operation: {
+            id: input.operation_id,
+            state: 'failed',
+            error: { code: 'connection_failed', message: 'Connection failed' },
+          },
+        };
+      }
+      return emptyWithCatalogError;
+    });
+    const cache = createTestQueryClient({ queries: { gcTime: 0 } });
+    const router = createMemoryRouter([{ path: '/onboarding', element: <ModelServicesPanel node={computer} initialAdd /> }], { initialEntries: ['/onboarding'] });
+    render(withDataRouter(cache, router));
+
+    expect(await screen.findByText('仅保存在当前节点；免密服务可留空。')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '验证并继续' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/连接验证失败/);
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' }));
+
+    const catalogBanner = screen.getByRole('status');
+    expect(catalogBanner).toHaveTextContent(/服务商目录暂不可用/);
+    expect(alert.compareDocumentPosition(catalogBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  } finally {
+    Element.prototype.scrollIntoView = originalScroll;
+  }
+});

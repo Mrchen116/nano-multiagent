@@ -134,7 +134,6 @@ export class ModelSetup {
   private catalog?: Promise<CatalogEntry[]>;
   private rollback?: Rollback;
   private committing = false;
-  private catalogError = false;
   private restored?: () => void;
   private confirmation?: () => void;
   private verified?: {id:string; revision:string; models:string[]; expires:number};
@@ -173,13 +172,26 @@ export class ModelSetup {
   get busy(): boolean { return !!this.pending || !!this.rollback || this.committing; }
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
   async handle(input: SetupRequest) {
-    // Serve static zero-DSH catalog for status / refresh_cli without ever waking a dormant DSH subprocess.
+    // Serve static zero-DSH catalog unless this action actually needs live DSH provider metadata.
     const staticCatalog = BUILTIN_MODEL_CATALOG as unknown as CatalogEntry[];
-    const needsLiveDshCatalog = input.action !== 'status' && input.action !== 'refresh_cli';
+    const existingForCatalog = input.provider
+      ? this.configuration.value.llm.providers.find(provider => provider.name === input.provider)
+      : undefined;
+    const needsLiveDshCatalog = input.action === 'login'
+      || ((input.action === 'save' || input.action === 'verify_save')
+        && (existingForCatalog ? Boolean(existingForCatalog.native) : Boolean(input.source && input.source !== 'custom')));
     let catalog: CatalogEntry[] = staticCatalog;
+    let catalogError = false;
     if (needsLiveDshCatalog) {
-      this.catalog ??= this.runtime.request('model.setup.catalog', {}).then(value => { this.catalogError = false; return value as CatalogEntry[]; }).catch(() => { this.catalog = undefined; this.catalogError = true; return staticCatalog; });
-      catalog = await this.catalog;
+      const pending = this.catalog ??= this.runtime.request('model.setup.catalog', {})
+        .then(value => value as CatalogEntry[]);
+      try {
+        catalog = await pending;
+      } catch {
+        if (this.catalog === pending) this.catalog = undefined;
+        catalogError = true;
+        catalog = staticCatalog;
+      }
     }
     let error: PublicError | undefined;
     let discoveredModels: DiscoveredModel[] | undefined;
@@ -235,7 +247,7 @@ export class ModelSetup {
       catalog,
       ...(mainRuntimesSnapshot ? { main_runtimes: mainRuntimesSnapshot } : {}),
       ...(discoveredModels !== undefined ? { discovered_models: discoveredModels } : {}),
-      ...(this.catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
+      ...(catalogError ? { catalog_error: 'The service catalog is unavailable. Retry or use a custom API.' } : {}),
       default_model: llm.default_model,
       workspace_base: dirname(this.configuration.defaultWorkspace('placeholder')),
       ...(this.operation ? { operation: { ...this.operation } } : {}),
@@ -311,7 +323,7 @@ export class ModelSetup {
       const name = previous?.name ?? (source === 'custom' ? `nano-${randomUUID()}` : source);
       const base = input.base_url?.trim();
       if (source === 'custom' && !base) invalid('Enter an API base URL');
-      const parsedUrl = base ? parseHttpBaseUrl(base) : undefined;
+      if (base) parseHttpBaseUrl(base);
       if ((source === 'custom' || input.protocol) && !SUPPORTED_PROTOCOLS.has(input.protocol as ModelProtocol)) invalid('Choose an API protocol');
       const effectiveProtocol = input.protocol as ModelProtocol | undefined;
       if (!input.models?.length) invalid('Add at least one model');
@@ -361,9 +373,6 @@ export class ModelSetup {
       if (effectiveProtocol === 'google-generative-ai' && !hasCredential) {
         invalid('Enter an API key for Gemini API');
       }
-      if (!previous && source === 'custom' && !input.api_key?.trim() && !['127.0.0.1', 'localhost', '[::1]'].includes(parsedUrl!.hostname)) {
-        invalid('Enter an API key for this service');
-      }
     }
     const providers = current.providers.filter(item => item.name !== provider.name);
     if (input.action !== 'remove') providers.splice(previous ? current.providers.indexOf(previous) : providers.length, 0, provider);
@@ -410,6 +419,23 @@ export class ModelSetup {
       signal.removeEventListener('abort',cancel);
     }
   }
+  /** Translate local runtime unavailability into verifier_unavailable instead of connection_failed. */
+  private async requestRuntime(method: string, params: unknown): Promise<unknown> {
+    try {
+      return await this.runtime.request(method, params);
+    } catch (error) {
+      if (error instanceof ModelSetupError) throw error;
+      if (error instanceof RpcError && error.data) throw diagnosticToSetupError(error.data);
+      const message = error instanceof Error ? error.message : String(error);
+      if (/DSH runtime|RPC connection|RPC input|RPC output|runtime is unavailable|runtime is recycling|runtime exited|Agent is disabled/i.test(message)) {
+        throw new ModelSetupError(
+          'verifier_unavailable',
+          'The local runtime stopped or is unavailable. Retry or check the runtime on this computer.',
+        );
+      }
+      throw error;
+    }
+  }
   private async run(input: SetupRequest, provider: ModelProvider, previous: ModelProvider | undefined, next: ModelConfiguration, operation: Operation, signal: AbortSignal) {
     let loginTested = false;
     let tested: string[] = [];
@@ -420,14 +446,18 @@ export class ModelSetup {
     try {
       const profiles = providerProfiles(next).providers;
       if (input.action === 'login') {
-        const result = await this.runtime.request('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
+        const result = await this.requestRuntime('model.setup.test', { id: operation.id, providers: profiles, provider: provider.name, model: input.model, reasoning_efforts: efforts(provider.models), login: true }) as { cancelled?: boolean; resolved_models?: ProbeResult['resolved_models'] };
         if (result.cancelled) { this.operation = { id: operation.id, state: 'cancelled' }; return; }
         loginTested = true;
         tested = provider.models.filter(m => m.id === input.model).map(m => m.name);
         this.applyResolvedNativeReasoning(provider, result.resolved_models);
         await this.configuration.persistModels(next, input.revision, { apply: async () => { signal.throwIfAborted(); this.committing = true; }, rollback: async () => { await this.runtime.request('model.setup.finish', { commit: false }); } });
       } else {
-        const credential = await this.runtime.request('model.setup.credential', { provider: provider.name }) as Credential;
+        // Brand-new custom services have a fresh random ID and no stored credential to inspect before probing.
+        const needsExistingCredential = Boolean(previous || provider.native || input.action === 'remove');
+        const credential: Credential = needsExistingCredential
+          ? await this.requestRuntime('model.setup.credential', { provider: provider.name }) as Credential
+          : { record: null };
         const allowLocalPlaceholder = !provider.native && provider.protocol !== 'google-generative-ai';
         const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
         const saving = input.action === 'save' || input.action === 'verify_save';
@@ -477,7 +507,7 @@ export class ModelSetup {
             signal.throwIfAborted();
             this.committing = true;
             this.rollback = { provider: provider.name, providers: providerProfiles(this.configuration.value.llm).providers, ...credential };
-            await this.runtime.request('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
+            await this.requestRuntime('model.setup.stage', { id: operation.id, provider: provider.name, providers: profiles, ...(saving && key ? { api_key: key } : {}) });
           },
           rollback: async () => {
             try { await this.recover(); } catch {

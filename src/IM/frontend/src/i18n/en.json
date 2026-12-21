@@ -2863,10 +2863,13 @@
   },
   "firstUse": {
     "eyebrow": "Your local crew",
+    "remoteEyebrow": "Welcome to your crew",
+    "remoteEyebrowNamed": "Welcome to {{teamName}}",
     "title": "Your personal assistant starts here.",
     "intro": "First, give your assistant a place to work. Then bring something you’d like help with. One step at a time.",
     "setupTitle": "Make room for your assistant",
     "accountReady": "Your account and local crew are ready",
+    "remoteAccountReady": "Your account and crew are ready",
     "done": "Done",
     "continue": "Continue assistant setup",
     "resume": "No need to finish all at once. Come back whenever you’re ready.",

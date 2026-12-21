@@ -3,6 +3,7 @@ import "../chat/components/assistant-starters.css";
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { desktopScopedKey } from '../../desktop/desktop-context';
+import { useSoloWorkspaceState } from '../../desktop/solo-mode';
 import { useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { getOnboarding, setupNode } from './onboarding-api';
@@ -13,6 +14,14 @@ import './first-use-welcome.css';
 export function FirstUseWelcome({ onNewChat }: { onNewChat(): void }) {
   const { t } = useTranslation();
   const user = useAuthStore(s => s.user)!;
+  const { isSoloInstance } = useSoloWorkspaceState();
+  const teamName = user.team?.name?.trim();
+  const eyebrowText = isSoloInstance
+    ? t('firstUse.eyebrow')
+    : teamName
+      ? t('firstUse.remoteEyebrowNamed', { teamName })
+      : t('firstUse.remoteEyebrow');
+  const accountReadyText = isSoloInstance ? t('firstUse.accountReady') : t('firstUse.remoteAccountReady');
   const progress = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding });
   let preferredNode: string | undefined;
   try { preferredNode = JSON.parse(localStorage.getItem(desktopScopedKey(`nano-onboarding:${user.id}`)) ?? '{}').nodeId; } catch { /* No saved setup yet. */ }
@@ -36,7 +45,7 @@ export function FirstUseWelcome({ onNewChat }: { onNewChat(): void }) {
       <header className="first-use-heading">
         <AssistantIllustration size={72} />
         <div className="first-use-heading-copy">
-          <span className="first-use-eyebrow">{t('firstUse.eyebrow')}</span>
+          <span className="first-use-eyebrow">{eyebrowText}</span>
           <h1 id="first-use-title">{t('firstUse.title')}</h1>
           <p>{t('firstUse.intro')}</p>
         </div>
@@ -45,7 +54,7 @@ export function FirstUseWelcome({ onNewChat }: { onNewChat(): void }) {
         <section className="first-use-setup" aria-labelledby="first-use-setup-title">
           <div className="first-use-setup-heading">
             <span className="first-use-symbol" aria-hidden="true"><WelcomeIcon name="spark" /></span>
-            <div><h2 id="first-use-setup-title">{t('firstUse.setupTitle')}</h2><p><span aria-hidden="true">✓</span> {t('firstUse.accountReady')}</p></div>
+            <div><h2 id="first-use-setup-title">{t('firstUse.setupTitle')}</h2><p><span aria-hidden="true">✓</span> {accountReadyText}</p></div>
           </div>
           <ol className="first-use-steps">
             {labels.map((label, i) => <li key={label} className={!checking && !failed && i < step ? 'complete' : i === step ? 'current' : ''}>

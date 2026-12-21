@@ -2,6 +2,7 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { appRoutes } from '../../app/router';
+import { setDesktopBootContextForTest } from '../../desktop/desktop-context';
 import { setLanguage } from '../../i18n';
 import { renderRouter, TEST_AUTH_USER } from '../../test/render-router';
 
@@ -22,7 +23,7 @@ beforeEach(() => {
     return new Response(null,{status:404});
   });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { setDesktopBootContextForTest(undefined); vi.restoreAllMocks(); });
 
 it('explains the product before sign-in, with a local demo that cannot execute a task', async () => {
   renderRouter({routes:appRoutes,initialEntries:['/'],auth:null});
@@ -152,4 +153,58 @@ it('keeps incoming applications reachable for a single-member owner without a PA
   renderRouter({routes:appRoutes,initialEntries:['/chat'],auth:{...TEST_AUTH_USER,team_role:'owner',owned_node_ids:[],team:{name:'Crew',active_member_count:1,invite_enabled:false,public_application_enabled:false,pending_request_count:1}}});
   expect(await screen.findByRole('button',{name:'1 applications to join the crew'})).toBeVisible();
   expect(screen.queryByRole('heading',{name:'Your personal assistant starts here.'})).not.toBeInTheDocument();
+});
+
+it('shows remote team copy instead of local crew copy on FirstUseWelcome when connected to a remote team', async () => {
+  setLanguage('zh');
+  renderRouter({
+    routes: appRoutes,
+    initialEntries: ['/'],
+    auth: {
+      ...TEST_AUTH_USER,
+      membership_status: 'active',
+      team_role: 'owner',
+      team: {
+        name: 'Alpha 研发团队',
+        active_member_count: 1,
+        invite_enabled: false,
+        public_application_enabled: false,
+        pending_request_count: 0,
+      },
+      owned_node_ids: [],
+    },
+  });
+  expect(await screen.findByText('欢迎来到 Alpha 研发团队')).toBeInTheDocument();
+  expect(screen.getByText('账号已创建，团队已就绪')).toBeInTheDocument();
+  expect(screen.queryByText(/本机团队/)).not.toBeInTheDocument();
+});
+
+it('keeps local crew copy on FirstUseWelcome in Desktop solo mode', async () => {
+  setLanguage('zh');
+  setDesktopBootContextForTest({
+    imOrigin: 'http://127.0.0.1:18011',
+    contextEpoch: 1,
+    platform: 'win32-x64',
+    workspaceMode: 'solo',
+    storageKey: 'solo://local',
+  });
+  renderRouter({
+    routes: appRoutes,
+    initialEntries: [{ pathname: '/chat', state: { skipOnboarding: true } }],
+    auth: {
+      ...TEST_AUTH_USER,
+      membership_status: 'active',
+      team_role: 'owner',
+      team: {
+        name: '我的本机团队',
+        active_member_count: 1,
+        invite_enabled: false,
+        public_application_enabled: false,
+        pending_request_count: 0,
+      },
+      owned_node_ids: [],
+    },
+  });
+  expect(await screen.findByText('欢迎来到你的本机团队')).toBeInTheDocument();
+  expect(screen.getByText('账号已创建，本机团队已就绪')).toBeInTheDocument();
 });

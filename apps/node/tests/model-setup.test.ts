@@ -523,3 +523,63 @@ it('only credits models actually verified in this edit and never overrides an ed
   expect(f.probe.mock.calls.at(-1)?.[0].models).toEqual(['shared-model','second']);
   expect(f.config.modelRevision).toBe(revision);
 }));
+
+it('allows keyless non-Gemini custom APIs on non-loopback hosts without waking DSH catalog or credential before probing', async () => fixture(async f => {
+  await f.save({
+    action: 'verify_save',
+    operation_id: 'vm-host-keyless',
+    base_url: 'http://10.0.2.2:18082/v1',
+    api_key: '',
+    models: [{ id: 'local-llm' }],
+  });
+  await expect.poll(async () => (await f.setup.handle({ action: 'status' })).operation?.phase).toBe('verified');
+  // Neither model.setup.catalog nor model.setup.credential should be called before confirmation for a brand-new custom API.
+  expect(f.runtime.request.mock.calls.some(([method]) => method === 'model.setup.catalog')).toBe(false);
+  expect(f.runtime.request.mock.calls.some(([method]) => method === 'model.setup.credential')).toBe(false);
+  expect(f.probe.mock.calls[0]?.[0].api_key).toBe('nano-local-proxy');
+
+  await f.setup.handle({ action: 'confirm_save', operation_id: 'vm-host-keyless' });
+  await f.done();
+  const provider = f.config.value.llm.providers[0]!;
+  expect(provider.base_url).toBe('http://10.0.2.2:18082/v1');
+  expect(provider.credential_stored).toBe(false);
+  const staged = f.runtime.request.mock.calls.find(([method]) => method === 'model.setup.stage')![1];
+  expect(staged.api_key).toBe('nano-local-proxy');
+}));
+
+it('maps local DSH unavailability during stage/credential to verifier_unavailable and never leaks sticky catalog_error onto status', async () => fixture(async f => {
+  const originalImpl = f.runtime.request.getMockImplementation()!;
+  // 1. Live catalog failure on a built-in provider call surfaces catalog_error only on that call, not permanently on status.
+  f.runtime.request.mockImplementation(async (method: string, value: any) => {
+    if (method === 'model.setup.catalog') throw new Error('DSH runtime unavailable');
+    if (method === 'model.setup.credential') throw new Error('DSH runtime unavailable');
+    return originalImpl(method, value);
+  });
+  const builtInAttempt = await f.save({
+    source: 'openai',
+    base_url: undefined,
+    protocol: undefined,
+    api_key: 'sk-test',
+    models: [{ id: 'gpt-4o' }],
+  });
+  expect(builtInAttempt.catalog_error).toBeTruthy();
+  await f.done('failed');
+  const afterFailure = await f.setup.handle({ action: 'status' });
+  expect(afterFailure.catalog_error).toBeUndefined();
+  expect(afterFailure.catalog.length).toBeGreaterThan(0);
+  expect(afterFailure.operation?.error?.code).toBe('verifier_unavailable');
+
+  // 2. Custom API probe succeeds, then stage hits a crashed resident DSH -> verifier_unavailable (not connection_failed).
+  f.runtime.request.mockImplementation(async (method: string, value: any) => {
+    if (method === 'model.setup.stage') throw new Error('RPC connection closed');
+    return originalImpl(method, value);
+  });
+  await f.save({
+    base_url: 'http://10.0.2.2:18082/v1',
+    api_key: '',
+    models: [{ id: 'local-llm' }],
+  });
+  await f.done('failed');
+  const afterStageCrash = await f.setup.handle({ action: 'status' });
+  expect(afterStageCrash.operation?.error?.code).toBe('verifier_unavailable');
+}));
