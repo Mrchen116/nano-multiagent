@@ -5,7 +5,7 @@ import {chatRequest} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {workReads} from '@nano/product-contracts/im-work-http';
-import { imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
+import { imHttpMaxParamLength, imHttpRoutes, imHttpRequestBody, validateImQuery, type ImHttpRouteTemplate } from '@nano/product-contracts/im-http-routes';
 import {trajectoryHttp} from '@nano/product-contracts/im-trajectory-http';
 import { mediaHttp } from '@nano/product-contracts/im-media-http';
 import { serviceHttp } from '@nano/product-contracts/im-service-http';
@@ -283,6 +283,7 @@ export async function createServer(options: ServerOptions = {}) {
   const db = openDatabase(dbPath, { soloMode, registrationMode: soloMode ? "closed" : options.authConfig?.registrationMode });
   const app = Fastify({
     logger: false,
+    routerOptions: { maxParamLength: imHttpMaxParamLength },
     bodyLimit: 2 * 1024 * 1024,
     // Media routes stream up to 25 MiB with a 60s body timeout; keep Fastify above that window.
     requestTimeout: 65000,

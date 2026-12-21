@@ -193,7 +193,7 @@ extension IMHTTPRoute {
         "GET /im/v1/auth/oauth/:provider/start": .init(required: [], optional: ["client", "return_to", "invite_code", "locale"]),
         "GET /im/v1/auth/oauth/:provider/callback": .init(required: [], optional: ["code", "state", "error", "error_description"]),
     ]
-    static let maxParamLength = 100
+    static let maxParamLength = 512
     static let generated: [IMHTTPRoute] = [
         .init("/im/v1/agents", ["GET": .none, "HEAD": .none]),
         .init("/im/v1/bind", ["POST": .json]),
