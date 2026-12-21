@@ -24,6 +24,7 @@ it('migrates an evidenced Agent assignee before personal-space columns exist', a
   for (const node of document.nodes) { delete node.created_by; delete node.assignee; }
   db.prepare('UPDATE task_graphs SET document_json=?').run(JSON.stringify(document));
   db.exec(`DELETE FROM task_graph_mutation_receipts;
+    DROP INDEX IF EXISTS task_graphs_conversation;
     ALTER TABLE task_graphs DROP COLUMN conversation_id;
     ALTER TABLE task_graph_mutation_receipts DROP COLUMN conversation_id;
     DROP INDEX public_groups;
