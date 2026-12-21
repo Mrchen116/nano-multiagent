@@ -16,6 +16,7 @@ export class Usage {
  readonly receiver:string;
  readonly channel:string;
  private worker?:Worker;
+ private closing?:Promise<void>;
  private id=0;
  private outstanding=0;
  private pending=new Map<number,Pending>();
@@ -43,10 +44,10 @@ export class Usage {
        else this.revoke(s.owner);
       }
       this.accepting=true;
-     } catch {this.close();}
+     } catch {void this.close();}
      return;
     }
-    if(r.failed){this.disable();return;}
+    if(r.failed||r.closed){this.disable();return;}
     if(r.id===0)return;
     this.outstanding=Math.max(0,this.outstanding-1);
     const pending=this.pending.get(r.id);if(!pending)return;clearTimeout(pending.timer);this.pending.delete(r.id);
@@ -56,7 +57,25 @@ export class Usage {
   }catch{this.disable();}
  }
  private disable(){this.accepting=false;this.states.clear();for(const p of this.pending.values()){clearTimeout(p.timer);p.reject(new Error('usage_unavailable'));}this.pending.clear();this.outstanding=0;}
- close(){this.disable();void this.worker?.terminate();this.worker=undefined;}
+ close():Promise<void>{
+  this.disable();
+  if(this.closing)return this.closing;
+  const worker=this.worker;
+  this.worker=undefined;
+  if(!worker)return Promise.resolve();
+  this.closing=(async()=>{
+   await new Promise<void>(resolve=>{
+    let settled=false;
+    const done=()=>{if(settled)return;settled=true;clearTimeout(fallback);resolve();};
+    const fallback=setTimeout(done,500);fallback.unref();
+    worker.once('exit',done);
+    worker.on('message',(msg:{closed?:boolean})=>{if(msg?.closed)done();});
+    try{worker.postMessage({id:0,op:'close',args:[]});}catch{done();}
+   });
+   await worker.terminate().catch(()=>{});
+  })();
+  return this.closing;
+ }
  private request<T>(op:string,args:unknown[]):Promise<T>{
   if(!this.worker||(op!=='desktop'&&this.outstanding>=256))return Promise.reject(new Error('usage_unavailable'));
   return new Promise((resolve,reject)=>{const id=++this.id;const timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('usage_unavailable'));},2000);timer.unref();this.pending.set(id,{resolve,reject,timer});try{this.outstanding++;this.worker!.postMessage({id,op,args});}catch{this.outstanding--;clearTimeout(timer);this.pending.delete(id);reject(new Error('usage_unavailable'));}});
@@ -97,10 +116,10 @@ export class Usage {
  revoke(owner:string) {
   this.states.delete(owner);
   this.paused.add(owner);
-  try {this.worker?.postMessage({id:0,op:'revoke',args:[owner]});} catch {this.close();}
+  try {this.worker?.postMessage({id:0,op:'revoke',args:[owner]});} catch {void this.close();}
  }
  async consent(owner:string,enabled:boolean,meta:{platform?:UsageDaily['platform'];version?:string}={},withTeam=false,link=false){
-  if(!enabled){try{this.worker?.postMessage({id:0,op:'suspend',args:[owner,withTeam]});}catch{this.close();}this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
+  if(!enabled){try{this.worker?.postMessage({id:0,op:'suspend',args:[owner,withTeam]});}catch{void this.close();}this.paused.add(owner);const old=this.states.get(owner);if(old)this.states.set(owner,{...old,enabled:false,suspended:true});}
   const s=await this.request<UsageConsent & {since:string}>('consent',[owner,enabled,meta,withTeam,link]);
   if(!this.activeOwner(owner)){this.revoke(owner);return this.state(owner);}
   if(link)this.linked=owner;
