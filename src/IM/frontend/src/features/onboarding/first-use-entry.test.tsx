@@ -5,6 +5,7 @@ import { appRoutes } from '../../app/router';
 import { setDesktopBootContextForTest } from '../../desktop/desktop-context';
 import { setLanguage } from '../../i18n';
 import { renderRouter, TEST_AUTH_USER } from '../../test/render-router';
+import { FirstUseWelcome } from './first-use-welcome';
 
 vi.mock('../../realtime/user-stream', async importOriginal => ({
   ...await importOriginal<typeof import('../../realtime/user-stream')>(),
@@ -189,8 +190,8 @@ it('keeps local crew copy on FirstUseWelcome in Desktop solo mode', async () => 
     storageKey: 'solo://local',
   });
   renderRouter({
-    routes: appRoutes,
-    initialEntries: [{ pathname: '/chat', state: { skipOnboarding: true } }],
+    routes: [{ path: '/welcome', element: <FirstUseWelcome onNewChat={() => undefined} /> }],
+    initialEntries: ['/welcome'],
     auth: {
       ...TEST_AUTH_USER,
       membership_status: 'active',
