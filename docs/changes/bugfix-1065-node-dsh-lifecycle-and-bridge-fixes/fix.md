@@ -46,20 +46,20 @@
 ## 修复
 
 1. **可重唤醒休眠 `suspend()` 与回收串行化**：
-   - `packages/dsh-integration/src/client.ts`：为 `RuntimeSupervisor` 新增可再次 `start()` 的 `suspend()` 方法（与 `terminated`/`suspending` 状态隔离，`start()` 等待进行中的 `suspending`，终态 `shutdown()` 保持不可重入）。
+   - `packages/dsh-integration/src/client.ts`：为 `RuntimeSupervisor` 新增可再次 `start()` 的 `suspend()` 方法（与 `terminated`/`suspending` 状态隔离；`start()` 以 `while (this.suspending)` 等待进行中的挂起；`stopOwned()` 排空在途 `this.starting`；仅在 `stopOwned()` 成功后才复位 `stopping`/`restarts`/`client`/`retiring`，失败时保留子进程归属供后续 `shutdown()` 回收；终态 `shutdown()` 保持不可重入）。
    - `apps/node/src/main.ts`：向 `PartitionRuntime` 暴露 `suspend: () => supervisor.suspend()`。
-   - `apps/node/src/runtime-partitions.ts`：`reclaimDormantOrdinaryIfEmpty()` 先等待并发 `this.starting.get('ordinary')`，调用 `suspend()` 而非 `shutdown()`，并在挂起完成后再次核对 `hasDshAgents() || this.starting.has('ordinary') || current.runtime.available` 避免覆盖并发唤醒状态。
+   - `apps/node/src/runtime-partitions.ts`：`reclaimDormantOrdinaryIfEmpty()` 以 `while (this.starting.has('ordinary'))` 等待并发启动，调用 `suspend()` 而非 `shutdown()`，且仅在 `suspend()` 成功且无并发唤醒/新增 DSH Agent 时才将 `ordinary` 置为 `dormant`。
 2. **休眠态 `initialRole` 与取消/导入边界**：
    - `apps/node/src/runtime-partitions.ts`：`configuration.prepare` 携带 `initialRole` 时仅在 `!partition.runtime.available && partition.state !== 'dormant'` 时判定为崩溃恢复阻塞，休眠态正常走按需唤醒；对 `model.setup.cancel` 与 `model.setup.cancelVerify` 在 `ordinary` 休眠/不可用时直接返回 `{}`，不唤醒 DSH。
    - `apps/node/src/model-setup.ts`：记录 `activeAction`，仅当 `activeAction === 'login'` 时才在取消/`stop()` 路径调用 `model.setup.cancel`；将 `discover()` 的 `model.setup.credential` 与 `model.setup.discover` 统一改为 `this.requestRuntime(...)`，保留 `verifier_unavailable` 分类。
-   - `apps/node/src/solo-bridge.ts`：`mergeImportedSoloModels` 识别占位凭据 `nano-local-proxy`，不覆盖目标团队已存在的真实密钥，且新导入免密自定义服务保持 `credential_stored: false`；`createDaemonModelImporter` 在 `ordinary` 处于 `dormant` 时不再空跑 `deps.runtime.start()`。
+   - `apps/node/src/solo-bridge.ts`：`mergeImportedSoloModels` 识别占位凭据 `nano-local-proxy`，既不覆盖 `.credentials.yaml` 中已存在的团队真实密钥，也保护目标团队配置中的遗留内联 `api_key`，且新导入免密自定义服务保持 `credential_stored: false`；`createDaemonModelImporter` 在 `ordinary` 处于 `dormant` 时不再空跑 `deps.runtime.start()`。
 3. **`ConfigurationInspector` spawn 失败清理**：
    - `packages/dsh-integration/src/configuration-inspector.ts`：`launch()` 仅在 `typeof slot.worker.process.pid === 'number'` 时写入 `inspection.json`，否则直接等待 `slot.worker.exited`；`terminateWorker()` 在无 `pid` 时吞掉 `worker.exited` 拒绝，确保 `rm(slot.home)` 完整清理目录。
 4. **Windows 进程锁探测失败保守降级**：
-   - `apps/node/src/lifecycle.ts`：`isProcessIdentityAlive()` 对 `currentWindowsBootFileTime()` 增加 `.catch(() => null)` 对齐 `ownedState()`；`reapDeadGuardDir()` 与 `reapDeadProcessLockUnlocked()` 将文件解析失败与进程存活探测失败解耦（探测失败保守视为存活，不误抢占），且陈旧目录清理前重新 `stat` 核对当前 `mtimeMs`。
+   - `apps/node/src/lifecycle.ts`：`isProcessIdentityAlive()` 对 `currentWindowsBootFileTime()` 增加 `.catch(() => null)` 对齐 `ownedState()`；`reapDeadGuardDir()` 与 `reapDeadProcessLockUnlocked()` 将文件解析失败与进程存活探测失败解耦（探测失败保守视为存活，不误抢占），兼容 `null` JSON 标记并重做 `stat` 核对当前 `mtimeMs`。
 
 ## 验证
 
 - `pnpm --filter @nano/node... build`：6 个工作区包全部编译通过。
-- `pnpm exec vitest run packages/dsh-integration/tests/supervisor.test.ts packages/dsh-integration/tests/configuration-inspector.test.ts apps/node/tests/runtime-partitions.test.ts apps/node/tests/model-setup.test.ts apps/node/tests/solo-bridge-models.test.ts apps/node/tests/lifecycle.test.ts apps/node/tests/node-windows-and-ready-fixes.test.ts`：7 个测试文件、85 个用例全部通过（含新增 6 组针对 `suspend`、spawn 无 PID 清理、`dormant` 回收/取消/`initialRole`、自定义验证取消与 `discover` 错误分类、免密导入凭据保护的回归测试）。
+- `pnpm exec vitest run packages/dsh-integration/tests/supervisor.test.ts packages/dsh-integration/tests/configuration-inspector.test.ts apps/node/tests/runtime-partitions.test.ts apps/node/tests/model-setup.test.ts apps/node/tests/solo-bridge-models.test.ts apps/node/tests/lifecycle.test.ts apps/node/tests/node-windows-and-ready-fixes.test.ts`：7 个测试文件、89 个用例全部通过（涵盖 `suspend` 正常/并发/失败、`dormant` 回收/取消/`initialRole`、自定义验证取消与 `discover` 错误分类、免密导入凭据与遗留内联密钥保护、`createDaemonModelImporter` 休眠跳过、spawn 无 PID 清理、以及锁存活探测失败保守降级与 `null` JSON 标记回归测试）。
 - `python3 -m pytest -q tests/contract/test_runtime_dependency_contract.py`：16/16 通过。

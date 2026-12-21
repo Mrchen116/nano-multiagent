@@ -212,3 +212,56 @@ it('allows suspend() followed by a fresh start() on the same RuntimeSupervisor w
     await rm(home, {recursive: true, force: true});
   }
 }, 25_000);
+
+it('drains in-flight start() during suspend() and retains ownership if suspend() fails', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-suspend-race-'));
+  let releaseReady!: () => void;
+  let onReadyEntered!: () => void;
+  const readyEntered = new Promise<void>(resolve => { onReadyEntered = resolve; });
+  let readyCalls = 0;
+  let failUnavailableOnce = false;
+  const supervisor = new RuntimeSupervisor({
+    home, cwd: home,
+    initialize: async rpc => { await rpc.request('initialize', {protocol: 1, agents: [], bindings: []}); },
+    onReady: async () => {
+      readyCalls++;
+      if (readyCalls === 1) {
+        onReadyEntered();
+        await new Promise<void>(resolve => { releaseReady = resolve; });
+      }
+    },
+    onUnavailable: async () => {
+      if (failUnavailableOnce) {
+        failUnavailableOnce = false;
+        throw new Error('simulated unavailable failure');
+      }
+    },
+    onError: () => {},
+  });
+  try {
+    await prepareProfile(home);
+    const firstStart = supervisor.start();
+    await readyEntered;
+
+    // Trigger suspend() while first start() is paused inside onReady(), plus a concurrent start().
+    const suspending = supervisor.suspend();
+    const secondStart = supervisor.start();
+    releaseReady();
+    await firstStart.catch(() => {});
+    await suspending;
+    await secondStart;
+    expect(supervisor.available).toBe(true);
+    expect(readyCalls).toBe(2);
+
+    // If suspend() throws during stopOwned(), supervisor must NOT clear client/stopping.
+    failUnavailableOnce = true;
+    await expect(supervisor.suspend()).rejects.toThrow('simulated unavailable failure');
+    expect(supervisor.process).toBeDefined();
+    await expect(supervisor.start()).rejects.toThrow('Agent is disabled');
+    await supervisor.shutdown();
+    expect(supervisor.process?.exitCode !== null || supervisor.process?.signalCode !== null).toBe(true);
+  } finally {
+    await supervisor.shutdown().catch(() => {});
+    await rm(home, {recursive: true, force: true});
+  }
+}, 25_000);

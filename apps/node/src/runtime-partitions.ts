@@ -84,18 +84,23 @@ export class RuntimePartitions {
   async reclaimDormantOrdinaryIfEmpty(): Promise<boolean> {
     const ordinary = this.partitions.get('ordinary');
     if (!ordinary || ordinary.state === 'dormant') return false;
-    const pendingStart = this.starting.get('ordinary');
-    if (pendingStart) await pendingStart.catch(() => {});
+    while (this.starting.has('ordinary')) {
+      await this.starting.get('ordinary')?.catch(() => {});
+    }
     const current = this.partitions.get('ordinary');
     const hasDshAgents = () => [...this.partitions.values()].some(
       p => p.key !== 'cli-main' && p.agents.length > 0,
     );
-    if (!current || current.state === 'dormant' || hasDshAgents()) return false;
+    if (!current || current.state === 'dormant' || this.starting.has('ordinary') || hasDshAgents()) return false;
     const stopDormant = current.runtime.suspend
       ? () => current.runtime.suspend!()
       : () => current.runtime.shutdown();
-    await stopDormant().catch(this.options.onError);
-    if (hasDshAgents() || this.starting.has('ordinary') || current.runtime.available) return false;
+    let stopped = true;
+    await stopDormant().catch(err => {
+      stopped = false;
+      this.options.onError(err);
+    });
+    if (!stopped || hasDshAgents() || this.starting.has('ordinary') || current.runtime.available) return false;
     current.state = 'dormant';
     current.generation++;
     return true;

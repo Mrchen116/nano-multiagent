@@ -314,7 +314,11 @@ export function mergeImportedSoloModels(input: {
       (soloProvider.api_key ? { kind: 'api-key', key: soloProvider.api_key } : undefined);
     const isPlaceholderRecord = (rec: DshCredentialRecord | undefined) =>
       Boolean(rec && rec.kind === 'api-key' && rec.key === LOCAL_PROXY_PLACEHOLDER_KEY && !rec.env);
-    const existingTeamHasCredential = Boolean(matched && input.hasExistingTeamCredential?.(targetName));
+    const existingTeamHasCredential = Boolean(
+      matched &&
+        (input.hasExistingTeamCredential?.(targetName) ||
+          (matched.api_key && matched.api_key !== LOCAL_PROXY_PLACEHOLDER_KEY)),
+    );
     if (rawRecord && (!isPlaceholderRecord(rawRecord) || !existingTeamHasCredential)) {
       targetCredentials[targetName] = structuredClone(rawRecord);
     } else if (!rawRecord && !isNative && !existingTeamHasCredential) {

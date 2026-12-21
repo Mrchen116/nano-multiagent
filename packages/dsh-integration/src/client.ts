@@ -270,7 +270,7 @@ export class RuntimeSupervisor {
     });
   }
   async start(): Promise<void> {
-    if (this.suspending) await this.suspending.catch(() => {});
+    while (this.suspending) await this.suspending.catch(() => {});
     if (this.terminated || this.stopping) throw new Error('Agent is disabled');
     if (this.ready) return;
     if (this.retiring && this.retiring.client === this.client) throw new Error('DSH runtime is recycling');
@@ -448,13 +448,13 @@ export class RuntimeSupervisor {
     task = (async () => {
       try {
         await this.stopOwned();
-      } finally {
         if (!this.terminated) {
           this.stopping = false;
           this.restarts = 0;
           this.client = undefined;
           this.retiring = undefined;
         }
+      } finally {
         if (this.suspending === task) this.suspending = undefined;
       }
     })();
@@ -488,5 +488,6 @@ export class RuntimeSupervisor {
     } else await this.options.onUnavailable?.();
     await this.recovery;
     if (this.client && this.client.process.exitCode === null && this.client.process.signalCode === null) await this.client.shutdown();
+    if (this.starting) await this.starting.catch(() => {});
   }
 }

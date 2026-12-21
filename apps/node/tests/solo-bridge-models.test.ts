@@ -422,6 +422,96 @@ it('keeps credential_stored=false when importing keyless custom APIs and never o
   expect(merged.target_credentials['nano-solo-new-keyless']).toEqual({ kind: 'api-key', key: 'nano-local-proxy' });
   const newKeyless = merged.nextLlm.providers.find(p => p.name === 'nano-solo-new-keyless')!;
   expect(newKeyless.credential_stored).toBe(false);
+
+  // Legacy inline Team api_key must also be preserved when importing a keyless Solo service.
+  const mergedLegacy = mergeImportedSoloModels({
+    teamLlm: {
+      default_model: 'nano-legacy/m1',
+      providers: [
+        {
+          name: 'nano-legacy',
+          display_name: 'Team Legacy Inline',
+          native: false,
+          protocol: 'openai-completions',
+          base_url: 'http://10.0.2.2:18084/v1',
+          api_key: 'sk-team-inline-real-key',
+          models: [{ name: 'nano-legacy/m1', id: 'm1' }],
+        },
+      ],
+    },
+    soloProviders: [
+      {
+        name: 'nano-solo-legacy',
+        display_name: 'Solo Legacy Keyless',
+        native: false,
+        protocol: 'openai-completions',
+        base_url: 'http://10.0.2.2:18084/v1',
+        credential_stored: false,
+        models: [{ name: 'nano-solo-legacy/m2', id: 'm2' }],
+      },
+    ],
+    soloCredentials: {
+      'nano-solo-legacy': { kind: 'api-key', key: 'nano-local-proxy' },
+    },
+    hasExistingTeamCredential: () => false,
+  });
+  expect(mergedLegacy.target_credentials['nano-legacy']).toBeUndefined();
+  expect(mergedLegacy.nextLlm.providers[0]!.api_key).toBe('sk-team-inline-real-key');
+});
+
+it('skips deps.runtime.start() in createDaemonModelImporter when ordinary DSH is dormant', async () => {
+  const ctx = await setupWorkspaceLayout();
+  try {
+    await writeFile(
+      ctx.teamConfigPath,
+      dump({
+        node: { node_id: 'node-team', node_name: 'Team-Dormant', user_id: 'owner-alice' },
+        im_service: { url: 'https://team.example.com', token: 'team-tok' },
+        gateway: { environment: { NANO_OWNER_CONFIG_ROOT: ctx.teamDir } },
+        agents: [],
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    const teamConfig = await NodeConfiguration.read(ctx.teamConfigPath);
+    const startMock = vi.fn(async () => {});
+    const dormantOrdinary = {
+      key: 'ordinary',
+      state: 'dormant',
+      agents: [],
+      generation: 1,
+      runtime: { available: false, request: vi.fn() },
+    } as unknown as RuntimePartition;
+    const importer = createDaemonModelImporter({
+      configuration: teamConfig,
+      runtime: {
+        partitions: new Map([['ordinary', dormantOrdinary]]),
+        start: startMock,
+      },
+      dshHome: ctx.teamDshHome,
+      isBusy: () => false,
+    });
+
+    const result = await importer({
+      providers: [
+        {
+          name: 'anthropic',
+          display_name: 'Anthropic',
+          native: true,
+          credential_stored: true,
+          models: [{ name: 'anthropic/claude-sonnet-4-5', id: 'claude-sonnet-4-5' }],
+        },
+      ],
+      credentials: {
+        anthropic: { kind: 'api-key', key: ctx.secretApiKey },
+      },
+    }) as { imported_providers: string[] };
+    expect(result.imported_providers).toContain('anthropic');
+    expect(startMock).not.toHaveBeenCalled();
+    const diskCreds = await readDshCredentialsRecords(join(ctx.teamDshHome, '.credentials.yaml'));
+    expect(diskCreds.anthropic).toEqual({ kind: 'api-key', key: ctx.secretApiKey });
+  } finally {
+    await rm(ctx.root, { recursive: true, force: true });
+  }
 });
 
 it('uses the selected Desktop Solo root when taking over a team on another drive', async () => {

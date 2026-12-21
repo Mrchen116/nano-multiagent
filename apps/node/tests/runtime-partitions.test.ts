@@ -419,3 +419,25 @@ it('reclaims ordinary via suspend() so it can wake cleanly for initialRole and R
   await runtime.shutdown();
   expect(terminated).toBe(true);
 });
+
+it('does not mark ordinary dormant when suspend() fails during reclaimDormantOrdinaryIfEmpty()', async () => {
+  const errors: unknown[] = [];
+  const host = new Host();
+  host.available = false;
+  host.start = async () => { host.available = true; };
+  host.suspend = async () => {
+    host.available = false;
+    throw new Error('suspend failed');
+  };
+  const runtime = new RuntimePartitions({
+    agents: [config('a')],
+    bindings: () => [],
+    create: () => host,
+    onError: error => { errors.push(error); },
+  });
+  await runtime.start();
+  runtime.removeAgent('a');
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(false);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+  expect(errors).toHaveLength(1);
+});
