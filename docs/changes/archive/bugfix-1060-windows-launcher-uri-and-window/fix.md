@@ -46,7 +46,7 @@ Windows 10/11 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录节
 - `packaging/windows/Launcher.cs`：
   - 将 `ParseUri` 提升为 `internal static`，兼容 Windows 规范化补斜杠后的 `crewden://connect/?origin=` 与原始 `crewden://connect?origin=` 两种形态（前缀大小写不敏感），并完整保留长度上限（`<= 4096`）、禁止字符（`&`、`#`、`\`、`"`、`\r`、`\n`）、非空编码值与 `Package.Origin` 严格 HTTPS origin 校验。
   - 新增 `ShowDialogBox`（通过居中、不可见且 `TopMost = true` 的 owner `Form` 承载 `MessageBox.Show`，并调用 `SetForegroundWindow`）与 `BringToFront`（`Window()` 首次显示时短暂置前并激活），确保连接确认框、错误提示框与连接/管理窗口不会被前台其他应用遮挡。
-  - 为 `Manage()` 增加按当前用户 SID 隔离的命名互斥锁（`Local\CrewdenManage-<SID>`）与唤醒事件（`Local\CrewdenManageActivate-<SID>`）：重复启动时调用 `AllowSetForegroundWindow` 并通知已有管理窗口还原置前，不再多开管理窗口；非无参命令（`install` / `uri` / `connect` / `prepare`）不受影响。
+  - 为 `Manage()` 与 `Connect()`（仅顶层 `uri` 入口，`confirmed == false`）分别增加按当前用户 SID 隔离的命名互斥锁与唤醒事件（`Local\CrewdenManage-<SID>` / `Local\CrewdenConnect-<SID>`）：重复打开管理窗口或连点网页连接链接时均唤醒已有窗口并退出，不再叠弹多个确认框或管理窗；受控候选重分派（`connect`，`confirmed == true`）与 `install` / `prepare` 不受阻塞。
 - `packaging/windows/Smoke.cs`：
   - 新增 `VerifyLauncherUriParsing()`，在 Windows CI `smoke.ps1` 编译并运行 `Smoke.exe` 时自动验证 `Launcher.ParseUri` 对直传形态、Windows 补斜杠形态、末尾斜杠与大小写混合形态的接受，以及空参数、明文 HTTP、附加查询参数、fragment、异常路径/主机、引号注入与超长 URI 的拒绝。
 

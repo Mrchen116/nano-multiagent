@@ -137,10 +137,7 @@ internal static class Launcher {
         form.Shown += delegate { BringToFront(form); };
         return form;
     }
-    static void Connect(string origin, bool confirmed) {
-        if (!confirmed && ShowDialogBox("允许这台电脑连接以下 IM 站点？\n\n" + origin,
-                "连接 Crewden", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
-                != DialogResult.OK) return;
+    static void RunConnectWindow(string origin, bool confirmed, EventWaitHandle activateEvent) {
         using (var window = Window("连接 Crewden", 150)) {
             var text = new Label { Dock = DockStyle.Fill, Padding = new Padding(20), Text = "正在获取 " + origin + " 指定的版本…" };
             window.Controls.Add(text);
@@ -173,7 +170,52 @@ internal static class Launcher {
                 if (!confirmed && !String.Equals(text.Text, "请回到原网页查看连接进度。", StringComparison.Ordinal)) return;
                 if (text.Text == "请回到原网页查看连接进度。") window.Close();
             };
-            Application.Run(window);
+            RegisteredWaitHandle waitHandle = null;
+            if (activateEvent != null) {
+                waitHandle = ThreadPool.RegisterWaitForSingleObject(activateEvent, delegate(object state, bool timedOut) {
+                    if (timedOut || window.IsDisposed || !window.IsHandleCreated) return;
+                    try { window.BeginInvoke(new Action(delegate { BringToFront(window); })); }
+                    catch (ObjectDisposedException) { }
+                    catch (InvalidOperationException) { }
+                }, null, Timeout.Infinite, false);
+            }
+            try {
+                Application.Run(window);
+            } finally {
+                if (waitHandle != null) {
+                    using (var unregistered = new ManualResetEvent(false)) {
+                        if (waitHandle.Unregister(unregistered))
+                            unregistered.WaitOne(1000);
+                    }
+                }
+            }
+        }
+    }
+    static void Connect(string origin, bool confirmed) {
+        if (confirmed) {
+            RunConnectWindow(origin, true, null);
+            return;
+        }
+        var sid = WindowsIdentity.GetCurrent().User.Value;
+        var mutexName = @"Local\CrewdenConnect-" + sid;
+        var activateName = @"Local\CrewdenConnectActivate-" + sid;
+        bool createdNew;
+        using (var connectLock = new Mutex(true, mutexName, out createdNew)) {
+            if (!createdNew) {
+                SignalExistingWindow(activateName);
+                return;
+            }
+            try {
+                using (var activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateName)) {
+                    if (ShowDialogBox("允许这台电脑连接以下 IM 站点？\n\n" + origin,
+                            "连接 Crewden", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
+                            != DialogResult.OK) return;
+                    RunConnectWindow(origin, false, activateEvent);
+                }
+            } finally {
+                try { connectLock.ReleaseMutex(); }
+                catch (ApplicationException) { }
+            }
         }
     }
     sealed class Connection {
@@ -191,7 +233,7 @@ internal static class Launcher {
         }
         public override string ToString() { return Name; }
     }
-    static void SignalExistingManageWindow(string activateName) {
+    static void SignalExistingWindow(string activateName) {
         AllowSetForegroundWindow(AsfwAny);
         for (int attempt = 0; attempt < 10; attempt++) {
             try {
@@ -211,7 +253,7 @@ internal static class Launcher {
         bool createdNew;
         using (var singleInstance = new Mutex(true, mutexName, out createdNew)) {
             if (!createdNew) {
-                SignalExistingManageWindow(activateName);
+                SignalExistingWindow(activateName);
                 return;
             }
             try {
