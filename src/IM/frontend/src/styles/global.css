@@ -5950,6 +5950,7 @@ a.im-md-link--in-app:hover {
 /* Scrollbar styling */
 ::-webkit-scrollbar {
   width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;

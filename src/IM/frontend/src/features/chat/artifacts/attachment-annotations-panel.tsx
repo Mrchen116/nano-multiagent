@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 
 import { randomUuid } from "../../../random-uuid";
 import { createMessage, listAttachmentAnnotations } from "../chat-api";
+import { isImeComposing } from "../ime-guard";
 import type { AttachmentAnnotationAnchor } from "../chat-types";
 import {
   MAX_ANNOTATION_COMMENT_LENGTH,
@@ -312,6 +313,7 @@ export function AttachmentAnnotationsPanel({
   useEffect(() => {
     if (!draftAnchor || !canWrite) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         onClearDraftAnchor();
@@ -335,6 +337,7 @@ export function AttachmentAnnotationsPanel({
   useEffect(() => {
     if (!inspectTarget || draftAnchor) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         if (editingDraftId) {
@@ -626,6 +629,7 @@ export function AttachmentAnnotationsPanel({
               autoFocus
               onChange={(e) => setEditingDraftText(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
                   commitEditDraft(item.id);
@@ -721,6 +725,7 @@ export function AttachmentAnnotationsPanel({
               value={comment}
               onChange={(e) => setCommentForActiveAnchor(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
                   e.preventDefault();
                   handleSubmitNow();

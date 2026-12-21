@@ -90,17 +90,40 @@ def _e2e_config(config: dict, repo: Path) -> Path:
     return path
 
 
-def _check(path: Path, config: dict, repo: Path) -> int:
-    commands = {}
-    for name in ("git", "node", "pnpm", "python3", "curl"):
-        executable = shutil.which(name)
-        version = None
-        if executable:
+def _probe_command(
+    name: str, *, is_windows: bool | None = None
+) -> dict[str, str | None]:
+    use_windows = (os.name == "nt") if is_windows is None else is_windows
+    candidates = (
+        ("python3", "python") if (use_windows and name == "python3") else (name,)
+    )
+    for candidate in candidates:
+        executable = shutil.which(candidate)
+        if not executable:
+            continue
+        try:
             result = subprocess.run(
-                [executable, "--version"], capture_output=True, text=True, timeout=10
+                [executable, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=10,
             )
-            version = result.stdout.splitlines()[0] if result.stdout else None
-        commands[name] = {"path": executable, "version": version}
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode != 0:
+            continue
+        output = result.stdout or result.stderr
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        version = lines[0] if lines else None
+        return {"path": executable, "version": version}
+    return {"path": None, "version": None}
+
+
+def _check(path: Path, config: dict, repo: Path) -> int:
+    commands = {
+        name: _probe_command(name)
+        for name in ("git", "node", "pnpm", "python3", "curl")
+    }
     resources = {
         key: {"path": str(_path(config[key])), "exists": _path(config[key]).is_dir()}
         for key in ("llm_logs", "reference_root")

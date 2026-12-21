@@ -75,7 +75,9 @@ import {
   sharesActivePrivateGroupWithAgent,
 } from "./identity.js";
 import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { removeCachedThumbnail } from "./media.js";
 import {
   all,
   one,
@@ -286,7 +288,9 @@ export class Messaging {
     ).map(({ resolved_display_name, ...row }) => ({ ...row, display_name: resolved_display_name }));
   }
   mentionedUsers(conversationId:string,content:string):Row[] {
+    if (!content || !content.includes('<mention')) return [];
     const targets = new Set([...content.matchAll(/<mention\s+type="user"\s+target_id="([^"]+)"\s*\/>/g)].map(match => match[1]));
+    if (!targets.size) return [];
     return this.members(conversationId).filter(user=>targets.has(user.id));
   }
   /** Read system Task recipients from the frozen member IDs rather than member-editable text. */
@@ -365,6 +369,33 @@ export class Messaging {
   conversation(id: string, userId: string, readerId = userId): Row {
     const {c, access} = readableConversation(this.db, id, userId);
     return this.conversationRows([{c, access}], userId, readerId)[0]!;
+  }
+
+  /** Batch-project conversation titles and participant rosters for already-authorized search hits. */
+  searchConversationSummaries(ids: string[], readerId: string, readableSet: ReadonlySet<string>): Map<string, Row> {
+    const summaries = new Map<string, Row>();
+    if (!ids.length) return summaries;
+    for (const id of ids) {
+      if (!readableSet.has(id)) fail(404, "conversation_id not found");
+    }
+    const convRows = all(
+      this.db,
+      "SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))",
+      JSON.stringify(ids),
+    );
+    const membersByChat = this.listMembers(ids);
+    for (const c of convRows) {
+      const members = membersByChat.get(c.id) ?? [];
+      summaries.set(c.id, {
+        title: conversationName(c, members, readerId),
+        participants: members,
+        participant_ids: members.map(m => m.id),
+      });
+    }
+    for (const id of ids) {
+      if (!summaries.has(id)) fail(404, "conversation_id not found");
+    }
+    return summaries;
   }
 
   private listMembers(ids: string[]) {
@@ -1646,11 +1677,18 @@ export class Messaging {
   deleteDirectConversation(userId:string,id:string):void {
     const c=conversationAccess(this.db,id,userId);
     if(!c || (!c.can_write && !(c.is_member && ['agent_private','agent_project_restricted'].includes(String(c.write_blocked_reason)))) || c.type!=='direct')fail(404,'conversation_id not found');
+    let orphanedThumbnails: string[] = [];
     transaction(this.db,()=>{
+      const candidateStorages = all(this.db, 'SELECT DISTINCT storage_name FROM message_images WHERE conversation_id=?', id).map(r => String(r.storage_name));
       const before=captureTaskContextAccess(this.db,{conversationIds:[id]});
       this.db.prepare('DELETE FROM conversations WHERE id=?').run(id);
       revokeLostTaskContextAccess(this.db,before,userId);
+      orphanedThumbnails = candidateStorages.filter(storage => !one(this.db, 'SELECT 1 FROM message_images WHERE storage_name=?', storage));
     });
+    if (orphanedThumbnails.length && this.ctx.dbPath && this.ctx.dbPath !== ':memory:') {
+      const mediaDir = join(dirname(this.ctx.dbPath), 'message-images');
+      for (const storage of orphanedThumbnails) removeCachedThumbnail(mediaDir, storage);
+    }
     this.wakePersonalForConversation(id);
   }
   /** Freeze group history and close unfinished records without erasing consumed history. */
@@ -1832,21 +1870,20 @@ export function registerMessagingRoutes(app: FastifyInstance, ctx: ImContext) {
         if (!cursor || typeof cursor.id !== 'string' || typeof cursor.created_at !== 'string' || !Number.isFinite(Date.parse(cursor.created_at))) throw Error();
       } catch { fail(400, 'invalid_cursor'); }
     }
-    const targets = [...readableConversationIds(db, user)];
+    const readableSet = readableConversationIds(db, user);
+    const targets = [...readableSet];
     const term = q.q.trim();
     const { highlightTerms } = analyzeLexicalQuery(term);
     const matches = searchMessages(db, {targets, kind, viewerId: user.id, terms:[term], action:'search', sort:'recent', cursor, limit:limit+1});
-    const conversations = new Map<string, Row>();
-    const hits = matches.slice(0,limit).map(row => {
-      const message = s.message(row.id), id = message.conversation_id;
-      let chat = conversations.get(id);
-      if (!chat) {
-        // Search needs the title and members, not a separately resolved latest-message preview.
-        const {c} = readableConversation(db, id, user.id);
-        const members = s.members(id);
-        chat = {title: conversationName(c, members, user.id), participants: members, participant_ids: members.map(m => m.id)};
-        conversations.set(id, chat);
-      }
+    const pageMatches = matches.slice(0, limit);
+    const hydratedMessages = s.records.messagesByIds(pageMatches.map(row => String(row.id)));
+    const conversations = s.searchConversationSummaries(
+      [...new Set(hydratedMessages.map(m => m.conversation_id))],
+      user.id,
+      readableSet,
+    );
+    const hits = pageMatches.map((row, index) => {
+      const message = hydratedMessages[index]!, chat = conversations.get(message.conversation_id)!;
       return {row, message, chat, content: message.content};
     });
     const directory = mentionDirectory(db, user.id, hits);

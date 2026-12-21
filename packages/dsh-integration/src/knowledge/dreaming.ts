@@ -22,6 +22,7 @@ import {
   type MemoryDocuments,
 } from './memory-documents.js';
 import { MEMORY_INDEX_FILENAME } from './memory-index.js';
+import { sameCanonicalPath } from './role-document.js';
 import { atomicWrite } from './files.js';
 import { runDreamingAgent, memoryDigest } from './dreaming-agent.js';
 import { dreamingInputLimit, estimateInputTokens, type DreamingInput } from './dreaming-budget.js';
@@ -806,7 +807,7 @@ export class Dreaming {
         const policyPath=join(library.root,'knowledge/proactivity-policy.md');
         const policyInfo=await lstat(policyPath).catch(error=>
           (error as NodeJS.ErrnoException).code==='ENOENT'?undefined:Promise.reject(error));
-        if(policyInfo?.isFile()&&await realpath(policyPath).catch(()=>'')===policyPath){
+        if(policyInfo?.isFile()&&sameCanonicalPath(await realpath(policyPath).catch(()=>''),policyPath)){
           const policyBody=await readFile(policyPath,'utf8');
           if(policyBody.length<=proactivityPolicyLimit){
             inputs.push(`Contents of ${policyPath} — current confirmed proactive playbook (<= ${proactivityPolicyLimit} UTF-16 code units):\n<proactivity_policy>\n${policyBody||'(empty)'}\n</proactivity_policy>`);

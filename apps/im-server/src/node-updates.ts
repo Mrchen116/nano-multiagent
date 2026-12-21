@@ -201,7 +201,7 @@ export class NodeUpdates {
     this.ctx.gateway.send(op.node_id, {type: 'node.update.request', payload: {operation_id: op.id}});
   }
   private replay(nodeId: string) {
-    this.ctx.messaging.deliverRelays(all(this.ctx.db, "SELECT * FROM relay_tasks WHERE target_node_id=? AND status IN ('queued','sent','accepted')", nodeId));
+    this.ctx.messaging.delivery.drain(nodeId);
   }
   private publish(op: NodeUpdateOperation, waitChanged = true) {
     this.ctx.gateway.broadcast([op.owner_id], {op: 'event', event_type: 'node.update_changed', data: {node_id: op.node_id}});

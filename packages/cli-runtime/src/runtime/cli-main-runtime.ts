@@ -1812,6 +1812,7 @@ export class CliMainRuntime {
       slot.state = 'degraded_paused';
       slot.activeTurn = undefined;
       slot.activeMediaPaths.clear();
+      await this.detachDriver(slot).catch(() => {});
       this.options.onHealthSignal?.({
         agentId: slot.agentId,
         sessionId: slot.sessionId,
@@ -2517,9 +2518,17 @@ export class CliMainRuntime {
     slot.skippedHostToolCallIds?.clear();
     // Revoke the old callback generation and MCP socket before admitting a successor.
     controller?.abort();
-    const closing = Promise.all([driver ? driver.close() : process?.close(), gateway?.close()]).then(() => {
-      slot.closing = undefined;
-    });
+    const closing: Promise<void> = Promise.all([
+      driver ? driver.close() : process?.close(),
+      gateway?.close(),
+    ])
+      .then(() => undefined)
+      .finally(() => {
+        if (slot.closing === closing) {
+          slot.closing = undefined;
+        }
+      });
+    void closing.catch(() => {});
     slot.closing = closing;
     return closing;
   }
@@ -2545,7 +2554,10 @@ export class CliMainRuntime {
     this.clearIdleTimer(slot);
     if (slot.state === 'running') return;
     if (slot.state !== 'degraded_paused') slot.state = 'hibernated';
-    await this.detachDriver(slot);
+    await Promise.all([
+      this.detachDriver(slot),
+      slot.workers?.closeIdle().catch(() => {}),
+    ]);
     const ledger = this.ledgers.get(slot.agentId);
     if (ledger && !slot.activeTurn) {
       const staging = new InboxMediaStaging(this.agentHomeFor(slot.agentId));

@@ -297,10 +297,31 @@ final class ChatStore {
     private var executionCleanupRevisions: [String: Int] = [:]
     /// Permanent facts survive list churn/degraded storage, but never an owner reset.
     private var knownDeletedActorIDs: Set<String> = []
+    static let maxReadingPositionBridgePages = 5
+    private static let nonListStreamingEventTypes: Set<String> = [
+        "message.delta",
+        "thinking.segment",
+        "reply_process.updated",
+        "reply_process.upserted",
+        "tool_call.upserted",
+        "tool_call.completed",
+    ]
+
+    static func isPureStreamingDeltaEvent(_ event: UserEvent) -> Bool {
+        guard let type = event.event_type, nonListStreamingEventTypes.contains(type) else { return false }
+        return event.notification_hint == nil
+    }
+
+    static func shouldRefreshConversationList(for event: UserEvent, hasLoadedList: Bool) -> Bool {
+        if !hasLoadedList { return true }
+        return !isPureStreamingDeltaEvent(event)
+    }
+
     private var readingPositions: [String: String] = [:]
     private var pendingReadingPositions: [String: String] = [:]
     var restoreReadingPositions: [String: String] = [:]
     private var needsList = false
+    @ObservationIgnored private var pendingPersistedCursor: Int?
     private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var threadRefresh: Task<Void, Never>?
     @ObservationIgnored private var pendingThreadRoots: Set<String> = []
@@ -815,6 +836,14 @@ final class ChatStore {
         cancelThreadRefresh()
         invalidateMessagePreviews()
         inflightMessagePreviewKeys.removeAll()
+        if let pending = pendingPersistedCursor, let target = repository {
+            pendingPersistedCursor = nil
+            Task {
+                if let context = try? await target.writeContext() {
+                    try? await target.advanceCursor(pending, write: context)
+                }
+            }
+        }
         epoch = UUID(); refreshTask?.cancel(); refreshTask = nil
         agentContactRead = nil
         agentContactRefresh?.cancel(); agentContactRefresh = nil
@@ -861,7 +890,7 @@ final class ChatStore {
         discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
         pendingThreadTarget = nil; notifiedDedupeKeys = []
         listPhase = .loadingFirst; connection = .starting; pendingCount = 0; lastFullAt = nil; listError = nil; failedReadAllID = nil
-        cursor = nil; needsList = false; dirtyChats = []
+        cursor = nil; needsList = false; pendingPersistedCursor = nil; dirtyChats = []
         errors = [:]; preferenceOwners = [:]; agentContacts = [:]
         continuity = ChatConnectionContinuity()
         latestReadResult = [:]
@@ -1925,29 +1954,41 @@ final class ChatStore {
                 return
             }
             let anchor = pendingReadingPositions[id]
-            let boundary = anchor.map { Set([$0]) } ?? Set((timelines[id] ?? []).map(\.id))
-            // Bridge pages must share a revision; a cleanup midway restarts from the latest page.
-            while !older, !boundary.isEmpty, !page.items.contains(where: { boundary.contains($0.id) }), let next = page.next_before_message_id {
-                let previous = try await client.messages(id, before: next)
-                guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-                if observeExecutionCleanup(id, revision: previous.execution_cleanup_revision ?? 0) {
-                    if let repository = request.repository, let context = request.context {
-                        _ = try await repository.applyPage(id, items: [], executionCleanupRevision: previous.execution_cleanup_revision ?? 0, write: context)
+            let existingIDs = Set((timelines[id] ?? []).map(\.id))
+            var bridgedPages = 0
+            if let anchor {
+                // Bridge pages must share a revision; a cleanup midway restarts from the latest page.
+                while !older,
+                      bridgedPages < Self.maxReadingPositionBridgePages,
+                      !page.items.contains(where: { $0.id == anchor }),
+                      let next = page.next_before_message_id {
+                    bridgedPages += 1
+                    let previous = try await client.messages(id, before: next)
+                    guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+                    if observeExecutionCleanup(id, revision: previous.execution_cleanup_revision ?? 0) {
+                        if let repository = request.repository, let context = request.context {
+                            _ = try await repository.applyPage(id, items: [], executionCleanupRevision: previous.execution_cleanup_revision ?? 0, write: context)
+                        }
+                        dirtyChats.insert(id); scheduleRefresh()
+                        return
                     }
-                    dirtyChats.insert(id); scheduleRefresh()
-                    return
+                    guard revision == (executionCleanupRevisions[id] ?? 0), (previous.execution_cleanup_revision ?? 0) == revision else { return }
+                    page.items = TimelineMerge.merge(current: page.items, page: previous.items, older: true, discarded: discarded)
+                    page.next_before_message_id = previous.next_before_message_id
                 }
-                guard revision == (executionCleanupRevisions[id] ?? 0), (previous.execution_cleanup_revision ?? 0) == revision else { return }
-                page.items = TimelineMerge.merge(current: page.items, page: previous.items, older: true, discarded: discarded)
-                page.next_before_message_id = previous.next_before_message_id
             }
+            let replaceWindow = !older
+                && !existingIDs.isEmpty
+                && !page.items.isEmpty
+                && !page.items.contains(where: { existingIDs.contains($0.id) })
+                && page.next_before_message_id != nil
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
-            let waiting = try await applyNetworkPage(id, page: page, older: older, request: request)
+            let waiting = try await applyNetworkPage(id, page: page, older: older, replaceWindow: replaceWindow, request: request)
             guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
             confirmMessageDelivery(page.items.compactMap(\.message).filter {
                 $0.receipts_requested == true && $0.sender_user_id != user.id
             }.map(\.id))
-            if older || before[id] == nil { before[id] = page.next_before_message_id }
+            if older || replaceWindow || before[id] == nil { before[id] = page.next_before_message_id }
             if !older, let serverUnreadThreads = page.unread_threads {
                 unreadThreads[id] = applyingThreadReads(serverUnreadThreads, request: request)
             }
@@ -1975,7 +2016,8 @@ final class ChatStore {
 
     // Keep volatile waits out of the offline cache. Return only the latest hint so the
     // caller can confirm the request is still current after the repository write.
-    private func applyNetworkPage(_ id: String, page: MessagePage, older: Bool, request: ReadRequest) async throws
+    private func applyNetworkPage(_ id: String, page: MessagePage, older: Bool, replaceWindow: Bool = false,
+                                  request: ReadRequest) async throws
         -> (messageID: String, wait: ChatAgentWait)? {
         var page = page
         var latest: (messageID: String, wait: ChatAgentWait)?
@@ -1984,7 +2026,7 @@ final class ChatStore {
             latest = (message.id, wait)
             page.items[index].message?.agent_wait = nil
         }
-        try await applyPage(id, page: page, older: older, request: request)
+        try await applyPage(id, page: page, older: older, replaceWindow: replaceWindow, request: request)
         return latest
     }
 
@@ -2003,22 +2045,24 @@ final class ChatStore {
         if page.olderNeedsNetwork, before[id] == nil { olderNeedsNetwork.insert(id) } else { olderNeedsNetwork.remove(id) }
     }
 
-    private func applyPage(_ id: String, page: MessagePage, older: Bool, request: ReadRequest,
-                           recordsHistory: Bool = true) async throws {
+    private func applyPage(_ id: String, page: MessagePage, older: Bool, replaceWindow: Bool = false,
+                           request: ReadRequest, recordsHistory: Bool = true) async throws {
         let revision = page.execution_cleanup_revision ?? 0
         guard revision >= (executionCleanupRevisions[id] ?? 0) else { throw ChatRepositoryError.staleWrite }
         if let repository = request.repository, let context = request.context {
             let result = try await repository.applyPage(id, items: page.items,
                                                         hasEarlierMessages: recordsHistory ? page.next_before_message_id != nil : nil,
-                                                        executionCleanupRevision: revision, write: context)
+                                                        executionCleanupRevision: revision,
+                                                        replaceWindow: replaceWindow,
+                                                        write: context)
             guard await isCurrent(request), result.executionCleanupRevision >= (executionCleanupRevisions[id] ?? 0) else { return }
             observeExecutionCleanup(id, revision: result.executionCleanupRevision)
             if result.olderNeedsNetwork, before[id] == nil { olderNeedsNetwork.insert(id) } else { olderNeedsNetwork.remove(id) }
-            timelines[id] = TimelineMerge.merge(current: timelines[id] ?? [], page: result.items, older: true, discarded: discarded)
+            timelines[id] = TimelineMerge.merge(current: replaceWindow ? [] : (timelines[id] ?? []), page: result.items, older: true, discarded: discarded)
         } else {
             guard await isCurrent(request), revision >= (executionCleanupRevisions[id] ?? 0) else { return }
             observeExecutionCleanup(id, revision: revision)
-            timelines[id] = TimelineMerge.merge(current: timelines[id] ?? [], page: page.items, older: older, discarded: discarded)
+            timelines[id] = TimelineMerge.merge(current: replaceWindow ? [] : (timelines[id] ?? []), page: page.items, older: older, discarded: discarded)
         }
         if let counts = threadReads[request.sequence]?.counts, !counts.isEmpty, var items = timelines[id] {
             for index in items.indices {
@@ -2331,7 +2375,10 @@ final class ChatStore {
             await convergeOptimistic(key: clientKey, message: projected, cleanupRevision: executionCleanupRevisions[chat] ?? 0)
         }
         if let chat, !convergedOwnEchoInPlace { dirtyChats.insert(chat) }
-        needsList = true
+        let hasLoadedList = listPhase != .loadingFirst || !conversations.isEmpty || inspectedConversation != nil
+        if Self.shouldRefreshConversationList(for: event, hasLoadedList: hasLoadedList) {
+            needsList = true
+        }
         if !convergedOwnEchoInPlace, let root = data["thread_root_message_id"].stringValue, root == openThreadRoot {
             threadRevision += 1
         }
@@ -2376,7 +2423,14 @@ final class ChatStore {
                 banner = ChatBanner(conversationID: chat, threadRootID: data["thread_root_message_id"].stringValue)
             }
         }
-        await persistEvent(event)
+        if Self.isPureStreamingDeltaEvent(event) {
+            pendingPersistedCursor = max(pendingPersistedCursor ?? 0, eventID)
+        } else {
+            if let pending = pendingPersistedCursor, pending <= eventID {
+                pendingPersistedCursor = nil
+            }
+            await persistEvent(event)
+        }
         let isExternalPeer = event.notification_hint?.eligible == true && data["sender_type"].stringValue == "user"
         if shouldNotify, event.event_type == "message.created", data["receipts_requested"].boolValue == true,
            (data["sender_user_id"].stringValue != user.id || isExternalPeer), let id = data["message_id"].stringValue {
@@ -2514,17 +2568,36 @@ final class ChatStore {
         }
     }
 
+    func flushPendingCursor() async {
+        guard let eventID = pendingPersistedCursor else { return }
+        pendingPersistedCursor = nil
+        guard let repository else { return }
+        let token = epoch
+        while token == epoch, repository === self.repository, !Task.isCancelled {
+            do {
+                let context = try await repository.writeContext()
+                guard token == epoch, repository === self.repository, !Task.isCancelled else { return }
+                try await repository.advanceCursor(eventID, write: context)
+                return
+            } catch ChatRepositoryError.staleWrite { continue }
+            catch { return }
+        }
+    }
+
     private func scheduleRefresh() {
         guard refreshTask == nil else { return }
         let token = epoch
         refreshTask = Task { [weak self] in
             guard let self else { return }
             defer { if token == self.epoch { self.refreshTask = nil } }
-            while !Task.isCancelled, token == self.epoch, self.needsList || !self.dirtyChats.isEmpty {
+            while !Task.isCancelled, token == self.epoch,
+                  self.needsList || !self.dirtyChats.isEmpty || self.pendingPersistedCursor != nil {
                 try? await Task.sleep(for: .milliseconds(250))
                 guard !Task.isCancelled, token == self.epoch else { return }
                 let chats = self.dirtyChats; self.dirtyChats = []
                 let list = self.needsList; self.needsList = false
+                await self.flushPendingCursor()
+                guard !Task.isCancelled, token == self.epoch else { return }
                 if list { await self.loadConversations() }
                 if let id = self.selectedID, chats.contains(id), (self.conversations.contains(where: { $0.id == id }) || self.inspectedConversation?.id == id) { await self.loadChat(id) }
             }

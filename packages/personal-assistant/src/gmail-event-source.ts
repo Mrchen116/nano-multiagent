@@ -12,6 +12,7 @@ export interface GmailDriverOptions {
   oauthTokenUrl?: string;
   gmailApiBaseUrl?: string;
   fetchImpl?: typeof fetch;
+  requestTimeoutMs?: number;
   onStatus(report: EventSourceStatusUpdate): void;
   onEmit(event: EmittedSourceEvent): Promise<void>;
 }
@@ -22,6 +23,7 @@ interface GmailCursorState {
 }
 
 const DEFAULT_IGNORE_CATEGORIES = ['CATEGORY_PROMOTIONS', 'SPAM', 'TRASH'];
+const DEFAULT_GMAIL_HTTP_TIMEOUT_MS = 30_000;
 
 /** Classify a Gmail message according to source-level filter rules (ignore / silent_inbox / immediate_wake). */
 export function classifyGmailMessage(
@@ -68,9 +70,11 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
   private readonly tokenUrl: string;
   private readonly apiBase: string;
   private readonly cursorPath: string;
+  private readonly requestTimeoutMs: number;
   private accessToken?: string;
   private accessTokenExpiresAt = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  private stopController = new AbortController();
   private stopped = false;
   private authExpired = false;
   private backoffMs = 0;
@@ -81,9 +85,13 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     this.tokenUrl = (options.oauthTokenUrl ?? process.env.NANO_GOOGLE_OAUTH_TOKEN_URL ?? 'https://oauth2.googleapis.com/token').replace(/\/$/, '');
     this.apiBase = (options.gmailApiBaseUrl ?? process.env.NANO_GMAIL_API_BASE_URL ?? 'https://gmail.googleapis.com/gmail/v1').replace(/\/$/, '');
     this.cursorPath = join(options.stateDir, 'gmail-cursor.json');
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_GMAIL_HTTP_TIMEOUT_MS;
   }
 
   async start(): Promise<void> {
+    if (this.stopController.signal.aborted) {
+      this.stopController = new AbortController();
+    }
     this.stopped = false;
     this.authExpired = false;
     this.backoffMs = 0;
@@ -117,10 +125,12 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     return this.syncing;
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = undefined;
+    this.stopController.abort();
+    await this.syncing?.catch(() => {});
   }
 
   /** Clear persisted historyId baseline on Agent disable so re-enable does not replay disabled-period mail. */
@@ -150,8 +160,14 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
   }
 
   private async writeCursor(state: GmailCursorState): Promise<void> {
+    if (this.stopped) return;
     await mkdir(dirname(this.cursorPath), { recursive: true });
+    if (this.stopped) return;
     await writeFile(this.cursorPath, JSON.stringify(state, null, 2), 'utf8');
+  }
+
+  private requestSignal(): AbortSignal {
+    return AbortSignal.any([this.stopController.signal, AbortSignal.timeout(this.requestTimeoutMs)]);
   }
 
   private async ensureAccessToken(): Promise<string> {
@@ -171,6 +187,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
+      signal: this.requestSignal(),
     });
     const data = gmailReplies.token.parse(await res.json().catch(() => ({})));
     if (!res.ok || !data.access_token) {
@@ -191,9 +208,22 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
     return this.accessToken;
   }
 
-  private async gmailGet<T>(path: string, accessToken: string, schema: {parse(value: unknown): T}): Promise<{ status: number; data?: T }> {
-    const res = await this.fetchImpl(`${this.apiBase}${path}`, {
+  private async gmailGet<T>(
+    path: string,
+    accessToken: string,
+    schema: { parse(value: unknown): T },
+    query?: Record<string, string | undefined>,
+  ): Promise<{ status: number; data?: T }> {
+    const extra = query
+      ? Object.entries(query)
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0)
+        .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+        .join('&')
+      : '';
+    const targetPath = extra ? `${path}${path.includes('?') ? '&' : '?'}${extra}` : path;
+    const res = await this.fetchImpl(`${this.apiBase}${targetPath}`, {
       headers: { authorization: `Bearer ${accessToken}` },
+      signal: this.requestSignal(),
     });
     const data = res.ok ? schema.parse(await res.json()) : undefined;
     return { status: res.status, data };
@@ -202,11 +232,13 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
   private async syncOnce(): Promise<void> {
     try {
       const accessToken = await this.ensureAccessToken();
+      if (this.stopped) return;
       let cursor = await this.readCursor();
 
       // Bootstrap cursor on first run without replaying existing old mail.
       if (!cursor.historyId) {
         const profile = await this.gmailGet('/users/me/profile', accessToken, gmailReplies.profile);
+        if (this.stopped) return;
         if (profile.status === 401) {
           this.handleAuthExpired('invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
           return;
@@ -217,6 +249,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         }
         cursor = { historyId: String(profile.data.historyId), emailAddress: profile.data.emailAddress };
         await this.writeCursor(cursor);
+        if (this.stopped) return;
         this.backoffMs = 0;
         this.options.onStatus({
           state: 'running',
@@ -228,44 +261,70 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         return;
       }
 
-      const historyRes = await this.gmailGet(`/users/me/history?startHistoryId=${encodeURIComponent(cursor.historyId)}&historyTypes=messageAdded`, accessToken, gmailReplies.history);
+      const seenIds = new Set<string>();
+      const seenPageTokens = new Set<string>();
+      let pageToken: string | undefined;
+      let latestHistoryId: string | undefined;
 
-      if (historyRes.status === 401) {
-        this.accessToken = undefined;
-        this.handleAuthExpired('invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
-        return;
-      }
+      do {
+        if (this.stopped) return;
+        const historyRes = await this.gmailGet(
+          `/users/me/history?startHistoryId=${encodeURIComponent(cursor.historyId)}&historyTypes=messageAdded`,
+          accessToken,
+          gmailReplies.history,
+          { pageToken },
+        );
+        if (this.stopped) return;
 
-      // 404 means historyId expired after prolonged offline gap; reset cleanly to current baseline without replaying old mail.
-      if (historyRes.status === 404) {
-        const profile = await this.gmailGet('/users/me/profile', accessToken, gmailReplies.profile);
-        if (profile.status >= 200 && profile.status < 300 && profile.data?.historyId) {
-          cursor = { historyId: String(profile.data.historyId), emailAddress: profile.data.emailAddress ?? cursor.emailAddress };
-          await this.writeCursor(cursor);
-          this.backoffMs = 0;
-          this.options.onStatus({
-            state: 'running',
-            code: 'cursor_reset',
-            message: '长期离线后已自动重置至最新邮件基线，将持续监听新到达邮件。',
-            lastActivityAt: new Date().toISOString(),
-            accountEmail: cursor.emailAddress ?? null,
-          });
+        if (historyRes.status === 401) {
+          this.accessToken = undefined;
+          this.handleAuthExpired('invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
           return;
         }
-      }
 
-      if (!historyRes.data) {
-        this.handleTransientError(historyRes.status, `Gmail history sync failed (${historyRes.status})`);
-        return;
-      }
-
-      const seenIds = new Set<string>();
-      for (const entry of historyRes.data.history ?? []) {
-        for (const added of entry.messagesAdded ?? []) {
-          const msgId = added.message?.id;
-          if (msgId) seenIds.add(msgId);
+        // 404 means historyId expired after prolonged offline gap; reset cleanly to current baseline without replaying old mail.
+        if (historyRes.status === 404) {
+          const profile = await this.gmailGet('/users/me/profile', accessToken, gmailReplies.profile);
+          if (this.stopped) return;
+          if (profile.status >= 200 && profile.status < 300 && profile.data?.historyId) {
+            cursor = { historyId: String(profile.data.historyId), emailAddress: profile.data.emailAddress ?? cursor.emailAddress };
+            await this.writeCursor(cursor);
+            if (this.stopped) return;
+            this.backoffMs = 0;
+            this.options.onStatus({
+              state: 'running',
+              code: 'cursor_reset',
+              message: '长期离线后已自动重置至最新邮件基线，将持续监听新到达邮件。',
+              lastActivityAt: new Date().toISOString(),
+              accountEmail: cursor.emailAddress ?? null,
+            });
+            return;
+          }
         }
-      }
+
+        if (!historyRes.data) {
+          this.handleTransientError(historyRes.status, `Gmail history sync failed (${historyRes.status})`);
+          return;
+        }
+
+        if (historyRes.data.historyId) {
+          latestHistoryId = String(historyRes.data.historyId);
+        }
+        for (const entry of historyRes.data.history ?? []) {
+          for (const added of entry.messagesAdded ?? []) {
+            const msgId = added.message?.id;
+            if (msgId) seenIds.add(msgId);
+          }
+        }
+
+        const nextToken = historyRes.data.nextPageToken?.trim() || undefined;
+        if (nextToken && !seenPageTokens.has(nextToken)) {
+          seenPageTokens.add(nextToken);
+          pageToken = nextToken;
+        } else {
+          pageToken = undefined;
+        }
+      } while (pageToken);
 
       for (const msgId of seenIds) {
         if (this.stopped) return;
@@ -273,6 +332,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
           `/users/me/messages/${encodeURIComponent(msgId)}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`,
           accessToken, gmailReplies.message,
         );
+        if (this.stopped) return;
         if (msgRes.status === 404) continue;
         if (msgRes.status === 401) {
           this.handleAuthExpired('invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');
@@ -308,9 +368,11 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         });
       }
 
-      if (historyRes.data.historyId) {
-        cursor = { ...cursor, historyId: String(historyRes.data.historyId) };
+      if (this.stopped) return;
+      if (latestHistoryId) {
+        cursor = { ...cursor, historyId: latestHistoryId };
         await this.writeCursor(cursor);
+        if (this.stopped) return;
       }
 
       this.backoffMs = 0;
@@ -322,6 +384,7 @@ export class GmailEventSourceDriver implements EventSourceRuntime {
         accountEmail: cursor.emailAddress ?? null,
       });
     } catch (error) {
+      if (this.stopped) return;
       const typed = error as Error & { authExpired?: boolean; status?: number; code?: string };
       if (typed.authExpired) {
         this.handleAuthExpired(typed.code ?? 'invalid_grant', 'Gmail 授权已失效或被撤销，请重新授权以恢复监听。');

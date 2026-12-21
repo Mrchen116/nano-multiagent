@@ -23,10 +23,11 @@ import {
   createWriteStream,
   mkdirSync,
   existsSync,
+  readdirSync,
   unlinkSync,
   renameSync,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { decodePersonalImages } from "./personal-images.js";
 import { basename, dirname, extname, join } from "node:path";
 import { once } from "node:events";
@@ -47,6 +48,27 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024,
   SERVICE_LIMIT = 10 * 1024 ** 3;
 const IMAGES = RASTER_IMAGE_MIME_TYPES;
 const MIME_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i;
+const THUMBNAIL_SUFFIX = ".thumb480.webp";
+const THUMBNAIL_TMP_RE = /^\..+\.thumb480\.webp\.[^/\\]+\.tmp$/;
+
+// Prevent libvips from caching open file descriptors by path on Windows.
+sharp.cache({ files: 0 });
+
+/** Return the disk path of the cached 480px WebP thumbnail for a stored media blob. */
+export function thumbnailStoragePath(directory: string, storageName: string): string {
+  return join(directory, `${storageName}${THUMBNAIL_SUFFIX}`);
+}
+
+/** Remove a cached `.thumb480.webp` file when underlying media is deleted or rolled back. */
+export function removeCachedThumbnail(directory: string, storageName: string): void {
+  if (!storageName) return;
+  const thumbPath = thumbnailStoragePath(directory, storageName);
+  try {
+    if (existsSync(thumbPath)) unlinkSync(thumbPath);
+  } catch {
+    // Ignore ENOENT races during concurrent cleanup.
+  }
+}
 function screenshotKey(agent: string, key: string): string {
   return `screenshot:${agent}:${key}`;
 }
@@ -82,16 +104,34 @@ function imageType(bytes: Buffer) {
   return null;
 }
 export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) {
+  sharp.cache({ files: 0 });
   const db = ctx.db,
     directory = join(dirname(ctx.dbPath), "message-images");
   mkdirSync(directory, { recursive: true });
   const slots = new Map<string, number>();
+  const inflightThumbnails = new Map<string, Promise<Buffer>>();
   // Interrupted reservations never become committed resources after a process restart.
   for (const r of all(db, "SELECT storage_name FROM attachment_storage WHERE state='reserved'")) {
-    for (const path of [join(directory, r.storage_name), join(directory, `.${r.storage_name}.tmp`)])
+    for (const path of [
+      join(directory, r.storage_name),
+      join(directory, `.${r.storage_name}.tmp`),
+      thumbnailStoragePath(directory, r.storage_name),
+    ])
       if (existsSync(path)) unlinkSync(path);
   }
   db.prepare("DELETE FROM attachment_storage WHERE state='reserved'").run();
+  for (const entry of readdirSync(directory)) {
+    if (THUMBNAIL_TMP_RE.test(entry)) {
+      try { unlinkSync(join(directory, entry)); } catch { /* Ignore concurrent removal. */ }
+      continue;
+    }
+    if (entry.endsWith(THUMBNAIL_SUFFIX)) {
+      const baseStorage = entry.slice(0, -THUMBNAIL_SUFFIX.length);
+      if (!baseStorage || !existsSync(join(directory, baseStorage))) {
+        try { unlinkSync(join(directory, entry)); } catch { /* Ignore concurrent removal. */ }
+      }
+    }
+  }
   // This route owns all storage writes; derive quota totals once after crash cleanup.
   const ownerBytes = new Map<string, number>();
   let usedBytes: number | undefined;
@@ -114,17 +154,54 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
       r.conversation_id,
       r.image_id ?? r.resource_id,
     );
-    if (!resource || !existsSync(join(directory, resource.storage_name)))
+    const sourcePath = resource ? join(directory, resource.storage_name) : "";
+    if (!resource || !existsSync(sourcePath)) {
+      if (resource) removeCachedThumbnail(directory, resource.storage_name);
       fail(404, "attachment not found");
+    }
     reply
       .header("Cache-Control", "private, no-store")
       .header("X-Content-Type-Options", "nosniff")
       .type(resource.content_type);
     if (q.view !== undefined) {
       if (q.view !== 'thumbnail' || !isRasterImageMime(resource.content_type)) fail(400, 'invalid image view');
-      const thumbnail = await sharp(join(directory, resource.storage_name))
-        .rotate().resize({width: 480, height: 480, fit: 'inside', withoutEnlargement: true})
-        .webp({quality: 76}).toBuffer();
+      const thumbPath = thumbnailStoragePath(directory, resource.storage_name);
+      try {
+        const cachedThumb = await readFile(thumbPath);
+        return reply.type('image/webp').send(cachedThumb);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          removeCachedThumbnail(directory, resource.storage_name);
+        }
+      }
+      let pending = inflightThumbnails.get(resource.storage_name);
+      if (!pending) {
+        pending = (async () => {
+          const encoded = await sharp(sourcePath)
+            .rotate()
+            .resize({ width: 480, height: 480, fit: 'inside', withoutEnlargement: true })
+            .webp({ quality: 76 })
+            .toBuffer();
+          if (existsSync(sourcePath)) {
+            const tmpThumb = join(directory, `.${resource.storage_name}${THUMBNAIL_SUFFIX}.${randomUUID()}.tmp`);
+            try {
+              await writeFile(tmpThumb, encoded, { mode: 0o600 });
+              if (existsSync(sourcePath)) {
+                await rename(tmpThumb, thumbPath);
+              } else {
+                await unlink(tmpThumb).catch(() => {});
+              }
+            } catch {
+              await unlink(tmpThumb).catch(() => {});
+            }
+          }
+          return encoded;
+        })().finally(() => {
+          inflightThumbnails.delete(resource.storage_name);
+        });
+        inflightThumbnails.set(resource.storage_name, pending);
+      }
+      const thumbnail = await pending;
       return reply.type('image/webp').send(thumbnail);
     }
     if (isRasterImageMime(resource.content_type)) {
@@ -521,7 +598,8 @@ export async function registerMediaRoutes(app: FastifyInstance, ctx: ImContext) 
         if (!committed) {
           // Wait for asynchronous open/close before removing an unfinished file.
           if (!output.closed) { const closed = once(output, "close"); output.destroy(); await closed; }
-          for (const path of [temporary, destination]) if (existsSync(path)) unlinkSync(path);
+          for (const path of [temporary, destination, thumbnailStoragePath(directory, storage)])
+            if (existsSync(path)) unlinkSync(path);
           db.prepare("DELETE FROM attachment_storage WHERE storage_name=?").run(storage);
           usedBytes! -= reservedBytes;
           ownerBytes.set(owner, (ownerBytes.get(owner) ?? 0) - reservedBytes);

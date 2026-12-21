@@ -30,6 +30,7 @@ export interface ExternalStoredMessage {
   time: string;
   parentId?: string;
   mentionIds?: string[];
+  botMentions?: string[];
   senderName?: string;
   chatName?: string;
   contextOnly?: boolean;
@@ -37,6 +38,26 @@ export interface ExternalStoredMessage {
 }
 export interface ExternalChat { id: string; agentId: string; provider?: ExternalProvider; appId: string; chatId: string; isGroup: boolean; sourceId: string; shadowId?: string; name?: string }
 export interface ExternalOutput { lifecycle_revision:number; id: string; chatId: string; operationId: string; reply?: string; state: string; platformId?: string; imId?: string }
+export type ExternalAttachmentRecord =
+  | { source: 'staged'; data: Buffer; mediaType: string; uploaded: string | null; fileName?: string }
+  | { source: 'mirrored'; mediaType: string; uploaded: string; canonicalUrl: string; fileName?: string };
+
+const CANONICAL_IM_ATTACHMENT_URL_RE = /^\/im\/v1\/conversations\/[^/]+\/(?:images|attachments)\/[\w-]+$/;
+
+function parseUploadedAttachment(uploaded: string | null): { url: string; contentType?: string; fileName?: string } | undefined {
+  if (!uploaded) return undefined;
+  try {
+    const parsed = JSON.parse(uploaded) as { url?: unknown; content_type?: unknown; file_name?: unknown };
+    if (typeof parsed?.url !== 'string' || !CANONICAL_IM_ATTACHMENT_URL_RE.test(parsed.url)) return undefined;
+    return {
+      url: parsed.url,
+      ...(typeof parsed.content_type === 'string' && parsed.content_type ? { contentType: parsed.content_type } : {}),
+      ...(typeof parsed.file_name === 'string' && parsed.file_name ? { fileName: parsed.file_name } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 type InboundRow = {
   id: string;
@@ -82,8 +103,17 @@ export class ExternalStore {
       this.db.exec('ALTER TABLE inbound ADD COLUMN im_receipt_stage TEXT');
     if (!inboundCols.includes('im_receipt_confirmed'))
       this.db.exec('ALTER TABLE inbound ADD COLUMN im_receipt_confirmed TEXT');
-    if (!(this.db.prepare('PRAGMA table_info(images)').all() as {name:string}[]).some(c=>c.name==='file_name'))
+    if (!inboundCols.includes('mirror_failed'))
+      this.db.exec('ALTER TABLE inbound ADD COLUMN mirror_failed TEXT');
+    const imageCols = (this.db.prepare('PRAGMA table_info(images)').all() as {name:string}[]).map(c => c.name);
+    if (!imageCols.includes('file_name'))
       this.db.exec('ALTER TABLE images ADD COLUMN file_name TEXT');
+    if (!imageCols.includes('blob_released'))
+      this.db.exec('ALTER TABLE images ADD COLUMN blob_released INTEGER NOT NULL DEFAULT 0');
+    if (!imageCols.includes('inbound_id'))
+      this.db.exec('ALTER TABLE images ADD COLUMN inbound_id TEXT');
+    this.db.exec('CREATE INDEX IF NOT EXISTS images_unreleased ON images(blob_released) WHERE blob_released=0');
+    this.db.exec('CREATE INDEX IF NOT EXISTS images_inbound ON images(inbound_id) WHERE inbound_id IS NOT NULL AND blob_released=0');
     const approvalCols = (this.db.prepare('PRAGMA table_info(approvals)').all() as {name:string}[]).map(c => c.name);
     if (!approvalCols.includes('closed')) this.db.exec('ALTER TABLE approvals ADD COLUMN closed INTEGER NOT NULL DEFAULT 0');
     if (!approvalCols.includes('decided_surface')) this.db.exec('ALTER TABLE approvals ADD COLUMN decided_surface TEXT');
@@ -151,7 +181,11 @@ export class ExternalStore {
       .all(...(agentId ? [agentId] : [])) as { id: string; agentId: string }[];
   }
   pendingMirrors(): ExternalInbound[] {
-    return (this.db.prepare(selectInbound + " WHERE mirror IS NULL OR mirror='' ORDER BY rowid").all() as InboundRow[]).map(decodeInbound);
+    return (this.db.prepare(selectInbound + " WHERE (mirror IS NULL OR mirror='') AND mirror_failed IS NULL ORDER BY rowid").all() as InboundRow[]).map(decodeInbound);
+  }
+  /** Record a deterministic client-error rejection without fabricating an IM message identity in `mirror`. */
+  failMirrorInput(id: string, reason: string): void {
+    this.db.prepare('UPDATE inbound SET mirror_failed=? WHERE id=?').run(reason, id);
   }
   /** Read the most recent 50 arrivals in their original presentation order. */
   recentInbound(chatId: string): ExternalInbound[] {
@@ -195,20 +229,175 @@ export class ExternalStore {
   }
   settle(id: string, state: string, platformId?: string): void { this.db.prepare('UPDATE outputs SET state=?,platform_id=coalesce(?,platform_id) WHERE id=?').run(state, platformId ?? null, id); }
   mirrorOutput(id: string, imId: string): void { this.db.prepare('UPDATE outputs SET im_id=? WHERE id=?').run(imId, id); }
-  frame(outputId: string, body: ExternalFrame): void {
+  frame(outputId: string, body: ExternalFrame): { id: string; mirrored: boolean } {
     const encoded = JSON.stringify(body); const key = createHash('sha256').update(`${outputId}:${encoded}`).digest('hex');
     this.db.prepare('INSERT OR IGNORE INTO frames(id,output_id,body) VALUES(?,?,?)').run(key, outputId, encoded);
+    const row = this.db.prepare('SELECT mirrored FROM frames WHERE id=?').get(key) as { mirrored: number } | undefined;
+    return { id: key, mirrored: row?.mirrored === 1 };
   }
   pendingFrames() { return (this.db.prepare('SELECT id,output_id AS outputId,body FROM frames WHERE mirrored=0 ORDER BY rowid').all() as { id: string; outputId: string; body: string }[]).map(row => ({ ...row, body: decodeFrame(JSON.parse(row.body)) })); }
   confirmFrame(id: string): void { this.db.prepare('UPDATE frames SET mirrored=1 WHERE id=?').run(id); }
-  image(url: string, agentId: string): { data: Buffer; mediaType: string; uploaded: string | null; fileName?: string } | undefined {
-    const row = this.db.prepare('SELECT data,media_type AS mediaType,uploaded,file_name AS fileName FROM images WHERE url=? AND agent_id=?').get(url, agentId) as { data: Uint8Array; mediaType: string; uploaded: string | null; fileName: string | null } | undefined;
-    return row && { data: Buffer.from(row.data), mediaType: row.mediaType, uploaded: row.uploaded, ...(row.fileName ? { fileName: row.fileName } : {}) };
+  /** Read attachment metadata and cached IM upload JSON without loading the raw binary `data` BLOB. */
+  imageMeta(url: string, agentId: string): { mediaType: string; uploaded: string | null; blobReleased: boolean; fileName?: string } | undefined {
+    const row = this.db.prepare('SELECT media_type AS mediaType,uploaded,blob_released AS blobReleased,file_name AS fileName FROM images WHERE url=? AND agent_id=?')
+      .get(url, agentId) as { mediaType: string; uploaded: string | null; blobReleased: number; fileName: string | null } | undefined;
+    return row && {
+      mediaType: row.mediaType,
+      uploaded: row.uploaded,
+      blobReleased: row.blobReleased === 1,
+      ...(row.fileName ? { fileName: row.fileName } : {}),
+    };
   }
-  saveImage(url: string, agentId: string, data: Buffer, mediaType: string, fileName?: string): void {
-    this.db.prepare('INSERT OR IGNORE INTO images(url,agent_id,data,media_type,file_name) VALUES(?,?,?,?,?)').run(url, agentId, data, mediaType, fileName ?? null);
+  /** Resolve an Agent-owned external attachment record into either its staged local bytes or its mirrored canonical IM URL. */
+  attachmentRecord(url: string, agentId: string): ExternalAttachmentRecord | undefined {
+    const meta = this.imageMeta(url, agentId);
+    if (!meta) return undefined;
+    if (meta.blobReleased) {
+      const parsed = parseUploadedAttachment(meta.uploaded);
+      if (!parsed || !meta.uploaded) {
+        throw new Error('External attachment staging was released without a canonical IM URL');
+      }
+      const fileName = meta.fileName ?? parsed.fileName;
+      return {
+        source: 'mirrored',
+        mediaType: parsed.contentType ?? meta.mediaType,
+        uploaded: meta.uploaded,
+        canonicalUrl: parsed.url,
+        ...(fileName ? { fileName } : {}),
+      };
+    }
+    const row = this.db.prepare('SELECT data FROM images WHERE url=? AND agent_id=? AND blob_released=0')
+      .get(url, agentId) as { data: Uint8Array } | undefined;
+    if (!row) return this.attachmentRecord(url, agentId);
+    return {
+      source: 'staged',
+      data: Buffer.from(row.data),
+      mediaType: meta.mediaType,
+      uploaded: meta.uploaded,
+      ...(meta.fileName ? { fileName: meta.fileName } : {}),
+    };
+  }
+  image(url: string, agentId: string): { data: Buffer; mediaType: string; uploaded: string | null; fileName?: string } | undefined {
+    const row = this.db.prepare('SELECT data,media_type AS mediaType,uploaded,blob_released AS blobReleased,file_name AS fileName FROM images WHERE url=? AND agent_id=?')
+      .get(url, agentId) as { data: Uint8Array; mediaType: string; uploaded: string | null; blobReleased: number; fileName: string | null } | undefined;
+    if (!row) return undefined;
+    if (row.blobReleased === 1) {
+      throw new Error('Staged external attachment bytes were already released after IM mirroring; resolve canonical IM URL via resolveAttachment');
+    }
+    return { data: Buffer.from(row.data), mediaType: row.mediaType, uploaded: row.uploaded, ...(row.fileName ? { fileName: row.fileName } : {}) };
+  }
+  saveImage(url: string, agentId: string, data: Buffer, mediaType: string, fileName?: string, inboundId?: string): void {
+    this.db.prepare(
+      `INSERT INTO images(url,agent_id,data,media_type,file_name,inbound_id) VALUES(?,?,?,?,?,?)
+       ON CONFLICT(url) DO UPDATE SET inbound_id=coalesce(images.inbound_id,excluded.inbound_id)`,
+    ).run(url, agentId, data, mediaType, fileName ?? null, inboundId ?? null);
   }
   uploaded(url: string, attachment: unknown): void { this.db.prepare('UPDATE images SET uploaded=? WHERE url=?').run(JSON.stringify(attachment), url); }
+  /** Delete an outbound staging BLOB (`external:out:*`) after platform dispatch and IM shadow projection both settle. */
+  deleteOutboundStagingImage(url: string, agentId: string): void {
+    if (!url.startsWith('external:out:')) return;
+    this.db.prepare('DELETE FROM images WHERE url=? AND agent_id=?').run(url, agentId);
+  }
+  /** Release local staged binary payloads for one inbound message once it is both admitted (`accepted=1`) and mirrored to IM. */
+  releaseInboundBlobsForInbound(inboundId: string): number {
+    const inbound = this.db.prepare("SELECT accepted,mirror,body FROM inbound WHERE id=?").get(inboundId) as
+      | { accepted: number; mirror: string | null; body: string }
+      | undefined;
+    if (!inbound || inbound.accepted !== 1 || !inbound.mirror) return 0;
+    const candidateUrls = new Set<string>(
+      (this.db.prepare("SELECT url FROM images WHERE inbound_id=? AND blob_released=0 AND url NOT LIKE 'external:out:%'")
+        .all(inboundId) as { url: string }[]).map(row => row.url),
+    );
+    try {
+      const parsed = JSON.parse(inbound.body) as { input?: { message?: { attachments?: { url?: unknown }[] } } };
+      for (const att of parsed.input?.message?.attachments ?? []) {
+        if (typeof att?.url === 'string' && att.url.startsWith('external:') && !att.url.startsWith('external:out:')) {
+          candidateUrls.add(att.url);
+        }
+      }
+    } catch {
+      // Ignore malformed historical inbound JSON; explicit `inbound_id` matches still release cleanly.
+    }
+    if (!candidateUrls.size) return 0;
+    let released = 0;
+    const readUploaded = this.db.prepare('SELECT uploaded,blob_released AS blobReleased FROM images WHERE url=?');
+    const releaseStmt = this.db.prepare(
+      'UPDATE images SET data=zeroblob(0),blob_released=1,inbound_id=coalesce(inbound_id,?) WHERE url=? AND blob_released=0',
+    );
+    writeTransaction(this.db, () => {
+      for (const url of candidateUrls) {
+        const current = readUploaded.get(url) as { uploaded: string | null; blobReleased: number } | undefined;
+        if (!current || current.blobReleased === 1 || !parseUploadedAttachment(current.uploaded)) continue;
+        const res = releaseStmt.run(inboundId, url);
+        released += Number(res.changes);
+      }
+    });
+    return released;
+  }
+  /** Sweep pre-existing or newly settled inbound staging BLOBs and settled outbound `external:out:*` rows. */
+  sweepSettledImages(): { releasedInbound: number; deletedOutbound: number } {
+    const unreleasedInbound = this.db.prepare(
+      "SELECT url,agent_id AS agentId,uploaded,inbound_id AS inboundId FROM images WHERE blob_released=0 AND uploaded IS NOT NULL AND url NOT LIKE 'external:out:%'",
+    ).all() as { url: string; agentId: string; uploaded: string; inboundId: string | null }[];
+    let releasedInbound = 0;
+    if (unreleasedInbound.length) {
+      const checkById = this.db.prepare(
+        "SELECT id FROM inbound WHERE id=? AND accepted=1 AND mirror IS NOT NULL AND mirror!=''",
+      );
+      const checkLegacy = this.db.prepare(
+        `SELECT i.id FROM inbound i, json_each(i.body, '$.input.message.attachments') att
+         WHERE i.accepted=1 AND i.mirror IS NOT NULL AND i.mirror!=''
+           AND json_extract(i.body, '$.input.agent_id')=?
+           AND json_extract(att.value, '$.url')=?
+         LIMIT 1`,
+      );
+      const releaseStmt = this.db.prepare(
+        'UPDATE images SET data=zeroblob(0),blob_released=1,inbound_id=coalesce(inbound_id,?) WHERE url=? AND blob_released=0',
+      );
+      writeTransaction(this.db, () => {
+        for (const row of unreleasedInbound) {
+          if (!parseUploadedAttachment(row.uploaded)) continue;
+          const matched = row.inboundId
+            ? (checkById.get(row.inboundId) as { id: string } | undefined)
+            : (checkLegacy.get(row.agentId, row.url) as { id: string } | undefined);
+          if (!matched) continue;
+          releasedInbound += Number(releaseStmt.run(matched.id, row.url).changes);
+        }
+      });
+    }
+
+    const unreleasedOutbound = this.db.prepare(
+      "SELECT url,agent_id AS agentId,uploaded FROM images WHERE blob_released=0 AND uploaded IS NOT NULL AND url LIKE 'external:out:%'",
+    ).all() as { url: string; agentId: string; uploaded: string }[];
+    let deletedOutbound = 0;
+    if (unreleasedOutbound.length) {
+      const hasPendingUse = this.db.prepare(
+        `SELECT 1 FROM frames f
+         JOIN outputs o ON o.id = f.output_id
+         WHERE instr(f.body, ?) > 0
+           AND (f.mirrored = 0 OR (o.reply IS NOT NULL AND o.state NOT IN ('confirmed', 'unknown')))
+         LIMIT 1`,
+      );
+      const hasConfirmedUse = this.db.prepare(
+        `SELECT 1 FROM frames f
+         JOIN outputs o ON o.id = f.output_id
+         WHERE instr(f.body, ?) > 0
+           AND f.mirrored = 1
+           AND (o.reply IS NULL OR o.state IN ('confirmed', 'unknown'))
+         LIMIT 1`,
+      );
+      const deleteStmt = this.db.prepare('DELETE FROM images WHERE url=? AND agent_id=?');
+      writeTransaction(this.db, () => {
+        for (const row of unreleasedOutbound) {
+          if (!parseUploadedAttachment(row.uploaded)) continue;
+          if (hasPendingUse.get(row.url)) continue;
+          if (!hasConfirmedUse.get(row.url)) continue;
+          deletedOutbound += Number(deleteStmt.run(row.url, row.agentId).changes);
+        }
+      });
+    }
+    return { releasedInbound, deletedOutbound };
+  }
   approval(requestId: string, outputId: string, body: Record<string, unknown>, platformId?: string): void {
     this.db.prepare('INSERT INTO approvals(request_id,output_id,body,platform_id) VALUES(?,?,?,?) ON CONFLICT(request_id) DO UPDATE SET platform_id=coalesce(excluded.platform_id,platform_id)').run(requestId, outputId, JSON.stringify(body), platformId ?? null);
   }

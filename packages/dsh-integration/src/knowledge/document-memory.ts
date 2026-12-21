@@ -12,7 +12,7 @@ import { isHumanSource, isPrincipalSource, scopedChatEvents } from '../input-sou
 import { canonicalAgentPath, resolveAgentHome } from '../agent-home.js';
 import type { AgentConfiguration, SessionBinding } from '../index.js';
 import { MemoryDocuments, proactivityPolicyLimit, type MemoryConsolidationRole, type SourceEligibility } from './memory-documents.js';
-import { resolveRoleFile, roleDocument, roleLimit, rolePath } from './role-document.js';
+import { resolveRoleFile, roleDocument, roleLimit, rolePath, sameCanonicalPath } from './role-document.js';
 
 /** Resolve the three-state formal memory consolidation role for one Agent configuration. */
 export function resolveMemoryConsolidationRole(config: Pick<AgentConfiguration, 'personal' | 'mode'>): MemoryConsolidationRole {
@@ -466,7 +466,7 @@ export class DocumentMemory {
       return undefined;
     }
     if (!info.isFile()) return undefined;
-    if (await realpath(policyAbs).catch(() => '') !== policyAbs) return undefined;
+    if (!sameCanonicalPath(await realpath(policyAbs).catch(() => ''), policyAbs)) return undefined;
     const raw = await readFile(policyAbs, 'utf8');
     if (raw.length > proactivityPolicyLimit) return undefined;
     const body = raw.trim();

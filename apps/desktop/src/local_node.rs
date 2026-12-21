@@ -889,7 +889,7 @@ fn cache_seed_asset(source: &Path, cached: &Path, expected_sha: &str) -> Result<
         if digest != expected_sha {
             return Err(format!("Bundled seed {}: SHA-256 mismatch", source.display()));
         }
-        fs::rename(&stage, cached)
+        crate::file_io::rename_with_retry(&stage, cached)
             .map_err(|e| format!("Rename {} to {}: {e}", stage.display(), cached.display()))
     };
     let result = replace();
@@ -1349,7 +1349,8 @@ pub fn resolve_active_bundle(
     }
     let repo_root = explicit_dev
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    let repo_root = fs::canonicalize(&repo_root).unwrap_or(repo_root);
+    let repo_root =
+        normalize_windows_verbatim_path(fs::canonicalize(&repo_root).unwrap_or(repo_root));
     let node_bin = resolve_dev_node_binary(&repo_root)?;
     Ok(ActiveBundlePaths {
         node_bin,
@@ -1561,12 +1562,165 @@ pub fn run_local_admin_sync(
     })
 }
 
+/// Strip Win32 verbatim prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\server\share` -> `\\server\share`)
+/// so shell APIs, `.NET Framework 4.0` hosts, and UI payloads receive standard paths.
+pub(crate) fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        if rest.len() > 4
+            && rest
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC\\"))
+        {
+            return format!(r"\\{}", &rest[4..]);
+        }
+        if rest.as_bytes().get(1) == Some(&b':')
+            && rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && matches!(rest.as_bytes().get(2), None | Some(b'\\' | b'/'))
+        {
+            return rest.to_string();
+        }
+    }
+    raw.to_string()
+}
+
+pub(crate) fn normalize_windows_verbatim_path(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\?\") {
+        let stripped = strip_windows_verbatim_prefix(&raw);
+        if stripped != raw.as_ref() {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
+#[cfg(target_os = "windows")]
+fn open_or_reveal_windows_path(resolved_path: &Path, reveal: bool) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::{
+        core::{w, HSTRING, PCWSTR},
+        Win32::{
+            System::SystemInformation::GetWindowsDirectoryW,
+            UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        },
+    };
+
+    if !reveal {
+        let target = HSTRING::from(resolved_path.as_os_str());
+        let instance = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &target,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (instance.0 as isize) <= 32 {
+            return Err(format!(
+                "ShellExecuteW failed to open {} (code {})",
+                resolved_path.display(),
+                instance.0 as isize
+            ));
+        }
+        return Ok(());
+    }
+
+    // SHOpenFolderAndSelectItems natively handles spaces, commas, and UNC shares without
+    // explorer.exe command-line comma splitting. Run on a short-lived STA thread so COM
+    // apartment initialization never conflicts with MTA worker threads.
+    let wide: Vec<u16> = resolved_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let sh_ok = std::thread::spawn(move || -> bool {
+        #[link(name = "ole32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+        extern "system" {
+            fn CoInitializeEx(pv_reserved: *const core::ffi::c_void, dw_coinit: u32) -> i32;
+            fn CoUninitialize();
+        }
+        #[link(name = "shell32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+        extern "system" {
+            fn ILCreateFromPathW(psz_path: *const u16) -> *mut core::ffi::c_void;
+            fn ILFree(pidl: *mut core::ffi::c_void);
+            fn SHOpenFolderAndSelectItems(
+                pidl_folder: *const core::ffi::c_void,
+                cidl: u32,
+                apidl: *const *const core::ffi::c_void,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+        unsafe {
+            let hr_init = CoInitializeEx(
+                std::ptr::null(),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            );
+            if hr_init < 0 {
+                return false;
+            }
+            let pidl = ILCreateFromPathW(wide.as_ptr());
+            let opened = if !pidl.is_null() {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                hr >= 0
+            } else {
+                false
+            };
+            CoUninitialize();
+            opened
+        }
+    })
+    .join()
+    .unwrap_or(false);
+
+    if sh_ok {
+        return Ok(());
+    }
+
+    // Fallback for root drives (e.g. `C:\`) where no parent item PIDL can be selected.
+    let mut win_dir = [0u16; 260];
+    let len = unsafe { GetWindowsDirectoryW(Some(&mut win_dir)) } as usize;
+    if len == 0 || len >= win_dir.len() {
+        return Err("Unable to resolve Windows directory for Explorer".to_string());
+    }
+    let explorer = HSTRING::from(format!(
+        "{}\\explorer.exe",
+        String::from_utf16_lossy(&win_dir[..len])
+    ));
+    let params = HSTRING::from(format!("/select,\"{}\"", resolved_path.display()));
+    let instance = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &explorer,
+            &params,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (instance.0 as isize) <= 32 {
+        return Err(format!(
+            "Explorer failed to reveal {} (code {})",
+            resolved_path.display(),
+            instance.0 as isize
+        ));
+    }
+    Ok(())
+}
+
 /// Safely open or reveal a verified local path in Finder / Explorer without shell interpolation.
 pub fn open_or_reveal_workspace_path(
     paths: &DesktopPaths,
     resolved_path: &Path,
     reveal: bool,
 ) -> Result<(), String> {
+    let normalized_buf = normalize_windows_verbatim_path(resolved_path.to_path_buf());
+    let resolved_path = normalized_buf.as_path();
     append_private_jsonl(
         &paths.open_actions_log_path(),
         &json!({
@@ -1591,14 +1745,7 @@ pub fn open_or_reveal_workspace_path(
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("explorer.exe");
-        if reveal {
-            cmd.arg(format!("/select,{}", resolved_path.to_string_lossy()));
-        } else {
-            cmd.arg(resolved_path);
-        }
-        cmd.spawn().map_err(|e| e.to_string())?;
-        return Ok(());
+        return open_or_reveal_windows_path(resolved_path, reveal);
     }
 
     #[allow(unreachable_code)]
@@ -1637,19 +1784,27 @@ pub fn open_external_url(paths: &DesktopPaths, raw_url: &str) -> Result<(), Stri
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("powershell.exe");
-        configure_hidden_command(&mut cmd);
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            "Start-Process -FilePath $env:CREWDEN_EXTERNAL_URL",
-        ])
-        .env("CREWDEN_EXTERNAL_URL", &clean)
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        use windows::{
+            core::{w, HSTRING, PCWSTR},
+            Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+        };
+        let target = HSTRING::from(clean.as_str());
+        let instance = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &target,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (instance.0 as isize) <= 32 {
+            return Err(format!(
+                "Failed to open external URL in default browser (code {})",
+                instance.0 as isize
+            ));
+        }
         return Ok(());
     }
 
@@ -1967,6 +2122,74 @@ process.stdin.on('end', () => {{
             assert_eq!(entry["stdin"]["action"], "stop");
             assert_eq!(entry["stdin"]["preserve_user_stopped"], true);
         }
+    }
+
+    #[test]
+    fn strips_windows_verbatim_drive_and_unc_prefixes_while_preserving_standard_paths() {
+        use crate::config::DesktopCliOptions;
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\Alice Smith\Q1,Q2\report.md"),
+            r"C:\Users\Alice Smith\Q1,Q2\report.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\d:\workspace\file.txt"),
+            r"d:\workspace\file.txt"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\fileserver\share\Q1,Q2\report.md"),
+            r"\\fileserver\share\Q1,Q2\report.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\unc\srv\share\doc.md"),
+            r"\\srv\share\doc.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\data"
+            ),
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\data"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\D:\软件\Crewden\Q1,Q2\report.md"),
+            r"D:\软件\Crewden\Q1,Q2\report.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\文件服\共享\Q1,Q2\report.md"),
+            r"\\文件服\共享\Q1,Q2\report.md"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\中文目录\report.md"),
+            r"\\?\中文目录\report.md"
+        );
+        assert_eq!(strip_windows_verbatim_prefix(r"\\?\UNC\"), r"\\?\UNC\");
+        assert_eq!(
+            strip_windows_verbatim_prefix("/Users/alice/workspace/report.md"),
+            "/Users/alice/workspace/report.md"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_path(PathBuf::from(r"\\?\C:\Crewden\repo")),
+            PathBuf::from(r"C:\Crewden\repo")
+        );
+
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let dev_repo = tmp.path().join("dev-repo");
+        fs::create_dir_all(dev_repo.join(".cache/desktop-archives/node-v24.22.1-win-x64")).unwrap();
+        fs::write(
+            dev_repo.join(".cache/desktop-archives/node-v24.22.1-win-x64/node.exe"),
+            b"node",
+        )
+        .unwrap();
+        let bundle = resolve_active_bundle(&paths, "https://im.example.com", Some(&dev_repo)).unwrap();
+        assert!(
+            !bundle.version_root.to_string_lossy().starts_with(r"\\?\"),
+            "resolve_dev_bundle must never leak Windows verbatim prefixes into version_root: {}",
+            bundle.version_root.display()
+        );
     }
 }
 

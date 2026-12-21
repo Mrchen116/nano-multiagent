@@ -358,6 +358,7 @@ export function ThreadColumn({
       const batches = [page.items];
       while (before) {
         const chunk = await readPage(signal, before, lower);
+        if (!chunk.items.length || chunk.next_before === before) break;
         batches.push(chunk.items);
         before = chunk.next_before;
       }
@@ -374,7 +375,16 @@ export function ThreadColumn({
     })),
   });
   const pageCount = older.filter((q) => q.data).length;
-  const pages = older.flatMap((query) => (query.data ? [query.data] : []));
+  const prevOlderPagesRef = useRef<ThreadPage[]>([]);
+  const pages = useMemo(() => {
+    const next = older.flatMap((query) => (query.data ? [query.data] : []));
+    const prev = prevOlderPagesRef.current;
+    if (prev.length === next.length && prev.every((page, index) => page === next[index])) {
+      return prev;
+    }
+    prevOlderPagesRef.current = next;
+    return next;
+  }, [older]);
   const oldest = pages.at(-1) ?? latest.data;
   const nextCursor = oldest?.next_before;
   const olderError = older.find((query) => query.isError);
@@ -391,14 +401,14 @@ export function ThreadColumn({
     (status === 404 && accessError?.message.endsWith("thread root not found")) ||
     (status === 422 && accessError?.message.endsWith("thread root is not available"));
   const denied = goneRoot || status === 403 || status === 404;
-  const data = (() => {
+  const data = useMemo(() => {
     if (denied || !latest.data) return undefined;
     const byId = new Map<string, ThreadPage["items"][number]>();
     for (const page of [...pages].reverse().concat(latest.data)) {
       for (const item of page.items) byId.set(item.message.id, item);
     }
     return { ...latest.data, items: [...byId.values()] };
-  })();
+  }, [denied, latest.data, pages]);
   function updateLatest(update: (page: ThreadPage) => ThreadPage) {
     queryClient.setQueryData<ThreadPage>(key, (page) => page && update(page));
   }
@@ -417,12 +427,18 @@ export function ThreadColumn({
   const uploads = snapshot.uploads ?? EMPTY_COMPOSER_SNAPSHOT.uploads ?? EMPTY_UPLOADS;
   const optimisticOwner = selfUserId ?? "";
   const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id, rootId);
-  const confirmedThreadKeys = new Set<string>();
-  for (const item of data?.items ?? []) {
-    confirmedThreadKeys.add(item.message.id);
-    if (item.message.client_idempotency_key) confirmedThreadKeys.add(item.message.client_idempotency_key);
-  }
-  const tailOptimistic = optimisticItems.filter((item) => !confirmedThreadKeys.has(item.key));
+  const confirmedThreadKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of data?.items ?? []) {
+      keys.add(item.message.id);
+      if (item.message.client_idempotency_key) keys.add(item.message.client_idempotency_key);
+    }
+    return keys;
+  }, [data?.items]);
+  const tailOptimistic = useMemo(
+    () => optimisticItems.filter((item) => !confirmedThreadKeys.has(item.key)),
+    [optimisticItems, confirmedThreadKeys],
+  );
   const retryClock = useUploadRetryClock(uploads);
 
   const save = useCallback(

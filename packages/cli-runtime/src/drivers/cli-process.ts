@@ -3,7 +3,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { createInterface } from 'node:readline';
 import { mergeCliEnvironment, nativeCliEnvironment } from './cli-environment.js';
 import { buildSafeWindowsBatchSpawn, isWindowsBatch } from './worker-executable.js';
-import { terminateRuntimeTree } from './process-tree.js';
+import { isProcessExited, resolveWindowsSystemRoot, terminateRuntimeTree } from './process-tree.js';
 
 export interface WindowsSafeSpawnSpec {
   command: string;
@@ -35,7 +35,7 @@ export function buildWindowsSafeSpawnSpec(
   if (!batch) {
     return { command: executable, args: [...args], env, windowsVerbatimArguments: false };
   }
-  return buildSafeWindowsBatchSpawn(executable, args, env, env.SystemRoot);
+  return buildSafeWindowsBatchSpawn(executable, args, env, resolveWindowsSystemRoot(env));
 }
 
 /**
@@ -55,6 +55,7 @@ export function spawnWindowsSafe(
 ): ChildProcess {
   const spec = buildWindowsSafeSpawnSpec(executable, args, options.env ?? process.env);
   return spawn(spec.command, spec.args, {
+    windowsHide: true,
     ...options,
     env: spec.env,
     shell: false,
@@ -112,6 +113,7 @@ export class CliProcess {
       env: spec.env,
       stdio: 'pipe',
       shell: false,
+      windowsHide: true,
       windowsVerbatimArguments: batch || spec.windowsVerbatimArguments,
       detached: process.platform !== 'win32',
     });
@@ -274,15 +276,23 @@ export class CliProcess {
       try {
         await terminateRuntimeTree(pid);
       } catch (error) {
-        // Darwin can return EPERM when a group includes an already exited helper.
-        // Require both the child's close event and confirmation that the group is gone.
-        if (process.platform !== 'darwin' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-        await this.closed.promise;
-        try {
-          process.kill(-pid, 0);
+        if (
+          process.platform === 'win32' &&
+          (this.child.exitCode !== null || this.child.signalCode !== null || isProcessExited(pid))
+        ) {
+          // Concurrent process exit on Windows causes taskkill.exe to return non-zero (128).
+        } else if (process.platform === 'darwin' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+          // Darwin can return EPERM when a group includes an already exited helper.
+          // Require both the child's close event and confirmation that the group is gone.
+          await this.closed.promise;
+          try {
+            process.kill(-pid, 0);
+            throw error;
+          } catch (check) {
+            if ((check as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+          }
+        } else {
           throw error;
-        } catch (check) {
-          if ((check as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
         }
       }
     }

@@ -9,13 +9,13 @@ function message(id:string, chat:string, metadata:RelayInput['metadata'] = {}):R
     metadata:{conversation_type:'group',agent_receipt:true,...metadata}};
 }
 
-function fixture(store:NodeStore) {
+function fixture(store:NodeStore, image: (url: string, agentId: string) => Promise<string> = async () => 'image-bytes') {
   const config:AgentConfiguration={agentId:'a',revision:'1',model:'test',provider:'test',mode:'single_thread',workspace:'/tmp',collaborationScope:'team'};
   const submissions:{sessionId:string;inputId:string;mode:string;source:Record<string,unknown>;content:Record<string,unknown>[];attachmentSources:unknown[]}[]=[];
   const frames:Record<string,unknown>[]=[];
   const receipts:string[]=[];
   const evidence:{providerDelivered?:boolean;turn?:number;consumedSeq?:number}={};
-  const product=createSingleThread({nodeId:'n',store,agents:[config],image:async()=> 'image-bytes',relay:{async request(type,frame){frames.push({type,...frame});return {type:'ack',payload:{message_id:'m'}};}},
+  const product=createSingleThread({nodeId:'n',store,agents:[config],image,relay:{async request(type,frame){frames.push({type,...frame});return {type:'ack',payload:{message_id:'m'}};}},
     queueMessageReceipt:(input,read)=>receipts.push(`${input.message.id}:${read?'read':'received'}`),
     runtime:{async request(method,params){
       if(method==='session.submit')submissions.push(params as typeof submissions[number]);
@@ -126,6 +126,74 @@ it('holds group read receipts and provisional replies across the native pre-step
     expect(f.receipts).toEqual(['background:received','addressed:received','background:read','addressed:read']);
     expect(f.frames.filter(frame=>frame.kind==='turn_start')).toHaveLength(1);
   } finally {await f.product.stop();store.close();}
+});
+
+it('degrades broken images in parked group background messages to unavailable placeholders without blocking the trigger', async () => {
+  const store = new NodeStore(':memory:', 'owner');
+  const f = fixture(store, async url => {
+    if (url === '/missing.png') throw new Error('404 Not Found');
+    return 'valid-image-bytes';
+  });
+  try {
+    const parked = message('parked-broken', 'g');
+    parked.message.attachments = [{ url: '/missing.png', file_name: 'diagram.png', content_type: 'image/png' }];
+    await f.product.receive(parked);
+
+    const trigger = message('ask-now', 'g', { mentioned_agent_ids: ['a'] });
+    trigger.message.attachments = [{ url: '/ok.png', file_name: 'ok.png', content_type: 'image/png' }];
+    await f.product.receive(trigger);
+
+    expect(f.submissions).toHaveLength(1);
+    expect(f.submissions[0]?.inputId).toBe('a:ask-now');
+    const serialized = JSON.stringify(f.submissions[0]!.content);
+    expect(serialized).toContain('[Image unavailable: diagram.png — content was not read (404 Not Found)]');
+    expect(serialized).toContain('valid-image-bytes');
+  } finally {
+    await f.product.stop();
+    store.close();
+  }
+});
+
+it('settles broken trigger images with a failed reply and preserves parked group siblings for subsequent turns', async () => {
+  vi.useFakeTimers();
+  const store = new NodeStore(':memory:', 'owner');
+  const f = fixture(store, async url => {
+    if (url === '/corrupt.png') throw new Error('HTTP 410 Gone');
+    return 'image-bytes';
+  });
+  try {
+    await f.product.receive(message('kept-bg', 'g'));
+
+    const badTrigger = message('bad-trigger', 'g', { mentioned_agent_ids: ['a'] });
+    badTrigger.message.attachments = [{ url: '/corrupt.png', file_name: 'corrupt.png', content_type: 'image/png' }];
+    await f.product.receive(badTrigger);
+
+    expect(f.submissions).toHaveLength(0);
+    expect(f.frames).toContainEqual(expect.objectContaining({ kind: 'turn_start', source_message_id: 'bad-trigger' }));
+    expect(f.frames).toContainEqual(
+      expect.objectContaining({
+        kind: 'message_completed',
+        delivery_status: 'failed',
+        execution_outcome: 'failed',
+        final_content: expect.stringContaining('corrupt.png: HTTP 410 Gone'),
+      }),
+    );
+    expect(f.frames).toContainEqual(
+      expect.objectContaining({ type: 'node.delivery_receipt', relay_task_id: 'bad-trigger', delivery_status: 'failed' }),
+    );
+    expect(f.product.busy).toBe(false);
+
+    const followUp = message('follow-up', 'g', { mentioned_agent_ids: ['a'] });
+    await f.product.receive(followUp);
+    expect(f.submissions).toHaveLength(1);
+    expect(f.submissions[0]?.inputId).toBe('a:follow-up');
+    const serialized = JSON.stringify(f.submissions[0]!.content);
+    expect(serialized).toContain('kept-bg');
+    expect(serialized).toContain('follow-up');
+  } finally {
+    await f.product.stop();
+    store.close();
+  }
 });
 
 it('submits verified PA messages as represented source with short principalRef and raw representedAccountId on non-PA single-thread sessions',async()=>{

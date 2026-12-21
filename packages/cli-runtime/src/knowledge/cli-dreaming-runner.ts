@@ -711,7 +711,10 @@ export class CliDreamingRunner {
 
     try {
       const beforeBatch = await formalDocs.batchStart();
-      const beforeVersions = await formalDocs.versions();
+      const rawBeforeVersions = await formalDocs.versions();
+      const beforeVersions = Object.fromEntries(
+        Object.entries(rawBeforeVersions).map(([k, v]) => [k.replace(/\\/g, '/'), v]),
+      );
 
       // Copy ONLY memory/ into sandbox stage, physically EXCLUDING proactivity-signals.md, _index.md, and .git.
       copyMemoryToStage(join(agentHome, 'memory'), stageMemoryDir);

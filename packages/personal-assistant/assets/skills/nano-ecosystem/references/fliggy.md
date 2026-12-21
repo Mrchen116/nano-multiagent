@@ -6,10 +6,18 @@
 
 ## 1. 最小只读环境探测（第一步）
 
-执行只读探测确认本机是否已安装 `flyai`：
+按当前节点操作系统执行只读探测确认本机是否已安装 `flyai`：
+
+### macOS / Linux
 
 ```bash
 command -v flyai && flyai --version
+```
+
+### Windows（PowerShell）
+
+```powershell
+if (Get-Command flyai -ErrorAction SilentlyContinue) { flyai --version } else { "flyai: not installed" }
 ```
 
 - **未安装（仅目录可发现）**：主动向用户介绍飞猪官方 `flyai` CLI 支持免 Key 查询机票/酒店/火车票/景点（装于共享工具位置、跨同机助手复用、不改工作区），询问是否需要安装；用户确认并经既有工具审批后执行：

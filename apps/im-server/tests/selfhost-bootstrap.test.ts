@@ -108,14 +108,21 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
 });
 
 describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSockets', () => {
-  it('pairs localhost and 127.0.0.1 on the same port while blocking cross-port and foreign origins', async () => {
+  it('pairs localhost, 127.0.0.1, and [::1] on the same port while blocking cross-port and foreign origins', async () => {
     expect(allowedBrowserOrigins('http://localhost:8011', '')).toEqual([
       'http://localhost:8011',
       'http://127.0.0.1:8011',
+      'http://[::1]:8011',
     ]);
     expect(allowedBrowserOrigins('http://127.0.0.1:9000', '')).toEqual([
       'http://127.0.0.1:9000',
       'http://localhost:9000',
+      'http://[::1]:9000',
+    ]);
+    expect(allowedBrowserOrigins('http://[::1]:7000', '')).toEqual([
+      'http://[::1]:7000',
+      'http://localhost:7000',
+      'http://127.0.0.1:7000',
     ]);
     expect(allowedBrowserOrigins('https://im.example.com', '')).toEqual(['https://im.example.com']);
 
@@ -140,6 +147,7 @@ describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSo
       const csp = String(htmlRes.headers['content-security-policy'] ?? '');
       expect(csp).toContain('ws://localhost:8011');
       expect(csp).toContain('ws://127.0.0.1:8011');
+      expect(csp).toContain('ws://[::1]:8011');
 
       const badOriginRes = await app.inject({
         method: 'POST',

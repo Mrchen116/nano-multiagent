@@ -150,7 +150,9 @@ it('drives WeChatLoginCoordinator through redirect, wrong/correct PIN, auto-expi
     expect(started.state).toBe('waiting_scan');
     expect(started.qr_svg).toContain('<svg');
 
-    await new Promise(r => setTimeout(r, 90));
+    await expect.poll(async () => (
+      await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: started.setup_id! })
+    ).state).toBe('need_verify_code');
     const needPin = await coordinator.handle({ action: 'status', agent_id: 'agent-1', setup_id: started.setup_id! });
     expect(needPin.state).toBe('need_verify_code');
     expect(needPin.error_code).toBeUndefined();
@@ -375,5 +377,79 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     await first.stop();
     await twin.close();
     await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+it('retains confirmed WeChat binding across concurrent verify_code and status polls until the grace window expires', async () => {
+  const statusQueue: Record<string, unknown>[] = [];
+  let onConfirmDispatched: (() => void) | undefined;
+  const twin = await startMockILinkServer((req, _body, res) => {
+    const url = req.url ?? '';
+    if (url.startsWith('/ilink/bot/get_bot_qrcode')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ qrcode: 'qr_race', qrcode_img_content: 'https://weixin.qq.com/x/qr_race' }));
+      return;
+    }
+    if (url.startsWith('/ilink/bot/get_qrcode_status')) {
+      const next = statusQueue.shift() ?? { status: 'wait' };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(next));
+      if (next.status === 'confirmed') onConfirmDispatched?.();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const coordinator = new WeChatLoginCoordinator({
+    env: { NANO_WECHAT_E2E_BASE_URL: twin.url },
+    pollIntervalMs: 10,
+    pollTimeoutMs: 500,
+    confirmedRetentionMs: 150,
+  });
+
+  try {
+    statusQueue.push({ status: 'need_verifycode' });
+    const started = await coordinator.handle({ action: 'start', agent_id: 'agent-race' });
+    await expect.poll(async () => (
+      await coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! })
+    ).state).toBe('need_verify_code');
+    expect(coordinator.busy).toBe(true);
+
+    statusQueue.push({
+      status: 'confirmed',
+      bot_token: 'tok_idempotent',
+      ilink_bot_id: 'bot_idempotent',
+      ilink_user_id: 'wxid_idempotent',
+      baseurl: twin.url,
+    });
+
+    const confirmSent = new Promise<void>(resolve => { onConfirmDispatched = resolve; });
+    const verifyPromise = coordinator.handle({ action: 'verify_code', agent_id: 'agent-race', setup_id: started.setup_id!, code: '123456' });
+    await confirmSent;
+    const verifyReply = await verifyPromise;
+    const [pollReply1, pollReply2] = await Promise.all([
+      coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! }),
+      coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! }),
+    ]);
+
+    const expectedBinding = {
+      bot_token: 'tok_idempotent',
+      bot_id: 'bot_idempotent',
+      owner_user_id: 'wxid_idempotent',
+      base_url: twin.url,
+    };
+    expect(verifyReply).toMatchObject({ state: 'confirmed', binding: expectedBinding });
+    expect(pollReply1).toMatchObject({ state: 'confirmed', binding: expectedBinding });
+    expect(pollReply2).toMatchObject({ state: 'confirmed', binding: expectedBinding });
+    expect(coordinator.busy).toBe(false);
+
+    // Once grace window expires, binding is wiped and setup returns setup_not_found.
+    await new Promise(r => setTimeout(r, 180));
+    const afterExpiry = await coordinator.handle({ action: 'status', agent_id: 'agent-race', setup_id: started.setup_id! });
+    expect(afterExpiry).toMatchObject({ state: 'failed', error_code: 'setup_not_found' });
+  } finally {
+    await coordinator.stop();
+    await twin.close();
   }
 });

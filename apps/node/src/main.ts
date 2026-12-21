@@ -1,6 +1,4 @@
-import {setMediaDownloadAgent} from '@nano/product-contracts/im-media-http';
 import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
-import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
 import {AgentSignatures} from './agent-signatures.js';
@@ -13,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
 import { requestIm, type ImRequestOptions } from './im-http.js';
-import { uploadAttachment, uploadScreenshot, downloadAttachment } from './file-transfer.js';
+import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedImageBase64 } from './file-transfer.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -21,7 +19,7 @@ import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.j
 import { acpWorkerSecretsPath, NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
-import {applyGatewayEnvironment,browserPairingFile} from './lifecycle.js';
+import {applyGatewayEnvironment,browserPairingFile,shouldKeepGatewayReadyOnOrdinaryUnavailable} from './lifecycle.js';
 import {BrowserPairingRequestError,handleNodeBrowserRequest} from './browser-pairing.js';
 import { providerProfiles } from './providers.js';
 import {RuntimeVerification} from './runtime-verification.js';
@@ -437,6 +435,20 @@ inbox.attachToolReferences(store.toolReferences);
 const eventInbox = new EventInboxStore(join(home, 'event-inbox.sqlite3'));
 let agentLifecycle: NodeAgentLifecycle;
 let lifecycleSync: Promise<void> = Promise.resolve();
+let reclaimingDormantOrdinary = false;
+async function reclaimDormantOrdinary(): Promise<boolean> {
+  reclaimingDormantOrdinary = true;
+  try {
+    const reclaimed = await runtime.reclaimDormantOrdinaryIfEmpty();
+    if (reclaimed && !stopping && runtime.available) {
+      await lifecycle.ready(process.pid);
+    }
+    return reclaimed;
+  } finally {
+    reclaimingDormantOrdinary = false;
+  }
+}
+
 const supervisors = new Map<string, RuntimeSupervisor>();
 const runningSessionsByPartition = new Map<string, Set<string>>();
 let product: SingleThread;
@@ -701,7 +713,18 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
         globalProduct?.runtimeUnavailable(partition.agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId));
         await reportPersonalAvailability(partition,false);
         for (const observer of runtime.unavailable(partition)) trajectory?.close(observer);
-        if (partition.key === 'ordinary') { await rm(updatePath(configPath, '.node-update-handoff.json'), {force:true}); await lifecycle.unavailable(); }
+        if (partition.key === 'ordinary') {
+          await rm(updatePath(configPath, '.node-update-handoff.json'), {force:true});
+          if (shouldKeepGatewayReadyOnOrdinaryUnavailable({
+            stopping,
+            reclaimingDormantOrdinary,
+            ordinaryDormant: runtime.isDormant('ordinary'),
+            hasDshAgents: [...runtime.partitions.values()].some(p => p.key !== 'cli-main' && p.agents.length > 0),
+            cliMainAvailable: runtime.partitions.get('cli-main')?.runtime.available === true,
+            providerCount: config.llm.providers.length,
+          })) await lifecycle.ready(process.pid);
+          else await lifecycle.unavailable();
+        }
       },
     });
     const partitionRunning = new Set<string>();
@@ -1324,14 +1347,15 @@ trajectory = new NodeTrajectory({ direct: !!lan, imUrl: config.im_service.url, r
     && binding?.agentId === scope.rootAgentId && validConversation;
 } });
 async function downloadImage(url: string, agentId: string) {
-    if (url.startsWith('external:')) return external.image(url, agentId).data.toString('base64');
-    const target = new URL(url, config.im_service.url);
-    if (target.origin !== new URL(config.im_service.url).origin) throw new Error('Image must come from the authenticated IM media service');
-    setMediaDownloadAgent(target, agentId);
-    const signal = await authorizeLan?.();
-    const response = await fetchImHttp(target, { signal, ...(signal ? {redirect:'error'} : {}), headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
-    if (!response.ok) throw new Error(`Image download failed: ${response.status}`);
-    return Buffer.from(await response.arrayBuffer()).toString('base64');
+    return fetchAuthorizedImageBase64(
+      {
+        authorize: authorizeLan,
+        baseUrl: config.im_service.url,
+        token: () => relay.registration?.gateway_access_token ?? config.im_service.token,
+        resolveExternalAttachment: (extUrl, extAgentId) => external.resolveAttachment(extUrl, extAgentId),
+      },
+      { url, agentId },
+    );
 }
 
 async function im(path: string, options?: ImRequestOptions): Promise<unknown> {
@@ -1495,7 +1519,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   uploadScreenshot: input => uploadScreenshot(im, input),
   stageExternalImage: input => external.stageOutboundImage(input),
   uploadAttachment: input => uploadAttachment(im, input),
-  downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
+  downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.resolveAttachment(url, agentId) }, input),
   onError: error => reportError(error),
   onWork: () => workSync.signal(),
   onProgress: (id,state) => {
@@ -1942,7 +1966,7 @@ operations = new ConfigurationOperations(join(home, 'configuration.sqlite3'), {
       Object.assign(previous,next);
     } else agents.push(next);
     if (crossingDshBoundary && prevRuntime === 'dsh') {
-      await runtime.reclaimDormantOrdinaryIfEmpty().catch(reportError);
+      await reclaimDormantOrdinary().catch(reportError);
     }
     if (recoveringRoots.has(next.agentId)) cliDegradedAgents.delete(next.agentId);
     else if (prevRuntime !== nextRuntime && cliDegradedAgents.has(next.agentId))
@@ -2125,6 +2149,9 @@ const deletions = new NodeAgentDeletions(deletionLedger,{
     runtime.removeAgent(agentId);
     const index=agents.findIndex(agent=>agent.agentId===agentId);
     if (index!==-1) agents.splice(index,1);
+    if (config.llm.providers.length === 0 || agents.length > 0) {
+      await reclaimDormantOrdinary().catch(reportError);
+    }
   },
   report: async (intent,state,errorDetail) => {
     await relay.request('agent.deletion.report',{node_id:config.node.node_id,agent_id:intent.agent_id,operation_id:intent.operation_id,

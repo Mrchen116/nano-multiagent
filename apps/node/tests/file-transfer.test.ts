@@ -4,7 +4,8 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
-import { downloadAttachment, uploadAttachment } from '../src/file-transfer.js';
+import { downloadAttachment, fetchAuthorizedImageBase64, uploadAttachment } from '../src/file-transfer.js';
+import { ExternalChannels, NodeStore } from '@nano/personal-assistant';
 
 it('uploads generic attachments idempotently and recovers after response and source file loss', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'file-upload-'));
@@ -236,6 +237,169 @@ it('streams authorized attachments to managed workspace dir, sanitizes traversal
       signal,
     })).rejects.toThrow('25 MiB');
   } finally {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('routes external channel attachments from pre-mirror local staging to unified native IM streaming after BLOB release', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ext-unified-transfer-'));
+  const workspace = join(root, 'ws');
+  const nodeHome = join(root, 'node-home');
+  const extDbPath = join(root, 'external.sqlite3');
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const docBytes = Buffer.from('Unified post-mirror external attachment payload\n');
+  let imHttpHits = 0;
+  let revokeShadowAccess = false;
+
+  const imMedia = new Map<string, { bytes: Buffer; contentType: string; fileName: string }>();
+  const server = createServer((req, res) => {
+    imHttpHits++;
+    expect(req.headers.authorization).toBe('Bearer gateway-secret');
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    expect(parsed.searchParams.get('agent_id')).toBe('agent-a');
+    if (revokeShadowAccess) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'shadow conversation access revoked' }));
+      return;
+    }
+    const item = imMedia.get(parsed.pathname);
+    if (!item) {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'attachment not found' }));
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': item.contentType,
+      'content-disposition': `attachment; filename="fallback.bin"; filename*=UTF-8''${encodeURIComponent(item.fileName)}`,
+    });
+    res.end(item.bytes);
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const store = new NodeStore(':memory:', 'owner');
+  let online = false;
+  let seq = 0;
+  const external = new ExternalChannels(extDbPath, {
+    nodeId: 'node-1',
+    ownerId: 'owner',
+    store,
+    relay: {
+      get ready() { return online; },
+      request: async type => ({ type: 'ack', payload: { message_type: type } }),
+    },
+    im: async (path, init) => {
+      if (path.endsWith('/find-or-create')) return { id: 'shadow-conv-1' };
+      if (path.startsWith('/im/v1/uploads')) {
+        const u = new URL(path, baseUrl);
+        const fileName = u.searchParams.get('file_name') ?? 'attachment.bin';
+        const contentType = new Headers(init?.headers).get('content-type') ?? 'application/octet-stream';
+        const canonicalPath = `/im/v1/conversations/shadow-conv-1/attachments/up_${++seq}`;
+        imMedia.set(canonicalPath, { bytes: Buffer.from(init?.body as Uint8Array), contentType, fileName });
+        return { url: canonicalPath, file_name: fileName, content_type: contentType };
+      }
+      return { id: `im-mirror-${++seq}` };
+    },
+    receive: async () => {},
+    permission: async () => {},
+    onError: err => { throw err; },
+  });
+  external.add('agent-a', {
+    supportsReactions: false,
+    supportsCards: false,
+    config: { appId: 'wx_bot_a', botOpenId: 'wx_bot_a', ownerOpenId: 'wx_owner' },
+    send: async () => 'wx_1',
+    reaction: async () => undefined,
+    image: async () => ({ data: tinyPng, mediaType: 'image/png' }),
+    updateCard: async () => {},
+  }, 'wechat');
+
+  const signal = new AbortController().signal;
+  const transferConfig = {
+    baseUrl,
+    token: () => 'gateway-secret',
+    nodeHome,
+    resolveExternalAttachment: (url: string, agentId: string) => external.resolveAttachment(url, agentId),
+  };
+  const docUrl = 'external:agent-a:wechat:wx_bot_a:msg9:doc_0';
+  const imgUrl = 'external:agent-a:wechat:wx_bot_a:msg9:img_0';
+
+  try {
+    // 1. Pre-mirror (IM offline): reads directly from local staging with 0 HTTP requests.
+    await external.receive('agent-a', {
+      messageId: 'msg9',
+      chatId: 'wx_owner',
+      senderId: 'wx_owner',
+      isGroup: false,
+      mentioned: true,
+      time: '1760000000000',
+      parts: [
+        { type: 'file', key: 'doc_0', data: docBytes, mediaType: 'text/plain', fileName: '../Design Notes.txt' },
+        { type: 'image', key: 'img_0', data: tinyPng, mediaType: 'image/png', fileName: 'diagram.png' },
+      ],
+    }, 'wechat');
+
+    const offlineDoc = await downloadAttachment(transferConfig, {
+      agentId: 'agent-a',
+      workspace,
+      attachmentId: 'a_off001',
+      url: docUrl,
+      signal,
+    });
+    expect(basename(offlineDoc.local_path)).toBe('a_off001-Design Notes.txt');
+    expect(await readFile(offlineDoc.local_path)).toEqual(docBytes);
+    expect(await fetchAuthorizedImageBase64(transferConfig, { url: imgUrl, agentId: 'agent-a', signal })).toBe(tinyPng.toString('base64'));
+    expect(imHttpHits).toBe(0);
+
+    // 2. Mirror to IM -> local staging BLOBs are released -> reads seamlessly delegate to IM HTTP streaming.
+    online = true;
+    await external.recover('agent-a');
+
+    const mirroredDoc = await downloadAttachment(transferConfig, {
+      agentId: 'agent-a',
+      workspace,
+      attachmentId: 'a_onl002',
+      url: docUrl,
+      signal,
+    });
+    expect(basename(mirroredDoc.local_path)).toBe('a_onl002-Design Notes.txt');
+    expect(mirroredDoc.sha256).toBe(createHash('sha256').update(docBytes).digest('hex'));
+    expect(await readFile(mirroredDoc.local_path)).toEqual(docBytes);
+    expect(await fetchAuthorizedImageBase64(transferConfig, { url: imgUrl, agentId: 'agent-a', signal })).toBe(tinyPng.toString('base64'));
+    expect(imHttpHits).toBe(2);
+
+    // 3. Cross-agent isolation blocks `agent-b` before any HTTP request is issued; IM 403 revocation propagates cleanly.
+    const hitsBeforeCrossAgent = imHttpHits;
+    await expect(downloadAttachment(transferConfig, {
+      agentId: 'agent-b',
+      workspace,
+      attachmentId: 'a_cross1',
+      url: docUrl,
+      signal,
+    })).rejects.toThrow('outside the authenticated external input');
+    await expect(fetchAuthorizedImageBase64(transferConfig, {
+      url: imgUrl,
+      agentId: 'agent-b',
+      signal,
+    })).rejects.toThrow('outside the authenticated external input');
+    expect(imHttpHits).toBe(hitsBeforeCrossAgent);
+
+    revokeShadowAccess = true;
+    await expect(downloadAttachment(transferConfig, {
+      agentId: 'agent-a',
+      workspace,
+      attachmentId: 'a_rev003',
+      url: docUrl,
+      signal,
+    })).rejects.toThrow('403');
+  } finally {
+    await external.stop();
+    store.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); });
     await rm(root, { recursive: true, force: true });
   }

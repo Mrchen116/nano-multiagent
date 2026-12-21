@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import type { DocumentFileSystem } from './atomic-write.js';
 
 export const roleLimit = 2000;
@@ -22,6 +22,33 @@ const conflicted = (error: unknown) => {
 };
 
 /**
+ * Compare a resolved/realpath filesystem path against an expected path using target-OS case semantics.
+ *
+ * Callers must still verify `lstat` non-symlink types so symbolic links and junctions are rejected,
+ * while harmless Windows drive-letter or directory case differences (`c:\Users` vs `C:\Users`) match.
+ *
+ * Args:
+ *   actual: Canonical or resolved filesystem path returned by `realpath` / `fs.resolve`.
+ *   expected: Expected target path prior to canonical case normalization.
+ *   platform: Target platform override for cross-platform unit tests.
+ * Returns:
+ *   `true` when both paths denote the same canonical location on `platform`.
+ */
+export function sameCanonicalPath(
+  actual: string,
+  expected: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!actual || !expected) return false;
+  if (platform === 'win32') {
+    const normalizeWin = (value: string) =>
+      win32.toNamespacedPath(win32.resolve(value)).replace(/\\+$/, '').toLowerCase();
+    return normalizeWin(actual) === normalizeWin(expected);
+  }
+  return actual === expected;
+}
+
+/**
  * Resolve the role path without following an aliased file or private directory.
  *
  * Args:
@@ -36,7 +63,7 @@ export async function resolveRoleFile<TPath>(fs: DocumentFileSystem<TPath>, agen
   const file = await fs.lstat(path);
   if (directory && directory.type !== 'directory' || file && file.type !== 'file') return;
   const target = await fs.resolve(path);
-  if (fs.processPath(target) === path) return target;
+  if (sameCanonicalPath(fs.processPath(target), path)) return target;
 }
 
 /**

@@ -40,3 +40,92 @@ it('binds the first live person once, including when their first message is in a
     expect(metadata.mock.calls.map(([patch])=>patch)).toEqual([{bot_open_id:'bot'},{owner_open_id:'first'}]);
   } finally { vi.restoreAllMocks(); }
 });
+
+it('guards empty or malformed Feishu post payloads, preserves $ in renderFeishuImages, and enforces streaming image size/timeout limits', async () => {
+  const { renderFeishuImages } = await import('../src/feishu.js');
+  const baseEvent = {
+    sender: { sender_type: 'user', sender_id: { open_id: 'person' } },
+    message: { message_id: 'm', chat_id: 'chat', chat_type: 'group', message_type: 'post', create_time: '1000', content: '{}' },
+  };
+  expect(parseFeishuMessage(baseEvent, 'bot')).toBeUndefined();
+  expect(parseFeishuMessage({ ...baseEvent, message: { ...baseEvent.message, content: 'not-json' } }, 'bot')).toBeUndefined();
+  expect(parseFeishuMessage({ ...baseEvent, message: { ...baseEvent.message, content: '{"zh_cn":null,"other":123}' } }, 'bot')).toBeUndefined();
+
+  const botMentionMsg = parseFeishuMessage({
+    sender: { sender_type: 'user', sender_id: { open_id: 'person' } },
+    message: {
+      message_id: 'm_cmd',
+      chat_id: 'chat',
+      chat_type: 'group',
+      message_type: 'text',
+      create_time: '1000',
+      mentions: [{ key: '@_user_1', name: 'Nano Assistant', id: { open_id: 'bot' } }],
+      content: JSON.stringify({ text: '@_user_1 /stop' }),
+    },
+  }, 'bot');
+  expect(botMentionMsg).toMatchObject({
+    mentioned: true,
+    botMentions: ['@Nano Assistant'],
+    parts: [{ type: 'text', text: '@Nano Assistant /stop' }],
+  });
+
+  const data = 'data:image/jpg;base64,aW1hZ2U=';
+  const rendered = await renderFeishuImages(
+    `前文 ![price $& tax](${data}) 与 ![link $' end](https://example.com/a.png?k=$&) 后文`,
+    async () => 'img_v3_safe',
+  );
+  expect(rendered).toBe(`前文 ![price $& tax](img_v3_safe) 与 [link $' end](https://example.com/a.png?k=$&) 后文`);
+
+  let destroyedOversize = false;
+  const oversizeConn = new FeishuConnection(
+    { appId: 'app', appSecret: 'sec' },
+    { receive: async () => {}, onError: () => {}, imageMaxBytes: 10, imageTimeoutMs: 500 },
+  );
+  (oversizeConn as unknown as { client: unknown }).client = {
+    im: {
+      v1: {
+        messageResource: {
+          get: async () => ({
+            headers: { 'content-type': 'image/png' },
+            getReadableStream: () => ({
+              destroy() { destroyedOversize = true; },
+              async *[Symbol.asyncIterator]() {
+                yield Buffer.from('123456');
+                yield Buffer.from('789012');
+              },
+            }),
+          }),
+        },
+      },
+    },
+  };
+  await expect(oversizeConn.image('m1', 'img_oversize')).rejects.toThrow('exceeds 10 bytes');
+  expect(destroyedOversize).toBe(true);
+
+  let destroyedTimeout = false;
+  const slowConn = new FeishuConnection(
+    { appId: 'app', appSecret: 'sec' },
+    { receive: async () => {}, onError: () => {}, imageMaxBytes: 1024, imageTimeoutMs: 30 },
+  );
+  (slowConn as unknown as { client: unknown }).client = {
+    im: {
+      v1: {
+        messageResource: {
+          get: async () => ({
+            headers: { 'content-type': 'image/png' },
+            getReadableStream: () => ({
+              destroy() { destroyedTimeout = true; },
+              async *[Symbol.asyncIterator]() {
+                yield Buffer.from('chunk1');
+                await new Promise(resolve => setTimeout(resolve, 250));
+                yield Buffer.from('chunk2');
+              },
+            }),
+          }),
+        },
+      },
+    },
+  };
+  await expect(slowConn.image('m2', 'img_slow')).rejects.toThrow('timed out');
+  expect(destroyedTimeout).toBe(true);
+});
