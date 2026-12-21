@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isImeComposing } from "../features/chat/ime-guard";
 import { useTranslation } from "../i18n";
 import {
   applyDesktopWorkspaceSwitchContext,
@@ -219,6 +220,7 @@ export function DesktopServerBar({ showProxyAction = false }: { showProxyAction?
               placeholder={OFFICIAL_IM_ORIGIN}
               disabled={saving}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void save();

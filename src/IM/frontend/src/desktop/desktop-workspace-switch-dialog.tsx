@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Ellipsis, Laptop, Plus, Trash2, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { colorForAgentSeed, foregroundForAvatar } from "../features/chat/components/avatar";
+import { isImeComposing } from "../features/chat/ime-guard";
 import { useTranslation } from "../i18n";
 import {
   applyDesktopWorkspaceSwitchContext,
@@ -81,6 +82,7 @@ export function DesktopWorkspaceSwitchDialog({
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (event.key !== "Escape" || busy) return;
       setError(null);
       if (options?.confirmRemove) setOptions({ key: options.key });
@@ -428,6 +430,7 @@ export function DesktopWorkspaceSwitchDialog({
                 placeholder={text("粘贴邀请链接或输入团队地址", "Paste an invite link or enter a crew address")}
                 disabled={busy}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void handleConnectRemote();

@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { createMessage } from "../chat-api";
+import { isImeComposing } from "../ime-guard";
 import { anchorQuoteText, formatAnchorBadgeLabel } from "../artifacts/attachment-annotations";
 import type { AttachmentAnnotationBatchItem, Conversation, Message } from "../chat-types";
 import {
@@ -210,6 +211,7 @@ export function ForwardMessageModal({
   useEffect(() => {
     if (!isOpen) return;
     function onKeyDown(e: KeyboardEvent) {
+      if (isImeComposing(e)) return;
       if (e.key === "Escape" && !submitting) {
         e.preventDefault();
         e.stopPropagation();

@@ -6,6 +6,7 @@ import { useTranslation } from "../../../i18n";
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { Avatar, agentAvatarId } from "./avatar";
 import { agentStatusLabel, avatarDotForStatus, type AgentDisplayStatus } from "../agent-presence";
+import { isImeComposing } from "../ime-guard";
 
 type AgentRow = {
   agent_id: string;
@@ -49,6 +50,7 @@ export function NewGroupModal({ agents, onClose, onCreate, isBusy = false, error
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (isImeComposing(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
