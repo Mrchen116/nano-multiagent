@@ -33,7 +33,7 @@ import remarkGfm from "remark-gfm";
 
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
-import { DesktopWorkspaceFileLink, WorkspacePathActions } from "../../../desktop/workspace-path-actions";
+import { DesktopWorkspaceFileLink, WorkspacePathLink } from "../../../desktop/workspace-path-actions";
 import { useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { useAuthStore } from "../../auth/auth-store";
@@ -587,7 +587,6 @@ function SidebarToolRow({
   }, [expanded, item.detail_deferred, item.offline_detail_omitted, item.revision, item.item_id, agentId, sessionId, turnId, fullState, recoveryNonce, loadItemDetail]);
 
   const inputEntries = Object.entries(inputObj).filter(([, val]) => val !== undefined && val !== null && val !== "");
-  const outputPath = str(detail.output_file) || str(inputObj.file_path) || str(inputObj.path);
 
   return (
     <div
@@ -653,6 +652,10 @@ function SidebarToolRow({
               {inputEntries.length > 0 && (
                 <div className="saw-kv-list">
                   {inputEntries.map(([k, v]) => {
+                    const isPathKey =
+                      (k === "file_path" || k === "path" || k === "output_file") &&
+                      typeof v === "string" &&
+                      Boolean(v.trim());
                     const displayVal =
                       k === "target" && typeof v === "string"
                         ? resolveTargetName(v, names, people, "", zh)
@@ -660,7 +663,9 @@ function SidebarToolRow({
                     return (
                       <div key={k} className="saw-kv-row">
                         <span className="saw-kv-key">{k}</span>
-                        <span className="saw-kv-val">{displayVal}</span>
+                        <span className="saw-kv-val">
+                          {isPathKey ? <WorkspacePathLink path={v} /> : displayVal}
+                        </span>
                       </div>
                     );
                   })}
@@ -678,11 +683,6 @@ function SidebarToolRow({
                       return rendered ? <pre className="saw-output-pre">{rendered}</pre> : null;
                     }}
                   />
-                )}
-                {isDesktopClient() && outputPath && (
-                  <div className="saw-tool-path-actions">
-                    <WorkspacePathActions path={outputPath} />
-                  </div>
                 )}
               </div>
             </>

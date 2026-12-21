@@ -783,23 +783,50 @@
   overflow-wrap: anywhere;
 }
 
-/* Workspace Path Actions inside tool cards and file:// links */
-.desktop-path-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+/* Clickable local workspace path links inside tool cards and Work detail views */
+.desktop-workspace-path-link {
+  appearance: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--im-accent, #6b43d8);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--im-accent, #6b43d8) 38%, transparent);
+  text-underline-offset: 2px;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: color 0.14s ease, text-decoration-color 0.14s ease;
 }
 
-.desktop-path-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.desktop-workspace-path-link:hover:not(:disabled) {
+  color: var(--im-accent-2, #5732bf);
+  text-decoration-color: currentColor;
+}
+
+.desktop-workspace-path-link:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--im-accent, #6b43d8) 55%, transparent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.desktop-workspace-path-link:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.desktop-workspace-path-link--code > code {
+  color: inherit;
+  background: color-mix(in srgb, var(--im-accent, #6b43d8) 7%, transparent);
+  border-radius: 4px;
+  padding: 1px 4px;
 }
 
 .desktop-path-feedback {
+  margin-left: 6px;
   font-size: 11.5px;
   color: #9c422a;
 }

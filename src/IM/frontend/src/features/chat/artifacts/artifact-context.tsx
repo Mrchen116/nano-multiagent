@@ -259,7 +259,9 @@ export function ArtifactWorkspaceProvider({
 }) {
   const { i18n: activeI18n } = useTranslation();
   const zhUi = (activeI18n?.language || "").toLowerCase().startsWith("zh");
-  const userId = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
+  const userId = useAuthStore(s =>
+    s.accessToken || s.sessionMode === "offline_cached" ? s.user?.id : undefined,
+  );
   const desktopStorageKey = getDesktopBootContext()?.storageKey ?? "";
   const accountKey = `${userId ?? ""}:${desktopStorageKey}`;
   const desktop = isDesktopClient();

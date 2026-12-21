@@ -15,7 +15,10 @@ export function useWorkspaceAgentId(): string | null {
 export function useDesktopLocalAgentMap(): ReadonlyMap<string, { display_name: string; workspace_root: string }> {
   const user = useAuthStore((s) => s.user);
   const accessToken = useAuthStore((s) => s.accessToken);
-  const enabled = isDesktopClient() && Boolean(user && accessToken && accountEnabled(user));
+  const sessionMode = useAuthStore((s) => s.sessionMode);
+  const enabled =
+    isDesktopClient() &&
+    Boolean(user && accountEnabled(user) && (accessToken || sessionMode === "offline_cached"));
 
   const query = useQuery({
     queryKey: ["desktop", "local-node", user?.id],
