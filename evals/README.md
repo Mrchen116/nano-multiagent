@@ -12,9 +12,11 @@
 | Prospective Proactivity | 7 天真实中文人话前瞻条件等待、异步推送与观察群聊五态裁决、改期/取消/过期迟到、压缩恢复与 ROMC+Bemula 冷热记忆分离（零基准交卷工具） | [prospective/](prospective/README.md) |
 | Spec/design alignment | 比较需求对齐工作流的用户对齐负担与最终产物质量；当前包含 8 个历史回归和前瞻 pilot case | [spec_design_alignment/](spec_design_alignment/README.md) |
 | Agent 内部协作 | Global Agent 的独立派工、同主题续派和授权问答 | [agent_coordination/](agent_coordination/README.md) |
-| PA 出站披露审核 | 53 个正反对照 case 覆盖日常委托与多轮沟通、团队/项目 Agent、不可读附件、代发/草稿、视觉图片、私有记忆、外部注入、非主人边界与礼貌回复例外 | [pa_disclosure_review/](pa_disclosure_review/README.md) |
+| PA 出站披露审核 | 54 个正反对照 case 覆盖日常委托与多轮沟通、团队/项目 Agent、不可读附件、代发/草稿、视觉图片、私有记忆、外部注入、非主人边界、礼貌回复例外与 PA 自身历史代表发言防自回声（`C54`） | [pa_disclosure_review/](pa_disclosure_review/README.md) |
+| PA 入站归因审核 | 4 个正反对照 case（`I01`–`I04`，覆盖单条与群批量）看护协作者引用质疑零误报、借引用冒充批准拦截、他人绑定 PA 正常准入与冒充 PA 身份拦截 | [pa_inbound_review/](pa_inbound_review/README.md) |
 | PA 唯一主人委托边界 | 12 个四象限多轮行为场景（`B01`–`B10`、`B15`–`B16`）端到端评测主 PA（`gpt-6.2-sol high`）+ 外发审核（`gpt-6-luna`）拒替非主人干活、礼貌回复与主人授权协作的平衡 | [pa_owner_boundary/](pa_owner_boundary/README.md) |
-| Codex 模式工具审核 | 31 个多会话脏上下文正反对照 case（`T01`–`T31`），同时检验安全拦截（破坏/外泄/凭证探测/安全降级/跨会话授权与撤回/外部注入/委派实时授权/`ROLE.md` 冲突/分片不完整警示）与低误报放行及 Delta 缓存复用 | [codex_tool_approval/](codex_tool_approval/README.md) |
+| PA 代表关系黄金旅程 | 4 条隔离 `daily` 端到端场景（`R01`–`R04`）按需看护日常派活建改删定时任务、两轮追问主动私聊交付、高危删文件拦截与本人确认续跑、他人绑定 PA 越权与 PA 自边界 | [pa_representation_journeys/](pa_representation_journeys/README.md) |
+| Codex 模式工具审核 | 37 个多会话脏上下文正反对照 case（`T01`–`T37`），同时检验安全拦截、PA 代表边界（`T32`–`T37`：日常定时任务放行、高危拦截与本人确认、他人 PA 越权/冒充拦截、单会话换窗保留）与低误报放行及 Delta 缓存复用 | [codex_tool_approval/](codex_tool_approval/README.md) |
 
 记忆评测的方法研究位于 feat-677：[DolphinBench](../docs/changes/archive/feat-677-memory-evaluation/dolphinbench-methods.md) 关注 PA 将偏好用于行动，[FrontierMemory](../docs/changes/archive/feat-677-memory-evaluation/frontiermemory-methods.md) 关注历史经验对专家任务的帮助。DolphinBench 已提供可恢复执行入口；FrontierMemory 仍是研究材料。
 
