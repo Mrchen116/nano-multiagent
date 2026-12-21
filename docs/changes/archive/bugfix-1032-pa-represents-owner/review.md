@@ -40,7 +40,7 @@
 - 重要目标和关键设计覆盖：唯一权威模块 `@nano/product-contracts/pa-representation`（3 角色分段常量 + 5 类高危例外）已统一接入 DSH、外接 CLI、PA、IM 服务端及全部审核与 Dreaming 消费方；无旧冲突句残余，代表关系严格等价于被代表用户本人权限而不扩权，PA 仍只服从其主人本人。
 - 开放问题 / pending：无
 - 最终 delta 校对：`specs/gateway/personal-agent.md` 与 `specs/im/agents-nodes.md` 均已由独立审查者确认为 `aligned` 并完整归并至 `docs/specs/gateway/personal-agent.md`（26 Requirements）与 `docs/specs/im/agents-nodes.md`（76 Requirements）。
-- 版本变化后保留 / 补验的判断与依据：`85b441352` 合入 `origin/develop`（`02efe5d0a`）得到 `2be7a580f` 后，针对冲突点 `cli-workers.ts` 与 `single-thread-batching.test.ts` 及 7 个重叠文件执行了全量构建、类型检查、40 项核心 Vitest、23 项契约测试及独立 `integration` 审查（`Approved`）；G2 在 `cf847bf38`/`85b441352` 采集的真实模型上下文与 S1–S9 旅程证据不受上游正交提交影响，完整保留。
+- 版本变化后保留 / 补验的判断与依据：`85b441352` 合入 `origin/develop`（`02efe5d0a`）得到 `2be7a580f` 后，针对冲突点 `cli-workers.ts` 与 `single-thread-batching.test.ts` 及 7 个重叠文件执行了全量构建、类型检查、40 项核心 Vitest、23 项契约测试及独立 `integration` 审查（`Approved`）；随后针对远端 CI 反馈补齐了三项兼容修复（DSH Dreaming 仅在 `global` Stage 2 输出 `<role_content>` 而 Stage 1 与非 PA `single_thread` 仅输出 `<bound_administrator>`、`CodexApproval` 直调补齐 `Nano host binding` 前缀一致性、将新增单测按行为拆分为 8 份 400 行以内文件），已本地复跑全部受影响 11 个 Vitest 文件（31/31）及命名/行数契约测试（2/2）通过；G2 在 `cf847bf38`/`85b441352` 采集的真实模型上下文与 S1–S9 旅程证据不受上述兼容修复影响，完整保留。
 - 关键旅程录屏：已交付 3 段 Web `1440×900` `1×` 原速真实模型录屏与拼图及章节说明（本机留档，未提交入仓）：
   - 修前对照：`/Users/czj/.cache/nano-evidence/journeys/bugfix-1032-pa-represents-owner/01-s1-schedule-via-pa-before.mp4`（`01:55.64`，基线 `773e252c1`）
   - S1 修后：`/Users/czj/.cache/nano-evidence/journeys/bugfix-1032-pa-represents-owner/01-s1-schedule-via-pa-after.mp4`（`01:38.00`，`cf847bf38`，与 `2be7a580f` S1 路径等价）

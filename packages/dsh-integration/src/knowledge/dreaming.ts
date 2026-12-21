@@ -628,7 +628,7 @@ export class Dreaming {
         const parentPrompt=await assembleAgentPrompt(this.ctx,parent,work.controller.signal);
         const systemRole=renderPrompt({...parentPrompt,sections:parentPrompt.sections.filter(section=>
           ['nano-product-identity','nano-global-mode','nano-communication','nano-personal-agent'].includes(section.name))});
-        const role=await this.readRole?.(currentConfig);
+        const role=currentConfig.mode==='global'?await this.readRole?.(currentConfig):undefined;
         const parentBinding=this.options.bindings.get(parent.id);
         const boundAdmin=!currentConfig.personal
           ? ((parentBinding as {ownerRef?:string}|undefined)?.ownerRef ?? parentBinding?.ownerId)
@@ -637,9 +637,12 @@ export class Dreaming {
           '<main_agent_background>',
           `<system_role>\n${systemRole}\n</system_role>`,
           ...(boundAdmin?[`<bound_administrator>${boundAdmin}</bound_administrator>`]:[]),
-          `<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`,
+          ...(currentConfig.mode==='global'?[`<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`]:[]),
           '</main_agent_background>',
         ];
+        const extractContext=boundAdmin
+          ? ['<main_agent_background>', `<bound_administrator>${boundAdmin}</bound_administrator>`, '</main_agent_background>']
+          : [];
         // Reuse the main Agent's current role definitions; freeze all background with this batch for budgeting and recovery.
         const render=()=>this.renderInput(current,library,owner,roleContext);
         let remaining:TaskSummary[]=[];
@@ -686,7 +689,7 @@ export class Dreaming {
               }else{
                 const childWork:Active={automatic:work.automatic,controller:work.controller,promise:Promise.resolve()};
                 const child=this.newRun(parent,config,childWork,library,target,cycleId,{...batch,id:randomUUID(),units:[],ranges:[],text:material.text},'extract');
-                try{summaries.push(await this.extract(parent,config,childWork,child,library,owner,material,roleContext));}
+                try{summaries.push(await this.extract(parent,config,childWork,child,library,owner,material,extractContext));}
                 catch(error){
                   child.state=signal.aborted?'cancelled':'failed';child.error=String(error);child.endedAt=Date.now();child.summary=this.summary(child);
                   await this.saveRun(child);await this.publish(child,childWork.handle);throw error;

@@ -431,12 +431,19 @@ export default class NanoRuntime {
       return update.prepare(operationId);
     });
     this.peer.handle('update.release', value => update.release((value as { operationId: string }).operationId));
+    const boundOwnerOf = (agent: Agent) => {
+      const rootId = boundRoot(agent.id) ?? agent.id;
+      const bound = this.bindings.get(rootId);
+      const cfg = configurationService.forAgent(agent);
+      return bound?.ownerRef ?? cfg?.personal?.ownerId ?? bound?.ownerId;
+    };
     ctx.plugin(CcApproval);
     ctx.plugin(CodexApproval, {
       boundRoot: sessionId => {
         const root = boundRoot(sessionId);
         return root ? ctx.agents.get(SessionId(root)) : undefined;
       },
+      boundOwnerOf,
       recordOwner: deletion ? (parent, child) => deletion.rememberReviewer(parent, child) : undefined,
     });
     const codex = new Promise<CodexApproval>(resolve => { ctx.inject(['codexApproval'], child => { resolve(child.codexApproval); }); });
@@ -446,12 +453,7 @@ export default class NanoRuntime {
         const role = await (await knowledge).documents.readRole(cfg);
         return role && 'content' in role && role.content && role.content.length <= 2000 ? role.content : undefined;
       },
-      boundOwnerOf: (agent: Agent) => {
-        const rootId = boundRoot(agent.id) ?? agent.id;
-        const bound = this.bindings.get(rootId);
-        const cfg = configurationService.forAgent(agent);
-        return bound?.ownerRef ?? cfg?.personal?.ownerId ?? bound?.ownerId;
-      },
+      boundOwnerOf,
     });
     const approval = new Promise<NanoApproval>(resolve => { ctx.inject(['nanoApproval'], child => { resolve(child.nanoApproval); }); });
     const configuration = new Promise<ConfigurationScopes>(resolve => { ctx.inject(['nanoConfiguration'], child => { configurationService = child.nanoConfiguration; resolve(configurationService); }); });
