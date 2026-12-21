@@ -251,6 +251,9 @@ def test_windows_desktop_offers_location_only_for_first_install():
     assert "uninsdeletevalue" in setup
     assert "if ExitCode = 2 then begin" in setup
     assert "Result := CustomMessage('PathTooLong');" in setup
+    assert "function NextButtonClick(CurPageID: Integer): Boolean;" in setup
+    assert "CurPageID = wpSelectDir" in setup
+    assert "LongPathsEnabled" in setup
     assert "en.PathTooLong=" in setup
     assert "zh.PathTooLong=" in setup
 

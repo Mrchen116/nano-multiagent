@@ -46,7 +46,8 @@ Windows 10 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录长路
   - 新增 `MaxLegacyInstallPathLength = 80`、`ExitCodePathTooLong = 2`、`InstallPathTooLongException`、`WindowsLongPathsEnabled()`（读取 `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled` 是否为 `1`）与 `ValidateInstallPathLength(rawPath, longPathsEnabled)`。
   - 在 `Main` 的 `PrepareInstall` 分支调用 `new DirectoryInfo(rawDir)` 之前、以及 `PrepareInstall(DirectoryInfo, DirectorySecurity)` 创建目录之前双重校验路径长度（先剥离 `\\?\` 与尾部分隔符），确保未开启系统长路径时超过 80 字符（含超过 248 字符触发 `PathTooLongException`）的自定义目录被拒绝、返回退出码 `2`，且不创建空目录或改动既有目录 ACL。
 - `packaging/desktop/windows/CrewdenDesktop.iss`：
-  - 在 `PrepareToInstall` 中区分 `DesktopGatewayHost.exe prepare-install` 退出码：`ExitCode = 2` 返回新增中英文提示 `PathTooLong`（明确说明 Windows 未开启长路径支持并引导改选 80 字符以内目录，如 `D:\Crewden`），其余非零退出码保持 `InvalidLocation`。
+  - 新增 `NextButtonClick(wpSelectDir)` 只读前置长度校验：交互式安装中用户在目录选择页点“下一步”即立刻拦截超长自定义路径并弹窗留在当前页（不创建任何目录），无需走到安装页再点“上一步”；静默安装继续由 `PrepareToInstall` 调 `DesktopGatewayHost.exe prepare-install` 兜底。
+  - 在 `PrepareToInstall` 中区分 `DesktopGatewayHost.exe prepare-install` 退出码：`ExitCode = 2` 返回更新后的中英文 `PathTooLong` 提示（同时适配目录页直接提示与超过 248 字符边界场景），其余非零退出码保持 `InvalidLocation`。
 - `apps/desktop/build.rs`：
   - 将嵌入的 Windows 应用清单重命名为 `WINDOWS_APP_MANIFEST`，在保留 `Microsoft.Windows.Common-Controls 6.0.0.0` 依赖的同时追加 `<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application>`，让已开启系统级长路径支持的 Windows 机器原生受益。
 - `packaging/desktop/windows/install-location.ps1` 与 `tests/unit/test_desktop_packaging.py`：
