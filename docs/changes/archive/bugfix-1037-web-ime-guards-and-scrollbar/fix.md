@@ -52,11 +52,11 @@ Platform-Parity-Exempt: Browser and Windows WebView2 DOM IME keydown guards and 
   - `src/IM/frontend/src/features/settings/models/model-service-editor.tsx`
   - `src/IM/frontend/src/features/settings/remote-access/solo-docker-export-dialog.tsx`
 - 在 `src/IM/frontend/src/styles/global.css` 的 `::-webkit-scrollbar` 中补充 `height: 6px;`。
-- 新增 `src/IM/frontend/src/features/chat/ime-guard.test.tsx`，覆盖 `isImeComposing` 及上述全部 11 个组件的组合态抑制与非组合态正常响应，以及 `global.css` 双轴 `6px` 滚动条断言。
+- 新增 `src/IM/frontend/src/features/chat/ime-guard.test.tsx` 与 `src/IM/frontend/src/features/chat/ime-guard-modals.test.tsx`（按输入/批注与弹窗关闭行为拆分，单文件均低于 400 行上限），覆盖 `isImeComposing` 及上述全部 11 个组件的组合态抑制与非组合态正常响应，以及 `global.css` 双轴 `6px` 滚动条断言。
 
 ## 验证
 
-- `pnpm --dir src/IM/frontend exec vitest run src/features/chat/ime-guard.test.tsx` 通过。
+- `pnpm --dir src/IM/frontend exec vitest run src/features/chat/ime-guard.test.tsx src/features/chat/ime-guard-modals.test.tsx` 通过。
 - `pnpm --dir src/IM/frontend typecheck` 通过。
 - `python3 scripts/check_desktop_acceptance.py --base-ref origin/develop --head-sha HEAD` 通过（不误触发系统级快捷键变更）。
 - `python3 scripts/check_platform_parity.py --base-ref origin/develop --head-ref unit/bugfix-1037-web-ime-guards-and-scrollbar` 通过。

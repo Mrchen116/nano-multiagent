@@ -3,24 +3,15 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setDesktopBootContextForTest } from "../../desktop/desktop-context";
-import { testConversation } from "../../test/chat-records";
 import { DesktopServerBar } from "../../desktop/desktop-server-bar";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { i18n } from "../../i18n";
-import { ModelDiscoveryModal } from "../settings/models/model-service-editor";
 import { BrowserPairingSection } from "../settings/nodes/browser-pairing-section";
-import { CustomAcpWorkerModal } from "../settings/nodes/custom-acp-worker-modal";
-import { SoloDockerExportDialog } from "../settings/remote-access/solo-docker-export-dialog";
 import { AttachmentAnnotationsPanel } from "./artifacts/attachment-annotations-panel";
-import type { AttachmentAnnotationAnchor, Conversation, Message } from "./chat-types";
-import { ForwardMessageModal } from "./components/forward-message-modal";
-import { NewChatModal } from "./components/new-chat-modal";
-import { NewGroupModal } from "./components/new-group-modal";
-import { EmojiPicker } from "./emoji/emoji-picker";
+import type { AttachmentAnnotationAnchor } from "./chat-types";
 import { isImeComposing } from "./ime-guard";
 
 function dispatchKeyboardEvent(
@@ -57,7 +48,7 @@ function withQueryClient(ui: React.ReactElement) {
   return <QueryClientProvider client={client}>{ui}</QueryClientProvider>;
 }
 
-describe("WEB-1 & WEB-3: IME composition guards and horizontal scrollbar CSS", () => {
+describe("WEB-1 & WEB-3: IME composition input/annotation guards and horizontal scrollbar CSS", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(async () => {
@@ -112,7 +103,6 @@ describe("WEB-1 & WEB-3: IME composition guards and horizontal scrollbar CSS", (
     const serverInput = screen.getByLabelText("IM 服务地址");
     fireEvent.change(serverInput, { target: { value: "http://public.example.com" } });
 
-    // Composing Enter must not trigger save()/validation alert; composing Escape must not close editor.
     dispatchKeyboardEvent(serverInput, "Enter", { isComposing: true });
     dispatchKeyboardEvent(serverInput, "Enter", { keyCode: 229 });
     expect(screen.queryByRole("alert")).toBeNull();
@@ -121,7 +111,6 @@ describe("WEB-1 & WEB-3: IME composition guards and horizontal scrollbar CSS", (
     dispatchKeyboardEvent(serverInput, "Escape", { keyCode: 229 });
     expect(screen.getByLabelText("IM 服务地址")).toBeInTheDocument();
 
-    // Plain Enter runs save() validation; plain Escape closes editing.
     dispatchKeyboardEvent(serverInput, "Enter");
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     dispatchKeyboardEvent(serverInput, "Escape");
@@ -241,12 +230,11 @@ describe("WEB-1 & WEB-3: IME composition guards and horizontal scrollbar CSS", (
 
     dispatchKeyboardEvent(composeInput, "Enter", { ctrlKey: true, isComposing: true });
     dispatchKeyboardEvent(composeInput, "Enter", { metaKey: true, keyCode: 229 });
-    expect(fetch).toHaveBeenCalledTimes(1); // Only initial listAttachmentAnnotations query.
+    expect(fetch).toHaveBeenCalledTimes(1);
 
     dispatchKeyboardEvent(composeInput, "Escape");
     expect(onClearDraftAnchor).toHaveBeenCalledTimes(1);
 
-    // Rerender in inspect mode with an inline queued draft to test inspector Escape & inline draft editor.
     rerender(
       withQueryClient(
         <AttachmentAnnotationsPanel
@@ -282,7 +270,6 @@ describe("WEB-1 & WEB-3: IME composition guards and horizontal scrollbar CSS", (
     dispatchKeyboardEvent(document, "Escape", { keyCode: 229 });
     expect(onCloseInspect).not.toHaveBeenCalled();
 
-    // Enter inline draft edit mode and test composing Escape / Ctrl+Enter on the inline editor.
     fireEvent.click(screen.getAllByTestId("artifact-draft-edit-draft-1")[0]!);
     const inlineInput = screen.getAllByTestId("artifact-draft-edit-input")[0]!;
     fireEvent.change(inlineInput, { target: { value: "更新后的批注" } });
@@ -300,152 +287,6 @@ describe("WEB-1 & WEB-3: IME composition guards and horizontal scrollbar CSS", (
 
     dispatchKeyboardEvent(document, "Escape");
     expect(onCloseInspect).toHaveBeenCalledTimes(1);
-  });
-
-  it("guards Escape across chat/settings modals and popovers during IME composition", () => {
-    globalThis.fetch = vi.fn(async () => Response.json([])) as unknown as typeof fetch;
-
-    // 1. ForwardMessageModal
-    const closeForward = vi.fn();
-    const conv: Conversation = {
-      ...testConversation("conv-1", "General", "u-1"),
-      type: "group",
-      visibility: "public",
-      can_write: true,
-      is_member: true,
-    };
-    const msg: Message = {
-      id: "msg-1",
-      conversation_id: "conv-1",
-      sender: { type: "user", id: "u-1", display_name: "Alice" },
-      sender_user_id: "u-1",
-      sender_type: "user",
-      content: "hello",
-      attachments: [],
-      delivery_status: "sent",
-      created_at: "2026-01-01T00:00:00Z",
-      permission_requests: [],
-    };
-    const { unmount: unmountForward } = render(
-      <ForwardMessageModal
-        open
-        sourceConversation={conv}
-        sourceMessage={msg}
-        conversations={[conv]}
-        selfUserId="u-1"
-        onClose={closeForward}
-        onForwarded={vi.fn()}
-      />,
-    );
-    dispatchKeyboardEvent(window, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(window, "Escape", { keyCode: 229 });
-    expect(closeForward).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(window, "Escape");
-    expect(closeForward).toHaveBeenCalledTimes(1);
-    unmountForward();
-
-    // 2. NewGroupModal
-    const closeGroup = vi.fn();
-    const { unmount: unmountGroup } = render(
-      <NewGroupModal agents={[]} onClose={closeGroup} onCreate={vi.fn()} />,
-    );
-    dispatchKeyboardEvent(window, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(window, "Escape", { keyCode: 229 });
-    expect(closeGroup).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(window, "Escape");
-    expect(closeGroup).toHaveBeenCalledTimes(1);
-    unmountGroup();
-
-    // 3. NewChatModal
-    const closeChat = vi.fn();
-    const { unmount: unmountChat } = render(
-      withQueryClient(<NewChatModal onClose={closeChat} onSelect={async () => {}} />),
-    );
-    dispatchKeyboardEvent(window, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(window, "Escape", { keyCode: 229 });
-    expect(closeChat).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(window, "Escape");
-    expect(closeChat).toHaveBeenCalledTimes(1);
-    unmountChat();
-
-    // 4. EmojiPicker
-    const closeEmoji = vi.fn();
-    function EmojiHarness() {
-      const triggerRef = useRef<HTMLButtonElement | null>(null);
-      return (
-        <div>
-          <button ref={triggerRef} type="button">
-            Emoji
-          </button>
-          <EmojiPicker
-            open
-            isMobile={false}
-            userId="u-1"
-            triggerRef={triggerRef}
-            onSelectInlineEmoji={vi.fn()}
-            onSelectSticker={vi.fn()}
-            onClose={closeEmoji}
-          />
-        </div>
-      );
-    }
-    const { unmount: unmountEmoji } = render(<EmojiHarness />);
-    dispatchKeyboardEvent(document, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(document, "Escape", { keyCode: 229 });
-    expect(closeEmoji).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(document, "Escape");
-    expect(closeEmoji).toHaveBeenCalledTimes(1);
-    unmountEmoji();
-
-    // 5. CustomAcpWorkerModal
-    const closeAcp = vi.fn();
-    const { unmount: unmountAcp } = render(
-      <CustomAcpWorkerModal
-        open
-        editingItem={null}
-        existingIds={[]}
-        submitting={false}
-        errorMessage={null}
-        onClose={closeAcp}
-        onSubmit={async () => {}}
-      />,
-    );
-    dispatchKeyboardEvent(window, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(window, "Escape", { keyCode: 229 });
-    expect(closeAcp).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(window, "Escape");
-    expect(closeAcp).toHaveBeenCalledTimes(1);
-    unmountAcp();
-
-    // 6. ModelDiscoveryModal
-    const closeDiscovery = vi.fn();
-    const { unmount: unmountDiscovery } = render(
-      <ModelDiscoveryModal
-        candidates={[{ id: "gpt-5.4", name: "GPT-5.4" }]}
-        existingModels={[]}
-        text={(zh) => zh}
-        onConfirm={vi.fn()}
-        onClose={closeDiscovery}
-      />,
-    );
-    dispatchKeyboardEvent(window, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(window, "Escape", { keyCode: 229 });
-    expect(closeDiscovery).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(window, "Escape");
-    expect(closeDiscovery).toHaveBeenCalledTimes(1);
-    unmountDiscovery();
-
-    // 7. SoloDockerExportDialog
-    const closeSoloExport = vi.fn();
-    const { unmount: unmountSolo } = render(
-      <SoloDockerExportDialog open onClose={closeSoloExport} />,
-    );
-    dispatchKeyboardEvent(window, "Escape", { isComposing: true });
-    dispatchKeyboardEvent(window, "Escape", { keyCode: 229 });
-    expect(closeSoloExport).not.toHaveBeenCalled();
-    dispatchKeyboardEvent(window, "Escape");
-    expect(closeSoloExport).toHaveBeenCalledTimes(1);
-    unmountSolo();
   });
 
   it("sets both width and height to 6px on ::-webkit-scrollbar for Windows WebView2 horizontal scrollbars", () => {
