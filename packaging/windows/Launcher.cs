@@ -7,8 +7,11 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -16,6 +19,41 @@ internal static class Launcher {
     static readonly string Self = Assembly.GetExecutingAssembly().Location;
     static readonly string Shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Crewden.lnk");
     const string Scheme = @"Software\Classes\crewden";
+    const int AsfwAny = -1;
+
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(int processId);
+
+    static void BringToFront(Form window) {
+        if (window == null || window.IsDisposed) return;
+        if (window.WindowState == FormWindowState.Minimized)
+            window.WindowState = FormWindowState.Normal;
+        window.TopMost = true;
+        window.Show();
+        window.Activate();
+        SetForegroundWindow(window.Handle);
+        window.TopMost = false;
+    }
+
+    static DialogResult ShowDialogBox(string text, string caption, MessageBoxButtons buttons,
+        MessageBoxIcon icon, MessageBoxDefaultButton defaultButton) {
+        using (var owner = new Form {
+            TopMost = true,
+            ShowInTaskbar = false,
+            FormBorderStyle = FormBorderStyle.None,
+            StartPosition = FormStartPosition.CenterScreen,
+            Size = new Size(1, 1),
+            Opacity = 0
+        }) {
+            owner.Show();
+            owner.Activate();
+            SetForegroundWindow(owner.Handle);
+            return MessageBox.Show(owner, text, caption, buttons, icon, defaultButton);
+        }
+    }
 
     // ProcessStartInfo.ArgumentList is unavailable on the inbox .NET Framework.
     static string Quote(string value) {
@@ -74,23 +112,33 @@ internal static class Launcher {
         }
         Register(Path.Combine(directory, "Crewden.exe"), true);
     }
-    static string ParseUri(string raw) {
-        const string prefix = "crewden://connect?origin=";
-        Package.Check(raw.StartsWith(prefix, StringComparison.Ordinal) && raw.Length <= 4096 &&
-            raw.IndexOfAny(new char[] {'&', '#', '\\', '"', '\r', '\n'}) < 0, "无法识别此 Crewden 连接。");
-        return Package.Origin(Uri.UnescapeDataString(raw.Substring(prefix.Length)));
+    internal static string ParseUri(string raw) {
+        const string invalid = "无法识别此 Crewden 连接。";
+        Package.Check(raw != null && raw.Length <= 4096 &&
+            raw.IndexOfAny(new char[] {'&', '#', '\\', '"', '\r', '\n'}) < 0, invalid);
+        const string withoutSlash = "crewden://connect?origin=";
+        const string withSlash = "crewden://connect/?origin=";
+        string encoded = null;
+        if (raw.StartsWith(withoutSlash, StringComparison.OrdinalIgnoreCase))
+            encoded = raw.Substring(withoutSlash.Length);
+        else if (raw.StartsWith(withSlash, StringComparison.OrdinalIgnoreCase))
+            encoded = raw.Substring(withSlash.Length);
+        Package.Check(!String.IsNullOrEmpty(encoded), invalid);
+        return Package.Origin(Uri.UnescapeDataString(encoded));
     }
     static string Cli(string root, params string[] args) {
         return Run(Path.Combine(root, "runtime", "node.exe"),
             new string[] { Path.Combine(root, "apps/node/lib/cli.js") }.Concat(args).ToArray());
     }
     static Form Window(string title, int height) {
-        return new Form { Text = title, ClientSize = new Size(530, height), MinimumSize = new Size(470, height + 40),
+        var form = new Form { Text = title, ClientSize = new Size(530, height), MinimumSize = new Size(470, height + 40),
             StartPosition = FormStartPosition.CenterScreen, AutoScaleMode = AutoScaleMode.Dpi,
             Font = new Font("Microsoft YaHei UI", 10F) };
+        form.Shown += delegate { BringToFront(form); };
+        return form;
     }
     static void Connect(string origin, bool confirmed) {
-        if (!confirmed && MessageBox.Show("允许这台电脑连接以下 IM 站点？\n\n" + origin,
+        if (!confirmed && ShowDialogBox("允许这台电脑连接以下 IM 站点？\n\n" + origin,
                 "连接 Crewden", MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2)
                 != DialogResult.OK) return;
         using (var window = Window("连接 Crewden", 150)) {
@@ -143,55 +191,97 @@ internal static class Launcher {
         }
         public override string ToString() { return Name; }
     }
+    static void SignalExistingManageWindow(string activateName) {
+        AllowSetForegroundWindow(AsfwAny);
+        for (int attempt = 0; attempt < 10; attempt++) {
+            try {
+                using (var existing = EventWaitHandle.OpenExisting(activateName)) {
+                    existing.Set();
+                    return;
+                }
+            } catch (WaitHandleCannotBeOpenedException) {
+                Thread.Sleep(50);
+            }
+        }
+    }
     static void Manage() {
-        using (var window = Window("Crewden 电脑端", 200)) {
-            var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), AutoScroll = true };
-            var list = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 465 };
-            var status = new Label { Width = 465, Height = 60, Text = "返回 IM 网页，点击「连接这台电脑」。" };
-            panel.Controls.Add(list);
-            panel.Controls.Add(status);
-            window.Controls.Add(panel);
-            var buttons = new List<Button>();
-            var root = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
-            var configs = Path.Combine(root, "connections");
-            if (Directory.Exists(configs)) foreach (var dir in Directory.GetDirectories(configs)) {
-                if (!File.Exists(Path.Combine(dir, ".windows-active.json"))) continue;
-                var item = new Connection { Config = Path.Combine(dir, "config.yaml"), Name = Path.GetFileName(dir) };
-                try { item.Name = Run(Path.Combine(item.Root, "runtime/node.exe"), Path.Combine(item.Root, "connection-name.cjs"), item.Config); }
-                catch (Exception) { /* Keep the repairable connection visible. */ }
-                list.Items.Add(item);
+        var sid = WindowsIdentity.GetCurrent().User.Value;
+        var mutexName = @"Local\CrewdenManage-" + sid;
+        var activateName = @"Local\CrewdenManageActivate-" + sid;
+        bool createdNew;
+        using (var singleInstance = new Mutex(true, mutexName, out createdNew)) {
+            if (!createdNew) {
+                SignalExistingManageWindow(activateName);
+                return;
             }
-            Func<string, Task> action = async verb => {
-                var selected = (Connection)list.SelectedItem;
-                if (selected == null) return;
-                list.Enabled = false;
-                buttons.ForEach(button => button.Enabled = false);
-                status.Text = "正在读取电脑状态…";
-                try {
-                    status.Text = await Task.Run(delegate {
-                        if (verb != "status") Cli(selected.Root, verb, "--config", selected.Config);
-                        var auto = Cli(selected.Root, "autostart-status", "--config", selected.Config);
-                        string state;
-                        try { state = Cli(selected.Root, "status", "--config", selected.Config); }
-                        catch (InvalidOperationException e) { state = e.Message; }
-                        return state + "\n登录自启" + (auto == "enabled" ? "已开启" : "已关闭");
-                    });
-                } catch (Exception error) { status.Text = error.Message; }
-                finally { list.Enabled = true; buttons.ForEach(button => button.Enabled = true); }
-            };
-            var labels = new[] { "启动", "停止", "开启登录自启", "关闭登录自启" };
-            var verbs = new[] { "start", "stop", "autostart-on", "autostart-off" };
-            for (int i = 0; i < labels.Length; i++) {
-                string verb = verbs[i];
-                var button = new Button { Text = labels[i], AutoSize = true, Enabled = list.Items.Count > 0 };
-                button.Click += async delegate { await action(verb); };
-                panel.Controls.Add(button);
-                buttons.Add(button);
+            try {
+                using (var activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateName))
+                using (var window = Window("Crewden 电脑端", 200)) {
+                    var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14), AutoScroll = true };
+                    var list = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 465 };
+                    var status = new Label { Width = 465, Height = 60, Text = "返回 IM 网页，点击「连接这台电脑」。" };
+                    panel.Controls.Add(list);
+                    panel.Controls.Add(status);
+                    window.Controls.Add(panel);
+                    var buttons = new List<Button>();
+                    var root = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
+                    var configs = Path.Combine(root, "connections");
+                    if (Directory.Exists(configs)) foreach (var dir in Directory.GetDirectories(configs)) {
+                        if (!File.Exists(Path.Combine(dir, ".windows-active.json"))) continue;
+                        var item = new Connection { Config = Path.Combine(dir, "config.yaml"), Name = Path.GetFileName(dir) };
+                        try { item.Name = Run(Path.Combine(item.Root, "runtime/node.exe"), Path.Combine(item.Root, "connection-name.cjs"), item.Config); }
+                        catch (Exception) { /* Keep the repairable connection visible. */ }
+                        list.Items.Add(item);
+                    }
+                    Func<string, Task> action = async verb => {
+                        var selected = (Connection)list.SelectedItem;
+                        if (selected == null) return;
+                        list.Enabled = false;
+                        buttons.ForEach(button => button.Enabled = false);
+                        status.Text = "正在读取电脑状态…";
+                        try {
+                            status.Text = await Task.Run(delegate {
+                                if (verb != "status") Cli(selected.Root, verb, "--config", selected.Config);
+                                var auto = Cli(selected.Root, "autostart-status", "--config", selected.Config);
+                                string state;
+                                try { state = Cli(selected.Root, "status", "--config", selected.Config); }
+                                catch (InvalidOperationException e) { state = e.Message; }
+                                return state + "\n登录自启" + (auto == "enabled" ? "已开启" : "已关闭");
+                            });
+                        } catch (Exception error) { status.Text = error.Message; }
+                        finally { list.Enabled = true; buttons.ForEach(button => button.Enabled = true); }
+                    };
+                    var labels = new[] { "启动", "停止", "开启登录自启", "关闭登录自启" };
+                    var verbs = new[] { "start", "stop", "autostart-on", "autostart-off" };
+                    for (int i = 0; i < labels.Length; i++) {
+                        string verb = verbs[i];
+                        var button = new Button { Text = labels[i], AutoSize = true, Enabled = list.Items.Count > 0 };
+                        button.Click += async delegate { await action(verb); };
+                        panel.Controls.Add(button);
+                        buttons.Add(button);
+                    }
+                    list.SelectedIndexChanged += async delegate { await action("status"); };
+                    window.Shown += delegate { if (list.Items.Count != 0) list.SelectedIndex = 0; };
+                    RegisteredWaitHandle waitHandle = ThreadPool.RegisterWaitForSingleObject(activateEvent, delegate(object state, bool timedOut) {
+                        if (timedOut || window.IsDisposed || !window.IsHandleCreated) return;
+                        try { window.BeginInvoke(new Action(delegate { BringToFront(window); })); }
+                        catch (ObjectDisposedException) { }
+                        catch (InvalidOperationException) { }
+                    }, null, Timeout.Infinite, false);
+                    try {
+                        Application.Run(window);
+                    } finally {
+                        using (var unregistered = new ManualResetEvent(false)) {
+                            if (waitHandle.Unregister(unregistered))
+                                unregistered.WaitOne(1000);
+                        }
+                    }
+                }
+            } finally {
+                try { singleInstance.ReleaseMutex(); }
+                catch (ApplicationException) { }
             }
-            list.SelectedIndexChanged += async delegate { await action("status"); };
-            window.Shown += delegate { if (list.Items.Count != 0) list.SelectedIndex = 0; };
-            Application.Run(window);
         }
     }
     [STAThread]
@@ -212,7 +302,7 @@ internal static class Launcher {
             return 0;
         } catch (Exception error) {
             if (unattended) Console.Error.WriteLine(error.Message);
-            else MessageBox.Show(error.Message, "Crewden", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            else ShowDialogBox(error.Message, "Crewden", MessageBoxButtons.OK, MessageBoxIcon.Error, MessageBoxDefaultButton.Button1);
             return 1;
         }
     }
