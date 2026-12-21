@@ -1,6 +1,4 @@
-import {setMediaDownloadAgent} from '@nano/product-contracts/im-media-http';
 import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
-import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
 import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
 import {AgentSignatures} from './agent-signatures.js';
@@ -13,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 import { AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
 import { requestIm, type ImRequestOptions } from './im-http.js';
-import { uploadAttachment, uploadScreenshot, downloadAttachment } from './file-transfer.js';
+import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedImageBase64 } from './file-transfer.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -1324,14 +1322,15 @@ trajectory = new NodeTrajectory({ direct: !!lan, imUrl: config.im_service.url, r
     && binding?.agentId === scope.rootAgentId && validConversation;
 } });
 async function downloadImage(url: string, agentId: string) {
-    if (url.startsWith('external:')) return external.image(url, agentId).data.toString('base64');
-    const target = new URL(url, config.im_service.url);
-    if (target.origin !== new URL(config.im_service.url).origin) throw new Error('Image must come from the authenticated IM media service');
-    setMediaDownloadAgent(target, agentId);
-    const signal = await authorizeLan?.();
-    const response = await fetchImHttp(target, { signal, ...(signal ? {redirect:'error'} : {}), headers: { Authorization: `Bearer ${relay.registration?.gateway_access_token ?? config.im_service.token}` } });
-    if (!response.ok) throw new Error(`Image download failed: ${response.status}`);
-    return Buffer.from(await response.arrayBuffer()).toString('base64');
+    return fetchAuthorizedImageBase64(
+      {
+        authorize: authorizeLan,
+        baseUrl: config.im_service.url,
+        token: () => relay.registration?.gateway_access_token ?? config.im_service.token,
+        resolveExternalAttachment: (extUrl, extAgentId) => external.resolveAttachment(extUrl, extAgentId),
+      },
+      { url, agentId },
+    );
 }
 
 async function im(path: string, options?: ImRequestOptions): Promise<unknown> {
@@ -1495,7 +1494,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   uploadScreenshot: input => uploadScreenshot(im, input),
   stageExternalImage: input => external.stageOutboundImage(input),
   uploadAttachment: input => uploadAttachment(im, input),
-  downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.attachment(url, agentId) }, input),
+  downloadAttachment: input => downloadAttachment({ authorize:authorizeLan, baseUrl: config.im_service.url, token: () => relay.registration?.gateway_access_token ?? config.im_service.token, nodeHome: home, resolveExternalAttachment: (url, agentId) => external.resolveAttachment(url, agentId) }, input),
   onError: error => reportError(error),
   onWork: () => workSync.signal(),
   onProgress: (id,state) => {
