@@ -93,6 +93,26 @@ begin
     Result := CompareText(ExpandConstant('{app}'), ExpandConstant('{localappdata}\CrewdenDesktop\bin')) <> 0;
 end;
 
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  SelectedDir: String;
+  LongPathsEnabled: Cardinal;
+begin
+  Result := True;
+  if (CurPageID = wpSelectDir) and (PreviousDir = '') then begin
+    SelectedDir := RemoveBackslashUnlessRoot(WizardDirValue);
+    if CompareText(SelectedDir, ExpandConstant('{localappdata}\CrewdenDesktop\bin')) <> 0 then begin
+      if (not RegQueryDWordValue(HKLM, 'SYSTEM\CurrentControlSet\Control\FileSystem', 'LongPathsEnabled', LongPathsEnabled))
+          or (LongPathsEnabled <> 1) then begin
+        if Length(SelectedDir) > 80 then begin
+          SuppressibleMsgBox(CustomMessage('PathTooLong'), mbError, MB_OK, IDOK);
+          Result := False;
+        end;
+      end;
+    end;
+  end;
+end;
+
 function DesktopHome(Param: String): String;
 begin
   Result := GetEnv('CREWDEN_DESKTOP_HOME');
@@ -140,8 +160,15 @@ begin
   if (PreviousDir = '') and CustomLayout then begin
     ExtractTemporaryFile('DesktopGatewayHost.exe');
     if not Exec(ExpandConstant('{tmp}\DesktopGatewayHost.exe'),
-        PrepareInstallHostArgs(ExpandConstant('{app}')), '', SW_HIDE, ewWaitUntilTerminated, ExitCode)
-        or (ExitCode <> 0) then begin
+        PrepareInstallHostArgs(ExpandConstant('{app}')), '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then begin
+      Result := CustomMessage('InvalidLocation');
+      Exit;
+    end;
+    if ExitCode = 2 then begin
+      Result := CustomMessage('PathTooLong');
+      Exit;
+    end;
+    if ExitCode <> 0 then begin
       Result := CustomMessage('InvalidLocation');
       Exit;
     end;
@@ -220,5 +247,7 @@ en.StorageHint=Use a new NTFS folder for the runtime and new data. Existing node
 zh.StorageHint=选择本机 NTFS 新目录（如 D:\Crewden）。运行环境和新数据也存到这里，已有节点不动。
 en.InvalidLocation=Go back and choose a new, writable folder on a local NTFS drive.
 zh.InvalidLocation=无法使用这个位置。请点击“上一步”返回目录选择页，输入可写的本机 NTFS 新目录，例如 D:\Crewden。
+en.PathTooLong=The selected folder path is too long for Windows (use 80 characters or fewer when Windows Long Paths are disabled). Choose a shorter folder, such as D:\Crewden.
+zh.PathTooLong=所选安装路径过长（未开启 Windows 长路径支持时需在 80 字符以内）。请选择更短的目录，例如 D:\Crewden。
 en.KeepLocation=Updates must use the current installation folder. Run Setup again without changing the path.
 zh.KeepLocation=升级需保留原安装目录。请重新运行安装包，不要更改路径。

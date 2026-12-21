@@ -249,6 +249,55 @@ def test_windows_desktop_offers_location_only_for_first_install():
     assert "DefaultDirName={localappdata}\\CrewdenDesktop\\bin" in setup
     assert "PrepareInstallHostArgs(" in setup
     assert "uninsdeletevalue" in setup
+    assert "if ExitCode = 2 then begin" in setup
+    assert "Result := CustomMessage('PathTooLong');" in setup
+    assert "function NextButtonClick(CurPageID: Integer): Boolean;" in setup
+    assert "CurPageID = wpSelectDir" in setup
+    assert "LongPathsEnabled" in setup
+    assert "en.PathTooLong=" in setup
+    assert "zh.PathTooLong=" in setup
+
+
+def test_windows_desktop_long_path_guard_and_manifest() -> None:
+    import xml.etree.ElementTree as ET
+
+    host_cs = (ROOT / "packaging/desktop/windows/DesktopGatewayHost.cs").read_text(
+        encoding="utf-8"
+    )
+    assert "const int MaxLegacyInstallPathLength = 80;" in host_cs
+    assert "const int ExitCodePathTooLong = 2;" in host_cs
+    assert "LongPathsEnabled" in host_cs
+    assert "ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());" in host_cs
+    assert (
+        "ValidateInstallPathLength(dir.FullName, WindowsLongPathsEnabled());" in host_cs
+    )
+    assert host_cs.index(
+        "ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());"
+    ) < host_cs.index("PrepareInstall(new DirectoryInfo(rawDir), acl);")
+    assert (
+        "if (ex is InstallPathTooLongException || ex is PathTooLongException)"
+        in host_cs
+    )
+
+    build_rs = (ROOT / "apps/desktop/build.rs").read_text(encoding="utf-8")
+    start = build_rs.index('<assembly xmlns="urn:schemas-microsoft-com:asm.v1"')
+    end = build_rs.index("</assembly>") + len("</assembly>")
+    manifest_xml = build_rs[start:end]
+    root = ET.fromstring(manifest_xml)
+    long_path_node = root.find(
+        "{urn:schemas-microsoft-com:asm.v3}application/"
+        "{urn:schemas-microsoft-com:asm.v3}windowsSettings/"
+        "{http://schemas.microsoft.com/SMI/2016/WindowsSettings}longPathAware"
+    )
+    assert (
+        long_path_node is not None and (long_path_node.text or "").strip() == "true"
+    ), (
+        f"Expected <longPathAware>true</longPathAware> under asm.v3 application/windowsSettings: {manifest_xml}"
+    )
+    assert any(
+        elem.attrib.get("name") == "Microsoft.Windows.Common-Controls"
+        for elem in root.iter()
+    )
 
 
 def test_inno_setup_uninstall_clears_startup_approved_run_when_owned() -> None:
