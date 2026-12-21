@@ -5887,7 +5887,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         "retry": {"path": desktop_http::SEED_RETRY.path, "method": desktop_http::SEED_RETRY.method.as_str()},
         "soloRetry": {"path": desktop_http::SOLO_RETRY.path, "method": desktop_http::SOLO_RETRY.method.as_str()},
         "switchServer": {"path": desktop_http::SWITCH_SERVER.path, "method": desktop_http::SWITCH_SERVER.method.as_str()},
+        "dismissPendingServer": {"path": desktop_http::DISMISS_PENDING_SERVER.path, "method": desktop_http::DISMISS_PENDING_SERVER.method.as_str()},
         "context": {"path": desktop_http::CONTEXT.path, "method": desktop_http::CONTEXT.method.as_str()},
+        "contextEventName": desktop_http::WINDOW_CONTEXT,
         "seedReady": seed_ready,
         "seedError": seed_err,
         "seedErrorGuidance": seed_guidance,
@@ -5899,6 +5901,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         "officialImOrigin": crate::config::OFFICIAL_IM_ORIGIN,
         "savedRemoteWorkspaces": saved_remote_workspaces,
         "imOrigin": cfg.im_origin,
+        "pendingServerSwitch": state.pending_server_switch.lock().unwrap().clone(),
+        "deepLinkError": state.deep_link_error.lock().unwrap().clone(),
         "hostLogPath": state.paths.host_log_path().to_string_lossy(),
         "soloLogPath": state.paths.solo_im_log_path().to_string_lossy(),
         "hostLogTail": host_log_tail,
@@ -5990,9 +5994,70 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   }
   .team-input-row input:focus { outline: 2px solid rgba(107, 67, 216, 0.35); border-color: #6B43D8; }
   .team-err { display: none; margin-top: 8px; font-size: 12px; color: #B91C1C; }
+  .dl-overlay {
+    display: none; position: fixed; inset: 0; z-index: 40;
+    background: rgba(24, 18, 38, 0.48); backdrop-filter: blur(2px);
+    align-items: center; justify-content: center; padding: 20px;
+  }
+  .dl-overlay.open { display: flex; }
+  .dl-card {
+    width: min(460px, 100%); background: #FFFFFF;
+    border: 1px solid rgba(36, 28, 53, 0.12); border-radius: 20px;
+    padding: 24px 24px 22px; box-shadow: 0 24px 56px -18px rgba(24, 18, 38, 0.32);
+  }
+  .dl-chip {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 600; background: #F3EFFC; color: #5B35C5;
+    margin-bottom: 10px;
+  }
+  .dl-chip.warn { background: #FEF3C7; color: #92400E; }
+  .dl-card h2 { margin: 0 0 8px; font-size: 18px; font-weight: 700; color: #241C35; }
+  .dl-compare {
+    margin-top: 14px; padding: 12px 14px; border-radius: 12px;
+    background: #F8F7FC; border: 1px solid rgba(36, 28, 53, 0.08);
+    display: grid; gap: 10px;
+  }
+  .dl-compare-row span { display: block; font-size: 11.5px; color: #655D77; margin-bottom: 2px; }
+  .dl-compare-row code {
+    display: block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; color: #241C35; overflow-wrap: anywhere;
+  }
+  .dl-http-warn {
+    display: none; margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+    background: #FFFBEB; border: 1px solid #FDE68A; color: #78350F;
+    font-size: 12px; line-height: 1.5;
+  }
+  .dl-http-warn strong { display: block; margin-bottom: 2px; }
+  .dl-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
 </style>
 </head>
 <body>
+  <div class="dl-overlay" id="dl-overlay" data-testid="splash-deep-link-modal">
+    <div class="dl-card" id="dl-card" role="dialog" aria-modal="true" aria-labelledby="dl-title">
+      <span class="dl-chip" id="dl-chip">外部连接请求</span>
+      <h2 id="dl-title">确认切换连接的 IM 服务？</h2>
+      <p id="dl-desc"></p>
+      <div class="dl-compare">
+        <div class="dl-compare-row">
+          <span id="dl-current-label">当前服务</span>
+          <code id="dl-current-origin"></code>
+        </div>
+        <div class="dl-compare-row" id="dl-target-row">
+          <span>目标服务</span>
+          <code id="dl-target-origin"></code>
+        </div>
+      </div>
+      <div class="dl-http-warn" id="dl-http-warn" role="alert">
+        <strong>未加密的内网 HTTP 连接</strong>
+        <span>目标地址未使用 HTTPS 加密，仅建议在受信任的内网局域网环境连接，请勿在公共网络下输入账号密码或密钥。</span>
+      </div>
+      <div class="team-err" id="dl-action-err" role="alert"></div>
+      <div class="dl-actions">
+        <button type="button" class="btn-secondary" id="dl-dismiss-btn">保留原服务</button>
+        <button type="button" id="dl-confirm-btn">确认切换</button>
+      </div>
+    </div>
+  </div>
   <main class="card">
     <div class="brand">
       <div class="mark" aria-hidden="true">
@@ -6039,6 +6104,92 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   let latestState = { ...INIT };
   let currentMode = INIT.workspaceMode || "solo";
   let retryTarget = "seed";
+  let dlBusy = false;
+  let pendingPostSeedRoute = null;
+
+  function buildPostSwitchRoute(pending) {
+    const pairCode = pending && typeof pending.pairing_code === "string"
+      ? pending.pairing_code.trim()
+      : "";
+    if (pairCode) {
+      const pairKind = (pending && pending.pairing_kind) || "node";
+      return "/pair?kind=" + encodeURIComponent(pairKind) + "#code=" + encodeURIComponent(pairCode);
+    }
+    return "/login";
+  }
+
+  function renderDeepLinkModal() {
+    const overlay = document.getElementById("dl-overlay");
+    const card = document.getElementById("dl-card");
+    const chip = document.getElementById("dl-chip");
+    const title = document.getElementById("dl-title");
+    const desc = document.getElementById("dl-desc");
+    const currentLabel = document.getElementById("dl-current-label");
+    const currentOriginEl = document.getElementById("dl-current-origin");
+    const targetRow = document.getElementById("dl-target-row");
+    const targetOriginEl = document.getElementById("dl-target-origin");
+    const httpWarn = document.getElementById("dl-http-warn");
+    const dismissBtn = document.getElementById("dl-dismiss-btn");
+    const confirmBtn = document.getElementById("dl-confirm-btn");
+
+    const dlError = latestState.deepLinkError || null;
+    const pending = latestState.pendingServerSwitch || null;
+    const currentDisplay = currentMode === "solo"
+      ? "本机团队"
+      : (latestState.imOrigin || "");
+
+    if (dlError) {
+      overlay.classList.add("open");
+      card.setAttribute("role", "alertdialog");
+      chip.textContent = dlError.includes("明文") ? "安全保护已拦截" : "连接请求无效";
+      chip.className = "dl-chip warn";
+      title.textContent = dlError.includes("明文")
+        ? "已拦截不安全的明文连接请求"
+        : "无法识别的服务连接请求";
+      desc.textContent = dlError;
+      currentLabel.textContent = "当前保持连接的服务";
+      currentOriginEl.textContent = currentDisplay;
+      targetRow.style.display = "none";
+      httpWarn.style.display = "none";
+      dismissBtn.textContent = "我知道了";
+      dismissBtn.className = "";
+      dismissBtn.disabled = dlBusy;
+      confirmBtn.style.display = "none";
+      return;
+    }
+
+    if (pending && pending.target_origin) {
+      overlay.classList.add("open");
+      card.setAttribute("role", "dialog");
+      chip.textContent = "外部连接请求";
+      chip.className = "dl-chip";
+      const isPair = Boolean(pending.pairing_code && String(pending.pairing_code).trim());
+      title.textContent = isPair
+        ? "确认连接此本机团队并绑定本机节点？"
+        : "确认切换连接的 IM 服务？";
+      let bodyText = isPair
+        ? "确认后将使用一次性配对码免密登录目标空间，并自动将这台机器作为执行节点绑定上线；当前工作区的本机数据仍会独立保留。"
+        : "检测到来自浏览器的服务切换请求。切换后将进入新服务的登录页，原服务的本机配置仍会独立保留。";
+      if (!latestState.seedReady) {
+        bodyText += " 运行环境准备完成后将自动前往目标团队。";
+      }
+      desc.textContent = bodyText;
+      currentLabel.textContent = "当前服务";
+      currentOriginEl.textContent = currentDisplay;
+      targetRow.style.display = "block";
+      targetOriginEl.textContent = pending.target_origin;
+      httpWarn.style.display = pending.is_cleartext_http ? "block" : "none";
+      dismissBtn.textContent = "保留原服务";
+      dismissBtn.className = "btn-secondary";
+      dismissBtn.disabled = dlBusy;
+      confirmBtn.style.display = "inline-block";
+      confirmBtn.disabled = dlBusy;
+      confirmBtn.textContent = dlBusy ? "正在切换…" : "确认切换";
+      return;
+    }
+
+    overlay.classList.remove("open");
+  }
 
   function formatLogDetail(state) {
     const parts = [];
@@ -6073,9 +6224,16 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         : latestState.hostLogTail,
       soloLogTail: state.soloLogTail !== undefined && state.soloLogTail !== null
         ? state.soloLogTail
-        : latestState.soloLogTail
+        : latestState.soloLogTail,
+      pendingServerSwitch: dlBusy
+        ? latestState.pendingServerSwitch
+        : (state.pendingServerSwitch !== undefined ? state.pendingServerSwitch : latestState.pendingServerSwitch),
+      deepLinkError: dlBusy
+        ? latestState.deepLinkError
+        : (state.deepLinkError !== undefined ? state.deepLinkError : latestState.deepLinkError)
     };
     currentMode = latestState.workspaceMode || "solo";
+    renderDeepLinkModal();
     const hasFailure = (!latestState.seedReady && Boolean(latestState.seedError))
       || (currentMode === "solo" && latestState.soloStartupState === "failed");
     const progress = document.getElementById("progress");
@@ -6284,13 +6442,82 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     try { await fetch(ep.path, { method: ep.method }); } catch {}
   });
 
-  setInterval(async () => {
+  document.getElementById("dl-dismiss-btn").addEventListener("click", async () => {
+    if (dlBusy) return;
+    dlBusy = true;
+    const errEl = document.getElementById("dl-action-err");
+    errEl.style.display = "none";
+    renderDeepLinkModal();
+    try {
+      await fetch(INIT.dismissPendingServer.path, { method: INIT.dismissPendingServer.method });
+    } catch {
+      // Clear local modal state even if host restarted.
+    } finally {
+      dlBusy = false;
+      applyState({ pendingServerSwitch: null, deepLinkError: null });
+    }
+  });
+
+  document.getElementById("dl-confirm-btn").addEventListener("click", async () => {
+    const pending = latestState.pendingServerSwitch;
+    if (dlBusy || !pending || !pending.target_origin) return;
+    dlBusy = true;
+    const errEl = document.getElementById("dl-action-err");
+    errEl.style.display = "none";
+    renderDeepLinkModal();
+    const nextRoute = buildPostSwitchRoute(pending);
+    try {
+      const res = await fetch(INIT.switchServer.path, {
+        method: INIT.switchServer.method,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mode: "remote", im_origin: pending.target_origin })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        dlBusy = false;
+        errEl.textContent = data.detail || "切换服务失败，请稍后重试";
+        errEl.style.display = "block";
+        renderDeepLinkModal();
+        return;
+      }
+      if (data.seed_ready) {
+        window.location.replace(nextRoute);
+        return;
+      }
+      pendingPostSeedRoute = nextRoute;
+      dlBusy = false;
+      applyState({
+        seedReady: Boolean(data.seed_ready),
+        seedError: data.seed_error,
+        seedErrorGuidance: data.seed_error_guidance,
+        workspaceMode: data.workspace_mode,
+        soloStartupState: data.solo_startup_state,
+        soloStartupError: data.solo_startup_error,
+        imOrigin: data.im_origin,
+        pendingServerSwitch: null,
+        deepLinkError: null,
+        hostLogPath: data.host_log_path,
+        soloLogPath: INIT.soloLogPath,
+        hostLogTail: data.host_log_tail,
+        soloLogTail: data.solo_log_tail
+      });
+    } catch {
+      dlBusy = false;
+      errEl.textContent = "连接切换失败，请稍后重试";
+      errEl.style.display = "block";
+      renderDeepLinkModal();
+    }
+  });
+
+  async function refreshContext() {
     try {
       const res = await fetch(INIT.context.path, { method: INIT.context.method, cache: "no-store" });
       if (!res.ok) return;
       const ctx = await res.json();
       if (ctx.seed_ready && (ctx.workspace_mode !== "solo" || ctx.solo_startup_state === "ready")) {
-        if (ctx.workspace_mode === "remote" && INIT.workspaceMode === "solo") {
+        if (pendingPostSeedRoute) {
+          window.location.replace(pendingPostSeedRoute);
+        } else if (ctx.workspace_mode === "remote" && INIT.workspaceMode === "solo") {
           window.location.replace("/login");
         } else {
           window.location.reload();
@@ -6305,13 +6532,21 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloStartupState: ctx.solo_startup_state,
         soloStartupError: ctx.solo_startup_error,
         imOrigin: ctx.im_origin,
+        pendingServerSwitch: ctx.pending_server_switch ?? null,
+        deepLinkError: ctx.deep_link_error ?? null,
         hostLogPath: ctx.host_log_path,
         soloLogPath: INIT.soloLogPath,
         hostLogTail: ctx.host_log_tail,
         soloLogTail: ctx.solo_log_tail
       });
     } catch {}
-  }, 600);
+  }
+
+  if (INIT.contextEventName) {
+    window.addEventListener(INIT.contextEventName, () => { void refreshContext(); });
+  }
+  window.addEventListener("focus", () => { void refreshContext(); });
+  setInterval(() => { void refreshContext(); }, 600);
 </script>
 </body>
 </html>"##;
@@ -11825,5 +12060,152 @@ process.stdin.on('end', () => {{
                 .contains("Solo IM crashed on port bind"),
             "Solo startup failure must expose solo_log_tail in /desktop/v1/context"
         );
+    }
+
+    #[tokio::test]
+    async fn seed_preparation_splash_surfaces_deep_link_confirmation_errors_and_switch_flow() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        let extract_init = |html: &str| -> Value {
+            let script_start = html.find("<script>").unwrap() + "<script>".len();
+            let script_end = html[script_start..].find("</script>").unwrap() + script_start;
+            assert!(
+                html[script_end + "</script>".len()..]
+                    .to_ascii_lowercase()
+                    .find("</script>")
+                    .is_none(),
+                "inline INIT JSON must not close <script> early"
+            );
+            let script_body = &html[script_start..script_end];
+            let init_prefix = "const INIT = ";
+            let init_pos = script_body.find(init_prefix).unwrap() + init_prefix.len();
+            let init_end = script_body[init_pos..].find(";\n").unwrap() + init_pos;
+            serde_json::from_str(&script_body[init_pos..init_end]).expect("valid splash INIT JSON")
+        };
+
+        // 1. Solo failure state: receiving a connect deep link embeds pendingServerSwitch and modal endpoints in splash HTML.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+        host.state.host_config.write().unwrap().workspace_mode = WorkspaceMode::Solo;
+        host.state
+            .set_solo_failed("等待本机工作区服务就绪超时（90 秒）。".to_string());
+        handle_deep_link_url(
+            &host.state,
+            "crewden-desktop://connect?origin=https%3A%2F%2Fteam.example.com",
+        );
+
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cap_cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
+        let client = reqwest::Client::new();
+
+        let splash_html = client
+            .get(format!("{}/", host_origin))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(splash_html.contains("data-testid=\"splash-deep-link-modal\""));
+        let init_connect = extract_init(&splash_html);
+        assert_eq!(
+            init_connect["pendingServerSwitch"]["target_origin"],
+            json!("https://team.example.com")
+        );
+        assert_eq!(
+            init_connect["dismissPendingServer"]["path"],
+            json!(desktop_http::DISMISS_PENDING_SERVER.path)
+        );
+        assert_eq!(
+            init_connect["contextEventName"],
+            json!(desktop_http::WINDOW_CONTEXT)
+        );
+
+        // 2. Dismissing via the advertised endpoint clears pending_server_switch and deep_link_error.
+        let dismiss_res = desktop_http::DISMISS_PENDING_SERVER
+            .request(&client, &host_origin)
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dismiss_res.status(), StatusCode::OK);
+        let ctx_after_dismiss = build_context_payload(&host.state);
+        assert!(ctx_after_dismiss["pending_server_switch"].is_null());
+        assert!(ctx_after_dismiss["deep_link_error"].is_null());
+
+        // 3. Pairing deep link on private LAN HTTP while seed is Preparing embeds cleartext flag & pairing fields.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Preparing;
+        handle_deep_link_url(
+            &host.state,
+            "crewden-desktop://pair-node?im=http%3A%2F%2F192.168.1.25%3A8080&code=PAIR-9988",
+        );
+        let init_pair = extract_init(&render_seed_preparation_html(&host.state));
+        assert_eq!(
+            init_pair["pendingServerSwitch"],
+            json!({
+                "target_origin": "http://192.168.1.25:8080",
+                "is_cleartext_http": true,
+                "pairing_code": "PAIR-9988",
+                "pairing_kind": "node"
+            })
+        );
+
+        // 4. Rejected public cleartext HTTP deep link surfaces escaped deepLinkError in splash INIT.
+        handle_deep_link_url(
+            &host.state,
+            "crewden-desktop://connect?origin=http%3A%2F%2Fpublic.example.com",
+        );
+        let init_rejected = extract_init(&render_seed_preparation_html(&host.state));
+        assert!(init_rejected["pendingServerSwitch"].is_null());
+        assert!(
+            init_rejected["deepLinkError"]
+                .as_str()
+                .unwrap()
+                .contains("已拦截不安全的明文连接请求"),
+            "deepLinkError={}",
+            init_rejected["deepLinkError"]
+        );
+
+        // 5. Confirming switch from Solo Failed state moves workspace to Remote and makes workspace ready.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+        handle_deep_link_url(
+            &host.state,
+            "crewden-desktop://connect?origin=https%3A%2F%2Fteam.example.com",
+        );
+        let switched: Value = desktop_http::SWITCH_SERVER
+            .request(
+                &client,
+                &host_origin,
+                &json!({ "mode": "remote", "im_origin": "https://team.example.com" }),
+            )
+            .header("Origin", &host_origin)
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(switched["workspace_mode"], json!("remote"));
+        assert_eq!(switched["im_origin"], json!("https://team.example.com"));
+        assert_eq!(switched["seed_ready"], json!(true));
+        assert!(switched["pending_server_switch"].is_null());
+        let cfg = host.state.host_config.read().unwrap().clone();
+        assert!(host.state.is_workspace_ready(&cfg));
     }
 }

@@ -68,7 +68,7 @@ const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').t
 const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}, testOnly = false) =>
   `${testOnly ? '#[cfg(test)]\n#[allow(dead_code)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
 const clients = [
-  ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','context',
+  ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','dismissPendingServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
   ...(['usagePreference','setUsagePreference','usageEvent','networkProxy','updateNetworkProxy','soloNetwork','updateSoloNetwork','workspaces','manageWorkspaces','soloDockerExport','soloDockerExportReveal',
     'localSoloAssets','localImportSoloModels','localCloneSoloAgent','workspaceFileMeta','workspaceFileRead','workspaceHtmlPreview','workPrepare',

@@ -379,6 +379,7 @@ pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method:
 pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry" };
 pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry" };
 pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server" };
+pub(crate) const DISMISS_PENDING_SERVER: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/server/pending/dismiss" };
 pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context" };
 pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
 pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
