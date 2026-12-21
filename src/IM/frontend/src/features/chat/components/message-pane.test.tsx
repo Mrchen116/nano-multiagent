@@ -117,14 +117,11 @@ describe("MessagePane", () => {
           ...SAMPLE_MESSAGES[1], content: `[Report](${pdf}) [Script](${script})`,
         }],
       }));
+      expect(screen.queryByRole("button", { name: /Open file|Show in Explorer|Preview/i })).toBeNull();
       await userEvent.click(screen.getByRole("link", { name: "Report" }));
-      await userEvent.click(screen.getByRole("button", { name: "Open file" }));
-      await userEvent.click(screen.getAllByRole("button", { name: "Show in Explorer" })[0]);
       await userEvent.click(screen.getByRole("link", { name: "Script" }));
       expect(open.mock.calls.map(([request]) => request)).toEqual([
         { agent_id: "a-planner", path: pdf, action: "open" },
-        { agent_id: "a-planner", path: pdf, action: "open" },
-        { agent_id: "a-planner", path: pdf, action: "reveal" },
         { agent_id: "a-planner", path: script, action: "reveal" },
       ]);
     } finally {

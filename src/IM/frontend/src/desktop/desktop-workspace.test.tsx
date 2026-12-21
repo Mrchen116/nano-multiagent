@@ -497,12 +497,12 @@ describe("Crewden Desktop local computer admin, direct trajectory, and path safe
     ]);
     render(withDataRouter(qc, router));
     const mdCard = await screen.findByTestId("md-card");
-    await waitFor(() => expect(within(mdCard).getByRole("button", { name: "打开文件" })).toBeInTheDocument());
-    expect(within(mdCard).getByRole("button", { name: "在 Finder 中显示" })).toBeInTheDocument();
+    await waitFor(() => expect(within(mdCard).getByRole("button", { name: "reports/audit.md" })).toBeInTheDocument());
+    expect(within(mdCard).queryByRole("button", { name: /打开文件|在 Finder 中显示|预览/ })).toBeNull();
 
     const shCard = screen.getByTestId("sh-card");
-    expect(within(shCard).queryByRole("button", { name: "打开文件" })).toBeNull();
-    expect(within(shCard).getByRole("button", { name: "在 Finder 中显示" })).toBeInTheDocument();
+    expect(within(shCard).getByRole("button", { name: "scripts/run.sh" })).toBeInTheDocument();
+    expect(within(shCard).queryByRole("button", { name: /打开文件|在 Finder 中显示|预览/ })).toBeNull();
   }, 15000);
 
   it("connects AgentTrajectory directly over /desktop/ws/trajectory when prepared in local mode", async () => {

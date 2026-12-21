@@ -1,7 +1,7 @@
 import { backgroundRead } from "./background-read";
 import { matchImHttpRoute, type ImHttpRouteTemplate } from "@nano/product-contracts/im-http-routes";
 import { fetchImHttp } from "@nano/product-contracts/im-http-wire";
-import { useAuthStore } from "./auth-store";
+import { accountEnabled, useAuthStore } from "./auth-store";
 import { withBase } from "./auth-api";
 import { forceRefreshSession } from "./auth-session";
 import { readHttpError } from "./http-error";
@@ -54,6 +54,18 @@ function isChatBackgroundRequest(path: string, method: string) {
     route === "/im/v1/conversations/:conversation_id/read-history/reconcile");
 }
 
+const OFFLINE_LOCAL_DESKTOP_PATHS = new Set([
+  "/desktop/v1/local-node/inspect",
+  "/desktop/v1/workspace/open",
+  "/desktop/v1/workspace/file-meta",
+  "/desktop/v1/workspace/file-read",
+]);
+
+function isOfflineLocalDesktopRequest(apiPath: string): boolean {
+  const pathname = apiPath.split("?", 1)[0] ?? "";
+  return OFFLINE_LOCAL_DESKTOP_PATHS.has(pathname);
+}
+
 /**
  * authFetch — global wrapper that adds Bearer access token and transparently
  * recovers from expired access tokens via the refresh endpoint exactly once.
@@ -84,6 +96,9 @@ export async function authFetch(path: string, init?: RequestInit): Promise<Respo
   const initialToken = initialSession.accessToken;
   const initialUserId = initialSession.user?.id;
   if (initialSession.sessionMode === "offline_cached" && !initialToken) {
+    if (accountEnabled(initialSession.user) && isOfflineLocalDesktopRequest(apiPath)) {
+      return send(null);
+    }
     const syntheticOffline = () =>
       new Response(JSON.stringify({ detail: "Offline session awaiting reconnection" }), {
         status: 503,
