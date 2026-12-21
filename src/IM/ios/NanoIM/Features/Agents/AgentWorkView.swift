@@ -425,6 +425,7 @@ struct AgentWorkTurnView: View {
     @State private var stopTarget: WorkStopTarget?
     @State private var stopping = false
     @State private var stopFeedback: String?
+    @State private var stopError: String?
     var focusLabel: String?
     var previewLatest = false
     @State private var preview: String?
@@ -497,6 +498,8 @@ struct AgentWorkTurnView: View {
             }
             if stopping {
                 ProgressView(L("正在停止…", "Stopping…")).controlSize(.small)
+            } else if let stopError {
+                ErrorNotice(message: stopError)
             } else if let stopFeedback {
                 Text(stopFeedback).font(.footnote).foregroundStyle(NanoTheme.muted)
             }
@@ -610,16 +613,60 @@ struct AgentWorkTurnView: View {
         .background(NanoTheme.canvas, in: RoundedRectangle(cornerRadius: 12))
     }
 
+    static func isRetryableStopError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if let api = error as? APIError, (400..<500).contains(api.status), api.status != 408, api.status != 429 {
+            return false
+        }
+        return true
+    }
+
+    static func performWorkStop(
+        target: WorkStopTarget,
+        send: (WorkStopRequest) async throws -> WorkStopReply
+    ) async -> Result<WorkStopReply, Error> {
+        // Reuse one operation_id across retries/checks so IM Center never dispatches a duplicate stop.
+        let body = WorkStopRequest(target: target)
+        do {
+            let first = try await send(body)
+            guard first.status == "pending" else { return .success(first) }
+            do {
+                return .success(try await send(body))
+            } catch {
+                if !isRetryableStopError(error) { return .failure(error) }
+                return .success(first)
+            }
+        } catch {
+            guard isRetryableStopError(error) else { return .failure(error) }
+            do {
+                return .success(try await send(body))
+            } catch {
+                return .failure(error)
+            }
+        }
+    }
+
     private func stop(_ target: WorkStopTarget) async {
         guard canManage, !stopping else { return }
         stopping = true
-        let body = WorkStopRequest(target: target)
+        stopFeedback = nil
+        stopError = nil
         let endpoint = agentPath(agentID) + "/work/stop"
-        var result: WorkStopReply? = try? await client.send(endpoint, body: body)
-        if result == nil || result?.status == "pending" {
-            result = try? await client.send(endpoint, body: body)
+        let outcome = await Self.performWorkStop(target: target) { request in
+            try await client.send(endpoint, body: request)
         }
-        stopFeedback = (result ?? WorkStopReply(status: "pending")).feedback
+        if Task.isCancelled {
+            stopping = false
+            return
+        }
+        switch outcome {
+        case .success(let reply):
+            stopFeedback = reply.feedback
+            stopError = nil
+        case .failure(let failure):
+            stopFeedback = nil
+            stopError = agentError(failure)
+        }
         stopping = false
         NotificationCenter.default.post(name: .crewdenWorkUpdated, object: client, userInfo: ["agent_id": agentID])
     }
