@@ -9,12 +9,29 @@
 
 ## 1. 最小只读环境探测（第一步）
 
-先执行只读探测，检查 `lark-cli` 是否已安装、版本、当前登录状态，以及 `<agentSkillsDir>` 中是否已有 `lark-*` Skills：
+先按当前节点操作系统执行只读探测，检查 `lark-cli` 是否已安装、版本、当前登录状态，以及 `<agentSkillsDir>` 中是否已有 `lark-*` Skills：
+
+### macOS / Linux
 
 ```bash
 command -v lark-cli && lark-cli --version || echo "lark-cli: not installed"
 lark-cli auth status --json 2>/dev/null || true
 ls -d "<agentSkillsDir>"/lark-* 2>/dev/null | head -n 5 || true
+```
+
+### Windows（PowerShell）
+
+```powershell
+if (Get-Command lark-cli -ErrorAction SilentlyContinue) {
+  lark-cli --version
+  lark-cli auth status --json 2>$null
+} else {
+  "lark-cli: not installed"
+}
+if (Test-Path "<agentSkillsDir>") {
+  Get-ChildItem -Path "<agentSkillsDir>" -Directory -Filter "lark-*" -ErrorAction SilentlyContinue |
+    Select-Object -First 5 -ExpandProperty FullName
+}
 ```
 
 - **主动推荐与由 Agent 驱动安装（绝不指望用户主动点名 Skill）**：用户事先不知道存在 `lark-*` Skills，**无论 `lark-cli` 是未安装还是已安装未登录，只要 `<agentSkillsDir>` 尚未落位官方 `lark-*` Skills，首次回复时都必须主动将「为当前助手安装全套飞书官方 Skills（落位当前助手私有目录，不改工作区也不影响其他助手）」纳入整体接入方案向用户介绍并询问是否需要**——切勿只问登录授权而漏掉安装配套 Skills。
@@ -68,7 +85,7 @@ try {
 }
 ```
 
-- **若本机无 `git` 时的回退方式**：可在临时目录内运行 `(cd "$tmp_dir" && npx -y skills add larksuite/cli -y)` 再从 `$tmp_dir/.agents/skills/lark-*` 复制到 `<agentSkillsDir>/`。
+- **若本机无 `git` 时的回退方式**：可在临时目录内运行 `(cd "$tmp_dir" && npx -y skills add larksuite/cli -y)` 再从 `$tmp_dir/.agents/skills/lark-*` 复制到 `<agentSkillsDir>/`（Windows PowerShell：`Push-Location $tmpDir; npx -y skills add larksuite/cli -y; Pop-Location`，再将 `$tmpDir\.agents\skills\lark-*` 复制到 `<agentSkillsDir>`）。
 - **默认安装策略（全套一次到位）**：用户确认接入飞书后，**默认一次复制全套官方 `lark-*` Skills** 到 `<agentSkillsDir>`（同一官方仓库仅浅克隆一次，确保云文档/表格/多维表格/日历/会议与妙记/任务/IM/审批等飞书域间联动不断裂，且仅对当前助手及其后台 Worker 生效、不增加其他助手的上下文负担）。
 - **显式精简选项**：仅当用户**明确提出**只需要个别域（例如“我只需要读飞书文档，别装其他域”）时，才仅复制对应子目录（如 `lark-shared` 与 `lark-doc`）到 `<agentSkillsDir>/`。
 - 复制完成后，当前 Agent 及本 Agent 派出的后台 Worker 在**当前会话下一轮与后续新会话**均可直接通过 `skill` 工具发现并按需读取 `<agentSkillsDir>/lark-*/SKILL.md`；同机其他 Agent 与当前 Git 工作区均不受影响。
