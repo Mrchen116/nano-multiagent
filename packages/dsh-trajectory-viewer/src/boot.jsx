@@ -69,14 +69,15 @@ void nativeModules.catch(() => {}); // Initialization reports component failures
 
 async function start(init, port) {
   performance.mark('nano-trajectory:initialized');
-  if (init.version !== '0.2.2-rc.5') throw new Error('轨迹组件版本不一致');
+  const en = init.language === 'en';
+  if (init.version !== '0.2.2-rc.5') throw new Error(en ? 'Trajectory viewer version mismatch' : '轨迹组件版本不一致');
   const { manifest, exports } = await nativeModules;
-  if (manifest.rev !== init.version) throw new Error('轨迹组件资源版本不一致');
+  if (manifest.rev !== init.version) throw new Error(en ? 'Trajectory asset version mismatch' : '轨迹组件资源版本不一致');
   const [renderer, conversation, session, trajectory, attachment, locale, theme, api, connection, gateway, typert] = exports;
   const ctx = new Cordis.Context();
   const transport = createReadonlyTransport(port, {
     initialCatalog: init.initialCatalog,
-    onGenerationChanged: () => { status('interrupted', '连接已更新，正在恢复…'); ctx.connection.reconnect(); },
+    onGenerationChanged: () => { status('interrupted', en ? 'Connection updated; recovering…' : '连接已更新，正在恢复…'); ctx.connection.reconnect(); },
     onInterrupted: message => status('interrupted', message),
   });
   let reference;
@@ -114,7 +115,7 @@ async function start(init, port) {
     if (disposed) return;
     const snapshot = retainedSession.getSnapshot();
     if (snapshot.openState === 'open') status('ready');
-    else if (snapshot.openState === 'error') status('interrupted', snapshot.openError?.message ?? '轨迹读取中断');
+    else if (snapshot.openState === 'error') status('interrupted', snapshot.openError?.message ?? (en ? 'Trajectory stream interrupted' : '轨迹读取中断'));
   }), 'nano-trajectory.status');
   session.apply(ctx);
   ctx.provide('uiWorkspace', { openSession: readonly, openWorkspace: readonly });
@@ -128,7 +129,7 @@ async function start(init, port) {
     isActive: () => active,
     readRuns: async signal => {
       const result = await transport.rpc.call('/api', 'trajectory/runs', { args: { request: { sessionId: init.sessionId } } }, signal);
-      if (!result.ok) throw new Error(result.error?.message || '运行信息读取失败');
+      if (!result.ok) throw new Error(result.error?.message || (en ? 'Failed to load run details' : '运行信息读取失败'));
       return result.value;
     },
     firstSeq: () => retainedEvents.getSnapshot().entries[0]?.event.seq,
@@ -136,7 +137,7 @@ async function start(init, port) {
     hasMore: () => retainedSession.getSnapshot().hasMore,
     loadThrough: seq => retainedSession.loadThrough(seq),
     navigate: run => postViewerFrame(parent, { type: 'viewer-navigate', run: { ...run,
-      label: run.kind === 'combined' ? '记忆与技能复盘' : run.kind === 'memory' ? '记忆整理' : run.kind === 'skills' ? '技能复盘' : run.label || '子 Agent 执行' } }),
+      label: run.kind === 'combined' ? (en ? 'Memory & skill review' : '记忆与技能复盘') : run.kind === 'memory' ? (en ? 'Memory consolidation' : '记忆整理') : run.kind === 'skills' ? (en ? 'Skill review' : '技能复盘') : run.label || (en ? 'Subagent execution' : '子 Agent 执行') } }),
   };
   ctx.slots.register({ name: 'root', id: 'nano-trajectory', children: {
     'conversation.view': { kind: 'list', scope: 'session' },
@@ -193,11 +194,16 @@ async function start(init, port) {
   bookmark.observe(document.getElementById('root'), { subtree: true, childList: true, attributes: true, attributeFilter: ['data-scroll-ready'] });
   void historyRestore.then(error => {
     if (!alive) return;
-    if (error) { restoring = false; status('interrupted', error.message || '历史读取中断'); }
+    if (error) { restoring = false; status('interrupted', error.message || (en ? 'History load interrupted' : '历史读取中断')); }
     else { historyReady = true; restoreBookmark(); }
   });
   ctx.effect(() => () => { alive = false; bookmark.disconnect(); document.removeEventListener('scroll', publishPosition, true); document.removeEventListener('click', afterSelection); for (const type of ['wheel', 'pointerdown', 'touchstart', 'keydown']) document.removeEventListener(type, cancelRestore, true); });
-  status('ready');
+  const initialSnapshot = retainedSession.getSnapshot();
+  if (initialSnapshot.openState === 'error') {
+    status('interrupted', initialSnapshot.openError?.message ?? (en ? 'Trajectory stream interrupted' : '轨迹读取中断'));
+  } else {
+    status('ready');
+  }
 }
 
 window.addEventListener('message', function initialize(event) {
@@ -209,7 +215,8 @@ window.addEventListener('message', function initialize(event) {
   start(message.data, port).catch(error => {
     dispose();
     port.close();
-    document.getElementById('root').textContent = `执行轨迹加载失败：${error.message}`;
+    const en = message.data.language === 'en';
+    document.getElementById('root').textContent = en ? `Failed to load trajectory: ${error.message}` : `执行轨迹加载失败：${error.message}`;
     status('error', error.message);
   });
 });

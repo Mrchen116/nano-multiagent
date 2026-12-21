@@ -11,7 +11,7 @@ import { authFetch } from '../../auth/auth-fetch';
 import { takePageRead } from '../../auth/page-bootstrap';
 import { withBase } from '../../auth/auth-api';
 import { useAuthStore } from '../../auth/auth-store';
-import { tr } from './agent-work-text';
+import { useTranslation } from '../../../i18n';
 
 type Positions = Record<string, { top: number; firstSeq?: number; rowKey?: string; detailTab?: string }>;
 interface NavigationTarget { sessionId: string; runId?: string; parentSessionId?: string; label?: string }
@@ -23,7 +23,12 @@ class TrajectoryUnsupportedError extends Error {
 
 interface TrajectoryProps { agentId: string; sessionId: string | null; rootSessionId?: string | null; unsupportedRuntime?: string | null; unsupportedRuntimeLabel?: string | null; initialTitle?: string; positions: Positions; onBack(): void; onActiveSessionChange?(sessionId: string, label?: string): void }
 
+export const IFRAME_HANDSHAKE_TIMEOUT_MS = 10_000;
+
 function UnsupportedTrajectoryCard({ runtime, runtimeDisplayName, detail, onBack }: { runtime?: string | null; runtimeDisplayName?: string | null; detail?: string | null; onBack(): void }) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith("zh");
+  const text = (cn: string, en: string) => (zh ? cn : en);
   const runtimeLabel = runtimeDisplayName?.trim()
     || (runtime && runtime in workerRuntimeNames ? workerRuntimeNames[runtime as WorkerRuntime] : runtime?.startsWith("acp:") ? runtime.slice(4) : runtime);
   return (
@@ -51,14 +56,14 @@ function UnsupportedTrajectoryCard({ runtime, runtimeDisplayName, detail, onBack
       >
         <p style={{ margin: "0 0 8px", fontSize: 15, fontWeight: 600, color: "var(--im-text-primary, inherit)" }}>
           {runtimeLabel
-            ? tr(`当前执行由本机外部引擎（${runtimeLabel}）运行，不支持原生轨迹视图`)
-            : tr("当前执行由本机外部引擎运行，不支持原生轨迹视图")}
+            ? text(`当前执行由本机外部引擎（${runtimeLabel}）运行，不支持原生轨迹视图`, `This execution runs on a local external engine (${runtimeLabel}), so the native trajectory viewer is unavailable`)
+            : text("当前执行由本机外部引擎运行，不支持原生轨迹视图", "This execution runs on a local external engine, so the native trajectory viewer is unavailable")}
         </p>
         <p style={{ margin: "0 0 16px", fontSize: 13, lineHeight: 1.6, color: "var(--im-text-secondary, rgba(0, 0, 0, 0.65))" }}>
-          {detail || tr("可在「工作记录」完整回看每轮唤醒、工具活动摘要与派工关系；若此前曾使用内置引擎，历史内置引擎会话仍可查看原生轨迹。")}
+          {detail || text("可在「工作记录」完整回看每轮唤醒、工具活动摘要与派工关系；若此前曾使用内置引擎，历史内置引擎会话仍可查看原生轨迹。", "Review every wake-up, tool activity summary, and delegation in Work records. Past sessions run on the built-in engine remain viewable in the native trajectory viewer.")}
         </p>
         <button type="button" className="im-settings-action" onClick={onBack}>
-          {tr("返回工作记录")}
+          {text("返回工作记录", "Back to work records")}
         </button>
       </div>
     </div>
@@ -67,18 +72,25 @@ function UnsupportedTrajectoryCard({ runtime, runtimeDisplayName, detail, onBack
 
 /** Identity changes destroy every retained frame, including hidden ancestors. */
 export function AgentTrajectory(props: TrajectoryProps) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
+  const viewerLanguage: 'zh' | 'en' = zh ? 'zh' : 'en';
+  const text = (cn: string, en: string) => (zh ? cn : en);
   const revision = useAuthStore(state => state.revision);
   const userId = useAuthStore(state => state.user?.id);
   if (!userId) return null;
   if (props.unsupportedRuntime) {
     return <UnsupportedTrajectoryCard runtime={props.unsupportedRuntime} runtimeDisplayName={props.unsupportedRuntimeLabel} onBack={props.onBack} />;
   }
-  if (!props.sessionId) return <div className="im-work-state">{tr('暂无可查看的执行')} <button onClick={props.onBack}>{tr('返回工作记录')}</button></div>;
-  return <TrajectoryStack key={`${userId}:${revision}:${props.agentId}:${props.rootSessionId}:${props.sessionId}`} {...props} sessionId={props.sessionId} />;
+  if (!props.sessionId) return <div className="im-work-state">{text('暂无可查看的执行', 'No execution available to view')} <button onClick={props.onBack}>{text('返回工作记录', 'Back to work records')}</button></div>;
+  return <TrajectoryStack key={`${userId}:${revision}:${viewerLanguage}:${props.agentId}:${props.rootSessionId}:${props.sessionId}`} {...props} sessionId={props.sessionId} />;
 }
 
 function TrajectoryStack({ agentId, sessionId, initialTitle, positions, onBack, onActiveSessionChange }: TrajectoryProps & { sessionId: string }) {
-  const [frames, setFrames] = useState<NavigationTarget[]>([{ sessionId, label: initialTitle ?? '当前执行' }]);
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
+  const text = (cn: string, en: string) => (zh ? cn : en);
+  const [frames, setFrames] = useState<NavigationTarget[]>(() => [{ sessionId, label: initialTitle ?? (zh ? '当前执行' : 'Current execution') }]);
   const activeTarget = frames.at(-1)!;
   useEffect(() => { onActiveSessionChange?.(activeTarget.sessionId, activeTarget.label); }, [activeTarget, onActiveSessionChange]);
   const [revoked, setRevoked] = useState(false);
@@ -86,9 +98,9 @@ function TrajectoryStack({ agentId, sessionId, initialTitle, positions, onBack, 
   const navigate = useCallback((from: NavigationTarget, target: NavigationTarget) => {
     setFrames(current => current.at(-1) === from ? [...current, target] : current);
   }, []);
-  if (revoked) return <div className="im-work-state" role="alert">访问资格已失效，轨迹内容已清除 <button onClick={onBack}>返回工作记录</button></div>;
+  if (revoked) return <div className="im-work-state" role="alert">{text('访问资格已失效，轨迹内容已清除', 'Access has expired and trajectory content was cleared')} <button onClick={onBack}>{text('返回工作记录', 'Back to work records')}</button></div>;
   return <div className="im-native-stack">
-    {frames.length > 1 && <div className="im-trajectory-path"><button aria-label="返回发起点" onClick={() => setFrames(current => current.slice(0, -1))}>← 返回发起点</button><nav aria-label="执行来源">{frames.map((item, index) => <span key={index}>{index > 0 && <i aria-hidden="true">›</i>}{(index === 0 ? initialTitle || item.label : item.label) || '子执行'}</span>)}</nav></div>}
+    {frames.length > 1 && <div className="im-trajectory-path"><button aria-label={text('返回发起点', 'Back to origin')} onClick={() => setFrames(current => current.slice(0, -1))}>{text('← 返回发起点', '← Back to origin')}</button><nav aria-label={text('执行来源', 'Execution path')}>{frames.map((item, index) => <span key={index}>{index > 0 && <i aria-hidden="true">›</i>}{(index === 0 ? initialTitle || item.label : item.label) || text('子执行', 'Child execution')}</span>)}</nav></div>}
     {frames.map((target, index) => <div className="im-trajectory-layer" hidden={index !== frames.length - 1} key={`${index}:${target.sessionId}:${target.runId ?? ''}`}>
       <TrajectoryFrame agentId={agentId} target={target} active={index === frames.length - 1} positions={positions} onBack={onBack} onNavigate={navigate} onRevoked={invalidate} />
     </div>)}
@@ -100,6 +112,10 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
   agentId: string; target: NavigationTarget; active: boolean; positions: Positions; onBack(): void;
   onNavigate(from: NavigationTarget, target: NavigationTarget): void; onRevoked(): void;
 }) {
+  const { i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
+  const viewerLanguage: 'zh' | 'en' = zh ? 'zh' : 'en';
+  const text = (cn: string, en: string) => (zh ? cn : en);
   const sessionId = target.sessionId;
   const frame = useRef<HTMLIFrameElement>(null);
   const revision = useAuthStore(state => state.revision);
@@ -107,7 +123,7 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
   const [attempt, setAttempt] = useState(0);
   const automaticRetries = useRef(0);
   const [state, setState] = useState('loading');
-  const [message, setMessage] = useState('正在连接节点并读取原生轨迹…');
+  const [message, setMessage] = useState(() => (zh ? '正在连接节点并读取原生轨迹…' : 'Connecting to node and loading native trajectory…'));
   const [unsupported, setUnsupported] = useState<{ runtime: string | null; runtimeLabel: string | null; detail: string } | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -118,20 +134,47 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
     let iframeReady = false, version: string | undefined, initialized = false, localDirect = false;
     let initialCatalog: typeof viewerInitialCatalog._output | undefined;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+    const isZh = viewerLanguage === 'zh';
+    const trLocal = (cn: string, en: string) => (isZh ? cn : en);
+    const clearHandshakeTimer = () => {
+      if (handshakeTimer !== undefined) {
+        clearTimeout(handshakeTimer);
+        handshakeTimer = undefined;
+      }
+    };
+    const failIframe = () => {
+      if (disposed || iframeReady || initialized) return;
+      clearHandshakeTimer();
+      clearTimeout(retryTimer);
+      const staleSocket = socket;
+      socket = undefined;
+      port?.close();
+      port = undefined;
+      staleSocket?.close();
+      setState('error');
+      setMessage(trLocal('无法加载原生轨迹视图，请重试', 'Unable to load native trajectory viewer. Please retry.'));
+    };
+    const iframeElement = frame.current;
+    iframeElement?.addEventListener('error', failIframe);
+    handshakeTimer = setTimeout(failIframe, IFRAME_HANDSHAKE_TIMEOUT_MS);
     const positionKey = `${userId}:${revision}:${sessionId}:${target.runId ?? "session"}`;
     const requests = new Set<string>();
-    setState('loading'); setMessage('正在连接节点并读取原生轨迹…');
-    const readyStatusMessage = () => localDirect ? '本机直读 · 实时更新 · 只读' : '已连接 · 实时更新 · 只读';
+    setState('loading'); setMessage(trLocal('正在连接节点并读取原生轨迹…', 'Connecting to node and loading native trajectory…'));
+    const readyStatusMessage = () => localDirect
+      ? trLocal('本机直读 · 实时更新 · 只读', 'Local direct · Live updates · Read-only')
+      : trLocal('已连接 · 实时更新 · 只读', 'Connected · Live updates · Read-only');
     const initialize = () => {
       if (disposed || initialized || !iframeReady || !version || socket?.readyState !== WebSocket.OPEN || !frame.current?.contentWindow) return;
       initialized = true;
+      clearHandshakeTimer();
       if (localDirect) { setState('ready'); setMessage(readyStatusMessage()); }
       const channel = new MessageChannel(); port = channel.port1;
       bindViewerPort(port, () => socket?.readyState === WebSocket.OPEN, request => {
         requests.add(request.requestId);
         socket!.send(JSON.stringify(request));
       });
-      postViewerHost(frame.current.contentWindow, { type: 'nano-trajectory-init', sessionId, targetRunId: target.runId, parentSessionId: target.parentSessionId, active: activeRef.current, version, initialCatalog, language: 'zh', theme: 'light', position: positions[positionKey], assetBase: new URL(withBase(trajectoryHttp.assets.base), location.href).href }, [channel.port2]);
+      postViewerHost(frame.current.contentWindow, { type: 'nano-trajectory-init', sessionId, targetRunId: target.runId, parentSessionId: target.parentSessionId, active: activeRef.current, version, initialCatalog, language: viewerLanguage, theme: 'light', position: positions[positionKey], assetBase: new URL(withBase(trajectoryHttp.assets.base), location.href).href }, [channel.port2]);
     };
     const receive = (event: MessageEvent) => {
       if (event.source !== frame.current?.contentWindow || disposed) return;
@@ -139,16 +182,16 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
       if (!parsed.success) return;
       const data = parsed.data;
       if (data.type === 'viewer-position' && Number.isFinite(data.top)) positions[positionKey] = { top: data.top, firstSeq: data.firstSeq, rowKey: data.rowKey ?? undefined, detailTab: data.detailTab };
-      if (data.type === 'nano-trajectory-ready') { iframeReady = true; initialize(); }
+      if (data.type === 'nano-trajectory-ready') { iframeReady = true; clearHandshakeTimer(); initialize(); }
       if (data.type === 'viewer-navigate' && initialized && activeRef.current) {
         const run = data.run;
         if (run && typeof run.runId === 'string' && typeof run.sessionId === 'string' && run.parentSessionId === sessionId && run.sessionId !== sessionId) {
-          onNavigate(target, { runId: run.runId, sessionId: run.sessionId, parentSessionId: sessionId, label: typeof run.label === 'string' ? run.label : '子执行' });
+          onNavigate(target, { runId: run.runId, sessionId: run.sessionId, parentSessionId: sessionId, label: typeof run.label === 'string' ? run.label : trLocal('子执行', 'Child execution') });
         }
       }
       if (data.type === 'viewer-status' && socket?.readyState === WebSocket.OPEN) {
         setState(data.state);
-        setMessage(data.state === 'ready' ? readyStatusMessage() : data.message || '更新已中断，当前为已加载记录');
+        setMessage(data.state === 'ready' ? readyStatusMessage() : data.message || trLocal('更新已中断，当前为已加载记录', 'Live updates interrupted; showing loaded records'));
       }
     };
     window.addEventListener('message', receive);
@@ -169,7 +212,7 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
         }
         if (localRes.status === 403) {
           const error = await readHttpError(localRes);
-          throw new Error(error.detail || '无权访问该执行轨迹');
+          throw new Error(error.detail || trLocal('无权访问该执行轨迹', 'Access denied for this execution trajectory'));
         }
         if (localRes.ok) {
           const desktopPrepared = prepare.response.parse(await localRes.json());
@@ -197,7 +240,7 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
             const error = await readHttpError(response);
             if (error.code === "agent_execution_deleted" || error.detail === "agent_execution_deleted") throw new AgentExecutionDeletedError();
           }
-          if (!response.ok) throw new Error(`无法建立轨迹连接 (${response.status})`);
+          if (!response.ok) throw new Error(trLocal(`无法建立轨迹连接 (${response.status})`, `Unable to establish trajectory connection (${response.status})`));
           prepared = op.decode(await response.json());
         }
         const { ticket } = prepared;
@@ -205,38 +248,41 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
         url = trajectoryHttp.browser.socketUrl(location.href, {ticket,agent_id:agentId,session_id:sessionId},withBase);
       }
       if (disposed) return;
-      socket = new WebSocket(url);
-      socket.onmessage = event => {
-        if (disposed) return;
+      const activeSocket = new WebSocket(url);
+      socket = activeSocket;
+      activeSocket.onmessage = event => {
+        if (disposed || socket !== activeSocket) return;
         const value = JSON.parse(event.data);
         if (value.type === 'ready') { version = value.version; initialCatalog = viewerInitialCatalog.safeParse(value.initialCatalog).data; initialize(); }
-        else if (value.type === 'failed') { setState('error'); setMessage(value.message); }
+        else if (value.type === 'failed') { clearHandshakeTimer(); setState('error'); setMessage(value.message); }
         else {
           if (value.type !== 'trajectory-fragment' || value.final) requests.delete(value.requestId);
           if (port) sendViewerResponse(port,value);
         }
       };
-      socket.onclose = event => {
-        if (disposed) return;
+      activeSocket.onclose = event => {
+        if (disposed || socket !== activeSocket) return;
+        clearHandshakeTimer();
         initialCatalog = undefined; version = undefined;
-        if (port) for (const requestId of requests) sendViewerResponse(port,{ type: 'error', requestId, code: 'trajectory_disconnected', message: event.reason || '更新已中断' });
+        if (port) for (const requestId of requests) sendViewerResponse(port,{ type: 'error', requestId, code: 'trajectory_disconnected', message: event.reason || trLocal('更新已中断', 'Updates interrupted') });
         requests.clear();
         if (event.code === 1013 && !initialized) {
           // A fresh observer can recover a transient preparation failure without user action.
           // Bound retries because reconnecting cannot repair a persistently stalled runtime.
           if (automaticRetries.current < 2) {
             automaticRetries.current++;
-            setState('retrying'); setMessage('正在自动恢复轨迹读取…');
+            setState('retrying'); setMessage(trLocal('正在自动恢复轨迹读取…', 'Automatically recovering trajectory stream…'));
             retryTimer = setTimeout(() => setAttempt(value => value + 1), 1000);
           } else {
-            setState('error'); setMessage('自动重试后仍无法读取轨迹，请稍后重试');
+            setState('error'); setMessage(trLocal('自动重试后仍无法读取轨迹，请稍后重试', 'Unable to load trajectory after automatic retries. Please try again later.'));
           }
         } else if (event.code === 1008 && initialized) { onRevoked(); }
-        else { setState(initialized ? 'interrupted' : 'error'); setMessage(previous => event.reason || (initialized ? '更新已中断，当前为已加载记录' : previous)); }
+        else { setState(initialized ? 'interrupted' : 'error'); setMessage(previous => event.reason || (initialized ? trLocal('更新已中断，当前为已加载记录', 'Live updates interrupted; showing loaded records') : previous)); }
       };
-      socket.onerror = () => { if (!disposed) { setState(initialized ? 'interrupted' : 'error'); setMessage('节点连接失败，可返回工作记录或重试'); } };
+      activeSocket.onerror = () => { if (!disposed && socket === activeSocket) { clearHandshakeTimer(); setState(initialized ? 'interrupted' : 'error'); setMessage(trLocal('节点连接失败，可返回工作记录或重试', 'Node connection failed. Return to work records or retry.')); } };
     })().catch(error => {
       if (disposed) return;
+      clearHandshakeTimer();
       if (error instanceof TrajectoryUnsupportedError) {
         setUnsupported({ runtime: error.runtime, runtimeLabel: error.runtimeLabel, detail: error.message });
         setState('unsupported');
@@ -245,13 +291,13 @@ function TrajectoryFrame({ agentId, target, active, positions, onBack, onNavigat
       setState('error');
       setMessage(error.message);
     });
-    return () => { disposed = true; clearTimeout(retryTimer); window.removeEventListener('message', receive); port?.close(); socket?.close(); };
-  }, [agentId, sessionId, revision, userId, attempt, positions, target, onNavigate, onRevoked]);
+    return () => { disposed = true; clearHandshakeTimer(); clearTimeout(retryTimer); iframeElement?.removeEventListener('error', failIframe); window.removeEventListener('message', receive); port?.close(); socket?.close(); };
+  }, [agentId, sessionId, revision, userId, attempt, positions, target, onNavigate, onRevoked, viewerLanguage]);
 
-  if (!sessionId) return <div className="im-work-state">{tr('暂无可查看的执行')} <button onClick={onBack}>{tr('返回工作记录')}</button></div>;
+  if (!sessionId) return <div className="im-work-state">{text('暂无可查看的执行', 'No execution available to view')} <button onClick={onBack}>{text('返回工作记录', 'Back to work records')}</button></div>;
   if (state === 'unsupported') return <UnsupportedTrajectoryCard runtime={unsupported?.runtime} runtimeDisplayName={unsupported?.runtimeLabel} detail={unsupported?.detail} onBack={onBack} />;
   return <div className="im-native-trajectory">
-    <div className="im-native-status" role="status"><span>{message}</span>{['error', 'interrupted'].includes(state) && <><button onClick={() => { automaticRetries.current = 0; setAttempt(value => value + 1); }}>{tr('重新读取')}</button><button onClick={onBack}>{tr('返回工作记录')}</button></>}</div>
-    <iframe hidden={state === 'error' || state === 'retrying'} key={`${sessionId}:${revision}:${attempt}`} ref={frame} title="DSH 原生执行轨迹" src={withBase(trajectoryHttp.assets.base)} sandbox="allow-scripts" />
+    <div className="im-native-status" role="status"><span>{message}</span>{['error', 'interrupted'].includes(state) && <><button onClick={() => { automaticRetries.current = 0; setAttempt(value => value + 1); }}>{text('重新读取', 'Reload')}</button><button onClick={onBack}>{text('返回工作记录', 'Back to work records')}</button></>}</div>
+    <iframe hidden={state === 'error' || state === 'retrying'} key={`${sessionId}:${revision}:${viewerLanguage}:${attempt}`} ref={frame} title={text('DSH 原生执行轨迹', 'DSH native execution trajectory')} src={withBase(trajectoryHttp.assets.base)} sandbox="allow-scripts" />
   </div>;
 }
