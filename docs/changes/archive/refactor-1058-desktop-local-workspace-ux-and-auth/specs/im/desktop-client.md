@@ -1,6 +1,6 @@
 # IM - Desktop Client Specification (delta for refactor-1058)
 
-> 目标契约: [IM - Desktop Client Specification](../../../../specs/im/desktop-client.md)
+> 目标契约: [IM - Desktop Client Specification](../../../../../specs/im/desktop-client.md)
 
 ## MODIFIED Requirements
 

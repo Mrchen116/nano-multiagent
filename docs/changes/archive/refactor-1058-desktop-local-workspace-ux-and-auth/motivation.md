@@ -23,10 +23,10 @@
 ## 现状痛点
 
 1. **冗余的行内三按钮严重打断聊天与工具卡片阅读流**：
-   - 当前 [`workspace-path-actions.tsx`](../../../src/IM/frontend/src/desktop/workspace-path-actions.tsx) 在聊天消息内每一个 `file://` 链接旁以及工具调用详情（`NativeToolDetail`、`ToolDetailBody`、`WorkTool`、`SidebarAgentWorkView`）每一条文件路径右侧均额外渲染 `预览`、`打开文件`、`在 Finder / 资源管理器中显示` 三个胶囊按钮（在侧栏 Work 展开详情中甚至与 `ToolDetailBody` 重复叠加）。大段对话或连续 `read`/`edit`/`write` 工具记录中按钮群喧宾夺主，而右侧 Artifact 工作台顶部工具栏本已具备刷新、在文件管理器中定位及默认应用打开按钮。
+   - 当前 [`workspace-path-actions.tsx`](../../../../src/IM/frontend/src/desktop/workspace-path-actions.tsx) 在聊天消息内每一个 `file://` 链接旁以及工具调用详情（`NativeToolDetail`、`ToolDetailBody`、`WorkTool`、`SidebarAgentWorkView`）每一条文件路径右侧均额外渲染 `预览`、`打开文件`、`在 Finder / 资源管理器中显示` 三个胶囊按钮（在侧栏 Work 展开详情中甚至与 `ToolDetailBody` 重复叠加）。大段对话或连续 `read`/`edit`/`write` 工具记录中按钮群喧宾夺主，而右侧 Artifact 工作台顶部工具栏本已具备刷新、在文件管理器中定位及默认应用打开按钮。
 2. **本机工作区读取与打开耦合远端 IM 网络往返，离线或闪断即不可用且口径割裂（`DESK-12`）**：
-   - [`apps/desktop/src/host_server.rs`](../../../apps/desktop/src/host_server.rs) 中 `authorize_and_resolve_workspace_read` 与 `handle_workspace_open` 每次操作本机磁盘文件都先调用 `authenticate_caller`（`lan::check` + `GET /im/v1/auth/me`）及 `POST /im/v1/agents/:agent_id/workspace/authorize`；其中 `file-meta`/`file-read` 在远端 IM 不可达或 `5xx`/`429` 时直接返回 `503`/`502` 阻断本机文件预览，而 `workspace/open` 又在网络错误或 `5xx` 时不一致地放行。
-   - 前端 [`auth-fetch.ts`](../../../src/IM/frontend/src/features/auth/auth-fetch.ts) 在 `sessionMode === "offline_cached"` 且无在线 `accessToken` 时对 `/desktop/*` 请求统一短路返回合成 `503`，[`use-desktop-local-agents.ts`](../../../src/IM/frontend/src/desktop/use-desktop-local-agents.ts) 亦要求非空 `accessToken` 才查询 `/desktop/v1/local-node/inspect`，导致断网查看已缓存聊天时连本机自己电脑上的工作区文件也无法点击预览或定位。
+   - [`apps/desktop/src/host_server.rs`](../../../../apps/desktop/src/host_server.rs) 中 `authorize_and_resolve_workspace_read` 与 `handle_workspace_open` 每次操作本机磁盘文件都先调用 `authenticate_caller`（`lan::check` + `GET /im/v1/auth/me`）及 `POST /im/v1/agents/:agent_id/workspace/authorize`；其中 `file-meta`/`file-read` 在远端 IM 不可达或 `5xx`/`429` 时直接返回 `503`/`502` 阻断本机文件预览，而 `workspace/open` 又在网络错误或 `5xx` 时不一致地放行。
+   - 前端 [`auth-fetch.ts`](../../../../src/IM/frontend/src/features/auth/auth-fetch.ts) 在 `sessionMode === "offline_cached"` 且无在线 `accessToken` 时对 `/desktop/*` 请求统一短路返回合成 `503`，[`use-desktop-local-agents.ts`](../../../../src/IM/frontend/src/desktop/use-desktop-local-agents.ts) 亦要求非空 `accessToken` 才查询 `/desktop/v1/local-node/inspect`，导致断网查看已缓存聊天时连本机自己电脑上的工作区文件也无法点击预览或定位。
 
 ## 目标状态
 

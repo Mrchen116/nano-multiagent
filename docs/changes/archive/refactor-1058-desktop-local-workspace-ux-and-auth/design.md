@@ -110,7 +110,7 @@ sequenceDiagram
 
 ## 契约层增量 (delta-spec)
 
-- `im/desktop-client`: 更新 [`docs/specs/im/desktop-client.md`](../../../../specs/im/desktop-client.md) 中 `Requirement: Desktop 对本机节点所属 Agent 提供原生轨迹与工作区文件本地直读，并兼容远端节点与多端同步` 下的场景 `一键在右侧 Artifact 工作台只读预览或在本地打开本机工作区文件与目录`（对应 delta 文件 [`specs/im/desktop-client.md`](specs/im/desktop-client.md)，Requirement 总数保持 `22` 不变）。
+- `im/desktop-client`: 更新 [`docs/specs/im/desktop-client.md`](../../../specs/im/desktop-client.md) 中 `Requirement: Desktop 对本机节点所属 Agent 提供原生轨迹与工作区文件本地直读，并兼容远端节点与多端同步` 下的场景 `一键在右侧 Artifact 工作台只读预览或在本地打开本机工作区文件与目录`（对应 delta 文件 [`specs/im/desktop-client.md`](specs/im/desktop-client.md)，Requirement 总数保持 `22` 不变）。
 
 ## 风险与回退
 
