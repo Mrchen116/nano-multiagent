@@ -216,6 +216,10 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const [discovering, setDiscovering] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[] | null>(null);
   const [discoverError, setDiscoverError] = useState<string | SetupError | null>(null);
+  const discoverRequestId = useRef(0);
+  const draftSourceRef = useRef<ServiceDraft['source'] | null>(null);
+  draftSourceRef.current = draft?.source ?? null;
+  useEffect(() => () => { discoverRequestId.current += 1; }, [node.node_id]);
   const [proxyOpen, setProxyOpen] = useState(false);
   const proxyTrigger = useRef<HTMLButtonElement>(null);
   const testError = useRef<HTMLDivElement>(null);
@@ -328,6 +332,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     setTracked(null);
   }, [tracked, operation, running, cache, onConnected]);
   const resetFeedback = () => {
+    discoverRequestId.current += 1;
+    setDiscovering(false);
     setProxyOpen(false); setSubscriptionFeedback(false); setCodeCopied(false); setError(null); setNotice(''); setComparison(null); setNeedsReview(false);
     setDiscoveredModels(null); setDiscoverError(null);
   };
@@ -353,6 +359,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     }
     setDiscoverError(null);
     setDiscovering(true);
+    const reqId = ++discoverRequestId.current;
     try {
       const result = await setupNode(node.node_id, {
         action: 'discover',
@@ -361,6 +368,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         base_url: trimmedUrl,
         ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
       });
+      if (discoverRequestId.current !== reqId || draftSourceRef.current !== 'custom') return;
       if (result.error) {
         setDiscoverError(result.error);
         return;
@@ -372,9 +380,10 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       }
       setDiscoveredModels(list);
     } catch {
+      if (discoverRequestId.current !== reqId || draftSourceRef.current !== 'custom') return;
       setDiscoverError(text('无法获取可用模型，请检查连接后重试或手动添加模型 ID。', 'Could not fetch available models. Check your connection or add model IDs manually.'));
     } finally {
-      setDiscovering(false);
+      if (discoverRequestId.current === reqId) setDiscovering(false);
     }
   }
   function save() {
@@ -397,7 +406,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         setError({ code: 'invalid', message: reasoningErr }); return;
       }
     }
-    setNotice(''); setError(null); setDiscoverError(null);
+    setSubscriptionFeedback(false); setNotice(''); setError(null); setDiscoverError(null);
     const derivedCustomName = (() => {
       if (!custom) return '';
       try {
@@ -584,7 +593,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     />}
     {heading && <header className="model-settings-heading"><div><h1>{heading}</h1><p>{t('settings.models.subtitle')}</p></div>{!draft && addButton}</header>}
     {children}
-    {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => setAccessMethod('api')}><KeyRound size={14} aria-hidden="true" /><span>{text('使用 API 服务', 'Use an API service')}</span></button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}><Sparkles size={14} aria-hidden="true" /><span>{text('使用 ChatGPT 订阅', 'Use ChatGPT subscription')}</span></button></div>}
+    {firstConnection && codex && !codexConnected && <div className="model-access-options" role="group" aria-label={text('模型接入方式', 'Model access method')}><button disabled={busy} aria-pressed={accessMethod === 'api'} onClick={() => { setAccessMethod('api'); setSubscriptionFeedback(false); setError(null); setNotice(''); }}><KeyRound size={14} aria-hidden="true" /><span>{text('使用 API 服务', 'Use an API service')}</span></button><button disabled={busy} aria-pressed={accessMethod === 'subscription'} onClick={() => setAccessMethod('subscription')}><Sparkles size={14} aria-hidden="true" /><span>{text('使用 ChatGPT 订阅', 'Use ChatGPT subscription')}</span></button></div>}
     {firstConnection && accessMethod === 'subscription' && codex ? <div className="model-first-subscription">{subscriptionFields}</div> : draft ? <form id={liftPrimaryAction ? formId : undefined} className="model-card model-editor" onSubmit={e => { e.preventDefault(); save(); }}>
       {!(initialAdd && !data?.services.length) && <><button type="button" className="model-link model-back" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{t('settings.models.backToModels')}</button>
       <h2>{draft.provider ? text('编辑模型服务', 'Edit model service') : text('添加模型服务', 'Add model service')}</h2>
@@ -594,7 +603,16 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         draft={draft}
         catalog={draft.provider ? catalog : availableCatalog}
         disabled={busy}
-        onChange={next => { setDraft(next); setDiscoverError(null); if (error?.code === 'invalid') setError(null); }}
+        onChange={next => {
+          if (next.source !== draft.source) {
+            discoverRequestId.current += 1;
+            setDiscovering(false);
+            setDiscoveredModels(null);
+          }
+          setDraft(next);
+          setDiscoverError(null);
+          if (error?.code === 'invalid') setError(null);
+        }}
         text={text}
         firstRun={firstConnection}
         onDiscover={!firstConnection ? () => void handleDiscover() : undefined}

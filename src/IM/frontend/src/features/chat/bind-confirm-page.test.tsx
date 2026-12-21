@@ -32,4 +32,14 @@ describe("local device acceptance", () => {
     await screen.findByRole("link",{name:"Continue model and assistant setup"});
     expect(localStorage.getItem(bindingTargetKey(TEST_AUTH_USER.id))).toBe("confirmed-device");
   });
+  it("uses team copy (not local crew) on remote team bind confirmation and private space copy on transfer", async () => {
+    fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"remote-node",node_name:"Work Mac",is_transfer:false,history_transferred:false,agents:[],state:"awaiting_account"})});
+    page("/bind/confirm#token=remote");
+    expect(await screen.findByText(/This node will connect to your team/i)).toBeInTheDocument();
+    expect(screen.queryByText(/local crew/i)).not.toBeInTheDocument();
+
+    fetch.mockResolvedValueOnce({ok:true,json:async()=>({node_id:"remote-node",node_name:"Work Mac",is_transfer:true,history_transferred:true,agents:[],state:"awaiting_account"})});
+    page("/bind/confirm#token=transfer");
+    expect(await screen.findByText(/recipient’s private space/i)).toBeInTheDocument();
+  });
 });

@@ -103,6 +103,7 @@ export function OnboardingPage() {
         cache.invalidateQueries({ queryKey: ['onboarding', user.id] }),
         cache.invalidateQueries({ queryKey: ['desktop', 'solo-bridge-assets'] }),
       ]);
+      setStep2Tab('api');
       modelConnected();
     } catch (err) {
       setSoloImportError(err instanceof Error ? err.message : text('导入本机团队模型服务失败', 'Could not import models from local crew'));

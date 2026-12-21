@@ -697,3 +697,76 @@ it('localizes invalid setup errors in zh, scrolls non-proxy errors into view, an
     Element.prototype.scrollIntoView = originalScroll;
   }
 });
+
+it('clears subscription feedback when switching back to the API tab on first connection', async () => {
+  setLanguage('zh');
+  const firstRunStatus: SetupStatus = {
+    revision: 'r1',
+    default_model: '',
+    workspace_base: '/w',
+    models: [],
+    services: [],
+    catalog: [
+      { provider: 'openai', display_name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] },
+      { provider: 'openai-codex', display_name: 'ChatGPT', models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }] },
+    ],
+  };
+  let currentStatus = firstRunStatus;
+  vi.mocked(setupNode).mockImplementation(async (_nodeId, input) => {
+    if (input.action === 'login') {
+      currentStatus = {
+        ...firstRunStatus,
+        operation: { id: 'op-login', state: 'failed', error: { code: 'unavailable', message: 'oauth failed' } },
+      };
+      return currentStatus;
+    }
+    return currentStatus;
+  });
+
+  const router = createMemoryRouter([{ path: '/', element: <ModelServicesPanel node={computer} initialAdd /> }], { initialEntries: ['/'] });
+  render(withDataRouter(createTestQueryClient({ queries: { gcTime: 0 } }), router));
+  await screen.findByRole('button', { name: '使用 ChatGPT 订阅' });
+  await userEvent.click(screen.getByRole('button', { name: '使用 ChatGPT 订阅' }));
+  await userEvent.click(screen.getByRole('button', { name: '登录 ChatGPT 账号' }));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+  // Switching back to API service tab clears stale subscription error/feedback.
+  await userEvent.click(screen.getByRole('button', { name: '使用 API 服务' }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+  // Submitting an invalid API form now shows the API validation error (not masked by subscriptionFeedback).
+  const apiKeyInput = screen.getByLabelText(/API Key/i);
+  await userEvent.clear(apiKeyInput);
+  const modelInputs = screen.getAllByRole('combobox');
+  expect(modelInputs.length).toBeGreaterThan(0);
+  await userEvent.click(screen.getByRole('button', { name: /验证|保存/ }));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+});
+
+it('ignores stale async discover responses after closing the editor or switching away from custom source', async () => {
+  setLanguage('zh');
+  let resolveDiscover!: (value: SetupStatus) => void;
+  const discoverPromise = new Promise<SetupStatus>(resolve => { resolveDiscover = resolve; });
+  vi.mocked(setupNode).mockImplementation(async (_nodeId, input) => {
+    if (input.action === 'discover') return discoverPromise;
+    return snapshot;
+  });
+
+  const router = createMemoryRouter([{ path: '/', element: <ModelServicesPanel node={computer} heading="模型" /> }], { initialEntries: ['/'] });
+  render(withDataRouter(createTestQueryClient({ queries: { gcTime: 0 } }), router));
+  await screen.findByText('Team service');
+  await userEvent.click(screen.getByRole('button', { name: '编辑 Team service' }));
+  await userEvent.click(screen.getByRole('button', { name: '获取可用模型' }));
+
+  // Close the editor before discover resolves.
+  await userEvent.click(screen.getByRole('button', { name: '取消' }));
+  resolveDiscover({
+    ...snapshot,
+    discovered_models: [{ id: 'late-model-1', name: 'Late Model' }],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(screen.queryByText('late-model-1')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
