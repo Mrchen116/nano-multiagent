@@ -1017,6 +1017,29 @@ pub(crate) mod macos_notify {
     }
 }
 
+fn is_valid_xml10_char(ch: char) -> bool {
+    !((ch < '\u{20}' && !matches!(ch, '\t' | '\n' | '\r'))
+        || matches!(ch, '\u{FFFE}' | '\u{FFFF}'))
+}
+
+fn escape_toast_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for ch in input.chars() {
+        if !is_valid_xml10_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(target_os = "windows")]
 mod windows_notify {
     use crate::config::DesktopPaths;
@@ -1032,18 +1055,7 @@ mod windows_notify {
     static AUMID_REGISTERED: OnceLock<()> = OnceLock::new();
 
     fn xml_escape(input: &str) -> String {
-        let mut out = String::with_capacity(input.len() + 16);
-        for ch in input.chars() {
-            match ch {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                '"' => out.push_str("&quot;"),
-                '\'' => out.push_str("&apos;"),
-                _ => out.push(ch),
-            }
-        }
-        out
+        super::escape_toast_xml(input)
     }
 
     fn ensure_windows_aumid_and_protocol(paths: &DesktopPaths) {
@@ -1353,7 +1365,7 @@ async fn sync_conversations_and_cursor(
     host: &Arc<crate::host_server::HostSharedState>,
     active: &ActiveDaemonSession,
     access_token: &mut String,
-) -> Option<u64> {
+) -> (Option<u64>, bool) {
     let center = &host.notification_center;
     let ui = host.ui_bridge.as_ref();
     let http_client = host.im_client(&active.storage_key);
@@ -1361,13 +1373,13 @@ async fn sync_conversations_and_cursor(
     if let Ok(res) = stream_read(host, active, access_token, || {
         desktop_http::SYNC.request(&http_client, im_origin)
     }).await {
-        if matches!(res.status().as_u16(), 401 | 403) { return None; }
+        if matches!(res.status().as_u16(), 401 | 403) { return (None, false); }
         if res.status().is_success() {
             if let Ok(sync_json) = res.json::<Value>().await {
                 if let Some(items) = sync_json["items"].as_array() {
                     host.with_notification_session(active, || center.replace_conversations(items, ui));
                 }
-                return sync_json["max_event_id"].as_u64();
+                return (sync_json["max_event_id"].as_u64(), true);
             }
         }
     }
@@ -1383,24 +1395,83 @@ async fn sync_conversations_and_cursor(
                     .or_else(|| conv_json.as_array())
                 {
                     host.with_notification_session(active, || center.replace_conversations(list, ui));
+                    return (None, true);
                 }
             }
         }
     }
-    None
+    (None, false)
+}
+
+const STREAM_RETRY_BASE_SECS: u64 = 2;
+const STREAM_RETRY_MAX_SECS: u64 = 30;
+const TICKET_COOLDOWN_POLL: Duration = Duration::from_secs(10);
+const DEFAULT_429_COOLDOWN: Duration = Duration::from_secs(10);
+const HEALTHY_STREAM_UPTIME: Duration = Duration::from_secs(5);
+
+fn backoff_base_delay(consecutive_failures: u32) -> Duration {
+    if consecutive_failures == 0 {
+        return Duration::from_secs(STREAM_RETRY_BASE_SECS);
+    }
+    let shift = (consecutive_failures - 1).min(4);
+    let secs = (STREAM_RETRY_BASE_SECS << shift).min(STREAM_RETRY_MAX_SECS);
+    Duration::from_secs(secs)
 }
 
 #[derive(Default)]
 struct StreamRetry {
     token: Option<String>,
+    verified_user: Option<Value>,
     ticket_after: Option<tokio::time::Instant>,
+    consecutive_failures: u32,
 }
 
 impl StreamRetry {
+    fn record_failure(&mut self) {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.verified_user = None;
+    }
+
+    fn reset_failures(&mut self) {
+        self.consecutive_failures = 0;
+    }
+
+    fn delay_at(&self, now: tokio::time::Instant, jitter_factor: f64) -> Duration {
+        let clamped_jitter = jitter_factor.clamp(0.85, 1.15);
+        if self.consecutive_failures == 0 {
+            if let Some(at) = self.ticket_after.filter(|at| *at > now) {
+                return (at - now).min(TICKET_COOLDOWN_POLL);
+            }
+        }
+        let base = backoff_base_delay(self.consecutive_failures);
+        let jittered = base.mul_f64(clamped_jitter);
+        if let Some(at) = self.ticket_after.filter(|at| *at > now) {
+            return jittered.max((at - now).min(TICKET_COOLDOWN_POLL));
+        }
+        jittered
+    }
+
     fn delay(&self) -> Duration {
-        let usual = Duration::from_secs(2);
-        let now = tokio::time::Instant::now();
-        self.ticket_after.filter(|at| *at > now).map_or(usual, |at| (at - now).min(usual))
+        use rand::Rng;
+        let jitter = rand::thread_rng().gen_range(0.85..=1.15);
+        self.delay_at(tokio::time::Instant::now(), jitter)
+    }
+
+    fn reusable_cooldown_identity(
+        &mut self,
+        now: tokio::time::Instant,
+        expected_user_id: &str,
+    ) -> Option<(String, Value)> {
+        if !self.ticket_after.is_some_and(|at| at > now) {
+            self.verified_user = None;
+            return None;
+        }
+        let user = self.verified_user.take()?;
+        if user["id"].as_str() != Some(expected_user_id) {
+            return None;
+        }
+        let token = self.token.take()?;
+        Some((token, user))
     }
 }
 
@@ -1414,9 +1485,16 @@ async fn run_single_session_stream(
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
-    let Some((mut access_token, user)) = stream_credentials(host_state, active, retry.token.take()).await else {
+    let now = tokio::time::Instant::now();
+    let credentials = match retry.reusable_cooldown_identity(now, &active.session.user_id) {
+        Some(cached) => Some(cached),
+        None => stream_credentials(host_state, active, retry.token.take()).await,
+    };
+    let Some((mut access_token, user)) = credentials else {
+        retry.record_failure();
         return;
     };
+    let initial_token = access_token.clone();
     let self_user_id = active.session.user_id.clone();
     tracker.locale = user["locale"].as_str().unwrap_or("zh").to_string();
     ui.set_locale(&tracker.locale);
@@ -1426,7 +1504,7 @@ async fn run_single_session_stream(
     }
 
     // 2. Seed initial unread counts, mute preferences, and baseline max_event_id from GET /im/v1/sync
-    let synced_max = sync_conversations_and_cursor(
+    let (synced_max, sync_ok) = sync_conversations_and_cursor(
         host_state,
         active,
         &mut access_token,
@@ -1446,37 +1524,58 @@ async fn run_single_session_stream(
     // IM limits tickets per session. Keep the HTTP snapshots current even
     // while another upgrade would be rejected by the server.
     if retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now()) {
+        if sync_ok {
+            retry.reset_failures();
+            if access_token == initial_token {
+                retry.verified_user = Some(user);
+            }
+        } else {
+            retry.record_failure();
+        }
         return;
     }
     retry.ticket_after = None;
-    if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() { return; }
+    retry.verified_user = None;
+    if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() {
+        retry.record_failure();
+        return;
+    }
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(&http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
         .send()
         .await
     else {
+        retry.record_failure();
         return;
     };
     if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        if let Some(seconds) = ticket_res.headers().get(reqwest::header::RETRY_AFTER)
+        let cooldown = ticket_res
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
             .filter(|s| *s > 0)
-        {
-            retry.ticket_after = Some(tokio::time::Instant::now() + Duration::from_secs(seconds.min(60)));
-        }
+            .map(|s| Duration::from_secs(s.min(60)))
+            .unwrap_or(DEFAULT_429_COOLDOWN);
+        retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
+        retry.verified_user = Some(user);
+        retry.reset_failures();
         return;
     }
     if !ticket_res.status().is_success() {
+        retry.record_failure();
         return;
     }
     let Ok(ticket_json) = ticket_res.json::<Value>().await else {
+        retry.record_failure();
         return;
     };
     let Some(ticket) = ticket_json["ticket"].as_str() else {
+        retry.record_failure();
         return;
     };
 
     let Ok(mut ws_url) = url::Url::parse(&active.im_origin) else {
+        retry.record_failure();
         return;
     };
     let ws_scheme = if ws_url.scheme() == "https" {
@@ -1489,6 +1588,7 @@ async fn run_single_session_stream(
     desktop_http::UserSocketQuery { ticket: ticket.to_owned() }.append_to(&mut ws_url);
 
     let Ok(mut req) = ws_url.as_str().into_client_request() else {
+        retry.record_failure();
         return;
     };
     if let Ok(origin_hdr) = HeaderValue::from_str(&active.im_origin) {
@@ -1497,6 +1597,7 @@ async fn run_single_session_stream(
 
     let bypass_direct = crate::config::lan_id(&active.storage_key).is_some();
     let Ok(mut ws_stream) = host_state.network_proxy.connect_ws(req, bypass_direct).await else {
+        retry.record_failure();
         return;
     };
 
@@ -1512,9 +1613,13 @@ async fn run_single_session_stream(
         .await
         .is_err()
     {
+        retry.record_failure();
         return;
     }
     retry.token = None;
+    retry.verified_user = None;
+    let connected_at = tokio::time::Instant::now();
+    let mut saw_healthy_frame = false;
     host_state.with_notification_session(active, || center.set_ws_connected(true));
     if can_review_join_requests {
         // Cover requests arriving between the baseline read and the WS handshake.
@@ -1547,18 +1652,19 @@ async fn run_single_session_stream(
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
+                saw_healthy_frame = true;
 
                 match frame["op"].as_str() {
                     Some("pong") => continue,
                     Some("membership_changed") => break,
                     Some("resync_required") => {
-                        if let Some(latest_max) = sync_conversations_and_cursor(
+                        let (latest_max, _) = sync_conversations_and_cursor(
                             host_state,
                             active,
                             &mut access_token,
                         )
-                        .await
-                        {
+                        .await;
+                        if let Some(latest_max) = latest_max {
                             tracker.cursor = Some(latest_max);
                         }
                         break;
@@ -1762,6 +1868,11 @@ async fn run_single_session_stream(
             }
         }
     }
+    if saw_healthy_frame || connected_at.elapsed() >= HEALTHY_STREAM_UPTIME {
+        retry.reset_failures();
+    } else {
+        retry.record_failure();
+    }
 }
 
 #[cfg(test)]
@@ -1827,7 +1938,7 @@ mod tests {
         let (_tmp, host, active) = isolated_session(origin).await;
         let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
         let mut token = "expired".to_string();
-        assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, Some(42));
+        assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, (Some(42), true));
         assert_eq!(token, "fresh");
         sync_join_requests(&host.state, &active, &mut tracker, &mut token).await;
         assert!(tracker.join_requests.seen_ids.contains("new-request"));
@@ -2492,5 +2603,128 @@ mod tests {
         assert_eq!(center.unread(), 2);
         center.on_message_created("bob-pa", false, Some(1), &ui);
         assert_eq!(center.unread(), 2);
+    }
+
+    #[test]
+    fn escape_toast_xml_strips_xml10_illegal_control_chars_and_preserves_valid_markup() {
+        let raw = "\x1b[32mBuild & <Deploy>\x1b[0m\x00\x07\x08\x0b\x0c\x1f\u{FFFE}\u{FFFF}\nLine 2\t'\"quoted\"'\r\n中文 🚀";
+        let escaped = escape_toast_xml(raw);
+        assert_eq!(
+            escaped,
+            "[32mBuild &amp; &lt;Deploy&gt;[0m\nLine 2\t&apos;&quot;quoted&quot;&apos;\r\n中文 🚀"
+        );
+        assert!(!escaped.chars().any(|ch| !is_valid_xml10_char(ch)));
+    }
+
+    #[tokio::test]
+    async fn stream_retry_backs_off_exponentially_offline_and_caches_profile_during_429_cooldown() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+
+        // 1. Deterministic exponential backoff schedule & jitter bounds.
+        assert_eq!(backoff_base_delay(0), Duration::from_secs(2));
+        assert_eq!(backoff_base_delay(1), Duration::from_secs(2));
+        assert_eq!(backoff_base_delay(2), Duration::from_secs(4));
+        assert_eq!(backoff_base_delay(3), Duration::from_secs(8));
+        assert_eq!(backoff_base_delay(4), Duration::from_secs(16));
+        assert_eq!(backoff_base_delay(5), Duration::from_secs(30));
+        assert_eq!(backoff_base_delay(99), Duration::from_secs(30));
+
+        let t0 = tokio::time::Instant::now();
+        let mut r = StreamRetry::default();
+        assert_eq!(r.delay_at(t0, 1.0), Duration::from_secs(2));
+        r.record_failure();
+        r.record_failure();
+        r.record_failure();
+        assert_eq!(r.delay_at(t0, 1.0), Duration::from_secs(8));
+        assert_eq!(r.delay_at(t0, 0.5), Duration::from_millis(6800));
+        assert_eq!(r.delay_at(t0, 2.0), Duration::from_millis(9200));
+
+        // Ensure reusable_cooldown_identity never drops `token` when `verified_user` is absent.
+        let mut partial_cooldown = StreamRetry {
+            token: Some("keep-me".to_string()),
+            verified_user: None,
+            ticket_after: Some(t0 + Duration::from_secs(10)),
+            consecutive_failures: 0,
+        };
+        assert!(partial_cooldown.reusable_cooldown_identity(t0, "owner").is_none());
+        assert_eq!(partial_cooldown.token.as_deref(), Some("keep-me"));
+
+        // 2. Offline endpoint increments consecutive_failures instead of flat 2s spin.
+        let (_off_tmp, off_host, off_active) =
+            isolated_session("http://127.0.0.1:1".to_string()).await;
+        let mut off_tracker = SessionCursorTracker {
+            storage_key: off_active.storage_key.clone(),
+            user_id: "owner".into(),
+            locale: "zh".into(),
+            cursor: None,
+            notified_completed_messages: VecDeque::new(),
+            notified_dedupe_keys: VecDeque::new(),
+            join_requests: JoinRequestTracker::default(),
+        };
+        let mut off_retry = StreamRetry::default();
+        for expected in 1..=3 {
+            run_single_session_stream(&off_host.state, &off_active, &mut off_tracker, &mut off_retry).await;
+            assert_eq!(off_retry.consecutive_failures, expected);
+        }
+
+        // 3. During WS 429 cooldown (even on empty DB `max_event_id: null` and missing `Retry-After` header),
+        //    `/im/v1/auth/me` is fetched only once while `/im/v1/sync` continues without failure backoff.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let me_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let me_cnt = me_calls.clone();
+        let sync_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sync_cnt = sync_calls.clone();
+        let ticket_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticket_cnt = ticket_calls.clone();
+
+        let app = Router::new()
+            .route("/im/v1/auth/me", get(move |headers: HeaderMap| {
+                let me_cnt = me_cnt.clone();
+                async move {
+                    assert_eq!(headers["authorization"], "Bearer tok-1");
+                    me_cnt.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::OK, Json(json!({"id": "owner", "team_role": "member"})))
+                }
+            }))
+            .route("/im/v1/sync", get(move || {
+                let sync_cnt = sync_cnt.clone();
+                async move {
+                    sync_cnt.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::OK, Json(json!({"items": [], "max_event_id": null})))
+                }
+            }))
+            .route("/im/v1/auth/ws-ticket", post(move || {
+                let ticket_cnt = ticket_cnt.clone();
+                async move {
+                    ticket_cnt.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::TOO_MANY_REQUESTS
+                }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let mut tracker = SessionCursorTracker {
+            storage_key: active.storage_key.clone(),
+            user_id: "owner".into(),
+            locale: "zh".into(),
+            cursor: None,
+            notified_completed_messages: VecDeque::new(),
+            notified_dedupe_keys: VecDeque::new(),
+            join_requests: JoinRequestTracker::default(),
+        };
+        let mut retry = StreamRetry {
+            token: Some("tok-1".to_string()),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        }
+        assert_eq!(me_calls.load(Ordering::SeqCst), 1, "cached verified_user must skip /auth/me during 429 cooldown");
+        assert_eq!(sync_calls.load(Ordering::SeqCst), 3, "/sync must continue updating unread snapshots during cooldown");
+        assert_eq!(ticket_calls.load(Ordering::SeqCst), 1, "default 10s cooldown must prevent 2s WS ticket hammering");
+        assert_eq!(retry.consecutive_failures, 0, "empty-DB 200 OK /sync must not be treated as failure");
+        let delay = retry.delay_at(tokio::time::Instant::now(), 1.0);
+        assert!(delay > Duration::from_secs(5) && delay <= TICKET_COOLDOWN_POLL, "cooldown delay={delay:?}");
+        server.abort();
     }
 }

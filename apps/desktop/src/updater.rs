@@ -633,19 +633,30 @@ async fn download_verified_file(
     expected_epoch: u64,
     on_progress: impl Fn(u64, Option<u64>),
 ) -> Result<bool, (String, &'static str)> {
-    if dest_path.is_file() {
-        if let Ok(existing_sha) = file_sha256(dest_path) {
-            if existing_sha == expected_sha256 {
-                let len = fs::metadata(dest_path).map(|m| m.len()).ok();
-                if expected_size.map(|exp| len == Some(exp)).unwrap_or(true) {
-                    return Ok(true);
+    let dest_check = dest_path.to_path_buf();
+    let expected_sha_check = expected_sha256.to_string();
+    let already_cached = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+        if let Ok(meta) = fs::metadata(&dest_check) {
+            if meta.is_file() && expected_size.map(|exp| meta.len() == exp).unwrap_or(true) {
+                if let Ok(existing_sha) = file_sha256(&dest_check) {
+                    if existing_sha == expected_sha_check {
+                        return Ok(true);
+                    }
                 }
             }
         }
+        if let Some(parent) = dest_check.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?
+    .map_err(|e| (e, "disk_or_unpack_failed"))?;
+    if already_cached {
+        return Ok(true);
     }
-    if let Some(parent) = dest_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
-    }
+
     let effective_url = resolve_effective_download_url(raw_url);
     let client = build_download_http_client(&effective_url).map_err(|e| (e, "network_unreachable"))?;
     let res = client
@@ -659,14 +670,78 @@ async fn download_verified_file(
     let total = expected_size.or_else(|| res.content_length());
     let part_path = dest_path.with_extension(format!("part-{}-{}", std::process::id(), random_hex_token(4)));
 
-    let mut file = fs::File::create(&part_path).map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
-    let mut hasher = Sha256::new();
+    enum WriteCmd {
+        Chunk(bytes::Bytes, tokio::sync::oneshot::Sender<Result<(), String>>),
+        Finalize(tokio::sync::oneshot::Sender<Result<(), (String, &'static str)>>),
+    }
+
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<WriteCmd>(16);
+    let part_writer = part_path.clone();
+    let dest_writer = dest_path.to_path_buf();
+    let expected_sha_writer = expected_sha256.to_string();
+    let writer_task = tokio::task::spawn_blocking(move || -> Result<(), (String, &'static str)> {
+        let mut file_opt = Some(
+            fs::File::create(&part_writer).map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?,
+        );
+        let mut hasher = Sha256::new();
+        let mut promoted = false;
+
+        while let Some(cmd) = cmd_rx.blocking_recv() {
+            match cmd {
+                WriteCmd::Chunk(chunk, ack) => {
+                    hasher.update(&chunk);
+                    let res = file_opt
+                        .as_mut()
+                        .unwrap()
+                        .write_all(&chunk)
+                        .map_err(|e| e.to_string());
+                    let failed = res.is_err();
+                    let _ = ack.send(res);
+                    if failed {
+                        break;
+                    }
+                }
+                WriteCmd::Finalize(done) => {
+                    let finish_res = (|| -> Result<(), (String, &'static str)> {
+                        if let Some(mut file) = file_opt.take() {
+                            file.flush()
+                                .map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
+                        }
+                        let digest = format!("{:x}", hasher.finalize());
+                        if digest != expected_sha_writer {
+                            return Err((
+                                "SHA-256 verification mismatch".to_string(),
+                                "verification_failed",
+                            ));
+                        }
+                        crate::file_io::rename_with_retry(&part_writer, &dest_writer)
+                            .map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
+                        promoted = true;
+                        Ok(())
+                    })();
+                    let _ = done.send(finish_res);
+                    break;
+                }
+            }
+        }
+        drop(file_opt);
+        if !promoted {
+            let _ = fs::remove_file(&part_writer);
+        }
+        Ok(())
+    });
+
     let mut downloaded: u64 = 0;
     let mut stream = res.bytes_stream();
+    let cancel_probe = cancel_rx.clone();
 
     let stream_res: Result<(), (String, &'static str)> = async {
+        if *cancel_probe.borrow() {
+            return Err(("Cancelled".to_string(), "cancelled"));
+        }
         loop {
             tokio::select! {
+                biased;
                 _ = cancel_rx.changed() => {
                     if *cancel_rx.borrow() {
                         return Err(("Cancelled".to_string(), "cancelled"));
@@ -687,38 +762,49 @@ async fn download_verified_file(
                             return Err(("Downloaded size exceeded manifest size".to_string(), "verification_failed"));
                         }
                     }
-                    hasher.update(&chunk);
-                    file.write_all(&chunk).map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
+                    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+                    cmd_tx
+                        .send(WriteCmd::Chunk(chunk, ack_tx))
+                        .await
+                        .map_err(|_| ("Download writer closed".to_string(), "disk_or_unpack_failed"))?;
+                    ack_rx
+                        .await
+                        .map_err(|_| ("Download writer aborted".to_string(), "disk_or_unpack_failed"))?
+                        .map_err(|e| (e, "disk_or_unpack_failed"))?;
                     on_progress(downloaded, total);
+                    if *cancel_probe.borrow() {
+                        return Err(("Cancelled".to_string(), "cancelled"));
+                    }
                 }
             }
         }
-        file.flush().map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
-        Ok(())
+        if *cancel_probe.borrow() {
+            return Err(("Cancelled".to_string(), "cancelled"));
+        }
+        if let Some(exp_sz) = expected_size {
+            if downloaded != exp_sz {
+                return Err(("Incomplete download length".to_string(), "verification_failed"));
+            }
+        }
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        cmd_tx
+            .send(WriteCmd::Finalize(done_tx))
+            .await
+            .map_err(|_| ("Download writer closed".to_string(), "disk_or_unpack_failed"))?;
+        done_rx
+            .await
+            .map_err(|_| ("Download writer aborted".to_string(), "disk_or_unpack_failed"))?
     }
     .await;
 
-    drop(file);
-    if let Err(err) = stream_res {
-        let _ = fs::remove_file(&part_path);
-        return Err(err);
+    drop(cmd_tx);
+    let writer_init = writer_task
+        .await
+        .map_err(|e| (e.to_string(), "disk_or_unpack_failed"))?;
+    if let Err(init_err) = writer_init {
+        return Err(init_err);
     }
-
-    if let Some(exp_sz) = expected_size {
-        if downloaded != exp_sz {
-            let _ = fs::remove_file(&part_path);
-            return Err(("Incomplete download length".to_string(), "verification_failed"));
-        }
-    }
-    let digest = format!("{:x}", hasher.finalize());
-    if digest != expected_sha256 {
-        let _ = fs::remove_file(&part_path);
-        return Err(("SHA-256 verification mismatch".to_string(), "verification_failed"));
-    }
-    fs::rename(&part_path, dest_path).map_err(|e| {
-        let _ = fs::remove_file(&part_path);
-        (e.to_string(), "disk_or_unpack_failed")
-    })?;
+    stream_res?;
     Ok(false)
 }
 
@@ -762,7 +848,8 @@ fn unpack_staged_hot_bundle_blocking(
             }
         } else {
             let _ = fs::remove_dir_all(&version_stage);
-            fs::rename(&app_extract, &version_stage).map_err(|e| e.to_string())?;
+            crate::file_io::rename_with_retry(&app_extract, &version_stage)
+                .map_err(|e| e.to_string())?;
         }
         let mut manifest_json = json!({
             "version": target.version,
@@ -1707,8 +1794,20 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             .desktop_home
             .join("cache/installers")
             .join(format!("{}-{}", manifest.installer.sha256, manifest.installer.filename));
-        let installer_verified = installer_file.is_file()
-            && file_sha256(&installer_file).ok().as_deref() == Some(manifest.installer.sha256.as_str());
+        let installer_file_chk = installer_file.clone();
+        let expected_inst_sha = manifest.installer.sha256.clone();
+        let expected_inst_size = manifest.installer.size;
+        let installer_verified = tokio::task::spawn_blocking(move || {
+            let Ok(meta) = fs::metadata(&installer_file_chk) else {
+                return false;
+            };
+            if !meta.is_file() || (expected_inst_size > 0 && meta.len() != expected_inst_size) {
+                return false;
+            }
+            file_sha256(&installer_file_chk).ok().as_deref() == Some(expected_inst_sha.as_str())
+        })
+        .await
+        .unwrap_or(false);
         {
             let mut map = state.updater.by_origin.lock().unwrap();
             let rt = map.entry(storage_key.clone()).or_default();
@@ -3577,5 +3676,97 @@ mod tests {
         ));
 
         let _ = server.take_shutdown_receiver();
+    }
+
+    #[tokio::test]
+    async fn download_verified_file_offloads_io_reuses_cache_and_cleans_part_on_cancel() {
+        use crate::config::sha256_hex;
+        use axum::{routing::get, Router};
+
+        let payload = b"verified-hot-bundle-archive-bytes";
+        let sha = sha256_hex(payload);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/bundle.tar.gz", get(|| async { payload.as_slice() }));
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = crate::host_server::start_host_server_full(
+            paths,
+            Some(&origin),
+            None,
+            None,
+            None,
+            Arc::new(crate::notifications::NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        let epoch = host.state.host_config.read().unwrap().context_epoch;
+        let dest = tmp.path().join("cache/bundle.tar.gz");
+
+        // 1. Mid-stream cancel removes `.part-*` cleanly before returning.
+        let (tx_cancel, rx_cancel) = watch::channel(false);
+        let url = format!("{origin}/bundle.tar.gz");
+        let cancel_err = download_verified_file(
+            &url,
+            &dest,
+            &sha,
+            Some(payload.len() as u64),
+            rx_cancel,
+            &host.state,
+            &origin,
+            epoch,
+            |_, _| {
+                let _ = tx_cancel.send(true);
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cancel_err.1, "cancelled");
+        assert!(!dest.exists());
+        let lingering_parts = fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .count();
+        assert_eq!(lingering_parts, 0, "cancelled download must close and delete .part file before returning");
+
+        // 2. Full download writes, verifies SHA-256, and promotes via rename_with_retry; repeat hits cache.
+        let (_tx_ok, rx_ok) = watch::channel(false);
+        let cached_first = download_verified_file(
+            &url,
+            &dest,
+            &sha,
+            Some(payload.len() as u64),
+            rx_ok.clone(),
+            &host.state,
+            &origin,
+            epoch,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert!(!cached_first);
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+
+        let cached_second = download_verified_file(
+            &url,
+            &dest,
+            &sha,
+            Some(payload.len() as u64),
+            rx_ok,
+            &host.state,
+            &origin,
+            epoch,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert!(cached_second);
+        srv.abort();
     }
 }
