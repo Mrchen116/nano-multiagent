@@ -6142,7 +6142,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       : (pending && pending.target_origin
         ? ("sw:" + pending.target_origin + "|" + (pending.pairing_code || "") + "|" + (pending.pairing_kind || ""))
         : "");
-    if (nextModalKey !== dlModalKey) {
+    const modalChanged = nextModalKey !== dlModalKey;
+    const modalOpened = modalChanged && nextModalKey !== "";
+    if (modalChanged) {
       dlModalKey = nextModalKey;
       actionErr.textContent = "";
       actionErr.style.display = "none";
@@ -6168,6 +6170,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       dismissBtn.className = "";
       dismissBtn.disabled = dlBusy;
       confirmBtn.style.display = "none";
+      if (modalOpened && typeof dismissBtn.focus === "function") dismissBtn.focus();
       return;
     }
 
@@ -6198,6 +6201,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       confirmBtn.style.display = "inline-block";
       confirmBtn.disabled = dlBusy;
       confirmBtn.textContent = dlBusy ? "正在切换…" : "确认切换";
+      if (modalOpened && typeof dismissBtn.focus === "function") dismissBtn.focus();
       return;
     }
 
@@ -6463,7 +6467,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     try { await fetch(ep.path, { method: ep.method }); } catch {}
   });
 
-  document.getElementById("dl-dismiss-btn").addEventListener("click", async () => {
+  async function dismissDeepLinkModal() {
     if (dlBusy) return;
     dlBusy = true;
     ctxSeq += 1;
@@ -6478,6 +6482,18 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       ctxSeq += 1;
       dlBusy = false;
       applyState({ pendingServerSwitch: null, deepLinkError: null });
+    }
+  }
+
+  document.getElementById("dl-dismiss-btn").addEventListener("click", () => {
+    void dismissDeepLinkModal();
+  });
+
+  window.addEventListener("keydown", (ev) => {
+    if (!ev || ev.key !== "Escape" || dlBusy) return;
+    if (latestState.deepLinkError || (latestState.pendingServerSwitch && latestState.pendingServerSwitch.target_origin)) {
+      if (typeof ev.preventDefault === "function") ev.preventDefault();
+      void dismissDeepLinkModal();
     }
   });
 
@@ -12303,6 +12319,7 @@ function makeEnv(fetchImpl) {
       className: '',
       attrs: {},
       children: [],
+      focusCount: 0,
       classList: {
         add: (c) => classes.add(c),
         remove: (c) => classes.delete(c),
@@ -12310,7 +12327,7 @@ function makeEnv(fetchImpl) {
       },
       setAttribute(k, v) { this.attrs[k] = v; },
       appendChild(child) { this.children.push(child); },
-      focus() {},
+      focus() { this.focusCount += 1; },
       addEventListener(ev, fn) {
         if (!listeners.has(ev)) listeners.set(ev, []);
         listeners.get(ev).push(fn);
@@ -12338,8 +12355,8 @@ function makeEnv(fetchImpl) {
       if (!winListeners.has(ev)) winListeners.set(ev, []);
       winListeners.get(ev).push(fn);
     },
-    async dispatch(ev) {
-      for (const fn of winListeners.get(ev) || []) await fn();
+    async dispatch(ev, payload) {
+      for (const fn of winListeners.get(ev) || []) await fn(payload);
     },
   };
   const ctx = vm.createContext({
@@ -12496,6 +12513,42 @@ function makeEnv(fetchImpl) {
   assert.equal(envD.getEl('dl-card').attrs.role, 'alertdialog');
   assert.equal(envD.getEl('dl-action-err').style.display, 'none');
   assert.equal(envD.getEl('dl-action-err').textContent, '');
+
+  // (e) Opening modal auto-focuses the safe dismiss button once (not on polls) and Escape dismisses it.
+  let dismissCallsE = 0;
+  const envE = makeEnv(async (url, opts) => {
+    if (url === '/desktop/v1/server/pending/dismiss' && opts.method === 'POST') {
+      dismissCallsE += 1;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (url === '/desktop/v1/context') {
+      return {
+        ok: true,
+        json: async () => ({
+          seed_ready: false,
+          workspace_mode: 'solo',
+          solo_startup_state: 'starting',
+          im_origin: 'http://127.0.0.1:18011',
+          pending_server_switch: {
+            target_origin: 'https://team-a.example.com',
+            is_cleartext_http: false,
+            pairing_code: 'PAIR-9988',
+            pairing_kind: 'node',
+          },
+          deep_link_error: null,
+        }),
+      };
+    }
+    throw new Error('Unexpected fetch ' + url);
+  });
+  assert.equal(envE.getEl('dl-dismiss-btn').focusCount, 1);
+  await envE.intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(envE.getEl('dl-dismiss-btn').focusCount, 1, 'polling must not steal focus');
+  await envE.windowObj.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(dismissCallsE, 1);
+  assert.equal(envE.getEl('dl-overlay').classList.contains('open'), false);
 })().catch((err) => { console.error(err); process.exit(1); });
 "#,
             )
