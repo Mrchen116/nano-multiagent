@@ -12078,8 +12078,9 @@ const scriptSrc = fs.readFileSync(process.argv[2], 'utf8');
 let now = 1000;
 const elements = new Map();
 const makeEl = (id) => ({
-  id, style: {}, textContent: '', value: '', placeholder: '', disabled: false,
-  appendChild() {}, focus() {}, addEventListener() {},
+  id, style: {}, textContent: '', value: '', placeholder: '', disabled: false, className: '',
+  classList: { add() {}, remove() {}, contains() { return false; } },
+  setAttribute() {}, appendChild() {}, focus() {}, addEventListener() {},
 });
 const getEl = (id) => {
   if (!elements.has(id)) elements.set(id, makeEl(id));
@@ -12088,26 +12089,30 @@ const getEl = (id) => {
 const intervals = [];
 const ctx = vm.createContext({
   Date: { now: () => now },
-  window: { location: { replace() {}, reload() {} } },
+  window: { location: { replace() {}, reload() {} }, addEventListener() {} },
   document: { getElementById: getEl, createElement: () => makeEl('btn') },
   fetch: async () => ({
     ok: true,
     json: async () => ({
       seed_ready: true, workspace_mode: 'solo', solo_startup_state: 'starting',
       im_origin: 'http://127.0.0.1:18011',
+      pending_server_switch: null, deep_link_error: null,
     }),
   }),
   setInterval: (fn) => { intervals.push(fn); return 1; },
+  encodeURIComponent,
 });
 vm.runInContext(scriptSrc, ctx);
 (async () => {
   assert.equal(getEl('heading').textContent, '正在启动本机团队…');
   now += 15000;
-  await intervals[0]();
+  intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(getEl('heading').textContent, '仍在启动本机团队…');
   assert.match(getEl('desc').textContent, /30–60 秒/);
   now += 25000;
-  await intervals[0]();
+  intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
   assert.equal(getEl('heading').textContent, '本机服务加载较慢，仍在等待就绪…');
   assert.match(getEl('desc').textContent, /90 秒/);
 })().catch((e) => { console.error(e); process.exit(1); });
