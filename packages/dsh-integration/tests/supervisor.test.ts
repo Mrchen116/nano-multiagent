@@ -181,3 +181,34 @@ it('records the child exit status when initialization loses its stdio connection
     expect(event).toMatchObject({pid: supervisor.process!.pid, code: 73, signal: null});
   } finally { await supervisor.shutdown(); await rm(home, {recursive: true, force: true}); }
 });
+
+it('allows suspend() followed by a fresh start() on the same RuntimeSupervisor while keeping shutdown() terminal', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-suspend-'));
+  let launches = 0;
+  const supervisor = new RuntimeSupervisor({
+    home, cwd: home,
+    initialize: async rpc => { launches++; await rpc.request('initialize', {protocol: 1, agents: [], bindings: []}); },
+    onReady: async () => {}, onError: () => {},
+  });
+  try {
+    await prepareProfile(home);
+    await supervisor.start();
+    const firstPid = supervisor.process!.pid;
+    expect(supervisor.available).toBe(true);
+    expect(launches).toBe(1);
+
+    await supervisor.suspend();
+    expect(supervisor.available).toBe(false);
+
+    await supervisor.start();
+    expect(supervisor.available).toBe(true);
+    expect(launches).toBe(2);
+    expect(supervisor.process!.pid).not.toBe(firstPid);
+
+    await supervisor.shutdown();
+    await expect(supervisor.start()).rejects.toThrow('Agent is disabled');
+  } finally {
+    await supervisor.shutdown().catch(() => {});
+    await rm(home, {recursive: true, force: true});
+  }
+}, 25_000);

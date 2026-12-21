@@ -182,7 +182,8 @@ async function isProcessIdentityAlive(
     return false;
   }
   if (process.platform === "win32" && /^[1-9]\d*$/.test(processStart)) {
-    if (BigInt(processStart) < await currentWindowsBootFileTime()) {
+    const bootFileTime = await currentWindowsBootFileTime().catch(() => null);
+    if (bootFileTime !== null && BigInt(processStart) < bootFileTime) {
       return false;
     }
   }
@@ -201,13 +202,10 @@ async function reapDeadGuardDir(guardDir: string): Promise<void> {
   }
   for (const name of entries) {
     const markerPath = join(guardDir, name);
+    let parsed: Partial<ProcessLockOwner>;
     try {
       const raw = await readFile(markerPath, "utf8");
-      const parsed = JSON.parse(raw) as Partial<ProcessLockOwner>;
-      if (await isProcessIdentityAlive(parsed.pid, parsed.process_start)) {
-        return;
-      }
-      await unlink(markerPath).catch(() => {});
+      parsed = JSON.parse(raw) as Partial<ProcessLockOwner>;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
         const mStat = await stat(markerPath).catch(() => undefined);
@@ -215,7 +213,11 @@ async function reapDeadGuardDir(guardDir: string): Promise<void> {
           await unlink(markerPath).catch(() => {});
         }
       }
+      continue;
     }
+    const alive = await isProcessIdentityAlive(parsed.pid, parsed.process_start).catch(() => true);
+    if (alive) return;
+    await unlink(markerPath).catch(() => {});
   }
   // Non-recursive `rmdir` succeeds ONLY when zero live markers remain inside `guardDir`.
   await rmdir(guardDir).catch(() => {});
@@ -286,9 +288,8 @@ async function withLockTransitionGuard<T>(
 
 async function reapDeadProcessLockUnlocked(lockDir: string): Promise<boolean> {
   const ownerPath = lockOwnerPath(lockDir);
-  let dirStat;
   try {
-    dirStat = await stat(lockDir);
+    await stat(lockDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       // Clean up any leftover sidecar left behind when `signal-exit` removed `lockDir` on SIGINT/SIGTERM.
@@ -297,20 +298,17 @@ async function reapDeadProcessLockUnlocked(lockDir: string): Promise<boolean> {
     }
     throw error;
   }
+  let parsed: Partial<ProcessLockOwner> | undefined;
+  let ownerMissing = false;
   try {
     const raw = await readFile(ownerPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<ProcessLockOwner>;
-    if (await isProcessIdentityAlive(parsed.pid, parsed.process_start)) {
-      return false;
-    }
-    await rm(ownerPath, { force: true }).catch(() => {});
-    const staleDir = `${lockDir}.stale-${randomUUID()}`;
-    await rename(lockDir, staleDir).catch(() => {});
-    await rm(staleDir, { recursive: true, force: true }).catch(() => {});
-    return true;
+    parsed = JSON.parse(raw) as Partial<ProcessLockOwner>;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      if (Date.now() - dirStat.mtimeMs > ORPHAN_LOCK_WITHOUT_OWNER_MS) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      ownerMissing = true;
+    } else {
+      const freshStat = await stat(lockDir).catch(() => undefined);
+      if (freshStat && Date.now() - freshStat.mtimeMs > ORPHAN_LOCK_WITHOUT_OWNER_MS) {
         await rm(ownerPath, { force: true }).catch(() => {});
         const staleDir = `${lockDir}.stale-${randomUUID()}`;
         await rename(lockDir, staleDir).catch(() => {});
@@ -320,7 +318,18 @@ async function reapDeadProcessLockUnlocked(lockDir: string): Promise<boolean> {
       return false;
     }
   }
-  if (Date.now() - dirStat.mtimeMs <= ORPHAN_LOCK_WITHOUT_OWNER_MS) return false;
+  if (!ownerMissing && parsed) {
+    // Treat transient liveness probe failures conservatively as alive so we never steal an active lock.
+    const alive = await isProcessIdentityAlive(parsed.pid, parsed.process_start).catch(() => true);
+    if (alive) return false;
+    await rm(ownerPath, { force: true }).catch(() => {});
+    const staleDir = `${lockDir}.stale-${randomUUID()}`;
+    await rename(lockDir, staleDir).catch(() => {});
+    await rm(staleDir, { recursive: true, force: true }).catch(() => {});
+    return true;
+  }
+  const freshStat = await stat(lockDir).catch(() => undefined);
+  if (!freshStat || Date.now() - freshStat.mtimeMs <= ORPHAN_LOCK_WITHOUT_OWNER_MS) return false;
   const staleDir = `${lockDir}.stale-${randomUUID()}`;
   await rename(lockDir, staleDir).catch(() => {});
   await rm(staleDir, { recursive: true, force: true }).catch(() => {});

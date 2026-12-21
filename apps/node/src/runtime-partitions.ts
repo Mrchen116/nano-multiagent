@@ -10,6 +10,8 @@ export interface PartitionRuntime {
   handle(method: string, handler: (params: unknown) => unknown | Promise<unknown>): void;
   start(): Promise<void>;
   resumeAfterDependency(needed: () => boolean): Promise<void>;
+  /** Stop the current child process cleanly while keeping the partition restartable when woken later. */
+  suspend?(): Promise<void>;
   shutdown(): Promise<void>;
 }
 export type PartitionLifecycleState = 'dormant' | 'starting' | 'available' | 'degraded';
@@ -82,13 +84,20 @@ export class RuntimePartitions {
   async reclaimDormantOrdinaryIfEmpty(): Promise<boolean> {
     const ordinary = this.partitions.get('ordinary');
     if (!ordinary || ordinary.state === 'dormant') return false;
-    const hasDshAgents = [...this.partitions.values()].some(
+    const pendingStart = this.starting.get('ordinary');
+    if (pendingStart) await pendingStart.catch(() => {});
+    const current = this.partitions.get('ordinary');
+    const hasDshAgents = () => [...this.partitions.values()].some(
       p => p.key !== 'cli-main' && p.agents.length > 0,
     );
-    if (hasDshAgents) return false;
-    await ordinary.runtime.shutdown().catch(this.options.onError);
-    ordinary.state = 'dormant';
-    ordinary.generation++;
+    if (!current || current.state === 'dormant' || hasDshAgents()) return false;
+    const stopDormant = current.runtime.suspend
+      ? () => current.runtime.suspend!()
+      : () => current.runtime.shutdown();
+    await stopDormant().catch(this.options.onError);
+    if (hasDshAgents() || this.starting.has('ordinary') || current.runtime.available) return false;
+    current.state = 'dormant';
+    current.generation++;
     return true;
   }
   availableFor(agentId: string) { return this.options.allowed?.(agentId) !== false && this.agents.get(agentId)?.runtime.available === true; }
@@ -422,6 +431,10 @@ export class RuntimePartitions {
     if (method === 'update.release') { await Promise.all([...this.partitions.values()].filter(p => p.state !== 'dormant' && p.runtime.available).map(p => p.runtime.request(method, params))); return {released: true}; }
     if (method.startsWith('model.setup.')) {
       const ordinary = this.partitions.get('ordinary')!;
+      // Cancelling when ordinary is dormant or unavailable is a no-op; never wake a dormant DSH just to cancel.
+      if ((method === 'model.setup.cancel' || method === 'model.setup.cancelVerify') && (ordinary.state === 'dormant' || !ordinary.runtime.available)) {
+        return {};
+      }
       if (ordinary.state === 'dormant') {
         await this.startPartition(ordinary);
       }
@@ -466,8 +479,9 @@ export class RuntimePartitions {
       const candidate = (method === 'configuration.prepare' ? value.config : params) as AgentConfiguration;
       // Preparing a candidate must not change what a crashed child initializes from.
       partition = this.routeConfiguration(candidate);
-      // Ordinary onReady recovers the same configuration queue. Do not start it from a pending ROLE creation in that queue.
-      if (method === 'configuration.prepare' && value.initialRole !== undefined && partition.key === 'ordinary' && !partition.runtime.available)
+      // Ordinary onReady recovers the same configuration queue. Do not start it from a pending ROLE creation in that queue,
+      // except when ordinary is intentionally dormant (no crashed child or onReady recovery is pending).
+      if (method === 'configuration.prepare' && value.initialRole !== undefined && partition.key === 'ordinary' && partition.state !== 'dormant' && !partition.runtime.available)
         throw new Error('Runtime recovery pending; initial ROLE outcome may be unknown');
       if (this.started && !partition.runtime.available) await this.startPartition(partition);
     } else if (['configuration.preview', 'configuration.catalog'].includes(method) && value.config) {

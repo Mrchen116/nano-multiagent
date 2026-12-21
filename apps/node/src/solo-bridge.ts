@@ -312,9 +312,12 @@ export function mergeImportedSoloModels(input: {
     const rawRecord =
       input.soloCredentials[soloProvider.name] ??
       (soloProvider.api_key ? { kind: 'api-key', key: soloProvider.api_key } : undefined);
-    if (rawRecord) {
+    const isPlaceholderRecord = (rec: DshCredentialRecord | undefined) =>
+      Boolean(rec && rec.kind === 'api-key' && rec.key === LOCAL_PROXY_PLACEHOLDER_KEY && !rec.env);
+    const existingTeamHasCredential = Boolean(matched && input.hasExistingTeamCredential?.(targetName));
+    if (rawRecord && (!isPlaceholderRecord(rawRecord) || !existingTeamHasCredential)) {
       targetCredentials[targetName] = structuredClone(rawRecord);
-    } else if (!isNative) {
+    } else if (!rawRecord && !isNative && !existingTeamHasCredential) {
       targetCredentials[targetName] = { kind: 'api-key', key: LOCAL_PROXY_PLACEHOLDER_KEY };
     }
 
@@ -328,8 +331,13 @@ export function mergeImportedSoloModels(input: {
       delete targetProvider.api_key;
       nextProviders.push(targetProvider);
     }
-    if (targetCredentials[targetName]) {
-      targetProvider.credential_stored = true;
+    const writtenCred = targetCredentials[targetName];
+    if (writtenCred) {
+      if (isPlaceholderRecord(writtenCred)) {
+        if (!matched) targetProvider.credential_stored = false;
+      } else {
+        targetProvider.credential_stored = true;
+      }
       delete targetProvider.api_key;
     }
 
@@ -1208,7 +1216,7 @@ export function createDaemonModelImporter(deps: {
       }
 
       const ordinary = deps.runtime.partitions.get('ordinary');
-      if (ordinary && !ordinary.runtime.available) {
+      if (ordinary && ordinary.state !== 'dormant' && !ordinary.runtime.available) {
         await deps.runtime.start();
       }
       const prevSnapshot = ordinary?.runtime.available

@@ -578,3 +578,26 @@ it('maps local DSH unavailability during stage/credential to verifier_unavailabl
   const afterStageCrash = await f.setup.handle({ action: 'status' });
   expect(afterStageCrash.operation?.error?.code).toBe('verifier_unavailable');
 }));
+
+it('does not call model.setup.cancel on runtime when cancelling custom API probe, and maps discover runtime failure to verifier_unavailable', async () => fixture(async f => {
+  let release!: () => void;
+  f.probe.mockImplementationOnce((_v, signal) => new Promise<void>((resolve, reject) => {
+    release = resolve;
+    signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+  }));
+  await f.save({ action: 'verify_save', operation_id: 'cancel-custom', base_url: 'http://10.0.2.2:18082/v1', api_key: '' });
+  await expect.poll(() => typeof release).toBe('function');
+  f.runtime.request.mockClear();
+
+  await f.setup.handle({ action: 'cancel', operation_id: 'cancel-custom' });
+  await f.done('cancelled');
+  expect(f.runtime.request.mock.calls.some(([method]) => method === 'model.setup.cancel')).toBe(false);
+
+  f.runtime.request.mockRejectedValueOnce(new Error('DSH runtime unavailable'));
+  const discoverRes = await f.setup.handle({
+    action: 'discover',
+    protocol: 'openai-completions',
+    base_url: 'http://10.0.2.2:18082/v1',
+  });
+  expect(discoverRes.error?.code).toBe('verifier_unavailable');
+}));

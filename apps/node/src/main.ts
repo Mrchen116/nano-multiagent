@@ -754,6 +754,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
       handle: (method, handler) => supervisor.handle(method, handler),
       start: async () => { await mkdir(partitionHome, {recursive:true, mode:0o700}); await prepareProfile(partitionHome, [{id:'llm-pi-ai', config:{providers:providerProfiles(config.llm).providers}}], {agentDeletion:partition.key==='ordinary'}); await supervisor.start(); },
       resumeAfterDependency: needed => supervisor.resumeAfterDependency(needed),
+      suspend: () => supervisor.suspend(),
       shutdown: () => supervisor.shutdown(),
     };
   },

@@ -11,6 +11,7 @@ import {
   createDaemonModelImporter,
   importSoloModels,
   inspectSoloAssets,
+  mergeImportedSoloModels,
   mergeWriteDshCredentialsRecords,
   readDshCredentialsRecords,
   type DshCredentialRecord,
@@ -367,6 +368,60 @@ it('merges models and 0o600 credentials offline when Team daemon is stopped and 
   } finally {
     await rm(ctx.root, { recursive: true, force: true });
   }
+});
+
+it('keeps credential_stored=false when importing keyless custom APIs and never overwrites an existing Team real API key with nano-local-proxy', () => {
+  const merged = mergeImportedSoloModels({
+    teamLlm: {
+      default_model: 'nano-team-lan/m1',
+      providers: [
+        {
+          name: 'nano-team-lan',
+          display_name: 'Team LAN',
+          native: false,
+          protocol: 'openai-completions',
+          base_url: 'http://10.0.2.2:18082/v1',
+          credential_stored: true,
+          models: [{ name: 'nano-team-lan/m1', id: 'm1' }],
+        },
+      ],
+    },
+    soloProviders: [
+      {
+        name: 'nano-solo-lan',
+        display_name: 'Solo LAN Keyless',
+        native: false,
+        protocol: 'openai-completions',
+        base_url: 'http://10.0.2.2:18082/v1',
+        credential_stored: false,
+        models: [{ name: 'nano-solo-lan/m2', id: 'm2' }],
+      },
+      {
+        name: 'nano-solo-new-keyless',
+        display_name: 'Solo New Keyless',
+        native: false,
+        protocol: 'google-generative-ai',
+        base_url: 'http://10.0.2.2:18083/v1beta',
+        credential_stored: false,
+        models: [{ name: 'nano-solo-new-keyless/gemini-2.5-pro', id: 'gemini-2.5-pro' }],
+      },
+    ],
+    soloCredentials: {
+      'nano-solo-lan': { kind: 'api-key', key: 'nano-local-proxy' },
+      'nano-solo-new-keyless': { kind: 'api-key', key: 'nano-local-proxy' },
+    },
+    hasExistingTeamCredential: name => name === 'nano-team-lan',
+  });
+
+  // Existing Team provider with real key must NOT be overwritten by nano-local-proxy.
+  expect(merged.target_credentials['nano-team-lan']).toBeUndefined();
+  const teamLan = merged.nextLlm.providers.find(p => p.name === 'nano-team-lan')!;
+  expect(teamLan.credential_stored).toBe(true);
+
+  // Newly imported keyless custom provider writes nano-local-proxy record but keeps credential_stored=false.
+  expect(merged.target_credentials['nano-solo-new-keyless']).toEqual({ kind: 'api-key', key: 'nano-local-proxy' });
+  const newKeyless = merged.nextLlm.providers.find(p => p.name === 'nano-solo-new-keyless')!;
+  expect(newKeyless.credential_stored).toBe(false);
 });
 
 it('uses the selected Desktop Solo root when taking over a team on another drive', async () => {

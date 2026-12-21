@@ -233,10 +233,12 @@ export class RuntimeSupervisor {
   private client?: RuntimeClient;
   private ready = false;
   private stopping = false;
+  private terminated = false;
   private restarts = 0;
   private starting?: Promise<void>;
   private recovery?: Promise<void>;
   private retiring?: {client:RuntimeClient; done:Promise<void>; unavailable:Promise<void>};
+  private suspending?: Promise<void>;
   private shutdownTask?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   private wakeTimer?: () => void;
@@ -268,7 +270,8 @@ export class RuntimeSupervisor {
     });
   }
   async start(): Promise<void> {
-    if (this.stopping) throw new Error('Agent is disabled');
+    if (this.suspending) await this.suspending.catch(() => {});
+    if (this.terminated || this.stopping) throw new Error('Agent is disabled');
     if (this.ready) return;
     if (this.retiring && this.retiring.client === this.client) throw new Error('DSH runtime is recycling');
     if (this.recovery) {
@@ -437,7 +440,34 @@ export class RuntimeSupervisor {
       return {confirmed: false, processInstanceId, errorDetail: `Managed cleanup failed: ${String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0,500)}`};
     } finally { if (timer) clearTimeout(timer); }
   }
-  shutdown(): Promise<void> { return this.shutdownTask ??= this.stopOwned(); }
+  /** Stop the current child cleanly while allowing a future start() on the same supervisor. */
+  async suspend(): Promise<void> {
+    if (this.terminated) return this.shutdown();
+    if (this.suspending) return this.suspending;
+    let task!: Promise<void>;
+    task = (async () => {
+      try {
+        await this.stopOwned();
+      } finally {
+        if (!this.terminated) {
+          this.stopping = false;
+          this.restarts = 0;
+          this.client = undefined;
+          this.retiring = undefined;
+        }
+        if (this.suspending === task) this.suspending = undefined;
+      }
+    })();
+    this.suspending = task;
+    return task;
+  }
+  shutdown(): Promise<void> {
+    this.terminated = true;
+    return this.shutdownTask ??= (async () => {
+      if (this.suspending) await this.suspending.catch(() => {});
+      await this.stopOwned();
+    })();
+  }
   private async stopOwned(): Promise<void> {
     this.stopping = true;
     this.health?.close();
