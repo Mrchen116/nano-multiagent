@@ -628,16 +628,17 @@ export class Dreaming {
         const parentPrompt=await assembleAgentPrompt(this.ctx,parent,work.controller.signal);
         const systemRole=renderPrompt({...parentPrompt,sections:parentPrompt.sections.filter(section=>
           ['nano-product-identity','nano-global-mode','nano-communication','nano-personal-agent'].includes(section.name))});
-        const role=currentConfig.mode==='global'?await this.readRole?.(currentConfig):undefined;
+        const role=await this.readRole?.(currentConfig);
         const parentBinding=this.options.bindings.get(parent.id);
         const boundAdmin=!currentConfig.personal
           ? ((parentBinding as {ownerRef?:string}|undefined)?.ownerRef ?? parentBinding?.ownerId)
           : undefined;
+        const includeRoleContent=currentConfig.mode==='global'||Boolean(role);
         const roleContext=[
           '<main_agent_background>',
           `<system_role>\n${systemRole}\n</system_role>`,
           ...(boundAdmin?[`<bound_administrator>${boundAdmin}</bound_administrator>`]:[]),
-          ...(currentConfig.mode==='global'?[`<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`]:[]),
+          ...(includeRoleContent?[`<role_content>\n${role || 'No confirmed role text is available in this batch.'}\n</role_content>`]:[]),
           '</main_agent_background>',
         ];
         const extractContext=boundAdmin

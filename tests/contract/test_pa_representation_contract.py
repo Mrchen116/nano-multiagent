@@ -106,7 +106,9 @@ def scan_text_for_policy_violations(rel_path: str, content: str) -> list[str]:
     violations: list[str] = []
     for phrase in FORBIDDEN_LEGACY_PHRASES:
         if phrase in content:
-            violations.append(f"{rel_path}: contains forbidden legacy phrase {phrase!r}")
+            violations.append(
+                f"{rel_path}: contains forbidden legacy phrase {phrase!r}"
+            )
 
     if rel_path != "packages/product-contracts/src/pa-representation.ts":
         lowered = content.lower()
@@ -125,7 +127,9 @@ def scan_text_for_policy_violations(rel_path: str, content: str) -> list[str]:
 
 
 def test_canonical_module_exports_and_importers() -> None:
-    assert CANONICAL_MODULE.is_file(), "Canonical pa-representation.ts module is missing"
+    assert CANONICAL_MODULE.is_file(), (
+        "Canonical pa-representation.ts module is missing"
+    )
     canonical_text = CANONICAL_MODULE.read_text(encoding="utf-8")
     assert f"export const PA_REPRESENTATION_RULE_NAME = '{RULE_NAME}'" in canonical_text
     assert "${PA_REPRESENTATION_RULE_NAME}." in canonical_text
@@ -136,7 +140,10 @@ def test_canonical_module_exports_and_importers() -> None:
         "PA_INBOUND_ATTRIBUTION_NOTE",
         "representedPrincipal",
     ):
-        assert f"export const {symbol}" in canonical_text or f"export function {symbol}" in canonical_text
+        assert (
+            f"export const {symbol}" in canonical_text
+            or f"export function {symbol}" in canonical_text
+        )
 
     for rel_path, expected_symbols in REQUIRED_IMPORTERS.items():
         text = (ROOT / rel_path).read_text(encoding="utf-8")
@@ -158,14 +165,18 @@ def test_no_legacy_conflict_phrases_or_duplicate_exception_lists() -> None:
 
 def test_negative_injection_scanner_catches_regressions() -> None:
     for phrase in FORBIDDEN_LEGACY_PHRASES:
-        hits = scan_text_for_policy_violations("packages/dsh-integration/src/dummy.ts", f"prefix {phrase} suffix")
+        hits = scan_text_for_policy_violations(
+            "packages/dsh-integration/src/dummy.ts", f"prefix {phrase} suffix"
+        )
         assert hits, f"Scanner failed to catch forbidden phrase: {phrase}"
 
     duplicate_list = (
         "Requires personal confirmation for (1) payments or money transfers; "
         "(2) deleting data or other changes that cannot be undone."
     )
-    assert scan_text_for_policy_violations("packages/cli-runtime/src/dummy.ts", duplicate_list)
+    assert scan_text_for_policy_violations(
+        "packages/cli-runtime/src/dummy.ts", duplicate_list
+    )
     assert not scan_text_for_policy_violations(
         "packages/product-contracts/src/pa-representation.ts", duplicate_list
     )
@@ -173,25 +184,43 @@ def test_negative_injection_scanner_catches_regressions() -> None:
 
 def test_cc_policy_assets_reference_rule_name_and_modern_schedule_tools() -> None:
     monitor = (
-        ROOT / "packages/dsh-integration/assets/auto/cc-2.1.267-nano-v1/security_monitor.txt"
+        ROOT
+        / "packages/dsh-integration/assets/auto/cc-2.1.267-nano-v1/security_monitor.txt"
     ).read_text(encoding="utf-8")
     assert monitor.count(RULE_NAME) >= 3, (
         "security_monitor.txt must reference Nano PA representation rule in inbox_result, "
         "agent-relayed must-name, and PERSISTENT CONFIGURATION clauses"
     )
 
-    defaults_path = ROOT / "packages/dsh-integration/assets/auto/cc-2.1.267-nano-v1/defaults.json"
+    defaults_path = (
+        ROOT / "packages/dsh-integration/assets/auto/cc-2.1.267-nano-v1/defaults.json"
+    )
     defaults_text = defaults_path.read_text(encoding="utf-8")
     defaults_data = json.loads(defaults_text)
     flat_strings = json.dumps(defaults_data, ensure_ascii=False)
-    assert RULE_NAME in flat_strings, "defaults.json Multi-Agent Coordination must reference Nano PA representation rule"
+    assert RULE_NAME in flat_strings, (
+        "defaults.json Multi-Agent Coordination must reference Nano PA representation rule"
+    )
     nano_scheduling = next(
-        (item for item in defaults_data.get("allow", []) if item.startswith("Nano Scheduling:")),
+        (
+            item
+            for item in defaults_data.get("allow", [])
+            if item.startswith("Nano Scheduling:")
+        ),
         None,
     )
-    assert nano_scheduling is not None, "defaults.json missing Nano Scheduling allow rule"
-    for tool_name in ("schedule_create", "schedule_edit", "schedule_list", "schedule_view"):
-        assert tool_name in nano_scheduling, f"defaults.json Nano Scheduling must cover {tool_name}"
+    assert nano_scheduling is not None, (
+        "defaults.json missing Nano Scheduling allow rule"
+    )
+    for tool_name in (
+        "schedule_create",
+        "schedule_edit",
+        "schedule_list",
+        "schedule_view",
+    ):
+        assert tool_name in nano_scheduling, (
+            f"defaults.json Nano Scheduling must cover {tool_name}"
+        )
     assert ".nanoassistant/cron/" not in nano_scheduling, (
         "defaults.json Nano Scheduling must not retain retired .nanoassistant/cron/ isolated-session wording"
     )
@@ -215,13 +244,17 @@ def test_chinese_product_manual_stays_self_contained_and_aligned() -> None:
         "私人资料",
         "修改权限、凭据或节点设置",
     ):
-        assert required_fragment in manual, f"web-im-and-agents.md missing {required_fragment!r}"
+        assert required_fragment in manual, (
+            f"web-im-and-agents.md missing {required_fragment!r}"
+        )
 
 
 def test_pinned_upstream_policy_assets_unmodified() -> None:
     for rel_path, expected_sha in PINNED_UPSTREAM_ASSET_SHA256.items():
         actual_sha = hashlib.sha256((ROOT / rel_path).read_bytes()).hexdigest()
-        assert actual_sha == expected_sha, f"Pinned upstream policy asset modified: {rel_path}"
+        assert actual_sha == expected_sha, (
+            f"Pinned upstream policy asset modified: {rel_path}"
+        )
 
 
 def test_is_human_source_callsites_are_audited() -> None:
