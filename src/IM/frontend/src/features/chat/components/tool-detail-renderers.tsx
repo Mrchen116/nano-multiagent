@@ -15,7 +15,7 @@ import { ConversationToolCard } from "./conversation-tool-card";
 // because detail is an open record (DIY tools may carry anything).
 
 import { type ReactNode } from "react";
-import { WorkspacePathActions } from "../../../desktop/workspace-path-actions";
+import { WorkspacePathLink } from "../../../desktop/workspace-path-actions";
 import { LongOutput } from "./tool-long-output";
 
 import { useTranslation } from "../../../i18n";
@@ -124,9 +124,8 @@ function DiffCard({ detail }: { detail: ToolDetail }) {
   return (
     <div className="chat-tool-detail-diff">
       {path && (
-        <div className="chat-tool-detail-diff-file desktop-path-row">
-          <span>{path}</span>
-          <WorkspacePathActions path={path} />
+        <div className="chat-tool-detail-diff-file">
+          <WorkspacePathLink path={path} />
         </div>
       )}
       <LongOutput
@@ -154,12 +153,9 @@ function WriteCard({ detail }: { detail: ToolDetail }) {
   const bytes = detail.bytes;
   return (
     <div className="chat-tool-detail-write">
-      <div className="chat-tool-detail-write-head desktop-path-row">
-        <span>
-          {path}
-          {typeof bytes === "number" && <span className="chat-tool-detail-write-bytes"> {bytes} bytes</span>}
-        </span>
-        {path && <WorkspacePathActions path={path} />}
+      <div className="chat-tool-detail-write-head">
+        {path && <WorkspacePathLink path={path} />}
+        {typeof bytes === "number" && <span className="chat-tool-detail-write-bytes"> {bytes} bytes</span>}
       </div>
       <LongOutput
         text={content}
@@ -275,9 +271,9 @@ function AgentCard({ detail, isResultPending = false }: ToolDetailCardProps) {
           </div>
           {content && <div className="chat-tool-detail-agent-content">{content}</div>}
           {outputFile && (
-            <div className="chat-tool-detail-agent-file desktop-path-row">
-              <span>{t("chat.messagePane.toolDetail.agentOutputFile", { file: outputFile })}</span>
-              <WorkspacePathActions path={outputFile} />
+            <div className="chat-tool-detail-agent-file">
+              <span>{t("chat.messagePane.toolDetail.agentOutputFile", { file: "" })}</span>
+              <WorkspacePathLink path={outputFile} />
             </div>
           )}
           {error && <pre className="chat-tool-call-pre">{error}</pre>}
@@ -289,12 +285,14 @@ function AgentCard({ detail, isResultPending = false }: ToolDetailCardProps) {
 
 // ─── Workflow → input script BEFORE async launch result (feat-517) ──────────
 
-function WorkflowField({ label, value }: { label: string; value: string }) {
+function WorkflowField({ label, value, isPath = false }: { label: string; value: string; isPath?: boolean }) {
   if (!value) return null;
   return (
     <div className="chat-tool-detail-workflow-field">
       <span className="chat-tool-detail-workflow-key">{label}</span>
-      <span className="chat-tool-detail-workflow-value">{value}</span>
+      <span className="chat-tool-detail-workflow-value">
+        {isPath ? <WorkspacePathLink path={value} /> : value}
+      </span>
     </div>
   );
 }
@@ -356,8 +354,7 @@ function WorkflowCard({
                   <WorkflowField label="name" value={name} />
                   <WorkflowField label="runId" value={runId} />
                   <WorkflowField label="taskId" value={taskId} />
-                  <WorkflowField label="scriptPath" value={scriptPath} />
-                  {scriptPath && <WorkspacePathActions path={scriptPath} />}
+                  <WorkflowField label="scriptPath" value={scriptPath} isPath />
                   <WorkflowField label="transcriptDir" value={transcriptDir} />
                 </div>
                 {error && <pre className="chat-tool-call-pre">{error}</pre>}
@@ -389,21 +386,21 @@ function ReadCard({ detail }: { detail: ToolDetail }) {
   // feat-409 protoalign: read 展开态对齐原型的 .term 单行风格
   // (`<path> · 86 行 · 读取 1-86`),而非旧 info 卡的两行 ✓path + meta。
   // 把路径与行计数/范围/图片/未变更等片段用 · 串成一行,空片段省略。
-  const parts: string[] = [path].filter(Boolean);
+  const metaParts: string[] = [];
   if (detail.image === true) {
-    parts.push(t("chat.messagePane.toolDetail.readImage"));
+    metaParts.push(t("chat.messagePane.toolDetail.readImage"));
   } else if (detail.unchanged === true) {
-    parts.push(t("chat.messagePane.toolDetail.readUnchanged"));
+    metaParts.push(t("chat.messagePane.toolDetail.readUnchanged"));
   } else {
     const total = detail.total_lines;
     const offset = detail.offset;
     const limit = detail.limit;
     // cr4: total_lines 缺失时不伪造 "0 行"——省略行计数(只显路径)。
     if (typeof total === "number") {
-      parts.push(t("chat.messagePane.toolDetail.readLines", { count: total }));
+      metaParts.push(t("chat.messagePane.toolDetail.readLines", { count: total }));
     }
     if (typeof limit === "number" && typeof offset === "number") {
-      parts.push(
+      metaParts.push(
         t("chat.messagePane.toolDetail.readLineRange", {
           from: offset,
           to: offset + limit - 1
@@ -411,11 +408,12 @@ function ReadCard({ detail }: { detail: ToolDetail }) {
       );
     }
   }
+  const metaSuffix = metaParts.join(" · ");
   return (
     <div className="chat-tool-detail-term">
-      <div className="chat-tool-detail-term-out desktop-path-row">
-        <span>{parts.join(" · ")}</span>
-        {path && <WorkspacePathActions path={path} />}
+      <div className="chat-tool-detail-term-out">
+        {path && <WorkspacePathLink path={path} />}
+        {path && metaSuffix ? ` · ${metaSuffix}` : metaSuffix}
       </div>
     </div>
   );
@@ -497,9 +495,8 @@ function SkillCard({ detail, isResultPending = false }: ToolDetailCardProps) {
       <div className="chat-tool-detail-info-head">✓ {[action, name].filter(Boolean).join(" ")}</div>
       {message && <div className="chat-tool-detail-info-meta">{message}</div>}
       {path && (
-        <div className="chat-tool-detail-info-body desktop-path-row">
-          <span>{path}</span>
-          <WorkspacePathActions path={path} />
+        <div className="chat-tool-detail-info-body">
+          <WorkspacePathLink path={path} />
         </div>
       )}
     </div>
@@ -529,9 +526,8 @@ function SkillViewCard({ detail }: { detail: ToolDetail }) {
       )}
       {location && (
         <Section label="location">
-          <div className="chat-tool-detail-info-meta desktop-path-row">
-            <span>{location}</span>
-            <WorkspacePathActions path={location} />
+          <div className="chat-tool-detail-info-meta">
+            <WorkspacePathLink path={location} />
           </div>
         </Section>
       )}

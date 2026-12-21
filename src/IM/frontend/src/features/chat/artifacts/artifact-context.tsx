@@ -162,7 +162,9 @@ export function ArtifactWorkspaceProvider({
   onPanelOpen?(): void;
   children: React.ReactNode;
 }) {
-  const userId = useAuthStore(s => (s.accessToken ? s.user?.id : undefined));
+  const userId = useAuthStore(s =>
+    s.accessToken || s.sessionMode === "offline_cached" ? s.user?.id : undefined,
+  );
   const desktopStorageKey = getDesktopBootContext()?.storageKey ?? "";
   const accountKey = `${userId ?? ""}:${desktopStorageKey}`;
 

@@ -50,6 +50,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as TungsteniteMsg;
 
+#[allow(dead_code)]
 #[path = "generated_desktop_http.rs"]
 pub(crate) mod desktop_http;
 #[path = "usage.rs"]
@@ -2635,6 +2636,54 @@ async fn local_node_caller(
     authenticate_caller(state, headers).await
 }
 
+/// Authenticate pure-local Desktop loopback operations (`local-node/inspect` and `workspace/*`)
+/// against the active workspace's locally persisted Desktop session with zero IM network round-trips.
+fn authenticate_local_session_caller(
+    state: &HostSharedState,
+    headers: &HeaderMap,
+) -> Result<(String, String, u64, VerifiedAuthIdentity), Response> {
+    verify_capability_guard(state, headers)?;
+    require_seed_ready(state)?;
+    // Preserve global lock order (`host_config` -> `sessions`) across session commit, logout, and read-history.
+    let config = state.host_config.read().unwrap();
+    let storage_key = config.storage_key();
+    let im_origin = config.runtime_im_origin();
+    let epoch = config.context_epoch;
+    let sessions = state.sessions.read().unwrap();
+    let Some(entry) = sessions.by_origin.get(&storage_key) else {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Desktop login required"));
+    };
+    let user_id = entry.user_id.trim();
+    let owner_id = if entry.owner_id.trim().is_empty() {
+        user_id
+    } else {
+        entry.owner_id.trim()
+    };
+    if user_id.is_empty() || owner_id.is_empty() {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Incomplete account identity"));
+    }
+    if let Some(status) = entry
+        .cached_user
+        .as_ref()
+        .and_then(|u| u.get("membership_status"))
+        .and_then(Value::as_str)
+    {
+        if status != "active" {
+            return Err(json_error(StatusCode::FORBIDDEN, "Account membership is inactive"));
+        }
+    }
+    Ok((
+        storage_key,
+        im_origin,
+        epoch,
+        VerifiedAuthIdentity {
+            user_id: user_id.to_string(),
+            owner_id: owner_id.to_string(),
+            cached_at: Instant::now(),
+        },
+    ))
+}
+
 impl IntoResponse for LocalAdminResult {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -2684,15 +2733,41 @@ async fn handle_local_inspect(
     headers: HeaderMap,
     Query(query): Query<desktop_http::LocalInspectQuery>,
 ) -> Result<Response, Response> {
-    let (_, caller) = local_node_caller(&state, &headers).await?;
-    let result = invoke_local_admin(
-        state,
-        LocalAdminCommand::Inspect,
-        caller.owner_id,
-        query.log_query,
-        None,
-    )
-    .await.into_response();
+    let (storage_key, runtime_origin, epoch, caller) =
+        authenticate_local_session_caller(&state, &headers)?;
+    let owner_id = caller.owner_id;
+    let log_query = query.log_query;
+    let result = local_admin_task(move || {
+        if state.host_config.read().unwrap().context_epoch != epoch {
+            return Ok(LocalAdminResult {
+                status: StatusCode::CONFLICT.as_u16(),
+                ok: false,
+                body: json!({ "detail": "当前团队已切换" }),
+            });
+        }
+        let bundle =
+            resolve_active_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())?;
+        let out = run_local_admin_sync(
+            &state.paths,
+            &bundle,
+            &runtime_origin,
+            LocalAdminCommand::Inspect,
+            Some(&owner_id),
+            log_query.as_deref(),
+            None,
+            Some(&storage_key),
+        )?;
+        if state.host_config.read().unwrap().context_epoch != epoch {
+            return Ok(LocalAdminResult {
+                status: StatusCode::CONFLICT.as_u16(),
+                ok: false,
+                body: json!({ "detail": "当前团队已切换" }),
+            });
+        }
+        Ok(out)
+    })
+    .await
+    .into_response();
     if result.status().is_success() {
         return Ok(result);
     }
@@ -3306,55 +3381,19 @@ async fn handle_workspace_open(
     headers: HeaderMap,
     Json(body): Json<WorkspaceOpenBody>,
 ) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    let (storage_key, im_origin, epoch) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin(),cfg.context_epoch)
-    };
-    let (access_token, caller) = match authenticate_caller(&state, &headers).await {
-        Ok(v) => v,
-        Err(err) => return err,
-    };
-    if lan::check(&storage_key,&im_origin).await.is_err()
-        || state.host_config.read().unwrap().context_epoch != epoch {
-        return json_error(StatusCode::SERVICE_UNAVAILABLE,"当前团队连接不可用");
-    }
-
-    // Verify IM-level space / Personal Agent / deletion access for both `global` and `single_thread` Agents
-    if let Ok(auth_res) = desktop_http::WORKSPACE_AUTHORIZE.with_id(&state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({}))
-        .bearer_auth(&access_token)
-        .send()
-        .await
-    {
-        if auth_res.status() == reqwest::StatusCode::GONE {
-            let bytes = auth_res.bytes().await.unwrap_or_default();
-            return Response::builder()
-                .status(StatusCode::GONE)
-                .header("content-type", "application/json")
-                .body(Body::from(bytes))
-                .unwrap();
-        }
-        if auth_res.status() == reqwest::StatusCode::UNAUTHORIZED
-            || auth_res.status() == reqwest::StatusCode::FORBIDDEN
-            || auth_res.status() == reqwest::StatusCode::NOT_FOUND
-        {
-            return json_error(StatusCode::FORBIDDEN, "Not authorized to access this Agent workspace");
-        }
-        if auth_res.status().is_success() {
-            let allowed = auth_res.json::<Value>().await.ok().is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
-            if !allowed { return json_error(StatusCode::BAD_GATEWAY, "Invalid workspace authorization"); }
-        }
-    }
+    let (storage_key, im_origin, epoch, caller) =
+        match authenticate_local_session_caller(&state, &headers) {
+            Ok(v) => v,
+            Err(err) => return err,
+        };
 
     let mode = if body.action == "open" { "open" } else { "reveal" };
     let reveal = mode == "reveal";
     let paths = state.paths.clone();
     let dev_root = state.dev_repo_root.clone();
-    let owner_id = caller.owner_id.clone();
-    let agent_id = body.agent_id.clone();
-    let target_path = body.path.clone();
+    let owner_id = caller.owner_id;
+    let agent_id = body.agent_id;
+    let target_path = body.path;
 
     let res = tokio::task::spawn_blocking(move || {
         let bundle = resolve_active_bundle(&paths, &storage_key, dev_root.as_deref())?;
@@ -3685,64 +3724,12 @@ async fn authorize_and_resolve_workspace_read(
     agent_id: &str,
     target_path: &str,
 ) -> Result<AuthorizedWorkspaceTarget, Response> {
-    verify_capability_guard(state, headers)?;
-    let (storage_key, im_origin, epoch) = {
-        let cfg = state.host_config.read().unwrap();
-        (cfg.storage_key(), cfg.runtime_im_origin(), cfg.context_epoch)
-    };
-    let (access_token, caller) = authenticate_caller(state, headers).await?;
-    if lan::check(&storage_key, &im_origin).await.is_err()
-        || state.host_config.read().unwrap().context_epoch != epoch
-    {
-        return Err(json_error(StatusCode::SERVICE_UNAVAILABLE, "当前团队连接不可用"));
-    }
-
-    // Fail-closed IM workspace authorization for local file reads.
-    let auth_res = desktop_http::WORKSPACE_AUTHORIZE
-        .with_id(&state.im_client(&storage_key), &im_origin, agent_id, &json!({}))
-        .bearer_auth(&access_token)
-        .send()
-        .await
-        .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Unable to verify workspace authorization"))?;
-
-    if auth_res.status() == reqwest::StatusCode::GONE {
-        let bytes = auth_res.bytes().await.unwrap_or_default();
-        return Err(Response::builder()
-            .status(StatusCode::GONE)
-            .header("content-type", "application/json")
-            .body(Body::from(bytes))
-            .unwrap());
-    }
-    if auth_res.status() == reqwest::StatusCode::UNAUTHORIZED
-        || auth_res.status() == reqwest::StatusCode::FORBIDDEN
-        || auth_res.status() == reqwest::StatusCode::NOT_FOUND
-    {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "Not authorized to access this Agent workspace",
-        ));
-    }
-    if !auth_res.status().is_success() {
-        return Err(json_error(
-            StatusCode::BAD_GATEWAY,
-            "Workspace authorization failed",
-        ));
-    }
-    let allowed = auth_res
-        .json::<Value>()
-        .await
-        .ok()
-        .is_some_and(|v| desktop_http::valid_trajectory_workspace(&v));
-    if !allowed {
-        return Err(json_error(
-            StatusCode::BAD_GATEWAY,
-            "Invalid workspace authorization",
-        ));
-    }
+    let (storage_key, im_origin, epoch, caller) =
+        authenticate_local_session_caller(state, headers)?;
 
     let paths = state.paths.clone();
     let dev_root = state.dev_repo_root.clone();
-    let owner_id = caller.owner_id.clone();
+    let owner_id = caller.owner_id;
     let agent_owned = agent_id.to_string();
     let path_owned = target_path.to_string();
     let storage_owned = storage_key.clone();
@@ -9833,133 +9820,254 @@ process.stdin.on('end', () => {{
 
     #[tokio::test]
     async fn workspace_file_endpoints_enforce_fail_closed_auth_and_html_ticket_security() {
-        use axum::{routing::{get, post}, Json, Router};
-        use std::sync::atomic::{AtomicU16, Ordering};
         use tempfile::tempdir;
 
-        let auth_status = Arc::new(AtomicU16::new(500));
-        let auth_status_route = auth_status.clone();
-        let mock_im = Router::new()
-            .route(
-                "/im/v1/auth/me",
-                get(|| async {
-                    Json(json!({
-                        "id": "u-art-1",
-                        "username": "alice",
-                        "display_name": "Alice",
-                        "owner_id": "owner-art-1",
-                        "locale": "zh-CN",
-                        "default_entry_node_id": null,
-                        "owned_node_ids": [],
-                        "created_at": "2026-12-10T00:00:00Z",
-                        "membership_status": "active",
-                        "team_role": "owner",
-                        "is_company_admin": true
-                    }))
-                }),
-            )
-            .route(
-                "/im/v1/agents/:agent_id/workspace/authorize",
-                post(move || {
-                    let st = auth_status_route.load(Ordering::SeqCst);
-                    async move {
-                        if st == 200 {
-                            (
-                                StatusCode::OK,
-                                Json(json!({
-                                    "ok": true,
-                                    "agent_id": "a1",
-                                    "node_id": "n1",
-                                    "owner_id": "owner-art-1"
-                                })),
-                            )
-                                .into_response()
-                        } else {
-                            (
-                                StatusCode::from_u16(st).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                                Json(json!({ "detail": "denied" })),
-                            )
-                                .into_response()
-                        }
-                    }
-                }),
-            );
-        let im_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let im_origin = format!("http://127.0.0.1:{}", im_listener.local_addr().unwrap().port());
-        tokio::spawn(async move {
-            let _ = axum::serve(im_listener, mock_im).await;
-        });
+        std::env::set_var("CREWDEN_SUPPRESS_OS_OPEN", "1");
+
+        // Bind and immediately drop a loopback port so upstream IM is guaranteed unreachable (offline).
+        let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let im_origin = format!("http://127.0.0.1:{}", dead_listener.local_addr().unwrap().port());
+        drop(dead_listener);
 
         let tmp = tempdir().unwrap();
+        let ws_root = tmp.path().join("ws");
+        fs::create_dir_all(&ws_root).unwrap();
+        let html_file = ws_root.join("report.html");
+        fs::write(
+            &html_file,
+            "<html><body><a href=\"https://example.com\">Docs</a></body></html>",
+        )
+        .unwrap();
+        let script_file = ws_root.join("deploy.sh");
+        fs::write(&script_file, "#!/bin/sh\necho hi\n").unwrap();
+        let outside_file = tmp.path().join("secret.txt");
+        fs::write(&outside_file, "outside-secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside_file, ws_root.join("escape.txt")).unwrap();
+
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>offline-ws</body></html>",
+        )
+        .unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        let mock_cli = format!(
+            r#"const fs = require('node:fs');
+const path = require('node:path');
+const wsRoot = fs.realpathSync({ws_root:?});
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', c => raw += c);
+process.stdin.on('end', () => {{
+  const args = process.argv.slice(2);
+  const sub = args[1];
+  const ownerIdx = args.indexOf('--owner-id');
+  const ownerId = ownerIdx >= 0 ? (args[ownerIdx + 1] || '') : '';
+  const input = JSON.parse(raw || '{{}}');
+  if (sub === 'inspect') {{
+    if (ownerId !== 'owner-art-1') {{
+      process.stdout.write(JSON.stringify({{
+        ok: true, status: 200, data: {{ ownership: 'foreign_owner', node_name: 'MacBook' }}
+      }}) + '\n');
+      return;
+    }}
+    process.stdout.write(JSON.stringify({{
+      ok: true, status: 200, data: {{
+        ownership: 'managed_online', node_name: 'MacBook', owner_id: 'owner-art-1',
+        agents: [{{ agent_id: 'a1', display_name: 'Planner', workspace_root: wsRoot }}]
+      }}
+    }}) + '\n');
+    return;
+  }}
+  if (sub === 'resolve-workspace') {{
+    if (ownerId !== 'owner-art-1') {{
+      process.stdout.write(JSON.stringify({{
+        ok: false, status: 403, error_code: 'foreign_owner', message: 'Local node belongs to another account'
+      }}) + '\n');
+      process.exit(2);
+    }}
+    if (input.agent_id !== 'a1') {{
+      process.stdout.write(JSON.stringify({{
+        ok: false, status: 404, error_code: 'agent_not_found', message: 'Unknown local agent'
+      }}) + '\n');
+      process.exit(2);
+    }}
+    let candidate = String(input.target_path || '');
+    if (candidate.startsWith('file://')) candidate = new URL(candidate).pathname;
+    const joined = path.isAbsolute(candidate) ? candidate : path.resolve(wsRoot, candidate);
+    if (!fs.existsSync(joined)) {{
+      process.stdout.write(JSON.stringify({{
+        ok: false, status: 404, error_code: 'path_not_found', message: 'Target file no longer exists on this computer'
+      }}) + '\n');
+      process.exit(2);
+    }}
+    const real = fs.realpathSync(joined);
+    if (real !== wsRoot && !real.startsWith(wsRoot + path.sep)) {{
+      process.stdout.write(JSON.stringify({{
+        ok: false, status: 403, error_code: 'outside_workspace', message: 'Target path is outside the Agent workspace'
+      }}) + '\n');
+      process.exit(2);
+    }}
+    if (input.mode === 'open' && /\.(sh|cmd|exe|app)$/i.test(real)) {{
+      process.stdout.write(JSON.stringify({{
+        ok: false, status: 403, error_code: 'executable_open_blocked', message: 'Executable scripts can only be revealed'
+      }}) + '\n');
+      process.exit(2);
+    }}
+    process.stdout.write(JSON.stringify({{
+      ok: true, status: 200, data: {{
+        ok: true, resolved_path: real, workspace_root: wsRoot, is_directory: fs.statSync(real).isDirectory()
+      }}
+    }}) + '\n');
+    return;
+  }}
+  process.exit(1);
+}});
+"#
+        );
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), mock_cli).unwrap();
+
         let paths = DesktopPaths::resolve(&DesktopCliOptions {
-            isolated_root: Some(tmp.path().to_owned()),
+            isolated_root: Some(tmp.path().join("iso")),
+            im_origin: Some(im_origin.clone()),
+            dev_repo_root: Some(fake_repo.clone()),
             ..Default::default()
         })
         .unwrap();
-        let host = start_host_server(paths, Some(&im_origin), None, Arc::new(NoopUiBridge::default()))
-            .await
-            .unwrap();
+        let host = start_host_server(
+            paths.clone(),
+            Some(&im_origin),
+            Some(fake_repo),
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
         let host_origin = format!("http://127.0.0.1:{}", host.port);
         let client = reqwest::Client::new();
         let cap_cookie = format!("{CAP_COOKIE_NAME}={}", host.state.cap_token);
 
-        // 1. Fail-closed on 500 from WORKSPACE_AUTHORIZE for both file-meta and file-read.
-        let meta_500 = desktop_http::WORKSPACE_FILE_META
-            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "demo.html" }))
-            .header("Cookie", &cap_cookie)
-            .bearer_auth("tok-1")
+        // 1. Missing capability cookie -> 403; logged-out (no local session) -> 401 across inspect, meta, read, open.
+        let no_cap = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
             .send()
             .await
             .unwrap();
-        assert_eq!(meta_500.status(), reqwest::StatusCode::BAD_GATEWAY);
+        assert_eq!(no_cap.status(), reqwest::StatusCode::FORBIDDEN);
 
-        let read_500 = desktop_http::WORKSPACE_FILE_READ
-            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "demo.html" }))
+        let inspect_401 = client
+            .get(format!("{host_origin}/desktop/v1/local-node/inspect"))
             .header("Cookie", &cap_cookie)
-            .bearer_auth("tok-1")
             .send()
             .await
             .unwrap();
-        assert_eq!(read_500.status(), reqwest::StatusCode::BAD_GATEWAY);
+        assert_eq!(inspect_401.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-        // 2. Fail-closed on 403 from WORKSPACE_AUTHORIZE.
-        auth_status.store(403, Ordering::SeqCst);
-        let meta_403 = desktop_http::WORKSPACE_FILE_META
-            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "demo.html" }))
+        let meta_401 = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
             .header("Cookie", &cap_cookie)
-            .bearer_auth("tok-1")
             .send()
             .await
             .unwrap();
-        assert_eq!(meta_403.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_eq!(meta_401.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-        // 3. Valid HTML ticket serves sandboxed CSP + bridge script, rejects unknown/cross-epoch tokens.
-        let ws_root = tmp.path().join("ws");
-        fs::create_dir_all(&ws_root).unwrap();
-        let html_file = ws_root.join("report.html");
-        fs::write(&html_file, "<html><body><a href=\"https://example.com\">Docs</a></body></html>").unwrap();
-        let canonical_file = fs::canonicalize(&html_file).unwrap();
-        let canonical_root = fs::canonicalize(&ws_root).unwrap();
-        let (storage_key, epoch) = {
-            let cfg = host.state.host_config.read().unwrap();
-            (cfg.storage_key(), cfg.context_epoch)
+        let open_401 = client
+            .post(format!("{host_origin}/desktop/v1/workspace/open"))
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "agent_id": "a1", "path": "report.html", "action": "open" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(open_401.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. Inactive membership in stored session -> 403 fail-closed.
+        let storage_key = host.state.host_config.read().unwrap().storage_key();
+        let make_session = |user_id: &str, owner_id: &str, username: &str, status: &str| {
+            json!({
+                "access_token": format!("acc-{user_id}-{status}"),
+                "refresh_token": format!("ref-{user_id}-{status}"),
+                "user": {
+                    "id": user_id,
+                    "owner_id": owner_id,
+                    "username": username,
+                    "display_name": username,
+                    "locale": "zh-CN",
+                    "default_entry_node_id": null,
+                    "owned_node_ids": [],
+                    "created_at": "2026-12-10T00:00:00Z",
+                    "membership_status": status,
+                    "team_role": "owner",
+                    "is_company_admin": true
+                }
+            })
         };
-        host.state.workspace_html_tickets.lock().unwrap().insert(
-            "tok-valid-html".to_string(),
-            LocalWorkspaceHtmlTicket {
-                storage_key,
-                epoch,
-                canonical_path: canonical_file,
-                workspace_root: canonical_root,
-                expires_at: Instant::now() + Duration::from_secs(60),
-            },
-        );
+        let _ = persist_auth_session_from_im(
+            &host.state,
+            &storage_key,
+            &make_session("u-art-1", "owner-art-1", "alice", "suspended"),
+            None,
+        )
+        .unwrap();
+        let inactive_meta = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inactive_meta.status(), reqwest::StatusCode::FORBIDDEN);
 
+        // 3. Active local owner session succeeds with ZERO IM round-trips (IM unreachable & no Bearer header).
+        let _ = persist_auth_session_from_im(
+            &host.state,
+            &storage_key,
+            &make_session("u-art-1", "owner-art-1", "alice", "active"),
+            None,
+        )
+        .unwrap();
+
+        let inspect_ok = client
+            .get(format!("{host_origin}/desktop/v1/local-node/inspect"))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(inspect_ok.status(), reqwest::StatusCode::OK);
+        let inspect_json: Value = inspect_ok.json().await.unwrap();
+        assert_eq!(inspect_json["ownership"], "managed_online");
+        assert_eq!(inspect_json["agents"][0]["agent_id"], "a1");
+
+        let meta_ok = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(meta_ok.status(), reqwest::StatusCode::OK);
+        let meta_json: Value = meta_ok.json().await.unwrap();
+        let preview_path = meta_json["html_preview_url"].as_str().expect("issued html_preview_url");
+
+        let read_ok = desktop_http::WORKSPACE_FILE_READ
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(read_ok.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            read_ok.headers().get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            read_ok.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert!(read_ok.text().await.unwrap().contains("https://example.com"));
+
+        // Issued HTML preview ticket serves sandboxed CSP + bridge script, and rejects unknown query params / tokens.
         let ok_html = client
             .get(format!(
-                "{}{}?preview_token=tok-valid-html&bridge_nonce=bn1&bridge_parent_origin={}",
-                host_origin,
-                desktop_http::WORKSPACE_HTML_PREVIEW.path,
+                "{host_origin}{preview_path}&bridge_nonce=bn1&bridge_parent_origin={}",
                 urlencoding_segment(&host_origin)
             ))
             .send()
@@ -9977,41 +10085,107 @@ process.stdin.on('end', () => {{
             ok_html.headers().get("x-content-type-options").and_then(|v| v.to_str().ok()),
             Some("nosniff")
         );
-        let body_text = ok_html.text().await.unwrap();
-        assert!(body_text.contains("nanoHtmlPreviewBridge"));
+        assert!(ok_html.text().await.unwrap().contains("nanoHtmlPreviewBridge"));
 
-        // Reject unknown query param (deny_unknown_fields) and invalid token.
         let bad_query = client
-            .get(format!(
-                "{}{}?preview_token=tok-valid-html&evil=1",
-                host_origin, desktop_http::WORKSPACE_HTML_PREVIEW.path
-            ))
+            .get(format!("{host_origin}{preview_path}&evil=1"))
             .send()
             .await
             .unwrap();
         assert_eq!(bad_query.status(), reqwest::StatusCode::BAD_REQUEST);
 
         let bad_tok = client
-            .get(format!(
-                "{}{}?preview_token=wrong",
-                host_origin, desktop_http::WORKSPACE_HTML_PREVIEW.path
-            ))
+            .get(format!("{host_origin}{}?preview_token=wrong", desktop_http::WORKSPACE_HTML_PREVIEW.path))
             .send()
             .await
             .unwrap();
         assert_eq!(bad_tok.status(), reqwest::StatusCode::UNAUTHORIZED);
 
-        // Epoch bump immediately invalidates existing ticket.
-        host.state.host_config.write().unwrap().context_epoch += 1;
-        let stale_epoch = client
-            .get(format!(
-                "{}{}?preview_token=tok-valid-html",
-                host_origin, desktop_http::WORKSPACE_HTML_PREVIEW.path
-            ))
+        // 4. Executable open blocked (403) while reveal and regular-file open succeed (200).
+        let open_html = client
+            .post(format!("{host_origin}/desktop/v1/workspace/open"))
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "agent_id": "a1", "path": "report.html", "action": "open" }))
             .send()
             .await
             .unwrap();
-        assert_eq!(stale_epoch.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(open_html.status(), reqwest::StatusCode::OK);
+
+        let open_sh = client
+            .post(format!("{host_origin}/desktop/v1/workspace/open"))
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "agent_id": "a1", "path": "deploy.sh", "action": "open" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(open_sh.status(), reqwest::StatusCode::FORBIDDEN);
+        let open_sh_body: Value = open_sh.json().await.unwrap();
+        assert_eq!(open_sh_body["code"], "executable_open_blocked");
+
+        let reveal_sh = client
+            .post(format!("{host_origin}/desktop/v1/workspace/open"))
+            .header("Cookie", &cap_cookie)
+            .json(&json!({ "agent_id": "a1", "path": "deploy.sh", "action": "reveal" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reveal_sh.status(), reqwest::StatusCode::OK);
+
+        // 5. Path traversal and symlink escape outside workspace_root are rejected with 403.
+        let traversal = desktop_http::WORKSPACE_FILE_READ
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "../secret.txt" }))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traversal.status(), reqwest::StatusCode::FORBIDDEN);
+
+        #[cfg(unix)]
+        {
+            let symlink_escape = desktop_http::WORKSPACE_FILE_READ
+                .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "escape.txt" }))
+                .header("Cookie", &cap_cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(symlink_escape.status(), reqwest::StatusCode::FORBIDDEN);
+        }
+
+        // 6. Foreign account signed in on this computer is rejected with 403 foreign_owner.
+        let _ = persist_auth_session_from_im(
+            &host.state,
+            &storage_key,
+            &make_session("u-other", "owner-other", "bob", "active"),
+            None,
+        )
+        .unwrap();
+        let foreign_meta = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(foreign_meta.status(), reqwest::StatusCode::FORBIDDEN);
+        let foreign_body: Value = foreign_meta.json().await.unwrap();
+        assert_eq!(foreign_body["code"], "foreign_owner");
+
+        // Principal switch bumped context_epoch, immediately invalidating previously issued HTML ticket.
+        let stale_html = client
+            .get(format!("{host_origin}{preview_path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale_html.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 7. Logout clears local session and revokes workspace access immediately (401).
+        assert!(clear_auth_session_for_origin(&host.state, &storage_key, None));
+        let post_logout = desktop_http::WORKSPACE_FILE_META
+            .request(&client, &host_origin, &json!({ "agent_id": "a1", "path": "report.html" }))
+            .header("Cookie", &cap_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post_logout.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 
     #[cfg(unix)]

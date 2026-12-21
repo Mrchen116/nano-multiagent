@@ -1,6 +1,6 @@
 # IM - Desktop Client Specification
 
-> 对齐: feat-1030
+> 对齐: refactor-1058
 > 上级: [IM Specification](spec.md)
 
 ## Purpose
@@ -163,10 +163,11 @@ Crewden Desktop（macOS Apple Silicon 与 Windows 10/11 x64）SHALL 支持系统
 - **THEN** 远端节点 Agent 自动经 IM 通路正常读取，无需手动切换模式；本机节点 Agent 的聊天消息与受支持工作记录继续同步至中心 IM
 
 #### Scenario: 一键在右侧 Artifact 工作台只读预览或在本地打开本机工作区文件与目录
-- **GIVEN** 聊天消息、工具过程或工作视图中关联了本机已绑定节点所属 Agent 工作区内的真实文件或目录
-- **WHEN** 用户在 Desktop 点击「预览」或 `file://` 路径链接，或触发「在文件管理器中显示」/「打开文件」动作
-- **THEN** 对于本机工作区内的常规文件，Desktop 宿主先经 fail-closed 鉴权与 `resolve-workspace`（`mode: 'read'`）校验归属及 `realpath` containment（拒绝缺失 `workspace_root` 与符号链接越界），再在右侧并行 Artifact 工作台以只读方式安全渲染文本/Markdown/CSV/JSON/Diff/代码/SVG/图片/PDF/音视频，本机 `.html`/`.htm` 通过短时签发、可跨切服/登出全量回收的本机沙箱预览端点（`Content-Security-Policy: ... sandbox allow-scripts; connect-src 'none' ...` 与按字节精确注入的外链桥）隔离呈现；窗口重新聚焦时节流检测磁盘 `mtime`/大小变化并提示「文件已更新，点击刷新」
-- **AND** 目录不执行文件读取而在右侧明确提示并提供 Finder/资源管理器定位入口；可执行脚本或应用后缀在右侧仅可只读查看源码并允许在文件管理器中显示，不提供「默认应用打开」直接执行；点击「在文件管理器中显示」或「打开文件」仍调用 macOS Finder / Windows 资源管理器或系统默认应用，非本机节点路径或已不存在路径按既有规则回退或提示
+- **GIVEN** 当前 Desktop 工作区已登录本机受管节点拥有者账号（含远端 IM 或局域网暂不可达的 `offline_cached` 离线状态），且聊天消息、工具过程卡片或工作视图中关联了该本机节点所属 Agent 工作区内的真实文件或目录
+- **WHEN** 用户在 Desktop 直接点击消息中的 `file://` 文件链接或工具/工作详情中的本地文件路径，或在右侧 Artifact 工作台顶栏及目录/受限预览卡片中触发「在文件管理器中显示」/「用默认应用打开」动作
+- **THEN** 聊天 `file://` 链接与工具/工作详情中的文件路径保持无行内附加操作按钮、无尾部文件夹图标的简洁文本或代码路径呈现（Web 端及非本机节点 Agent 保持不可点击纯文本/`<code>`）；在带右侧工作台的视图中点击链接或路径直接打开右侧并行 Artifact 工作台，在无右侧工作台的独立设置工作视图中点击按文件安全策略调用系统默认应用打开或文件管理器定位
+- **AND** Desktop 宿主对本机工作区元数据、字节读取与打开/定位执行零远端 IM 网络往返的纯本地鉴权：先校验同源能力 Cookie、当前工作区 `context_epoch` 与宿主本地持久化有效登录会话的 `owner_id`（未登录、已退出或非本机拥有者一律拒绝），再经 `resolve-workspace` 与宿主读前 `realpath` containment 校验路径位于 `workspace_root` 内（拒绝缺失 `workspace_root` 与符号链接越界），随后在右侧并行 Artifact 工作台以只读方式安全渲染文本/Markdown/CSV/JSON/Diff/代码/SVG/图片/PDF/音视频，本机 `.html`/`.htm` 通过短时签发、可跨切服/登出全量回收的本机沙箱预览端点（`Content-Security-Policy: ... sandbox allow-scripts; connect-src 'none' ...` 与按字节精确注入的外链桥）隔离呈现；窗口重新聚焦时节流检测磁盘 `mtime`/大小变化并提示「文件已更新，点击刷新」
+- **AND** 目录不执行文件读取而在右侧明确提示并提供 Finder/资源管理器定位入口；可执行脚本或应用后缀在右侧仅可只读查看源码并允许在文件管理器中显示，不提供「默认应用打开」直接执行；非本机节点路径或已不存在路径按既有规则回退或提示
 
 ### Requirement: Desktop 提供本机全局统一网络代理（默认跟随系统代理、免重启热生效与全链路认证覆盖）
 

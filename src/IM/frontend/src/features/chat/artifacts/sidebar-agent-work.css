@@ -675,10 +675,6 @@
   background: color-mix(in srgb, var(--im-accent) 15%, var(--im-surface));
 }
 
-.saw-tool-path-actions {
-  margin-top: 2px;
-}
-
 /* Inline intermediate & final Assistant text */
 .saw-message-block {
   display: flex;
