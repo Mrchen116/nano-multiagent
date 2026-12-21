@@ -54,6 +54,8 @@ function threadEnvelope(
   return lines.join('\n');
 }
 
+class CurrentInputImageError extends Error {}
+
 /** Single-thread product routing; DSH remains the only model/turn scheduler. */
 export class SingleThread {
   private readonly modelRuns = new Map<string, ModelRunProjection[]>();
@@ -199,9 +201,11 @@ export class SingleThread {
 
   /** Covers reconciliation, output delivery and durable inputs still awaiting completion. */
   get busy(): boolean {
-    return this.controls.busy || this.draining.size > 0 || this.dirty.size > 0 || this.streams.size > 0 || this.pendingApprovals.size > 0 ||
-      this.options.store.bindings().some(binding => this.options.agents.some(agent => agent.agentId === binding.agentId && agent.mode === 'single_thread') &&
-        (this.options.store.inputs(binding.sessionId).some(input => !input.terminal) || this.options.store.activeDeliveries(binding.sessionId).length > 0));
+    if (this.controls.busy || this.draining.size > 0 || this.dirty.size > 0 || this.streams.size > 0 || this.pendingApprovals.size > 0) {
+      return true;
+    }
+    const singleThreadIds = this.options.agents.filter(agent => agent.mode === 'single_thread').map(agent => agent.agentId);
+    return this.options.store.hasActiveSingleThreadWork(singleThreadIds);
   }
 
   /** Store inbound content before acknowledging its durable runtime handoff. */
@@ -462,20 +466,31 @@ export class SingleThread {
       const attachmentSources: ({kind:'chat';conversationId:string;messageId:string;url:string}|null)[] = [];
       let contextEnvelope: string | undefined;
       const newlyRenderedThreads: string[] = [];
-      for (const member of members.length ? members : [input]) {
-        const carrier = member.message.id === input.message.id;
-        if ((deadline || members.length > 1) && member.message.sender_type !== 'system') {
-          const label = !deadline && carrier ? 'Current message' : 'Background message';
-          const sender = member.message.sender?.display_name ?? member.metadata.sender_display_name ?? member.message.sender_user_id;
-          const shortMemberId = store.toolReferences.messageRef(binding.agentId, member.message.id);
-          content.push({type:'text', text:`\n\n${label} (sender: ${JSON.stringify(sender)}, type: ${member.message.sender_type}, message ID: ${JSON.stringify(shortMemberId)})\n`});
-          attachmentSources.push(null);
+      try {
+        for (const member of members.length ? members : [input]) {
+          const carrier = member.message.id === input.message.id;
+          if ((deadline || members.length > 1) && member.message.sender_type !== 'system') {
+            const label = !deadline && carrier ? 'Current message' : 'Background message';
+            const sender = member.message.sender?.display_name ?? member.metadata.sender_display_name ?? member.message.sender_user_id;
+            const shortMemberId = store.toolReferences.messageRef(binding.agentId, member.message.id);
+            content.push({type:'text', text:`\n\n${label} (sender: ${JSON.stringify(sender)}, type: ${member.message.sender_type}, message ID: ${JSON.stringify(shortMemberId)})\n`});
+            attachmentSources.push(null);
+          }
+          const rendered = await this.messageContent(binding, member, carrier, !deadline && members.length <= 1, deadline || !carrier);
+          content.push(...rendered.content);
+          attachmentSources.push(...rendered.attachmentSources);
+          if (rendered.renderedThreadRoot) newlyRenderedThreads.push(rendered.renderedThreadRoot);
+          if (carrier) contextEnvelope = rendered.contextEnvelope;
         }
-        const rendered = await this.messageContent(binding, member, carrier, !deadline && members.length <= 1);
-        content.push(...rendered.content);
-        attachmentSources.push(...rendered.attachmentSources);
-        if (rendered.renderedThreadRoot) newlyRenderedThreads.push(rendered.renderedThreadRoot);
-        if (carrier) contextEnvelope = rendered.contextEnvelope;
+      } catch (error) {
+        if (!(error instanceof CurrentInputImageError)) throw error;
+        if (current?.() === false || store.chatBlocked(inputId)) return;
+        const parked = !deadline ? members.filter(member => member.message.id !== input.message.id) : [];
+        await this.deliverPreSubmitFailure(binding, input, inputId, error.message);
+        store.failUnsubmittedInput(binding, inputId, parked, 'image_unavailable');
+        const cfg = this.options.agents.find(agent => agent.agentId === binding.agentId);
+        if (parked.length > 0 && cfg) this.schedule(cfg);
+        return;
       }
       if (current?.() === false || store.chatBlocked(inputId)) return;
       const config = this.options.agents.find(agent => agent.agentId === binding.agentId)!;
@@ -518,7 +533,52 @@ export class SingleThread {
     }
   }
 
-  private async messageContent(binding:SessionBinding, input:RelayInput, includeRoster:boolean, labelSource:boolean) {
+  private async deliverPreSubmitFailure(binding: SessionBinding, input: RelayInput, _inputId: string, reason: string): Promise<void> {
+    const { store } = this.options;
+    const noticeKey = `image-failed:${binding.sessionId}:${input.message.id}`;
+    if (!store.command(noticeKey)) {
+      const threadRoot = typeof input.metadata.thread_root_message_id === 'string' ? input.metadata.thread_root_message_id : undefined;
+      const externalReply = typeof input.metadata.external_reply === 'string' ? input.metadata.external_reply : undefined;
+      const text = `无法读取消息中的图片附件，未能提交给助手处理（${reason}）。请重新发送有效的图片后再试。`;
+      try {
+        const start = await this.delta({
+          kind: 'turn_start',
+          ...(binding.conversationId.startsWith('owner:') ? { to_user_id: binding.ownerId } : { conversation_id: binding.conversationId }),
+          agent_id: binding.agentId,
+          source_message_id: input.message.id,
+          run_id: noticeKey,
+          idempotency_key: noticeKey,
+          ...(threadRoot ? { thread_root_message_id: threadRoot } : {}),
+          ...(externalReply ? { external_reply: externalReply } : {}),
+        });
+        if (binding.conversationId.startsWith('owner:') && typeof start.payload.conversation_id === 'string') {
+          Object.assign(binding, store.adoptConversation(binding, start.payload.conversation_id));
+        }
+        await this.delta({
+          kind: 'message_completed',
+          message_id: start.payload.message_id,
+          final_content: text,
+          delivery_status: 'failed',
+          execution_outcome: 'failed',
+          idempotency_key: `${noticeKey}:complete`,
+        });
+        store.saveCommand(noticeKey, 'delivered');
+      } catch (error) {
+        if (
+          error instanceof RelayDeliveryError &&
+          error.delivery === 'rejected' &&
+          /collaboration_scope_restricted|agent_private|agent_project_restricted|conversation_id not found/.test(`${error.code ?? ''} ${error.message}`)
+        ) {
+          store.saveCommand(noticeKey, 'rejected');
+        } else {
+          throw error;
+        }
+      }
+    }
+    await this.receipt(input, 'failed');
+  }
+
+  private async messageContent(binding:SessionBinding, input:RelayInput, includeRoster:boolean, labelSource:boolean, degradeBrokenImages = false) {
     const refs = this.options.store.toolReferences;
     const shortChat = refs.conversationRef(binding.agentId, input.conversation_id);
     const shortMsgId = refs.messageRef(binding.agentId, input.message.id);
@@ -626,7 +686,13 @@ export class SingleThread {
       }
       prevWasMessageText = false;
       const attachment = input.message.attachments.find(attachment => attachment.url === part.url);
-      if (!attachment) throw new Error('Unsupported image media type');
+      if (!attachment) {
+        if (degradeBrokenImages) {
+          content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image unavailable: attachment — content was not read (Unsupported image media type)]` });
+          continue;
+        }
+        throw new CurrentInputImageError('Unsupported image media type');
+      }
       if (!isRasterImageMime(attachment.content_type)) {
         const ref = this.options.store.toolReferences.attachmentRef(binding.agentId, attachment.url);
         const label = attachment.file_name || 'file';
@@ -647,13 +713,24 @@ export class SingleThread {
         }
         continue;
       }
+      const label = attachment.file_name || 'image';
+      let imageData: string;
+      try {
+        imageData = await this.options.image(attachment.url, binding.agentId);
+      } catch (error) {
+        const reason = error instanceof Error && error.message ? error.message : String(error);
+        if (degradeBrokenImages) {
+          content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image unavailable: ${label} — content was not read (${reason})]` });
+          continue;
+        }
+        throw new CurrentInputImageError(`${label}: ${reason}`);
+      }
       const ref = this.options.store.toolReferences.attachmentRef(binding.agentId, attachment.url);
       if (ref) {
-        const label = attachment.file_name || 'image';
         content.push({ type: 'text', text: `${content.length ? '\n' : ''}[Image attachment_id=${ref} (${label})]` });
       }
       imageSources.set(content.length, { kind: 'chat', conversationId: input.conversation_id, messageId: input.message.id, url: attachment.url });
-      content.push({ type: 'image', mediaType: attachment.content_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', name: attachment.file_name ?? undefined, data: await this.options.image(attachment.url, binding.agentId) });
+      content.push({ type: 'image', mediaType: attachment.content_type as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif', name: attachment.file_name ?? undefined, data: imageData });
     }
     return {content, contextEnvelope, attachmentSources:content.map((_,index) => imageSources.get(index) ?? null), renderedThreadRoot};
   }
@@ -932,10 +1009,7 @@ export class SingleThread {
       }
       let correction = false;
       if (group && !binding.conversationId.startsWith('external:')) {
-        const sessionInputs = store.inputs(sessionId);
-        const position = sessionInputs.findLastIndex(item => item.turn === turn);
-        correction = sessionInputs.slice(position + 1).some(item => !item.input.metadata.context_only && !item.terminal?.includes('cancelled_by_scope')
-          && (typeof item.input.metadata.thread_root_message_id === 'string' ? item.input.metadata.thread_root_message_id : undefined) === threadRoot);
+        correction = store.hasLaterSubstantiveInput(sessionId, turn, threadRoot);
       }
       if (completed && correction && text && delivery.state !== 'completing') {
         const identity = `revalidation:${delivery.operationId}`;
@@ -1018,11 +1092,11 @@ export class SingleThread {
     this.pendingApprovals.set(request.requestId, pending);
     await this.reconcile(request.sessionId);
     if (pending.outcome) { this.pendingApprovals.delete(request.requestId); return; }
-    const input = this.options.store.inputs(request.sessionId).find(input => input.turn !== null && input.terminal === null);
-    const delivery = input?.turn === undefined || input.turn === null ? undefined : this.options.store.delivery(request.sessionId, input.turn);
-    if (!delivery?.messageId) throw new Error('Approval has no product output binding');
+    const activeTurn = this.options.store.activeInputTurn(request.sessionId);
+    const delivery = activeTurn === undefined ? undefined : this.options.store.delivery(request.sessionId, activeTurn);
+    if (!delivery?.messageId || activeTurn === undefined) throw new Error('Approval has no product output binding');
     pending.messageId = delivery.messageId;
-    this.options.store.saveCommand(`task-approval-visible:${request.sessionId}:${input!.turn}`,'visible');
+    this.options.store.saveCommand(`task-approval-visible:${request.sessionId}:${activeTurn}`,'visible');
     const call = request.callId === undefined ? undefined : this.options.store.toolCall(request.sessionId,request.callId);
     await this.delta({ kind: 'permission_request', message_id: delivery.messageId, session_id: request.sessionId,
       agent_id: this.binding(request.sessionId).agentId, run_id: request.sessionId,

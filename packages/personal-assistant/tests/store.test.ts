@@ -11,7 +11,7 @@ it('removes only the retired Agent command receipts with mixed legacy result for
   try {
     const keys = (agent: string, session: string) => [
       `${agent}:message-1`,`${agent}:external:${agent}:app:provider-message`,`published:${session}:1`,`interactive-delivered:${session}:1`,
-      `task-approval-visible:${session}:1`,`model-placeholder:${session}:1`,`${session}:1:failure:2`,`${session}:1:switched`,
+      `task-approval-visible:${session}:1`,`model-placeholder:${session}:1`,`image-failed:${session}:m1`,`${session}:1:failure:2`,`${session}:1:switched`,
     ];
     const a=keys('a','session-a'), b=keys('ab','session-ab');
     for (const key of [...a,...b]) store.saveCommand(key,'Previously delivered');
@@ -276,5 +276,62 @@ it('purges agents cleanly on both fresh DBs (no schedule_runs) and legacy DBs wi
     verifyRaw.close();
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('queries active single-thread work, active turn, latest trigger source, and later substantive group inputs without scanning history', () => {
+  const store = new NodeStore(':memory:', 'owner');
+  try {
+    store.bind({ sessionId: 'st-retired', conversationId: 'history:st-retired', agentId: 'st', ownerId: 'owner', cwd: '/tmp', revision: '1' });
+    store.bind({ sessionId: 'st-live', conversationId: 'group-1', agentId: 'st', ownerId: 'owner', cwd: '/tmp', revision: '2' });
+    store.bind({ sessionId: 'ga-main', conversationId: 'global:ga', agentId: 'ga', ownerId: 'owner', cwd: '/tmp', revision: '1' });
+
+    const mkInput = (agentId: string, id: string, metadata: Record<string, unknown> = {}) => ({
+      relay_task_id: `r:${id}`,
+      idempotency_key: id,
+      agent_id: agentId,
+      conversation_id: 'group-1',
+      metadata,
+      message: { id, content: id, sender_user_id: 'owner', sender_type: 'user' as const, attachments: [] },
+    });
+
+    const oldId = store.receive('st-retired', mkInput('st', 'old-1', { trigger_source: 'legacy' }));
+    store.inputEvidence(oldId, { accepted: true, turn: 1, terminal: { kind: 'completed' } }, true);
+
+    const gaPending = store.receive('ga-main', mkInput('ga', 'ga-1'));
+    expect(gaPending).toBe('ga:ga-1');
+    expect(store.hasActiveSingleThreadWork([])).toBe(false);
+    expect(store.hasActiveSingleThreadWork(['st'])).toBe(false);
+    expect(store.hasActiveSingleThreadWork(['ga'])).toBe(true);
+
+    const t1 = store.receive('st-live', mkInput('st', 'm1', { trigger_source: 'user_mention', thread_root_message_id: 'root-a' }));
+    expect(store.hasActiveSingleThreadWork(['st'])).toBe(true);
+    store.inputEvidence(t1, { accepted: true, turn: 1 });
+    expect(store.activeInputTurn('st-live')).toBe(1);
+    expect(store.latestInputTriggerSource('st-live')).toBe('user_mention');
+    expect(store.hasLaterSubstantiveInput('st-live', 1, 'root-a')).toBe(false);
+
+    store.receive('st-live', mkInput('st', 'm2-ctx', { context_only: true, thread_root_message_id: 'root-a', trigger_source: 'background' }));
+    store.receive('st-live', mkInput('st', 'm3-other-thread', { thread_root_message_id: 'root-b', trigger_source: 'thread_reply' }));
+    expect(store.latestInputTriggerSource('st-live')).toBe('thread_reply');
+    expect(store.hasLaterSubstantiveInput('st-live', 1, 'root-a')).toBe(false);
+
+    store.receive('st-live', mkInput('st', 'm4-same-thread', { thread_root_message_id: 'root-a', trigger_source: 'followup_mention' }));
+    expect(store.hasLaterSubstantiveInput('st-live', 1, 'root-a')).toBe(true);
+
+    store.inputEvidence(t1, { accepted: true, turn: 1, terminal: { kind: 'completed' } }, true);
+    for (const id of ['st:m2-ctx', 'st:m3-other-thread', 'st:m4-same-thread']) {
+      store.inputEvidence(id, { accepted: true, turn: 2, terminal: { kind: 'completed' } }, true);
+    }
+    expect(store.activeInputTurn('st-live')).toBeUndefined();
+    expect(store.hasActiveSingleThreadWork(['st'])).toBe(false);
+
+    const delivery = store.prepareDelivery('st-live', 2);
+    store.updateDelivery(delivery.operationId, 'sending', 'im-msg-2', '');
+    expect(store.hasActiveSingleThreadWork(['st'])).toBe(true);
+    store.updateDelivery(delivery.operationId, 'confirmed', 'im-msg-2', 'done');
+    expect(store.hasActiveSingleThreadWork(['st'])).toBe(false);
+  } finally {
+    store.close();
   }
 });
