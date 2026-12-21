@@ -266,6 +266,9 @@ def test_windows_desktop_long_path_guard_and_manifest() -> None:
     assert "LongPathsEnabled" in host_cs
     assert "ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());" in host_cs
     assert "ValidateInstallPathLength(dir.FullName, WindowsLongPathsEnabled());" in host_cs
+    assert host_cs.index(
+        "ValidateInstallPathLength(rawDir, WindowsLongPathsEnabled());"
+    ) < host_cs.index("PrepareInstall(new DirectoryInfo(rawDir), acl);")
     assert (
         "if (ex is InstallPathTooLongException || ex is PathTooLongException)"
         in host_cs
@@ -276,13 +279,14 @@ def test_windows_desktop_long_path_guard_and_manifest() -> None:
     end = build_rs.index("</assembly>") + len("</assembly>")
     manifest_xml = build_rs[start:end]
     root = ET.fromstring(manifest_xml)
-    text_values = [
-        (elem.tag, (elem.text or "").strip()) for elem in root.iter()
-    ]
-    assert any(
-        tag.endswith("longPathAware") and text == "true"
-        for tag, text in text_values
-    ), f"Expected <longPathAware>true</longPathAware> in manifest: {manifest_xml}"
+    long_path_node = root.find(
+        "{urn:schemas-microsoft-com:asm.v3}application/"
+        "{urn:schemas-microsoft-com:asm.v3}windowsSettings/"
+        "{http://schemas.microsoft.com/SMI/2016/WindowsSettings}longPathAware"
+    )
+    assert long_path_node is not None and (long_path_node.text or "").strip() == "true", (
+        f"Expected <longPathAware>true</longPathAware> under asm.v3 application/windowsSettings: {manifest_xml}"
+    )
     assert any(
         elem.attrib.get("name") == "Microsoft.Windows.Common-Controls"
         for elem in root.iter()

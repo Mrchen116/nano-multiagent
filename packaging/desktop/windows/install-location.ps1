@@ -42,11 +42,25 @@ if ((Get-Acl $occupied.FullName).Sddl -ne $acl) { throw 'Installer changed an ex
 Set-Content "$occupied\keep.txt" 'unrelated'
 Run-Setup $installer @('/DIR="' + $occupied.FullName + '"') -reject
 if ((Get-Content "$occupied\keep.txt") -ne 'unrelated') { throw 'Unrelated directory changed' }
-$longPathsEnabled = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -ErrorAction SilentlyContinue).LongPathsEnabled
-if ($longPathsEnabled -ne 1) {
-    $tooLong = "D:\CrewdenLong\" + ('a' * 40) + '\' + ('b' * 40) + '\bin'
+$fsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
+$hadLongPaths = $null -ne (Get-ItemProperty $fsKey -Name LongPathsEnabled -ErrorAction SilentlyContinue)
+$prevLongPaths = if ($hadLongPaths) { (Get-ItemPropertyValue $fsKey -Name LongPathsEnabled) } else { $null }
+$tooLongRoot = "D:\CrewdenLong-$([guid]::NewGuid().ToString('N').Substring(0,6))"
+$tooLong = "$tooLongRoot\" + ('a' * 40) + '\' + ('b' * 40) + '\bin'
+$over248 = "$tooLongRoot\" + ('a' * 90) + '\' + ('b' * 90) + '\' + ('c' * 90) + '\bin'
+try {
+    Set-ItemProperty -Path $fsKey -Name LongPathsEnabled -Type DWord -Value 0
+    $hostExe = (Resolve-Path 'dist/desktop-windows-build/DesktopGatewayHost.exe').Path
+    foreach ($candidate in @($tooLong, $over248)) {
+        $probe = Start-Process $hostExe -ArgumentList @('prepare-install', $candidate) -PassThru -Wait
+        if ($probe.ExitCode -ne 2) { throw "Expected exit code 2 for long path ($($candidate.Length) chars), got $($probe.ExitCode)" }
+    }
     Run-Setup $installer @('/DIR="' + $tooLong + '"') -reject
-    if (Test-Path $tooLong) { throw 'Installer created an overly long directory while LongPathsEnabled is off' }
+    if (Test-Path $tooLongRoot) { throw 'Installer created an overly long directory while LongPathsEnabled is off' }
+} finally {
+    if ($hadLongPaths) { Set-ItemProperty -Path $fsKey -Name LongPathsEnabled -Type DWord -Value $prevLongPaths }
+    else { Remove-ItemProperty -Path $fsKey -Name LongPathsEnabled -ErrorAction SilentlyContinue }
+    if (Test-Path $tooLongRoot) { Remove-Item -LiteralPath $tooLongRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 $env:IM_OFFICIAL_RELEASE_FALLBACK = '0'

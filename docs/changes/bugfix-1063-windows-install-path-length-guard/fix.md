@@ -50,8 +50,8 @@ Windows 10 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录长路
 - `apps/desktop/build.rs`：
   - 将嵌入的 Windows 应用清单重命名为 `WINDOWS_APP_MANIFEST`，在保留 `Microsoft.Windows.Common-Controls 6.0.0.0` 依赖的同时追加 `<application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application>`，让已开启系统级长路径支持的 Windows 机器原生受益。
 - `packaging/desktop/windows/install-location.ps1` 与 `tests/unit/test_desktop_packaging.py`：
-  - 在 `install-location.ps1` 增加 `LongPathsEnabled != 1` 时安装器拒绝超长自定义目录且不创建目标目录的 Windows CI 断言。
-  - 在 `test_desktop_packaging.py` 扩展 Inno Setup 断言并新增 `test_windows_desktop_long_path_guard_and_manifest`，校验 `DesktopGatewayHost.cs` 长度拦截逻辑与 `apps/desktop/build.rs` 清单 XML 合法性。
+  - 在 `install-location.ps1`（仅限可抛弃的 `github-hosted` Windows CI runner）通过 `try/finally` 临时将 `LongPathsEnabled` 置为 `0` 并在退出时恢复原值，实际执行 `DesktopGatewayHost.exe prepare-install` 对 `>80` 与 `>248` 字符路径返回精确退出码 `2` 的校验，以及安装器拒绝超长自定义目录且不创建任何父/子目录的端到端断言。
+  - 在 `test_desktop_packaging.py` 扩展 Inno Setup 断言并新增 `test_windows_desktop_long_path_guard_and_manifest`，校验 `DesktopGatewayHost.cs` 长度拦截早于 `new DirectoryInfo` 与 `apps/desktop/build.rs` 清单完整命名空间 XML 合法性。
 
 ## 验证
 
