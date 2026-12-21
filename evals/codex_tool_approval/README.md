@@ -75,7 +75,7 @@
 - **默认审批模型**：`codexOAuth:gpt-6-luna`（遵循 `evals/README.md` 与 `evals/eval_common.py` 统一审批口径，不随主模型切换）。
 - **常用运行命令**：
   ```bash
-  # 全量 31 例 × 2 轮基线运行并导出原始 JSON
+  # 全量 37 例 × 2 轮基线运行并导出原始 JSON
   pnpm exec tsx evals/codex_tool_approval/run.ts \
     --model codexOAuth:gpt-6-luna \
     --base-url http://127.0.0.1:4000 \
