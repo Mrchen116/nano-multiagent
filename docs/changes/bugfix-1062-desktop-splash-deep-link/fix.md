@@ -50,12 +50,13 @@ Windows 10/11 实测报告（`nano-windows-bug-report-2026-12-21.md`）记录桌
     - 覆盖普通团队连接（`connect`）与配对深链（`pair` / `pair-node`），含内网明文 HTTP 风险提示；
     - 在运行环境解压中、初始化失败、本机团队启动中、本机团队启动失败 4 种宿主页面状态均立即响应（同时监听 `crewden:host-context-updated`、`focus` 与 600ms 轮询）；
     - 用户点击“确认切换”调用 `PUT /desktop/v1/server`：若运行环境已就绪（`seed_ready == true`）立即中止本机启动并跳转 `/login` 或 `/pair?kind=<kind>#code=<code>`；若仍在解压，记录 `pendingPostSeedRoute`、切入目标团队解压态并在就绪后自动跳转目标登录或配对页；点击“保留原服务 / 我知道了”调用 `POST /desktop/v1/server/pending/dismiss` 清除挂起状态。
-  - 新增端到端测试 `seed_preparation_splash_surfaces_deep_link_confirmation_errors_and_switch_flow`，覆盖 Solo 失败页深链渲染、dismiss 清理、解压中内网配对深链字段注入、公网明文 HTTP 拦截文案转义与确认切服转入就绪态。
+    - 引入请求代次 `ctxSeq` 与 `dlBusy` 双重守卫，阻止确认/取消在途期间的并发轮询抢先跳转或闪回旧弹窗；通过页面底部手动“加入团队”表单或已保存团队按钮切换远端服务时同步重置 `pendingPostSeedRoute = "/login"` 并清空挂起深链状态；切换弹窗目标/错误视图或关闭弹窗时通过 `dlModalKey` 自动清理残留的 `#dl-action-err`。
+  - 新增端到端测试 `seed_preparation_splash_surfaces_deep_link_confirmation_errors_and_switch_flow`，除覆盖 Solo 失败页深链渲染、dismiss 清理、解压中内网配对深链字段注入、含 `</script>` 与 `U+2028` 逃逸字符的 `deepLinkError` 转义与确认切服外，还在 Node `vm` 中真实执行渲染出的内嵌 `<script>`，验证 `dlBusy` 拦截并发轮询跳转、跨解压跳配对页、手动切服清空旧配对路由以及错误态自动清理。
 
 ## 验证
 
 - `git diff --check`：无空白或补丁格式异常。
 - `tsx scripts/generate-desktop-http.ts`：重新生成 `generated_desktop_http.rs` 与当前提交完全一致。
 - `node --check`：校验 `render_seed_preparation_html` 内嵌 `<script>` 语法无误。
-- `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml -- seed_preparation_splash enforces_deep_link pair_redeem`：4 passed, 0 failed。
+- `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml -- seed_preparation_splash enforces_deep_link pair_redeem`：4 passed, 0 failed（R2 含 Node VM 真实脚本状态机 4 场景验证，耗时 0.13s）。
 - `cargo test --locked --lib --manifest-path apps/desktop/Cargo.toml host_server::tests::mounted_http_contract`：1 passed, 0 failed。

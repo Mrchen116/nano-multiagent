@@ -6105,6 +6105,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   let currentMode = INIT.workspaceMode || "solo";
   let retryTarget = "seed";
   let dlBusy = false;
+  let ctxSeq = 0;
+  let dlModalKey = "";
   let pendingPostSeedRoute = null;
 
   function buildPostSwitchRoute(pending) {
@@ -6129,11 +6131,22 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     const targetRow = document.getElementById("dl-target-row");
     const targetOriginEl = document.getElementById("dl-target-origin");
     const httpWarn = document.getElementById("dl-http-warn");
+    const actionErr = document.getElementById("dl-action-err");
     const dismissBtn = document.getElementById("dl-dismiss-btn");
     const confirmBtn = document.getElementById("dl-confirm-btn");
 
     const dlError = latestState.deepLinkError || null;
     const pending = latestState.pendingServerSwitch || null;
+    const nextModalKey = dlError
+      ? ("err:" + dlError)
+      : (pending && pending.target_origin
+        ? ("sw:" + pending.target_origin + "|" + (pending.pairing_code || "") + "|" + (pending.pairing_kind || ""))
+        : "");
+    if (nextModalKey !== dlModalKey) {
+      dlModalKey = nextModalKey;
+      actionErr.textContent = "";
+      actionErr.style.display = "none";
+    }
     const currentDisplay = currentMode === "solo"
       ? "本机团队"
       : (latestState.imOrigin || "");
@@ -6325,6 +6338,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         window.location.replace("/login");
         return;
       }
+      ctxSeq += 1;
+      pendingPostSeedRoute = "/login";
       document.getElementById("team-form").style.display = "none";
       applyState({
         seedReady: Boolean(data.seed_ready),
@@ -6334,6 +6349,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloStartupState: data.solo_startup_state,
         soloStartupError: data.solo_startup_error,
         imOrigin: data.im_origin,
+        pendingServerSwitch: null,
+        deepLinkError: null,
         hostLogPath: data.host_log_path,
         soloLogPath: INIT.soloLogPath,
         hostLogTail: data.host_log_tail,
@@ -6394,6 +6411,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         window.location.replace("/login");
         return;
       }
+      ctxSeq += 1;
+      pendingPostSeedRoute = "/login";
       document.getElementById("team-form").style.display = "none";
       applyState({
         seedReady: Boolean(data.seed_ready),
@@ -6403,6 +6422,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloStartupState: data.solo_startup_state,
         soloStartupError: data.solo_startup_error,
         imOrigin: data.im_origin,
+        pendingServerSwitch: null,
+        deepLinkError: null,
         hostLogPath: data.host_log_path,
         soloLogPath: INIT.soloLogPath,
         hostLogTail: data.host_log_tail,
@@ -6445,6 +6466,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   document.getElementById("dl-dismiss-btn").addEventListener("click", async () => {
     if (dlBusy) return;
     dlBusy = true;
+    ctxSeq += 1;
     const errEl = document.getElementById("dl-action-err");
     errEl.style.display = "none";
     renderDeepLinkModal();
@@ -6453,6 +6475,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     } catch {
       // Clear local modal state even if host restarted.
     } finally {
+      ctxSeq += 1;
       dlBusy = false;
       applyState({ pendingServerSwitch: null, deepLinkError: null });
     }
@@ -6462,6 +6485,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     const pending = latestState.pendingServerSwitch;
     if (dlBusy || !pending || !pending.target_origin) return;
     dlBusy = true;
+    ctxSeq += 1;
     const errEl = document.getElementById("dl-action-err");
     errEl.style.display = "none";
     renderDeepLinkModal();
@@ -6474,6 +6498,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        ctxSeq += 1;
         dlBusy = false;
         errEl.textContent = data.detail || "切换服务失败，请稍后重试";
         errEl.style.display = "block";
@@ -6484,6 +6509,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         window.location.replace(nextRoute);
         return;
       }
+      ctxSeq += 1;
       pendingPostSeedRoute = nextRoute;
       dlBusy = false;
       applyState({
@@ -6502,6 +6528,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         soloLogTail: data.solo_log_tail
       });
     } catch {
+      ctxSeq += 1;
       dlBusy = false;
       errEl.textContent = "连接切换失败，请稍后重试";
       errEl.style.display = "block";
@@ -6510,10 +6537,13 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   });
 
   async function refreshContext() {
+    if (dlBusy) return;
+    const seq = ctxSeq;
     try {
       const res = await fetch(INIT.context.path, { method: INIT.context.method, cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok || dlBusy || seq !== ctxSeq) return;
       const ctx = await res.json();
+      if (dlBusy || seq !== ctxSeq) return;
       if (ctx.seed_ready && (ctx.workspace_mode !== "solo" || ctx.solo_startup_state === "ready")) {
         if (pendingPostSeedRoute) {
           window.location.replace(pendingPostSeedRoute);
@@ -12165,7 +12195,7 @@ process.stdin.on('end', () => {{
             })
         );
 
-        // 4. Rejected public cleartext HTTP deep link surfaces escaped deepLinkError in splash INIT.
+        // 4. Rejected public cleartext HTTP and breakout-laden invalid deep link surface escaped deepLinkError in splash INIT.
         handle_deep_link_url(
             &host.state,
             "crewden-desktop://connect?origin=http%3A%2F%2Fpublic.example.com",
@@ -12179,6 +12209,15 @@ process.stdin.on('end', () => {{
                 .contains("已拦截不安全的明文连接请求"),
             "deepLinkError={}",
             init_rejected["deepLinkError"]
+        );
+        *host.state.deep_link_error.lock().unwrap() =
+            Some("Invalid </script><script>pwn()</script>\u{2028}link".to_string());
+        let escaped_html = render_seed_preparation_html(&host.state);
+        assert!(!escaped_html.contains('\u{2028}'));
+        let init_escaped = extract_init(&escaped_html);
+        assert_eq!(
+            init_escaped["deepLinkError"],
+            json!("Invalid </script><script>pwn()</script>\u{2028}link")
         );
 
         // 5. Confirming switch from Solo Failed state moves workspace to Remote and makes workspace ready.
@@ -12207,5 +12246,271 @@ process.stdin.on('end', () => {{
         assert!(switched["pending_server_switch"].is_null());
         let cfg = host.state.host_config.read().unwrap().clone();
         assert!(host.state.is_workspace_ready(&cfg));
+
+        // 6. Execute the rendered inline <script> in Node VM to verify the client state machine:
+        //    (a) in-flight `dlBusy` blocks concurrent poll redirects so pairing_code is preserved (F1);
+        //    (b) confirming a pairing link while seed is unpacking navigates to `/pair?...` once ready;
+        //    (c) manual team switch while seed is unpacking clears stale `pendingPostSeedRoute` (F2);
+        //    (d) switching modal target/error clears stale `#dl-action-err` (F3).
+        let node_out = if cfg!(windows) {
+            std::process::Command::new("where.exe").arg("node.exe").output().ok()
+        } else {
+            std::process::Command::new("which").arg("node").output().ok()
+        };
+        if let Some(node_bin) = node_out
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(PathBuf::from)
+            })
+            .filter(|p| p.is_file())
+        {
+            *host.state.seed_status.write().unwrap() = SeedPreparationState::Preparing;
+            host.state.host_config.write().unwrap().workspace_mode = WorkspaceMode::Solo;
+            handle_deep_link_url(
+                &host.state,
+                "crewden-desktop://pair-node?im=https%3A%2F%2Fteam-a.example.com&code=PAIR-9988",
+            );
+            let pair_html = render_seed_preparation_html(&host.state);
+            let s_start = pair_html.find("<script>").unwrap() + "<script>".len();
+            let s_end = pair_html[s_start..].find("</script>").unwrap() + s_start;
+            let script_file = tmp.path().join("splash-inline.js");
+            fs::write(&script_file, &pair_html[s_start..s_end]).unwrap();
+            let harness = tmp.path().join("splash-vm-test.cjs");
+            fs::write(
+                &harness,
+                r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const scriptSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+function makeEnv(fetchImpl) {
+  const elements = new Map();
+  const makeEl = (id) => {
+    const classes = new Set();
+    const listeners = new Map();
+    return {
+      id,
+      style: {},
+      textContent: '',
+      value: '',
+      placeholder: '',
+      disabled: false,
+      className: '',
+      attrs: {},
+      children: [],
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      appendChild(child) { this.children.push(child); },
+      focus() {},
+      addEventListener(ev, fn) {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+      async trigger(ev, eventObj = { preventDefault() {} }) {
+        for (const fn of listeners.get(ev) || []) {
+          await fn(eventObj);
+        }
+      },
+    };
+  };
+  const getEl = (id) => {
+    if (!elements.has(id)) elements.set(id, makeEl(id));
+    return elements.get(id);
+  };
+  const winListeners = new Map();
+  const nav = [];
+  const intervals = [];
+  const windowObj = {
+    location: {
+      replace: (url) => nav.push({ kind: 'replace', url }),
+      reload: () => nav.push({ kind: 'reload' }),
+    },
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    async dispatch(ev) {
+      for (const fn of winListeners.get(ev) || []) await fn();
+    },
+  };
+  const ctx = vm.createContext({
+    window: windowObj,
+    document: {
+      getElementById: getEl,
+      createElement: () => makeEl('btn'),
+    },
+    fetch: fetchImpl,
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    encodeURIComponent,
+    console,
+  });
+  vm.runInContext(scriptSrc, ctx);
+  return { getEl, windowObj, nav, intervals };
+}
+
+(async () => {
+  // (a) In-flight confirm (`dlBusy`) must block concurrent poll redirect and preserve pairing route.
+  let resolveSwitch;
+  const switchPromise = new Promise((r) => { resolveSwitch = r; });
+  const envA = makeEnv(async (url, opts) => {
+    if (url === '/desktop/v1/server' && opts.method === 'PUT') return switchPromise;
+    if (url === '/desktop/v1/context') {
+      return {
+        ok: true,
+        json: async () => ({
+          seed_ready: true,
+          workspace_mode: 'remote',
+          solo_startup_state: 'ready',
+          im_origin: 'https://team-a.example.com',
+          pending_server_switch: null,
+          deep_link_error: null,
+        }),
+      };
+    }
+    throw new Error('Unexpected fetch ' + url);
+  });
+  assert.equal(envA.getEl('dl-overlay').classList.contains('open'), true);
+  const confirmTask = envA.getEl('dl-confirm-btn').trigger('click');
+  await envA.intervals[0](); // Poll fires mid-switch while dlBusy === true.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(envA.nav, [], 'poll during dlBusy must not steal navigation');
+  resolveSwitch({
+    ok: true,
+    json: async () => ({
+      seed_ready: true,
+      workspace_mode: 'remote',
+      solo_startup_state: 'ready',
+      im_origin: 'https://team-a.example.com',
+    }),
+  });
+  await confirmTask;
+  assert.deepEqual(envA.nav, [{ kind: 'replace', url: '/pair?kind=node#code=PAIR-9988' }]);
+
+  // (b) Confirming pairing link while seed is unpacking navigates to `/pair?...` once seed finishes.
+  let seedDoneB = false;
+  const envB = makeEnv(async (url, opts) => {
+    if (url === '/desktop/v1/server' && opts.method === 'PUT') {
+      return {
+        ok: true,
+        json: async () => ({
+          seed_ready: false,
+          workspace_mode: 'remote',
+          solo_startup_state: 'starting',
+          im_origin: 'https://team-a.example.com',
+        }),
+      };
+    }
+    if (url === '/desktop/v1/context') {
+      return {
+        ok: true,
+        json: async () => ({
+          seed_ready: seedDoneB,
+          workspace_mode: 'remote',
+          solo_startup_state: 'ready',
+          im_origin: 'https://team-a.example.com',
+          pending_server_switch: null,
+          deep_link_error: null,
+        }),
+      };
+    }
+    throw new Error('Unexpected fetch ' + url);
+  });
+  await envB.getEl('dl-confirm-btn').trigger('click');
+  assert.equal(envB.getEl('dl-overlay').classList.contains('open'), false);
+  assert.deepEqual(envB.nav, []);
+  seedDoneB = true;
+  await envB.intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(envB.nav, [{ kind: 'replace', url: '/pair?kind=node#code=PAIR-9988' }]);
+
+  // (c) Manual team switch while seed is unpacking clears stale pairing route from earlier deep link.
+  let seedDoneC = false;
+  const envC = makeEnv(async (url, opts) => {
+    if (url === '/desktop/v1/server' && opts.method === 'PUT') {
+      const parsed = JSON.parse(opts.body);
+      return {
+        ok: true,
+        json: async () => ({
+          seed_ready: false,
+          workspace_mode: 'remote',
+          solo_startup_state: 'starting',
+          im_origin: parsed.im_origin,
+        }),
+      };
+    }
+    if (url === '/desktop/v1/context') {
+      return {
+        ok: true,
+        json: async () => ({
+          seed_ready: seedDoneC,
+          workspace_mode: 'remote',
+          solo_startup_state: 'ready',
+          im_origin: 'https://team-b.example.com',
+          pending_server_switch: null,
+          deep_link_error: null,
+        }),
+      };
+    }
+    throw new Error('Unexpected fetch ' + url);
+  });
+  await envC.getEl('dl-confirm-btn').trigger('click');
+  envC.getEl('team-origin-input').value = 'https://team-b.example.com';
+  await envC.getEl('team-form').trigger('submit');
+  seedDoneC = true;
+  await envC.intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(envC.nav, [{ kind: 'replace', url: '/login' }]);
+
+  // (d) Failed confirm shows #dl-action-err, and switching to deepLinkError clears the stale error banner.
+  let ctxStateD = {
+    seed_ready: false,
+    workspace_mode: 'solo',
+    solo_startup_state: 'starting',
+    im_origin: 'http://127.0.0.1:18011',
+    pending_server_switch: null,
+    deep_link_error: '已拦截不安全的明文连接请求（http://public.example.com）。',
+  };
+  const envD = makeEnv(async (url, opts) => {
+    if (url === '/desktop/v1/server' && opts.method === 'PUT') {
+      return { ok: false, json: async () => ({ detail: '网络错误' }) };
+    }
+    if (url === '/desktop/v1/context') {
+      return { ok: true, json: async () => ctxStateD };
+    }
+    throw new Error('Unexpected fetch ' + url);
+  });
+  await envD.getEl('dl-confirm-btn').trigger('click');
+  assert.equal(envD.getEl('dl-action-err').style.display, 'block');
+  assert.equal(envD.getEl('dl-action-err').textContent, '网络错误');
+  await envD.intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(envD.getEl('dl-card').attrs.role, 'alertdialog');
+  assert.equal(envD.getEl('dl-action-err').style.display, 'none');
+  assert.equal(envD.getEl('dl-action-err').textContent, '');
+})().catch((err) => { console.error(err); process.exit(1); });
+"#,
+            )
+            .unwrap();
+            let vm_out = std::process::Command::new(&node_bin)
+                .arg(&harness)
+                .arg(&script_file)
+                .output()
+                .expect("run node splash vm test");
+            assert!(
+                vm_out.status.success(),
+                "splash VM test failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&vm_out.stdout),
+                String::from_utf8_lossy(&vm_out.stderr)
+            );
+        }
     }
 }
