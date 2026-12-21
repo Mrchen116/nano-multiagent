@@ -273,9 +273,6 @@ export class ModelSetup {
         }
       }
     }
-    if (input.protocol === 'google-generative-ai' && !key) {
-      invalid('Enter an API key for Gemini API');
-    }
     try {
       const response = await this.runtime.request('model.setup.discover', {
         base_url: base,
@@ -369,10 +366,6 @@ export class ModelSetup {
       });
       provider = { ...previous, name, display_name: input.display_name?.trim() || source, native: source !== 'custom', protocol: effectiveProtocol, base_url: base || undefined, models };
       if (input.api_key?.trim() || previous?.api_key) { delete provider.api_key; provider.credential_stored = true; }
-      const hasCredential = Boolean(input.api_key?.trim() || previous?.credential_stored || previous?.api_key);
-      if (effectiveProtocol === 'google-generative-ai' && !hasCredential) {
-        invalid('Enter an API key for Gemini API');
-      }
     }
     const providers = current.providers.filter(item => item.name !== provider.name);
     if (input.action !== 'remove') providers.splice(previous ? current.providers.indexOf(previous) : providers.length, 0, provider);
@@ -458,7 +451,7 @@ export class ModelSetup {
         const credential: Credential = needsExistingCredential
           ? await this.requestRuntime('model.setup.credential', { provider: provider.name }) as Credential
           : { record: null };
-        const allowLocalPlaceholder = !provider.native && provider.protocol !== 'google-generative-ai';
+        const allowLocalPlaceholder = !provider.native;
         const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
         const saving = input.action === 'save' || input.action === 'verify_save';
         if (saving && previous && !input.api_key?.trim() && (previous.api_key || storedKey || previous.credential_stored) &&
@@ -467,9 +460,6 @@ export class ModelSetup {
         }
         const previousKey = previous?.api_key || storedKey;
         const realKey = input.api_key?.trim() || previousKey;
-        if (saving && provider.protocol === 'google-generative-ai' && !realKey) {
-          invalid('Enter an API key for Gemini API');
-        }
         const key = realKey || (allowLocalPlaceholder ? 'nano-local-proxy' : undefined);
         if (saving) {
           if (realKey || !provider.native) provider.credential_stored = Boolean(realKey);

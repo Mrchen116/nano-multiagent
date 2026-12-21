@@ -17,7 +17,7 @@ Windows 桌面端连接远端团队实测发现 5 个现象（来自会话附图
 
 用户确认（含产品边界决策）：
 - 「不涉及产品决策的问题直接修，涉及的逐个问我问题后修」
-- 针对第 3 点产品决策，用户明确回应：「为啥我们连人家用什么api key也要管？」→ 确认取消非 Gemini 自定义 API 的 loopback 主机名白名单限制，允许用户按需留空 API Key（Gemini API 协议仍按 `feat-910` 契约保留必填限制）。
+- 针对第 3 点产品决策，用户明确回应：「为啥我们连人家用什么api key也要管？」随后追问 Gemini 必填特判并拍板「去掉」→ 确认四类自定义 API 协议（OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini API）统一取消强制 API Key 限制，允许免密服务留空（仅保留编辑已有带真实密钥服务换 origin 时的防泄露安全校验，并同步更新 `docs/specs/gateway/agent-capabilities.md` 与 `docs/specs/im/agents-nodes.md`）。
 
 ## 现象 / 复现
 
@@ -40,7 +40,7 @@ Windows 桌面端连接远端团队实测发现 5 个现象（来自会话附图
 原始设计意图与修复必须保住的不变量：
 - Desktop Solo 模式下的首次使用页仍保持「本机团队」语义与文案；`FirstUseWelcome` 自动跳转 Solo `/onboarding` 的逻辑不变。
 - `user-stream-runtime.ts` 的 `onopen` 仍立刻恢复 `connectionStatus = null` 与 `readContinuity`，不新增多余定时器以防破坏既有单测和心跳节奏；仅延迟 `reconnectAttempt = 0` 至收到有效帧或稳定存活达到 `HEALTHY_CONNECTION_UPTIME_MS`。
-- Gemini API 协议（`google-generative-ai`）继续强制要求 API Key（不注入 `nano-local-proxy`）；编辑已有带密钥服务且更换 origin 时继续要求重新输入新密钥，防止旧密钥泄露到新地址。
+- 四类自定义 API 协议统一允许免密留空；编辑已有带真实密钥服务且更换 origin 时继续要求重新输入新密钥，防止旧密钥泄露到新地址；Gemini 4 档固定推理等级校验（`minimal` / `low` / `medium` / `high`）保持不变。
 - `status` / `refresh_cli` 与自定义 API 操作不唤醒休眠中的 `ordinary` DSH；`probeModels` 仍在隔离进程中验证，且 `publicError` 不泄露任何上游原始错误文本或密钥。
 - Windows 上 `dsh` 原生 `0xC0000005` 崩溃原因仍待真机子进程退出码取证，不在本单臆测修改原生二进制，仅阻断其被错报为「连接验证失败」及污染 `catalog_error` 的链路。
 
@@ -61,10 +61,10 @@ Platform-Parity-Exempt: Desktop (macOS) 与 Desktop (Windows) 主窗口直接复
   - `src/IM/frontend/src/i18n/zh.json`、`src/IM/frontend/src/i18n/en.json`：新增 `firstUse.remoteEyebrow`、`firstUse.remoteEyebrowNamed`、`firstUse.remoteAccountReady`。
 - **实时流 Upgrade 后秒断的退避修复**：
   - `src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts`：新增 `HEALTHY_CONNECTION_UPTIME_MS = 10_000`；`nextSocket.onopen` 不再立刻将 `reconnectAttempt` 清零，仅在收到有效服务端帧（`pong` / `resync` / `event`）或连接稳定持续达到 `HEALTHY_CONNECTION_UPTIME_MS` 时才重置退避，防止握手后秒断（如 `1008`）以 1 秒间隔狂刷 `/im/v1/auth/ws-ticket` 打爆 `429` 冷却。
-- **非 Gemini 自定义 API 取消 loopback 密钥白名单并中文化 `invalid` 报错**：
-  - `apps/node/src/model-setup.ts`：移除第 364 行仅允许 `127.0.0.1` / `localhost` / `[::1]` 留空 API Key 的限制（保留 Gemini API 协议必填密钥及已有带密钥服务换 origin 的安全校验）。
-  - `src/IM/frontend/src/features/settings/models/model-service-editor.tsx`：首次引导页小字与常规设置页统一为「仅保存在当前节点；免密服务可留空。」。
-  - `src/IM/frontend/src/features/settings/models/model-services-panel.tsx` 与 `src/IM/ios/NanoIM/Features/Me/ModelServiceModels.swift`：补齐 `error.code === 'invalid'` 常见节点校验错误的中文本地化映射。
+- **四类自定义 API 统一取消强制 API Key 限制并中文化 `invalid` 报错**：
+  - `apps/node/src/model-setup.ts`、`apps/node/src/providers.ts`、`apps/node/src/solo-bridge.ts`：移除自定义 API 仅允许 `127.0.0.1` / `localhost` / `[::1]` 留空以及 `google-generative-ai` 必填 API Key 的特判（四类自定义协议均支持免密留空与 `'nano-local-proxy'` 占位，保留编辑已有带真实密钥服务换 origin 的防泄露校验）。
+  - `src/IM/frontend/src/features/settings/models/model-service-editor.tsx`、`model-services-panel.tsx`、`src/IM/ios/NanoIM/Features/Me/ModelServicesView.swift`、`ModelServiceModels.swift`：移除 Web 与 iOS 的 Gemini 必填提示与客户端拦截，统一提示为「免密服务可留空」，并补齐 `error.code === 'invalid'` 全部节点校验错误的中文本地化映射。
+  - `docs/specs/gateway/agent-capabilities.md`、`docs/specs/im/agents-nodes.md`：同步更新 canonical spec，取消 Gemini API 强制密钥特判。
 - **桌面端校验错误可见性、避免自定义 API 误唤醒常驻 DSH 与修复 `catalog_error` 粘滞**：
   - `src/IM/frontend/src/features/settings/models/model-services-panel.tsx`：所有 `error` 与 `discoverError`（不再限于代理类错误）触发时均自动 `scrollIntoView({ block: 'nearest' })`，并将 `operationFeedback` 移至 `catalog_error` 提示上方，避免校验失败提示在桌面端引导滚动容器内被顶到视口外。
   - `apps/node/src/model-setup.ts`：

@@ -272,35 +272,30 @@ it('uses the verified loopback record immediately, including in a new assistant 
   expect(Object.values(providerProfiles(saved).env)).toContain('nano-local-proxy');
 }));
 
-it('enforces Gemini mandatory API key on create and edit (never injecting nano-local-proxy) and 4-level fixed reasoning rules', async () => fixture(async f => {
-  // Gemini create without key fails even on localhost.
-  const noKey = await f.save({
+it('allows keyless Gemini custom APIs consistently with other protocols while enforcing 4-level fixed reasoning rules', async () => fixture(async f => {
+  // Gemini create without key succeeds and injects the local placeholder key, matching other custom protocols.
+  await f.save({
     protocol: 'google-generative-ai',
-    base_url: 'http://localhost:1234/v1beta',
+    base_url: 'http://10.0.2.2:18082/v1beta',
     api_key: '',
     models: [{ id: 'gemini-2.5-pro' }],
-  });
-  expect(noKey.error?.code).toBe('invalid');
-
-  // Create keyless localhost OpenAI service, then attempt switching to Gemini without key -> must fail.
-  await f.save({
-    protocol: 'openai-completions',
-    base_url: 'http://localhost:1234/v1',
-    api_key: '',
-    models: [{ id: 'local-m' }],
   });
   await f.done();
-  const existing = f.config.value.llm.providers[0]!;
-  const switchNoKey = await f.save({
-    provider: existing.name,
-    protocol: 'google-generative-ai',
-    base_url: 'http://localhost:1234/v1beta',
-    api_key: '',
-    models: [{ id: 'gemini-2.5-pro' }],
-  });
-  expect(switchNoKey.error?.code).toBe('invalid');
+  const keylessGemini = f.config.value.llm.providers[0]!;
+  expect(keylessGemini.protocol).toBe('google-generative-ai');
+  expect(keylessGemini.credential_stored).toBe(false);
+  const stagedKeyless = f.runtime.request.mock.calls.findLast(([method]) => method === 'model.setup.stage')![1];
+  expect(stagedKeyless.api_key).toBe('nano-local-proxy');
 
-  // Gemini rejects off / xhigh / custom wire value.
+  // Keyless discover for Gemini also proceeds without rejecting on missing API key.
+  const discovered = await f.setup.handle({
+    action: 'discover',
+    protocol: 'google-generative-ai',
+    base_url: 'http://10.0.2.2:18082/v1beta',
+  });
+  expect(discovered.error).toBeUndefined();
+
+  // Gemini still rejects off / xhigh / custom wire value.
   for (const bad of [{ off: null, low: 'low' }, { xhigh: 'xhigh' }, { low: 'custom' }] as const) {
     const res = await f.save({
       protocol: 'google-generative-ai',
@@ -311,7 +306,7 @@ it('enforces Gemini mandatory API key on create and edit (never injecting nano-l
     expect(res.error?.code).toBe('invalid');
   }
 
-  // Valid Gemini create with key and 4-level fixed reasoning succeeds without forceAdaptiveThinking or nano-local-proxy.
+  // Valid Gemini create with key and 4-level fixed reasoning succeeds without forceAdaptiveThinking.
   await f.save({
     protocol: 'google-generative-ai',
     base_url: 'https://generativelanguage.googleapis.com/v1beta',
@@ -319,7 +314,7 @@ it('enforces Gemini mandatory API key on create and edit (never injecting nano-l
     models: [{ id: 'gemini-2.5-pro', reasoning_efforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' } }],
   });
   await f.done();
-  const geminiProvider = f.config.value.llm.providers.find(p => p.protocol === 'google-generative-ai')!;
+  const geminiProvider = f.config.value.llm.providers.find(p => p.base_url === 'https://generativelanguage.googleapis.com/v1beta')!;
   const geminiProfile = (providerProfiles({ default_model: '', providers: [geminiProvider] }).providers as Record<string, any>)[geminiProvider.name]!;
   expect(geminiProfile.api).toBe('google-generative-ai');
   expect(geminiProfile.apiKey).toBeUndefined();

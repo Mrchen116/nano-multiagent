@@ -388,9 +388,6 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         return;
       }
     }
-    if (custom && draft.protocol === 'google-generative-ai' && !draft.api_key.trim() && !draft.credential_stored) {
-      setError({ code: 'invalid', message: text('Gemini API 协议必须填写 API Key。', 'Gemini API requires an API key.') }); return;
-    }
     if (!draft.models.length || draft.models.some(m => !m.id.trim()) || new Set(draft.models.map(m => m.id.trim())).size !== draft.models.length) {
       setError({ code: 'invalid', message: text('至少填写一个模型 ID，同一服务内不能重复。', 'Add at least one model ID; IDs must be unique within a service.') }); return;
     }

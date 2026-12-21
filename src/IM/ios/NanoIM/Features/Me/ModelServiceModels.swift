@@ -361,10 +361,6 @@ struct ModelServiceDraft: Equatable {
         if source == "custom" && base_url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请填写 API 地址。", "Enter an API URL.")
         }
-        if source == "custom" && protocolName == "google-generative-ai"
-            && api_key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !credential_stored {
-            return L("Gemini API 协议必须填写 API Key。", "Gemini API requires an API key.")
-        }
         let ids = models.map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
         if ids.isEmpty || ids.contains("") || Set(ids).count != ids.count {
             return L("至少填写一个模型 ID，同一服务内不能重复。", "Add at least one model ID; IDs must be unique within a service.")

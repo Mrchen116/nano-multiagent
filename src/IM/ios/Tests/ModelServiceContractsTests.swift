@@ -318,8 +318,11 @@ struct ModelServiceContractsTests {
         draft.models = [geminiModel]
         #expect(draft.validationError != nil)
 
-        draft.api_key = "gm-secret"
+        // Keyless Gemini with valid 4-level reasoning passes validation consistently with other custom protocols.
         draft.models[0].reasoningRows = ModelServiceModel.defaultRows(for: "google-generative-ai")
+        #expect(draft.validationError == nil)
+
+        draft.api_key = "gm-secret"
         #expect(draft.validationError == nil)
 
         let encoded = try JSONEncoder().encode(draft.payload)

@@ -329,7 +329,7 @@ it('keeps the open model editor and unsaved draft mounted when background comput
   expect(screen.getByLabelText('API Key')).toHaveValue('sk-unsaved-secret');
 });
 
-it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, enforces Gemini key, and edits custom reasoning levels', async () => {
+it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, allows keyless Gemini, and edits custom reasoning levels', async () => {
   mount();
   await userEvent.click(await screen.findByRole('button', { name: '+ Add service' }));
   await userEvent.click(screen.getByRole('button', { name: 'Custom API' }));
@@ -347,7 +347,7 @@ it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, 
   await userEvent.click(protocolSelect);
   await userEvent.click(await screen.findByRole('option', { name: 'Gemini API' }));
   expect(urlInput).toHaveAttribute('placeholder', 'https://api.example.com/v1beta');
-  expect(screen.getByText(/Gemini API requires an API key/i)).toBeInTheDocument();
+  expect(screen.queryByText(/Gemini API requires an API key/i)).toBeNull();
 
   await userEvent.type(screen.getByLabelText('Service name'), 'Gemini Custom');
   await userEvent.type(screen.getByLabelText('Model ID'), 'gemini-2.5-pro');
@@ -355,25 +355,19 @@ it('switches base URL placeholder by protocol, warns on Anthropic trailing /v1, 
   await userEvent.click(screen.getByLabelText('Reasoning levels'));
   expect(screen.getByText(/supports minimal, low, medium, and high/i)).toBeInTheDocument();
 
-  // Submitting Gemini without API key is blocked client-side.
-  await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
-  expect(screen.getByRole('alert')).toHaveTextContent(/Gemini API requires an API key/i);
-  expect(vi.mocked(setupNode).mock.calls.filter(([, input]) => input.action === 'verify_save')).toHaveLength(0);
-
-  // Supplying API key sends reasoning_efforts with Gemini 4 fixed levels.
-  await userEvent.type(screen.getByLabelText('API Key'), 'gm-live-key');
+  // Submitting Gemini without API key succeeds like other custom protocols and sends Gemini 4 fixed levels.
   verifyThenSave(snapshot, 'r2');
   await userEvent.click(screen.getByRole('button', { name: 'Test and save' }));
   await screen.findByText(/Model service saved/);
   const saveCall = vi.mocked(setupNode).mock.calls.find(([, input]) => input.action === 'verify_save')![1];
   expect(saveCall).toMatchObject({
     protocol: 'google-generative-ai',
-    api_key: 'gm-live-key',
     models: [{
       id: 'gemini-2.5-pro',
       reasoning_efforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' },
     }],
   });
+  expect(saveCall).not.toHaveProperty('api_key');
 });
 
 it('fetches available models via independent read-only discover, filters, preserves unlisted manual models, and handles errors', async () => {

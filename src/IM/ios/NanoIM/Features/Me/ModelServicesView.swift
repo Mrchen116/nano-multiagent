@@ -504,18 +504,14 @@ private struct ModelServiceEditorFields: View {
                 label: "API Key",
                 prompt: draft.credential_stored
                     ? L("留空保留当前密钥", "Leave blank to keep the saved key")
-                    : isGemini
-                        ? L("粘贴 API Key（Gemini 必填）", "Paste API key (required for Gemini)")
-                        : L("粘贴 API Key；免密服务可留空", "Paste API key; blank for keyless services"),
+                    : L("粘贴 API Key；免密服务可留空", "Paste API key; blank for keyless services"),
                 text: $draft.api_key,
                 secure: true
             )
             Text(
                 draft.credential_stored
                     ? L("已保存 · 留空保留，输入新密钥则替换。", "Key saved · leave blank to keep it, or enter a replacement.")
-                    : isGemini
-                        ? L("Gemini API 协议必须提供 API Key；保存后不会显示密钥。", "Gemini API requires an API key. The saved key will not be displayed.")
-                        : L("保存后不会显示密钥。", "The saved key will not be displayed.")
+                    : L("保存后不会显示密钥。", "The saved key will not be displayed.")
             )
                 .font(.caption).foregroundStyle(NanoTheme.muted)
                 .padding(.horizontal, 14).padding(.bottom, 10)
