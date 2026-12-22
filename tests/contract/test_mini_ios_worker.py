@@ -52,7 +52,8 @@ def test_disk_pressure_guards_ignore_load_average(
     "code,result",
     [(0, "pass"), (1, "fail"), (75, "cloud"), (-9, "fail"), (None, "cloud")],
 )
-def test_monitor_stops_group_and_preserves_result(monkeypatch, code, result):
+def test_monitor_stops_group_and_preserves_result(tmp_path, monkeypatch, code, result):
+    monkeypatch.setattr(worker, "OUT", tmp_path)
     kill = Mock()
     monkeypatch.setattr(worker.os, "killpg", kill)
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
@@ -70,7 +71,7 @@ def test_monitor_stops_group_and_preserves_result(monkeypatch, code, result):
 def test_sustained_cpu_pressure(monkeypatch, samples, expected):
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker, "request", lambda: {})
-    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "cpu_busy", lambda: samples.pop(0))
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
     monkeypatch.setattr(worker.os, "killpg", Mock())
@@ -98,7 +99,7 @@ def test_services_restart_without_privileged_worker():
 @pytest.mark.parametrize("finished,expected", [(None, "cloud"), (1, "fail")])
 def test_sample_error_does_not_hide_completed_failure(monkeypatch, finished, expected):
     monkeypatch.setattr(worker, "request", lambda: {})
-    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "cpu_busy", Mock(side_effect=OSError()))
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
@@ -128,7 +129,7 @@ def test_guard_survives_denied_group_signal(monkeypatch):
 def test_cpu_saturation_is_bounded(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "BASE", tmp_path)
     monkeypatch.setattr(worker, "request", lambda: {})
-    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "cpu_busy", lambda: True)
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
@@ -144,7 +145,7 @@ def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
     job = {"nonce": "a" * 32}
     monkeypatch.setattr(worker, "ROOT", tmp_path)
     monkeypatch.setattr(worker, "request", lambda: job)
-    monkeypatch.setattr(worker, "healthy", lambda active: True)
+    monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
     monkeypatch.setattr(worker, "publish", Mock())
     monkeypatch.setattr(worker.time, "sleep", lambda _: None)
     monkeypatch.setattr(worker.os, "killpg", Mock())
@@ -152,7 +153,9 @@ def test_production_stop_is_bound_to_nonce(tmp_path, monkeypatch):
     proc.poll.return_value = None
     (tmp_path / ("stop-" + job["nonce"])).touch()
     assert worker.monitor(proc, job) == "cloud"
-    worker.publish.assert_called_once_with("guard", "production")
+    worker.publish.assert_has_calls(
+        [call("guard", "production"), call(job["nonce"] + ".reason", "production")]
+    )
 
 
 @pytest.mark.parametrize(
@@ -178,3 +181,38 @@ def test_admission_uses_recent_interval_only(monkeypatch, sample, expected):
 def test_missing_idle_interval_declines(monkeypatch, output):
     monkeypatch.setattr(worker.subprocess, "check_output", lambda *a, **kw: output)
     assert not worker.idle_enough()
+
+
+@pytest.mark.parametrize(
+    "phase,code,expected",
+    [
+        ("download", 75, "cloud"),
+        ("sync", 1, "fail"),
+        ("install", 75, "cloud"),
+        ("regular", 1, "fail"),
+    ],
+)
+def test_execution_phase_is_diagnostic(tmp_path, monkeypatch, phase, code, expected):
+    job = {"nonce": "a" * 32}
+    monkeypatch.setattr(worker, "BASE", tmp_path)
+    monkeypatch.setattr(worker, "OUT", tmp_path)
+    monkeypatch.setattr(worker, "request", lambda: job)
+    monkeypatch.setattr(worker, "pressure_reason", lambda active: "")
+    monkeypatch.setattr(worker, "cpu_busy", lambda: False)
+    monkeypatch.setattr(worker.time, "sleep", lambda _: None)
+    monkeypatch.setattr(worker.os, "killpg", Mock())
+    work = tmp_path / "work"
+    work.mkdir()
+    for marker in ("download", "sync", "install", "regular"):
+        (work / ("session.env." + marker)).touch()
+        if marker == phase:
+            break
+    proc = Mock(pid=123, returncode=code)
+    proc.poll.side_effect = [None, code, code]
+    assert worker.monitor(proc, job) == expected
+    assert (tmp_path / "busy").exists() == (phase != "download")
+    reason = tmp_path / (job["nonce"] + ".reason")
+    if expected == "cloud":
+        assert reason.read_text() == phase
+    else:
+        assert not reason.exists()

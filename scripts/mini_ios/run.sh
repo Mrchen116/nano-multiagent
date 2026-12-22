@@ -9,7 +9,10 @@ export https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
 export NANO_IOS_BUILD_REVISION="${1:0:12}" NANO_IOS_JOURNEY="$2"
 export NANO_IOS_BUILD_ROOT="$HOME/mini-ios/DerivedData" GITHUB_ENV="$PWD/session.env"
-mark() { echo "Mini $(date -u +%FT%TZ) $1"; }
+mark() {
+  echo "Mini $(date -u +%FT%TZ) $1"
+  touch "$GITHUB_ENV.$1"
+}
 tools=$(dirname "$0")
 mark download
 mkdir source bin

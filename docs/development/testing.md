@@ -154,7 +154,20 @@ TDD 过程里产生两种东西，去向不同：
 
 ### Mini iOS 测试
 
-仓库变量 `MINI_IOS_ENABLED=true` 仅为个人同仓 develop PR 开启接单。仅迁移 iOS 测试，其他来源、约 50 秒无人领取或机器资源触发保护时走原 GitHub 托管环境。领取后的测试失败或失联阻断 CI。查看 Actions 的 Mini iOS 作业判定测试结果，Mini dispatch 仅为调度通信。关闭变量、重新发起 CI 可回退。
+仓库变量 `MINI_IOS_ENABLED=true` 仅为本人同仓 develop PR 开启接单。只改变测试地点，原有 regular 与按需 journey 要求不变。Mini dispatch 是调度通信，测试结论看 Actions 的 Mini iOS 或 iOS test。关闭变量后重新发起 CI 可恢复托管路径。
+
+- 无人应答约 50 秒后走托管。仅当上单已完成下载、worker 近期资源采样正常且生产健康时，在可见候选中按启动时间保留最早一单。新控制器在 35 秒内发送 `busy`，该单最多等到约 240 秒（轮询有尾差），第 220 秒起停止领取。候补丢失健康信号后有 30 秒交接宽限，控制器重启不恢复候补。领取前重新核对身份、attempt、合并 SHA、空闲与生产健康。
+- 在 Actions 摘要或日志查看 `no-claim`（没有收到领取）、`busy-timeout`（候补到期）、`cloud:unavailable`（交接失败）、`cloud:idle/disk/memory/cpu/sample/production`（保护原因之一）、`cloud:download/install/resolve/boot` 等（环境失败所在阶段）。阶段不能定位到具体网络故障。旧版本的 `cloud` 无细分原因。领取后真实失败、失联或截止查询失败阻断，最长 26 分钟。不得用托管结果覆盖测试失败。
+- 新旧版本可分别回滚。仅新工作流与新控制器、worker、run.sh 配套时启用健康候补。授权升级时在无运行或候补任务时先更新可信控制器并重启对应 LaunchAgent，再更新 run.sh 和 worker.py（空闲循环检测文件版本）。旧工作流仍走短窗口，旧控制器仍能识别相同 job 名与 worker 终态。
+
+托管作业因环境问题失败时，`gh run rerun --failed` 可能复用成功的 Mini 作业。先保存原 attempt 和失败证据，确认运行已结束、PR head 和合并 SHA 仍适用，且确需重新选路。用下列命令查看当前 run 的 Mini 作业，核实编号、SHA 和 `databaseId` 后选择它，[重跑该作业及其下游](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run)。
+
+```bash
+gh run view "$RUN_ID" --json attempt,headSha,status,jobs --jq '{attempt,headSha,status,mini:[.jobs[]|select(.name|startswith("Mini iOS #"))|{databaseId,name,conclusion}]}'
+gh run rerun "$RUN_ID" --job "$MINI_JOB_ID"
+```
+
+复核新 attempt 下 Mini 是否实际重跑，并核对对应回执及下游 iOS test。未领取仍须完成托管测试。若 Mini 原本跳过则不适用此入口。失败仍需定位与修复，不自动重试、不抹除旧失败。
 
 Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通过测试的构建会提交时间清单。输入删除、工程或工具链变化、上次未完成时重建。观察 out/last.log 中 Mini 阶段时间和 restored 计数。手动升级先安装 sync_inputs.py，再替换 run.sh，回滚时先还原 run.sh。
 
