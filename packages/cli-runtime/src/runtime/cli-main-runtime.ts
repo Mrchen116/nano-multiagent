@@ -651,7 +651,7 @@ export class CliMainRuntime {
           if (this.options.dreamingRunner) {
             for (const id of activeAgentIds) {
               await this.options.dreamingRunner.tick(id, target).catch(() => {});
-              await this.options.dreamingRunner.whenIdle(id);
+              await this.options.dreamingRunner.whenSettled(id);
             }
           }
           if (params.settle) {

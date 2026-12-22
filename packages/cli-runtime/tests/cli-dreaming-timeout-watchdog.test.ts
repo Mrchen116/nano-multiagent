@@ -1,6 +1,7 @@
 import { writeCliFixture } from '../../../tests/cli-fixture.js';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeRuntimeResult } from '@nano/product-contracts/runtime-rpc';
 import {
@@ -279,6 +280,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       expect(aborted.status).toBe('failed');
       expect(aborted.reason ?? '').not.toContain('dreaming_timeout');
       expect(abortRunner.busy(cfg.agentId)).toBe(false);
+      await abortRunner.whenIdle(cfg.agentId);
       expect(clearTimeoutSpy).toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
@@ -286,7 +288,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
     }
   });
 
-  it.each(['handshake', 'completed'])('keeps the stage until real process shutdown after %s', async mode => {
+  it.each(['handshake', 'completed', 'cleanup-error'])('keeps the stage until real process shutdown after %s', async mode => {
     const root = temps.makeTempDir('nano-delayed-reap-');
     const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-reap', 'root-reap', 'codex');
     const marker = join(root, 'peer.json');
@@ -305,25 +307,30 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
           emit({method:'turn/completed', params:{threadId:'dream',turn:{id:'t',status:'completed',items}}});
         }
       });`);
-    const runtime = new CliMainRuntime({agents:[cfg]});
+    const other = await seedAgentWithTranscript(join(root, 'other'), 'pa-other', 'other-root', 'acp:missing');
+    let clockTick = false;
+    const runner = new CliDreamingRunner({
+      getMemoryContext: id => runtime.dreamingContext(id),
+      references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+      getConfig: id => id === other.cfg.agentId ? other.cfg : cfg,
+      isAgentPaused: id => clockTick && id === cfg.agentId,
+      resolveRootSessionId: id => id === other.cfg.agentId ? 'other-root' : 'root-reap',
+      executableOverrides: {codex: executable},
+      timeoutMs: 1500, abortGraceMs: 50,
+    });
+    const runtime = new CliMainRuntime({agents:[cfg, other.cfg], dreamingRunner: runner});
     const release = Promise.withResolvers<void>();
     const close = CliProcess.prototype.close;
     // Hold only the teardown boundary. The driver still owns the actual process and its pipes.
     vi.spyOn(CliProcess.prototype, 'close').mockImplementation(async function(this: CliProcess) {
       await release.promise;
-      return close.call(this);
+      await close.call(this);
+      if (mode === 'cleanup-error') throw new Error('controlled close failure');
     });
     await runtime.start();
     try {
       await addEligibleInboxEvent(runtime, cfg.agentId, 'root-reap', workspace);
-      const runner = new CliDreamingRunner({
-        getMemoryContext: id => runtime.dreamingContext(id),
-        references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
-        getConfig: () => cfg,
-        resolveRootSessionId: () => 'root-reap',
-        executableOverrides: {codex: executable},
-        timeoutMs: 1500, abortGraceMs: 50,
-      });
+      await addEligibleInboxEvent(runtime, other.cfg.agentId, 'other-root', other.workspace);
       const result = await runner.run(cfg.agentId);
       if (mode === 'handshake') expect(result).toMatchObject({status:'failed', reason:expect.stringContaining('dreaming_timeout')});
       else expect(result).toMatchObject({status:'skipped', reason:'nothing_to_retain'});
@@ -332,14 +339,34 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       const pids = process.platform === 'win32' ? [parent, pid] : [pid];
       for (const id of pids) expect(() => process.kill(id, 0)).not.toThrow();
       expect(existsSync(cwd)).toBe(true);
-      release.resolve();
-      await vi.waitFor(() => {
-        for (const id of pids) expect(() => process.kill(id, 0)).toThrow();
-        expect(existsSync(cwd)).toBe(false);
-      }, {timeout: 5000});
       const facts = decodeRuntimeResult('knowledge.facts', {}, await runtime.request('knowledge.facts', {}));
       expect(facts.reviews).toHaveLength(1);
       expect(facts.reviews[0]?.status).toBe(mode === 'handshake' ? 'failed' : 'completed');
+      let drained = false;
+      const idle = runner.whenIdle(cfg.agentId).then(() => { drained = true; });
+      clockTick = true;
+      await runtime.request('runtime.clock.advance', {nowMs: Date.now() + 1000});
+      await runner.whenIdle(other.cfg.agentId);
+      const afterTick = decodeRuntimeResult('knowledge.facts', {}, await runtime.request('knowledge.facts', {}));
+      expect(afterTick.reviews.find(r => r.agentId === other.cfg.agentId)?.summary).toContain('custom_acp_unconfigured');
+      expect(drained).toBe(false);
+      const report = vi.spyOn(console, 'error');
+      release.resolve();
+      if (mode === 'cleanup-error') {
+        try {
+          await expect(idle).rejects.toThrow('controlled close failure');
+          expect(report).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'), expect.any(Error));
+          expect(existsSync(cwd)).toBe(true);
+        } finally {
+          expect(realpathSync(dirname(cwd))).toBe(realpathSync(tmpdir()));
+          expect(basename(cwd)).toMatch(/^nano-cli-dream-/);
+          rmSync(cwd, {recursive:true, force:true});
+        }
+      } else {
+        await idle;
+        expect(existsSync(cwd)).toBe(false);
+      }
+      for (const id of pids) expect(() => process.kill(id, 0)).toThrow();
     } finally {
       release.resolve();
       await runtime.shutdown();
@@ -382,6 +409,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       expect(timedOut.status).toBe('failed');
       expect(timedOut.reason).toContain('dreaming_timeout');
       expect(runner.busy(cfg.agentId)).toBe(false);
+      await runner.whenIdle(cfg.agentId);
     } finally {
       await runtime.shutdown();
     }

@@ -559,6 +559,7 @@ async function runStatelessCliTurn(options: {
 export class CliDreamingRunner {
   private readonly docFs = createNodeDocumentFileSystem();
   private readonly inFlight = new Map<string, Promise<CliDreamingRunResult>>();
+  private readonly cleanups = new Map<string, Set<Promise<void>>>();
   private readonly lastRunCycle = new Map<string, string>();
   private nowFn: () => number;
 
@@ -571,10 +572,20 @@ export class CliDreamingRunner {
     this.nowFn = now;
   }
 
-  /** Wait until any active Dreaming run for `agentId` finishes. */
-  async whenIdle(agentId: string): Promise<void> {
+  /** Wait for the current receipt without holding up other agents on a slow process exit. */
+  async whenSettled(agentId: string): Promise<void> {
     const active = this.inFlight.get(agentId);
     if (active) await active.catch(() => {});
+  }
+
+  /** Wait for the current run and outstanding process and directory cleanup for this agent. */
+  async whenIdle(agentId: string): Promise<void> {
+    await this.whenSettled(agentId);
+    const pending = this.cleanups.get(agentId);
+    if (!pending) return;
+    const results = await Promise.allSettled(pending);
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /** True if any Dreaming run is currently executing for `agentId` (or globally if omitted). */
@@ -989,9 +1000,15 @@ export class CliDreamingRunner {
       if (!stageProcesses.size) return removeStage();
       // Forced settlement and normal completion share ownership. A slow close must not
       // delay the receipt or release a working directory still held by the process tree.
-      void Promise.all([...stageProcesses].map(proc => proc.close()))
-        .then(removeStage)
-        .catch(error => console.error('[CliDreamingRunner] stage cleanup failed', error));
+      const pending = this.cleanups.get(agentId) ?? new Set<Promise<void>>();
+      this.cleanups.set(agentId, pending);
+      const cleanup = Promise.all([...stageProcesses].map(proc => proc.close())).then(removeStage);
+      pending.add(cleanup);
+      void cleanup.catch(error => console.error('[CliDreamingRunner] stage cleanup failed', error))
+        .finally(() => {
+          pending.delete(cleanup);
+          if (!pending.size) this.cleanups.delete(agentId);
+        });
     };
 
     try {
