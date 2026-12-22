@@ -6,6 +6,7 @@ import { decodeRuntimeResult } from '@nano/product-contracts/runtime-rpc';
 import {
   CliDreamingRunner,
   CliMainRuntime,
+  CliProcess,
   DEFAULT_CLI_DREAMING_TIMEOUT_MS,
 } from '../src/index.js';
 import {
@@ -281,6 +282,66 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       expect(clearTimeoutSpy).toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it.each(['handshake', 'completed'])('keeps the stage until real process shutdown after %s', async mode => {
+    const root = temps.makeTempDir('nano-delayed-reap-');
+    const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-reap', 'root-reap', 'codex');
+    const marker = join(root, 'peer.json');
+    const executable = writeCliFixture(join(root, 'peer.cjs.test'), `
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ pid: process.pid, parent: process.ppid, cwd: process.cwd() }));
+      require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+        if (${mode === 'handshake'}) return;
+        const {id, method} = JSON.parse(line);
+        const emit = frame => console.log(JSON.stringify(frame));
+        if (method === 'initialize') emit({id, result:{}});
+        if (method === 'thread/start') emit({id, result:{thread:{id:'dream'}}});
+        if (method === 'turn/start') {
+          emit({id, result:{turn:{id:'t'}}});
+          const items = [{type:'agentMessage', id:'answer', phase:'final_answer', text: JSON.stringify({rollout_summary:''})}];
+          emit({method:'turn/completed', params:{threadId:'dream',turn:{id:'t',status:'completed',items}}});
+        }
+      });`);
+    const runtime = new CliMainRuntime({agents:[cfg]});
+    const release = Promise.withResolvers<void>();
+    const close = CliProcess.prototype.close;
+    // Hold only the teardown boundary. The driver still owns the actual process and its pipes.
+    vi.spyOn(CliProcess.prototype, 'close').mockImplementation(async function(this: CliProcess) {
+      await release.promise;
+      return close.call(this);
+    });
+    await runtime.start();
+    try {
+      await addEligibleInboxEvent(runtime, cfg.agentId, 'root-reap', workspace);
+      const runner = new CliDreamingRunner({
+        getMemoryContext: id => runtime.dreamingContext(id),
+        references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+        getConfig: () => cfg,
+        resolveRootSessionId: () => 'root-reap',
+        executableOverrides: {codex: executable},
+        timeoutMs: 1500, abortGraceMs: 50,
+      });
+      const result = await runner.run(cfg.agentId);
+      if (mode === 'handshake') expect(result).toMatchObject({status:'failed', reason:expect.stringContaining('dreaming_timeout')});
+      else expect(result).toMatchObject({status:'skipped', reason:'nothing_to_retain'});
+      expect(runner.busy(cfg.agentId)).toBe(false);
+      const {pid, parent, cwd} = JSON.parse(readFileSync(marker, 'utf8'));
+      const pids = process.platform === 'win32' ? [parent, pid] : [pid];
+      for (const id of pids) expect(() => process.kill(id, 0)).not.toThrow();
+      expect(existsSync(cwd)).toBe(true);
+      release.resolve();
+      await vi.waitFor(() => {
+        for (const id of pids) expect(() => process.kill(id, 0)).toThrow();
+        expect(existsSync(cwd)).toBe(false);
+      }, {timeout: 5000});
+      const facts = decodeRuntimeResult('knowledge.facts', {}, await runtime.request('knowledge.facts', {}));
+      expect(facts.reviews).toHaveLength(1);
+      expect(facts.reviews[0]?.status).toBe(mode === 'handshake' ? 'failed' : 'completed');
+    } finally {
+      release.resolve();
       await runtime.shutdown();
     }
   });

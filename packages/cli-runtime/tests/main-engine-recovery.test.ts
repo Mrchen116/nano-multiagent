@@ -376,11 +376,26 @@ describe('Global ACP recovery', () => {
       const firstEnd = (await f.observe()).find(e => e.type === 'turn/end');
       expect(firstEnd?.data.reason).toMatchObject({ kind: 'error', message: expect.stringMatching(/disconnected/) });
     }
-    await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    if (process.platform === 'win32' && mode === 'idle-exit') {
+      // Observe the kernel exit before Node can dispatch the exit notification.
+      const deadline = performance.now() + 3000;
+      while (performance.now() < deadline) {
+        try { process.kill(pid, 0); } catch { break; }
+      }
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    } else {
+      await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    }
     f.mode('ok');
     await f.submit('second');
     await f.rt.drainAgent('a');
     expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');
+    const wire = f.wire();
+    // A peer without session/resume support may need a separate rehydration launch.
+    expect(wire.findLast(m => m.pid).pid).not.toBe(pid);
+    const prompts = wire.filter(m => m.method === 'session/prompt');
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].params.prompt[0].text).toContain('second');
   });
 
   it('observes activity during a long tool without leaking thoughts or requiring output', async () => {

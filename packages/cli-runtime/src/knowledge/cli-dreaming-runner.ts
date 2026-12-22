@@ -19,6 +19,7 @@ import {
   type RuntimeWorkerDetail,
   type WorkUsage,
 } from '@nano/product-contracts';
+import type { CliProcess } from '../drivers/cli-process.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
 import type { DreamingReferences, DreamingRequest } from '../ledger/dreaming-sources.js';
@@ -220,6 +221,7 @@ async function runStatelessCliTurn(options: {
   isTimedOut?: () => boolean;
   isFinalized?: () => boolean;
   timeoutMessage?: () => string;
+  stageProcesses: Set<CliProcess>;
   recorder: DreamingTurnRecorder;
 }): Promise<{ state: CliEndState; text: string; observedModel?: string; totalTokens: number | null }> {
   const redact = (value: string) => (options.redact ? options.redact(value) : value);
@@ -276,6 +278,7 @@ async function runStatelessCliTurn(options: {
   let outcome: { state: CliEndState; text: string; usage?: number | WorkUsage | null };
   let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
   let openTimedOut = false;
+  let spawned: CliProcess | undefined;
 
   const abortMessage = () => redact(
     options.isTimedOut?.()
@@ -310,6 +313,11 @@ async function runStatelessCliTurn(options: {
       };
     } else {
       const openPromise = openCliWorker({
+        // A handshake may still be pending when the watchdog releases the turn.
+        onSpawn: proc => {
+          spawned = proc;
+          options.stageProcesses.add(proc);
+        },
         runtime: options.runtime,
         acpLaunch: options.acpLaunch,
         redact: options.redact,
@@ -458,7 +466,9 @@ async function runStatelessCliTurn(options: {
       clearTimeout(abortGraceTimer);
       abortGraceTimer = undefined;
     }
-    if (worker) await awaitBounded(worker.close().catch(() => {}), abortGraceMs);
+    if (worker) await awaitBounded(worker.close().then(() => {
+      if (spawned) options.stageProcesses.delete(spawned);
+    }), abortGraceMs);
   }
   if (options.isTimedOut?.()) {
     outcome = {
@@ -673,7 +683,7 @@ export class CliDreamingRunner {
           runState.finalized = true;
         } finally {
           runState.finalized = true;
-          try { runState.cleanupStage?.(); } catch { /* best-effort stage cleanup */ }
+          try { runState.cleanupStage?.(); } catch (error) { console.error('[CliDreamingRunner] stage cleanup failed', error); }
         }
         finish({ ok: true, value: fallbackResult });
       }, forceDelayMs);
@@ -911,6 +921,7 @@ export class CliDreamingRunner {
     });
     this.options.onDreamingProgress?.(agentId, runningReview);
 
+    const stageProcesses = new Set<CliProcess>();
     const runRecordedTurn = async (turnOpts: {
       stage: 'extract' | 'consolidate' | 'repair';
       channel: string;
@@ -921,6 +932,7 @@ export class CliDreamingRunner {
       currentTurn += 1;
       modelRequested = true;
       const outcome = await runStatelessCliTurn({
+        stageProcesses,
         runtime,
         acpLaunch,
         redact: this.options.redact,
@@ -971,8 +983,15 @@ export class CliDreamingRunner {
     const stageMemoryDir = join(stageRoot, 'memory');
     const stageRolloutsDir = join(stageRoot, 'rollouts');
     const maxRepairTurns = this.options.maxRepairTurns ?? 2;
+    const removeStage = () => rmSync(stageRoot, { recursive: true, force: true });
     runState.cleanupStage = () => {
-      rmSync(stageRoot, { recursive: true, force: true });
+      delete runState.cleanupStage;
+      if (!stageProcesses.size) return removeStage();
+      // Forced settlement and normal completion share ownership. A slow close must not
+      // delay the receipt or release a working directory still held by the process tree.
+      void Promise.all([...stageProcesses].map(proc => proc.close()))
+        .then(removeStage)
+        .catch(error => console.error('[CliDreamingRunner] stage cleanup failed', error));
     };
 
     try {
@@ -1382,7 +1401,7 @@ export class CliDreamingRunner {
         facts,
       });
     } finally {
-      rmSync(stageRoot, { recursive: true, force: true });
+      runState.cleanupStage?.();
     }
   }
 }
