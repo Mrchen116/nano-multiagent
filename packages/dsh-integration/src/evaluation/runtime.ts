@@ -20,7 +20,7 @@ interface Configuration { socket: string; workspace: string; agentId: string; ow
 
 /** Mount only in the evaluation profile; production exposes none of these controls. */
 export function apply(ctx: Context, config: Configuration) {
-  const started = Date.now();
+  const started = performance.now();
   let logicalTime = config.startTime, importedSessions = 0, importedMessages = 0;
   const dreaming = ctx.nanoKnowledge.dreaming;
   if (config.stage === 'prepare') dreaming.useClock(() => logicalTime);
@@ -35,7 +35,7 @@ export function apply(ctx: Context, config: Configuration) {
     activeChildren.delete(runId); wakeIdleCheck?.();
   });
   const requests = join(config.audit, 'requests.jsonl');
-  const audit = () => ({ processId: process.pid, requests, deniedTools, importedSessions, importedMessages, usage: { ...usage, elapsedMs: Date.now() - started,
+  const audit = () => ({ processId: process.pid, requests, deniedTools, importedSessions, importedMessages, usage: { ...usage, elapsedMs: Math.round(performance.now() - started),
     inputTokens: accountedCalls === usage.modelCalls && accountedCalls > 0 ? inputTokens : null,
     outputTokens: accountedCalls === usage.modelCalls && accountedCalls > 0 ? outputTokens : null } });
   const persistAudit = () => writeFileSync(join(config.audit, 'usage.json'), JSON.stringify(audit()));
