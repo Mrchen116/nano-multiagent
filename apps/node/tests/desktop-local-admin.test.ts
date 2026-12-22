@@ -434,6 +434,37 @@ it('projects the committed Desktop LAN origin into the fixed node directory even
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
+it('backfills lan_im_id onto a legacy standalone LAN node config on supervision and rejects conflicting ids', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'desktop-lan-legacy-'));
+  try {
+    const path = join(dir,'config.yaml');
+    const id = crypto.randomUUID();
+    const otherId = crypto.randomUUID();
+    const legacy = {
+      node:{node_id:'legacy-node',user_id:'owner',workspace_base:join(dir,'workspaces')},
+      gateway:{autostart:false}, agents:[],
+      im_service:{url:'http://192.168.1.5:8011',token:'synthetic-token'},
+    };
+    await writeFile(path, JSON.stringify(legacy));
+    const {stdout} = await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','supervision','--origin','http://192.168.1.25:8011',
+      '--owner-id','owner','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:id}});
+    expect(JSON.parse(stdout).ok).toBe(true);
+    const {load} = await import('js-yaml');
+    const projected = {...legacy, im_service:{...legacy.im_service,url:'http://192.168.1.25:8011',lan_im_id:id}};
+    expect(load(await readFile(path,'utf8'))).toEqual(projected);
+
+    // Once locked to `id`, a conflicting `CREWDEN_LAN_IM_ID` must fail closed.
+    const conflict = await promisify(execFile)(process.execPath, [
+      'apps/node/lib/cli.js','local-admin','inspect','supervision','--origin','http://192.168.1.99:8011',
+      '--owner-id','owner','--config',path,
+    ], {env:{...process.env,NANO_INSTALL_ROOT:dir,CREWDEN_DESKTOP_MANAGED:'1',CREWDEN_LAN_IM_ID:otherId}}).catch((err) => err);
+    expect(conflict.code).toBe(2);
+    expect(load(await readFile(path,'utf8'))).toEqual(projected);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
 it('manages authenticated proxy credentials without plaintext echo, hot-applies unrelated edits, validates conflicts, and redacts logs before filtering', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-auth-proxy-admin-')));
   const configDir = join(root, 'connections', 'corp');

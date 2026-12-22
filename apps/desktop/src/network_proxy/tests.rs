@@ -808,6 +808,7 @@ async fn verified_lan_host_bypasses_upstream_proxy_and_chunked_http_post_succeed
         label: "Verified LAN".into(),
         keep_alive_in_background: false,
         last_used_at: 1,
+        lan_im_id: None,
     });
     let mgr = ProxyManager::start(paths, &cfg, "gen-lan-chunked".into(), false)
         .await

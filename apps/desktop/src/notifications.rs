@@ -1255,7 +1255,7 @@ async fn stream_credentials(
     active: &ActiveDaemonSession,
     retry_token: Option<String>,
 ) -> Option<(String, Value)> {
-    crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.ok()?;
+    crate::host_server::lan::check(host, &active.storage_key, &active.im_origin).await.ok()?;
     if let Some(token) = retry_token {
         if let Ok(response) = desktop_http::IM_ME.request(&host.im_client(&active.storage_key), &active.im_origin)
             .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
@@ -1281,7 +1281,7 @@ async fn stream_read(
     token: &mut String,
     request: impl Fn() -> reqwest::RequestBuilder,
 ) -> Result<reqwest::Response, String> {
-    crate::host_server::lan::check(&active.storage_key,&active.im_origin).await?;
+    crate::host_server::lan::check(host, &active.storage_key,&active.im_origin).await?;
     let response = request().bearer_auth(&*token).send().await.map_err(|e|e.to_string())?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         if let Some((fresh, _)) = stream_credentials(host, active, None).await {
@@ -1572,7 +1572,7 @@ async fn run_single_session_stream(
     }
     retry.ticket_after = None;
     retry.verified_user = None;
-    if crate::host_server::lan::check(&active.storage_key, &active.im_origin).await.is_err() {
+    if crate::host_server::lan::check(&host_state, &active.storage_key, &active.im_origin).await.is_err() {
         retry.record_failure();
         return;
     }
@@ -1635,7 +1635,7 @@ async fn run_single_session_stream(
         req.headers_mut().insert("Origin", origin_hdr);
     }
 
-    let bypass_direct = crate::config::lan_id(&active.storage_key).is_some();
+    let bypass_direct = host_state.lan_id_for_key(&active.storage_key).is_some();
     let mut ws_stream = match host_state.network_proxy.connect_ws(req, bypass_direct).await {
         Ok(ws) => ws,
         Err(crate::network_proxy::WsConnectError::HttpRejected {

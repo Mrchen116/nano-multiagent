@@ -444,11 +444,11 @@ impl ProxyManager {
         *self.extra_direct_hosts.write().unwrap() = hosts;
     }
 
-    /// Synchronize verified `lan://` workspace hostnames from `PersistedHostConfig` into the broker bypass list.
+    /// Synchronize verified LAN workspace hostnames (`lan://` or backfilled `lan_im_id`) from `PersistedHostConfig` into the broker bypass list.
     pub fn sync_verified_lan_direct_hosts(&self, cfg: &PersistedHostConfig) {
         let mut hosts = Vec::new();
         let mut push_origin = |storage_key: &str, origin: &str| {
-            if crate::config::lan_id(storage_key).is_some() {
+            if cfg.lan_id_for_key(storage_key).is_some() {
                 if let Ok(url) = url::Url::parse(origin) {
                     if let Some(host) = url.host_str() {
                         let normalized = host.trim_matches(['[', ']']).to_ascii_lowercase();

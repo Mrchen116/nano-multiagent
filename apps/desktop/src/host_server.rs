@@ -1035,7 +1035,7 @@ async fn authenticate_at(
         }
     }
 
-    lan::check(key, im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
+    lan::check(state, key, im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
     let res = desktop_http::IM_ME.request(&state.im_client(key), im_origin)
         .bearer_auth(&token)
         .send()
@@ -1751,6 +1751,7 @@ async fn build_workspaces_snapshot(state: &HostSharedState) -> Value {
             label: default_label,
             keep_alive_in_background: true,
             last_used_at: now_secs(),
+            lan_im_id: None,
         });
     }
     entries.sort_by(|a, b| {
@@ -3254,7 +3255,7 @@ async fn handle_local_clone_solo_agent(
         .cloned()
         .unwrap_or(Value::Null);
 
-    if let Err(e)=lan::check(&storage_key,&im_origin).await {
+    if let Err(e)=lan::check(&state,&storage_key,&im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     let create_resp = match desktop_http::CREATE_NODE_AGENT
@@ -3331,7 +3332,7 @@ async fn handle_local_clone_solo_agent(
 
     let heartbeat_synced = if let Some(mut patch_obj) = update_base_payload.as_object().cloned() {
         patch_obj.insert("profile_version".to_string(), profile_version);
-        if let Err(e)=lan::check(&storage_key,&im_origin).await {
+        if let Err(e)=lan::check(&state,&storage_key,&im_origin).await {
             return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
         }
         match desktop_http::CONFIGURE_AGENT
@@ -4270,7 +4271,7 @@ async fn handle_local_trajectory_prepare(
         Ok(v) => v,
         Err(err) => return err,
     };
-    if lan::check(&storage_key,&im_origin).await.is_err()
+    if lan::check(&state,&storage_key,&im_origin).await.is_err()
         || state.host_config.read().unwrap().context_epoch != epoch {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,"当前团队连接不可用");
     }
@@ -4666,7 +4667,7 @@ async fn handle_local_work_prepare(
         Ok(v) => v,
         Err(err) => return err,
     };
-    if lan::check(&storage_key, &im_origin).await.is_err()
+    if lan::check(&state, &storage_key, &im_origin).await.is_err()
         || state.host_config.read().unwrap().context_epoch != epoch
     {
         return json_error(StatusCode::SERVICE_UNAVAILABLE, "当前团队连接不可用");
@@ -4851,7 +4852,7 @@ async fn authorize_chat_attachment(
     ticket: &LocalTrajectoryTicket,
     sources: &Value,
 ) -> bool {
-    if lan::check(&ticket.storage_key,&ticket.im_origin).await.is_err()
+    if lan::check(state,&ticket.storage_key,&ticket.im_origin).await.is_err()
         || state.host_config.read().unwrap().context_epoch != ticket.epoch {return false;}
     let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.im_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
         .bearer_auth(&ticket.access_token)
@@ -4904,27 +4905,75 @@ pub(crate) fn persist_auth_session_from_im(
 
     let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
+    if let Some(token) = refreshing_token {
+        let previous = sessions.by_origin.get(storage_key);
+        if previous.is_none_or(|s| s.refresh_token != token) {
+            return Err("Desktop session changed during refresh".into());
+        }
+    }
+    let mut lan_hosts_changed = false;
     let bound;
     let storage_key = if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
         if let Some(id) = session.lan_im_id.as_deref() {
             if config.storage_key() != storage_key {
                 return Err("当前团队已切换".into());
             }
-            bound = format!("lan://{id}");
-            if crate::config::lan_id(&bound).is_none() || !lan::private_origin(&config.im_origin) {
+            if !crate::config::is_lan_uuid(id) || !lan::private_origin(&config.im_origin) {
                 return Err("无效的局域网团队标识".into());
             }
-            let mut next = config.clone();
-            lan::bind(&mut next, &bound, entry.updated_at)?;
-            write_private_json(&state.paths.host_config_path(), &next)?;
-            *config = next;
-            &bound
-        } else { storage_key }
-    } else { storage_key };
+            if config.lan_id_for_key(storage_key) == Some(id) {
+                storage_key
+            } else {
+                bound = format!("lan://{id}");
+                let mut next = config.clone();
+                lan::bind(&mut next, &bound, entry.updated_at)?;
+                write_private_json(&state.paths.host_config_path(), &next)?;
+                *config = next;
+                lan_hosts_changed = true;
+                &bound
+            }
+        } else {
+            storage_key
+        }
+    } else if refreshing_token.is_some() && storage_key != SOLO_STORAGE_KEY {
+        if let Some(id) = session.lan_im_id.as_deref() {
+            let ws_origin = if config.storage_key() == storage_key {
+                config.im_origin.clone()
+            } else {
+                config.origin_for_key(storage_key)
+            };
+            if crate::config::is_lan_uuid(id) && lan::private_origin(&ws_origin) {
+                if let Some(existing) = config.lan_id_for_key(storage_key) {
+                    if existing != id {
+                        return Err("团队编号不符".into());
+                    }
+                } else if !config.has_lan_id(id, Some(storage_key)) {
+                    let mut next = config.clone();
+                    next.upsert_workspace(
+                        storage_key,
+                        WorkspaceMode::Remote,
+                        &ws_origin,
+                        None,
+                        entry.updated_at,
+                    );
+                    if let Some(ws) = next
+                        .saved_workspaces
+                        .iter_mut()
+                        .find(|w| w.storage_key == storage_key)
+                    {
+                        ws.lan_im_id = Some(id.to_string());
+                    }
+                    write_private_json(&state.paths.host_config_path(), &next)?;
+                    *config = next;
+                    lan_hosts_changed = true;
+                }
+            }
+        }
+        storage_key
+    } else {
+        storage_key
+    };
     let previous = sessions.by_origin.get(storage_key);
-    if refreshing_token.is_some_and(|token| previous.is_none_or(|s| s.refresh_token != token)) {
-        return Err("Desktop session changed during refresh".into());
-    }
     let mut retired_sidebar_uuids = Vec::new();
     let principal_changed = previous.is_none_or(|s| s.user_id != user_id);
     if principal_changed {
@@ -4967,11 +5016,19 @@ pub(crate) fn persist_auth_session_from_im(
     }
     if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
         if let Ok(norm) = normalize_im_origin(storage_key) {
-            config.upsert_workspace(&norm, WorkspaceMode::Remote, &norm, None, entry.updated_at);
+            let ws_origin = if config.storage_key() == norm {
+                config.im_origin.clone()
+            } else {
+                config.origin_for_key(&norm)
+            };
+            config.upsert_workspace(&norm, WorkspaceMode::Remote, &ws_origin, None, entry.updated_at);
             let _ = write_private_json(&state.paths.host_config_path(), &*config);
         }
     } else if replaces_active {
         let _ = write_private_json(&state.paths.host_config_path(), &*config);
+    }
+    if lan_hosts_changed {
+        state.network_proxy.sync_verified_lan_direct_hosts(&config);
     }
     if active_key == storage_key && (refreshing_token.is_none() || principal_changed) {
         state.set_notification_session(Some(ActiveDaemonSession {
@@ -5057,7 +5114,7 @@ async fn forward_im_auth_establish(
         let cfg = state.host_config.read().unwrap();
         (cfg.storage_key(), cfg.runtime_im_origin())
     };
-    if let Err(e) = lan::check(&storage_key, &im_origin).await {
+    if let Err(e) = lan::check(&state, &storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
@@ -5216,7 +5273,7 @@ async fn exchange_refresh_token(
     runtime_origin: &str,
     token: &str,
 ) -> RefreshResult {
-    lan::check(storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    lan::check(state, storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
     let res = match desktop_http::AUTH_REFRESH.request(&state.im_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
         .timeout(Duration::from_secs(8))
         .send()
@@ -5305,7 +5362,7 @@ async fn handle_im_auth_logout(
         .cloned();
     clear_auth_session_for_origin(&state, &storage_key, None);
     if let Some(entry) = stored {
-        if lan::check(&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
+        if lan::check(&state,&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
         let _ = desktop_http::AUTH_LOGOUT.request(&state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
@@ -5578,7 +5635,7 @@ async fn handle_im_http_proxy(
         let config = state.host_config.read().unwrap();
         (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe(), state.session_epoch_tx.subscribe())
     };
-    if let Err(e) = lan::check(&storage_key, &im_origin).await {
+    if let Err(e) = lan::check(&state, &storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     let mut builder = im_proxy_request(&state.im_client(&storage_key), &im_origin, &method, &uri);
@@ -5719,7 +5776,7 @@ async fn handle_im_ws_proxy(
         let cfg = state.host_config.read().unwrap();
         (cfg.runtime_im_origin(), cfg.storage_key(),state.session_epoch_tx.subscribe())
     };
-    if let Err(e) = lan::check(&key, &im_origin).await {
+    if let Err(e) = lan::check(&state, &key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     let Ok(mut upstream_url) = url::Url::parse(&im_origin) else {
@@ -5741,7 +5798,7 @@ async fn handle_im_ws_proxy(
         req.headers_mut().insert("Origin", hv);
     }
 
-    let bypass_direct = crate::config::lan_id(&key).is_some();
+    let bypass_direct = state.lan_id_for_key(&key).is_some();
     let connected = tokio::select! {
         biased;
         _ = epoch_rx.changed() => {
@@ -12390,6 +12447,7 @@ vm.runInContext(scriptSrc, ctx);
                 label: "Team </script> Alpha".to_string(),
                 keep_alive_in_background: false,
                 last_used_at: 1,
+                lan_im_id: None,
             });
         }
         *host.state.seed_status.write().unwrap() =

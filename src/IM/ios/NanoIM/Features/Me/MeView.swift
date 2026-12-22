@@ -41,7 +41,7 @@ struct MeView: View {
                     }
                 } else { identity }
 
-                if let chat, client.session.binding != nil {
+                if let chat, client.session.canUpdateLANAddress {
                     NavigationLink { LANAddressView(store: chat) } label: {
                         Label(L("更新连接地址", "Update address"), systemImage: "network")
                             .foregroundStyle(NanoTheme.accent)
