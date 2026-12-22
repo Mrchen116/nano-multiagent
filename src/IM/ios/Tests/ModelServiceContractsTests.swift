@@ -385,6 +385,38 @@ struct ModelServiceContractsTests {
         #expect(formatModelServiceError(missingErr).contains("ghost-m"))
     }
 
+    @MainActor @Test func closingEditorOrChangingSourceCancelsInFlightDiscover() async throws {
+        let discoverResponse = Data(#"{"revision":"r1","default_model":"","workspace_base":"/w","models":[],"services":[],"catalog":[],"discovered_models":[{"id":"stale-model","name":"Stale"}]}"#.utf8)
+        let transport = ModelServiceTestTransport(responses: [discoverResponse, discoverResponse], delayNanoseconds: 80_000_000)
+        let origin = URL(string: "https://im.example.test")!
+        let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
+        _ = try await session.login(username: "test", password: "test")
+        let state = ModelServicesState(client: IMClient(baseURL: origin, session: session), nodeID: "node")
+        state.status = try snapshot(revision: "r1")
+
+        // 1. Closing the editor cancels in-flight discovery and suppresses stale results.
+        state.open(try #require(state.status?.services.first))
+        let task1 = Task { await state.discover() }
+        try await Task.sleep(nanoseconds: 10_000_000)
+        state.closeEditor()
+        await task1.value
+        #expect(state.discoveredModels == nil)
+        #expect(state.discoverError == nil)
+        #expect(!state.discovering)
+
+        // 2. Switching draft.source from custom to a catalog provider cancels in-flight discovery via didSet.
+        state.open(nil)
+        state.draft?.base_url = "https://team.example/v1"
+        let task2 = Task { await state.discover() }
+        try await Task.sleep(nanoseconds: 10_000_000)
+        let catalogItem = try #require(state.catalog.first)
+        state.draft = ModelServiceDraft(catalog: catalogItem, revision: "r1")
+        await task2.value
+        #expect(state.discoveredModels == nil)
+        #expect(state.discoverError == nil)
+        #expect(!state.discovering)
+    }
+
     private func snapshot(revision: String) throws -> ModelServiceSetupStatus {
         try JSONDecoder().decode(ModelServiceSetupStatus.self, from: snapshotData(revision: revision))
     }
@@ -403,12 +435,20 @@ private actor ModelServiceTestTransport: HTTPTransport {
     var lastInput: [String:JSONValue] = [:]
     private var operationID: String?
     let status: Int
-    init(responses: [Data], status: Int = 200) { self.responses = responses; self.status = status }
+    let delayNanoseconds: UInt64
+    init(responses: [Data], status: Int = 200, delayNanoseconds: UInt64 = 0) {
+        self.responses = responses
+        self.status = status
+        self.delayNanoseconds = delayNanoseconds
+    }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         if request.url?.path == "/im/v1/auth/login" {
             data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
         } else {
+            if delayNanoseconds > 0 {
+                try await Task.sleep(nanoseconds: delayNanoseconds)
+            }
             let input = try JSONDecoder().decode([String: JSONValue].self, from: request.httpBody ?? Data())
             paths.append(request.url!.path)
             actions.append(input["action"]?.stringValue ?? "")

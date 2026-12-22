@@ -129,7 +129,10 @@ struct ModelServicesView: View {
             .onChange(of: state.readError) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
             .onChange(of: state.notice) { _, value in if value != nil { proxy.scrollTo("model-feedback", anchor: .top) } }
         }
-        .onDisappear { state.cancelVerification() }
+        .onDisappear {
+            state.cancelVerification()
+            state.cancelDiscovery()
+        }
         .navigationTitle(state.draft == nil ? L("模型服务", "Model services") : state.draft?.provider == nil ? L("添加模型服务", "Add model service") : L("编辑模型服务", "Edit model service"))
         .navigationBarTitleDisplayMode(.inline).toolbar(.hidden, for: .tabBar)
         .navigationBarBackButtonHidden(state.draft != nil)

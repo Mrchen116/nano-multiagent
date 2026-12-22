@@ -408,7 +408,13 @@ extension IMClient {
     let nodeID: String
     let nodeName: String
     var status: ModelServiceSetupStatus?
-    var draft: ModelServiceDraft?
+    var draft: ModelServiceDraft? {
+        didSet {
+            if draft?.source != oldValue?.source {
+                cancelDiscovery()
+            }
+        }
+    }
     var originalDraft: ModelServiceDraft?
     var comparison: ModelServiceSetupStatus?
     var error: ModelServiceSetupError?
@@ -423,6 +429,8 @@ extension IMClient {
     var discovering = false
     var discoveredModels: [DiscoveredModel]?
     var discoverError: String?
+    private var discoverGeneration = 0
+    private var discoverTask: Task<Void, Never>?
     private(set) var trackedID: String?
     private var trackedAction: ModelServiceSetupInput.Action?
     private var verificationDraft: ModelServiceDraft?
@@ -448,6 +456,15 @@ extension IMClient {
         catalog.filter { item in !(status?.services.contains { $0.provider == item.provider } ?? false) }
     }
 
+    func cancelDiscovery() {
+        discoverGeneration &+= 1
+        discoverTask?.cancel()
+        discoverTask = nil
+        discovering = false
+        discoveredModels = nil
+        discoverError = nil
+    }
+
     func open(_ service: ModelService? = nil) {
         guard let status, canWrite else { return }
         clearFeedback()
@@ -457,13 +474,13 @@ extension IMClient {
 
     func closeEditor() {
         cancelVerification()
+        cancelDiscovery()
         draft = nil; originalDraft = nil; comparison = nil; needsReview = false; error = nil
-        discoveredModels = nil; discoverError = nil
     }
 
     func clearFeedback() {
+        cancelDiscovery()
         error = nil; notice = nil; comparison = nil; needsReview = false
-        discoveredModels = nil; discoverError = nil
     }
 
     func load(compare: Bool = false) async {
@@ -495,35 +512,49 @@ extension IMClient {
             discoverError = L("请先填写有效的 HTTP 或 HTTPS API 地址。", "Enter a valid HTTP or HTTPS API URL first.")
             return
         }
+        discoverGeneration &+= 1
+        let requestGeneration = discoverGeneration
         discovering = true
         discoverError = nil
-        defer { discovering = false }
         let trimmedKey = draft.api_key.trimmingCharacters(in: .whitespacesAndNewlines)
-        do {
-            let result = try await client.modelServices(
-                nodeID: nodeID,
-                input: ModelServiceSetupInput(
-                    action: .discover,
-                    provider: draft.provider,
-                    protocolName: draft.protocolName ?? "openai-completions",
-                    base_url: trimmedURL,
-                    api_key: trimmedKey.isEmpty ? nil : trimmedKey
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.discoverGeneration == requestGeneration {
+                    self.discovering = false
+                    self.discoverTask = nil
+                }
+            }
+            do {
+                let result = try await self.client.modelServices(
+                    nodeID: self.nodeID,
+                    input: ModelServiceSetupInput(
+                        action: .discover,
+                        provider: draft.provider,
+                        protocolName: draft.protocolName ?? "openai-completions",
+                        base_url: trimmedURL,
+                        api_key: trimmedKey.isEmpty ? nil : trimmedKey
+                    )
                 )
-            )
-            try Task.checkCancellation()
-            if let issue = result.error {
-                discoverError = formatModelServiceError(issue, computer: nodeName)
-                return
+                try Task.checkCancellation()
+                guard self.discoverGeneration == requestGeneration, self.draft?.source == "custom" else { return }
+                if let issue = result.error {
+                    self.discoverError = formatModelServiceError(issue, computer: self.nodeName)
+                    return
+                }
+                let models = result.discovered_models ?? []
+                if models.isEmpty {
+                    self.discoverError = L("该服务没有返回可用模型，请手动添加模型 ID。", "This service returned no models. Add model IDs manually.")
+                    return
+                }
+                self.discoveredModels = models
+            } catch is CancellationError {} catch {
+                guard self.discoverGeneration == requestGeneration, self.draft?.source == "custom" else { return }
+                self.discoverError = L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
             }
-            let models = result.discovered_models ?? []
-            if models.isEmpty {
-                discoverError = L("该服务没有返回可用模型，请手动添加模型 ID。", "This service returned no models. Add model IDs manually.")
-                return
-            }
-            discoveredModels = models
-        } catch is CancellationError {} catch {
-            discoverError = L("无法获取可用模型，请检查连接后重试或手动添加模型 ID。", "Could not fetch available models. Check your connection or add model IDs manually.")
         }
+        discoverTask = task
+        await task.value
     }
 
     func save() async {

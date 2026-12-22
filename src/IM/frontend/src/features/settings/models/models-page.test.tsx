@@ -697,3 +697,122 @@ it('localizes invalid setup errors in zh, scrolls non-proxy errors into view, an
     Element.prototype.scrollIntoView = originalScroll;
   }
 });
+
+it('clears subscription feedback on API tab switch and before client validation in save()', async () => {
+  setLanguage('zh');
+  const firstRunStatus: SetupStatus = {
+    revision: 'r1',
+    default_model: '',
+    workspace_base: '/w',
+    models: [],
+    services: [],
+    catalog: [
+      { provider: 'openai', display_name: 'OpenAI', models: [{ id: 'gpt-5', name: 'GPT-5' }] },
+      { provider: 'openai-codex', display_name: 'ChatGPT', models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }] },
+    ],
+  };
+  let currentStatus = firstRunStatus;
+  vi.mocked(setupNode).mockImplementation(async (_nodeId, input) => {
+    if (input.action === 'login') {
+      currentStatus = {
+        ...firstRunStatus,
+        operation: { id: 'op-login', state: 'failed', error: { code: 'unavailable', message: 'oauth failed' } },
+      };
+      return currentStatus;
+    }
+    return currentStatus;
+  });
+
+  const router1 = createMemoryRouter([{ path: '/', element: <ModelServicesPanel node={computer} initialAdd /> }], { initialEntries: ['/'] });
+  const firstRender = render(withDataRouter(createTestQueryClient({ queries: { gcTime: 0 } }), router1));
+  await screen.findByRole('button', { name: '使用 ChatGPT 订阅' });
+  await userEvent.click(screen.getByRole('button', { name: '使用 ChatGPT 订阅' }));
+  await userEvent.click(screen.getByRole('button', { name: '登录 ChatGPT 账号' }));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+  // Switching back to API service tab clears stale subscription error/feedback.
+  await userEvent.click(screen.getByRole('button', { name: '使用 API 服务' }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+  // Trigger an explicit client validation error (switch provider to custom with empty model ID) and confirm it renders inside the API form.
+  await userEvent.click(screen.getByRole('combobox', { name: '服务商' }));
+  await userEvent.click(screen.getByRole('option', { name: /自定义 API/ }));
+  fireEvent.submit(document.querySelector('form.model-editor')!);
+  expect(await screen.findByRole('alert')).toHaveTextContent('至少填写一个模型 ID');
+  firstRender.unmount();
+
+  // Non-first-connection: a failed subscription login followed by an invalid API form submission must render the validation alert in the API form (not inside the subscription section).
+  let nonFirstStatus = snapshot;
+  vi.mocked(setupNode).mockImplementation(async (_nodeId, input) => {
+    if (input.action === 'login') {
+      nonFirstStatus = {
+        ...snapshot,
+        operation: { id: 'op-login-2', state: 'failed', error: { code: 'unavailable', message: 'oauth failed' } },
+      };
+      return nonFirstStatus;
+    }
+    return nonFirstStatus;
+  });
+  const router2 = createMemoryRouter([{ path: '/', element: <ModelServicesPanel node={computer} heading="模型" /> }], { initialEntries: ['/'] });
+  render(withDataRouter(createTestQueryClient({ queries: { gcTime: 0 } }), router2));
+  await screen.findByText('Team service');
+  await userEvent.click(screen.getByRole('button', { name: /添加服务/ }));
+  await userEvent.click(screen.getByRole('button', { name: '自定义 API' }));
+  await userEvent.click(screen.getByText('登录 ChatGPT 订阅'));
+  await userEvent.click(screen.getByRole('button', { name: '登录 ChatGPT 账号' }));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+  // Submit the invalid custom API form (blank model ID): save() must clear subscriptionFeedback before early validation return.
+  const editorForm = document.querySelector('form.model-editor') as HTMLFormElement;
+  fireEvent.submit(editorForm);
+  expect(await within(editorForm).findByRole('alert')).toHaveTextContent('至少填写一个模型 ID');
+});
+
+it('ignores stale async discover responses after closing the editor or switching away from custom source', async () => {
+  setLanguage('zh');
+  let resolveDiscover1!: (value: SetupStatus) => void;
+  let resolveDiscover2!: (value: SetupStatus) => void;
+  let discoverCalls = 0;
+  vi.mocked(setupNode).mockImplementation(async (_nodeId, input) => {
+    if (input.action === 'discover') {
+      discoverCalls += 1;
+      return new Promise<SetupStatus>(resolve => {
+        if (discoverCalls === 1) resolveDiscover1 = resolve;
+        else resolveDiscover2 = resolve;
+      });
+    }
+    return snapshot;
+  });
+
+  const router = createMemoryRouter([{ path: '/', element: <ModelServicesPanel node={computer} heading="模型" /> }], { initialEntries: ['/'] });
+  render(withDataRouter(createTestQueryClient({ queries: { gcTime: 0 } }), router));
+  await screen.findByText('Team service');
+
+  // 1. Close editor while discover is in flight.
+  await userEvent.click(screen.getByRole('button', { name: '编辑 Team service' }));
+  await userEvent.click(screen.getByRole('button', { name: '获取可用模型' }));
+  await userEvent.click(screen.getByRole('button', { name: '取消' }));
+  resolveDiscover1({
+    ...snapshot,
+    discovered_models: [{ id: 'late-model-1', name: 'Late Model 1' }],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(screen.queryByText('late-model-1')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+  // 2. Switch draft.source away from custom to a catalog provider while discover is in flight.
+  await userEvent.click(screen.getByRole('button', { name: /添加服务/ }));
+  await userEvent.click(screen.getByRole('button', { name: '自定义 API' }));
+  await userEvent.type(screen.getByLabelText('API 地址'), 'http://10.0.2.2:18082/v1');
+  await userEvent.click(screen.getByRole('button', { name: '获取可用模型' }));
+  await userEvent.click(screen.getByRole('button', { name: '内置服务商' }));
+  resolveDiscover2({
+    ...snapshot,
+    discovered_models: [{ id: 'late-model-2', name: 'Late Model 2' }],
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(screen.queryByText('late-model-2')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
