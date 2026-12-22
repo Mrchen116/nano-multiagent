@@ -330,6 +330,14 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     }
     const id = hash(JSON.stringify([identity.owner_id, identity.node_id, identity.node_epoch, journal, seq, payload.event_id, payload.sha256]));
     let upload = one(db, 'SELECT * FROM work_sync_uploads WHERE node_id=? AND committed=0', identity.node_id);
+    if (upload && upload.journal_id !== journal) {
+      // A node moves to a new journal_id only after rolling over past the old journal
+      // (floor prune or 400/403 quarantine); clear the orphaned partial so healthy uploads are not wedged with 409 for 24h.
+      db.prepare('DELETE FROM work_sync_parts WHERE upload_id=?').run(upload.id);
+      db.prepare('DELETE FROM work_sync_uploads WHERE id=?').run(upload.id);
+      removeFiles(upload.id);
+      upload = undefined;
+    }
     if (upload && (upload.id !== id || upload.total_bytes !== payload.total_bytes || upload.total_parts !== payload.total_parts)) fail(409, 'event_identity_conflict');
     if (!upload) {
       const reserved = one(db, 'SELECT coalesce(sum(total_bytes),0) bytes FROM work_sync_uploads WHERE committed=0')!.bytes;

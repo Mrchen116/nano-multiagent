@@ -102,6 +102,14 @@ export class NodeAgentDeletions {
  * Enable Work sync immediately when no deletions are pending; otherwise wait for each
  * pending target's lifecycle transition and deletion/redaction registration first so
  * reconnect flushes do not race ahead and trigger avoidable HTTP 403 rejections.
+ *
+ * Args:
+ *   options: Pending deletion intents, lifecycle synchronization handles, connection
+ *     validity check, deletion runner, Work enable callback, and error sink.
+ *
+ * Returns:
+ *   `true` if the registration remained current after startup gating and transitions
+ *   completed; `false` if the connection changed or stopped before finishing.
  */
 export async function startWorkWithPendingDeletions(options: {
   intents: readonly AgentDeletionIntent[];

@@ -256,3 +256,49 @@ it('still enables WorkSync for healthy agents when a pending deletion rejects',a
   expect(ready).toBe(true);
   expect(order).toEqual(['wait','error:deletion scope changed','work:enable']);
 });
+
+it('handles waitForAgent rejection and multiple concurrent deletions using real NodeAgentLifecycle',async()=>{
+  const {startWorkWithPendingDeletions}=await import('../src/agent-deletion.js');
+  const order:string[]=[];
+  const stopGateA=Promise.withResolvers<void>();
+  const f=fixture(async id=>{
+    if (id==='peer') await stopGateA.promise;
+    if (id==='broken') throw new Error('stop transition failed');
+  });
+  const transitions=f.lifecycle.synchronize([
+    initial('peer'),
+    {...initial('deleted-1'),desired:'disabled',revision:2,observed:'stopping'},
+    {...initial('deleted-2'),desired:'disabled',revision:2,observed:'stopping'},
+  ]);
+  const readyTask=startWorkWithPendingDeletions({
+    intents:[
+      {agent_id:'deleted-1',operation_id:'op-a',revision:2},
+      {agent_id:'deleted-2',operation_id:'op-b',revision:2},
+    ],
+    transitions,
+    waitForAgent:id=>f.lifecycle.waitFor(id),
+    current:()=>true,
+    applyDeletion:async intent=>{order.push(`delete:${intent.agent_id}`);},
+    enableWork:()=>{order.push('work:enable');},
+    onError:error=>{order.push(`error:${String(error)}`);},
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  await new Promise(resolve=>setImmediate(resolve));
+  expect(order.slice(0,2).sort()).toEqual(['delete:deleted-1','delete:deleted-2']);
+  expect(order[2]).toBe('work:enable');
+  stopGateA.resolve();
+  expect(await readyTask).toBe(true);
+
+  const errOrder:string[]=[];
+  const readyAfterWaitError=await startWorkWithPendingDeletions({
+    intents:[{agent_id:'broken',operation_id:'op-c',revision:2}],
+    transitions:Promise.resolve(),
+    waitForAgent:async()=>{throw new Error('lifecycle failed');},
+    current:()=>true,
+    applyDeletion:async()=>{errOrder.push('unexpected-delete');},
+    enableWork:()=>{errOrder.push('work:enable');},
+    onError:error=>{errOrder.push(`error:${(error as Error).message}`);},
+  });
+  expect(readyAfterWaitError).toBe(true);
+  expect(errOrder).toEqual(['error:lifecycle failed','work:enable']);
+});

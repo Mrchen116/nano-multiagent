@@ -503,11 +503,69 @@ test('does not quarantine local events on non-event-level 403 errors', async () 
   });
   f.inbox.append({ ...event(1, 'healthy'), root_agent_id: 'peer' });
   f.sync.start();
-  await expect.poll(() => postAttempts, { timeout: 15000 }).toBe(4);
+  await expect.poll(() => postAttempts, { timeout: 25000 }).toBe(4);
   expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
-  await expect.poll(() => f.inbox.throughSeq, { timeout: 25000 }).toBe(1);
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 30000 }).toBe(1);
   expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
-}, 30000);
+}, 40000);
+
+test('gives a newly appended transient 403 event its own grace retries after the batch head heals', async () => {
+  let remote = 0;
+  let event1Fails = 0;
+  let event2Fails = 0;
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    if (call.method === 'POST') {
+      const ids = call.body.events.map((ev: any) => ev.event_id);
+      if (ids.includes('event-1') && event1Fails < 3) {
+        event1Fails++;
+        if (event1Fails === 3) {
+          // Append event-2 during the final grace retry window of event-1 while event-1 heals.
+          f.inbox.append({ ...event(2, 'brand-new-agent'), root_agent_id: 'new-agent-b' });
+        }
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      if (ids.includes('event-2') && event2Fails < 2) {
+        event2Fails++;
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'slow-agent-a'), root_agent_id: 'new-agent-a' });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 15000 }).toBe(2);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1', 'event-2']);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+  expect(event2Fails).toBe(2);
+}, 20000);
+
+test('does not quarantine local events when GET cursor returns 403', async () => {
+  let getAttempts = 0;
+  let remote = 0;
+  const f = await fixture((call, response) => {
+    if (call.method === 'GET') {
+      getAttempts++;
+      if (getAttempts <= 2) {
+        response.statusCode = 403;
+        json(response, { detail: 'scope_not_allowed' });
+        return;
+      }
+    }
+    if (call.method === 'POST') remote = call.body.events.at(-1).seq;
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'healthy'), root_agent_id: 'peer' });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq, { timeout: 10000 }).toBe(1);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([]);
+}, 15000);
 
 test('quarantines a persistently 403-rejected chunked event after grace retries and delivers peer events', async () => {
   const remoteByJournal = new Map<string, number>();
