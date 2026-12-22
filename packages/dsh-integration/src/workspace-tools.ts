@@ -304,7 +304,11 @@ class WorkspaceOwner {
       const loadErrors: string[] = [];
       // Loader deliberately logs import failures instead of throwing them; retain the original local diagnostic too.
       // ESM stack frames use file URLs, including percent-encoded directory names.
-      const localPrefixes = [this.workspace, this.dir].flatMap(root => [root + sep, pathToFileURL(root + sep).href]);
+      const localPrefixes = [this.workspace, this.dir].flatMap(root => [
+        root.endsWith(sep) ? root : root + sep,
+        // Resolve from a child so drive roots have exactly one trailing slash.
+        new URL('.', pathToFileURL(join(root, 'package.json'))).href,
+      ]);
       const stop = this.host.logger.exporter({ levels: { default: 2 }, export: message => {
         if (message.type !== 'error' || loadErrors.length >= 8) return;
         for (const arg of message.args) {

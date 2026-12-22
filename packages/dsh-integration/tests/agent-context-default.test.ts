@@ -76,6 +76,7 @@ it('defaults new and existing Agents to context management and persists explicit
 }, process.platform === 'win32' ? 50_000 : 30_000);
 
 
+// A single cold runtime start took over 15s under Windows shard load.
 it('gives a private Personal Agent the same default context tools without business permissions', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-pa-context-default-'));
   let client: RuntimeClient | undefined;
@@ -90,7 +91,7 @@ it('gives a private Personal Agent the same default context tools without busine
     expect(view.tools).toEqual(expect.arrayContaining(contextTools));
     expect(view.tools).not.toContain('bash'); expect(view.tools).not.toContain('pwsh'); expect(view.tools).not.toContain('plugin_manager');
   } finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
-}, 15_000);
+}, process.platform === 'win32' ? 30_000 : 15_000);
 
 it.each(['cc','codex','dsh'] as const)('allows bounded internal context operations with %s Auto off while retaining child business denial', async (rules) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-context-approval-'));
