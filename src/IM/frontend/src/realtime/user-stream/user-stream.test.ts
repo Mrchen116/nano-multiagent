@@ -5,6 +5,7 @@ import {
   FOREGROUND_LIVENESS_TIMEOUT_MS,
   HEALTHY_CONNECTION_UPTIME_MS,
   LEGACY_READY_PROBE_MS,
+  REPLACED_VISIBLE_BACKOFF_MS,
   UserStreamRecoveryError,
   UserStreamCooldownError,
   type UserStreamRuntimeDependencies
@@ -875,6 +876,73 @@ describe("user stream runtime", () => {
     expect(FakeSocket.instances.length).toBe(countBeforeRetry + 1);
     FakeSocket.instances.at(-1)!.admit();
     expect(statuses.at(-1)).toBeNull();
+
+    dispose();
+  });
+
+  it("pauses silently without reconnecting when hidden on Close(4009) and resumes cleanly on foreground", async () => {
+    let hidden = true;
+    const onConnectionStatus = vi.fn();
+    const { runtime, updateSession } = setup({ isDocumentHidden: () => hidden });
+    const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
+    await settle();
+
+    const first = FakeSocket.instances[0]!;
+    first.admit();
+    first.onclose?.({ code: 4009 });
+
+    expect(onConnectionStatus).toHaveBeenLastCalledWith({ kind: "replaced", retryAt: null });
+    // Even after 5 minutes in background + token refresh, hidden tab never reconnects or ping-pongs.
+    await vi.advanceTimersByTimeAsync(300_000);
+    updateSession({ userId: "user-a", accessToken: "token-refreshed" });
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Bringing the tab back to foreground reclaims a live slot immediately.
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.admit();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
+
+    dispose();
+  });
+
+  it("applies calm backoff on Close(4009) while visible, allows manual retry, and stays dormant if hidden before timer fires", async () => {
+    let hidden = false;
+    const onConnectionStatus = vi.fn();
+    const { runtime } = setup({ isDocumentHidden: () => hidden });
+    const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
+    await settle();
+
+    const first = FakeSocket.instances[0]!;
+    first.admit();
+    const evictedAt = Date.now();
+    first.onclose?.({ code: 4009 });
+    expect(onConnectionStatus).toHaveBeenLastCalledWith({
+      kind: "replaced",
+      retryAt: evictedAt + REPLACED_VISIBLE_BACKOFF_MS,
+    });
+
+    // Does not reconnect in a tight loop before the calm backoff elapses.
+    await vi.advanceTimersByTimeAsync(REPLACED_VISIBLE_BACKOFF_MS - 1);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // If user switches away before calm timer fires, tab transitions to dormant instead of reconnecting in background.
+    hidden = true;
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(onConnectionStatus).toHaveBeenLastCalledWith({ kind: "replaced", retryAt: null });
+
+    // Manual retryNow() from replaced state reconnects immediately.
+    hidden = false;
+    runtime.retryNow();
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.admit();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
 
     dispose();
   });

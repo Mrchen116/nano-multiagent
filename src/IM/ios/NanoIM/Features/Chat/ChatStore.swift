@@ -290,6 +290,7 @@ final class ChatStore {
     }
     private var sendEpoch = UUID()
     private var ownerRevision: Int?
+    private let isForeground: @MainActor () -> Bool
     private var stream: UserStream
     private var discarded: Set<String> = []
     private(set) var revokedChats: Set<String> = []
@@ -473,10 +474,12 @@ final class ChatStore {
 
     init(client: IMClient, user: AuthUser, controller: ChatStorageController? = nil,
          continuityTiming: ChatContinuityTiming = ChatContinuityTiming(), stream: UserStream? = nil,
-         reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+         reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+         isForeground: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState != .background }) {
         self.client = client; self.user = user; self.stream = stream ?? UserStream(client: client)
         self.continuityTiming = continuityTiming
         self.reconnectSleep = reconnectSleep
+        self.isForeground = isForeground
         self.interactionDrafts = InteractionDraftCoordinator(client: client, userID: user.id)
         self.storageController = controller
         self.continuity.updateTransport(.starting, now: continuityTiming.now())
@@ -1545,6 +1548,17 @@ final class ChatStore {
             } catch {
                 guard token == epoch, !Task.isCancelled else { return }
                 if error is CancellationError || (error as? ChatRepositoryError) == .staleWrite { continue }
+                if let api = error as? APIError, api.code == "stream_replaced" {
+                    connection = .unavailable(status: api.status)
+                    if !isForeground() {
+                        // Pause cleanly while backgrounded; NanoIMApp restarts run() when scenePhase becomes .active.
+                        return
+                    }
+                    let delay = max(api.retryAfter, 30)
+                    attempt = max(attempt, 1)
+                    try? await reconnectSleep(delay)
+                    continue
+                }
                 let failure = ChatFailure.from(error)
                 if listPhase == .loadingFirst { listPhase = .failed }
                 switch failure {

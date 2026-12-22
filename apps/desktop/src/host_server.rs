@@ -13074,6 +13074,65 @@ function makeEnv(fetchImpl) {
                 other => panic!("expected forwarded HTTP 503 + Retry-After, got {other:?}"),
             }
             busy_task.abort();
+
+            // 4. Upstream closing with 4009 ("replaced") must arrive as Close(4009, "replaced") at the proxy client.
+            let replaced_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let replaced_origin = format!("http://{}", replaced_listener.local_addr().unwrap());
+            let replaced_app = Router::new().route(
+                "/im/ws/user",
+                get(|ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(|mut socket| async move {
+                        let _ = socket
+                            .send(AxumMsg::Close(Some(AxumCloseFrame {
+                                code: 4009,
+                                reason: "replaced".into(),
+                            })))
+                            .await;
+                    })
+                }),
+            );
+            let replaced_task = tokio::spawn(async move {
+                axum::serve(replaced_listener, replaced_app).await.unwrap();
+            });
+            let tmp_replaced = tempfile::tempdir().unwrap();
+            let paths_replaced = DesktopPaths::resolve(&DesktopCliOptions {
+                isolated_root: Some(tmp_replaced.path().to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+            let replaced_host = start_host_server(
+                paths_replaced,
+                Some(&replaced_origin),
+                None,
+                Arc::new(NoopUiBridge::default()),
+            )
+            .await
+            .unwrap();
+            let mut replaced_req = format!("ws://127.0.0.1:{}/im/ws/user?ticket=x", replaced_host.state.port)
+                .into_client_request()
+                .unwrap();
+            replaced_req.headers_mut().insert(
+                "Cookie",
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!(
+                    "{}={}",
+                    CAP_COOKIE_NAME, replaced_host.state.cap_token
+                ))
+                .unwrap(),
+            );
+            let (mut replaced_ws, _) = tokio_tungstenite::connect_async(replaced_req).await.unwrap();
+            let replaced_msg = tokio::time::timeout(Duration::from_secs(3), replaced_ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            match replaced_msg {
+                TungsteniteMsg::Close(Some(frame)) => {
+                    assert_eq!(u16::from(frame.code), 4009);
+                    assert_eq!(frame.reason.as_ref(), "replaced");
+                }
+                other => panic!("expected Close(4009), got {other:?}"),
+            }
+            replaced_task.abort();
     }
 
     #[tokio::test]

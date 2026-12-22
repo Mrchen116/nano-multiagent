@@ -885,19 +885,13 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
 
   app.route({
     ...chatRelayHttp.wsTicket.route,
-    handler: async (request, reply) => {
-      const user = identity.authenticateRequest(request);
+    handler: async (request) => {
+      identity.authenticateRequest(request);
       const session = identity.accessSession(bearer(request));
       identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
-      // Peek the WS source rate limit (without consuming) and per-user connection cap so
-      // browser/WebView clients surface a steady busy cooldown instead of opaque WS 1006.
+      // Peek the WS source rate limit (without consuming) so throttled browser/WebView clients
+      // enter steady cooldown via HTTP 429 instead of seeing an opaque WS 1006 close.
       identity.rateLimit(`ws:source:${source(request)}`, 30, 60, false);
-      if (ctx.gateway.userStreamCapacityBusy(user.id)) {
-        return reply
-          .code(503)
-          .header("Retry-After", "30")
-          .send({ detail: "too many active realtime connections", retry_after: 30 });
-      }
       return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
     },
   });

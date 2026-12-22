@@ -3,7 +3,7 @@ import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import {captureDynamicGroupTitles} from './conversation-name.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
-import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync, userStreamReady } from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync, userStreamReady, USER_STREAM_CLOSE_REPLACED, USER_STREAM_CLOSE_REPLACED_REASON } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, publishCollaborationScopeTransitionEffects, reconcileMessageDeliveryStatus, type ScopeTransitionEffects } from './collaboration.js';
 import { convergeAgentProfileFromNode } from './control.js';
 import { readAgentProfile } from './configuration-records.js';
@@ -67,15 +67,17 @@ type Browser = {
   sessionId: string;
   ready: boolean;
   cursor: number;
+  connectedAt: number;
   lastSeen: number;
 };
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
   readonly nodes = new Map<string, Connection>();
   readonly browsers = new Set<Browser>();
-  readonly pendingUserAdmissions = new Map<string, number>();
   static readonly USER_WS_MAX_CONNECTIONS = 5;
   static readonly USER_WS_BUSY_RETRY_AFTER_SECONDS = 30;
+  static readonly USER_WS_CLOSE_REPLACED = USER_STREAM_CLOSE_REPLACED;
+  static readonly USER_WS_CLOSE_REPLACED_REASON = USER_STREAM_CLOSE_REPLACED_REASON;
   activeUserBrowserCount(userId: string): number {
     let active = 0;
     for (const browser of this.browsers) {
@@ -87,9 +89,34 @@ export class Gateway {
     }
     return active;
   }
-  userStreamCapacityBusy(userId: string): boolean {
-    const pending = this.pendingUserAdmissions.get(userId) ?? 0;
-    return this.activeUserBrowserCount(userId) + pending >= Gateway.USER_WS_MAX_CONNECTIONS;
+  /** Evict the least-recently-active open user sockets so a newly admitted window/device never hits a 503 wall.
+   *
+   * Args:
+   *   userId: Authenticated human user ID whose live sockets are bounded.
+   *   maxRemaining: Maximum number of existing OPEN sockets allowed to remain after eviction.
+   * Returns:
+   *   Number of existing sockets evicted with Close(4009, "replaced").
+   */
+  evictOldestUserBrowsers(userId: string, maxRemaining: number): number {
+    const active: Browser[] = [];
+    for (const browser of this.browsers) {
+      if (browser.socket.readyState === 3) {
+        this.browsers.delete(browser);
+        continue;
+      }
+      if (browser.userId === userId && browser.socket.readyState === 1) {
+        active.push(browser);
+      }
+    }
+    const excess = active.length - Math.max(0, maxRemaining);
+    if (excess <= 0) return 0;
+    active.sort((a, b) => (a.lastSeen - b.lastSeen) || (a.connectedAt - b.connectedAt));
+    for (let i = 0; i < excess; i++) {
+      const victim = active[i]!;
+      this.browsers.delete(victim);
+      victim.socket.close(Gateway.USER_WS_CLOSE_REPLACED, Gateway.USER_WS_CLOSE_REPLACED_REASON);
+    }
+    return excess;
   }
   private readonly rpc = new NodeRpc<Connection>({
     current: nodeId => this.nodes.get(nodeId),
@@ -1846,13 +1873,13 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
     });
     socket.on("close", () => g.disconnect(c));
   });
-  const admittedUserRequests = new WeakMap<object, { session: Row | null; release?: () => void }>();
+  const rateLimitedUserRequests = new WeakSet<object>();
   app.get(
     chatRelayHttp.userSocket.route.url,
     {
       websocket: true,
-      // Enforce source rate limits and per-user connection caps BEFORE HTTP 101 upgrade so
-      // clients never receive a misleading `onopen` followed by an immediate `Close(1013)`.
+      // Enforce source IP rate limits BEFORE HTTP 101 upgrade so abusive/storm reconnects
+      // receive HTTP 429 + Retry-After instead of a misleading `onopen` + immediate close.
       preHandler: async (req, reply) => {
         if (!(req as { ws?: boolean }).ws) return;
         if (!isTrustedBrowserOrigin(ctx, req.headers.origin)) return;
@@ -1868,79 +1895,43 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
             .header("Retry-After", String(retryAfter))
             .send({ detail: "temporarily rate limited", retry_after: retryAfter });
         }
-        const session =
-          ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "") ?? null;
-        if (!session) {
-          admittedUserRequests.set(req.raw, { session: null });
-          return;
-        }
-        if (req.socket?.destroyed) return;
-        const userId = String(session.user_id);
-        if (g.userStreamCapacityBusy(userId)) {
-          return reply
-            .code(503)
-            .header("Retry-After", String(Gateway.USER_WS_BUSY_RETRY_AFTER_SECONDS))
-            .send({
-              detail: "too many active realtime connections",
-              retry_after: Gateway.USER_WS_BUSY_RETRY_AFTER_SECONDS,
-            });
-        }
-        g.pendingUserAdmissions.set(userId, (g.pendingUserAdmissions.get(userId) ?? 0) + 1);
-        let released = false;
-        const release = () => {
-          if (released) return;
-          released = true;
-          req.raw.off("close", release);
-          req.socket?.off("close", release);
-          const current = g.pendingUserAdmissions.get(userId) ?? 0;
-          if (current <= 1) g.pendingUserAdmissions.delete(userId);
-          else g.pendingUserAdmissions.set(userId, current - 1);
-        };
-        // On Node HTTP upgrade requests, aborted/400 handshakes close `req.socket` without
-        // emitting `close` on `req.raw`; listen to both so pending slots can never leak.
-        req.raw.once("close", release);
-        req.socket?.once("close", release);
-        admittedUserRequests.set(req.raw, { session, release });
+        rateLimitedUserRequests.add(req.raw);
       },
     },
     (socket, req) => {
-      const admitted = admittedUserRequests.get(req.raw);
-      admittedUserRequests.delete(req.raw);
-      admitted?.release?.();
+      const checkedInPreHandler = rateLimitedUserRequests.has(req.raw);
+      rateLimitedUserRequests.delete(req.raw);
       const origin = req.headers.origin;
       if (!isTrustedBrowserOrigin(ctx, origin)) {
         socket.close(1008);
         return;
       }
-      let session: Row | null | undefined;
-      if (admitted !== undefined) {
-        session = admitted.session;
-      } else {
+      if (!checkedInPreHandler) {
         try {
           ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
         } catch {
           socket.close(1013);
           return;
         }
-        session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
       }
+      const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
       if (!session) {
         socket.close(1008);
         return;
       }
-      if (g.activeUserBrowserCount(String(session.user_id)) >= Gateway.USER_WS_MAX_CONNECTIONS) {
-        socket.close(1013);
-        return;
-      }
-      let windowAt = Date.now(),
+      const userId = String(session.user_id);
+      g.evictOldestUserBrowsers(userId, Gateway.USER_WS_MAX_CONNECTIONS - 1);
+      const connectedAt = Date.now();
+      let windowAt = connectedAt,
         framesInWindow = 0;
       const b: Browser = {
         socket,
-        userId: session.user_id,
+        userId,
         sessionId: session.session_id,
         ready: false,
         cursor: 0,
-        lastSeen: Date.now(),
+        connectedAt,
+        lastSeen: connectedAt,
       };
       g.browsers.add(b);
       g.write(socket, userStreamReady);

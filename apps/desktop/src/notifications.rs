@@ -1442,6 +1442,7 @@ const STREAM_RETRY_MAX_SECS: u64 = 30;
 const TICKET_COOLDOWN_POLL: Duration = Duration::from_secs(10);
 const DEFAULT_429_COOLDOWN: Duration = Duration::from_secs(10);
 const WS_1013_COOLDOWN: Duration = Duration::from_secs(30);
+const WS_4009_REPLACED_COOLDOWN: Duration = Duration::from_secs(60);
 const HEALTHY_STREAM_UPTIME: Duration = Duration::from_secs(5);
 
 fn backoff_base_delay(consecutive_failures: u32) -> Duration {
@@ -1677,6 +1678,7 @@ async fn run_single_session_stream(
     let connected_at = tokio::time::Instant::now();
     let mut saw_healthy_frame = false;
     let mut ws_cooldown = false;
+    let mut ws_replaced = false;
     let mut policy_close = false;
     let mut membership_changed = false;
     if can_review_join_requests {
@@ -1721,6 +1723,8 @@ async fn run_single_session_stream(
                     if let Some(code) = frame.as_ref().map(|f| u16::from(f.code)) {
                         if code == 1013 {
                             ws_cooldown = true;
+                        } else if code == 4009 {
+                            ws_replaced = true;
                         } else if code == 1008 {
                             policy_close = true;
                         }
@@ -1956,10 +1960,15 @@ async fn run_single_session_stream(
             }
         }
     }
-    if ws_cooldown {
+    if ws_cooldown || ws_replaced {
+        let cooldown = if ws_replaced {
+            WS_4009_REPLACED_COOLDOWN
+        } else {
+            WS_1013_COOLDOWN
+        };
         retry.token = Some(access_token);
         retry.verified_user = Some(user);
-        retry.ticket_after = Some(tokio::time::Instant::now() + WS_1013_COOLDOWN);
+        retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
         retry.reset_failures();
         return;
     }
@@ -2871,6 +2880,16 @@ mod tests {
                                 code: 1013,
                                 reason: "busy".into(),
                             }))).await;
+                        } else if code == 4009 {
+                            let _ = socket
+                                .send(AxumMsg::Text(
+                                    "{\"op\":\"event\",\"event_type\":\"stream.ready\",\"data\":{}}".into(),
+                                ))
+                                .await;
+                            let _ = socket.send(AxumMsg::Close(Some(AxumCloseFrame {
+                                code: 4009,
+                                reason: "replaced".into(),
+                            }))).await;
                         } else {
                             let _ = socket.send(AxumMsg::Text("{\"op\":\"pong\"}".into())).await;
                             let _ = socket.send(AxumMsg::Close(Some(AxumCloseFrame {
@@ -2919,6 +2938,18 @@ mod tests {
         run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
         assert_eq!(retry.consecutive_failures, 0);
         assert_eq!(retry.token.as_deref(), Some("tok-live"));
+
+        // 3. Server closes WS with 4009 ("replaced") -> enters calm ~60s cooldown, preserves token & verified_user, skips /ws-ticket.
+        retry.ticket_after = None;
+        close_mode.store(4009, Ordering::SeqCst);
+        let tickets_before_4009 = ticket_calls.load(Ordering::SeqCst);
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert_eq!(retry.consecutive_failures, 0);
+        assert_eq!(retry.token.as_deref(), Some("tok-live"));
+        assert!(retry.verified_user.is_some());
+        assert!(retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now() + Duration::from_secs(50)));
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert_eq!(ticket_calls.load(Ordering::SeqCst), tickets_before_4009 + 1);
 
         server.abort();
     }

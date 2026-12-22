@@ -174,6 +174,11 @@ extension ChatLocalFirstTests {
         XCTAssertEqual(err1013?.status, 503)
         XCTAssertEqual(err1013?.retryAfter, 30)
 
+        let err4009 = classifyUserStreamFailure(URLError(.networkConnectionLost), response: nil, closeCodeRawValue: 4009) as? APIError
+        XCTAssertEqual(err4009?.status, 409)
+        XCTAssertEqual(err4009?.retryAfter, 30)
+        XCTAssertEqual(err4009?.code, "stream_replaced")
+
         let passthrough = classifyUserStreamFailure(URLError(.timedOut), response: nil, closeCodeRawValue: 1000)
         XCTAssertEqual((passthrough as? URLError)?.code, .timedOut)
     }

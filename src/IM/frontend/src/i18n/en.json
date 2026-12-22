@@ -2561,6 +2561,7 @@
     "agentReadOnly": "Agent settings are temporarily read-only.",
     "reconnecting": "Reconnecting to live updates.",
     "cooldown": "Live updates are busy. We’ll retry shortly.",
+    "replaced": "Live updates paused while another window or device is active.",
     "retrying": "Reconnecting…",
     "offlineCached": "Offline. You can view cached content.",
     "retryNow": "Retry now",

@@ -11,6 +11,7 @@ import {
   type UserStreamSocket,
   type UserStreamSubscriber
 } from "./user-stream-runtime";
+import { createBrowserTabCoordinationProvider } from "./tab-coordinator";
 
 export type { UserStreamEvent, UserStreamSubscriber };
 export type { UserStreamConnectionStatus, UserStreamSync } from "./user-stream-runtime";
@@ -68,7 +69,8 @@ const runtime = createUserStreamRuntime({
     // Company suspension revokes this session even when the personal account remains usable.
     useAuthStore.getState().clear();
   },
-  resolveUrl: resolveUserStreamUrl
+  resolveUrl: resolveUserStreamUrl,
+  tabCoordination: createBrowserTabCoordinationProvider((userId) => desktopScopedKey(`im:user_stream:${userId}`)),
 });
 
 export function subscribeUserStream(subscriber: UserStreamSubscriber): () => void {

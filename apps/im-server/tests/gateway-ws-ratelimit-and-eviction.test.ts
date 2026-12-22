@@ -11,10 +11,14 @@ afterEach(() => {
 });
 
 function connectRawUserWs(url: string, headers: Record<string, string>) {
-  return new Promise<{ ws: WebSocket; closed: Promise<number>; firstFrame: Promise<Record<string, unknown>> }>((resolve, reject) => {
+  return new Promise<{
+    ws: WebSocket;
+    closed: Promise<{ code: number; reason: string }>;
+    firstFrame: Promise<Record<string, unknown>>;
+  }>((resolve, reject) => {
     const ws = new WebSocket(url, { headers });
-    const closed = new Promise<number>(res => {
-      ws.once('close', code => res(code));
+    const closed = new Promise<{ code: number; reason: string }>(res => {
+      ws.once('close', (code, reason) => res({ code, reason: reason.toString('utf8') }));
     });
     const firstFrame = new Promise<Record<string, unknown>>((res, rej) => {
       ws.once('message', raw => {
@@ -88,14 +92,14 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
         'cf-connecting-ip': '203.0.113.10',
       });
       // Reaches ticket validation (1008) rather than rate limit (429).
-      expect(await closed).toBe(1008);
+      expect((await closed).code).toBe(1008);
     }
     for (let i = 0; i < 20; i++) {
       const { closed } = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=invalid-b-${i}`, {
         origin,
         'cf-connecting-ip': '203.0.113.20',
       });
-      expect(await closed).toBe(1008);
+      expect((await closed).code).toBe(1008);
     }
 
     // A single client IP exceeding 30/min is rejected BEFORE HTTP 101 upgrade with HTTP 429 + Retry-After.
@@ -104,7 +108,7 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
         origin,
         'cf-connecting-ip': '203.0.113.10',
       });
-      expect(await closed).toBe(1008);
+      expect((await closed).code).toBe(1008);
     }
     const throttled = await connectExpectHttpRejection(`${wsBase}/im/ws/user?ticket=invalid-over`, {
       origin,
@@ -113,75 +117,98 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
     expect(throttled.statusCode).toBe(429);
     expect(Number(throttled.retryAfter)).toBeGreaterThan(0);
     expect(throttled.body.detail).toBe('temporarily rate limited');
-    expect(alice.user.id).toBeTruthy();
+
+    // /im/v1/auth/ws-ticket also peeks ws:source and returns 429 when throttled for the same source IP.
+    const throttledTicket = await fixture.app.inject({
+      method: 'POST',
+      url: '/im/v1/auth/ws-ticket',
+      headers: {
+        authorization: `Bearer ${alice.access_token}`,
+        'cf-connecting-ip': '203.0.113.10',
+      },
+      payload: {},
+    });
+    expect(throttledTicket.statusCode).toBe(429);
   });
 
-  it('emits stream.ready on admission, rejects over-cap connections before HTTP 101 with 503 + Retry-After, and enforces concurrent cap', async () => {
+  it('admits a 6th+ active connection with stream.ready and evicts the least-recently-active connection with Close(4009, "replaced")', async () => {
     const fixture = await createServerFixture('http://127.0.0.1');
     const alice = await fixture.register('alice', 'Alice');
+    const bob = await fixture.register('bob', 'Bob');
     const addr = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
     const origin = 'http://127.0.0.1';
     const wsBase = addr.replace(/^http/, 'ws');
 
-    const mintTicket = async () => {
-      const res = await fixture.request(alice.access_token, 'POST', '/im/v1/auth/ws-ticket', {});
+    const mintTicket = async (token: string) => {
+      const res = await fixture.request(token, 'POST', '/im/v1/auth/ws-ticket', {});
       expect(res.statusCode).toBe(200);
       return (res.json() as { ticket: string }).ticket;
     };
 
-    const sockets: WebSocket[] = [];
+    const aliceConns: Array<Awaited<ReturnType<typeof connectRawUserWs>>> = [];
+    const bobConns: Array<Awaited<ReturnType<typeof connectRawUserWs>>> = [];
     try {
-      // First 4 sockets are admitted and each receives an immediate `stream.ready` frame.
-      for (let i = 0; i < 4; i++) {
-        const ticket = await mintTicket();
-        const { ws, firstFrame } = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(ticket)}`, { origin });
-        sockets.push(ws);
-        expect(await firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+      // Bob opens 1 connection that must never be evicted by Alice.
+      const bobConn = await connectRawUserWs(
+        `${wsBase}/im/ws/user?ticket=${encodeURIComponent(await mintTicket(bob.access_token))}`,
+        { origin },
+      );
+      bobConns.push(bobConn);
+      expect(await bobConn.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+
+      // Alice opens 5 connections.
+      for (let i = 0; i < 5; i++) {
+        const ticket = await mintTicket(alice.access_token);
+        const conn = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(ticket)}`, { origin });
+        aliceConns.push(conn);
+        expect(await conn.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
       }
-      expect(fixture.app.im.gateway.browsers.size).toBe(4);
+      expect(fixture.app.im.gateway.activeUserBrowserCount(alice.user.id)).toBe(5);
+      expect(fixture.app.im.gateway.activeUserBrowserCount(bob.user.id)).toBe(1);
 
-      // Two concurrent upgrades racing for the 5th slot + one pre-minted ticket for the 6th slot check.
-      const [t5, t6, tOver] = await Promise.all([mintTicket(), mintTicket(), mintTicket()]);
-      const outcomes = await Promise.allSettled([
-        connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(t5)}`, { origin }),
-        connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(t6)}`, { origin }),
+      // Simulate distinct lastSeen activity timestamps so index 1 is strictly the LRU victim,
+      // index 2 is second-oldest, and index 0 was recently active (pinged).
+      const aliceEntries = [...fixture.app.im.gateway.browsers].filter(b => b.userId === alice.user.id);
+      expect(aliceEntries).toHaveLength(5);
+      const base = Date.now();
+      aliceEntries[0]!.lastSeen = base - 1_000; // active recently
+      aliceEntries[1]!.lastSeen = base - 50_000; // LRU victim #1
+      aliceEntries[2]!.lastSeen = base - 40_000; // LRU victim #2
+      aliceEntries[3]!.lastSeen = base - 30_000; // LRU victim #3
+      aliceEntries[4]!.lastSeen = base - 20_000;
+
+      // 6th connection for Alice is admitted cleanly (no 503!) and evicts index 1 with Close(4009, "replaced").
+      const ticket6 = await mintTicket(alice.access_token);
+      const conn6 = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(ticket6)}`, { origin });
+      aliceConns.push(conn6);
+      expect(await conn6.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+      expect(await aliceConns[1]!.closed).toEqual({ code: 4009, reason: 'replaced' });
+      expect(fixture.app.im.gateway.activeUserBrowserCount(alice.user.id)).toBe(5);
+      expect(aliceConns[0]!.ws.readyState).toBe(WebSocket.OPEN);
+      expect(bobConn.ws.readyState).toBe(WebSocket.OPEN);
+
+      // Concurrent burst of 2 more connections (7th & 8th): both admitted cleanly, evicting #2 and #3 with 4009.
+      const [ticket7, ticket8] = await Promise.all([
+        mintTicket(alice.access_token),
+        mintTicket(alice.access_token),
       ]);
-      const fulfilled = outcomes.filter((o): o is PromiseFulfilledResult<Awaited<ReturnType<typeof connectRawUserWs>>> => o.status === 'fulfilled');
-      const rejected = outcomes.filter((o): o is PromiseRejectedResult => o.status === 'rejected');
-      expect(fulfilled).toHaveLength(1);
-      expect(rejected).toHaveLength(1);
-      sockets.push(fulfilled[0]!.value.ws);
-      expect(await fulfilled[0]!.value.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
-      expect((rejected[0]!.reason as { statusCode?: number }).statusCode).toBe(503);
-      expect((rejected[0]!.reason as { retryAfter?: string }).retryAfter).toBe('30');
-      expect(fixture.app.im.gateway.browsers.size).toBe(5);
-
-      // Minting another ticket while at capacity returns HTTP 503 + Retry-After: 30 so browsers enter cooldown directly.
-      const ticketOverCap = await fixture.request(alice.access_token, 'POST', '/im/v1/auth/ws-ticket', {});
-      expect(ticketOverCap.statusCode).toBe(503);
-      expect(ticketOverCap.headers['retry-after']).toBe('30');
-      expect(ticketOverCap.json()).toMatchObject({ detail: 'too many active realtime connections', retry_after: 30 });
-
-      // Even with a pre-minted ticket, GET /im/ws/user rejects before HTTP 101 with 503 + Retry-After: 30.
-      const busy = await connectExpectHttpRejection(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(tOver)}`, { origin });
-      expect(busy.statusCode).toBe(503);
-      expect(busy.retryAfter).toBe('30');
-      expect(busy.body).toMatchObject({ detail: 'too many active realtime connections', retry_after: 30 });
-
-      // Closing one active socket immediately frees the slot for a replacement connection.
-      sockets.pop()!.close();
-      await expect.poll(() => fixture.app.im.gateway.browsers.size).toBe(4);
-      const tReplacement = await mintTicket();
-      const replacement = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(tReplacement)}`, { origin });
-      sockets.push(replacement.ws);
-      expect(await replacement.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
-      expect(fixture.app.im.gateway.browsers.size).toBe(5);
+      const [conn7, conn8] = await Promise.all([
+        connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(ticket7)}`, { origin }),
+        connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(ticket8)}`, { origin }),
+      ]);
+      aliceConns.push(conn7, conn8);
+      expect(await conn7.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+      expect(await conn8.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+      expect(await aliceConns[2]!.closed).toEqual({ code: 4009, reason: 'replaced' });
+      expect(await aliceConns[3]!.closed).toEqual({ code: 4009, reason: 'replaced' });
+      expect(fixture.app.im.gateway.activeUserBrowserCount(alice.user.id)).toBe(5);
+      expect(fixture.app.im.gateway.activeUserBrowserCount(bob.user.id)).toBe(1);
     } finally {
-      for (const ws of sockets) ws.terminate();
+      for (const c of [...aliceConns, ...bobConns]) c.ws.terminate();
     }
   });
 
-  it('releases pendingUserAdmissions when WS upgrades abort with HTTP 400 after preHandler', async () => {
+  it('does not leak user capacity when WS upgrades abort with HTTP 400 after preHandler', async () => {
     const fixture = await createServerFixture('http://127.0.0.1');
     const alice = await fixture.register('alice', 'Alice');
     const addr = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
@@ -195,8 +222,6 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       return (res.json() as { ticket: string }).ticket;
     };
 
-    // Send 5 upgrades with valid tickets but invalid Sec-WebSocket-Key so wss.handleUpgrade rejects with HTTP 400.
-    // (5 aborted + 5 live = 10 tickets within the single-session 10/60s ws-ticket quota; any leak blocks the 5th live socket.)
     for (let i = 0; i < 5; i++) {
       const ticket = await mintTicket();
       const statusLine = await new Promise<string>((resolve, reject) => {
@@ -220,9 +245,8 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       expect(statusLine).toContain('400');
     }
 
-    await expect.poll(() => fixture.app.im.gateway.pendingUserAdmissions.size).toBe(0);
+    expect(fixture.app.im.gateway.activeUserBrowserCount(alice.user.id)).toBe(0);
 
-    // User's full 5-connection quota must remain intact.
     const sockets: WebSocket[] = [];
     try {
       for (let i = 0; i < 5; i++) {
@@ -231,7 +255,7 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
         sockets.push(ws);
         expect(await firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
       }
-      expect(fixture.app.im.gateway.browsers.size).toBe(5);
+      expect(fixture.app.im.gateway.activeUserBrowserCount(alice.user.id)).toBe(5);
     } finally {
       for (const ws of sockets) ws.terminate();
     }
@@ -264,6 +288,6 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
     // Aging lastSeen past 90s causes the 5s guard loop to delete and terminate the zombie entry.
     entry.lastSeen = Date.now() - 95_000;
     await expect.poll(() => fixture.app.im.gateway.browsers.size, { timeout: 8_000 }).toBe(0);
-    expect(await closed).toBe(1006);
+    expect((await closed).code).toBe(1006);
   }, 15_000);
 });

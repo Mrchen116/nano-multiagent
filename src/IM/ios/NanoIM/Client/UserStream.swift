@@ -25,7 +25,7 @@ extension UserStreamSocket {
     func classifyFailure(_ error: Error) -> Error { error }
 }
 
-/// Maps pre-upgrade HTTP 429/503 and WebSocket Close(1013) into cooldown-aware `APIError`.
+/// Maps pre-upgrade HTTP 429/503, WebSocket Close(1013), and Close(4009) (`replaced`) into cooldown-aware `APIError`.
 func classifyUserStreamFailure(
     _ error: Error,
     response: URLResponse?,
@@ -39,6 +39,14 @@ func classifyUserStreamFailure(
             status: http.statusCode,
             detail: "Real-time stream temporarily busy",
             retryAfter: retryAfter
+        )
+    }
+    if closeCodeRawValue == 4009 {
+        return APIError(
+            status: 409,
+            detail: "Real-time stream replaced by another active connection",
+            retryAfter: 30,
+            code: "stream_replaced"
         )
     }
     if closeCodeRawValue == 1013 {

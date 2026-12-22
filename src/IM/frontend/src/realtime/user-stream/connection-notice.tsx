@@ -18,7 +18,7 @@ export function UserStreamConnectionNotice() {
 
   if (!offline && !streamStatus) return null;
   const kind = offline ? "offlineCached" : streamStatus!.kind;
-  const retry = offline ? retryOfflineSessionNow : kind === "reconnecting" ? retryUserStreamNow : null;
+  const retry = offline ? retryOfflineSessionNow : (kind === "reconnecting" || kind === "replaced") ? retryUserStreamNow : null;
   return (
     <div className="im-stream-notice" role="status" data-testid="connection-notice">
       <span>{t(`realtime.${kind}`)}{agentId && agentId !== "new" && streamStatus ? " " + t("realtime.agentReadOnly") : ""}</span>

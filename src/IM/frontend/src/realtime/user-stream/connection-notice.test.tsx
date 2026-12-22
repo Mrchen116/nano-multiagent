@@ -78,5 +78,14 @@ describe("UserStreamConnectionNotice", () => {
     expect(screen.getByRole("status")).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
+
+    // Replaced (4009) status shows calm paused notice with a working Retry now button.
+    const retrySpy = vi.spyOn(userStream, "retryUserStreamNow").mockImplementation(() => {});
+    act(() => {
+      pushStatus?.({ kind: "replaced", retryAt: null });
+    });
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /retry now|立即重试/i }));
+    expect(retrySpy).toHaveBeenCalledTimes(1);
   });
 });

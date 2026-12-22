@@ -2539,6 +2539,7 @@
     "agentReadOnly": "助手设置暂时只读。",
     "reconnecting": "正在恢复实时更新。",
     "cooldown": "实时更新繁忙，稍后自动重试。",
+    "replaced": "已在其他设备或窗口连接，当前页面实时更新已暂停。",
     "retrying": "正在恢复连接…",
     "offlineCached": "当前离线，可查看已缓存的内容。",
     "retryNow": "立即重试",
