@@ -269,13 +269,14 @@ internal static class Launcher {
                     var root = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
                         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
                     var configs = Path.Combine(root, "connections");
+                    var connections = new List<Connection>();
                     if (Directory.Exists(configs)) foreach (var dir in Directory.GetDirectories(configs)) {
                         if (!File.Exists(Path.Combine(dir, ".windows-active.json"))) continue;
                         var item = new Connection { Config = Path.Combine(dir, "config.yaml"), Name = Path.GetFileName(dir) };
-                        try { item.Name = Run(Path.Combine(item.Root, "runtime/node.exe"), Path.Combine(item.Root, "connection-name.cjs"), item.Config); }
-                        catch (Exception) { /* Keep the repairable connection visible. */ }
+                        connections.Add(item);
                         list.Items.Add(item);
                     }
+                    bool refreshingNames = false;
                     Func<string, Task> action = async verb => {
                         var selected = (Connection)list.SelectedItem;
                         if (selected == null) return;
@@ -303,8 +304,39 @@ internal static class Launcher {
                         panel.Controls.Add(button);
                         buttons.Add(button);
                     }
-                    list.SelectedIndexChanged += async delegate { await action("status"); };
-                    window.Shown += delegate { if (list.Items.Count != 0) list.SelectedIndex = 0; };
+                    list.SelectedIndexChanged += async delegate {
+                        if (refreshingNames) return;
+                        await action("status");
+                    };
+                    window.Shown += delegate {
+                        if (list.Items.Count != 0) list.SelectedIndex = 0;
+                        // Populate friendly connection names asynchronously so Application.Run displays the window immediately.
+                        for (int idx = 0; idx < connections.Count; idx++) {
+                            int itemIndex = idx;
+                            var item = connections[idx];
+                            Task.Run(delegate {
+                                string resolved;
+                                try {
+                                    resolved = Run(Path.Combine(item.Root, "runtime/node.exe"), Path.Combine(item.Root, "connection-name.cjs"), item.Config);
+                                } catch (Exception) {
+                                    // Keep the repairable connection visible under its fallback folder name.
+                                    return;
+                                }
+                                if (String.IsNullOrEmpty(resolved) || String.Equals(resolved, item.Name, StringComparison.Ordinal)) return;
+                                if (window.IsDisposed || !window.IsHandleCreated) return;
+                                try {
+                                    window.BeginInvoke(new Action(delegate {
+                                        if (window.IsDisposed || itemIndex >= list.Items.Count) return;
+                                        item.Name = resolved;
+                                        refreshingNames = true;
+                                        try { list.Items[itemIndex] = item; }
+                                        finally { refreshingNames = false; }
+                                    }));
+                                } catch (ObjectDisposedException) { }
+                                catch (InvalidOperationException) { }
+                            });
+                        }
+                    };
                     RegisteredWaitHandle waitHandle = ThreadPool.RegisterWaitForSingleObject(activateEvent, delegate(object state, bool timedOut) {
                         if (timedOut || window.IsDisposed || !window.IsHandleCreated) return;
                         try { window.BeginInvoke(new Action(delegate { BringToFront(window); })); }
