@@ -111,11 +111,13 @@ it("keeps the remaining legacy service credential in the same live session after
 }, 20_000);
 
 it("sends adaptive thinking and selectable proxy effort through the actual native Anthropic HTTP adapter", async () => {
+  const started = Date.now();
+  const trace = (msg:string)=>console.info('provider',msg,Date.now()-started);
   const bodies: Record<string, any>[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
-    bodies.push(JSON.parse(body));
+    trace("HTTP request"); bodies.push(JSON.parse(body));
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (const event of [
       {
@@ -148,7 +150,7 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
       { type: "message_stop" },
     ])
       res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    res.end();
+    res.end(); trace("HTTP end");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const home = await mkdtemp(join(tmpdir(), "nano-provider-"));
@@ -200,7 +202,7 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
         logs += value;
       },
     });
-    registerEmptyTaskContext(client);
+    trace("start"); registerEmptyTaskContext(client);
     const agents = [
       config.runtime({
         agent_id: "adaptive",
@@ -223,7 +225,7 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
       agents,
       bindings: [],
     });
-    for (const agent of agents) {
+    trace("initialized"); for (const agent of agents) {
       const sessionId = agent.agentId;
       await client.rpc.request("session.ensure", {
         sessionId,
@@ -232,7 +234,7 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
         ownerId: "owner",
         cwd: agent.workspace,
       });
-      await client.rpc.request("session.submit", {
+      trace("ensured "+sessionId); await client.rpc.request("session.submit", {
         sessionId,
         inputId: sessionId,
         mode: "followup",
@@ -254,7 +256,7 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
               })) as { terminal?: { kind: string } }
             ).terminal?.kind,
         )
-        .toBe("completed");
+        .toBe("completed"); trace("completed "+sessionId);
     }
     expect(bodies).toHaveLength(4);
     expect(bodies[0]!.thinking).toMatchObject({ type: "adaptive" });
@@ -262,7 +264,7 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
     expect(bodies[2]!.output_config).toMatchObject({ effort: "max" });
     expect(bodies[2]!.thinking.type).toBe("adaptive");
     expect(bodies[3]!.thinking?.type).not.toBe("adaptive");
-    await client.shutdown();
+    trace("shutdown"); await client.shutdown(); trace("exit");
     client = undefined;
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });

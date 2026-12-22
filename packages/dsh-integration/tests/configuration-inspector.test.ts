@@ -56,24 +56,25 @@ it('coalesces 30 native checks, lets one waiter cancel, and reclaims every tempo
 },15000);
 
 it('kills an event-loop-blocked plugin at the deadline, then reads again without restarting the execution runtime',async()=>{
+  const now=Date.now(), trace=(stage:string)=>console.info('blocked plugin',stage,Date.now()-now);
   const {home,root,inspector,input}=await fixture(5000);
   await prepareProfile(join(home,'execution'));
   const runtime=new RuntimeClient({home:join(home,'execution'),cwd:home});
   cleanups.push(async()=>{runtime.process.kill('SIGKILL');await runtime.exited;});
   await runtime.rpc.request('initialize',{protocol:1,agents:[input.config],bindings:[]});
-  const pid=runtime.process.pid;
+  trace('initialized'); const pid=runtime.process.pid;
   const plugin=join(home,'hang.mjs'),marker=join(home,'entered');
   await writeFile(plugin,`import {writeFileSync} from 'node:fs'; export const name='blocking-fixture'; export function apply(){writeFileSync(${JSON.stringify(marker)},'entered');while(true){}}`);
   const started=Date.now();
   const hung=inspector.inspect({...input,profilePatch:[{insert:[{id:'blocking-fixture',name:plugin}]}]});
   const rejected=expect(hung).rejects.toMatchObject({code:'catalog_timeout'});
-  await waitForFile(marker);await rejected;
+  await waitForFile(marker);trace('entered');await rejected;trace('rejected');
   expect(Date.now()-started).toBeLessThan(6500);
   expect(await readdir(root)).toEqual([]);
   expect(inspector.metrics().preview_active).toBe(0);
   await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
-  await expect(runtime.rpc.request('configuration.catalog',{agentId:'a',cwd:home})).resolves.toMatchObject({tools:expect.any(Array)});
-  expect(runtime.process.pid).toBe(pid);expect(runtime.process.exitCode).toBeNull();
+  trace('second read');await expect(runtime.rpc.request('configuration.catalog',{agentId:'a',cwd:home})).resolves.toMatchObject({tools:expect.any(Array)});
+  trace('runtime catalog');expect(runtime.process.pid).toBe(pid);expect(runtime.process.exitCode).toBeNull();
 },15000);
 
 it('fences an in-flight generation and releases capacity after last-waiter cancellation',async()=>{

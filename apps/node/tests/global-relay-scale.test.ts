@@ -34,7 +34,9 @@ it('keeps a second Global available through Relay while an old child blocks reco
   let native:RuntimeClient|undefined, relay:WebRelayConnection|undefined, product:GlobalAgent|undefined;
   let socket:WebSocket|undefined, logs='', stage='listen';
   const errors:unknown[]=[], traffic:ProtocolFrame[]=[], rpcTrace:unknown[]=[];
-  const step=(name:string)=>{stage=name;if(process.env.NANO_SCALE_TRACE) console.info(name);};
+  const startTime=Date.now();
+  const trace=(...details:unknown[])=>{if(process.env.NANO_SCALE_TRACE) console.info(Date.now()-startTime,...details);};
+  const step=(name:string)=>{stage=name;trace(name);};
   const deadline=async<T>(task:Promise<T>):Promise<T>=>{
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{return await Promise.race([task,new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error('stage timed out')),45_000);})]);}
@@ -61,7 +63,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
       socket=connection;
       connection.on('message',data=>{
         const frame=JSON.parse(String(data)) as ProtocolFrame;
-        traffic.push(frame);
+        traffic.push(frame);trace('relay',frame.type);
         const targets=(frame.payload.targets ?? []) as string[];
         const result={conversations:targets.map(target=>({target,name:target,kind:'direct',channel:'web',participants:[],conversation_type:'direct'}))};
         connection.send(JSON.stringify({type:frame.type==='conversation.query'?'conversation.query.result':'ack',payload:{message_type:frame.type,request_id:frame.payload.request_id,
@@ -78,6 +80,11 @@ it('keeps a second Global available through Relay while an old child blocks reco
         mountLegacy();ctx.on('tools/change',mountLegacy);
         const file=process.env.DSH_HOME;
         if(process.env.NANO_TEST_COLD){
+          const log=(...args)=>process.stderr.write('[scale] '+JSON.stringify([Date.now(),...args])+'\\n');
+          for(const [obj,key] of [[ctx.agents,'create'],[ctx.agents,'resume'],[ctx.agentPresets,'mount']]){
+            const call=obj[key].bind(obj);
+            obj[key]=async(...args)=>{const id=key==='mount'?args[1]:args[0].sessionId||args[0].resumeSessionId; log(key,id,'start');try{return await call(...args)}finally{log(key,id,'done')}};
+          }
           const observe=ctx.sessionQuery.observeSession.bind(ctx.sessionQuery);
           ctx.sessionQuery.observeSession=async(id,opts)=>{
             const blocked=await readFile(file+'/hold-child','utf8').catch(()=>null);
@@ -85,11 +92,11 @@ it('keeps a second Global available through Relay while an old child blocks reco
               await appendFile(file+'/blocked.jsonl',JSON.stringify({id})+'\\n');
               while(await readFile(file+'/hold-child','utf8').catch(()=>null))await setTimeout(10);
             }
-            return observe(id,opts);
+            log('observe',id);return observe(id,opts);
           };
           const open=ctx.sessionPersistence.open.bind(ctx.sessionPersistence);
           ctx.sessionPersistence.open=async(id,...args)=>{
-            const handle=await open(id,...args);
+            log('open',id);const handle=await open(id,...args);
             if(!handle)return handle;
             const read=handle.read.bind(handle);
             handle.read=async(...range)=>{
@@ -122,7 +129,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
     await Promise.all(agents.map(agent=>mkdir(agent.workspace)));
     await prepareProfile(home,[{insert:[{id:'relay-scale',name:fixture}]}]);
     const start=async(cold=false)=>{
-      native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;}});
+      native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;if(text.includes('[scale]'))trace(text);}});
       native.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
       native.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
       await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
@@ -154,9 +161,9 @@ it('keeps a second Global available through Relay while an old child blocks reco
     product=new GlobalAgent({nodeId:'scale-node',ownerId:'owner',agents,store,inbox,runtime:{
         request: async (method, value) => {
           const input=value as {sessionId?:string};
-          rpcTrace.push([method,input.sessionId,'start']);
+          trace(method,input.sessionId,'start');rpcTrace.push([method,input.sessionId,'start']);
           const result=await native!.rpc.request(method,value);
-          rpcTrace.push([method,input.sessionId,'done',method==='session.submit'?result:undefined]);
+          trace(method,input.sessionId,'done');rpcTrace.push([method,input.sessionId,'done',method==='session.submit'?result:undefined]);
           return result;
         },
         onNotification: listener => native!.rpc.onNotification(listener),

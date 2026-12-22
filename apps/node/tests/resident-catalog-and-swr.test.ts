@@ -180,7 +180,9 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
         { requestId: 'req-hang', deadlineAt: Date.now() + 180_000 },
         async value => { replied = value; },
       );
+      console.log('before jump', residentCatalog.mock.calls.length, vi.getTimerCount());
       await vi.advanceTimersByTimeAsync(31_000);
+      console.log('after jump', residentCatalog.mock.calls.length, vi.getTimerCount());
       await pending;
       expect(replied).toMatchObject({ error_code: 'catalog_timeout' });
       expect(inspect).not.toHaveBeenCalled();
@@ -223,7 +225,7 @@ describe('refactor-1019 WorkerModelCatalogManager SWR background auth refresh', 
   it('returns cached auth immediately on stale snapshot, deduplicates single-flight refresh, persists unauthenticated eviction, and fires onAuthChanged only on change', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-swr-'));
     temps.push(dir);
-    let nowMs = 1_000_000;
+    console.log('SWR fake timers',vi.isFakeTimers());let nowMs = 1_000_000;
     let authCalls = 0;
     let releaseAuth: ((value: CliAuthProbeOutcome) => void) | undefined;
 
@@ -291,7 +293,7 @@ describe('refactor-1019 WorkerModelCatalogManager SWR background auth refresh', 
   it('discards stale in-flight background SWR result when superseded by force refresh or removeRuntime', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-swr-gen-'));
     temps.push(dir);
-    let nowMs = 1_000_000;
+    console.log('SWR fake timers',vi.isFakeTimers());let nowMs = 1_000_000;
     let releaseStaleBg: ((value: CliAuthProbeOutcome) => void) | undefined;
     let callIdx = 0;
 
