@@ -7,6 +7,7 @@ import secrets
 import stat
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from http.client import HTTPConnection, HTTPException
@@ -113,25 +114,41 @@ def services_ok():
     return True
 
 
-def execute(run, job):
+def modern(job):
+    return any(
+        step["name"] == "Wait for authenticated Mini result v2"
+        for step in job.get("steps", [])
+    )
+
+
+def age(job):
+    started = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+    return time.time() - started.timestamp()
+
+
+def notify(run, job, message):
+    # Routing receipts only. The Actions job owns the required test conclusion.
+    sha = job["name"].split()[3]
+    if message.startswith("cloud:") and not modern(job):
+        message = "cloud"
+    api(
+        f"statuses/{run['head_sha']}",
+        context=f"Mini dispatch {run['id']}/{run['run_attempt']}/{sha}",
+        state="success",
+        description=message,
+    )
+    print(run["id"], message, flush=True)
+
+
+def execute(run, job, nonce, window):
     _, _, _, sha, flag = job["name"].split()
-    nonce = secrets.token_hex(16)
-
-    def notify(message):
-        # Routing receipts only. The Actions job owns the required test conclusion.
-        api(
-            f"statuses/{run['head_sha']}",
-            context=f"Mini dispatch {run['id']}/{run['run_attempt']}/{sha}",
-            state="success",
-            description=message,
-        )
-        print(run["id"], message, flush=True)
-
     if not services_ok():
-        notify("cloud")
+        notify(run, job, "cloud:production")
+        return
+    if not ready() or not 0 <= age(job) < window:
         return
     stop = ROOT / ("stop-" + nonce)
-    notify("claimed")
+    notify(run, job, "claimed")
     temp = ROOT / "next.json"
     temp.write_text(json.dumps(dict(nonce=nonce, sha=sha, journey=flag == "true")))
     temp.chmod(0o644)
@@ -143,7 +160,25 @@ def execute(run, job):
             result = read_signal(nonce)
             if result in ("pass", "fail", "cloud"):
                 if current(run, job, sha):
-                    notify(result)
+                    if result == "cloud":
+                        reason = read_signal(nonce + ".reason")
+                        if reason in (
+                            "production",
+                            "disk",
+                            "memory",
+                            "cpu",
+                            "sample",
+                            "idle",
+                            "withdrawn",
+                            "setup",
+                            "download",
+                            "sync",
+                            "install",
+                            "resolve",
+                            "boot",
+                        ):
+                            result += ":" + reason
+                    notify(run, job, result)
                 return
             if not stop.exists() and not services_ok():
                 time.sleep(1)
@@ -155,40 +190,107 @@ def execute(run, job):
         REQUEST.unlink(missing_ok=True)
         stop.unlink(missing_ok=True)
         (ROOT / "out" / nonce).unlink(missing_ok=True)
+        (ROOT / "out" / (nonce + ".reason")).unlink(missing_ok=True)
 
 
-def poll(seen):
-    if not ready():
-        return
+def candidates(seen):
     runs = api(RUNS)["workflow_runs"]
     seen.intersection_update((r["id"], r["run_attempt"]) for r in runs)
+    waiting = []
     for run in runs:
         key = run["id"], run["run_attempt"]
         if key in seen or not trusted(run):
             continue
         jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
         for job in jobs:
-            if not job["name"].startswith("Mini iOS #"):
+            if not job["name"].startswith("Mini iOS #") or job["status"] not in (
+                "in_progress",
+                "completed",
+            ):
                 continue
-            if job["status"] == "queued":
-                continue
+            if job["status"] == "in_progress" and 0 <= age(job) < 35:
+                waiting.append((run, job))
+            else:
+                seen.add(key)
+        if any(
+            j["name"] == "iOS test" and j["status"] in ("in_progress", "completed")
+            for j in jobs
+        ):
             seen.add(key)
-            if job["status"] != "in_progress" or not current(run, job):
-                continue
-            started = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
-            if ready() and 0 <= time.time() - started.timestamp() < 35:
-                execute(run, job)
+    return sorted(waiting, key=lambda pair: (pair[1]["started_at"], pair[1]["id"]))
+
+
+class Dispatcher:
+    """Keep one FIFO reservation while the sole executor supervises the worker."""
+
+    def __init__(self, pool):
+        self.pool = pool
+        self.seen = set()
+        self.active = self.pending = None
+
+    def start(self, run, job, window):
+        self.nonce = secrets.token_hex(16)
+        self.active = self.pool.submit(execute, run, job, self.nonce, window)
+
+    def busy(self):
+        if not self.active or self.active.done():
+            return False
+        signal = read_signal("busy").split()
+        return (
+            len(signal) == 2
+            and signal[0] == self.nonce
+            and signal[1].isdigit()
+            and 0 <= time.time() - int(signal[1]) <= 15
+            and not (ROOT / ("stop-" + self.nonce)).exists()
+            and services_ok()
+        )
+
+    def poll(self):
+        if self.active and self.active.done():
+            done, self.active = self.active, None
+            done.result()
+        idle = not self.active and ready()
+        if self.pending:
+            run, job = self.pending
+            if age(job) >= 220 or not current(run, job):
+                self.pending = None
+            elif idle:
+                self.pending = None
+                self.start(run, job, 220)
                 return
-        if any(j["name"] == "iOS test" and j["status"] != "queued" for j in jobs):
-            seen.add(key)
+            elif self.busy():
+                self.last_busy = time.monotonic()
+                return
+            elif time.monotonic() - self.last_busy >= 30:
+                self.pending = None
+                notify(run, job, "cloud:unavailable")
+            else:
+                return
+
+        if not idle and not self.busy():
+            return
+        for run, job in candidates(self.seen):
+            key = run["id"], run["run_attempt"]
+            if key in self.seen or not current(run, job):
+                continue
+            if idle:
+                self.seen.add(key)
+                self.start(run, job, 35)
+                return
+            if modern(job) and self.busy() and 0 <= age(job) < 35:
+                self.seen.add(key)
+                notify(run, job, "busy")
+                self.pending = run, job
+                self.last_busy = time.monotonic()
+                return
 
 
 if __name__ == "__main__":
     REQUEST.unlink(missing_ok=True)
-    seen = set()
+    dispatcher = Dispatcher(ThreadPoolExecutor(max_workers=1))
     while True:
         try:
-            poll(seen)
+            dispatcher.poll()
         except (
             OSError,
             ValueError,
