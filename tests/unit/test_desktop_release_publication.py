@@ -216,7 +216,9 @@ def test_replace_with_retry_handles_transient_windows_permission_errors(
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(Path, "replace", flaky_replace)
-        mod.replace_with_retry(src, dest, retries=4, base_delay=0.05, sleep_fn=delays.append)
+        mod.replace_with_retry(
+            src, dest, retries=4, base_delay=0.05, sleep_fn=delays.append
+        )
 
     assert attempts["count"] == 3
     assert delays == [0.05, 0.1]

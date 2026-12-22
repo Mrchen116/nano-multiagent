@@ -86,7 +86,9 @@ def test_collect_files_fails_loudly_on_walk_and_stat_errors(
 
 
 def test_im_server_build_and_windows_installer_script_are_windows_safe() -> None:
-    im_pkg = json.loads((ROOT / "apps/im-server/package.json").read_text(encoding="utf-8"))
+    im_pkg = json.loads(
+        (ROOT / "apps/im-server/package.json").read_text(encoding="utf-8")
+    )
     build_script = im_pkg["scripts"]["build"]
     assert " cp " not in f" {build_script} "
     assert "copyFileSync" in build_script
@@ -130,7 +132,9 @@ def test_windows_package_timeout_alignment_and_stale_artifact_pruning() -> None:
     exec_match = re.search(
         r"WINDOWS_PREPARE_EXEC_TIMEOUT_MS\s*=\s*(\d+)\s*\*\s*60\s*\*\s*1000", worker_ts
     )
-    assert exec_match is not None, "Expected WINDOWS_PREPARE_EXEC_TIMEOUT_MS in update-worker.ts"
+    assert exec_match is not None, (
+        "Expected WINDOWS_PREPARE_EXEC_TIMEOUT_MS in update-worker.ts"
+    )
     exec_minutes = int(exec_match.group(1))
 
     assert 0 < mutex_minutes < exec_minutes, (
@@ -171,6 +175,12 @@ def test_standalone_windows_installer_supports_clean_uninstall() -> None:
     assert "Registry.CurrentUser.DeleteSubKeyTree(Scheme, false);" in launcher_cs
     assert "Package.RemoveTree(" in launcher_cs
     # Mutex acquisition must precede stopping gateways and removing shortcuts/protocol keys.
-    uninstall_body = launcher_cs.split("static void Uninstall()")[1].split("internal static string ParseUri")[0]
-    assert uninstall_body.index("Package.PrepareMutexName()") < uninstall_body.index('"autostart-off"')
-    assert uninstall_body.index("Package.RemoveTree(") < uninstall_body.index("DeleteSubKeyTree(Scheme, false)")
+    uninstall_body = launcher_cs.split("static void Uninstall()")[1].split(
+        "internal static string ParseUri"
+    )[0]
+    assert uninstall_body.index("Package.PrepareMutexName()") < uninstall_body.index(
+        '"autostart-off"'
+    )
+    assert uninstall_body.index("Package.RemoveTree(") < uninstall_body.index(
+        "DeleteSubKeyTree(Scheme, false)"
+    )

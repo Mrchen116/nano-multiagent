@@ -107,9 +107,7 @@ def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
     return tuple(tokens)
 
 
-def windows_extended_path(
-    path: Path | str, *, is_windows: bool | None = None
-) -> str:
+def windows_extended_path(path: Path | str, *, is_windows: bool | None = None) -> str:
     """Return a Windows `\\\\?\\` extended-length path on NT so paths >260 chars stay accessible."""
     raw = os.fspath(path)
     if is_windows is None:
