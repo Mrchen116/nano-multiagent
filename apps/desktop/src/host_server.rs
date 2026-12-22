@@ -383,6 +383,43 @@ impl HostSharedState {
         self.is_seed_ready() && (!cfg.is_solo() || self.is_solo_ready())
     }
 
+    /// Return true when `sessions.json` already holds a valid, active persisted Solo user profile
+    /// so returning Solo users can boot directly into the cached React SPA while local IM starts.
+    pub fn has_returning_solo_session(&self) -> bool {
+        let cfg = self.host_config.read().unwrap().clone();
+        let sessions = self.sessions.read().unwrap();
+        let Some(entry) = sessions.by_origin.get(SOLO_STORAGE_KEY) else {
+            return false;
+        };
+        if entry.refresh_token.trim().is_empty() {
+            return false;
+        }
+        let Some(ref cached_user) = entry.cached_user else {
+            return false;
+        };
+        if cached_user.get("membership_status").and_then(Value::as_str) != Some("active") {
+            return false;
+        }
+        let probe_origin = if cfg.im_origin.trim().is_empty() {
+            cfg.solo_runtime_im_origin()
+        } else {
+            cfg.im_origin.clone()
+        };
+        generated_desktop_local::valid_desktop_boot(&json!({
+            "imOrigin": probe_origin,
+            "contextEpoch": cfg.context_epoch,
+            "platform": current_desktop_platform_id(),
+            "hasStoredSession": true,
+            "cachedUser": cached_user,
+        }))
+    }
+
+    /// Return true when active Solo mode can skip the blocking splash page and serve the React SPA
+    /// directly into `offline_cached` mode while local Solo IM finishes starting in the background.
+    pub fn can_boot_solo_offline_cache(&self, cfg: &PersistedHostConfig) -> bool {
+        cfg.is_solo() && self.is_seed_ready() && self.has_returning_solo_session()
+    }
+
     pub fn node_lifecycle_lock(&self, storage_key: &str) -> Arc<Mutex<()>> {
         let key = if storage_key == SOLO_STORAGE_KEY {
             SOLO_STORAGE_KEY.to_string()
@@ -617,6 +654,9 @@ pub fn spawn_seed_unpack_worker(state: Arc<HostSharedState>) {
                         spawn_solo_workspace_startup(state.clone());
                     }
                     state.ui_bridge.notify_host_context_updated();
+                    if state.can_boot_solo_offline_cache(&cfg) {
+                        state.ui_bridge.reload_webview(None);
+                    }
                 } else {
                     state.ui_bridge.reload_webview(None);
                     if cfg.should_keep_solo_running(state.paths.solo_im_db_path().is_file())
@@ -1557,6 +1597,7 @@ fn build_context_payload(state: &HostSharedState) -> Value {
         "seed_error_guidance": seed_guidance,
         "host_log_path": state.paths.host_log_path().to_string_lossy(),
         "host_log_tail": host_log_tail,
+        "solo_log_path": state.paths.solo_im_log_path().to_string_lossy(),
         "solo_log_tail": solo_log_tail,
         "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
         "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
@@ -5094,6 +5135,23 @@ fn clear_auth_session_for_origin(state: &HostSharedState, storage_key: &str, exp
     true
 }
 
+/// Fast-fail Solo upstream IM/auth/WS traffic with 503 while local Solo IM is starting or failed
+/// so returning-user offline-cached SPA boots in <1s without waiting on slow loopback TCP retries.
+fn solo_startup_unavailable_detail(state: &HostSharedState, storage_key: &str) -> Option<String> {
+    if storage_key != SOLO_STORAGE_KEY {
+        return None;
+    }
+    match state.solo_status.read().unwrap().clone() {
+        SoloStartupState::Ready => None,
+        SoloStartupState::Starting => {
+            Some("Local Solo workspace is starting; cached mode active".to_string())
+        }
+        SoloStartupState::Failed(err) => {
+            Some(format!("Local Solo workspace failed to start: {}", err))
+        }
+    }
+}
+
 async fn forward_im_auth_establish(
     state: Arc<HostSharedState>,
     headers: HeaderMap,
@@ -5107,6 +5165,9 @@ async fn forward_im_auth_establish(
         let cfg = state.host_config.read().unwrap();
         (cfg.storage_key(), cfg.runtime_im_origin())
     };
+    if let Some(detail) = solo_startup_unavailable_detail(&state, &storage_key) {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, detail);
+    }
     if let Err(e) = lan::check(&storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
@@ -5192,6 +5253,9 @@ pub async fn refresh_stored_session_serialized(
         let config = state.host_config.read().unwrap();
         if config.storage_key() != storage_key {
             return Err(session_changed());
+        }
+        if let Some(detail) = solo_startup_unavailable_detail(state, storage_key) {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, detail));
         }
         let sessions = state.sessions.read().unwrap();
         config.is_solo() && !sessions.by_origin.contains_key(storage_key)
@@ -5355,7 +5419,11 @@ async fn handle_im_auth_logout(
         .cloned();
     clear_auth_session_for_origin(&state, &storage_key, None);
     if let Some(entry) = stored {
-        if lan::check(&storage_key,&runtime_origin).await.is_err() { return Json(json!({"ok": true})).into_response(); }
+        if solo_startup_unavailable_detail(&state, &storage_key).is_some()
+            || lan::check(&storage_key,&runtime_origin).await.is_err()
+        {
+            return Json(json!({"ok": true})).into_response();
+        }
         let _ = desktop_http::AUTH_LOGOUT.request(&state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
@@ -5628,6 +5696,9 @@ async fn handle_im_http_proxy(
         let config = state.host_config.read().unwrap();
         (config.im_origin.clone(), config.storage_key(), config.context_epoch, state.session_tx.subscribe(), state.session_epoch_tx.subscribe())
     };
+    if let Some(detail) = solo_startup_unavailable_detail(&state, &storage_key) {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, detail);
+    }
     if let Err(e) = lan::check(&storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
@@ -5769,6 +5840,9 @@ async fn handle_im_ws_proxy(
         let cfg = state.host_config.read().unwrap();
         (cfg.runtime_im_origin(), cfg.storage_key(),state.session_epoch_tx.subscribe())
     };
+    if let Some(detail) = solo_startup_unavailable_detail(&state, &key) {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, detail);
+    }
     if let Err(e) = lan::check(&key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
@@ -7008,7 +7082,7 @@ async fn handle_static_or_spa(
 ) -> Response {
     let req_path = req.uri().path().to_string();
     let cfg = state.host_config.read().unwrap().clone();
-    if !state.is_workspace_ready(&cfg) {
+    if !state.is_workspace_ready(&cfg) && !state.can_boot_solo_offline_cache(&cfg) {
         let state_bg = state.clone();
         let html = tokio::task::spawn_blocking(move || render_seed_preparation_html(&state_bg))
             .await
@@ -12615,6 +12689,207 @@ vm.runInContext(scriptSrc, ctx);
             .unwrap();
         assert_eq!(retry_res.status(), StatusCode::OK);
         assert!(*prev_cancel_rx.borrow(), "retrying while Starting must cancel prior startup");
+    }
+
+    #[tokio::test]
+    async fn solo_startup_returning_user_serves_spa_immediately_and_fast_fails_im_proxy_with_503() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("fake-repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/dist")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head><title>Crewden SPA</title></head><body><div id=\"root\">returning-spa</div></body></html>",
+        )
+        .unwrap();
+
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        // Spin up a mock upstream IM server so we can prove 503 fast-fail occurs BEFORE hitting upstream,
+        // and that proxying resumes cleanly once `set_solo_ready()` is called.
+        let im_port = spawn_fake_im(Arc::new(Mutex::new(true)), Arc::new(Mutex::new(false))).await;
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            Some(fake_repo),
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+        {
+            let mut cfg = host.state.host_config.write().unwrap();
+            cfg.workspace_mode = WorkspaceMode::Solo;
+            cfg.solo_im_port = im_port;
+            cfg.im_origin = format!("http://127.0.0.1:{im_port}");
+        }
+        *host.state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        host.state
+            .begin_solo_startup_progress(SoloStartupPhase::WaitingImReady);
+
+        let client = reqwest::Client::new();
+        let host_origin = format!("http://127.0.0.1:{}", host.port);
+        let cookie = format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token);
+
+        // 1. Brand-new Solo install (no persisted Solo session) still gets the static splash page.
+        assert!(!host.state.has_returning_solo_session());
+        let fresh_html = client
+            .get(format!("{host_origin}/"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(fresh_html.contains("data-testid=\"solo-startup-meta\""));
+        assert!(!fresh_html.contains("returning-spa"));
+
+        // 1b. Corrupt cached_user or non-active membership_status still falls back to splash page.
+        host.state.sessions.write().unwrap().by_origin.insert(
+            SOLO_STORAGE_KEY.to_string(),
+            StoredSessionEntry {
+                user_id: "u-solo-bad".into(),
+                owner_id: "owner-solo-bad".into(),
+                username: "bad".into(),
+                refresh_token: "rt-bad".into(),
+                updated_at: 1,
+                cached_user: Some(json!({ "id": 123, "membership_status": "active" })),
+            },
+        );
+        assert!(!host.state.has_returning_solo_session());
+        host.state.sessions.write().unwrap().by_origin.remove(SOLO_STORAGE_KEY);
+
+        // 2. Persist a valid active Solo session (returning user) -> `/` serves React SPA immediately!
+        let upstream = json!({
+            "user": {
+                "id": "u-solo-1",
+                "username": "local-owner",
+                "owner_id": "owner-solo-1",
+                "display_name": "Local Owner",
+                "locale": "zh",
+                "default_entry_node_id": null,
+                "owned_node_ids": [],
+                "created_at": "2026-12-01T00:00:00Z",
+                "membership_status": "active",
+                "team_role": "owner",
+                "team": {
+                    "name": "本机团队",
+                    "active_member_count": 1,
+                    "invite_enabled": false,
+                    "public_application_enabled": false,
+                    "pending_request_count": 0
+                },
+                "is_company_admin": true,
+                "is_solo_owner": true
+            },
+            "access_token": "solo-at-1",
+            "refresh_token": "solo-rt-1"
+        });
+        persist_auth_session_from_im(&host.state, SOLO_STORAGE_KEY, &upstream, None).unwrap();
+
+        let returning_html = client
+            .get(format!("{host_origin}/"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(returning_html.contains("returning-spa"));
+        assert!(returning_html.contains("window.__CREWDEN_DESKTOP__="));
+        assert!(returning_html.contains("\"hasStoredSession\":true"));
+        assert!(returning_html.contains("\"soloStartupState\":\"starting\""));
+        assert!(!returning_html.contains("data-testid=\"solo-startup-meta\""));
+
+        // 3. While Solo is Starting, `/im/v1/*` proxy & `/im/v1/auth/refresh` fast-fail with 503 JSON
+        //    without calling the upstream server and without clearing the stored Solo session.
+        let proxy_res = client
+            .get(format!("{host_origin}/im/v1/auth/me"))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proxy_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let proxy_body: Value = proxy_res.json().await.unwrap();
+        assert!(proxy_body["detail"].as_str().is_some_and(|s| !s.is_empty()));
+
+        let refresh_res = client
+            .post(format!("{host_origin}/im/v1/auth/refresh"))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refresh_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let refresh_body: Value = refresh_res.json().await.unwrap();
+        assert!(refresh_body["detail"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            host.state
+                .sessions
+                .read()
+                .unwrap()
+                .by_origin
+                .contains_key(SOLO_STORAGE_KEY),
+            "503 during Solo startup must preserve stored Solo session"
+        );
+
+        // 4. Failed state still serves returning SPA and fast-fails `/im/v1/*` with 503.
+        host.state.set_solo_failed("spawn failed".to_string());
+        let failed_html = client
+            .get(format!("{host_origin}/"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(failed_html.contains("returning-spa"));
+        assert!(failed_html.contains("\"soloStartupState\":\"failed\""));
+        let failed_proxy = client
+            .get(format!("{host_origin}/im/v1/auth/me"))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(failed_proxy.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // 5. If seed is NOT ready, returning user still gets the seed preparation splash.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Preparing;
+        let unseeded_html = client
+            .get(format!("{host_origin}/"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!unseeded_html.contains("returning-spa"));
+        assert!(unseeded_html.contains("data-testid=\"solo-startup-meta\""));
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+
+        // 6. Once Solo transitions to Ready, `/im/v1/auth/me` proxies normally to upstream IM.
+        host.state.set_solo_ready();
+        let ready_proxy = client
+            .get(format!("{host_origin}/im/v1/auth/me"))
+            .header("Origin", &host_origin)
+            .header("Cookie", &cookie)
+            .header("Authorization", "Bearer acc-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ready_proxy.status(), StatusCode::OK);
     }
 
     #[tokio::test]

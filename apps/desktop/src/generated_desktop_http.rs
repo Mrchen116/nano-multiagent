@@ -535,6 +535,9 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("seed_error").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("seed_error_guidance").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("host_log_path").is_some_and(|v| v.is_string())
+        && obj.get("host_log_tail").is_none_or(|v| v.is_string() || v.is_null())
+        && obj.get("solo_log_path").is_none_or(|v| v.is_string())
+        && obj.get("solo_log_tail").is_none_or(|v| v.is_string() || v.is_null())
         && obj.get("pending_server_switch").is_some_and(|v| v.as_object().is_some_and(|obj|
         obj.get("target_origin").is_some_and(|v| v.is_string())
         && obj.get("is_cleartext_http").is_some_and(|v| v.is_boolean())
@@ -546,6 +549,9 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("solo_available").is_some_and(|v| v.is_boolean())
         && obj.get("solo_startup_state").is_some_and(|v| matches!(v.as_str(), Some("ready" | "starting" | "failed")))
         && obj.get("solo_startup_error").is_some_and(|v| v.is_string() || v.is_null())
+        && obj.get("solo_startup_phase").is_none_or(|v| matches!(v.as_str(), Some("preparing_runtime" | "launching_im" | "waiting_im_ready" | "connecting_node")) || v.is_null())
+        && obj.get("solo_startup_elapsed_ms").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991) || v.is_null())
+        && obj.get("solo_startup_timeout_secs").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("last_remote_im_origin").is_some_and(|v| v.is_string() || v.is_null())
         && obj.get("network_proxy_effective").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("mode").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual" | "direct")))

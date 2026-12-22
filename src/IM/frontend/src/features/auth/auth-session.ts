@@ -22,6 +22,7 @@ interface OfflineRecoveryController {
   revision: number;
   attemptIndex: number;
   inFlight: boolean;
+  pendingRetry: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   initialGraceTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeStore: () => void;
@@ -235,6 +236,7 @@ async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
     controller.retryTimer = null;
   }
   controller.inFlight = true;
+  controller.pendingRetry = false;
   let result: SessionReadiness;
   try {
     result = await startRefresh(revision);
@@ -251,6 +253,12 @@ async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
   }
   if (result.status === "ready" || result.status === "signed_out") {
     stopOfflineRecovery();
+    return;
+  }
+  if (controller.pendingRetry) {
+    controller.pendingRetry = false;
+    controller.attemptIndex = 0;
+    void runOfflineRecoveryAttempt(revision);
     return;
   }
   if (controller.initialGraceTimer !== null) {
@@ -302,6 +310,7 @@ function startOfflineRecovery(revision: number): void {
     revision,
     attemptIndex: 0,
     inFlight: false,
+    pendingRetry: false,
     retryTimer: null,
     initialGraceTimer: setTimeout(() => {
       if (offlineRecovery !== controller) return;
@@ -336,6 +345,10 @@ export function retryOfflineSessionNow(): void {
     }
     offlineRecovery.attemptIndex = 0;
     useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+    if (offlineRecovery.inFlight) {
+      offlineRecovery.pendingRetry = true;
+      return;
+    }
     void runOfflineRecoveryAttempt(current.revision);
     return;
   }

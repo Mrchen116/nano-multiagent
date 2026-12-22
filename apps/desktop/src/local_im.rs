@@ -2417,6 +2417,7 @@ pub fn ensure_solo_node_connected_background(state: Arc<HostSharedState>) {
 
 /// Asynchronously supervise Solo IM + Solo Node startup under `solo_transition_lock` (foreground or background keep-alive).
 pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
+    let had_returning_solo_session = state.has_returning_solo_session();
     let (cancel_tx, cancel_rx) = watch::channel(false);
     if let Some(prev_cancel) = state.solo_start_cancel.lock().unwrap().replace(cancel_tx) {
         let _ = prev_cancel.send(true);
@@ -2510,7 +2511,11 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
                         });
                     state.set_notification_session(daemon_session);
                     state.ui_bridge.notify_host_context_updated();
-                    state.ui_bridge.reload_webview(None);
+                    // Returning Solo users are already browsing the live React SPA in `offline_cached`
+                    // mode; skip hard webview reload so the SPA upgrades in-place without losing drafts.
+                    if !had_returning_solo_session {
+                        state.ui_bridge.reload_webview(None);
+                    }
                 } else {
                     state.ui_bridge.notify_host_context_updated();
                 }

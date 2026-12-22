@@ -220,6 +220,35 @@ body {
   font-size: 0.8125rem;
 }
 
+.im-stream-notice--solo-failed {
+  background: color-mix(in srgb, var(--im-danger) 10%, var(--im-surface));
+}
+
+.im-stream-notice-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  width: 100%;
+}
+
+.im-stream-notice-logs {
+  width: 100%;
+  margin: 0.25rem 0 0;
+  padding: 0.5rem 0.65rem;
+  max-height: 11rem;
+  overflow: auto;
+  border-radius: 6px;
+  border: 1px solid var(--im-border);
+  background: var(--im-surface);
+  color: var(--im-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 .im-stream-notice a,
 .im-stream-notice-action {
   color: var(--im-accent);

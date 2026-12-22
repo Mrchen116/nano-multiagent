@@ -108,13 +108,25 @@ export interface DesktopNetworkProxyUpdateInput {
     clear_password?: boolean;
   };
 }
+export const desktopSoloStartupPhases = z.enum([
+  'preparing_runtime',
+  'launching_im',
+  'waiting_im_ready',
+  'connecting_node',
+]);
+export type DesktopSoloStartupPhase = z.output<typeof desktopSoloStartupPhases>;
 const context = z.object({
   im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
-  host_log_path: z.string(), pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
+  host_log_path: z.string(), host_log_tail: z.string().nullable().optional(),
+  solo_log_path: z.string().optional(), solo_log_tail: z.string().nullable().optional(),
+  pending_server_switch: desktopBootPayload.shape.pendingServerSwitch.unwrap(),
   deep_link_error: z.string().nullable(),
   workspace_mode: desktopWorkspaceModes, storage_key: z.string(), solo_available: z.boolean(),
   solo_startup_state: desktopSoloStartupStates, solo_startup_error: z.string().nullable(),
+  solo_startup_phase: desktopSoloStartupPhases.nullable().optional(),
+  solo_startup_elapsed_ms: z.number().int().nullable().optional(),
+  solo_startup_timeout_secs: z.number().int().optional(),
   last_remote_im_origin: z.string().nullable(),
   network_proxy_effective: networkProxyEffectiveSummary.optional(),
   network_proxy_auth_required: networkProxyAuthRequiredSummary.nullable().optional(),
