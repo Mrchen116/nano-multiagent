@@ -240,6 +240,19 @@ it('does not probe while loading or when the selected node has no usable engine'
  expect(api.createPersonalAgent).not.toHaveBeenCalled();
 });
 
+it('keeps checking and avoids false missing-engine help while cold main_runtimes probe is pending',async()=>{
+ vi.mocked(setupNode)
+  .mockResolvedValueOnce({revision:'1',services:[],models:[],catalog:[],default_model:'',workspace_base:'/tmp'} as any)
+  .mockResolvedValueOnce({revision:'1',services:[],models:[],catalog:[],default_model:'',workspace_base:'/tmp',main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
+ mount(<PersonalAgentDialog state={{binding:null,policy:null}} nodes={[{node_id:'n1',node_name:'Computer',status:'online'}]} onClose={()=>{}} onCreated={()=>{}}/>);
+ expect(await screen.findByText('Checking available engines…')).toBeVisible();
+ expect(screen.queryByRole('link',{name:'connect a model service'})).toBeNull();
+ const submit=screen.getByRole('button',{name:'Create personal assistant'});
+ expect(submit).toBeDisabled();
+ await waitFor(()=>expect(submit).toBeEnabled(),{timeout:4000});
+ expect(setupNode).toHaveBeenCalledTimes(2);
+});
+
 it('recovers a failed catalog and verifies only the available external engine',async()=>{
  vi.mocked(setupNode).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({models:[],main_runtimes:[{runtime:'codex',ready_for_main:true}]} as any);
  vi.mocked(api.createPersonalAgent).mockResolvedValue(state);

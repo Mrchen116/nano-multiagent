@@ -46,7 +46,7 @@ export interface UserStreamSocket {
   readyState: number;
   onopen: (() => void) | null;
   onmessage: ((event: { data: string }) => void) | null;
-  onclose: ((event?: { code: number }) => void) | null;
+  onclose: ((event?: { code: number; reason?: string }) => void) | null;
   onerror: (() => void) | null;
   send(value: string): void;
   close(): void;
@@ -84,6 +84,10 @@ export const LEGACY_READY_PROBE_MS = 1_500;
 export const HEALTHY_CONNECTION_UPTIME_MS = 10_000;
 /** Calm backoff before a still-visible window reclaims a slot after `Close(4009)` eviction. */
 export const REPLACED_VISIBLE_BACKOFF_MS = 20_000;
+/** Escalate repeated unadmitted `Close(1008)` policy rejections into cooldown to prevent reconnect storms. */
+export const POLICY_CLOSE_COOLDOWN_THRESHOLD = 4;
+export const POLICY_CLOSE_COOLDOWN_BASE_MS = 30_000;
+export const MAX_POLICY_CLOSE_COOLDOWN_MS = 300_000;
 
 let nextTabSequence = 0;
 
@@ -117,6 +121,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let pausedReplaced = false;
   let generation = 0;
   let reconnectAttempt = 0;
+  let consecutivePolicyCloses = 0;
   let connectedAt: number | null = null;
   let sawHealthyFrame = false;
   let streamAdmitted = false;
@@ -278,6 +283,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     clearReadyProbeTimer();
     sawHealthyFrame = true;
     reconnectAttempt = 0;
+    consecutivePolicyCloses = 0;
     pausedReplaced = false;
     if (streamAdmitted) return;
     streamAdmitted = true;
@@ -304,6 +310,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     activeUserId = null;
     activeToken = null;
     reconnectAttempt = 0;
+    consecutivePolicyCloses = 0;
     recoveryInFlight = null;
     resyncInFlightGeneration = null;
     resyncHandledGeneration = null;
@@ -559,6 +566,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     clearGraceState();
     clearTimers();
     reconnectAttempt = 0;
+    consecutivePolicyCloses = 0;
     pausedReplaced = true;
     if (isHidden()) {
       pendingRetryAt = null;
@@ -873,6 +881,22 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         handleReplacedClose();
         return;
       }
+      if (event?.code === 1008) {
+        consecutivePolicyCloses = wasHealthy ? 1 : consecutivePolicyCloses + 1;
+        const reason = typeof event.reason === "string" && event.reason.trim() ? `: ${event.reason.trim()}` : "";
+        dependencies.reportError(
+          new Error(`user stream closed by server policy (1008${reason}), attempt ${consecutivePolicyCloses}`),
+        );
+        if (consecutivePolicyCloses >= POLICY_CLOSE_COOLDOWN_THRESHOLD) {
+          const exponent = Math.min(consecutivePolicyCloses - POLICY_CLOSE_COOLDOWN_THRESHOLD, 4);
+          const policyDelay = Math.min(MAX_POLICY_CLOSE_COOLDOWN_MS, POLICY_CLOSE_COOLDOWN_BASE_MS * 2 ** exponent);
+          scheduleReconnect(policyDelay, "cooldown");
+          return;
+        }
+        scheduleReconnect(0, "reconnecting");
+        return;
+      }
+      consecutivePolicyCloses = 0;
       scheduleReconnect(event?.code === 1013 ? 30_000 : 0, event?.code === 1013 ? "cooldown" : "reconnecting");
     };
   }
