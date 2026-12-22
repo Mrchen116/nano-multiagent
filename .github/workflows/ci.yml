@@ -411,6 +411,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/desktop
+      # Tauri watches this path even when empty. A missing path rebuilds the host on every cargo test.
+      - name: Prepare Tauri capabilities directory
+        if: runner.os == 'macOS'
+        run: mkdir -p apps/desktop/capabilities
       - name: Build matching IM and Node
         # Windows may resolve a pnpm hardlink to its extensionless store object during TS type lookup.
         env:
