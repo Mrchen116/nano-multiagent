@@ -99,3 +99,9 @@ no spec delta。Gateway agent-capabilities、tool-approval 的引擎、凭据和
 - whenIdle 先等已有运行结算，再等当时已登记的该助手清理任务。保留原有 close 内部时限，不以新增计时器或延时替代完成事件。run、busy、启动下一批、强制结算均不依赖显式等待。调用方核对 runtime.clock.advance 的实际 tick、whenIdle 链路，其他 agent 不阻塞。
 - 先用真实子进程和受控 close 屏障证明旧 whenIdle 过早完成。增强现有屏障断言，放行前回执已交付而空闲等待尚未完成，放行后立即检查父子 PID 和目录。原超时 PID 反例仍在 whenIdle 后直接检查，握手及手动取消在测试夹具回收前明确等待空闲。不缩小测试范围，不改产品或测试时限，不改待测终止路径。
 - 按原 M2 编组独立复审。windows-2025 走 119 项和延迟 taskkill 对照，分别记录结算、空闲、实际 PID 与清理结果。macOS 补窄测和既有逻辑时钟场景，组合六片留给其负责人。保留原失败证据，重新验证和归档后更新 PR。
+
+### 逻辑时钟保持原结算语义
+
+R3-W1 修正。本次增量也涉及 cli-main-runtime.ts 的逻辑时钟调用点。将现有仅等待 inFlight 结算、容忍该次运行失败的行为保留为 whenSettled(agentId)。runtime.clock.advance 仍按原顺序等待各助手 tick 与 whenSettled，不把工作目录释放带入时钟链路。显式 whenIdle(agentId) 在 whenSettled 后收齐该助手待完成清理，其他等待者互不影响。无对外协议变化。
+
+验收用两个助手经过真实 runtime.clock.advance：A 已结算但关闭被屏障阻塞，B 应继续 tick 并得到其实际结果，时钟按原规则返回。显式等待 A 则应保持未完成，放行关闭后才完成。如 A 的目录清理失败，验证显式等待可见错误并有诊断，时钟仍能调度 B。不把别的助手目录或 PID 作为测试干预对象。

@@ -89,3 +89,44 @@ Approved
 
 - R2-R1 accepted。关闭屏障覆盖父子 PID、实际工作目录和释放后删除，不依赖 runner 清理。
 - R2-R2 accepted。覆盖正常结果与慢退出重叠，检查回执、强制边界和异步删除。
+
+## Round 3
+
+### Metadata
+
+- reviewer 为独立 Gate 2 reviewer `/root/design`
+- target 为 `ef526f9bb336bfc77bc492828dcaa945b416ad53`，审查 M2 补验需求、设计、原实现和调用方
+- review_mode 为 delta
+- mode_reason 为单一 milestone 内补充显式空闲等待语义，涉及异步关闭、测试资源和逻辑时钟调用方
+- retained_from: Round 2。M1 启动入口、主会话复用决策、原生命周期边界、平台矩阵与免录屏理由均未变
+- started_at 2026-12-22T18:43:03Z
+- completed_at 2026-12-22T18:43:55Z
+- duration 52s
+
+### Verdict
+
+Issues Found
+
+0 CRITICAL / 1 WARNING
+
+### Coverage
+
+- 核对 [组合 2 片](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561/job/157908357876) 的 inputs、all-failures.tsv、2.txt 第 1108、1120 行及上下文。#889 输入 317ede3cb 至本轮目标，packages/cli-runtime 无差异。原测试在 whenIdle 后探测子 PID 仍成功，另一处 EPERM 来自夹具清理器删除 nano-cli-dream-handshake-*。两处都不是整例超时。无法从该日志判定永久进程泄漏或具体锁定句柄。
+- [前版受控对照](https://github.com/Mrchen116/nano-multiagent/actions/runs/51114120054/job/157841977448) 的 win12.txt 第 867–892 行显示解除屏障时父子 7436、6580 都存活，taskkill 结束后删除 stage，继而确认两 PID 消失。该结果支持最终清理，不能证明当时的 whenIdle 已经等待清理。
+- `cli-dreaming-runner.ts:575-578,648-657,686-688,987-995,1404` 显示 inFlight 随结算释放，后台清理未被等待。按实例和助手追踪已有进程关闭及目录删除任务，在交付结果前登记，能复用原关闭机制并保留原回执、busy 与强制结算期限。以真实进程和屏障断言等待状态，且直接检查父子 PID 与目录，强度合适。保留原 119 项、定向 Windows 对照、macOS 窄测与独立代码复核，不能以一次重跑替代复现。未引入产品契约、上下文或部署变更。
+
+### 历史问题闭环
+
+Round 2 无阻断项。R2-R1、R2-R2 属可选建议。前版屏障已分别核实父子退出、握手超时和正常完成结果，本轮将增加显式等待返回时刻的断言。
+
+### Issues
+
+- R3-W1 `design.md:96-101` 约束只改 runner 和 watchdog 测试，同时要求等待失败可见，且实际逻辑时钟链路中其他助手不受阻。`packages/cli-runtime/src/runtime/cli-main-runtime.ts:651-655` 按助手串行等待 tick 和 whenIdle。若 A 的回执已完成，新增清理等待仍会挡住 B 的 tick。若等待拒绝，整轮提前退出，B 本轮未调度，`apps/node/src/main.ts:479-481` 只记录分区错误。单纯按助手分组清理任务无法满足该调用方约束。现有 `cli-main-contracts.test.ts:275` 调用的是 HostScheduler.advanceTo，不能覆盖此行为。请明确时钟调用方如何保留原结算顺序、隔离新增等待和失败，并让实现范围与选择一致。使用实际 runtime.clock.advance 和两个助手，验证 A 清理未完成或失败时 B 仍能按原计划收到 tick，且清理失败可观察。无需扩大生产时限或改造调度策略。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+
+- R3-W1 accepted。复核 runtime.clock.advance 先 tick(A) 再 await whenIdle(A)，确实可能把新增的清理等待和失败带给 B。改为保留原结算等待，单独提供显式资源空闲等待。双助手覆盖见设计末尾。
