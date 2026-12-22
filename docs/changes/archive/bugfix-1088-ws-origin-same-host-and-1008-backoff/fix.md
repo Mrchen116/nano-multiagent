@@ -39,7 +39,7 @@ Windows 复测新-5：节点在线时，顶部「正在恢复实时更新。」�
 
 1. **IM 服务端同源 IP `Origin` 校验（`apps/im-server/src/server.ts`）**：
    - 新增并导出 `BrowserOriginRequest` 接口，扩展 `isTrustedBrowserOrigin(ctx, origin, request?)`（完全向后兼容既有 2 参数调用）。
-   - 在非 `IM_PUBLIC_MODE=1`、非 `soloMode` 且 `ctx.publicUrl` 为 `http:` 的本地/局域网部署下，当 `Origin` 为规范 `http:`/`https:` URL、无 userinfo、主机名为 IP 字面量（`node:net` `isIP`，IPv4/IPv6，防止 DNS Rebinding）且与请求 `Host` 解析出的规范 origin（同 scheme + 同 host + 同有效端口；`https` 仅信任 `socket.encrypted`、`request.protocol === "https"` 或 `IM_TRUSTED_PROXY` 匹配的 `x-forwarded-proto: https`）严格一致时，视为合法同源连接予以放行（如 `http://10.0.2.2:18021` 或局域网 IP 访问监听 `0.0.0.0:18021` 的 IM）。
+   - 在非 `IM_PUBLIC_MODE=1`、非 `soloMode` 且 `ctx.publicUrl` 为 `http:` 的本地/局域网部署下，当 `Origin` 为规范 `http:`/`https:` URL、无 userinfo、主机名为 IP 字面量（`node:net` `isIP`，IPv4/IPv6，防止 DNS Rebinding）且与请求 `Host` 解析出的规范 origin（同 scheme + 同 host + 同有效端口；`https` 仅信任 `socket.encrypted` 或 `IM_TRUSTED_PROXY` 匹配的 `x-forwarded-proto: https`）严格一致时，视为合法同源连接予以放行（如 `http://10.0.2.2:18021` 或局域网 IP 访问监听 `0.0.0.0:18021` 的 IM）。
    - 保持 `IM_PUBLIC_MODE=1`、`https:` `publicUrl` 以及 `soloMode`（含 `IM_SOLO_ALLOW_LAN` 开关、RFC1918 与 `activeListenerPort` 约束）原有边界不变，绝不放行第三方跨站、跨端口、跨协议或域名 DNS Rebinding `Origin`。
 2. **WS `/im/ws/user` 握手前 HTTP 403 拒连（`apps/im-server/src/gateway.ts`）**：
    - 在 `preHandler` 中传入 `req` 调用 `isTrustedBrowserOrigin(ctx, req.headers.origin, req)`，不信任的 `Origin` 直接在 HTTP 101 升级前返回 `403 { detail: "browser origin not allowed" }`，消除先 101 再 `Close(1008)` 的闪烁与误连；handler 内保留同名校验作为防御兜底。
@@ -49,8 +49,8 @@ Windows 复测新-5：节点在线时，顶部「正在恢复实时更新。」�
    - 追踪连续未准入 `Close(1008)` 次数 `consecutivePolicyCloses`（在 `confirmStreamReady`、`invalidateConnection`、`handleReplacedClose` 及非 `1008` 关闭时清零）：每次收到 `1008` 均通过 `reportError` 输出包含关闭码、原因与尝试次数的清晰诊断日志；前 3 次保留既有 `1s/2s/4s` 指数退避以兼容瞬态票据失效与既有 `user-stream.test.ts` 契约，自第 4 次（`POLICY_CLOSE_COOLDOWN_THRESHOLD = 4`）起进入 `cooldown` 指数冷却（`30s -> 60s -> 120s -> 240s -> 300s` 封顶），阻断 `retryNow()`/`online`/`visibilitychange` 触发的重连风暴。
    - **宽限与探活阈值核查**：确认 `SILENT_RECONNECT_GRACE_MS`（5s）与 `FOREGROUND_LIVENESS_TIMEOUT_MS`（5s）为 `bugfix-1075` 既有契约且被既有 `user-stream.test.ts` 显式断言（分别覆盖 5s 挂起提示与黑洞 socket 探活自愈），本轮反复闪条根因确为 `1008` 循环而非宽限过紧，故保持原值不变。
 4. **回归测试与多端影响确认**：
-   - 新增 `apps/im-server/tests/gateway-ws-origin.test.ts`（292 行，覆盖 `10.0.2.2`/LAN IPv4 同源 HTTP 101 + `stream.ready`、跨站/跨端口/跨协议/缺失/`null`/DNS Rebinding/伪造 `X-Forwarded-Proto` 握手前 HTTP 403，以及 IPv6、`IM_PUBLIC_MODE`、`https` `publicUrl`、trusted proxy、`soloMode` 边界）。
-   - 新增 `src/IM/frontend/src/realtime/user-stream/user-stream-policy-close.test.ts`（188 行，覆盖 `1008` 诊断日志、第 4/5 次进入 `30s -> 60s` 冷却、阻止 `retryNow`/`online`/`visibilitychange` 绕过、`stream.ready` 恢复与切号重置）。
+   - 新增 `apps/im-server/tests/gateway-ws-origin.test.ts`（299 行，覆盖 `10.0.2.2`/LAN IPv4 同源 HTTP 101 + `stream.ready`、跨站/跨端口/跨协议/缺失/`null`/DNS Rebinding/伪造 `X-Forwarded-Proto` 握手前 HTTP 403 与错误体断言，以及 IPv6、`IM_PUBLIC_MODE`、`https` `publicUrl`、trusted proxy、`soloMode` 边界）。
+   - 新增 `src/IM/frontend/src/realtime/user-stream/user-stream-policy-close.test.ts`（193 行，覆盖 `1008` 诊断日志、第 4/5 次进入 `30s -> 60s` 冷却与 `retryAt` 断言、阻止 `retryNow`/`online`/`visibilitychange` 绕过、`stream.ready` 恢复与切号重置，并在 `afterEach` 恢复 `document.visibilityState`）。
    - 已核实 iOS `src/IM/ios/NanoIM/Client/UserStream.swift:222` 已发送与 `server` 同源的 `Origin` 请求头，服务端修复同步惠及 iOS/Desktop/Web，无需修改 Swift 或桌面 Rust 代码。
 
 ## 验证
@@ -59,4 +59,4 @@ Windows 复测新-5：节点在线时，顶部「正在恢复实时更新。」�
 - `./node_modules/.bin/vitest run apps/im-server/tests/gateway-ws-origin.test.ts apps/im-server/tests/gateway-ws-ratelimit-and-eviction.test.ts apps/im-server/tests/selfhost-bootstrap.test.ts apps/im-server/tests/windows-sqlite-and-loopback.test.ts`：4 个文件、15/15 通过（含 `gateway-ws-origin.test.ts` 3/3 单独复跑通过）。
 - `./node_modules/.bin/vitest run apps/im-server/tests/team-admission-events.test.ts apps/im-server/tests/e2e/trajectory.test.ts apps/im-server/tests/node-connection.test.ts apps/im-server/tests/e2e/chat-relay-http-contract.test.ts`：4 个文件、17/17 通过（`team-admission-events` 1/1、`trajectory` 9/9、`node-connection` 5/5、`chat-relay-http-contract` 2/2）。
 - `cd src/IM/frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vitest run src/realtime/user-stream/`：类型检查通过，5 个文件、42/42 通过（含 `user-stream-policy-close.test.ts` 2/2 及既有 `user-stream.test.ts` 30/30、`tab-coordinator.test.ts` 6/6、`connection-notice.test.tsx` 2/2、`delivery-receipts.test.ts` 2/2）。
-- `GITHUB_BASE_REF=develop /Users/czj/Repos/nano-multiagent/.venv/bin/python -m pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py`：18/18 通过（新增测试文件分别为 292 行和 188 行，均 <= 400 行）。
+- `GITHUB_BASE_REF=develop /Users/czj/Repos/nano-multiagent/.venv/bin/python -m pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py`：18/18 通过（新增测试文件分别为 299 行和 193 行，均 <= 400 行）。
