@@ -44,24 +44,11 @@ function makeGroupConversation(participants: Actor[]): Conversation {
   });
 }
 
-function makeMessage(
-  id: string,
-  sender: Actor,
-  isoTime: string,
-  extra: Partial<Message> = {},
-): Message {
+function makeMessage(id: string, sender: Actor, isoTime: string, extra: Partial<Message> = {}): Message {
   return {
-    id,
-    conversation_id: "grp-perf",
-    sender,
-    sender_user_id: sender.user_id ?? sender.id,
-    sender_type: sender.type,
-    content: `message ${id}`,
-    attachments: [],
-    permission_requests: [],
-    delivery_status: "completed",
-    created_at: isoTime,
-    ...extra,
+    id, conversation_id: "grp-perf", sender, sender_user_id: sender.user_id ?? sender.id,
+    sender_type: sender.type, content: `message ${id}`, attachments: [], permission_requests: [],
+    delivery_status: "completed", created_at: isoTime, ...extra,
   };
 }
 
@@ -88,40 +75,18 @@ describe("chat message list render performance regressions", () => {
 
   it("does not re-render unchanged MessageBubbles on history prepend or tail append", () => {
     const existingSenders: Actor[] = Array.from({ length: 50 }, (_, i) => ({
-      type: "user",
-      id: `u-${i}`,
-      user_id: `u-${i}`,
-      display_name: `User ${i}`,
+      type: "user", id: `u-${i}`, user_id: `u-${i}`, display_name: `User ${i}`,
     }));
     const olderSenders: Actor[] = Array.from({ length: 10 }, (_, i) => ({
-      type: "user",
-      id: `old-${i}`,
-      user_id: `old-${i}`,
-      display_name: `Older ${i}`,
+      type: "user", id: `old-${i}`, user_id: `old-${i}`, display_name: `Older ${i}`,
     }));
-    const appendedSender: Actor = {
-      type: "user",
-      id: "u-new",
-      user_id: "u-new",
-      display_name: "Newcomer",
-    };
-
-    const conversation = makeGroupConversation([
-      ...existingSenders,
-      ...olderSenders,
-      appendedSender,
-    ]);
+    const appendedSender: Actor = { type: "user", id: "u-new", user_id: "u-new", display_name: "Newcomer" };
+    const conversation = makeGroupConversation([...existingSenders, ...olderSenders, appendedSender]);
     const baseMessages = existingSenders.map((sender, i) =>
-      makeMessage(`m-${i}`, sender, isoAtMinute("2026-12-01T10:00:00.000Z", i)),
-    );
+      makeMessage(`m-${i}`, sender, isoAtMinute("2026-12-01T10:00:00.000Z", i)));
     const olderMessages = olderSenders.map((sender, i) =>
-      makeMessage(`old-${i}`, sender, isoAtMinute("2026-12-01T09:00:00.000Z", i)),
-    );
-    const appendedMessage = makeMessage(
-      "m-new",
-      appendedSender,
-      "2026-12-01T12:00:00.000Z",
-    );
+      makeMessage(`old-${i}`, sender, isoAtMinute("2026-12-01T09:00:00.000Z", i)));
+    const appendedMessage = makeMessage("m-new", appendedSender, "2026-12-01T12:00:00.000Z");
 
     const { rerender } = render(
       <MemoryRouter>{pane(conversation, { messages: baseMessages, selfUserId: "u-self" })}</MemoryRouter>,
@@ -130,73 +95,35 @@ describe("chat message list render performance regressions", () => {
 
     avatarRenderIds.length = 0;
     rerender(
-      <MemoryRouter>
-        {pane(conversation, { messages: [...olderMessages, ...baseMessages], selfUserId: "u-self" })}
-      </MemoryRouter>,
+      <MemoryRouter>{pane(conversation, { messages: [...olderMessages, ...baseMessages], selfUserId: "u-self" })}</MemoryRouter>,
     );
     const prependCounts = countById(avatarRenderIds);
-    for (let i = 0; i < 50; i += 1) {
-      expect(prependCounts.get(`u-${i}`) ?? 0).toBe(0);
-    }
-    for (let i = 0; i < 10; i += 1) {
-      expect(prependCounts.get(`old-${i}`)).toBe(1);
-    }
+    for (let i = 0; i < 50; i += 1) expect(prependCounts.get(`u-${i}`) ?? 0).toBe(0);
+    for (let i = 0; i < 10; i += 1) expect(prependCounts.get(`old-${i}`)).toBe(1);
 
     avatarRenderIds.length = 0;
     rerender(
-      <MemoryRouter>
-        {pane(conversation, {
-          messages: [...olderMessages, ...baseMessages, appendedMessage],
-          selfUserId: "u-self",
-        })}
-      </MemoryRouter>,
+      <MemoryRouter>{pane(conversation, { messages: [...olderMessages, ...baseMessages, appendedMessage], selfUserId: "u-self" })}</MemoryRouter>,
     );
     const appendCounts = countById(avatarRenderIds);
-    for (let i = 0; i < 50; i += 1) {
-      expect(appendCounts.get(`u-${i}`) ?? 0).toBe(0);
-    }
-    for (let i = 0; i < 10; i += 1) {
-      expect(appendCounts.get(`old-${i}`) ?? 0).toBe(0);
-    }
+    for (let i = 0; i < 50; i += 1) expect(appendCounts.get(`u-${i}`) ?? 0).toBe(0);
+    for (let i = 0; i < 10; i += 1) expect(appendCounts.get(`old-${i}`) ?? 0).toBe(0);
     expect(appendCounts.get("u-new")).toBe(1);
   });
 
   it("updates an expanded ReplyProcessRow when prepended history makes its predecessor available without re-rendering other bubbles", () => {
     const existingSenders: Actor[] = Array.from({ length: 20 }, (_, i) => ({
-      type: i === 10 ? "agent" : "user",
-      id: `u-${i}`,
-      user_id: `u-${i}`,
-      display_name: `Member ${i}`,
+      type: i === 10 ? "agent" : "user", id: `u-${i}`, user_id: `u-${i}`, display_name: `Member ${i}`,
     }));
-    const olderSender: Actor = {
-      type: "user",
-      id: "old-sender",
-      user_id: "old-sender",
-      display_name: "Older Sender",
-    };
+    const olderSender: Actor = { type: "user", id: "old-sender", user_id: "old-sender", display_name: "Older Sender" };
     const conversation = makeGroupConversation([...existingSenders, olderSender]);
     const baseMessages = existingSenders.map((sender, i) =>
-      makeMessage(
-        `m-${i}`,
-        sender,
-        isoAtMinute("2026-12-01T10:00:00.000Z", i),
-        i === 10
-          ? {
-              reply_process: [
-                {
-                  item_id: "rp-1",
-                  kind: "revalidation",
-                  run_id: "run-1",
-                  seq: 1,
-                  status: "completed",
-                  source_messages: [],
-                  predecessor_message_id: "old-9",
-                },
-              ],
-            }
-          : {},
-      ),
-    );
+      makeMessage(`m-${i}`, sender, isoAtMinute("2026-12-01T10:00:00.000Z", i), i === 10 ? {
+        reply_process: [{
+          item_id: "rp-1", kind: "revalidation", run_id: "run-1", seq: 1,
+          status: "completed", source_messages: [], predecessor_message_id: "old-9",
+        }],
+      } : {}));
     const olderMessage = makeMessage("old-9", olderSender, "2026-12-01T09:00:00.000Z");
 
     const { container, rerender } = render(
@@ -209,16 +136,11 @@ describe("chat message list render performance regressions", () => {
 
     avatarRenderIds.length = 0;
     rerender(
-      <MemoryRouter>
-        {pane(conversation, { messages: [olderMessage, ...baseMessages], selfUserId: "u-self" })}
-      </MemoryRouter>,
+      <MemoryRouter>{pane(conversation, { messages: [olderMessage, ...baseMessages], selfUserId: "u-self" })}</MemoryRouter>,
     );
-
     expect(screen.getByRole("button", { name: /查看上一段处理/ })).toBeInTheDocument();
     const counts = countById(avatarRenderIds);
-    for (let i = 0; i < 20; i += 1) {
-      expect(counts.get(`u-${i}`) ?? 0).toBe(0);
-    }
+    for (let i = 0; i < 20; i += 1) expect(counts.get(`u-${i}`) ?? 0).toBe(0);
   });
 
   it("updates AvatarIdentities in place and notifies only changed avatar subscribers once", () => {

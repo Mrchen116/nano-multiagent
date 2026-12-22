@@ -58,7 +58,8 @@ Platform-Parity-Exempt: 本次修复仅优化 Web 聊天前端（Desktop macOS/W
   - `MarkdownCodeBlock` 批量挂载 3 个代码块时 `useLayoutEffect` 同步 `getBoundingClientRect` 调用为 0，复用单个 `ResizeObserver`，无 `borderBoxSize` 回退时严格先完成全部读（`read:0..2`）再批量写（`write:0..2`），有 `borderBoxSize` 时零 `getBoundingClientRect` 调用并正确设置 `minBlockSize`；
   - 精简 `ResizeObserver` 替身省略 `unobserve` 时卸载不抛错。
 - **构建、类型与回归测试**（独立 worktree 已编译 `packages/product-contracts` 并离线执行 `npm ci --offline --ignore-scripts`）：
-  - `src/IM/frontend`: `./node_modules/.bin/tsc -b --pretty false` 通过（0 错误）；
-  - `src/IM/frontend`: `./node_modules/.bin/vite build` 通过（2909 modules transformed，产物未提交）；
-  - 定向复跑（`sourceToken` 调整后）：`message-list-render-perf.test.tsx`（6/6）、`person-avatar-consistency.test.tsx`（10/10）、`pair-avatar.test.tsx`（4/4）、`reply-process.test.tsx`（2/2）、`message-pane-fork.test.tsx`（9/9），合计 **5 个文件 31/31 通过**；
-  - 调整前完整聊天回归（仅差 `sourceToken` `useMemo` -> `useState` 1 行与测试 `source_messages: []`）：`message-pane.test.tsx`（128/128）、`chat-workspace.integration.test.tsx`（94/94）均通过。
+  - 合并最新 `origin/develop`（含 PR #868 `bugfix-1079` 滚动状态机重构，无冲突，合并提交 `0cbc5c83588867fd291242b95a2bdaafb07be4fe`）后：
+    - `src/IM/frontend`: `./node_modules/.bin/tsc -b --pretty false` 通过（0 错误）；
+    - `src/IM/frontend`: `./node_modules/.bin/vite build` 通过（2909 modules transformed，产物未提交）；
+    - 8 个聊天相关 Vitest 文件合计 **185/185 通过**：`message-list-render-perf.test.tsx`（6/6）、`message-pane.test.tsx`（140/140）、`person-avatar-consistency.test.tsx`（10/10）、`pair-avatar.test.tsx`（4/4）、`reply-process.test.tsx`（2/2）、`message-pane-fork.test.tsx`（9/9）、`draft-sidebar-scroll-fixes.test.tsx`（8/8）、`sidebar-nav-and-scroll.test.tsx`（6/6）；
+  - 合并前额外验证：`chat-workspace.integration.test.tsx`（94/94）通过（此后仅做 `sourceToken` `useMemo` -> `useState` 1 行优化与测试 `source_messages: []` 补全）。
