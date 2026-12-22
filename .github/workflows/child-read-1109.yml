@@ -1,0 +1,50 @@
+name: Windows DSH child read 1109
+on:
+  push:
+    branches: [unit/bugfix-1109-child-read-sync]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm build
+      - name: Prepare Windows helpers
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - name: Delay the first child model response before it issues read
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          const path = 'packages/dsh-integration/tests/global-child-tools.test.ts';
+          const source = readFileSync(path, 'utf8');
+          const anchor = "if(agent.id!=='root'){await writeFile(process.env.DSH_HOME+";
+          if (source.split(anchor).length !== 2) throw new Error('fixture anchor mismatch');
+          writeFileSync(path, source.replace(anchor, "if(agent.id!=='root'){if(fresh)await new Promise(r=>setTimeout(r,1350));await writeFile(process.env.DSH_HOME+"));
+          NODE
+          git diff -- packages/dsh-integration/tests/global-child-tools.test.ts
+          pnpm test --maxWorkers=1 --reporter=verbose packages/dsh-integration/tests/global-child-tools.test.ts -t 'withdraws a root tool'
