@@ -187,6 +187,13 @@ export class CliProcess {
     return !!this.closing || !!this.failure;
   }
 
+  /** Check OS exit before reuse without suppressing buffered final protocol frames. */
+  get exited(): boolean {
+    const { pid, exitCode, signalCode } = this.child;
+    return exitCode !== null || signalCode !== null ||
+      (process.platform === 'win32' && pid !== undefined && isProcessExited(pid));
+  }
+
   get recentStderr(): string {
     return this.stderr;
   }
@@ -272,14 +279,11 @@ export class CliProcess {
 
   private async terminate() {
     const pid = this.child.pid;
-    if (pid && this.child.exitCode === null && this.child.signalCode === null) {
+    if (pid && !this.exited) {
       try {
         await terminateRuntimeTree(pid);
       } catch (error) {
-        if (
-          process.platform === 'win32' &&
-          (this.child.exitCode !== null || this.child.signalCode !== null || isProcessExited(pid))
-        ) {
+        if (process.platform === 'win32' && this.exited) {
           // Concurrent process exit on Windows causes taskkill.exe to return non-zero (128).
         } else if (process.platform === 'darwin' && (error as NodeJS.ErrnoException).code === 'EPERM') {
           // Darwin can return EPERM when a group includes an already exited helper.

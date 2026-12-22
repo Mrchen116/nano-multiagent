@@ -76,7 +76,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (mode === 'crash' || mode === 'restore-crash') process.exit(9);
   if (mode === 'reject') return send({ id, error: { code: -32002, message: 'model unavailable' } });
   if (mode === 'disconnect') {
-    process.stdout.end();
+    log({ disconnected: process.pid });
+    if (process.platform === 'win32') process.stdout.write('disconnect\n');
+    else process.stdout.end();
     return;
   }
   if (mode === 'tool') {

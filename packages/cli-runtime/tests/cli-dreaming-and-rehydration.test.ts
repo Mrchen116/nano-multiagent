@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -76,9 +77,7 @@ rl.on('line', line => {
   }
 });
 `;
-  writeFileSync(scriptPath, script, 'utf8');
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeCliFixture(scriptPath, script);
 }
 
 function makeFakeRehydrateCodex(dir: string, resumeFailFlagFile: string): string {
@@ -124,9 +123,7 @@ rl.on('line', line => {
   }
 });
 `;
-  writeFileSync(scriptPath, script, 'utf8');
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeCliFixture(scriptPath, script);
 }
 
 afterEach(() => {

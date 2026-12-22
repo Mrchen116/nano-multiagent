@@ -166,7 +166,9 @@ describe('refactor-1019 resident capability catalog isolation', () => {
     await runtime.rpc.request('session.ensure', { sessionId: 'sess-a', agentId: 'agent-a', revision: '1', ownerId: 'owner', cwd: wsA });
     const liveToolsBefore = ((await runtime.rpc.request('session.capabilities', { sessionId: 'sess-a' })) as { tools: string[] }).tools;
     expect(liveToolsBefore).toContain('read');
-    expect(liveToolsBefore).not.toContain('bash');
+    const shell = process.platform === 'win32' ? 'pwsh' : 'bash';
+    const shells = (tools: string[]) => tools.filter(name => name === 'bash' || name === 'pwsh');
+    expect(shells(liveToolsBefore)).toEqual([]);
 
     const [resA, resB, resFresh, resGlobal, resPersonal] = await Promise.all([
       runtime.rpc.request('configuration.catalog', { cwd: wsA, config: agentA, residentOnly: true }) as Promise<CatalogPayload>,
@@ -242,10 +244,10 @@ describe('refactor-1019 resident capability catalog isolation', () => {
 
     const liveToolsAfter = ((await runtime.rpc.request('session.capabilities', { sessionId: 'sess-a' })) as { tools: string[] }).tools;
     expect(liveToolsAfter).toEqual(liveToolsBefore);
-    const updatedA: AgentConfiguration = { ...agentA, revision: '2', toolAllowlist: ['read', 'bash'] };
+    const updatedA: AgentConfiguration = { ...agentA, revision: '2', toolAllowlist: ['read', shell] };
     await expect(runtime.rpc.request('configuration.apply', updatedA)).resolves.toMatchObject({ effective: true, revision: '2' });
     const liveToolsUpdated = ((await runtime.rpc.request('session.capabilities', { sessionId: 'sess-a' })) as { tools: string[] }).tools;
-    expect(liveToolsUpdated).toContain('bash');
+    expect(shells(liveToolsUpdated)).toEqual([shell]);
 
     const sessionEntries = await readdir(join(execHome, 'sessions')).catch(() => []);
     expect(sessionEntries.filter(name => name.startsWith('preview-'))).toEqual([]);
