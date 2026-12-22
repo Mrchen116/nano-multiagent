@@ -25,6 +25,12 @@ afterEach(() => {
   temps.cleanup();
 });
 
+function removeFailedStage(cwd: string) {
+  expect(realpathSync(dirname(cwd))).toBe(realpathSync(tmpdir()));
+  expect(basename(cwd)).toMatch(/^nano-cli-dream-/);
+  rmSync(cwd, {recursive:true, force:true});
+}
+
 function makeHangingCodexScript(dir: string, pidFile?: string): string {
   const scriptPathFile = join(dir, 'fake-hanging-codex.mjs');
   const writePid = pidFile
@@ -358,9 +364,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
           expect(report).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'), expect.any(Error));
           expect(existsSync(cwd)).toBe(true);
         } finally {
-          expect(realpathSync(dirname(cwd))).toBe(realpathSync(tmpdir()));
-          expect(basename(cwd)).toMatch(/^nano-cli-dream-/);
-          rmSync(cwd, {recursive:true, force:true});
+          removeFailedStage(cwd);
         }
       } else {
         await idle;
@@ -370,6 +374,40 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
     } finally {
       release.resolve();
       await runtime.shutdown();
+    }
+  });
+
+  it('reports a shared close failure to callers already waiting before the receipt', async () => {
+    const root = temps.makeTempDir('nano-reap-error-');
+    const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-close', 'root-close');
+    const marker = join(root, 'cwd');
+    const executable = makeFakeTraceCodex(root, join(root, 'step'), 'nothing_to_retain', '', marker);
+    const runtime = new CliMainRuntime({agents:[cfg]});
+    const close = CliProcess.prototype.close;
+    let shared: Promise<void> | undefined;
+    vi.spyOn(CliProcess.prototype, 'close').mockImplementation(function(this: CliProcess) {
+      return shared ??= close.call(this).then(() => { throw new Error('shared close failure'); });
+    });
+    await runtime.start();
+    try {
+      await addEligibleInboxEvent(runtime, cfg.agentId, 'root-close', workspace);
+      const runner = new CliDreamingRunner({
+        getMemoryContext: id => runtime.dreamingContext(id),
+        references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+        getConfig: () => cfg,
+        resolveRootSessionId: () => 'root-close',
+        executableOverrides: {codex: executable},
+      });
+      const run = runner.run(cfg.agentId);
+      const before = runner.whenIdle(cfg.agentId).catch(error => error);
+      const result = await run;
+      const after = runner.whenIdle(cfg.agentId).catch(error => error);
+      expect(result.reason).toBe('nothing_to_retain');
+      expect(await before).toMatchObject({message:'shared close failure'});
+      expect(await after).toMatchObject({message:'shared close failure'});
+    } finally {
+      await runtime.shutdown();
+      if (existsSync(marker)) removeFailedStage(readFileSync(marker, 'utf8'));
     }
   });
 

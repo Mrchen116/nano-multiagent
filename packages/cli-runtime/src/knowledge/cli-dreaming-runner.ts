@@ -580,7 +580,6 @@ export class CliDreamingRunner {
 
   /** Wait for the current run and outstanding process and directory cleanup for this agent. */
   async whenIdle(agentId: string): Promise<void> {
-    await this.whenSettled(agentId);
     const pending = this.cleanups.get(agentId);
     if (!pending) return;
     const results = await Promise.allSettled(pending);
@@ -625,6 +624,7 @@ export class CliDreamingRunner {
       timeoutError?: Error;
       finalized: boolean;
       cleanupStage?: () => void;
+      cleanup?: Promise<void>;
       recordTimeoutNotice?: (msg: string) => void;
       finalizeTimeout?: (err: Error) => CliDreamingRunResult;
     } = { timedOut: false, finalized: false };
@@ -646,6 +646,17 @@ export class CliDreamingRunner {
       rejectTask = reject;
     });
     this.inFlight.set(agentId, task);
+    // Subscribe once at admission. A close rejection can settle before an existing
+    // waiter gets another turn to look up the cleanup after the receipt.
+    const pending = this.cleanups.get(agentId) ?? new Set<Promise<void>>();
+    this.cleanups.set(agentId, pending);
+    const drained = task.then(() => runState.cleanup);
+    pending.add(drained);
+    void drained.catch(error => console.error('[CliDreamingRunner] run or stage cleanup failed', error))
+      .finally(() => {
+        pending.delete(drained);
+        if (!pending.size) this.cleanups.delete(agentId);
+      });
 
     let settled = false;
     let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
@@ -694,7 +705,7 @@ export class CliDreamingRunner {
           runState.finalized = true;
         } finally {
           runState.finalized = true;
-          try { runState.cleanupStage?.(); } catch (error) { console.error('[CliDreamingRunner] stage cleanup failed', error); }
+          try { runState.cleanupStage?.(); } catch (error) { runState.cleanup = Promise.reject(error); }
         }
         finish({ ok: true, value: fallbackResult });
       }, forceDelayMs);
@@ -720,6 +731,7 @@ export class CliDreamingRunner {
       timeoutError?: Error;
       finalized: boolean;
       cleanupStage?: () => void;
+      cleanup?: Promise<void>;
       recordTimeoutNotice?: (msg: string) => void;
       finalizeTimeout?: (err: Error) => CliDreamingRunResult;
     },
@@ -1000,15 +1012,7 @@ export class CliDreamingRunner {
       if (!stageProcesses.size) return removeStage();
       // Forced settlement and normal completion share ownership. A slow close must not
       // delay the receipt or release a working directory still held by the process tree.
-      const pending = this.cleanups.get(agentId) ?? new Set<Promise<void>>();
-      this.cleanups.set(agentId, pending);
-      const cleanup = Promise.all([...stageProcesses].map(proc => proc.close())).then(removeStage);
-      pending.add(cleanup);
-      void cleanup.catch(error => console.error('[CliDreamingRunner] stage cleanup failed', error))
-        .finally(() => {
-          pending.delete(cleanup);
-          if (!pending.size) this.cleanups.delete(agentId);
-        });
+      runState.cleanup = Promise.all([...stageProcesses].map(proc => proc.close())).then(removeStage);
     };
 
     try {
