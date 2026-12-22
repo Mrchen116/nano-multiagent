@@ -46,3 +46,9 @@ Windows 维护者无法从现有红灯判断恢复失败、注入失效还是平
 #### Scenario: 隔离和拒绝路径
 - WHEN 停用或删除一个 Agent、关闭控制通道，或遇到未认可的 profile 内容
 - THEN 其他 Agent 正常，进程和租约按所有权收口，未认可的内容不被替换，真实失败保留
+
+## 实施取证
+
+[第一轮 Windows 49 项](https://github.com/Mrchen116/nano-multiagent/actions/runs/51122070931/job/157870044945) 在隔离 runner 复现 7 项失败。任务强杀已进入目标窗口并返回 Windows 退出码 1，三次冷启动在 30 秒边界超时；同组日程用例耗时 29.617 秒。DSH 使用 Windows PowerShell 执行命令，普通 Bash 进程树与原生 PTY 需分别配置。关闭控制管道出现宿主 `output_closed` 主动终止的证据；关停 RPC 保留 Inbox，Windows 退出时不执行 POSIX 的 SIGTERM 清理。旧探针在注入前已报告文件期限到期。关停差异是实测事实，不将两种操作的用户语义视作等价。
+
+[第二轮定向九项](https://github.com/Mrchen116/nano-multiagent/actions/runs/51125286464/job/157881316858) 单独复验上述路径、断连回合和探针场景。此前 `No turn/end for incomplete` 只在部分运行出现，没有当时的底层网络轨迹，不能确证唯一诱因。保留首段真实闭连；取消阶段改为断开真实请求的连接，不再关闭并立即重绑监听端口。核对取消输入的持久终态与 idle，再用同一客户端提交后续两个失败，按输入核对消费序号、通知和终态。五秒未结束仍失败。
