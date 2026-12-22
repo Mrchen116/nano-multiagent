@@ -73,3 +73,10 @@ jobs:
           apps/im-server/tests/wechat-shadow-receipts.test.ts
           apps/im-server/tests/window-bridge-inventory.test.ts
           apps/im-server/tests/work-ring-buffer.test.ts
+          apps/im-server/tests/device-transfer-history.test.ts
+          apps/im-server/tests/dynamic-unnamed-group-title.test.ts
+          apps/im-server/tests/external-ingress.test.ts
+          apps/im-server/tests/team-admission-events.test.ts
+          apps/im-server/tests/team-admission.test.ts
+          apps/im-server/tests/user-avatar.test.ts
+          apps/im-server/tests/wechat-channel.test.ts
