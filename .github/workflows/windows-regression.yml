@@ -45,21 +45,29 @@ jobs:
     name: ${{ inputs.suite == 'nightly' && 'Windows upgrade and chaos' || 'Windows source smoke' }}
     runs-on: windows-2025
     timeout-minutes: ${{ inputs.suite == 'nightly' && 60 || 25 }}
+    env:
+      CHECKOUT: ${{ inputs.suite == 'smoke' && 'w/desktop/dev/src' || '.' }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.suite == 'smoke' && 'w/desktop/dev/src' || '.' }}
     steps:
       - uses: actions/checkout@v4
         with:
+          path: ${{ env.CHECKOUT }}
           persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 11.7.0
+          package_json_file: ${{ env.CHECKOUT }}/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
           cache: pnpm
+          cache-dependency-path: ${{ env.CHECKOUT }}/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: apps/desktop
+          workspaces: ${{ env.CHECKOUT }}/apps/desktop
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
       - run: npm --prefix src/IM/frontend ci
@@ -68,6 +76,11 @@ jobs:
         if: inputs.suite != 'nightly'
         run: |
           ./tests/integration/windows/build-helpers.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The Windows scheduled host resolves Node and Desktop home from the source path.
+          New-Item -Type Directory -Force runtime,../../versions | Out-Null
+          Copy-Item (Get-Command node.exe).Source runtime/node.exe
+          node -e "require('node:fs').accessSync('apps/im-server/lib/main.js')"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --manifest-path apps/desktop/Cargo.toml --bin crewden-desktop
       - name: Verify failure detection

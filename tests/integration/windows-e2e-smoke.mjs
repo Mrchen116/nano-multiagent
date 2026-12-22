@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
-import {copyFileSync,symlinkSync,unlinkSync,existsSync, mkdirSync, writeFileSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, closeSync} from 'node:fs';
+import {existsSync, mkdirSync, writeFileSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, closeSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -10,22 +10,20 @@ import {lan, model, stream, wait} from './windows/probes.mjs';
 
 const win = process.platform === 'win32';
 const root = realpathSync(mkdtempSync(join(tmpdir(),'crewden-ci-')));
+// Only the disposable runner uses the real checkout beneath its Desktop root.
+const staged = win && process.env.RUNNER_ENVIRONMENT === 'github-hosted' && !process.argv.includes('--nightly');
+const sourceRoot = staged ? join(process.env.GITHUB_WORKSPACE,'w') : root;
+if (staged) {
+  assert.equal(resolve(sourceRoot,'desktop/dev/src').toLowerCase(),process.cwd().toLowerCase());
+  assert(!existsSync(join(sourceRoot,'nano')));
+}
 const stub = await model();
 const load = path => existsSync(path) && JSON.parse(readFileSync(path,'utf8'));
 const text = path => existsSync(path) ? readFileSync(path,'utf8') : '';
 
 async function desktop(dir, exe, installed = false) {
   // Installed runs must discover the previous data through the installer's DataRoot.
-  let repo = process.cwd();
-  if (win && !installed) {
-    // Task Scheduler does not inherit the launcher environment. DesktopGatewayHost
-    // discovers Desktop home two levels above the version root and Node under runtime.
-    repo = join(dir,'desktop','versions','source');
-    mkdirSync(join(repo,'runtime'),{recursive:true});
-    copyFileSync(process.execPath,join(repo,'runtime','node.exe'));
-    for (const child of ['apps','packages','src']) symlinkSync(resolve(child),join(repo,child),'junction');
-  }
-  const args = installed ? [] : ['--isolated-root',dir,'--dev-repo-root',repo];
+  const args = installed ? [] : ['--isolated-root',dir,'--dev-repo-root',process.cwd()];
   const conn = join(dir,'nano','connections','solo-local');
   const gateway = () => load(join(conn,'.gateway-state.json'));
   const log = () => text(join(conn,'gateway.log'));
@@ -202,7 +200,7 @@ try {
     await nightly(desktop,root,stub);
   } else {
     try { await lan(root); } catch (error) { console.error(error); process.exitCode = 1; }
-    const app = await desktop(root,resolve('apps/desktop/target/debug/crewden-desktop' + (win ? '.exe' : '')));
+    const app = await desktop(sourceRoot,resolve('apps/desktop/target/debug/crewden-desktop' + (win ? '.exe' : '')));
     try {
       await app.start();
       await app.create();
@@ -212,12 +210,6 @@ try {
   }
 } finally {
   stub.close();
-  if (win) {
-    for (const child of ['apps','packages','src']) {
-      const link = join(root,'desktop','versions','source',child);
-      if (existsSync(link)) unlinkSync(link);
-    }
-  }
-  try { if (!process.argv.includes('--nightly')) scan(root,false); }
+  try { if (!process.argv.includes('--nightly')) scan(sourceRoot,false); }
   finally { rmSync(root,{recursive:true,force:true,maxRetries:5}); }
 }

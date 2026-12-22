@@ -33,7 +33,10 @@ export function diagnostics(logs, nightly, injected = '') {
 }
 
 export function scan(dir,nightly,injected) {
-  const files = readdirSync(dir,{recursive:true,withFileTypes:true})
+  // Never walk the checkout or extracted dependency trees under desktop.
+  const files = [...readdirSync(dir,{withFileTypes:true}),
+    ...readdirSync(join(dir,'desktop'),{withFileTypes:true}),
+    ...readdirSync(join(dir,'nano'),{recursive:true,withFileTypes:true})]
     .filter(f => f.isFile() && /\.log(?:\.\d+)?$/.test(f.name));
   const logs = files.map(f => [basename(f.name),readFileSync(join(f.parentPath,f.name),'utf8')]);
   const result = diagnostics(logs,nightly,injected);
