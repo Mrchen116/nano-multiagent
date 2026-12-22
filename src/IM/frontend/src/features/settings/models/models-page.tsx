@@ -6,6 +6,7 @@ import { useIsMobile } from '../../../hooks/use-is-mobile';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
 import { useAuthStore } from '../../auth/auth-store';
 import { getOnboarding } from '../../onboarding/onboarding-api';
+import { formatNodeOptionLabel, selectPreferredNode } from '../../onboarding/node-option-label';
 import { ModelServicesPanel } from './model-services-panel';
 import { ModelSelect } from './model-select';
 
@@ -56,7 +57,8 @@ export function ModelsPage() {
         : false,
   });
   const hasData = state.data !== undefined;
-  const node = state.data?.nodes.find(n => n.node_id === nodeId) ?? state.data?.nodes[0];
+  const nodes = state.data?.nodes ?? [];
+  const node = (nodeId ? nodes.find(n => n.node_id === nodeId) : undefined) ?? selectPreferredNode(nodes);
   const title = t('settings.models.title');
   const staleNotice = hasData && state.isError ? <div className="model-notice" role="status"><p>{text('刷新电脑状态失败，当前显示上次读取的结果；正在编辑的内容已保留。', 'Could not refresh computer status. Showing the last known state; your edits are preserved.')}</p><button type="button" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : null;
   return <section className="model-settings-page"><div className="model-settings-inner">
@@ -71,7 +73,7 @@ export function ModelsPage() {
             disabled={editing}
             value={node.node_id}
             triggerClassName="model-device-select"
-            options={(state.data?.nodes ?? []).map(n => ({ value: n.node_id, label: n.alias || n.node_name }))}
+            options={nodes.map(n => ({ value: n.node_id, label: formatNodeOptionLabel(n, nodes, t) }))}
             onValueChange={setNodeId}
           />
           <span className={`model-device-status ${node.status !== 'online' ? 'offline' : ''}`}>{node.status === 'online' ? text('在线', 'Online') : node.status === 'degraded' ? t('settings.nodes.statusDegraded') : text('离线', 'Offline')}</span>

@@ -372,7 +372,7 @@ export default class NanoRuntime {
       if (!binding || this.configurations.get(`nano:${binding.agentId}:${binding.revision}`)?.mode !== 'global') return;
       this.peer.notify('session.work.changed', {sessionId:rootSessionId,rootSessionId,childId}, `session.work.changed:${childId}`);
     };
-    const modelFiber = ctx.plugin(ModelPolicy, { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
+    const modelFiber = ctx.plugin(ModelPolicy, { check: (agent: Agent, run: import('./model-fallback.js').ModelRun) => this.peer.request('model.check', { sessionId: agent.id, turn: run.turn, turns: run.attempts.map(attempt => attempt.turn) }, { timeoutMs: 15_000 }) as Promise<{ published: boolean }>, notify: (sessionId: string) => {
       const rootSessionId = boundRoot(sessionId);
       const session = ctx.sessions.get(SessionId(sessionId));
       if (session?.header.origin === 'subagent')

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { DesktopDualInstallPicker, hasDesktopInstallAwareness } from '../../../desktop/desktop-install-picker';
 import { useTranslation } from '../../../i18n';
+import { copyText } from '../../../clipboard';
 import { useAuthStore } from '../../auth/auth-store';
 import { getOnboarding } from '../../onboarding/onboarding-api';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from '../../onboarding/windows-install';
@@ -42,8 +43,9 @@ export function NodeConnectGuide({ node, onRefresh }: { node?: NodeSettingsProfi
       <pre className="node-command"><code>{mode === 'agent' ? prompt : command}</code></pre>
       <button className="node-button primary" onClick={() => {
         setCopyError(false); void (async () => {
-          try { await navigator.clipboard.writeText(mode === 'agent' ? prompt : command); setCopied(true); }
-          catch { setCopied(false); setCopyError(true); }
+          const ok = await copyText(mode === 'agent' ? prompt : command);
+          setCopied(ok);
+          setCopyError(!ok);
         })();
       }}><NodeIcon name="copy"/>{t(copied ? 'nodeUpdate.copied' : mode === 'agent' ? 'computers.copyInstructions' : 'computers.copyCommand')}</button>
       {copyError && <p className="node-form-error" role="alert">{t('computers.copyFailed')}</p>}

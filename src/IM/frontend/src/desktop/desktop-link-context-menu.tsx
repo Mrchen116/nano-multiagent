@@ -2,6 +2,7 @@ import { Copy, ExternalLink, PanelRight } from "lucide-react";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "../i18n";
+import { copyText } from "../clipboard";
 import { openDesktopExternal } from "./desktop-api";
 import { openDesktopWebLink } from "./desktop-link-router";
 
@@ -90,9 +91,7 @@ export function DesktopLinkContextMenu({
         className="artifact-tab-menu-item"
         onClick={() => {
           onClose();
-          if (navigator.clipboard?.writeText) {
-            void navigator.clipboard.writeText(menu.url).catch(() => {});
-          }
+          void copyText(menu.url);
         }}
       >
         <span className="artifact-tab-menu-label">

@@ -1,6 +1,8 @@
 import { usageNodeMeta } from './usage-facts.js';
 import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { usageHttp, usageExtendedAccept, usagePolicyVersion, normalizeUsageVersion, type UsageConsent, type UsageMetric, type UsageActivity, type UsageSummary, type UsageDaily, type UsageSnapshot } from '@nano/product-contracts/im-usage-http';
 import { classifyOriginSecurity } from '@nano/product-contracts';
 import type { FastifyInstance } from 'fastify';
@@ -10,6 +12,20 @@ import { isSoloPersonalOnly, requireCompanyAdmin } from './identity.js';
 import { fail, all, query, rateLimitSource, type ImContext } from './context.js';
 
 export interface UsageOptions {mode?:'personal'|'team';receiverUrl?:string;channel?:string;token?:string;acceptToken?:string;allowPrivateHttp?:boolean;path?:string}
+
+/** Resolve the sibling usage worker entry without falling back to stale compiled `lib/` artifacts. */
+export function resolveUsageWorkerSpec(moduleUrl: string = import.meta.url): { url: URL; execArgv: string[] } {
+  const jsUrl = new URL('./usage-worker.js', moduleUrl);
+  if (existsSync(jsUrl)) {
+    return { url: jsUrl, execArgv: [] };
+  }
+  const tsUrl = new URL('./usage-worker.ts', moduleUrl);
+  if (existsSync(tsUrl)) {
+    const tsxImport = pathToFileURL(createRequire(moduleUrl).resolve('tsx')).href;
+    return { url: tsUrl, execArgv: ['--import', tsxImport] };
+  }
+  throw new Error('usage_worker_not_found');
+}
 type Pending={resolve:(value:any)=>void;reject:(error:Error)=>void;timer:ReturnType<typeof setTimeout>};
 /** Keep optional statistics off the IM request path, including disk work and HTTP delivery. */
 export class Usage {
@@ -33,8 +49,8 @@ export class Usage {
   // Reopening an existing store without a receiver must invalidate the previous grants.
   if(!this.receiver&&!options.acceptToken&&!existsSync(options.path??path))return;
   try {
-   const workerUrl=new URL('./usage-worker.js',import.meta.url);
-   this.worker=new Worker(existsSync(workerUrl)?workerUrl:new URL('../lib/usage-worker.js',import.meta.url),{workerData:{source,path:options.path??path,receiver:this.receiver,channel:this.channel,token:options.token??'',mode:options.mode??'personal'},execArgv:[]});
+   const { url: workerUrl, execArgv } = resolveUsageWorkerSpec(import.meta.url);
+   this.worker=new Worker(workerUrl,{workerData:{source,path:options.path??path,receiver:this.receiver,channel:this.channel,token:options.token??'',mode:options.mode??'personal'},execArgv});
    this.worker.unref();
    this.worker.on('message',r=>{
     if(r.ready){

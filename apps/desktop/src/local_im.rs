@@ -1196,7 +1196,10 @@ fn write_private_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Create directory {}: {e}", parent.display()))?;
     }
     let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), random_hex_token(4)));
-    fs::write(&tmp, bytes).map_err(|e| format!("Write {}: {e}", tmp.display()))?;
+    if let Err(e) = fs::write(&tmp, bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Write {}: {e}", tmp.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1651,7 +1654,7 @@ fn pick_solo_im_port(
 }
 
 fn read_log_tail(path: &Path, max_lines: usize) -> String {
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Some(raw) = crate::config::read_file_tail_utf8(path, 4096) else {
         return String::new();
     };
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -1875,6 +1878,7 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
 
     // Stop any previous active Solo IM or stale `.solo-im.pid` before probing ports.
     stop_active_solo_im(state).await;
+    crate::config::rotate_log_if_needed(&log_path, crate::config::MAX_LOG_BYTES);
 
     let (preferred_port, lan_enabled) = {
         let cfg = state.host_config.read().unwrap();

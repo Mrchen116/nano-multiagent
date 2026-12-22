@@ -1253,7 +1253,10 @@ pub fn write_private_json<T: Serialize>(path: &Path, value: &T) -> Result<(), St
     }
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     let tmp = path.with_extension(format!("tmp-{}-{}", std::process::id(), random_hex_token(4)));
-    fs::write(&tmp, &bytes).map_err(|e| format!("Write {}: {e}", tmp.display()))?;
+    if let Err(e) = fs::write(&tmp, &bytes) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Write {}: {e}", tmp.display()));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1289,7 +1292,101 @@ pub fn append_private_jsonl<T: Serialize>(path: &Path, value: &T) {
     }
 }
 
+pub(crate) const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
+pub(crate) fn prev_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".prev");
+    PathBuf::from(name)
+}
+
+/// Rotate `path` to `<path>.prev` when its size reaches `max_bytes`, keeping one backup.
+pub(crate) fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
+    if max_bytes == 0 {
+        return;
+    }
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() < max_bytes {
+        return;
+    }
+    let prev = prev_log_path(path);
+    let _ = crate::file_io::remove_file_with_retry(&prev);
+    let _ = crate::file_io::rename_with_retry(path, &prev);
+}
+
+/// Read up to `max_bytes` from the tail of `path` using `SeekFrom::End`,
+/// skipping any leading UTF-8 continuation bytes if the seek lands mid-character.
+pub(crate) fn read_file_tail_utf8(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if max_bytes == 0 {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    let to_read = usize::try_from(len.min(max_bytes as u64)).ok()?;
+    let truncated = len > max_bytes as u64;
+    if truncated {
+        file.seek(SeekFrom::End(-(to_read as i64))).ok()?;
+    }
+    let mut buf = Vec::with_capacity(to_read);
+    file.take(to_read as u64).read_to_end(&mut buf).ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    let mut start = 0usize;
+    if truncated {
+        while start < buf.len() && start < 4 && (buf[start] & 0b1100_0000) == 0b1000_0000 {
+            start += 1;
+        }
+    }
+    Some(String::from_utf8_lossy(&buf[start..]).into_owned())
+}
+
+/// Remove stale atomic-write `*.tmp-*` files left behind by prior crashed Desktop processes.
+pub fn cleanup_stale_temp_files(paths: &DesktopPaths) {
+    let own_prefix = format!(".tmp-{}-", std::process::id());
+    let mut dirs = vec![
+        paths.desktop_home.clone(),
+        paths.solo_im_data_dir(),
+        paths.desktop_home.join("update-offers"),
+    ];
+    if let Ok(entries) = paths.connection_entries() {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                dirs.push(p);
+            }
+        }
+    }
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.contains(".tmp-") && !name.contains(&own_prefix) {
+                let _ = crate::file_io::remove_file_with_retry(&path);
+            }
+        }
+    }
+}
+
 pub fn append_host_log(paths: Option<&DesktopPaths>, level: &str, message: &str) -> PathBuf {
+    static LOG_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     let target = paths
         .map(|p| p.host_log_path())
         .unwrap_or_else(|| std::env::temp_dir().join("crewden-desktop-host.log"));
@@ -1308,6 +1405,8 @@ pub fn append_host_log(paths: Option<&DesktopPaths>, level: &str, message: &str)
         message.replace('\n', " ")
     );
     use std::io::Write;
+    let _guard = LOG_LOCK.get_or_init(|| std::sync::Mutex::new(())).lock();
+    rotate_log_if_needed(&target, MAX_LOG_BYTES);
     if let Ok(mut file) = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1774,5 +1873,90 @@ mod tests {
             let post_create_link = local_node_bridge_endpoint(&link_dir.join("config.yaml"));
             assert_eq!(post_create_link, pre_create_real);
         }
+    }
+
+    #[test]
+    fn read_file_tail_utf8_seeks_cleanly_across_multibyte_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tail.log");
+        // Each Chinese char is 3 bytes (`中文日志` = 12 bytes) + ASCII suffix.
+        let content = format!("{}中文日志-OK", "A".repeat(8192));
+        fs::write(&file, &content).unwrap();
+
+        // Seek right into the middle of `中` and `文` bytes: must not emit U+FFFD replacement chars.
+        let tail_mid_1 = read_file_tail_utf8(&file, 14).unwrap();
+        assert!(!tail_mid_1.contains('\u{FFFD}'));
+        assert!(tail_mid_1.ends_with("文日志-OK"));
+
+        let tail_mid_2 = read_file_tail_utf8(&file, 13).unwrap();
+        assert!(!tail_mid_2.contains('\u{FFFD}'));
+        assert!(tail_mid_2.ends_with("文日志-OK"));
+
+        // Exact boundary includes the full multibyte char.
+        let tail_exact = read_file_tail_utf8(&file, 15).unwrap();
+        assert_eq!(tail_exact, "中文日志-OK");
+
+        // File smaller than max_bytes returns full content.
+        let small = dir.path().join("small.log");
+        fs::write(&small, "第一行\n第二行").unwrap();
+        assert_eq!(read_file_tail_utf8(&small, 4096).as_deref(), Some("第一行\n第二行"));
+    }
+
+    #[test]
+    fn rotate_log_if_needed_caps_size_and_keeps_single_prev_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("desktop-host.log");
+        let prev = prev_log_path(&log);
+        fs::write(&log, vec![b'x'; 64]).unwrap();
+
+        // Below threshold: no rotation.
+        rotate_log_if_needed(&log, 128);
+        assert!(log.is_file());
+        assert!(!prev.exists());
+
+        // At threshold: rotates to .prev.
+        rotate_log_if_needed(&log, 64);
+        assert!(!log.exists());
+        assert_eq!(fs::read(&prev).unwrap().len(), 64);
+
+        // Second rotation overwrites .prev (keeps at most 1 backup).
+        fs::write(&log, vec![b'y'; 80]).unwrap();
+        rotate_log_if_needed(&log, 64);
+        assert!(!log.exists());
+        assert_eq!(fs::read(&prev).unwrap(), vec![b'y'; 80]);
+    }
+
+    #[test]
+    fn cleanup_stale_temp_files_removes_foreign_tmp_and_keeps_regular_and_own_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        fs::create_dir_all(&paths.desktop_home).unwrap();
+        fs::create_dir_all(paths.solo_im_data_dir()).unwrap();
+        let conn = paths.connection_dir(SOLO_STORAGE_KEY).unwrap();
+        fs::create_dir_all(&conn).unwrap();
+
+        let stale_home = paths.desktop_home.join("host-config.tmp-999999-abcd");
+        let own_home = paths
+            .desktop_home
+            .join(format!("host-config.tmp-{}-ef01", std::process::id()));
+        let keep_regular = paths.desktop_home.join("host-config.json");
+        let stale_conn = conn.join("config.tmp-999999-1234");
+        let stale_solo = paths.solo_im_data_dir().join("lan-address.tmp-999999-5678");
+
+        for p in [&stale_home, &own_home, &keep_regular, &stale_conn, &stale_solo] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        cleanup_stale_temp_files(&paths);
+
+        assert!(!stale_home.exists());
+        assert!(!stale_conn.exists());
+        assert!(!stale_solo.exists());
+        assert!(own_home.is_file());
+        assert!(keep_regular.is_file());
     }
 }

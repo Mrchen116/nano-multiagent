@@ -1145,6 +1145,26 @@ describe("MessagePane", () => {
       expect(await screen.findByText(/Copy failed/i)).toBeInTheDocument();
     });
 
+    it("falls back to execCommand('copy') in plain-HTTP contexts without navigator.clipboard", async () => {
+      const originalExecCommand = document.execCommand;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: undefined,
+      });
+      const execCommand = vi.fn(() => true);
+      document.execCommand = execCommand;
+      try {
+        render(pane(DIRECT_CONV, { messages: SAMPLE_MESSAGES }));
+
+        fireEvent.click(screen.getByTestId("message-copy-m2"));
+
+        expect(await screen.findByText(/Copied/i)).toBeInTheDocument();
+        expect(execCommand).toHaveBeenCalledWith("copy");
+      } finally {
+        document.execCommand = originalExecCommand;
+      }
+    });
+
     it("restores focus to the connected trigger after copy success closes the menu", async () => {
       const user = userEvent.setup();
       const writeText = stubClipboard();

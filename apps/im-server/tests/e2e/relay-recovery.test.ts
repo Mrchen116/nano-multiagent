@@ -204,7 +204,7 @@ it.each([['turn_end','socket'],['message_sent','socket'],['message_sent','http']
     const reply = await g.frames.send('agent.message', {node_id:g.node, to:'conversation:'+chat,
       from_session_id:'global|tool_call:reply', text:'Itinerary'});
     const message = async () => (await f.http('GET', path+'/'+sent.id, undefined, f.tokens.alice)).body.message;
-    expect((await message()).agent_handling).toBe('thinking');
+    expect((await message()).agent_handling).toBeUndefined();
     await append('message_sent', {call_id:'reply', conversation_id:chat, message_id:reply.payload.message_id});
     expect((await message()).agent_handling).toBeUndefined();
   }
@@ -221,4 +221,78 @@ it.each([['turn_end','socket'],['message_sent','socket'],['message_sent','http']
   expect((await history()).agent_handling).toBeUndefined();
   await receipt('completed');
   expect((await history()).agent_handling).toBeUndefined();
+});
+
+it('clears direct agent_handling on any subsequent DM reply regardless of reply_to and on terminal CLI turns without inbox_read_committed', async () => {
+  const f = await start(), g = await bind(f);
+  const chat = (await f.http('POST', '/im/v1/conversations', {
+    title: 'Direct CLI', type: 'direct', participants: [{ type: 'agent', id: 'global' }],
+  }, f.tokens.alice)).body.id;
+  const path = `/im/v1/conversations/${chat}/messages`;
+  const readMsg = async (id: string) => (await f.http('GET', `${path}/${id}`, undefined, f.tokens.alice)).body.message;
+  const acceptRelay = async (messageId: string, reqId: string) => {
+    const frame = await g.frames.next(item => item.type === 'relay.message' && item.payload.message?.id === messageId);
+    const ack = await g.frames.send('node.delivery_receipt', {
+      node_id: g.node, relay_task_id: frame.payload.relay_task_id, delivery_status: 'accepted', request_id: reqId,
+    });
+    expect(ack.type).toBe('ack');
+    return frame.payload.relay_task_id as string;
+  };
+
+  // 1. External CLI / unquoted DM reply without inbox_read_committed clears accepted immediately.
+  const m1 = (await f.http('POST', path, { sender_user_id: 'alice', content: 'First' }, f.tokens.alice)).body;
+  await acceptRelay(m1.id, 'acc-1');
+  expect((await readMsg(m1.id)).agent_handling).toBe('accepted');
+  const r1 = await g.frames.send('agent.message', {
+    node_id: g.node, to: `conversation:${chat}`, from_session_id: 'global|tool_call:r1', text: 'Reply without reply_to',
+  });
+  expect(r1.type).toBe('ack');
+  expect((await readMsg(m1.id)).agent_handling).toBeUndefined();
+
+  // 2. A newer user message sent after r1 still waits, and a reply quoting an older message still clears it.
+  const m2 = (await f.http('POST', path, { sender_user_id: 'alice', content: 'Second' }, f.tokens.alice)).body;
+  expect((await readMsg(m2.id)).agent_handling).toBe('waiting');
+  await acceptRelay(m2.id, 'acc-2');
+  expect((await readMsg(m2.id)).agent_handling).toBe('accepted');
+  const r2 = await g.frames.send('agent.message', {
+    node_id: g.node, to: `conversation:${chat}`, from_session_id: 'global|tool_call:r2',
+    text: 'Answering while quoting m1', reply_to_message_id: m1.id,
+  });
+  expect(r2.type).toBe('ack');
+  expect((await readMsg(m2.id)).agent_handling).toBeUndefined();
+
+  // 3. A thread reply does NOT prematurely clear a newer main-timeline DM message.
+  const m3 = (await f.http('POST', path, { sender_user_id: 'alice', content: 'Third' }, f.tokens.alice)).body;
+  const relay3 = await acceptRelay(m3.id, 'acc-3');
+  const threadReply = await g.frames.send('agent.message', {
+    node_id: g.node, to: `conversation:${chat}`, from_session_id: 'global|tool_call:r3-thread',
+    text: 'Side thread note', in_thread_of: m1.id,
+  });
+  expect(threadReply.type).toBe('ack');
+  expect((await readMsg(m3.id)).agent_handling).toBe('accepted');
+  // Failing m3 via delivery receipt clears waiting cleanly.
+  const failAck = await g.frames.send('node.delivery_receipt', {
+    node_id: g.node, relay_task_id: relay3, delivery_status: 'failed', error_code: 'timeout', detail: 'Timed out', request_id: 'fail-3',
+  });
+  expect(failAck.type).toBe('ack');
+  expect((await readMsg(m3.id)).agent_handling).toBeUndefined();
+
+  // 4. External CLI turn_started (human trigger, no inbox_read_committed) + terminal failed turn_end clears waiting.
+  const m4 = (await f.http('POST', path, { sender_user_id: 'alice', content: 'Fourth' }, f.tokens.alice)).body;
+  await acceptRelay(m4.id, 'acc-4');
+  expect((await readMsg(m4.id)).agent_handling).toBe('accepted');
+  let seq = 0;
+  const append = async (type: string, payload: object, turnId?: string) => {
+    seq++;
+    const ack = await g.frames.send('agent.work.append', {
+      node_id: g.node, journal_id: 'cli-direct', from_seq: seq,
+      events: [{ seq, type, payload, event_id: `cli-${seq}`, root_agent_id: 'global', session_id: 'cli-main', observed_at: new Date().toISOString(), ...(turnId ? { turn_id: turnId } : {}) }],
+    });
+    expect(ack.payload).toMatchObject({ through_seq: seq });
+  };
+  await append('session_registered', { scope: 'global_main', runtime: 'codex' });
+  await append('turn_started', { origin: 'system', trigger: { kind: 'human', source: { kind: 'human', messageId: m4.id, channel: chat } } }, 'cli-turn-1');
+  expect((await readMsg(m4.id)).agent_handling).toBe('thinking');
+  await append('turn_end', { status: 'failed', error: 'provider timeout' }, 'cli-turn-1');
+  expect((await readMsg(m4.id)).agent_handling).toBeUndefined();
 });

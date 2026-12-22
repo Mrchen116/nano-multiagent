@@ -202,6 +202,7 @@ export class ConfigurationInspector {
   private readonly failures = new Map<string, {until: number; error: Error; agentId: string; cwd: string}>();
   private readonly pendingReleases = new Set<Promise<void>>();
   private resident?: ResidentWorker;
+  private readonly activeHomes = new Set<string>();
   private generation = 0;
   private closed = false;
   private startup?: Promise<void>;
@@ -445,6 +446,7 @@ export class ConfigurationInspector {
     cwd: string | undefined, patch: unknown[], check: () => void): Promise<void> {
     await this.initialize(); check();
     slot.home = await mkdtemp(join(this.options.root, `inspection-${slot.id}-`));
+    this.activeHomes.add(slot.home);
     await prepareProfile(slot.home, patch); check();
     slot.worker = new RuntimeClient({home:slot.home,cwd:cwd ?? slot.home,env:this.options.env,onLog:this.options.onLog,
       inspectionWorker:{...options,id:slot.id}});
@@ -469,6 +471,8 @@ export class ConfigurationInspector {
       this.log('cleanup.error', {...trace,inspection_home:slot.home,worker_pid:slot.worker?.process.pid,stage,
         code:cause.code,signal:cause.signal,killed:cause.killed});
       throw this.cleanupError = cleanupFailed();
+    } finally {
+      if (slot.home) this.activeHomes.delete(slot.home);
     }
   }
 
@@ -759,16 +763,33 @@ export class ConfigurationInspector {
     for (const entry of await readdir(this.options.root, {withFileTypes:true})) {
       if (!entry.isDirectory() || !/^inspection-[0-9a-f-]{36}-[A-Za-z0-9]+$/.test(entry.name)) continue;
       const home = join(this.options.root, entry.name);
+      if (this.activeHomes.has(home)) continue;
       try {
         const path = join(home,'inspection.json');
-        const lease = JSON.parse(await readFile(path,'utf8')) as {id:string;pid:number};
+        let rawLease: string;
+        try {
+          rawLease = await readFile(path, 'utf8');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            // Node crashed during prepareProfile before spawning a worker and writing its lease.
+            await rm(home, { recursive: true, force: true });
+            this.orphanTotal++;
+            this.log('orphan.reclaimed', {
+              refresh_id: entry.name.slice('inspection-'.length, 'inspection-'.length + 36),
+              reason: 'missing_lease',
+            });
+            continue;
+          }
+          throw error;
+        }
+        const lease = JSON.parse(rawLease) as {id:string;pid:number};
         if (typeof lease.id !== 'string' || lease.id.length !== 36 || !entry.name.startsWith(`inspection-${lease.id}-`) || !Number.isSafeInteger(lease.pid) || lease.pid<=0) throw cleanupFailed();
         const file = await lstat(path);
         if (!file.isFile()) throw cleanupFailed();
         const info = await processInfo(lease.pid);
         if (info) {
           const marked = info.command.split(/\s+/).includes(`--nano-inspection-id=${lease.id}`);
-          // Even legacy leases are written after spawn. A newer Windows PID cannot
+          // Even legacy leases are written after spawn. A newer reused PID cannot
           // own this lease. Never signal it, and retain contradictory identities.
           const start = info.startMs;
           if (start !== undefined && Number.isSafeInteger(start) && start > Math.max(file.birthtimeMs,file.mtimeMs)) {
@@ -843,6 +864,14 @@ async function waitForGroupExit(pid: number): Promise<void> {
   }
   throw cleanupFailed();
 }
+async function otherGroupMemberAlive(pgid: number): Promise<boolean> {
+  const { stdout } = await execute('ps', ['-eo', 'pgid=,pid=,stat='], { timeout: 1000 });
+  return stdout.split('\n').some(line => {
+    const [group, procPid, state] = line.trim().split(/\s+/);
+    return Number(group) === pgid && Number(procPid) !== pgid && !!state && !state.startsWith('Z');
+  });
+}
+
 async function processInfo(pid: number): Promise<{command:string;startMs?:number;children?:number[]} | undefined> {
   if (process.platform === 'win32') {
     // Recovery must verify the inspection ID before acting on a reused PID.
@@ -857,15 +886,30 @@ async function processInfo(pid: number): Promise<{command:string;startMs?:number
        }
        @{command=$p.CommandLine; startMs=$birth; children=$children} | ConvertTo-Json -Compress`],
       {timeout:10000, windowsHide:true});
-    const info = JSON.parse(stdout);
-    if (typeof info.command === 'string' && info.command.trim()) return info;
+    const info = JSON.parse(stdout) as { command?: unknown; startMs?: unknown; children?: unknown };
+    const command = typeof info.command === 'string' ? info.command.trim() : '';
+    const startMs = typeof info.startMs === 'number' && Number.isSafeInteger(info.startMs) && info.startMs > 0 ? info.startMs : undefined;
+    const children = Array.isArray(info.children) ? (info.children as number[]) : undefined;
+    if (command) return { command, startMs, children };
+    // Privileged/system processes reusing a PID expose CreationDate even when CommandLine is $null.
+    if (startMs !== undefined) return { command: '', startMs, children };
     if (!Array.isArray(info.children) || info.children.length) throw cleanupFailed();
     if (await groupAlive(pid)) throw cleanupFailed();
     return;
   }
   try {
-    const {stdout} = await execute('ps', ['-p',String(pid),'-o','stat=','-o','args='], {timeout:1000});
+    const {stdout} = await execute('ps', ['-p',String(pid),'-o','stat=,lstart=,args='], {
+      timeout:1000, env: { ...process.env, LC_ALL: 'C' },
+    });
     const text = stdout.trim();
-    return !text || text.startsWith('Z') ? undefined : {command:text};
+    if (!text || text.startsWith('Z')) return undefined;
+    const match = /^(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s*(.*)$/.exec(text);
+    if (!match) return { command: text };
+    const [, state, lstart, args] = match;
+    if (!state || state.startsWith('Z')) return undefined;
+    const parsedStart = Date.parse(lstart!);
+    if (!Number.isSafeInteger(parsedStart) || parsedStart <= 0) return { command: args || text };
+    const survivingChild = await otherGroupMemberAlive(pid);
+    return { command: args || '', startMs: parsedStart, children: survivingChild ? [0] : [] };
   } catch (error) {if ((error as {code?:number}).code === 1) return;throw error;}
 }

@@ -7,6 +7,7 @@ import { useSoloWorkspaceState } from '../../desktop/solo-mode';
 import { useTranslation } from '../../i18n';
 import { useAuthStore } from '../auth/auth-store';
 import { getOnboarding, setupNode } from './onboarding-api';
+import { selectPreferredNode } from './node-option-label';
 import '../home/product-entry.css';
 import './first-use-welcome.css';
 
@@ -25,8 +26,7 @@ export function FirstUseWelcome({ onNewChat }: { onNewChat(): void }) {
   const progress = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding });
   let preferredNode: string | undefined;
   try { preferredNode = JSON.parse(localStorage.getItem(desktopScopedKey(`nano-onboarding:${user.id}`)) ?? '{}').nodeId; } catch { /* No saved setup yet. */ }
-  const node = progress.data?.nodes.find(n => n.node_id === preferredNode)
-    ?? progress.data?.nodes.find(n => n.status === 'online') ?? progress.data?.nodes[0];
+  const node = selectPreferredNode(progress.data?.nodes, preferredNode);
   const online = node?.status === 'online';
   const model = useQuery({
     queryKey: ['node-setup', user.id, node?.node_id],

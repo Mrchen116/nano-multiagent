@@ -12,6 +12,7 @@ import { authFetchJson } from "../../auth/auth-fetch";
 import { createMessage } from "../chat-api";
 import type { Attachment, Conversation, Message, MessageSticker, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
 import { isDesktopClient } from "../../../desktop/desktop-context";
+import { copyText } from "../../../clipboard";
 import { useDesktopLocalAgentMap } from "../../../desktop/use-desktop-local-agents";
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { extractConversationArtifacts } from "../artifacts/artifact-inventory";
@@ -1300,7 +1301,7 @@ export function ThreadColumn({
             if (onCopyPlainText) {
               onCopyPlainText(text);
             } else {
-              void navigator.clipboard?.writeText?.(text).catch(() => {});
+              void copyText(text);
             }
           }}
         />

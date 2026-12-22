@@ -349,6 +349,7 @@ fn direct_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(150))
             .build()
             .expect("LAN HTTP client")

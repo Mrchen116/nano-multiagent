@@ -1,6 +1,6 @@
 /** Retain bounded settings display data without making snapshots writable authority. */
 import {normalizeSkillDenylist} from '@nano/product-contracts';
-import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, type FeatureDependency} from '@nano/product-contracts/capabilities';
+import {effectiveCapabilityFeatures, effectiveSelectedTools, isComputerUseSkillActive, normalizeLegacyScheduleTools, type FeatureDependency} from '@nano/product-contracts/capabilities';
 import {fail, one, type ImContext, type Row} from './context.js';
 import {requireDenylistMode} from './control.js';
 import type {Connection} from './gateway.js';
@@ -56,7 +56,7 @@ export function settingsReadCurrent(ctx: ImContext, before: Row, after: Row, con
 /** Project configuration names and resolved selections, never the full optional catalog. */
 export function configurationDisplay(profile: Row, capabilities: Row, derivedCurrent = true): Row {
   const configuredSkills: string[] = normalizeSkillDenylist(JSON.parse(profile.skills_json) ?? []);
-  const configuredTools: string[] = JSON.parse(profile.tool_allowlist_json) ?? [];
+  const configuredTools: string[] = normalizeLegacyScheduleTools(JSON.parse(profile.tool_allowlist_json) ?? []);
   const mode = requireDenylistMode(profile.skills_selection_mode, `agent_profiles(${profile.agent_id})`);
   const skills: Row[] = capabilities.skills ?? [];
   const tools: Row[] = capabilities.tools ?? [];
