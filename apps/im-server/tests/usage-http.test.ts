@@ -1,3 +1,4 @@
+import {seedDatabaseFile} from './helpers/database-file.js';
 import { DatabaseSync } from 'node:sqlite';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { createServer as createHttpServer } from 'node:http';
@@ -9,7 +10,7 @@ import { createServer } from '../src/server.js';
 import { randomUUID } from 'node:crypto';
 const closers:(()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const close of closers.splice(0))await close();});
-async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest'){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();rmSync(dir,{recursive:true,force:true});});const pair=await registerActiveUser(app.im.identity,'tester','test-password','Tester');const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available,{timeout:5000}).toBe(true);return {app,headers,owner:pair.user.owner_id,dir};}
+async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest'){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:seedDatabaseFile(join(dir,'im.sqlite')),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();rmSync(dir,{recursive:true,force:true});});const pair=await registerActiveUser(app.im.identity,'tester','test-password','Tester');const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available,{timeout:5000}).toBe(true);return {app,headers,owner:pair.user.owner_id,dir};}
 it('requires explicit consent and rejects statistics fields outside the fixed vocabulary',async()=>{
  const {app,headers}=await fixture();const state=await app.inject({url:'/im/v1/usage/consent',headers});expect(state.json().enabled).toBe(false);expect(state.headers['cache-control']).toBe('no-store');
  const enabled=await app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled:true,receiver:state.json().receiver,policy_version:'1'}});expect(enabled.statusCode).toBe(200);expect(enabled.json().enabled).toBe(true);

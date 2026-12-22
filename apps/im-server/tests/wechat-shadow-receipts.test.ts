@@ -173,7 +173,8 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
       globalShadow = db.prepare("SELECT id FROM conversations WHERE config_agent_id='global_bot' AND external_source='wechat'").get() as { id: string } | undefined;
       return globalShadow?.id;
     }).toBeTruthy();
-    expect((await readShadowMessages(globalShadow!.id))[0]?.receipts).toMatchObject([{ status: 'sent' }]);
+    // Conversation creation can precede the asynchronous write of its first message.
+    await expect.poll(async () => (await readShadowMessages(globalShadow!.id))[0]?.receipts).toMatchObject([{ status: 'sent' }]);
 
     const gSession = store.bindings('global_bot')[0]!.sessionId;
     const gWakeId = wakeInputs.find(id => id.includes('global_bot'))!;
@@ -209,8 +210,8 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     ).toBe(5);
 
     for (const row of db.prepare("SELECT id FROM conversations WHERE config_agent_id='single_bot' OR external_source='feishu'").all() as { id: string }[]) {
-      const msgs = await readShadowMessages(row.id);
-      expect(msgs[0]?.receipts).toBeUndefined();
+      await expect.poll(async () => (await readShadowMessages(row.id))[0]).toBeDefined();
+      expect((await readShadowMessages(row.id))[0].receipts).toBeUndefined();
     }
   } finally {
     await external?.stop();

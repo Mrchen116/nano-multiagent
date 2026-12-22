@@ -149,7 +149,7 @@ it('serves Desktop macOS arm64 and Windows x64 materials side-by-side with light
   }
 
   const iosApp = await createServer({
-    dbPath: join(dir, 'im-ios.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'https://nano.example',
     nodeReleaseDir: dir,
     iosDownloadUrl: 'https://testflight.apple.com/join/crewden',
@@ -160,7 +160,7 @@ it('serves Desktop macOS arm64 and Windows x64 materials side-by-side with light
   });
 
   const insecureIosApp = await createServer({
-    dbPath: join(dir, 'im-ios-http.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'https://nano.example',
     nodeReleaseDir: dir,
     iosDownloadUrl: 'http://insecure.example/app',
@@ -336,7 +336,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
 
   // 2) Private HTTP enabled + trusted self-hosted release base: lights up desktop_win32_x64 while keeping available=false & windows_x64=null.
   const privateApp = await createServer({
-    dbPath: join(dir, 'private.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'http://10.24.8.15:8011',
     nodeReleaseDir: dir,
     allowPrivateHttp: true,
@@ -355,7 +355,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
 
   // 3) Public/official cleartext HTTP is ALWAYS blocked even if allowPrivateHttp=true!
   const publicHttpApp = await createServer({
-    dbPath: join(dir, 'public-http.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'http://im.crewden.work',
     nodeReleaseDir: dir,
     allowPrivateHttp: true,

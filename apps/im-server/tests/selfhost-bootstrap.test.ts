@@ -34,7 +34,6 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     };
     const secretFile = join(dir, '.im_jwt_secret');
     expect(existsSync(secretFile)).toBe(true);
-    expectPrivateFile(secretFile);
     const persisted = readFileSync(secretFile, 'utf8').trim();
     expect(persisted.length).toBeGreaterThanOrEqual(32);
 
@@ -51,6 +50,7 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     expect(setupRes.statusCode).toBe(201);
     const cookieHeader = String(setupRes.headers['set-cookie']).split(';')[0]!;
     await app1.close();
+    expectPrivateFile(secretFile);
 
     // Restart with the same data directory and still no IM_JWT_SECRET env var.
     const app2 = (await createServer({ dbPath, publicUrl: 'http://localhost:8011' })) as FastifyInstance & {

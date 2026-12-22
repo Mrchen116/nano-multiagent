@@ -1,3 +1,4 @@
+import {seedDatabaseFile} from '../helpers/database-file.js';
 import { afterEach, expect, it } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -71,7 +72,7 @@ export class Frames {
 export async function start(existingDbPath?: string, environment: NodeJS.ProcessEnv = {}) {
   const dir = mkdtempSync(join(tmpdir(), "im-process-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = existingDbPath ?? join(dir, "im.sqlite3"),
+  const dbPath = existingDbPath ?? seedDatabaseFile(join(dir, "im.sqlite3")),
     db = openDatabase(dbPath);
   for (const id of ["alice", "bob", "outsider"])
     db.prepare(

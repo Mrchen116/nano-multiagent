@@ -1,3 +1,4 @@
+import {seedDatabaseFile} from './helpers/database-file.js';
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -62,6 +63,7 @@ async function seedSoloWorkspace(root: string) {
   await mkdir(join(soloDataDir, "message-images"), { recursive: true });
   await mkdir(join(soloDataDir, "user-avatars"), { recursive: true });
 
+  seedDatabaseFile(dbPath, {soloMode: true});
   const db = openDatabase(dbPath, { soloMode: true });
   const identity = createIdentity(db, resolveSecret(dbPath), undefined, { soloMode: true });
   const ownerBoot = await identity.soloBootstrapAccount({ displayName: "Solo Founder", locale: "zh-CN" });

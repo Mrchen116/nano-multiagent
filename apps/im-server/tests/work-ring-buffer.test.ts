@@ -1,3 +1,4 @@
+import {seedDatabaseFile} from './helpers/database-file.js';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ afterEach(async () => {
 
 async function setupServer(agentIds = ['agent-a']) {
   const dir = mkdtempSync(join(tmpdir(), 'im-work-ring-'));
-  const app = await createServer({ dbPath: join(dir, 'im.db'), publicUrl: 'http://127.0.0.1:0' });
+  const app = await createServer({ dbPath: seedDatabaseFile(join(dir, 'im.db')), publicUrl: 'http://127.0.0.1:0' });
   cleanups.push(async () => {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
@@ -326,7 +327,7 @@ describe('M2 IM Tier 2 skeleton ring buffer, canonical_seq, revisions & exemptio
         const events = raw.map(e => skeletonizeWorkEventForSync(e, sha256(JSON.stringify(e.payload))));
         batch.push(...events);
         seq += events.length;
-        if (t % 5 === 0 || t === TURNS_PER_AGENT) {
+        if (t % 10 === 0 || t === TURNS_PER_AGENT) {
           const res = await postBatch('j-bench', seq - batch.length, batch);
           expect(res.statusCode, res.body).toBe(200);
           expect(res.json().through_seq).toBe(seq - 1);

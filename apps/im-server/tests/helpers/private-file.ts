@@ -11,7 +11,7 @@ export function expectPrivateFile(path: string) {
   const grants = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
     $ErrorActionPreference = 'Stop'
     $current = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    $acl = Get-Acl -LiteralPath $env:IM_TEST_PRIVATE_FILE
+    $acl = [IO.File]::GetAccessControl($env:IM_TEST_PRIVATE_FILE)
     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
     foreach ($rule in $rules) {
       if ($rule.AccessControlType -eq 'Allow') {

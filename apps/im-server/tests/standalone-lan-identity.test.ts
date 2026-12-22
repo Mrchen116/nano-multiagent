@@ -117,7 +117,7 @@ describe('Standalone LAN IM persistent identity and session binding', () => {
   it('never exposes lan_im_id on HTTPS or public-mode IM servers or behind HTTPS proxies', async () => {
     const dir = makeDir();
     const httpsApp = await createServer({
-      dbPath: join(dir, 'https.sqlite3'),
+      dbPath: ':memory:', uploadDir: dir,
       publicUrl: 'https://im.example.com',
     });
     try {
@@ -132,7 +132,7 @@ describe('Standalone LAN IM persistent identity and session binding', () => {
     }
 
     const httpApp = await createServer({
-      dbPath: join(dir, 'proxied.sqlite3'),
+      dbPath: ':memory:', uploadDir: dir,
       publicUrl: 'http://192.168.10.20:8011',
     });
     try {
@@ -159,7 +159,7 @@ describe('Standalone LAN IM persistent identity and session binding', () => {
     process.env.IM_JWT_SECRET = 'a'.repeat(40);
     try {
       const pubApp = await createServer({
-        dbPath: join(dir, 'public.sqlite3'),
+        dbPath: ':memory:', uploadDir: dir,
         publicUrl: 'http://192.168.10.20:8011',
       });
       try {
