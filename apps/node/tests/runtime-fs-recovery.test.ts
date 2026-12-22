@@ -40,9 +40,12 @@ it.each(['resume','stopped','background'])('recovers FS progress and new Inbox i
   const root=store.bindingFor('a','global:a')!.sessionId;
   if(mode==='background'){
     requests[1]!.response.end(JSON.stringify([{type:'block-end',index:0,block:{type:'tool-call',id:'delegate',name:'delegate_worker',arguments:JSON.stringify({action:'start',message:'Finish delegated original task',label:'Background original'})}},{type:'finish',reason:{kind:'tool-calls'}}]));
-    await expect.poll(()=>requests.some(row=>row.sessionId!==root)).toBe(true);
-    childId=requests.find(row=>row.sessionId!==root)!.sessionId;
-    await expect.poll(()=>requests.findIndex((row,index)=>index>1&&row.sessionId===root)).toBeGreaterThan(1);
+    // Both streams must be in flight before completing the root. The child opens its own session.
+    await expect.poll(()=>requests.slice(2).map(row=>row.sessionId===root?'root':'child').sort(),
+      {timeout:6000}).toEqual(['child','root']);
+    const delegated=requests.slice(2).find(row=>row.sessionId!==root)!;
+    childId=delegated.sessionId;
+    expect(JSON.stringify(delegated.messages)).toContain('Finish delegated original task');
     respond(requests.findIndex((row,index)=>index>1&&row.sessionId===root));
     await expect.poll(async()=>((await supervisor.request('session.observe',{sessionId:root})) as any).status).toBe('idle');
     await supervisor.request('session.work.children',{sessionId:root});
