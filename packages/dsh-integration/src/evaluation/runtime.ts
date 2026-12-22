@@ -80,7 +80,7 @@ export function apply(ctx: Context, config: Configuration) {
       return reason;
     });
   }
-  listenForEvaluationControl(ctx, config.socket, peer => {
+  return listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initializeHistory', async value => initializeHistory(ctx, value as EvaluationHistory, config.workspace, config.agentId, config.rootSessionId));
     peer.handle('prepare', async value => {
       const history = value as EvaluationHistory;

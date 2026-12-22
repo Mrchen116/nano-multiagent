@@ -275,7 +275,7 @@ export function apply(ctx: Context, config: DolphinBenchRuntimeConfig) {
     await ctx.nanoSessions.disposeAgent(config.agentId);
   };
 
-  listenForEvaluationControl(ctx, config.socket, peer => {
+  return listenForEvaluationControl(ctx, config.socket, peer => {
     peer.handle('initRoot', async value => {
       const { timestamp } = value as { timestamp: number };
       logicalTime = Math.max(logicalTime, timestamp);

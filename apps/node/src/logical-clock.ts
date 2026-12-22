@@ -1,6 +1,9 @@
 import { createServer, type Server, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
-import { chmod, mkdir, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { ensurePrivateDirectory } from './platform-io.js';
+import { chmod, mkdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 export interface LogicalClockTarget {
@@ -9,9 +12,10 @@ export interface LogicalClockTarget {
   isNodeBusy(): boolean;
 }
 
-/** Isolated E2E-only monotonic logical clock Unix socket; zero HTTP surface and refused in public mode. */
+/** Isolated E2E-only monotonic logical clock endpoint; zero HTTP surface and refused in public mode. */
 export class LogicalClockController {
   private server?: Server;
+  private pipeToken?: string;
   private readonly sockets = new Set<Socket>();
   private currentMs: number;
   private chain: Promise<unknown> = Promise.resolve();
@@ -43,27 +47,56 @@ export class LogicalClockController {
 
   async start(): Promise<void> {
     await mkdir(dirname(this.socketPath), { recursive: true, mode: 0o700 });
-    await rm(this.socketPath, { force: true });
-    this.server = createServer(socket => this.attachSocket(socket));
-    await new Promise<void>((resolveListen, rejectListen) => {
-      this.server!.once('error', rejectListen);
-      this.server!.listen(this.socketPath, () => {
-        this.server!.off('error', rejectListen);
-        resolveListen();
-      });
-    });
-    await chmod(this.socketPath, 0o600);
+    const windows = process.platform === 'win32';
+    const address = windows ? `\\\\.\\pipe\\nano-clock-${randomUUID()}` : this.socketPath;
+    const server = createServer(socket => this.attachSocket(socket));
+    if (windows) this.pipeToken = randomUUID();
+    server.listen(address);
+    await once(server, 'listening');
+    this.server = server;
+    try {
+      if (!windows) {
+        await chmod(address, 0o600);
+        return;
+      }
+      // Publish only a fully populated private directory. Never repair the
+      // caller's parent ACL, reuse an existing path or expose the token in argv.
+      const stage = this.socketPath + '.' + randomUUID();
+      await ensurePrivateDirectory(stage);
+      try {
+        await writeFile(resolve(stage, 'endpoint.json'), JSON.stringify({address, token: this.pipeToken}), {flag:'wx'});
+        await rename(stage, this.socketPath);
+      } finally {
+        await rm(stage, {recursive:true, force:true});
+      }
+    } catch (error) {
+      await this.stopListening();
+      throw error;
+    }
+  }
+
+  private async stopListening(): Promise<void> {
+    const active = this.server;
+    this.server = undefined;
+    if (active) {
+      const closed = new Promise<void>(done => active.close(() => done()));
+      for (const socket of this.sockets) socket.destroy();
+      await closed;
+    }
   }
 
   async close(): Promise<void> {
-    for (const socket of this.sockets) socket.destroy();
-    this.sockets.clear();
-    if (this.server) {
-      const active = this.server;
-      this.server = undefined;
-      await new Promise<void>(resolveClose => active.close(() => resolveClose()));
+    if (!this.server) return;
+    await this.stopListening();
+    // Node unlinks its Unix socket on close. The Windows discovery directory
+    // belongs to this instance only while its original credential is present.
+    if (this.pipeToken) {
+      const file = resolve(this.socketPath, 'endpoint.json');
+      if (JSON.parse(await readFile(file, 'utf8')).token === this.pipeToken) {
+        await rm(file);
+        await rmdir(this.socketPath);
+      }
     }
-    await rm(this.socketPath, { force: true });
   }
 
   async advance(input: { targetIso?: string; targetMs?: number; settle?: boolean }): Promise<{ nowMs: number; nowIso: string }> {
@@ -96,6 +129,7 @@ export class LogicalClockController {
 
   private attachSocket(socket: Socket): void {
     this.sockets.add(socket);
+    socket.on('error', () => socket.destroy());
     socket.once('close', () => this.sockets.delete(socket));
     const lines = createInterface({ input: socket, crlfDelay: Infinity });
     lines.on('line', line => {
@@ -103,7 +137,8 @@ export class LogicalClockController {
       void (async () => {
         let id: unknown = null;
         try {
-          const req = JSON.parse(line) as { id?: unknown; method?: string; params?: Record<string, unknown> };
+          const req = JSON.parse(line) as { token?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
+          if (this.pipeToken && req.token !== this.pipeToken) throw new Error('Invalid logical clock credential');
           id = req.id ?? null;
           let result: unknown;
           if (req.method === 'clock.status') {
