@@ -6,7 +6,7 @@
 - M1 基线为 4dad9a8f8d92055f9297bfdbcfde934c2fe2e83c，受审 47922adf2。同步 #883、#888 后集成审查 45da0b32d，通过 5 项 Gateway 和 3 项 Inspector 联合实测。
 - executed_base: c65bf39fe45e6076bab12c3e5c589668012b622c
 - validated_at: e08a58c73fa253aceb4c9e96e1318274b3230af8
-- effective_through: e08a58c73fa253aceb4c9e96e1318274b3230af8
+- effective_through: d03fcd15eb497b21f40cc8e564375ea968000847
 
 ## 审查结果
 
@@ -21,10 +21,12 @@
 | 脚本转发与隔离 | change-code-review，独立 reviewer，M2 增量 | pass | [Windows 原生对照与复跑](https://github.com/Mrchen116/nano-multiagent/actions/runs/51138291041/job/157926869611) 旧 /bin/bash 返回 ENOENT。Git Bash 执行真实脚本、摘要验证和 tar 解包，精确断言一次 pair argv，1218 ms。macOS 独立禁止网络复跑成功；错误清单 URL 返回 99，未解包或配对。 |
 | 锁与停机 | change-code-review，独立 reviewer，M2 增量 | pass | 同一 Windows runner 上普通 SIGTERM 哨兵的 stop 在 5362 ms 后退出 1，同 PID 与 birth 仍在运行。新哨兵由真实 GatewayHost serve 启动，经控制管道和 stdin 收到 stop，验证 PID、宿主退出、STOPPED 与 NOT RUNNING。保留死锁恢复小于 4 秒、活锁等待至少 350 ms、并发回收及 40 秒整例时限，实测 7295 ms。 |
 | 扩围后完整回归 | 实施者实测及独立 reviewer 核对 | pass | Windows Server 2025 与 macOS 均以原并发完整运行两个文件 14/14，无跳过，真实 Windows 检查无遗留宿主、Node 或任务。取证提交 c2af38cb0 相对 e08a58c73 仅添加临时工作流，取证引用已回收。生成契约、inventory 及 18 项架构与测试规范复验通过。 |
+| 合入增量及 I1 | 独立 reviewer，集成及 patch | pass | 目标 a5a3a7d8e 与 d03fcd15e 组合树 bac5a73e。Windows Git Bash 和 macOS 两端各完整 26/26，另验安装器和 HTTP 契约，生成检查通过。 |
 
 ## Findings 与关闭
 
-- I1：合入复核时发现配对归档命令将绝对盘符交给 tar。#892 的同一写法在 Git Bash 启动 Vitest 时失败，见 [原始日志](https://github.com/Mrchen116/nano-multiagent/actions/runs/51121059909/job/157866495204)。M2 仍需在 Bash 父进程下验证归档，保留校验、命令转发和全部其他断言。
+- I1：合入复核时发现配对归档命令将绝对盘符交给 tar。#892 的同一写法在 Git Bash 启动 Vitest 时失败，见 [原始日志](https://github.com/Mrchen116/nano-multiagent/actions/runs/51121059909/job/157866495204)。此处原本由 PowerShell 启动 Vitest，Git Bash 的 GNU tar 会将盘符解释成远程路径。d03fcd15e 在临时目录内用相对参数打包，保留摘要、解包和精确转发断言。独立审查确认 [Windows Git Bash 实跑](https://github.com/Mrchen116/nano-multiagent/actions/runs/51166158387/job/158023856150) 使用 GNU tar 1.35，26/26，无进程和任务残留。取证提交 2dc50cd66 仅比组合树多独占工作流，临时引用已回收。I1 已关闭。
+- macOS 首次组合实验的临时根误置源码目录内，4 个临时 CommonJS 入口继承 type=module 而失败。仅将临时根移至仓外即通过 26/26，补丁后复验同样通过。
 
 无存活 findings。[首次定向运行](https://github.com/Mrchen116/nano-multiagent/actions/runs/51111900049) 5 项均因临时副本无法定位工作区依赖失败。2692a977d 从原位置逐项解析直接依赖再创建目录连接，Windows Server 2025 复跑 5/5。M1 受审提交相对实跑 SHA 只移除临时 workflow。后续 [组合运行](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561) 的两项追加失败（分片 2、4）已由 M2 的同机对照与完整复跑闭合。
 
@@ -32,5 +34,5 @@
 
 - 开放问题：无
 - M1 定向选择五项，M2 补齐锁与 install.sh 并覆盖全部 14 例。未跑 Windows 全量六片、真实安装或生产验收。
-- M2 审查后仅更新报告并归档。effective_base 为 720d2fcb8，新增 #881 仅涉及未命中的 Mini 调度、文档与配套检查，不影响受测路径。普通 PR 仍按仓库选路执行后端、桌面和契约检查。未引入用户界面变化、录屏或迁移要求。
+- I1 补丁审查后仅更新报告并归档。effective_base 为 a5a3a7d8e。#892 仅改变其他安装夹具，#885 的桌面请求时限由生成的端点承接，未改安装脚本或独立宿主。#894 的工具与文件审核、#897 的微信状态、#891 的评测时钟及 #881 的 Mini 调度不改变本单测试的受管身份及停机语义。普通 PR 仍按仓库选路执行后端、桌面和契约检查。未引入用户界面变化、录屏或迁移要求。
 - 测试临时根按例回收，开发 worktree 保留至合入。无生产或 Mini 操作。
