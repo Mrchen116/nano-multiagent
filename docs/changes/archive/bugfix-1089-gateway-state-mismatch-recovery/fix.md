@@ -1,4 +1,4 @@
-# bugfix-1084 修复本地节点 `.gateway-state.json` 路径失配导致的静默启动失败与界面无提示
+# bugfix-1089 修复本地节点 `.gateway-state.json` 路径失配导致的静默启动失败与界面无提示
 
 ## 原始报告与确认决策
 

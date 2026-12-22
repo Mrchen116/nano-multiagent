@@ -123,6 +123,11 @@ export class Gateway {
     windows: nodeId => this.nodes.get(nodeId)?.managedWindows === true,
     send: (nodeId, frame) => this.send(nodeId, frame),
     updating: nodeId => !!this.ctx.updates?.gate(nodeId),
+    onLateReply: event => {
+      nodeProcess.stderr.write(
+        `[im-gateway] node=${event.nodeId} late_reply command=${event.command} type=${event.responseType} request_id=${event.requestId} reason=${event.reason} timeout_ms=${event.timeoutMs} late_by_ms=${event.ageMs}\n`,
+      );
+    },
   });
   readonly request = this.rpc.request;
   readonly work: Work;
@@ -1882,7 +1887,9 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       // receive HTTP 429 + Retry-After instead of a misleading `onopen` + immediate close.
       preHandler: async (req, reply) => {
         if (!(req as { ws?: boolean }).ws) return;
-        if (!isTrustedBrowserOrigin(ctx, req.headers.origin)) return;
+        if (!isTrustedBrowserOrigin(ctx, req.headers.origin, req)) {
+          return reply.code(403).send({ detail: "browser origin not allowed" });
+        }
         try {
           ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
         } catch (err) {
@@ -1902,7 +1909,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       const checkedInPreHandler = rateLimitedUserRequests.has(req.raw);
       rateLimitedUserRequests.delete(req.raw);
       const origin = req.headers.origin;
-      if (!isTrustedBrowserOrigin(ctx, origin)) {
+      if (!isTrustedBrowserOrigin(ctx, origin, req)) {
         socket.close(1008);
         return;
       }

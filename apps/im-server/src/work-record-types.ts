@@ -25,6 +25,7 @@ export interface WorkTurnData {
   started_at?: string | null; finished_at?: string | null; elapsed_ms?: number | null; error?: unknown;
   tool_count?: number; model_request_state?: 'none' | 'requested';
   maintenance_stage?: string; maintenance_title?: string;
+  node_epoch?: number; last_progress_at?: string;
 }
 /** Item payloads retain arbitrary original extension fields and tool content. */
 export interface WorkItemData {

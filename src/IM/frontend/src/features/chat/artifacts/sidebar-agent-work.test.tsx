@@ -390,4 +390,204 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(await screen.findByText("turn-body-t2")).toBeVisible();
     expect(await screen.findByText("FULL_BIG_TEXT")).toBeVisible();
   });
+
+  it("renders DSH Dreaming stage header, inline tool/reasoning/repair feedback details, and trajectory link", async () => {
+    const dreamingTurns = [
+      {
+        session_id: "dreaming-consolidate-1",
+        turn_id: "dream-1",
+        seq: 2,
+        status: "failed",
+        origin: "dreaming",
+        maintenance_stage: "consolidate",
+        tool_count: 1,
+        model_request_state: "requested",
+        model_id: "gpt-5",
+        usage: { total_tokens: 240 },
+        started_at: "2026-12-19T03:00:00Z",
+        items_deferred: false,
+        next_items_cursor: null,
+        items: [
+          {
+            item_id: "m1",
+            seq: 1,
+            kind: "message",
+            payload: { role: "assistant", reasoning_content: "Inspecting git status before commit", text: "Checking repository state." },
+          },
+          {
+            item_id: "tool:t1",
+            seq: 2,
+            kind: "tool",
+            payload: { id: "t1", name: "read", status: "completed", input: { file_path: "MEMORY.md" }, output: "# Memory" },
+          },
+          {
+            item_id: "git-1",
+            seq: 3,
+            kind: "message",
+            payload: { role: "system", source_kind: "dreaming-git-status", text: "Repair attempt 1 of 3: scratch/new.txt untracked" },
+          },
+          {
+            item_id: "receipt",
+            seq: 4,
+            kind: "message",
+            payload: { role: "assistant", source_kind: "host_receipt", text: "Dreaming failed after 3 repairs." },
+          },
+        ],
+      },
+      {
+        session_id: "dreaming-extract-1",
+        turn_id: "dream-0",
+        seq: 1,
+        status: "completed",
+        origin: "dreaming",
+        maintenance_stage: "extract",
+        tool_count: 0,
+        model_request_state: "none",
+        usage: null,
+        started_at: "2026-12-19T02:55:00Z",
+        items_deferred: false,
+        next_items_cursor: null,
+        items: [],
+      },
+    ];
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 2, main_session_id: "main-1", next_cursor: null, latest_tool: null, main_execution: "idle",
+          node_connection_state: "online", record_sync_state: "current", running_count: 0, waiting_permission_count: 0, sessions: [],
+        }));
+      }
+      return new Response(JSON.stringify(makeWorkView({
+        main_runtime: "dsh",
+        native_trajectory_supported: true,
+        timeline: "combined",
+        turns: dreamingTurns,
+      })));
+    });
+    renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{ path: "/chat", element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider> }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    expect(await screen.findByText("Dreaming · 整合长期记忆")).toBeVisible();
+    expect(screen.getByText("Dreaming · 提取任务摘要")).toBeVisible();
+    expect(screen.getByText("1 次工具")).toBeVisible();
+    expect(screen.getByText("240 tok")).toBeVisible();
+    expect(screen.getByText("未发起模型请求")).toBeVisible();
+    expect(screen.getByText("无 token 消耗")).toBeVisible();
+    expect(screen.getByTestId("sidebar-work-reasoning")).toBeVisible();
+    expect(screen.getByTestId("sidebar-work-tool-row")).toBeVisible();
+    expect(screen.getByTestId("sidebar-work-dreaming-feedback")).toHaveTextContent("Repair attempt 1 of 3: scratch/new.txt untracked");
+    expect(screen.getByTestId("sidebar-work-host-receipt-label")).toHaveTextContent("结果回执");
+    expect(screen.getByText("Dreaming failed after 3 repairs.")).toBeVisible();
+    const traceLinks = screen.getAllByRole("link", { name: /查看 Dreaming 轨迹/ });
+    expect(traceLinks[0]).toHaveAttribute("href", "/settings/agents/pa-1?view=work&work_view=trajectory&execution=dreaming-extract-1");
+    expect(traceLinks[1]).toHaveAttribute("href", "/settings/agents/pa-1?view=work&work_view=trajectory&execution=dreaming-consolidate-1");
+  });
+
+  it("hides the Dreaming trace link in sidebar for external CLI agents while keeping inline details", async () => {
+    const dreamingTurn = {
+      session_id: "dreaming-cli-1",
+      turn_id: "dream-cli-1",
+      seq: 1,
+      status: "failed",
+      origin: "dreaming",
+      maintenance_stage: "consolidate",
+      tool_count: 1,
+      model_request_state: "requested",
+      model_id: "gpt-5-codex",
+      usage: { total_tokens: 180 },
+      started_at: "2026-12-19T03:00:00Z",
+      items_deferred: false,
+      next_items_cursor: null,
+      items: [
+        { item_id: "tool:c1", seq: 1, kind: "tool", payload: { id: "c1", name: "bash", status: "completed", input: { command: "git status" }, output: "dirty" } },
+        { item_id: "notice-1", seq: 2, kind: "message", payload: { role: "system", text: "Validation failed after 3 repairs." } },
+        { item_id: "receipt", seq: 3, kind: "message", payload: { role: "assistant", source_kind: "host_receipt", text: "CLI Dreaming failed." } },
+      ],
+    };
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 1, main_session_id: "main-1", next_cursor: null, latest_tool: null, main_execution: "idle",
+          node_connection_state: "online", record_sync_state: "current", running_count: 0, waiting_permission_count: 0, sessions: [],
+        }));
+      }
+      return new Response(JSON.stringify(makeWorkView({
+        main_runtime: "codex",
+        native_trajectory_supported: false,
+        timeline: "combined",
+        turns: [dreamingTurn],
+      })));
+    });
+    renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{ path: "/chat", element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider> }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    expect(await screen.findByText("Dreaming · 整合长期记忆")).toBeVisible();
+    expect(screen.queryByRole("link", { name: /查看 Dreaming 轨迹/ })).toBeNull();
+    expect(screen.getByTestId("sidebar-work-tool-row")).toBeVisible();
+    expect(screen.getByTestId("sidebar-work-system-notice")).toHaveTextContent("Validation failed after 3 repairs.");
+    expect(screen.getByText("CLI Dreaming failed.")).toBeVisible();
+  });
+
+  it("fails closed when native_trajectory_supported is omitted and hydrates deferred dreaming-git-status feedback", async () => {
+    const dreamingTurn = {
+      session_id: "dreaming-deferred-1",
+      turn_id: "dream-def-1",
+      seq: 1,
+      status: "failed",
+      origin: "dreaming",
+      maintenance_stage: "consolidate",
+      tool_count: 1,
+      model_request_state: "requested",
+      model_id: "gpt-5",
+      usage: { total_tokens: 90 },
+      started_at: "2026-12-19T03:00:00Z",
+      items_deferred: false,
+      next_items_cursor: null,
+      items: [
+        { item_id: "git-big", seq: 1, kind: "message", detail_deferred: true, payload: { role: "system", source_kind: "dreaming-git-status" } },
+      ],
+    };
+    const newerTurn = {
+      session_id: "main-1",
+      turn_id: "main-after",
+      seq: 2,
+      status: "completed",
+      usage: null,
+      items: [{ item_id: "m1", seq: 1, kind: "message", payload: { role: "assistant", text: "Later foreground turn" } }],
+      next_items_cursor: null,
+    };
+    vi.mocked(authFetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/work/activity")) {
+        return new Response(JSON.stringify({
+          revision: 2, main_session_id: "main-1", next_cursor: null, latest_tool: null, main_execution: "idle",
+          node_connection_state: "online", record_sync_state: "current", running_count: 0, waiting_permission_count: 0, sessions: [],
+        }));
+      }
+      if (url.includes("/items/git-big")) {
+        return new Response(JSON.stringify({
+          item_id: "git-big", seq: 1, kind: "message",
+          payload: { role: "system", source_kind: "dreaming-git-status", text: "Repair attempt 3 of 3: HYDRATED_GIT_ISSUE" },
+        }));
+      }
+      const viewData = makeWorkView({ main_runtime: "dsh", timeline: "combined", turns: [newerTurn, dreamingTurn] });
+      delete (viewData as { native_trajectory_supported?: boolean }).native_trajectory_supported;
+      return new Response(JSON.stringify(viewData));
+    });
+    renderRouter({
+      initialEntries: ["/chat"],
+      routes: [{ path: "/chat", element: <ArtifactWorkspaceProvider conversationId="c1" inventory={[]}><Harness /></ArtifactWorkspaceProvider> }],
+    });
+    fireEvent.click(await screen.findByTestId("identity-card-open-work-sidebar"));
+    expect(await screen.findByText("Dreaming · 整合长期记忆")).toBeVisible();
+    expect(screen.queryByRole("link", { name: /查看 Dreaming 轨迹/ })).toBeNull();
+    // Non-latest historical Dreaming turn defaults open and hydrates deferred feedback text.
+    expect(await screen.findByTestId("sidebar-work-dreaming-feedback")).toHaveTextContent("Repair attempt 3 of 3: HYDRATED_GIT_ISSUE");
+  });
 });

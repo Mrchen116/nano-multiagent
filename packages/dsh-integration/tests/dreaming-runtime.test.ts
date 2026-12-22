@@ -111,6 +111,15 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     expect(JSON.stringify(warm)).toContain('Host memory/Git receipt');
     // Durable viewer identity does not publish a model-manageable child.
     expect(await workDescendants(client.rpc, { sessionId: binding.sessionId })).toEqual([]);
+    // Yet Work can read the owning root's Dreaming maintenance events and targets directly.
+    const dreamChildId = facts.reviews[0].childSessionId;
+    const warmTargets = await client.rpc.request('session.work.targets', { sessionId: binding.sessionId, childId: dreamChildId }) as { children: Array<{ id: string; parentId: string; mode: string; label?: string }> };
+    expect(warmTargets.children).toMatchObject([{ id: dreamChildId, parentId: binding.sessionId, mode: 'one-shot', label: 'Dreaming · 整合长期记忆' }]);
+    const warmPage = await client.rpc.request('session.work.child', { sessionId: binding.sessionId, childId: dreamChildId, afterSeq: -1 }) as { durable: boolean; events: Array<{ type: string }> };
+    expect(warmPage.durable).toBe(true);
+    expect(warmPage.events.some(event => event.type === 'tool/call')).toBe(true);
+    expect(warmPage.events.some(event => event.type === 'tool/result')).toBe(true);
+    await expect(client.rpc.request('session.work.child', { sessionId: 'foreign-root', childId: dreamChildId, afterSeq: -1 })).rejects.toThrow();
     await client.shutdown();
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});
     registerNoopTaskHosts(client);
@@ -124,6 +133,12 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     }))});
     expect(durableView(cold)).toEqual(durableView(warm));
     expect(await workDescendants(client.rpc, { sessionId: binding.sessionId })).toEqual([]);
+    const coldPage = await client.rpc.request('session.work.child', { sessionId: binding.sessionId, childId: dreamChildId, afterSeq: -1 }) as { durable: boolean; events: Array<{ type: string }>; throughSeq: number; modelVersion: string };
+    expect(coldPage.durable).toBe(true);
+    expect(coldPage.events.some(event => event.type === 'tool/call')).toBe(true);
+    expect(coldPage.events.some(event => event.type === 'tool/result')).toBe(true);
+    const repeatPage = await client.rpc.request('session.work.child', { sessionId: binding.sessionId, childId: dreamChildId, afterSeq: coldPage.throughSeq, modelVersion: coldPage.modelVersion }) as { durable: boolean; events: unknown[]; throughSeq: number; more: boolean };
+    expect(repeatPage).toMatchObject({ durable: true, events: [], throughSeq: coldPage.throughSeq, more: false });
     await client.shutdown();client=undefined;
   }catch(error){
     throw new Error(`${String(error)}\n${logs}`,{cause:error});

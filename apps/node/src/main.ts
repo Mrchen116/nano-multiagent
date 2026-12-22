@@ -8,7 +8,7 @@ import { parseEnv } from 'node:util';
 import { windowsHost } from './windows-platform.js';
 import { createInterface } from 'node:readline';
 import { execFileSync } from 'node:child_process';
-import { AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
+import { AgentDeletionLedger, NodeAgentDeletions, startWorkWithPendingDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
 import { requestIm, type ImRequestOptions } from './im-http.js';
 import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedImageBase64 } from './file-transfer.js';
@@ -57,6 +57,7 @@ import {
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
 import { migrateAgentHomes } from './agent-home-migration.js';
+import { handleNodeAgentRoleRequest } from './agent-role.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1]) throw new Error('Usage: node apps/node/lib/main.js --config <gateway.yaml>');
@@ -763,6 +764,7 @@ const wechatStateRoot = join(home, 'wechat-state');
 let wechatLogin: WeChatLoginCoordinator;
 const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   snapshot: () => workerModelCatalog.snapshot(),
+  cachedSnapshot: () => workerModelCatalog.cachedSnapshot(),
   refresh: () => refreshWorkerCatalogAndBroadcast('always'),
 });
 const verification = new RuntimeVerification(configuration,runtime,modelSetup);
@@ -965,11 +967,17 @@ const relay = new WebRelayConnection({
           }
           await runtime.start();
           if (!current()) return;
-          workAvailable=true;workSync.signal();progressPublisher.reconnect();
-          await transitions;
-          if (!current()) return;
-          for (const intent of snapshot.agent_deletions ?? [])
-            void deletions.apply(intent).catch(reportError);
+          const pendingDeletions = snapshot.agent_deletions ?? [];
+          const readyForInit = await startWorkWithPendingDeletions({
+            intents: pendingDeletions,
+            transitions,
+            waitForAgent: agentId => agentLifecycle.waitFor(agentId),
+            current,
+            applyDeletion: intent => deletions.apply(intent),
+            enableWork: () => { workAvailable = true; workSync.signal(); progressPublisher.reconnect(); },
+            onError: reportError,
+          });
+          if (!readyForInit) return;
           if (typeof snapshot.owner_timezone === 'string') {
             store.setOwnerTimezone(snapshot.owner_timezone);
             await syncRuntimeTimeZone();
@@ -1123,15 +1131,7 @@ const handlers:NodeHandlers = {
     return {content};
   },
   'node.agent.signature.request':input=>signatures.generate(input),
-  'node.agent.role.request':async input=>{
-    try {
-      const agentHome = await configuration.roleHome(input.agent_id);
-      if (!agentHome) return {error:'role_unavailable'};
-      const response = await runtime.request('configuration.role',{agentId:input.agent_id,agentHome,...(input.update ? {update:input.update} : {})}) as
-        NonNullable<NodeParams<'node.agent.role.request'>['update']> | {error:'role_conflict'|'role_unavailable'|'role_too_long'};
-      return 'error' in response ? {error:response.error} : {role:response};
-    } catch {return {error:'role_unavailable'};}
-  },
+  'node.agent.role.request':input=>handleNodeAgentRoleRequest(input,agentId=>configuration.roleHome(agentId)),
   'node.cron.jobs.request':async input=>({jobs:await scheduleJobs(workspaceAgent(input).agentId)}),
   'node.cron.delete.request':async input=>{
     const {agentId} = workspaceAgent(input);

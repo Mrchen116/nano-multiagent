@@ -703,7 +703,7 @@ it("reads only visible Work previews and loads the exact tool body when expanded
     payload: {id: "send", name: "send_message", status: "completed", work_facts: [
       {type: "message_sent", conversation_id: "group-a", message_id: "committed"},
     ]}};
-  view = {...view, timeline: "combined", catalog: "separate", turns: [dreaming, main]};
+  view = {...view, native_trajectory_supported: true, timeline: "combined", catalog: "separate", turns: [dreaming, main]};
   mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
     url === "/im/v1/conversations" ? {items: []}
     : url.includes("/items?") ? {items: [preview, sent], revision: 8, next_cursor: null}
@@ -730,6 +730,45 @@ it("reads only visible Work previews and loads the exact tool body when expanded
   expect(await screen.findByText("actual stored report body")).toBeVisible();
   expect(screen.getByText("/report.md")).toBeVisible();
   expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith("/items/tool%3Aread"))).toBe(true);
+});
+
+it("hides the Dreaming trace link for external CLI agents and labels repair feedback and receipts clearly", async () => {
+  const dreaming = {
+    ...view.turns[0],
+    seq: 2,
+    session_id: "dreaming-cli-1",
+    turn_id: "dream-cli-1",
+    origin: "dreaming",
+    status: "failed",
+    maintenance_stage: "consolidate",
+    tool_count: 1,
+    model_request_state: "requested",
+    usage: { total_tokens: 120 },
+    items_deferred: false,
+    items: [
+      { item_id: "git-1", seq: 1, kind: "message", payload: { role: "system", source_kind: "dreaming-git-status", text: "Repair attempt 1 of 3: uncommitted MEMORY.md" } },
+      { item_id: "closing", seq: 2, kind: "message", payload: { role: "assistant", source_kind: "host_receipt", text: "Dreaming failed after 3 repairs" } },
+    ],
+  };
+  view = { ...view, main_runtime: "codex", native_trajectory_supported: false, timeline: "combined", catalog: "separate", turns: [dreaming] };
+  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+    url === "/im/v1/conversations" ? { items: [] } : view,
+  ), { status: 200 }));
+  renderWork();
+  expect(await screen.findByText(/Dreaming · 整合长期记忆/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "查看 Dreaming 轨迹" })).toBeNull();
+  expect(screen.getByText("校验修复反馈")).toBeVisible();
+  expect(screen.getByText("Repair attempt 1 of 3: uncommitted MEMORY.md")).toBeVisible();
+  expect(screen.getByText("结果回执")).toBeVisible();
+  expect(screen.getByText("Dreaming failed after 3 repairs")).toBeVisible();
+
+  // Unknown native_trajectory_supported also fails closed.
+  view = { ...view, native_trajectory_supported: undefined };
+  mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
+    url === "/im/v1/conversations" ? { items: [] } : view,
+  ), { status: 200 }));
+  renderWork();
+  expect(screen.queryByRole("button", { name: "查看 Dreaming 轨迹" })).toBeNull();
 });
 
 it("loads combined history at the visible boundary and offers retry after a failure", async () => {

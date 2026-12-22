@@ -161,6 +161,7 @@ export class ModelSetup {
     ) => Promise<ProbeResult | void> = probeModels,
     private readonly mainRuntimes?: {
       snapshot(): Promise<WorkerRuntimeCatalogItem[]>;
+      cachedSnapshot?(): Promise<WorkerRuntimeCatalogItem[] | undefined>;
       refresh(): Promise<WorkerRuntimeCatalogItem[]>;
     },
   ) {
@@ -222,7 +223,11 @@ export class ModelSetup {
       } else if (input.action !== 'status') invalid('Unsupported model setup action');
     } catch (caught) { error = publicError(caught); }
     if (mainRuntimesSnapshot === undefined && this.mainRuntimes) {
-      mainRuntimesSnapshot = await this.mainRuntimes.snapshot().catch(() => undefined);
+      mainRuntimesSnapshot = await (
+        this.mainRuntimes.cachedSnapshot
+          ? this.mainRuntimes.cachedSnapshot()
+          : this.mainRuntimes.snapshot()
+      ).catch(() => undefined);
     }
     const llm = this.configuration.value.llm;
     return {

@@ -334,7 +334,8 @@ export default class NanoRuntime {
     ctx.plugin(ConfigurationScopes, {configurations:this.configurations, beforeOwnerPlugin,
       changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId}),
       directContextOverride: agentId => previewDirectContext.get(agentId)});
-    const descendantReader = new DescendantReader(ctx);
+    const descendantReader = new DescendantReader(ctx, async (root, child) =>
+      child.startsWith('dreaming-') ? (await knowledge).dreaming.maintenanceChild(root, child) : undefined);
     const boundRoot = (id: string): string | undefined => {
       let current: string | undefined = id;
       while (current) {

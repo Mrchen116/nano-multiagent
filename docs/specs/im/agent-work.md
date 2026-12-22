@@ -105,7 +105,7 @@
 #### Scenario: 外部 CLI 主 Agent 完整展示工作记录、在双入口返回结构化 409 原生轨迹不可用说明并跨引擎热切换保留历史会话
 - **GIVEN** 一个当前使用外部 CLI 主运行引擎的全局 Agent 或 PA（含曾从 DSH 热切换至外部 CLI、或从外部 CLI 热切换至 DSH 的普通 Global Agent 与 PA）已产生主执行、派发的一级 Worker 或独立 Dreaming 记录
 - **WHEN** 具备查看权限的用户在 Web 或 Desktop 打开该 Agent 的 Work 视图、查看某次工作记录、切换至原生轨迹页签，或 Desktop 发起本机原生轨迹授权（`trajectory/authorize`）
-- **THEN** 工作记录视图完整展示每轮唤醒、模型文本、Nano 产品工具与外部 CLI 工具活动摘要、派工关联（点击可进入对应一级 Worker 的工作记录）及独立 Dreaming 回执，刷新页面或节点重启后记录不丢失
+- **THEN** 工作记录视图完整展示每轮唤醒、模型文本、Nano 产品工具与外部 CLI 工具活动摘要、派工关联（点击可进入对应一级 Worker 的工作记录）及统一投影的独立 Dreaming 执行明细（工具调用、结果、推理/正文、失败提示、校验修复反馈与回执），刷新页面或节点重启后记录不丢失
 - **AND** 当目标会话的 `runtime` 属于外部 CLI 时，IM 服务端在 `trajectory/prepare` 与 Desktop `trajectory/authorize` 两处入口均返回结构化 `409 { code: "trajectory_unsupported_for_runtime", runtime, message }`（而非误导性 404/500），Web 与 Desktop 原生轨迹页签清晰呈现友好不可用空态与「返回工作记录」按钮
 - **AND** 当普通 Global Agent 或 PA 经历 `DSH ↔ CLI` 热切换时，旧主会话平滑标记为 `retired`（不触发 `409 main_session_conflict`）并保留原 `runtime` 标记；切换前后的全部历史工作记录完整保留可回看，且此前 DSH 时期产生的历史 `retired` 会话仍可继续查看原生轨迹
 
@@ -299,9 +299,9 @@ IM SHALL 依据目标 Agent 已确认的记录，分别呈现头像弹窗的执�
 - **AND** 普通成功仅更新已有工作记录，不发送聊天通知或新增用户待办。
 
 #### Scenario: 从 Work 辨认 Dreaming 阶段
-- **WHEN** 用户在 Web IM 的工作记录或执行轨迹里查看 Dreaming
-- **THEN** Work 中提取执行显示「Dreaming · 提取任务摘要」，整合执行显示「Dreaming · 整合长期记忆」。原生轨迹显示各自保存的阶段标题。两个执行均失败时也能区分，并打开各自的轨迹。
-- **AND** Web 工作记录可从主时间线进入对应的独立维护轨迹，并在维护条目查看已报告的模型、工具数和 token。没有模型调用与没有指标来源时分别如实呈现。
+- **WHEN** 用户在 Web IM 的工作记录、聊天右侧栏只读工作流或执行轨迹里查看 Dreaming
+- **THEN** Work（含设置页与聊天右侧栏）中提取执行显示「Dreaming · 提取任务摘要」，整合执行显示「Dreaming · 整合长期记忆」，DSH 与外部 CLI 均幂等内联投影工具调用、结果、推理/正文、失败与校验修复反馈（含 DSH `dreaming-git-status` 修复反馈），并在全部页可靠落盘后才封口结果回执与 `turn_end`；原生轨迹仅在 `native_trajectory_supported === true`（DSH）时显示「查看 Dreaming 轨迹」入口，外部 CLI 与未知态不显示死链按钮。两个执行均失败时也能区分，DSH 维护会话仍不进入 `session.work.children`、普通子执行目录、前台主会话列表或下一轮 Dreaming 输入。
+- **AND** Web 工作记录（含设置页与聊天右侧栏）在维护条目查看已报告的模型、工具数和 token。没有模型调用与没有指标来源时分别如实呈现。
 
 ### Requirement: 已保存工作记录独立于配置确认加载
 

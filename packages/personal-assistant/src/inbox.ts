@@ -1895,11 +1895,22 @@ export class InboxStore {
     this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', '0');
     this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_floor', '0');
     // Re-seed durable session registrations so IM knows all active/retired sessions on the new journal.
+    const forbiddenSessions = new Set(
+      (this.db.prepare(
+        `SELECT json_extract(raw_event,'$.root_agent_id') root_agent_id, json_extract(raw_event,'$.session_id') session_id
+         FROM work_journal_quarantine
+         WHERE reason='scope_not_allowed' AND json_valid(raw_event)=1 AND json_extract(raw_event,'$.type')='session_registered'`,
+      ).all() as { root_agent_id: string | null; session_id: string | null }[])
+        .filter(row => typeof row.root_agent_id === 'string' && typeof row.session_id === 'string')
+        .map(row => JSON.stringify([row.root_agent_id, row.session_id])),
+    );
     const sessions = this.workStore.allRegisteredSessions();
     let seq = 0;
     const insertJournal = this.db.prepare('INSERT INTO journal VALUES(?,?,?)');
     for (const s of sessions) {
       if (this.deletedAgent(s.root_agent_id)) continue;
+      // Avoid re-seeding a registration that IM already rejected permanently with 403 scope_not_allowed.
+      if (forbiddenSessions.has(JSON.stringify([s.root_agent_id, s.session_id]))) continue;
       if (!['global_main', 'subagent', 'workflow', 'cron'].includes(s.scope)) continue;
       let payload: Record<string, unknown>;
       try {

@@ -16,10 +16,23 @@ interface Options {
   onError: (error: unknown) => void;
 }
 class SyncError extends Error {
-  constructor(readonly code: string, readonly pause = false, readonly retryAfterMs = 0, readonly status?: number) { super(code); }
+  constructor(
+    readonly code: string,
+    readonly pause = false,
+    readonly retryAfterMs = 0,
+    readonly status?: number,
+    message = code,
+    readonly preserveBackoff = false,
+  ) {
+    super(message);
+  }
 }
 const quarantinableServerCodes = new Set(['invalid_event', 'invalid_scope']);
 const batchShrinkableServerCodes = new Set(['invalid_event', 'invalid_scope', 'invalid_sequence', 'invalid_arguments']);
+const forbiddenQuarantinableServerCodes = new Set(['scope_not_allowed']);
+const forbiddenMaxRetries = 3;
+const forbiddenRetryBaseMs = 500;
+const forbiddenRetryMaxMs = 2_000;
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 /** Own the recoverable Work stream without using or reconnecting the chat socket. */
@@ -32,6 +45,7 @@ export class WorkSync {
   private lifetime = new AbortController();
   private backoff = 1_000;
   private redactionGeneration = 0;
+  private forbiddenRetry?: { key: string; count: number; eventIds: Set<string> };
 
   constructor(private readonly options: Options) {
     this.base = new URL(options.url);
@@ -60,12 +74,14 @@ export class WorkSync {
   redacted(): void {
     this.redactionGeneration++;
     this.paused = false;
+    this.forbiddenRetry = undefined;
+    this.backoff = 1_000;
     this.signal();
   }
 
   /** Cancel HTTP and backoff, leaving every unconfirmed source event intact. */
   async stop(): Promise<void> {
-    this.started = false; this.dirty = false; this.lifetime.abort(); await this.task;
+    this.started = false; this.dirty = false; this.forbiddenRetry = undefined; this.lifetime.abort(); await this.task;
   }
 
   private async run(): Promise<void> {
@@ -80,8 +96,11 @@ export class WorkSync {
         if (generation !== this.redactionGeneration) continue;
         this.options.onError(error);
         if (error instanceof SyncError && error.pause) { this.paused = true; return; }
-        const wait = Math.max(error instanceof SyncError ? error.retryAfterMs : 0, Math.min(30_000, this.backoff * (0.8 + Math.random() * 0.4)));
-        this.backoff = Math.min(30_000, this.backoff * 2);
+        const preserveBackoff = error instanceof SyncError && error.preserveBackoff;
+        const wait = preserveBackoff
+          ? error.retryAfterMs
+          : Math.max(error instanceof SyncError ? error.retryAfterMs : 0, Math.min(30_000, this.backoff * (0.8 + Math.random() * 0.4)));
+        if (!preserveBackoff) this.backoff = Math.min(30_000, this.backoff * 2);
         try { await this.delay(wait); } catch { return; }
         this.dirty = true;
       }
@@ -146,7 +165,40 @@ export class WorkSync {
   private acknowledge(cursor: WorkSyncCursor): void {
     // A restored center may be behind an earlier ACK. Its gap is replayed from
     // the retained journal without silently lowering the local durable watermark.
-    if (cursor.through_seq > this.options.inbox.throughSeq) this.options.inbox.acknowledge(cursor.through_seq);
+    if (cursor.through_seq > this.options.inbox.throughSeq) {
+      this.options.inbox.acknowledge(cursor.through_seq);
+      this.forbiddenRetry = undefined;
+    }
+  }
+
+  private isForbiddenQuarantinable(error: unknown): error is SyncError {
+    return error instanceof SyncError && error.status === 403 && forbiddenQuarantinableServerCodes.has(error.code);
+  }
+
+  private consumeForbiddenRetryGrace(
+    journalId: string,
+    from: number,
+    batch: readonly WorkJournalEvent[],
+    error: SyncError,
+  ): { attempts: number; seenEventIds: Set<string> } {
+    const first = batch[0]!;
+    const key = `${journalId}:${from}:${first.event_id}`;
+    const currentIds = new Set(batch.map(ev => ev.event_id));
+    let count = 1;
+    let seenEventIds = currentIds;
+    if (this.forbiddenRetry?.key === key) {
+      count = this.forbiddenRetry.count + 1;
+      // Intersect so only events present in every failed 403 attempt count as grace-exhausted.
+      seenEventIds = new Set([...this.forbiddenRetry.eventIds].filter(id => currentIds.has(id)));
+    }
+    this.forbiddenRetry = { key, count, eventIds: seenEventIds };
+    if (count <= forbiddenMaxRetries) {
+      // Allow transient 403s (e.g. create/redaction races) a bounded short retry window before quarantine.
+      const retryDelay = Math.max(error.retryAfterMs, Math.min(forbiddenRetryMaxMs, forbiddenRetryBaseMs * 2 ** (count - 1)));
+      const message = `WARN work_sync_forbidden_retry status=403 code=${error.code} journal_id=${journalId} seq=${from} event_id=${first.event_id} root_agent_id=${first.root_agent_id} batch_size=${batch.length} attempt=${count}/${forbiddenMaxRetries} retry_in_ms=${retryDelay}`;
+      throw new SyncError(error.code, false, retryDelay, error.status, message, true);
+    }
+    return { attempts: count, seenEventIds };
   }
 
   private prepareWireEvent(event: WorkJournalEvent): WorkJournalEvent {
@@ -173,17 +225,86 @@ export class WorkSync {
     this.acknowledge(cursor);
     let quarantineRecoveries = 0;
     const recoverCorruptJournal = async (error: unknown, rejectedReasons?: ReadonlyMap<number, string>): Promise<boolean> => {
-      this.options.onError(error);
       // Bound quarantine rollovers per synchronize() pass so a persistent defect cannot spin.
       if (quarantineRecoveries >= 2) return false;
       const recovered = inbox.quarantineCorruptJournal(cursor.through_seq, rejectedReasons);
       if (!recovered.quarantined.length) return false;
+      this.options.onError(error);
       quarantineRecoveries++;
       params = { journal_id: inbox.journalId };
       cursor = await this.request(workSyncHttp.cursor.request({ params }));
       this.acknowledge(cursor);
       this.backoff = 1_000;
+      this.forbiddenRetry = undefined;
       return true;
+    };
+    const isolateForbiddenBatch = async (
+      events: WorkJournalEvent[],
+      from: number,
+      attempts: number,
+      seenEventIds: Set<string>,
+      initialError: SyncError,
+    ): Promise<boolean> => {
+      let lo = 0;
+      let hi = events.length;
+      let confirmedError: SyncError | undefined = events.length === 1 ? initialError : undefined;
+      while (hi - lo > 1) {
+        const mid = lo + Math.floor((hi - lo) / 2);
+        try {
+          const next = await this.request(workSyncHttp.append.request({
+            params,
+            body: { from_seq: from + lo, events: events.slice(lo, mid) },
+          }));
+          this.acknowledge(next);
+          if (next.through_seq < from + mid - 1) throw new SyncError('work_sync_no_progress');
+          cursor = next;
+          lo = mid;
+          confirmedError = undefined;
+          this.backoff = 1_000;
+        } catch (probeError) {
+          if (!this.isForbiddenQuarantinable(probeError)) throw probeError;
+          hi = mid;
+          confirmedError = mid - lo === 1 ? probeError : undefined;
+        }
+      }
+      const suspect = events[lo]!;
+      const suspectSeq = from + lo;
+      if (!confirmedError) {
+        // Confirm the lone suspect event directly so a healed transient 403 is delivered instead of quarantined.
+        try {
+          const next = await this.request(workSyncHttp.append.request({
+            params,
+            body: { from_seq: suspectSeq, events: [suspect] },
+          }));
+          this.acknowledge(next);
+          if (next.through_seq < suspectSeq) throw new SyncError('work_sync_no_progress');
+          cursor = next;
+          this.backoff = 1_000;
+          return false;
+        } catch (confirmError) {
+          if (!this.isForbiddenQuarantinable(confirmError)) throw confirmError;
+          confirmedError = confirmError;
+        }
+      }
+      if (!seenEventIds.has(suspect.event_id)) {
+        // A newly appended event was not in every prior 403 batch; give it its own grace retry window.
+        this.consumeForbiddenRetryGrace(inbox.journalId, suspectSeq, [suspect], confirmedError);
+      }
+      const warnError = new SyncError(
+        confirmedError.code,
+        false,
+        0,
+        confirmedError.status,
+        `WARN work_sync_forbidden_quarantined status=403 code=${confirmedError.code} journal_id=${inbox.journalId} seq=${suspectSeq} event_id=${suspect.event_id} root_agent_id=${suspect.root_agent_id} attempts=${attempts}`,
+      );
+      if (await recoverCorruptJournal(warnError, new Map([[suspectSeq, confirmedError.code]]))) return true;
+      throw new SyncError(
+        confirmedError.code,
+        false,
+        0,
+        confirmedError.status,
+        `WARN work_sync_forbidden_deferred status=403 code=${confirmedError.code} journal_id=${inbox.journalId} seq=${suspectSeq} event_id=${suspect.event_id} root_agent_id=${suspect.root_agent_id} attempts=${attempts}`,
+      );
     };
     while (this.started && (this.options.available?.() ?? true) && cursor.through_seq < inbox.journalSeq) {
       let firstRaw: WorkJournalEvent | undefined;
@@ -211,6 +332,24 @@ export class WorkSync {
         } catch (error) {
           if (error instanceof SyncError && error.status === 400 && quarantinableServerCodes.has(error.code) &&
             await recoverCorruptJournal(error, new Map([[from, error.code]]))) continue;
+          if (this.isForbiddenQuarantinable(error)) {
+            const { attempts } = this.consumeForbiddenRetryGrace(inbox.journalId, from, [first], error);
+            const warnError = new SyncError(
+              error.code,
+              false,
+              0,
+              error.status,
+              `WARN work_sync_forbidden_quarantined status=403 code=${error.code} journal_id=${inbox.journalId} seq=${from} event_id=${first.event_id} root_agent_id=${first.root_agent_id} attempts=${attempts}`,
+            );
+            if (await recoverCorruptJournal(warnError, new Map([[from, error.code]]))) continue;
+            throw new SyncError(
+              error.code,
+              false,
+              0,
+              error.status,
+              `WARN work_sync_forbidden_deferred status=403 code=${error.code} journal_id=${inbox.journalId} seq=${from} event_id=${first.event_id} root_agent_id=${first.root_agent_id} attempts=${attempts}`,
+            );
+          }
           throw error;
         }
       } else {
@@ -250,6 +389,9 @@ export class WorkSync {
             } else {
               throw error;
             }
+          } else if (this.isForbiddenQuarantinable(error)) {
+            const { attempts, seenEventIds } = this.consumeForbiddenRetryGrace(inbox.journalId, from, events, error);
+            if (await isolateForbiddenBatch(events, from, attempts, seenEventIds, error)) continue;
           } else {
             throw error;
           }

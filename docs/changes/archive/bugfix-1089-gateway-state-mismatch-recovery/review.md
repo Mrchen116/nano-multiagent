@@ -1,4 +1,4 @@
-# bugfix-1084-gateway-state-mismatch-recovery: Review
+# bugfix-1089-gateway-state-mismatch-recovery: Review
 
 ## 范围与版本
 
@@ -23,7 +23,7 @@
 - 审查后已顺手关闭的非阻塞建议（已并入 `8e213f8cd` 并复跑对应测试通过）：
   1. `apps/node/src/lifecycle.ts`：`process_start` 判空收紧为 `typeof state.process_start !== "string" || state.process_start.trim().length === 0`，防止受损 JSON 误判为 `dead_mismatch`。
   2. `src/IM/frontend/src/desktop/desktop-local-computer-card.tsx`：`useEffect` 监听 `activeStorageKey` 变化先清空 `contextError`，且 `lifecycleMutation.onSuccess` 显式写入 `state_conflict: next.state_conflict`。
-  3. `docs/changes/archive/bugfix-1084-gateway-state-mismatch-recovery/fix.md`：修正 `desktop-local-wire.ts` 与 `desktop-http.ts` 复用的表述。
+  3. `docs/changes/archive/bugfix-1089-gateway-state-mismatch-recovery/fix.md`：修正 `desktop-local-wire.ts` 与 `desktop-http.ts` 复用的表述。
 - 留作后续独立跟进的非阻塞备注：
   - `connectLocalNode`、`updateLocalNodeConfig` 及 `local-admin.ts` 其余 `gatewayState(config.path)` 调用点存在既有未统一为 `GatewayConfigMismatchError`/HTTP 409 的路径（仍保持 fail-safe 不误杀进程）。
   - `record_supervision_error` 可后续同时结合 `code == "gateway_config_mismatch"` 判断退避，并在登出/移除团队时主动清理内存中对应 `storage_key` 的残留条目。

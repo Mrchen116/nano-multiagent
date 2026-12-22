@@ -179,6 +179,18 @@ export function apply(ctx) {
           await expect(readFile(join(memoryRoot,'untracked.md'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
           expect(facts.reviews[0]!.summary).toContain('scratch/new.txt');
           expect(facts.reviews[0]!.summary).toContain('已恢复本批起始提交 '+startHead);
+          const catalog = await client.rpc.request('session.work.children', { sessionId: 'root' }) as { children: unknown[] };
+          expect(catalog.children).toEqual([]);
+          const dreamPage = await client.rpc.request('session.work.child', {
+            sessionId: 'root',
+            childId: facts.reviews[0]!.childSessionId,
+            afterSeq: -1,
+          }) as { durable: boolean; events: Array<{ type: string; data: { source?: { channel?: string } } }> };
+          expect(dreamPage.durable).toBe(true);
+          const gitFeedbackEvents = dreamPage.events.filter(
+            event => event.type === 'user/message' && event.data.source?.channel === 'dreaming-git-status',
+          );
+          expect(gitFeedbackEvents).toHaveLength(3);
         } else {
           expect([...feedback.values()].every(text => String(text).includes('8002 UTF-16 code units; limit is 8000'))).toBe(true);
           expect(git('show','HEAD:MEMORY.md')).toBe('# Short entry');
