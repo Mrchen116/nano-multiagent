@@ -36,3 +36,31 @@
 - R1-W1 accepted。有效目录才可区分权限失败与普通 IO 错误，接口与数据流改为仅拒绝权限准备步骤，独立核对无新库及请求。
 - R1-W2 accepted。架构总览与验收加入所有者检查，不能只看 ACE，不能设定则拒绝使用。
 - R1-R1 accepted。新增缺库的只读探测检查，仅对主库不存在作断言。
+
+## Round 2
+
+- reviewer: Codex /root/design，延续首轮独立审查
+- target: df827054c27bf9578bb7dcc3487547f29ee580ac
+- review_mode: delta
+- mode_reason: 新增 Windows 所有者校验与拒绝使用的决定，调整权限失败与探测证据。需求、依赖方向、公开接口及里程碑均未变化。
+- retained_from: Round 1
+- started_at: 2026-12-22T18:37:24Z
+- completed_at: 2026-12-22T18:37:40+00:00
+- duration: 16 s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+对比 099d9a9dd 至 df827054c，受审设计仅第 14、18 行变化。保留首轮关于管理器、停机回收、契约、平台和验收分工的判断。新增所有者校验属于同一专用状态目录的权限准备步骤，错误仍可沿 managed-channels.ts:286–290 的启动失败路径处理，无需变更上层协议。
+
+- **R1-W1 closed**。作者采纳可写目录反例。design.md:18 只令权限准备拒绝，要求 start 失败、无新库且回环端无轮询。若恢复吞错或提前打开数据库，至少一项断言将失败。
+- **R1-W2 closed**。作者明确所有者核验和拒绝条件。design.md:14 在打开前要求专用目录及旧文件归当前 SID，设置或验证失败均不可继续。第 18 行要求在实际轮询中独立比对文件所有者、显式和继承授权及读写能力，覆盖新文件。
+- **R1-R1 closed**。作者采纳缺库探测。design.md:18 明确只对主库缺失时不得建库作断言，未将其扩大到已有 WAL 库。
+
+### Issues
+
+无。真实 NTFS、POSIX 权限与三文件全跑仍是 M1-state 的实施验收项。
+
+### Recommendations
+
+无新增建议。
