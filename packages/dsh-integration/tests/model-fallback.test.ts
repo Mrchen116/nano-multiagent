@@ -1,14 +1,13 @@
+import { fixtureImport } from './helpers/fixture-import.js';
 import { submitOwnerText } from './helpers/native-session.js';
 import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
 import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
 import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
-const require = createRequire(import.meta.url);
 
 it('continues one admitted input on the backup and restores successful sticky selection after restart', async () => {
   const { home, startClient, removeHome } = await nativeRuntimeHome('nano-fallback-');
@@ -28,7 +27,7 @@ it('continues one admitted input on the backup and restores successful sticky se
   const binding = { sessionId: 'fallback-session', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
   await writeFile(
     join(home, 'fixture.mjs'),
-    `import {LlmError} from ${JSON.stringify(require.resolve('@deepseek-ai/dsh-llm'))};import {appendFile}from'node:fs/promises';export const name='fallback-fixture';export const inject=['llm'];export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({model:o.model,effort:o.reasoningEffort,messages:o.messages,system:o.system})+'\\n');if(o.model==='primary')throw new LlmError('primary unavailable','AUTH',{status:401});yield{type:'block-end',index:0,block:{type:'text',text:'Backup completed the original request.'}};yield{type:'finish',reason:{kind:'stop'},usage:{inputTokens:10,outputTokens:5}};});}`,
+    `import {LlmError} from ${fixtureImport('@deepseek-ai/dsh-llm')};import {appendFile}from'node:fs/promises';export const name='fallback-fixture';export const inject=['llm'];export function apply(ctx){ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({model:o.model,effort:o.reasoningEffort,messages:o.messages,system:o.system})+'\\n');if(o.model==='primary')throw new LlmError('primary unavailable','AUTH',{status:401});yield{type:'block-end',index:0,block:{type:'text',text:'Backup completed the original request.'}};yield{type:'finish',reason:{kind:'stop'},usage:{inputTokens:10,outputTokens:5}};});}`,
   );
   try {
     await prepareProfile(home, [
@@ -135,7 +134,7 @@ it.each([
     const binding = { sessionId: 'boundary', agentId: 'a', revision: '1', ownerId: 'owner', cwd: home };
     await writeFile(
       join(home, 'fixture.mjs'),
-      `import {LlmError,LlmAdapter,resolveRetryPolicy}from ${JSON.stringify(require.resolve('@deepseek-ai/dsh-llm'))};import{appendFile,access}from'node:fs/promises';
+      `import {LlmError,LlmAdapter,resolveRetryPolicy}from ${fixtureImport('@deepseek-ai/dsh-llm')};import{appendFile,access}from'node:fs/promises';
 export const name='boundary-fixture';export const inject=['llm','tools'];export function apply(ctx){let step=0;const scenario=${JSON.stringify(scenario)};
 if(scenario==='pre-step')ctx.on('agent/pre-step',async(p,next)=>{if(p.turn===2){await appendFile(process.env.DSH_HOME+'/gate-entered','yes');while(!await access(process.env.DSH_HOME+'/release').then(()=>true,()=>false)){p.signal.throwIfAborted();await new Promise(r=>setTimeout(r,5));}}return next();});
 ctx.tools.register({name:'fixture_read',description:'Read fixture',parameters:{type:'object',properties:{}},output:{schema:{},render:()=>[{type:'text',text:'read'}]},execute:async()=>{await appendFile(process.env.DSH_HOME+'/effects','read');return{};}});
@@ -268,14 +267,19 @@ class Fixture extends LlmAdapter{
       client = undefined;
     } catch (error) {
       if (client) {
-        const state = (await client.rpc.request('session.observe', { sessionId: binding.sessionId })) as any;
-        logs += JSON.stringify({
-          status: state.status,
-          runs: state.modelRuns,
-          events: state.events.filter((e: any) =>
-            ['turn/start', 'turn/end', 'agent/inbox/spliced', 'step/start', 'user/message'].includes(e.type),
-          ),
-        });
+        try {
+          // A stalled runtime must not hide the failure behind the outer test timeout.
+          const state = (await client.rpc.request('session.observe', { sessionId: binding.sessionId }, { timeoutMs: 1000 })) as any;
+          logs += JSON.stringify({
+            status: state.status,
+            runs: state.modelRuns,
+            events: state.events.filter((e: any) =>
+              ['turn/start', 'turn/end', 'agent/inbox/spliced', 'step/start', 'user/message'].includes(e.type),
+            ),
+          });
+        } catch (diagnostic) {
+          logs += `\nsession.observe failed: ${String(diagnostic)}`;
+        }
       }
       throw new Error(`${scenario}: ${String(error)}\n${logs}`, { cause: error });
     } finally {

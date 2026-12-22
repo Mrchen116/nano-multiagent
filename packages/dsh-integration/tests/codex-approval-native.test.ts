@@ -1,10 +1,9 @@
+import { fixtureImport } from './helpers/fixture-import.js';
 import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
-const require=createRequire(import.meta.url);
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { approvalDefaults } from '../../product-contracts/src/approval.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -164,7 +163,7 @@ it('uses native image admission without optional pricing across full, delta and 
   try {
     await writeFile(join(home,'fixture.mjs'),`
 import {appendFile,writeFile} from 'node:fs/promises';
-import {LlmAdapter} from ${JSON.stringify(require.resolve('@deepseek-ai/dsh-llm'))};
+import {LlmAdapter} from ${fixtureImport('@deepseek-ai/dsh-llm')};
 export const name='review-images';export const inject=['llm','agents','attachments','codexApproval'];
 export function apply(ctx){
  class Images extends LlmAdapter {
