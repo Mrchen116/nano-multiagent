@@ -69,9 +69,6 @@ jobs:
         run: |
           ./tests/integration/windows/build-helpers.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # The scheduled host cannot inherit CREWDEN_NODE_BIN from the test process.
-          $runtime = New-Item -Force -ItemType Directory .cache/desktop-archives/node-v24.22.1-win-x64
-          Copy-Item (Get-Command node.exe).Source $runtime.FullName
           cargo build --locked --manifest-path apps/desktop/Cargo.toml --bin crewden-desktop
       - name: Verify failure detection
         if: inputs.suite != 'nightly'

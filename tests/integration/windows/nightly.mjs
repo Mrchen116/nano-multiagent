@@ -8,7 +8,11 @@ import {scan} from './logs.mjs';
 const ps = command => execFileSync('pwsh',['-NoProfile','-Command',command],{encoding:'utf8',timeout:20000}).trim();
 const read = path => JSON.parse(readFileSync(path,'utf8'));
 const flags = ['/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES'];
-const install = (path,args=[]) => execFileSync(path,[...flags,...args],{timeout:300000});
+function install(path,args=[]) {
+  console.log('installer start',path);
+  execFileSync(path,[...flags,...args],{timeout:300000,stdio:'ignore'});
+  console.log('installer finished');
+}
 const setup = 'Crewden-Desktop-Setup-x64.exe';
 
 function kill(pid,match) {

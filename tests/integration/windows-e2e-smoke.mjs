@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
-import {existsSync, mkdirSync, writeFileSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, closeSync} from 'node:fs';
+import {copyFileSync,symlinkSync,unlinkSync,existsSync, mkdirSync, writeFileSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, closeSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -15,7 +16,16 @@ const text = path => existsSync(path) ? readFileSync(path,'utf8') : '';
 
 async function desktop(dir, exe, installed = false) {
   // Installed runs must discover the previous data through the installer's DataRoot.
-  const args = installed ? [] : ['--isolated-root',dir,'--dev-repo-root',process.cwd()];
+  let repo = process.cwd();
+  if (win && !installed) {
+    // Task Scheduler does not inherit the launcher environment. DesktopGatewayHost
+    // discovers Desktop home two levels above the version root and Node under runtime.
+    repo = join(dir,'desktop','versions','source');
+    mkdirSync(join(repo,'runtime'),{recursive:true});
+    copyFileSync(process.execPath,join(repo,'runtime','node.exe'));
+    for (const child of ['apps','packages','src']) symlinkSync(resolve(child),join(repo,child),'junction');
+  }
+  const args = installed ? [] : ['--isolated-root',dir,'--dev-repo-root',repo];
   const conn = join(dir,'nano','connections','solo-local');
   const gateway = () => load(join(conn,'.gateway-state.json'));
   const log = () => text(join(conn,'gateway.log'));
@@ -31,7 +41,11 @@ async function desktop(dir, exe, installed = false) {
   async function api(path,body,timeout=15000,method=body ? 'POST':'GET') {
     const res = await fetch(base + path,{method,headers:{...headers(),...(body ? {'content-type':'application/json'} : {})},
       body:body && JSON.stringify(body),signal:AbortSignal.timeout(timeout)});
-    if (!res.ok) throw Error(path + ' HTTP ' + res.status);
+    if (!res.ok) {
+      const {pid,ready,connected} = gateway() || {};
+      console.error('gateway at failure',{pid,ready,connected});
+      throw Error(path + ' HTTP ' + res.status);
+    }
     return res.json();
   }
   const online = async () => (await api('/im/v1/onboarding')).nodes.find(n => n.status === 'online');
@@ -70,6 +84,8 @@ async function desktop(dir, exe, installed = false) {
   async function create() {
     const path = '/im/v1/nodes/' + node.node_id;
     const setup = body => api(path + '/setup',body,!installed && body.action === 'status' ? 15000 : 90000);
+    const initial = gateway();
+    console.log('initial gateway',initial.pid,'desktop generation present',Boolean(initial.desktop_proxy_generation));
     const status = await setup({action:'status'});
     assert.equal(status.models.length,0);
     if (!installed) {
@@ -85,6 +101,7 @@ async function desktop(dir, exe, installed = false) {
     await setup({action:'verify_save',revision:status.revision,operation_id,source:'custom',display_name:'CI',
       protocol:'openai-completions',base_url:stub.url,api_key:'local-fixture',models:[{id:'smoke',context_window:128000,max_tokens:8192}]});
     const poll = async () => {
+      await delay(1000); // Match the model service panel while an operation is in progress.
       const value = await setup({action:'status'});
       assert.equal(value.operation?.id,operation_id);
       assert(!value.operation.error,value.operation.error?.code);
@@ -195,5 +212,12 @@ try {
   }
 } finally {
   stub.close();
-  try { if (!process.argv.includes('--nightly')) scan(root,false); } finally { rmSync(root,{recursive:true,force:true,maxRetries:5}); }
+  if (win) {
+    for (const child of ['apps','packages','src']) {
+      const link = join(root,'desktop','versions','source',child);
+      if (existsSync(link)) unlinkSync(link);
+    }
+  }
+  try { if (!process.argv.includes('--nightly')) scan(root,false); }
+  finally { rmSync(root,{recursive:true,force:true,maxRetries:5}); }
 }
