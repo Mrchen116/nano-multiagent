@@ -1,10 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
+import { releaseCommand, releaseEnvironment, releasePreload } from './release-fixture.js';
 
 const publisher = fileURLToPath(new URL('../../../scripts/publish-node-release.mjs', import.meta.url));
 
@@ -12,14 +13,12 @@ const image = 'ghcr.io/mrchen116/crewden-im@sha256:' + '1'.repeat(64);
 
 async function fixture(failure = '') {
   const directory = await mkdtemp(join(tmpdir(), 'nano-publish-'));
-  const bin = join(directory, 'bin');
   const isolatedPublisher = join(directory, 'publisher.mjs');
   await writeFile(isolatedPublisher, await readFile(publisher));
   await writeFile(join(directory, 'release-im-image.mjs'), await readFile(new URL('../../../scripts/release-im-image.mjs', import.meta.url)));
   const checkout = join(directory, 'checkout');
   await mkdir(checkout);
   await writeFile(join(checkout, 'docker-compose.yml'), await readFile(new URL('../../../docker-compose.yml', import.meta.url)));
-  await mkdir(bin);
   const version = 'a'.repeat(40);
   const releaseVersion = '0.2.0';
   const downloadUrl = `https://github.com/Mrchen116/nano-multiagent/releases/download/v${releaseVersion}/nano-node.tgz`;
@@ -34,9 +33,8 @@ async function fixture(failure = '') {
   await writeFile(join(directory, 'manifest.candidate.json'), JSON.stringify(candidate));
   await writeFile(join(directory, 'manifest.json'), 'previous verified manifest');
   // Child-command fixtures exercise the publishing entrypoint without GitHub writes.
-  const prelude = `#!${process.execPath}\nconst fs=require('node:fs'); const args=process.argv.slice(2); const dir=${JSON.stringify(directory)};\n`;
   const helpers = {
-    git: `if(process.cwd()!==fs.realpathSync(dir+'/checkout')) process.exit(4); if(args[0]==='rev-parse') console.log('${version}');`,
+    git: `if(fs.realpathSync.native(process.cwd())!==fs.realpathSync.native(dir+'/checkout')) process.exit(4); if(args[0]==='rev-parse') console.log('${version}');`,
     gh: `if(args[0]==='repo') console.log('PUBLIC');
     else if(args[0]==='release'&&args[1]==='upload') {
       if(args[2]!=='v${releaseVersion}'||!fs.existsSync(dir+'/uploaded')) process.exit(2);
@@ -53,22 +51,36 @@ async function fixture(failure = '') {
       for (const path of args.slice(3, args.indexOf('--repo'))) fs.copyFileSync(path, dir+'/uploads/'+require('node:path').basename(path));
     }`,
     curl: `const assetUrl=args.find(arg=>arg.startsWith(${JSON.stringify(downloadUrl.slice(0, downloadUrl.lastIndexOf('/') + 1))}));
-      if(args[0]!=='--disable'||args.includes('--header')||args.includes('--user')||!assetUrl) process.exit(3);
+      require('node:assert/strict').deepEqual(args.slice(0,-1), [
+        '--disable','--fail','--location','--silent','--show-error','--retry','2',
+        '--proto','=https','--proto-redir','=https',assetUrl,'-o']);
+      if(!assetUrl) process.exit(3);
       if(${JSON.stringify(failure)}==='download') process.exit(22);
       const bytes=fs.readFileSync(dir+'/uploads/'+require('node:path').basename(assetUrl));
       fs.writeFileSync(args[args.indexOf('-o')+1], ${JSON.stringify(failure)}==='checksum'?'wrong package':bytes);`,
   };
   for (const [name, source] of Object.entries(helpers)) {
-    await writeFile(join(bin, name), prelude + source);
-    await chmod(join(bin, name), 0o700);
+    await releaseCommand(directory, name, source);
   }
   const run = (release = releaseVersion, changes = '- 改进节点连接', upgradeNotes = '无需额外操作', macMode?: string) =>
-    spawnSync(process.execPath, [isolatedPublisher, directory], { cwd: checkout, encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RELEASE_VERSION: release, CREWDEN_RELEASE_IM_IMAGE: image,
+    spawnSync(process.execPath, [...releasePreload, isolatedPublisher, directory], { cwd: checkout, encoding: 'utf8',
+      env: { ...releaseEnvironment(directory), RELEASE_VERSION: release, CREWDEN_RELEASE_IM_IMAGE: image,
         MACOS_DISTRIBUTION: macMode, MACOS_SIGNING_IDENTITY: undefined, MACOS_NOTARY_PROFILE: undefined,
         RELEASE_CHANGES: changes, RELEASE_UPGRADE_NOTES: upgradeNotes } });
   return { directory, candidate, bytes, run, published: { ...candidate, version: releaseVersion, source_commit: version, download_url: downloadUrl } };
 }
+
+it('rejects a missing gh fixture before any release command can escape', async () => {
+  const f = await fixture();
+  try {
+    await platformMaterials(f, 'unnotarized');
+    await rm(join(f.directory, 'gh.cjs'));
+    const result = f.run();
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('Missing release fixture: gh');
+    expect(await readFile(join(f.directory, 'manifest.json'), 'utf8')).toBe('previous verified manifest');
+  } finally { await rm(f.directory, {recursive: true, force: true}); }
+});
 
 it('promotes only the same uploaded and anonymously verified bytes, without overwriting a release', async () => {
   const f = await fixture();

@@ -1,9 +1,11 @@
 import { createServer } from 'node:http';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFile, spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { downloadCommand, releaseEnvironment, releasePreload } from './release-fixture.js';
 import { expect, it } from 'vitest';
 import { installedPackageManager, loadNodeRelease } from '../src/release.js';
 import { installRelease, prepareDesktopUpdate } from '../src/update-worker.js';
@@ -73,18 +75,26 @@ it('registers the Windows descriptor identity and resolves private pnpm within i
 
 it('verifies fixed HTTPS download and build metadata before dependency installation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'nano-download-'));
-  const previousPath = process.env.PATH;
+  const install = async (target: ReleaseManifest) => {
+    const {stdout} = await promisify(execFile)(process.execPath, [
+      ...releasePreload, '--input-type=module', '-e', `
+        import {installRelease} from './apps/node/lib/update-worker.js';
+        console.log(await installRelease(JSON.parse(process.argv[1]), process.argv[2], async () => {}));
+      `, JSON.stringify(target), root,
+    ], {env: releaseEnvironment(root)});
+    return stdout.trim();
+  };
   try {
-    const payload = join(root, 'payload'), bin = join(root, 'bin');
-    await mkdir(payload); await mkdir(bin); await mkdir(join(root, 'tooling/node_modules/pnpm/bin'), {recursive: true});
+    const payload = join(root, 'payload');
+    await mkdir(payload); await mkdir(join(root, 'tooling/node_modules/pnpm/bin'), {recursive: true});
     await writeFile(join(payload, '.nano-release.json'), JSON.stringify({source_commit: 'a'.repeat(40), updater_protocol: 1, data_epoch: 1}));
     await writeFile(join(payload, 'package.json'), '{}');
     const archive = join(root, 'fixture.tgz'); execFileSync('tar', ['-czf', archive, '-C', payload, '.']);
     const target = {...manifest(), sha256: createHash('sha256').update(await readFile(archive)).digest('hex')};
     await writeFile(join(root, 'tooling/node_modules/pnpm/bin/pnpm.cjs'), 'require("fs").writeFileSync("dependency-installed", "yes")');
-    await writeFile(join(bin, 'curl'), `#!${process.execPath}\nconst fs=require('fs');const a=process.argv.slice(2);if(!a.includes('${target.download_url}')||a[a.indexOf('--proto')+1]!=='=https'||a[a.indexOf('--proto-redir')+1]!=='=https')process.exit(8);fs.copyFileSync(${JSON.stringify(archive)},a[a.indexOf('-o')+1]);`);
-    await chmod(join(bin, 'curl'), 0o700); process.env.PATH = `${bin}:${previousPath}`;
-    const installed = await installRelease(target, root, async () => {});
+    await expect(install(target)).rejects.toThrow('Missing release fixture: curl');
+    await downloadCommand(root, target.download_url, archive);
+    const installed = await install(target);
     expect(await readFile(join(installed, 'dependency-installed'), 'utf8')).toBe('yes');
     const release = await loadNodeRelease(installed);
     expect(release).toMatchObject({sha256: target.sha256});
@@ -92,9 +102,9 @@ it('verifies fixed HTTPS download and build metadata before dependency installat
     await rm(join(installed, 'dependency-installed'));
     execFileSync(manager.command, [...manager.args, '--version'], {cwd: installed, env: {PATH: '', ...manager.env}});
     expect(await readFile(join(installed, 'dependency-installed'), 'utf8')).toBe('yes');
-    await expect(installRelease({...target, sha256: 'c'.repeat(64)}, root, async () => {})).rejects.toThrow('checksum');
-    await expect(installRelease({...target, download_url: 'https://attacker.example/package'}, root, async () => {})).rejects.toThrow('Incompatible');
-  } finally { process.env.PATH = previousPath; await rm(root, {recursive: true, force: true}); }
+    await expect(install({...target, sha256: 'c'.repeat(64)})).rejects.toThrow('checksum');
+    await expect(install({...target, download_url: 'https://attacker.example/package'})).rejects.toThrow('Incompatible');
+  } finally { await rm(root, {recursive: true, force: true}); }
 });
 
 it('releases a prepared barrier after real worker death without launching replacement work', async () => {
