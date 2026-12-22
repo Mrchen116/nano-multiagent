@@ -1629,7 +1629,17 @@ runtime.handle('configuration.workflow', async value => {
   Object.assign(agents.find(agent => agent.agentId === agentId)!, next);
   return {effective: true};
 });
-runtime.handle('model.check', value => product.modelCheck(value as { sessionId: string; turn: number }));
+runtime.handle('model.check', value => {
+  const request = value as { sessionId: string; turn: number };
+  const binding = store.bindingForSession(request.sessionId);
+  // Subagent sessions and Global/history sessions do not publish through SingleThread.
+  if (!binding || binding.conversationId.startsWith('global:') || binding.conversationId.startsWith('history:')) {
+    return { published: false };
+  }
+  const agent = agents.find(item => item.agentId === binding.agentId);
+  if (agent && agent.mode !== 'single_thread') return { published: false };
+  return product.modelCheck(request);
+});
 runtime.handle('knowledge.role.workspace', async value => ({
   workspace: await configuration.roleHome((value as {agentId: string}).agentId),
 }));

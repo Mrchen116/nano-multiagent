@@ -1064,6 +1064,12 @@ export class SingleThread {
   }
   /** Drain in-flight publication before the runtime chooses another model. */
   async modelCheck(request: { sessionId: string; turn: number }): Promise<{ published: boolean }> {
+    const binding = this.options.store.bindingForSession(request.sessionId);
+    if (!binding || binding.conversationId.startsWith('global:') || binding.conversationId.startsWith('history:')) {
+      return { published: false };
+    }
+    const agent = this.options.agents.find(item => item.agentId === binding.agentId);
+    if (agent && agent.mode !== 'single_thread') return { published: false };
     await Promise.all([...this.streams.values()].filter(stream => stream.sessionId === request.sessionId).map(stream => this.flushStream(stream)));
     await this.reconcile(request.sessionId);
     // A lost publication acknowledgement is also ineligible for replay.
