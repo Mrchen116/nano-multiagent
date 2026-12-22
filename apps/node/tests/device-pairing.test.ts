@@ -299,7 +299,10 @@ describe('Node one-time pairing code X25519 binding, CLI pair auto-bootstrap/sta
     await writeFile(join(root, 'tooling/node_modules/pnpm/bin/pnpm.cjs'), '');
 
     const archive = join(home, 'package.tgz');
-    expect(spawnSync('tar', ['-czf', archive, '-C', payload, '.']).status).toBe(0);
+    // GNU tar on Git Bash interprets the drive colon as a remote archive.
+    const packed = spawnSync('tar', ['-czf', 'package.tgz', '-C', 'payload', '.'], {cwd: home, encoding: 'utf8'});
+    if (packed.error) throw packed.error;
+    expect(packed.status, packed.stderr).toBe(0);
     const sha256 = createHash('sha256').update(await readFile(archive)).digest('hex');
     const downloadUrl = 'https://github.com/Mrchen116/nano-multiagent/releases/download/v0.2.0/nano-node.tgz';
     const manifest = {
