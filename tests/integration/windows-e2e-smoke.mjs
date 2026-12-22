@@ -44,7 +44,9 @@ async function desktop(dir, exe, installed = false) {
     const state = await wait('Solo ready', async () => {
       assert.equal(host.exitCode,null,'host exited');
       const s = load(join(dir,'desktop','host-state.json'));
-      if (!s || s.pid !== host.pid || !s.ready) return;
+      if (!s || s.pid !== host.pid) return;
+      assert(!s.solo_startup_error,'Solo startup error (see Windows diagnostics)');
+      if (!s.ready) return;
       base = 'http://127.0.0.1:' + s.port;
       const res = await fetch(base + '/desktop/internal/status',{headers:{'x-crewden-reload-token':s.reload_token},signal:AbortSignal.timeout(3000)});
       const status = await res.json();
@@ -130,12 +132,18 @@ async function desktop(dir, exe, installed = false) {
       await channel.ready;
       channel.ws.send(JSON.stringify({op:'resume',after_event_id:0}));
       const pending = 'ping-' + crypto.randomUUID();
-      Object.assign(stub.state,{pending,turn,hold,blocked:false});
+      Object.assign(stub.state,{pending,turn,hold,blocked:false,calls:0});
       const sent = Date.now();
       const message = await api(messages(),{sender:{type:'user',id:session.user.id},content:pending});
       if (!hold) {
-        await wait('WS reply ' + turn,() => channel.events.some(e => e.content === 'SMOKE_OK:' + turn &&
+        const reply = await wait('WS reply ' + turn,() => channel.events.find(e => e.content === 'SMOKE_OK:' + turn &&
           e.conversation_id === binding.conversation_id && e.sender.type === 'agent' && e.sender.id === binding.agent_id),45000 - (Date.now()-sent));
+        // Delivery precedes turn completion. Sending again immediately can coalesce the two inputs.
+        await wait('completed turn ' + turn,() => query(
+          `SELECT 1 FROM agent_work_events e JOIN agent_work_turns t USING(session_id,turn_id)
+           WHERE e.type='message_sent' AND json_extract(e.payload,'$.message_id')=?
+           AND json_extract(t.payload,'$.status')='completed'`,
+          reply.message_id));
         return;
       }
       await wait('model blocked',() => stub.state.blocked);

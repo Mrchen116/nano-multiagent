@@ -89,6 +89,11 @@ export async function model() {
       call = {id:'call_' + crypto.randomUUID(), type:'function', function:{name, arguments:JSON.stringify(args)}};
     };
     if (tools?.some(t => t.function.name === 'inbox') && state.pending) {
+      if (++state.calls > 6) {
+        state.pending = null;
+        res.writeHead(500).end();
+        return;
+      }
       const last = messages.at(-1);
       const content = JSON.stringify(last.content);
       const target = content.match(/\bc_[a-zA-Z0-9_-]+/)?.[0];

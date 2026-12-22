@@ -17,6 +17,11 @@ export function diagnostics(logs, nightly, injected = '') {
           /work_sync_forbidden_(retry|quarantined) status=403 code=scope_not_allowed/.test(line);
         if (!expected && ++forbidden > 1) errors.push([at,'repeated 403']);
       }
+      // Keep actionable startup exceptions without exporting cookies, session dumps or raw requests.
+      if (/\b(?:error|failed|exception|timeout|panic|ENOENT|EACCES|EPERM)\b/i.test(line)
+          && !/token|cookie|authorization|bearer|password|secret|api[_-]?key|credential|nonce|ticket/i.test(line)) {
+        records.push([at,line.replace(/https?:\/\/\S+|[A-Za-z0-9_.-]{28,}/g,'[redacted]').slice(0,300)]);
+      }
       const event = line.match(/"(?:event|component)":"([a-z_][a-z0-9._-]{1,60})"/);
       if (event) records.push([at,event[1]]);
     }

@@ -1,7 +1,6 @@
 // Loaded only into the candidate's isolated processes. Never change machine networking.
 const fs = require('node:fs');
 const {join} = require('node:path');
-const {Server} = require('node:http');
 const dir = process.env.CREWDEN_FAULT_DIR;
 const marker = name => join(dir,name);
 const active = name => fs.existsSync(marker(name));
@@ -14,10 +13,11 @@ if (dir && process.env.IM_DB_PATH && /im-server[\\/]lib[\\/]main\.js$/.test(proc
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,40000);
     record('delay',{pid:process.pid,elapsed:Date.now()-before});
   }
-  const emit = Server.prototype.emit;
-  Server.prototype.emit = function(event,...args) {
-    if (event === 'upgrade' && args[0].url.startsWith('/im/ws/gateway')) {
-      const socket = args[1];
+  // Scheduled Windows gateways don't inherit the Desktop launch environment.
+  // Observe and perturb only the local IM, after decoding and before route handling.
+  require('node:diagnostics_channel').subscribe('fastify.initialization',({fastify}) => {
+    fastify.server.on('upgrade',(request,socket) => {
+      if (!request.url.startsWith('/im/ws/gateway')) return;
       record('relay',{pid:process.pid});
       const tick = setInterval(() => {
         if (active('offline')) {
@@ -26,33 +26,33 @@ if (dir && process.env.IM_DB_PATH && /im-server[\\/]lib[\\/]main\.js$/.test(proc
         }
       },100);
       socket.once('close',() => clearInterval(tick));
-    }
-    return emit.call(this,event,...args);
-  };
-}
-
-if (dir && process.argv.includes('--foreground')) {
-  const send = globalThis.fetch;
-  const targets = {};
-  // Change a single event on the wire. IM itself must reject it and the real
-  // gateway must isolate the same record across retries and journal rotation.
-  globalThis.fetch = async (url,init) => {
-    if (!/\/work-sync\/journals\/[^/]+\/events$/.test(String(url))) return send(url,init);
-    const batch = JSON.parse(init.body);
-    const journal = String(url).split('/').at(-2);
-    for (const fault of ['forbidden','malformed']) {
-      if (active(fault)) targets[fault] ??= batch.events[0].event_id;
-      const item = batch.events.find(e => e.event_id === targets[fault]);
-      if (!item) continue;
-      if (fault === 'forbidden') item.root_agent_id = 'missing-ci-agent';
-      else item.payload.run_id = false;
-      const response = await send(url,{...init,body:JSON.stringify(batch)});
-      record(fault + '.results',{journal,id:item.event_id,status:response.status,count:batch.events.length,
-        detail:(await response.clone().json()).detail});
-      return response;
-    }
-    const response = await send(url,init);
-    if (response.ok) record('accepted',{journal,id:batch.events.at(-1).event_id});
-    return response;
-  };
+    });
+    const targets = {};
+    const pending = new WeakMap();
+    fastify.addHook('preHandler',async request => {
+      if (!/\/work-sync\/journals\/[^/]+\/events$/.test(request.url)) return;
+      const {events} = request.body;
+      const journal = request.url.split('/').at(-2);
+      for (const fault of ['forbidden','malformed']) {
+        if (active(fault)) targets[fault] ??= events[0].event_id;
+        const item = events.find(e => e.event_id === targets[fault]);
+        if (!item) continue;
+        if (fault === 'forbidden') item.root_agent_id = 'missing-ci-agent';
+        else item.payload.run_id = false;
+        pending.set(request,{fault,journal,id:item.event_id,count:events.length});
+        return;
+      }
+      pending.set(request,{journal,id:events.at(-1).event_id});
+    });
+    fastify.addHook('onSend',async (request,reply,payload) => {
+      const observation = pending.get(request);
+      if (!observation) return payload;
+      const status = reply.statusCode;
+      if (observation.fault) record(observation.fault + '.results',{
+        ...observation,status,detail:JSON.parse(payload).detail,
+      });
+      else if (status === 200) record('accepted',observation);
+      return payload;
+    });
+  });
 }

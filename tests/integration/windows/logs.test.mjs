@@ -11,5 +11,8 @@ test('reject hidden failures including repeated forbidden responses across proce
   const retry = 'WARN work_sync_forbidden_retry status=403 code=scope_not_allowed event_id=X attempt=1/3';
   assert.deepEqual(diagnostics([['gateway',retry + '\n' + retry]],true,'X').errors,[]);
   assert.equal(diagnostics([['gateway',retry + '\n' + retry]],true,'Y').errors.length,1);
+  const entry = diagnostics([['host','Error: secret=private\nError: CreateProcess failed']],false);
+  assert(!JSON.stringify(entry).includes('private'));
+  assert(JSON.stringify(entry).includes('CreateProcess'));
   assert.deepEqual(diagnostics([['im','elapsed_ms=1008\nHTTP 403\nelapsed_ms=400']],true).errors,[]);
 });
