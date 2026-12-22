@@ -104,7 +104,9 @@ export const name='capability-fixture';export const inject=['tools'];export func
         await expect.poll(async()=>readFile(join(root,'results.json'),'utf8').catch(()=>''),{timeout:10000}).not.toBe('');
         const results=JSON.parse(await readFile(join(root,'results.json'),'utf8'));
         expect(results.every((entry:any)=>!entry.result.isError),JSON.stringify(results)).toBe(true);
-        expect(JSON.stringify(results)).toContain('OWNER_EXTENSION_EXECUTED');expect(JSON.stringify(results)).toContain('SHELL_EXECUTED');
+        expect(JSON.stringify(results)).toContain('OWNER_EXTENSION_EXECUTED');
+        const shellOutput = results.find((entry:any) => entry.name === shell).result.content[0].text;
+        expect(shellOutput.trim()).toBe('SHELL_EXECUTED');
         const catalog=await client.rpc.request('configuration.catalog',{agentId:'agent',cwd:root}) as any;
         const names=catalog.tools.map((tool:any)=>tool.name).sort();catalogs.push(names.filter((name:string)=>!['personal_sources','send_user_message','agent_creation','agent_management','node_management'].includes(name)));
         if(!personal){expect(names).not.toContain('agent_creation');expect(names).not.toContain('agent_management');expect(names).not.toContain('node_management');}

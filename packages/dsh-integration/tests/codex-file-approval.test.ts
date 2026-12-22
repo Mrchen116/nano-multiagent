@@ -157,14 +157,14 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
 
 it('uses current approval in both directions when the same child resumes after restart', async () => {
   const phase = trackTestPhases('initial runtime');
-    const home = await mkdtemp(join(homedir(), '.nano-child-approval-'));
-    phase('initial session');
+  const home = await mkdtemp(join(homedir(), '.nano-child-approval-'));
   const cwd = join(home, 'workspace');
   let client: RuntimeClient | undefined;
   try {
     await mkdir(cwd);
     const start = await fixture(home, cwd);
     client = await start({ dangerouslySkipPermissions:true });
+    phase('initial session');
     const childAction = write(join(home, 'initial.txt'));
     await submit(client, 'delegate', { name:'delegate_worker', args:{
       action:'start', message:message(childAction), label:'Original delegated fixture',
@@ -179,9 +179,9 @@ it('uses current approval in both directions when the same child resumes after r
         { timeout:8000 }).toBe(turns);
     };
     expect(await readFile(join(home, 'initial.txt'), 'utf8')).toBe('proof');
+    phase('restart and resume');
     await client.shutdown();
     client = await start();
-    phase('restart and resume');
     await resume('review', 2, write(join(home, 'blocked-again.txt')));
     await expect(readFile(join(home, 'blocked-again.txt'))).rejects.toMatchObject({ code:'ENOENT' });
 

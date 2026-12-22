@@ -1,5 +1,5 @@
 import { submitOwnerText } from './helpers/native-session.js';
-import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, symlink, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -21,6 +21,11 @@ it('limits workspace file exemption to ordinary lexical and real targets, includ
     await symlink(join(cwd, '.git'), join(cwd, 'ordinary'));
     await symlink(cwd, join(root, 'workspace-alias'));
     expect(await allows('notes/new.txt')).toBe(true);
+    // DSH resolves the working directory even when the binding uses an 8.3 path.
+    const location = { workspaceRoot: cwd, effectiveCwd: await realpath(cwd) };
+    for (const file_path of ['notes/new.txt', '.git/config', 'outside/new.txt', '../outside.txt']) {
+      expect(await workspaceFileAllowed(location, 'write', { file_path }, policy), file_path).toBe(file_path === 'notes/new.txt');
+    }
     expect(await allows('notes.md', 'edit')).toBe(true);
     expect(await allows(join(root, 'workspace-alias', 'notes.md'))).toBe(false);
     expect(await allows('../outside.txt')).toBe(false);
@@ -70,7 +75,6 @@ export function apply(ctx) {
       await submitOwnerText(client, 'test', id, path);
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'test', inputId: id }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
-    console.log('approval trace', JSON.stringify(await client.rpc.request('session.observe', {sessionId:'test'})));
     expect(await readFile(join(workspace, 'proof.txt'), 'utf8')).toBe('proof');
     await expect(readFile(join(workspace, 'blocked.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(join(home, 'outside.txt'))).rejects.toMatchObject({ code: 'ENOENT' });

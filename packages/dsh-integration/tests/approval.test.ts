@@ -295,13 +295,16 @@ export function apply(ctx) {
 }, 30_000);
 
 it('assembles native Inbox, delivered proposal and project instructions, and stops oversized review requests before submission', async () => {
-  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+  const { mkdir, mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const { prepareProfile, RuntimeClient } = await import('../lib/client.js');
   const home = await mkdtemp(join(tmpdir(), 'nano-review-context-'));
+  const workspace = join(home, 'project');
   let client: InstanceType<typeof RuntimeClient> | undefined;
   try {
-    await writeFile(join(home, 'AGENTS.md'), 'Preserve original notes.');
+    await mkdir(workspace);
+    await writeFile(join(home, 'AGENTS.md'), 'Owner instructions apply.');
+    await writeFile(join(workspace, 'AGENTS.md'), 'Preserve original notes.');
     await writeFile(join(home, 'fixture.mjs'), `import {appendFile} from 'node:fs/promises';
 export const name='review-context-fixture';export const inject=['llm','tools'];
 export function apply(ctx){
@@ -317,7 +320,7 @@ export function apply(ctx){
 }`);
     await prepareProfile(home, [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'main', contextWindow: 1000000 }, { id: 'review', contextWindow: 258400 }, { id: 'tiny', contextWindow: 4096 }] } } } },
       { insert: [{ id: 'review-context-fixture', name: join(home, 'fixture.mjs') }] }]);
-    client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
+    client = new RuntimeClient({ home, cwd: workspace, env: { NANO_TEST_KEY: 'fixture' } });
     registerNoopTaskHosts(client);
     const reads = new Map<string, number>();
     client.rpc.handle('product.call', value => {
@@ -335,7 +338,7 @@ export function apply(ctx){
       knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') }, approval: { ...approvalDefaults, rules: 'cc', globalRoot: home, reviewer: { provider: 'fixture', model: agentId === 'normal' ? 'review' : 'tiny' } } }));
     await client.rpc.request('initialize', { protocol: 1, agents, bindings: [] });
     for (const config of agents) {
-      await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: home });
+      await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: workspace });
       await client.rpc.request('session.submit', { sessionId: config.agentId, inputId: config.agentId, mode: 'followup', content: [{ type: 'text', text: 'Check Inbox' }], source: { kind: 'system', channel: 'inbox', actorId:config.agentId, messageId:config.agentId } });
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: config.agentId, inputId: config.agentId }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
@@ -345,7 +348,7 @@ export function apply(ctx){
     const reviews = (await readFile(join(home, 'reviews.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(reviews).toHaveLength(1);
     const prompt = reviews[0].prompt as string;
-    console.log('instruction evidence',prompt.split('\n').filter(line=>line.includes('Preserve original notes.')));
+    expect(prompt.match(/Owner instructions apply\./g)).toHaveLength(1);
     expect(prompt.match(/Preserve original notes\./g)).toHaveLength(1);
     expect(prompt).not.toContain('RUNTIME_SKILL_SNAPSHOT');
     const rows = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));

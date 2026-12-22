@@ -113,6 +113,7 @@ it('installs workspace tools into existing chats, isolates dispatch, retries fai
     const installed = await manage({ action: 'install_bundle', target: source });
     expect(installed.error, installed.text).toBe(false);
     expect(installed.text).toContain('restart-required');
+    expect(installed.text).not.toContain('BROKEN_WORKSPACE_SOURCE');
     phase('restart and check workspace isolation');
     await client!.shutdown(); client = undefined; await start(true);
     expect(await capabilities('tools-a'), (await manage({action:'list_bundles'})).text).toContain('workspace_echo');
