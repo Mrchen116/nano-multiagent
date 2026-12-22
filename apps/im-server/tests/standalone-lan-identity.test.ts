@@ -90,11 +90,12 @@ describe('Standalone LAN IM persistent identity and session binding', () => {
         const bad = await app1.inject({ method: 'GET', url: '/im/v1/lan/identity', headers: { host: badHost } });
         expect(bad.statusCode, badHost).toBe(404);
       }
+      // Use a distinct account to avoid colliding with the 1-req/s per-account login rate limit.
       const loopbackLogin = await app1.inject({
         method: 'POST',
         url: '/im/v1/auth/login',
         headers: { host: '127.0.0.1:8011', 'content-type': 'application/json' },
-        payload: { username: 'admin', password: 'Password123!' },
+        payload: { username: 'alice', password: 'Password123!' },
       });
       expect(loopbackLogin.statusCode).toBe(200);
       expect(loopbackLogin.json().lan_im_id).toBeUndefined();
