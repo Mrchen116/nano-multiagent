@@ -320,35 +320,46 @@ it('recovers a legacy Windows lease after PID reuse without stopping the new pro
   expect(processAlive(unrelated.pid!)).toBe(true);
 },15000);
 
-it('executes a configured chat turn while the shared inspector refuses catalog recovery',async()=>{
-  const {root,inspector,input}=await fixture();
-  const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
-  await mkdir(dir,{recursive:true});
-  await writeFile(join(dir,'inspection.json'),JSON.stringify({id,pid:process.pid}));
-  const runtime=await nativeRuntimeHome('nano-inspection-chat-');
-  let client:RuntimeClient|undefined;
-  cleanups.push(()=>runtime.removeHome(client,'SIGKILL'));
-  await runtime.installTestPlugin('chat-fixture','chat.mjs',`
-    export const name='chat-fixture';
-    export const inject=['llm'];
-    export function apply(ctx) {
-      ctx.on('llm/stream',async function*(){
-        yield {type:'block-end',index:0,block:{type:'text',text:'chat-ok'}};
-        yield {type:'finish',reason:{kind:'stop'}};
-      });
-    }`);
-  client=runtime.startClient({inspector});
-  registerNoopTaskHosts(client);
-  await client.rpc.request('initialize',{protocol:1,agents:[{...input.config,mode:'single_thread'}],bindings:[]});
-  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
-  const sessionId='chat',inputId='question';
-  await client.rpc.request('session.ensure',{sessionId,agentId:'a',revision:'1',ownerId:'owner',cwd:runtime.home});
-  await client.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'hello'}],
-    source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
-  await expect.poll(()=>client!.rpc.request('session.lookup',{sessionId,inputId}),{timeout:5000})
-    .toMatchObject({accepted:true,terminal:{kind:'completed'}});
-  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
-},15000);
+describe('configured chat runtime', () => {
+  let context: Awaited<ReturnType<typeof fixture>>;
+  let client: RuntimeClient;
+  let home: string;
+
+  beforeEach(async () => {
+    context=await fixture();
+    const {root,inspector,input}=context;
+    const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'inspection.json'),JSON.stringify({id,pid:process.pid}));
+    const runtime=await nativeRuntimeHome('nano-inspection-chat-');
+    home=runtime.home;
+    cleanups.push(()=>runtime.removeHome(client,'SIGKILL'));
+    await runtime.installTestPlugin('chat-fixture','chat.mjs',`
+      export const name='chat-fixture';
+      export const inject=['llm'];
+      export function apply(ctx) {
+        ctx.on('llm/stream',async function*(){
+          yield {type:'block-end',index:0,block:{type:'text',text:'chat-ok'}};
+          yield {type:'finish',reason:{kind:'stop'}};
+        });
+      }`);
+    client=runtime.startClient({inspector});
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize',{protocol:1,agents:[{...input.config,mode:'single_thread'}],bindings:[]});
+  }, 15_000);
+
+  it('executes a configured chat turn while the shared inspector refuses catalog recovery',async()=>{
+    const {inspector,input}=context;
+    await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+    const sessionId='chat',inputId='question';
+    await client.rpc.request('session.ensure',{sessionId,agentId:'a',revision:'1',ownerId:'owner',cwd:home});
+    await client.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'hello'}],
+      source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+    await expect.poll(()=>client.rpc.request('session.lookup',{sessionId,inputId}),{timeout:5000})
+      .toMatchObject({accepted:true,terminal:{kind:'completed'}});
+    await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+  },15000);
+});
 
 it('waits cleanly for background success release on maxWorkers=1 without catalog_busy or leaks',async()=>{
   const {root,input}=await fixture();

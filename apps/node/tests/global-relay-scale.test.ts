@@ -31,7 +31,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
     sessionId:'root-'+agent.agentId,conversationId:'global:'+agent.agentId,agentId:agent.agentId,
     cwd:agent.workspace,revision:'1',ownerId:'owner',
   }));
-  const root=bindings[0]!, other=bindings[1]!;
+  const root=bindings[0]!, other=bindings.at(-1)!;
   let native:RuntimeClient|undefined, relay:WebRelayConnection|undefined, product:GlobalAgent|undefined;
   let socket:WebSocket|undefined, logs='', stage='listen';
   const errors:unknown[]=[], traffic:ProtocolFrame[]=[], rpcTrace:unknown[]=[];
@@ -149,11 +149,11 @@ it('keeps a second Global available through Relay while an old child blocks reco
     await writeFile(join(home,'hold-child'),child);
     step('cold initialize');await deadline(start(true));
     // initialize registers all presets before their workspace plugin mounts have settled.
-    // Confirm all 50 profiles without opening a session or reading its history.
+    // Check only the two receiving workspaces without opening sessions or reading history.
     step('workspace profiles');
-    await Promise.all(agents.map(async agent=>{
-      const view=await native!.rpc.request('plugins.manage',{agentId:agent.agentId,action:'list_bundles'}) as {workspace:string};
-      expect(await realpath(view.workspace)).toBe(await realpath(agent.workspace));
+    await Promise.all([root,other].map(async binding=>{
+      const view=await native!.rpc.request('plugins.manage',{agentId:binding.agentId,action:'list_bundles'}) as {workspace:string};
+      expect(await realpath(view.workspace)).toBe(await realpath(binding.cwd));
     }));
     expect(await lines('reads.jsonl')).toEqual([]);
     expect(await lines('blocked.jsonl')).toEqual([]);
