@@ -1,10 +1,13 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeRuntimeResult } from '@nano/product-contracts/runtime-rpc';
 import {
   CliDreamingRunner,
   CliMainRuntime,
+  CliProcess,
   DEFAULT_CLI_DREAMING_TIMEOUT_MS,
 } from '../src/index.js';
 import {
@@ -22,13 +25,19 @@ afterEach(() => {
   temps.cleanup();
 });
 
+function removeFailedStage(cwd: string) {
+  expect(realpathSync(dirname(cwd))).toBe(realpathSync(tmpdir()));
+  expect(basename(cwd)).toMatch(/^nano-cli-dream-/);
+  rmSync(cwd, {recursive:true, force:true});
+}
+
 function makeHangingCodexScript(dir: string, pidFile?: string): string {
-  const scriptPath = join(dir, 'fake-hanging-codex.mjs');
+  const scriptPathFile = join(dir, 'fake-hanging-codex.mjs');
   const writePid = pidFile
     ? `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\n`
     : '';
-  writeFileSync(
-    scriptPath,
+  const scriptPath = writeCliFixture(
+    scriptPathFile,
     `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
 ${writePid}
@@ -50,23 +59,19 @@ rl.on('line', line => {
   }
 });
 `,
-    'utf8',
   );
-  chmodSync(scriptPath, 0o755);
   return scriptPath;
 }
 
 function makeHandshakeHangCodexScript(dir: string): string {
-  const scriptPath = join(dir, 'fake-handshake-hang-codex.mjs');
-  writeFileSync(
-    scriptPath,
+  const scriptPathFile = join(dir, 'fake-handshake-hang-codex.mjs');
+  const scriptPath = writeCliFixture(
+    scriptPathFile,
     `#!/usr/bin/env node
 // Never reply to initialize so openCliWorker hangs until timeout abort.
 setInterval(() => {}, 10_000);
 `,
-    'utf8',
   );
-  chmodSync(scriptPath, 0o755);
   return scriptPath;
 }
 
@@ -205,7 +210,8 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
     const root = temps.makeTempDir('nano-cli-dream-normal-abort-');
     const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-cli-clean', 'root-cli-clean', 'codex');
     const healthyScript = makeFakeTraceCodex(root, join(root, 'clean-state.txt'), 'nothing_to_retain', 'no-secret');
-    const hangingScript = makeHangingCodexScript(root);
+    const pidFile = join(root, 'manual-stop.pid');
+    const hangingScript = makeHangingCodexScript(root, pidFile);
 
     const runtime = new CliMainRuntime({ agents: [cfg] });
     await runtime.start();
@@ -270,15 +276,138 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
         requestRef: 'm2',
         signal: abortController.signal,
       });
-      setTimeout(() => abortController.abort(new Error('manual stop')), 50).unref?.();
+      // Aborting during source selection skips the run. Exercise cancellation of a live CLI.
+      try {
+        await expect.poll(() => existsSync(pidFile), { timeout: 5000 }).toBe(true);
+      } finally {
+        abortController.abort(new Error('manual stop'));
+      }
       const aborted = await abortPromise;
       expect(aborted.status).toBe('failed');
       expect(aborted.reason ?? '').not.toContain('dreaming_timeout');
       expect(abortRunner.busy(cfg.agentId)).toBe(false);
+      await abortRunner.whenIdle(cfg.agentId);
       expect(clearTimeoutSpy).toHaveBeenCalled();
       expect(warnSpy).not.toHaveBeenCalled();
     } finally {
       await runtime.shutdown();
+    }
+  });
+
+  it.each(['handshake', 'completed', 'cleanup-error'])('keeps the stage until real process shutdown after %s', async mode => {
+    const root = temps.makeTempDir('nano-delayed-reap-');
+    const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-reap', 'root-reap', 'codex');
+    const marker = join(root, 'peer.json');
+    const executable = writeCliFixture(join(root, 'peer.cjs.test'), `
+      const fs = require('node:fs');
+      fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ pid: process.pid, parent: process.ppid, cwd: process.cwd() }));
+      require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+        if (${mode === 'handshake'}) return;
+        const {id, method} = JSON.parse(line);
+        const emit = frame => console.log(JSON.stringify(frame));
+        if (method === 'initialize') emit({id, result:{}});
+        if (method === 'thread/start') emit({id, result:{thread:{id:'dream'}}});
+        if (method === 'turn/start') {
+          emit({id, result:{turn:{id:'t'}}});
+          const items = [{type:'agentMessage', id:'answer', phase:'final_answer', text: JSON.stringify({rollout_summary:''})}];
+          emit({method:'turn/completed', params:{threadId:'dream',turn:{id:'t',status:'completed',items}}});
+        }
+      });`);
+    const other = await seedAgentWithTranscript(join(root, 'other'), 'pa-other', 'other-root', 'acp:missing');
+    let clockTick = false;
+    const runner = new CliDreamingRunner({
+      getMemoryContext: id => runtime.dreamingContext(id),
+      references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+      getConfig: id => id === other.cfg.agentId ? other.cfg : cfg,
+      isAgentPaused: id => clockTick && id === cfg.agentId,
+      resolveRootSessionId: id => id === other.cfg.agentId ? 'other-root' : 'root-reap',
+      executableOverrides: {codex: executable},
+      timeoutMs: 1500, abortGraceMs: 50,
+    });
+    const runtime = new CliMainRuntime({agents:[cfg, other.cfg], dreamingRunner: runner});
+    const release = Promise.withResolvers<void>();
+    const close = CliProcess.prototype.close;
+    // Hold only the teardown boundary. The driver still owns the actual process and its pipes.
+    vi.spyOn(CliProcess.prototype, 'close').mockImplementation(async function(this: CliProcess) {
+      await release.promise;
+      await close.call(this);
+      if (mode === 'cleanup-error') throw new Error('controlled close failure');
+    });
+    await runtime.start();
+    try {
+      await addEligibleInboxEvent(runtime, cfg.agentId, 'root-reap', workspace);
+      await addEligibleInboxEvent(runtime, other.cfg.agentId, 'other-root', other.workspace);
+      const result = await runner.run(cfg.agentId);
+      if (mode === 'handshake') expect(result).toMatchObject({status:'failed', reason:expect.stringContaining('dreaming_timeout')});
+      else expect(result).toMatchObject({status:'skipped', reason:'nothing_to_retain'});
+      expect(runner.busy(cfg.agentId)).toBe(false);
+      const {pid, parent, cwd} = JSON.parse(readFileSync(marker, 'utf8'));
+      const pids = process.platform === 'win32' ? [parent, pid] : [pid];
+      for (const id of pids) expect(() => process.kill(id, 0)).not.toThrow();
+      expect(existsSync(cwd)).toBe(true);
+      const facts = decodeRuntimeResult('knowledge.facts', {}, await runtime.request('knowledge.facts', {}));
+      expect(facts.reviews).toHaveLength(1);
+      expect(facts.reviews[0]?.status).toBe(mode === 'handshake' ? 'failed' : 'completed');
+      let drained = false;
+      const idle = runner.whenIdle(cfg.agentId).then(() => { drained = true; });
+      clockTick = true;
+      await runtime.request('runtime.clock.advance', {nowMs: Date.now() + 1000});
+      await runner.whenIdle(other.cfg.agentId);
+      const afterTick = decodeRuntimeResult('knowledge.facts', {}, await runtime.request('knowledge.facts', {}));
+      expect(afterTick.reviews.find(r => r.agentId === other.cfg.agentId)?.summary).toContain('custom_acp_unconfigured');
+      expect(drained).toBe(false);
+      const report = vi.spyOn(console, 'error');
+      release.resolve();
+      if (mode === 'cleanup-error') {
+        try {
+          await expect(idle).rejects.toThrow('controlled close failure');
+          expect(report).toHaveBeenCalledWith(expect.stringContaining('cleanup failed'), expect.any(Error));
+          expect(existsSync(cwd)).toBe(true);
+        } finally {
+          removeFailedStage(cwd);
+        }
+      } else {
+        await idle;
+        expect(existsSync(cwd)).toBe(false);
+      }
+      for (const id of pids) expect(() => process.kill(id, 0)).toThrow();
+    } finally {
+      release.resolve();
+      await runtime.shutdown();
+    }
+  });
+
+  it('reports a shared close failure to callers already waiting before the receipt', async () => {
+    const root = temps.makeTempDir('nano-reap-error-');
+    const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-close', 'root-close');
+    const marker = join(root, 'cwd');
+    const executable = makeFakeTraceCodex(root, join(root, 'step'), 'nothing_to_retain', '', marker);
+    const runtime = new CliMainRuntime({agents:[cfg]});
+    const close = CliProcess.prototype.close;
+    let shared: Promise<void> | undefined;
+    vi.spyOn(CliProcess.prototype, 'close').mockImplementation(function(this: CliProcess) {
+      return shared ??= close.call(this).then(() => { throw new Error('shared close failure'); });
+    });
+    await runtime.start();
+    try {
+      await addEligibleInboxEvent(runtime, cfg.agentId, 'root-close', workspace);
+      const runner = new CliDreamingRunner({
+        getMemoryContext: id => runtime.dreamingContext(id),
+        references: { messageRef: (_, id) => id, conversationRef: (_, id) => id },
+        getConfig: () => cfg,
+        resolveRootSessionId: () => 'root-close',
+        executableOverrides: {codex: executable},
+      });
+      const run = runner.run(cfg.agentId);
+      const before = runner.whenIdle(cfg.agentId).catch(error => error);
+      const result = await run;
+      const after = runner.whenIdle(cfg.agentId).catch(error => error);
+      expect(result.reason).toBe('nothing_to_retain');
+      expect(await before).toMatchObject({message:'shared close failure'});
+      expect(await after).toMatchObject({message:'shared close failure'});
+    } finally {
+      await runtime.shutdown();
+      if (existsSync(marker)) removeFailedStage(readFileSync(marker, 'utf8'));
     }
   });
 
@@ -318,6 +447,7 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
       expect(timedOut.status).toBe('failed');
       expect(timedOut.reason).toContain('dreaming_timeout');
       expect(runner.busy(cfg.agentId)).toBe(false);
+      await runner.whenIdle(cfg.agentId);
     } finally {
       await runtime.shutdown();
     }

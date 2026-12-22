@@ -1,4 +1,5 @@
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,12 +13,31 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number) {
+// On Windows, Node keeps the inherited pipe open even after stdout.end(). The relay
+// can close the real writer and stay alive with the peer until the runtime reaps both.
+const disconnectRelay = `
+import os, subprocess, sys
+peer = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE)
+for line in peer.stdout:
+    if line.strip() == b'disconnect':
+        os.close(1)
+        break
+    sys.stdout.buffer.write(line)
+sys.exit(peer.wait())
+`;
+
+function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number, disconnect = false) {
   const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
-  const executableOverride = join(root, 'cli.mjs');
-  copyFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), executableOverride);
-  chmodSync(executableOverride, 0o755);
-  const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: executableOverride, args: [], env: {} };
+  const script = join(root, 'cli.mjs');
+  const source = readFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), 'utf8');
+  const relay = disconnect && process.platform === 'win32';
+  const acpLaunch = {
+    id: 'acp:lab' as const, display_name: 'Lab', env: {},
+    command: relay ? 'python.exe' : process.execPath,
+    args: relay ? ['-u', '-c', disconnectRelay, process.execPath, script] : [script],
+  };
+  const executableOverride = runtime === 'acp:lab' ? acpLaunch.command : writeCliFixture(script, source);
+  if (runtime === 'acp:lab') writeFileSync(script, source);
   const cfg: AgentConfiguration = {
     agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
     mode: 'global', mainRuntime: runtime, model: 'candidate', provider: runtime,
@@ -43,7 +63,7 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: nu
   const verify = (signal = AbortSignal.timeout(3000)) => verifyCliReply({
     runtime, acpLaunch, executableOverride, runtimeEnv: { CODEX_HOME: root }, model: cfg.model, reasoningEffort: 'low',
   }, signal);
-  return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
+  return { executableOverride, root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
 
 it.each(['ok', 'restore-resume'])('resumes only the interrupted foreground turn under the restart hold (%s)', async mode => {
@@ -167,6 +187,7 @@ it('leaves the root running when recovery would interrupt scheduled work', async
   await expect(f.rt.request('configuration.usage', { agentId: 'a' })).resolves.toMatchObject({ busy: [] });
   await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
   expect(f.rt.getSessionState('s')).toBe('running');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
 });
 
 it('protects a turn containing both an Inbox wake and a scheduled followup', async () => {
@@ -260,7 +281,7 @@ describe.each(engines)('%s main engine', runtime => {
 
 it('isolates global Codex instructions on macOS sandbox-exec and verifies directly on Windows/Linux', async () => {
   const f = fixture('codex');
-  const cli = join(f.root, 'cli.mjs');
+  const cli = f.executableOverride;
   expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform: 'darwin', sandboxExecutable: cli }))
     .toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
 
@@ -344,17 +365,37 @@ describe('Global ACP recovery', () => {
   });
 
   it.each(['idle-exit', 'disconnect'])('recovers from %s on the next input', async mode => {
-    const f = fixture();
+    const f = fixture('acp:lab', undefined, mode === 'disconnect');
     f.mode(mode);
     await f.start();
     await f.submit('first');
     await f.rt.drainAgent('a');
     const pid = f.wire()[0].pid;
-    await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    if (mode === 'disconnect') {
+      expect(f.wire()).toContainEqual({ disconnected: pid });
+      const firstEnd = (await f.observe()).find(e => e.type === 'turn/end');
+      expect(firstEnd?.data.reason).toMatchObject({ kind: 'error', message: expect.stringMatching(/disconnected/) });
+    }
+    if (process.platform === 'win32' && mode === 'idle-exit') {
+      // Observe the kernel exit before Node can dispatch the exit notification.
+      const deadline = performance.now() + 3000;
+      while (performance.now() < deadline) {
+        try { process.kill(pid, 0); } catch { break; }
+      }
+      expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    } else {
+      await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+    }
     f.mode('ok');
     await f.submit('second');
     await f.rt.drainAgent('a');
     expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');
+    const wire = f.wire();
+    // A peer without session/resume support may need a separate rehydration launch.
+    expect(wire.findLast(m => m.pid).pid).not.toBe(pid);
+    const prompts = wire.filter(m => m.method === 'session/prompt');
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1].params.prompt[0].text).toContain('second');
   });
 
   it('observes activity during a long tool without leaking thoughts or requiring output', async () => {

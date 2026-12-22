@@ -1,6 +1,7 @@
+import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { approvalDefaults } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
@@ -9,7 +10,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 // Both fixture CLIs wait until the parent has finished its dispatch turn.
 const cli = String.raw`
 const fs = require('node:fs');
-const name = require('node:path').basename(process.argv[1]);
+const name = require('node:path').basename(process.argv[1], '.cjs');
 const emit = frame => process.stdout.write(JSON.stringify(frame)+'\n');
 let prompt;
 require('node:readline').createInterface({input:process.stdin}).on('line', line => {
@@ -46,8 +47,8 @@ it('routes the live CLI request after the root moves to another chat and invalid
   let logs = '';
   const json = (name:string) => readFile(join(home,name),'utf8').then(JSON.parse).catch(()=>undefined);
   try {
-    for (const name of ['codex','agy']) await writeFile(join(home,name), '#!'+process.execPath+'\n'+cli, {mode:0o755});
-    vi.stubEnv('PATH',home+delimiter+process.env.PATH);
+    for (const name of ['codex','agy']) writeCliFixture(join(home,name), cli);
+    vi.stubEnv('PATH',cliFixturePath(home));
     await writeFile(join(home,'fixture.mjs'), String.raw`
 import fs from 'node:fs';
 import {setTimeout} from 'node:timers/promises';

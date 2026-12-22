@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, mkdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -68,9 +69,7 @@ rl.on('line', line => {
   }
 });
 `;
-  writeFileSync(scriptPath, script, 'utf8');
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeCliFixture(scriptPath, script);
 }
 
 describe('Windows MemoryDocuments POSIX path normalization and canonical realpath equality', () => {
