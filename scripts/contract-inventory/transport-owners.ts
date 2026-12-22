@@ -44,6 +44,8 @@ const owners = {
     'src/IM/frontend/src/features/chat/interactive/open-intelligent-ui/components/html-view.tsx',
     'src/IM/frontend/src/features/settings/agents/agent-trajectory.tsx',
     'src/IM/frontend/src/features/settings/agents/trajectory-frame-port.ts',
+    'src/IM/frontend/src/realtime/user-stream/tab-coordinator.ts',
+    'src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts',
     'src/IM/frontend/src/ios-interactive/bridge.ts',
     'src/IM/ios/NanoIM/Features/Chat/InteractiveCardPresentation.swift',
     'src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift',
