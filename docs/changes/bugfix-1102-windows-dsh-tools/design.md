@@ -64,7 +64,7 @@ Consumer 为安装插件的 Agent，现有 application failed 和 activation-fai
 
 ## 契约层增量 (delta-spec)
 
-Gateway [工具审批](../../../specs/gateway/tool-approval.md) 与 [能力](../../../specs/gateway/agent-capabilities.md) 均为 no spec delta，保护现有保证，无随包 Skill 变化。
+Gateway [工具审批](../../specs/gateway/tool-approval.md) 与 [能力](../../specs/gateway/agent-capabilities.md) 均为 no spec delta，保护现有保证，无随包 Skill 变化。
 
 ## 风险与回退
 
