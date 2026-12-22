@@ -79,7 +79,7 @@ async function runThreadMcp(handback) {
     if (msg.type === 'user') {
       const mcpResult = await runThreadMcp(JSON.stringify(msg).includes('Follow-up after main'));
       writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({
-        argv, cliSessionId,
+        argv, cliSessionId, pid: process.pid,
         isFile,
         fileMode,
         mcpServers: Object.keys(mcpConfig.mcpServers ?? {}),
@@ -257,6 +257,12 @@ export function apply(ctx) {
         expect(next.mcpServers).toEqual(['nano-thread']);
         expect(JSON.stringify(next.mcpResult.replyRes.content)).toContain('manual_required');
       }, { timeout:6000 });
+      // A captured request precedes the result, the driver's cleanup and the release of cwd.
+      const last = JSON.parse(await readFile(capturePath, 'utf8'));
+      await vi.waitFor(async () => {
+        expect(JSON.parse(await readFile(workerFile, 'utf8')).record.state).toBe('completed');
+        expect(() => process.kill(last.pid, 0)).toThrow();
+      }, { timeout: 5000 });
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-cli-thread' }).catch(e => String(e)) as any;
       const summary = obs?.events?.filter((e: any) => !['system/message', 'user/message', 'request/header'].includes(e.type)).map((e: any) => ({ type: e.type, data: e.data }));

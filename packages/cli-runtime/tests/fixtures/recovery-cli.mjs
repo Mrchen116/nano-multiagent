@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // A controlled subprocess speaking the portions of all three transports used by a main turn.
-import { appendFileSync, closeSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, readFileSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 
 const log = data => appendFileSync(join(import.meta.dirname, 'wire'), JSON.stringify(data) + '\n');
-const send = msg => process.stdout.write(JSON.stringify(msg) + '\n');
+// Keep a single stdout writer. A wrapped Windows pipe can outlive closing fd 1.
+const send = msg => writeSync(1, JSON.stringify(msg) + '\n');
 const sessionId = 'session';
 let promptId;
 let history = '';
@@ -77,8 +78,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (mode === 'reject') return send({ id, error: { code: -32002, message: 'model unavailable' } });
   if (mode === 'disconnect') {
     // Windows pipes have no half-close. Close the writer while stdin keeps the peer alive.
-    if (process.platform === 'win32') closeSync(1);
-    else process.stdout.end();
+    closeSync(1);
     log({ disconnected: process.pid });
     return;
   }

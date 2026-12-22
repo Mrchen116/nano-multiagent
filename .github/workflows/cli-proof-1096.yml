@@ -19,6 +19,22 @@ jobs:
         with:
           node-version: '24.22.1'
           cache: pnpm
+      - name: Check stdout handle ownership
+        run: |
+          @'
+          const {spawn}=require("node:child_process")
+          for (const [name,write,close] of [
+            ["stream.end","process.stdout.write('ack')","process.stdout.end()"],
+            ["stream.close","process.stdout.write('ack')","require('fs').closeSync(1)"],
+            ["fd.close","require('fs').writeSync(1,'ack')","require('fs').closeSync(1)"],
+            ["socket","const out=new (require('net').Socket)({fd:1,readable:false,writable:true});out.write('ack')","out.destroy()"],
+          ]) {
+            const c=spawn(process.execPath,['-e',write+';process.stdin.resume();setTimeout(()=>{'+close+';console.error("'+name+' closed")},100)'],{stdio:['pipe','pipe','inherit']})
+            c.stdout.resume()
+            const t=setTimeout(()=>{console.log(name,'no EOF');c.kill()},2000)
+            c.stdout.on('end',()=>{console.log(name,'EOF',c.exitCode,c.killed);clearTimeout(t);c.kill()})
+          }
+          '@ | node
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
       - name: Build native helpers
