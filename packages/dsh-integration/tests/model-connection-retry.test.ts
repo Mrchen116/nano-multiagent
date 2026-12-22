@@ -54,7 +54,7 @@ async function submitAndWaitForEnd(client: RuntimeClient, inputId: string) {
     const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId} (consumedSeq=${consumedSeq})`)), 5000);
     try { await ended.promise; } finally { clearTimeout(timer); }
     const receipt = await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
-    expect(receipt, inputId).toMatchObject({ accepted: true, pending: false, consumedSeq, terminal: expect.any(Object) });
+    expect(receipt, inputId).toMatchObject({ accepted: true, pending: false, consumedSeq, turn: expect.any(Number), terminal: expect.any(Object) });
     return receipt;
   } finally {
     unsubscribe();
@@ -125,6 +125,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
   try {
     await listen(0);
     const port = (server.address() as { port: number }).port;
+    // Windows has no SIGSTOP. Pause this runtime's event loop across the 1500 ms idle deadline.
     const pause = fault === 'stalled' && process.platform === 'win32' ? join(home,'pause.mjs') : undefined;
     if (pause) await writeFile(pause, `import fs from 'node:fs';
 export function apply() {
@@ -374,7 +375,9 @@ it('keeps Dreaming on its original step through connection loss and permits canc
         call = { name: 'bash', id: 'save-once', input: {
           description: 'Save and commit a lesson before the connection fails',
           command: process.platform === 'win32' ?
-            "if ($env:DSH_NANO_WORKER_ENV_ORIGINALS) { throw 'carrier leaked' }; [IO.File]::AppendAllText((Join-Path $PWD 'recovery.md'), \"Remember once\u0060n\"); git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery" :
+            "if ($env:DSH_NANO_WORKER_ENV_ORIGINALS) { throw 'carrier leaked' }; " +
+            "[IO.File]::AppendAllText((Join-Path $PWD 'recovery.md'), \"Remember once`n\"); " +
+            "git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery" :
             'test -z "$DSH_NANO_WORKER_ENV_ORIGINALS" && ' +
             "printf 'Remember once\\n' >> recovery.md && git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery",
         } };
@@ -463,8 +466,11 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
       reply.text('Checked the action.');
       reply.finish('end_turn', 5);
     } else if (!raw.includes('tool_result')) {
+      const command = tool === 'pwsh'
+        ? "[IO.File]::AppendAllText((Join-Path $PWD 'actions'), 'x')" + (phase === 'tool' ? '; Start-Sleep 60' : '')
+        : 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : '');
       reply.blocks([{ type: 'tool_use', id: 'write-once', name: tool, input: {
-        description: 'Save progress', command: tool === 'pwsh' ? "[IO.File]::AppendAllText((Join-Path $PWD 'actions'), 'x')" + (phase === 'tool' ? '; Start-Sleep 60' : '') : 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : ''),
+        description: 'Save progress', command,
       } }]);
       reply.finish('tool_use', 10);
     } else {

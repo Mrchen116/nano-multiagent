@@ -6,6 +6,7 @@ import {prepareProfile, RuntimeClient} from '@nano/dsh-integration/client';
 import {NodeStore, SingleThread} from '@nano/personal-assistant';
 import type {AgentConfiguration, RuntimeEvent, SessionBinding, TaskExecutionSnapshot} from '@nano/product-contracts';
 
+// Three native boots share this case. Windows took 29.6s before the task variant timed out on boot three.
 it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SIGKILL before Node observes it', async (source) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-single-recovery-'));
   const store = new NodeStore(join(home, 'node.sqlite3'), 'owner');
@@ -149,5 +150,4 @@ it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SI
     store.close();
     await rm(home, {recursive: true, force: true});
   }
-// Three native boots share this case. Windows took 29.6s before the task variant timed out on boot three.
 }, process.platform === 'win32' ? 45_000 : 30_000);

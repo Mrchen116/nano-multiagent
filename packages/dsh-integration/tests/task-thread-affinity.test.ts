@@ -105,12 +105,16 @@ export function apply(ctx){let step=0;ctx.on('llm/stream',async function*(o){
         });
         await client.rpc.request('session.ensure', { sessionId: 's', agentId: 'a', ownerId: 'owner', revision: '1', cwd: home });
         const channel = mode === 'global' ? 'inbox' : 'task-notice';
-        await client.rpc.request('session.submit', { sessionId: 's', inputId: 'notice', mode: 'followup',
+        const receipt = await client.rpc.request('session.submit', { sessionId: 's', inputId: 'notice', mode: 'followup',
           source: { kind: 'system', actorId: 'a', channel, messageId: 'notice' },
           content: [{ type: 'text', text: 'Check the task in this conversation.' }] });
-        await expect.poll(() => sent.length).toBe(1);
+        expect(receipt).toMatchObject({ accepted: true });
+        // Two tool calls and the final reply must settle before we can count all sends.
+        await expect.poll(() => client!.rpc.request('session.lookup', { sessionId: 's', inputId: 'notice' }),
+          { timeout: 5000 }).toMatchObject({ pending: false, terminal: { kind: 'completed' } });
         await expect.poll(async () => (await client!.rpc.request('session.observe', { sessionId: 's' }) as { status: string }).status).toBe('idle');
 
+        expect(sent).toHaveLength(1);
         expect(sent[0]).toMatchObject({ target: 'c_ab12cd:m_98fe76' });
         const calls = (await readFile(join(home, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
 

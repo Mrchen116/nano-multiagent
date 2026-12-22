@@ -18,6 +18,13 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
     bindings: [],
   };
   const binding = { sessionId: 'nano-test-session', agentId: 'test', revision: '1', ownerId: 'test-owner', cwd: workspace };
+  const launch = async () => {
+    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+    registerNoopTaskHosts(client);
+    expect(await client.rpc.request('initialize', config)).toMatchObject({ protocol: 1, version: '0.2.2-rc.5' });
+    await client.rpc.request('session.ensure', binding);
+    return client;
+  };
   try {
     await prepareProfile(home);
     const modules = join(home, 'profiles', 'nano', 'node_modules');
@@ -46,10 +53,7 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
     expect(await readFile(retained, 'utf8')).toBe('persistent session state');
     await prepareProfile(home);
     expect(await Promise.all(links.map(path => readlink(path)))).toEqual(targets);
-    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
-    registerNoopTaskHosts(client);
-    expect(await client.rpc.request('initialize', config)).toMatchObject({ protocol: 1, version: '0.2.2-rc.5' });
-    await client.rpc.request('session.ensure', binding);
+    client = await launch();
     const input = { sessionId: binding.sessionId, inputId: 'stable-input', mode: 'inject',
       content: [{ type: 'text', text: 'retained without waking' }],
       source: { kind: 'system', actorId: 'test-owner', channel: 'test', messageId: 'upstream-1' } };
@@ -57,20 +61,14 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
     // A crash after the durable ACK preserves the pending inbox entry.
     client.process.kill('SIGKILL');
     await client.exited;
-    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
-    registerNoopTaskHosts(client);
-    await client.rpc.request('initialize', config);
-    await client.rpc.request('session.ensure', binding);
+    client = await launch();
     expect(await client.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: input.inputId })).toMatchObject({ accepted: true, pending: true });
     await client.rpc.request('session.submit', input);
     const result = await client.rpc.request('session.observe', { sessionId: binding.sessionId }) as { events: { type: string; data: { inserted?: { id: string }[] } }[] };
     expect(result.events.flatMap(event => event.data.inserted ?? []).filter(message => message.id === input.inputId)).toHaveLength(1);
     await client.shutdown();
     // POSIX SIGTERM disposes native owners. Windows terminates after the keepInbox shutdown RPC.
-    client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
-    registerNoopTaskHosts(client);
-    await client.rpc.request('initialize', config);
-    await client.rpc.request('session.ensure', binding);
+    client = await launch();
     if (process.platform === 'win32') {
       const pending = await client.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: input.inputId });
       expect(pending).toMatchObject({ accepted: true, pending: true });
@@ -78,10 +76,7 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
       // Force real owner disposal, then cold-read its cancellation independently of the host exit.
       expect(await client.rpc.request('agent.disable', { agentId: 'test', revision: 2 })).toMatchObject({ confirmed: true });
       await client.shutdown();
-      client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
-      registerNoopTaskHosts(client);
-      await client.rpc.request('initialize', config);
-      await client.rpc.request('session.ensure', binding);
+      client = await launch();
     }
     expect(await client.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: input.inputId })).toMatchObject({
       accepted: true, pending: false, terminal: { kind: 'cancelled-before-consumption' },

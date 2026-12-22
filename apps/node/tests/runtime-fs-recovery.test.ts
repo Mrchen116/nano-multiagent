@@ -15,11 +15,11 @@ it.each(['resume','stopped','background'])('recovers FS progress and new Inbox i
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const port=(server.address() as {port:number}).port;
  const config:AgentConfiguration={agentId:'a',revision:'1',workspace:home,mode:'global',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},approval:{dangerouslySkipPermissions:true}};
  let product!:GlobalAgent;const errors:unknown[]=[];
- const supervisor=new RuntimeSupervisor({home,cwd:home,onLog:t=>console.log(t.slice(0,500)),health:{tickMs:25,timeoutMs:1500,intervalMs:50,
+ const supervisor=new RuntimeSupervisor({home,cwd:home,health:{tickMs:25,timeoutMs:1500,intervalMs:50,
     dispatchTimeoutMs:process.platform==='win32'?inspectionTimeouts(true).startupMs:undefined},
   initialize:async rpc=>{await rpc.request('initialize',{protocol:1,agents:[config],bindings:store.bindings(),taskStopFences:stoppedAt?store.bindings().map(binding=>({sessionId:binding.sessionId,stoppedAt})):[]});},
-  onReady:async()=>{generations++;await product.recover();recoveries++;},onUnavailable:async()=>product.runtimeUnavailable([config.agentId]),onError:error=>{console.log("event",String(error));errors.push(error)}});
- product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,runtime:supervisor,image:async()=>'',onError:error=>{console.log("event",String(error));errors.push(error)},relay:{request:async(type,p:any)=>{
+  onReady:async()=>{generations++;await product.recover();recoveries++;},onUnavailable:async()=>product.runtimeUnavailable([config.agentId]),onError:error=>errors.push(error)});
+ product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,runtime:supervisor,image:async()=>'',onError:error=>errors.push(error),relay:{request:async(type,p:any)=>{
   if(type==='agent.work.append')return{type:'ack',payload:{through_seq:p.events.at(-1).seq}};
   if(type==='conversation.query'&&p.action==='describe')return{type:'ack',payload:{ok:true,result:{conversations:p.targets.map((target:string)=>({target,name:'Owner'}))}}};
   return{type:'ack',payload:{ok:true,result:{target:p.target,name:'Owner',type:'direct',channel:'web',members:[{type:'user',user_id:'owner'}]}}};
