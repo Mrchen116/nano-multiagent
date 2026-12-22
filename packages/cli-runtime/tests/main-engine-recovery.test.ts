@@ -13,13 +13,30 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number) {
+// On Windows, Node keeps the inherited pipe open even after stdout.end(). The relay
+// can close the real writer and stay alive with the peer until the runtime reaps both.
+const disconnectRelay = `
+import os, subprocess, sys
+peer = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE)
+for line in peer.stdout:
+    if line.strip() == b'disconnect':
+        os.close(1)
+        break
+    sys.stdout.buffer.write(line)
+sys.exit(peer.wait())
+`;
+
+function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number, disconnect = false) {
   const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
   const script = join(root, 'cli.mjs');
   const source = readFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), 'utf8');
-  // ACP accepts a command plus arguments. It must own stdout directly for the live disconnect test.
-  const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: process.execPath, args: [script], env: {} };
-  const executableOverride = runtime === 'acp:lab' ? process.execPath : writeCliFixture(script, source);
+  const relay = disconnect && process.platform === 'win32';
+  const acpLaunch = {
+    id: 'acp:lab' as const, display_name: 'Lab', env: {},
+    command: relay ? 'python.exe' : process.execPath,
+    args: relay ? ['-u', '-c', disconnectRelay, process.execPath, script] : [script],
+  };
+  const executableOverride = runtime === 'acp:lab' ? acpLaunch.command : writeCliFixture(script, source);
   if (runtime === 'acp:lab') writeFileSync(script, source);
   const cfg: AgentConfiguration = {
     agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
@@ -348,7 +365,7 @@ describe('Global ACP recovery', () => {
   });
 
   it.each(['idle-exit', 'disconnect'])('recovers from %s on the next input', async mode => {
-    const f = fixture();
+    const f = fixture('acp:lab', undefined, mode === 'disconnect');
     f.mode(mode);
     await f.start();
     await f.submit('first');
