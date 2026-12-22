@@ -4,13 +4,28 @@ import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { expect } from 'vitest';
 
-export async function allowOtherReaders(path: string) {
-  if (process.platform !== 'win32') return chmod(path, 0o644);
-  await promisify(execFile)('icacls.exe', [path, '/grant', '*S-1-1-0:(R)']);
+function stateFiles(path: string) {
+  return [path, path + '-wal', path + '-shm'];
 }
 
-export async function expectPrivateState(path: string, live: boolean) {
-  const files = live ? [path, path + '-wal', path + '-shm'] : [path];
+export async function leaveLegacyState(path: string) {
+  // Exit before SQLite's last-close checkpoint, as after a node crash.
+  await promisify(execFile)(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA user_version=1');
+    process.exit(0);
+  `, path]);
+  for (const file of stateFiles(path)) {
+    if (process.platform === 'win32') {
+      await promisify(execFile)('icacls.exe', [file, '/grant', '*S-1-1-0:(R)']);
+    } else {
+      await chmod(file, 0o644);
+    }
+  }
+}
+
+export async function expectPrivateState(path: string) {
+  const files = stateFiles(path);
   if (process.platform !== 'win32') {
     for (const file of files) expect((await stat(file)).mode & 0o777, 'unexpected access').toBe(0o600);
     expect((await stat(dirname(path))).mode & 0o777).toBe(0o700);

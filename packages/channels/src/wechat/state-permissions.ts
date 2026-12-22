@@ -60,10 +60,20 @@ export async function prepareWeChatState(path: string): Promise<void> {
   } finally {
     await root.close();
   }
-  const file = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
-  try {
-    await file.chmod(0o600);
-  } finally {
-    await file.close();
+  // SQLite reuses sidecars left by an interrupted writer without changing their modes.
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const flags = constants.O_RDWR | constants.O_NOFOLLOW | (suffix ? 0 : constants.O_CREAT);
+    let file;
+    try {
+      file = await open(path + suffix, flags, 0o600);
+    } catch (error) {
+      if (suffix && (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    try {
+      await file.chmod(0o600);
+    } finally {
+      await file.close();
+    }
   }
 }

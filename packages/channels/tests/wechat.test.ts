@@ -3,7 +3,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { allowOtherReaders, expectPrivateState } from './wechat-permissions.js';
+import { leaveLegacyState, expectPrivateState } from './wechat-permissions.js';
 import * as permissions from '../src/wechat/state-permissions.js';
 import {
   WeChatConnection,
@@ -349,7 +349,7 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(received[0]?.parts).toEqual([{ type: 'text', text: '你好助手' }]);
     expect(sentMessages.filter(m => m.to === 'stranger_wxid')).toHaveLength(1);
 
-    await expectPrivateState(dbPath, true);
+    await expectPrivateState(dbPath);
 
     // Typing indicator lifecycle: start -> renew -> cancel
     await first.setTyping('owner_wxid', true);
@@ -369,12 +369,12 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     await vi.waitFor(() => expect(activePolls).toBe(0));
 
     // Reopening a legacy file must remove explicit grants as well as inherited ones.
-    await allowOtherReaders(dbPath);
-    await expect(expectPrivateState(dbPath, false)).rejects.toThrow('unexpected access');
+    await leaveLegacyState(dbPath);
+    await expect(expectPrivateState(dbPath)).rejects.toThrow('unexpected access');
     const previousPoll = releasePoll;
     await second.start();
     await vi.waitFor(() => expect(releasePoll).not.toBe(previousPoll));
-    await expectPrivateState(dbPath, true);
+    await expectPrivateState(dbPath);
     expect(maxConcurrentPolls).toBe(1);
 
     // Trigger -14 token revocation: stops immediately without looping
