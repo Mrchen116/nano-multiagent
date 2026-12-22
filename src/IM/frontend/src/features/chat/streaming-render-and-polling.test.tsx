@@ -18,7 +18,9 @@ import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
 import * as artifactTypes from "./artifacts/artifact-types";
 import type { Conversation, Message, TimelineItem } from "./chat-types";
 import { resetComposerStores } from "./components/composer-draft-store";
-import { MessagePane } from "./components/message-pane";
+import { MessagePane, findLastReadableMessageId } from "./components/message-pane";
+import { splitStreamingMarkdownBlocks } from "./components/streaming-markdown-blocks";
+import { createDeltaBatcher } from "./delta-batcher";
 import * as statusMeta from "./components/message-status-meta";
 import { ThreadColumn } from "./components/thread-column";
 import * as optimisticStore from "./optimistic-send-store";
@@ -376,4 +378,118 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
     });
     expect(vi.mocked(getOnboarding).mock.calls.length).toBeGreaterThan(callsWhenHidden);
   }, 15_000);
+
+  it("A9: batches rapid streaming deltas into one flush and flushes synchronously before completion", () => {
+    vi.useFakeTimers();
+    const flushes: string[][] = [];
+    const batcher = createDeltaBatcher<string>((batch) => flushes.push(batch), { maxDelayMs: 50 });
+
+    batcher.enqueue("Hello ");
+    batcher.enqueue("streaming ");
+    batcher.enqueue("world");
+    expect(flushes).toHaveLength(0);
+    expect(batcher.pendingCount()).toBe(3);
+
+    // Flushing synchronously before a terminal event drains all queued deltas in exact FIFO order.
+    batcher.flush();
+    expect(flushes).toEqual([["Hello ", "streaming ", "world"]]);
+    expect(batcher.pendingCount()).toBe(0);
+
+    // Timer/rAF flush coalesces a burst into a single callback.
+    batcher.enqueue("chunk-1");
+    batcher.enqueue("chunk-2");
+    vi.advanceTimersByTime(60);
+    expect(flushes).toEqual([
+      ["Hello ", "streaming ", "world"],
+      ["chunk-1", "chunk-2"],
+    ]);
+
+    // Clearing drops pending deltas without invoking onFlush.
+    batcher.enqueue("stale-after-switch");
+    batcher.clear();
+    vi.advanceTimersByTime(100);
+    expect(flushes).toHaveLength(2);
+  });
+
+  it("A9: splits streaming markdown safely at top-level blank lines without breaking fenced code blocks and renders identically on completion", () => {
+    const fencedWithBlankLine = [
+      "First paragraph.",
+      "",
+      "```ts",
+      "const a = 1;",
+      "",
+      "const b = 2;",
+      "```",
+      "",
+      "Trailing active paragraph",
+    ].join("\n");
+
+    const split = splitStreamingMarkdownBlocks(fencedWithBlankLine);
+    expect(split.completedBlocks).toEqual([
+      "First paragraph.",
+      "```ts\nconst a = 1;\n\nconst b = 2;\n```",
+    ]);
+    expect(split.activeBlock).toBe("Trailing active paragraph");
+
+    // Open unclosed fence stays entirely inside activeBlock even with blank lines.
+    const unclosedFence = "Intro\n\n```py\ndef f():\n\n    return 1";
+    const splitUnclosed = splitStreamingMarkdownBlocks(unclosedFence);
+    expect(splitUnclosed.completedBlocks).toEqual(["Intro"]);
+    expect(splitUnclosed.activeBlock).toBe("```py\ndef f():\n\n    return 1");
+
+    // Streaming MessagePane renders blocks live and transitions cleanly to full markdown on completion (including cross-block reference links).
+    const client = createTestQueryClient();
+    queryClients.push(client);
+    const runningMsg: Message = {
+      ...makeMessage("m-stream", "See [Crewden][ref]\n\nSecond paragraph\n\n[ref]: https://example.com", 1, "agent"),
+      delivery_status: "running",
+    };
+    const completedMsg: Message = {
+      ...runningMsg,
+      delivery_status: "completed",
+    };
+
+    const view = render(
+      withMemoryRouter(
+        client,
+        <MessagePane
+          conversation={groupConversation}
+          selfUserId="u-self"
+          messages={[runningMsg]}
+          mentionCandidates={[]}
+          onSend={vi.fn()}
+        />,
+      ),
+    );
+    expect(screen.getByText("Second paragraph")).toBeInTheDocument();
+    expect(view.container.querySelector('[data-message-id="m-stream"]')).toHaveAttribute("data-streaming", "true");
+
+    view.rerender(
+      withMemoryRouter(
+        client,
+        <MessagePane
+          conversation={groupConversation}
+          selfUserId="u-self"
+          messages={[completedMsg]}
+          mentionCandidates={[]}
+          onSend={vi.fn()}
+        />,
+      ),
+    );
+    const resolvedLink = screen.getByRole("link", { name: /Crewden/ });
+    expect(resolvedLink).toHaveAttribute("href", "https://example.com");
+    expect(view.container.querySelector('[data-message-id="m-stream"]')).not.toHaveAttribute("data-streaming");
+  });
+
+  it("B17: scans backwards without allocating to find the latest non-relay readable message ID", () => {
+    const list = [
+      { id: "m-1" },
+      { id: "m-2" },
+      { id: "m-3:relay:pending" },
+      { id: "m-4:relay:retry" },
+    ];
+    expect(findLastReadableMessageId(list)).toBe("m-2");
+    expect(findLastReadableMessageId([{ id: "only:relay:1" }])).toBeUndefined();
+    expect(findLastReadableMessageId([])).toBeUndefined();
+  });
 });

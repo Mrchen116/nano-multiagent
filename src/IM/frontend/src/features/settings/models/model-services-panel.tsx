@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { Check, Copy, KeyRound, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getCurrentLanguage, useTranslation } from '../../../i18n';
+import { copyText } from '../../../clipboard';
 import { useDesktopUnsavedForm } from '../../../desktop/use-desktop-unsaved-form';
 import { useAuthStore } from '../../auth/auth-store';
 import { setupNode, type DiscoveredModel, type ModelService, type OnboardingNode, type SetupError, type SetupInput, type SetupStatus } from '../../onboarding/onboarding-api';
@@ -207,7 +208,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const [error, setError] = useState<SetupError | null>(null);
   const [notice, setNotice] = useState('');
   const [tracked, setTracked] = useState<{ id: string; action: SetupInput['action']; onConnected?: (verifiedOperation?: string) => void } | null>(null);
-  const [needsReview, setNeedsReview] = useState(false);
+  const [reviewReason, setReviewReason] = useState<'none' | 'unconfirmed' | 'offline'>('none');
   const [comparison, setComparison] = useState<SetupStatus | null>(null);
   const [subscriptionFeedback, setSubscriptionFeedback] = useState(false);
   const [accessMethod, setAccessMethod] = useState<'api' | 'subscription'>('api');
@@ -246,7 +247,8 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       setAccessMethod('subscription');
     }
   }, [operation?.state]);
-  const conflict = !!draft && (needsReview || error?.code === 'conflict' || (data && draft.revision !== data.revision));
+  const hasRevisionConflict = Boolean(draft && (error?.code === 'conflict' || (data && draft.revision !== data.revision)));
+  const conflict = Boolean(draft && (reviewReason !== 'none' || hasRevisionConflict));
   const pendingSave = useRef<string | null>(null);
   useLayoutEffect(() => () => {
     const operation_id = pendingSave.current;
@@ -273,7 +275,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
       if (input.action === "verify_save" && pendingSave.current !== input.operation_id) return;
       pendingSave.current = null;
       setError({ code: 'unavailable', message: text('电脑尚未确认结果。草稿已保留，请检查连接后重试。', 'Your computer has not confirmed the result. Your draft is preserved; check the connection and retry.') });
-      setNeedsReview(true);
+      setReviewReason('unconfirmed');
       void status.refetch();
     },
   });
@@ -306,7 +308,9 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   useDesktopUnsavedForm(Boolean(draft || removing));
   useEffect(() => { onEditingChange?.(!!draft || !!removing); }, [draft, removing, onEditingChange]);
   useEffect(() => {
-    if (offline && draft && !proxyOpen) setNeedsReview(true);
+    if (offline && draft && !proxyOpen) {
+      setReviewReason(prev => prev === 'none' ? 'offline' : prev);
+    }
   }, [offline, draft, proxyOpen]);
   useEffect(() => {
     if (initialAdd && data && !data.services.length && !opened && !offline && !running) {
@@ -318,7 +322,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     pendingSave.current = null;
     if (operation?.state === 'succeeded') {
       setSubscriptionFeedback(false);
-      setDraft(null); setRemoving(null); setComparison(null); setNeedsReview(false); setError(null);
+      setDraft(null); setRemoving(null); setComparison(null); setReviewReason('none'); setError(null);
       setDiscoveredModels(null); setDiscoverError(null);
       setNotice(operation.unverified ? text('已保存，尚未验证能否回复。', 'Saved without verifying replies.') : tracked.action === 'remove' ? text('服务已移除。其他连接保持不变。', 'Service removed. Other connections are unchanged.') : text('模型服务已保存。可在助手设置中选择模型。', 'Model service saved. Choose a model in assistant settings.'));
       void cache.invalidateQueries({ queryKey: ['settings'] });
@@ -334,7 +338,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
   const resetFeedback = () => {
     discoverRequestId.current += 1;
     setDiscovering(false);
-    setProxyOpen(false); setSubscriptionFeedback(false); setCodeCopied(false); setError(null); setNotice(''); setComparison(null); setNeedsReview(false);
+    setProxyOpen(false); setSubscriptionFeedback(false); setCodeCopied(false); setError(null); setNotice(''); setComparison(null); setReviewReason('none');
     setDiscoveredModels(null); setDiscoverError(null);
   };
   const add = () => { if (!data) return; resetFeedback(); setDraft(newServiceDraft(data.revision, availableCatalog.find(p => p.provider === 'openai') ?? availableCatalog[0])); };
@@ -447,12 +451,7 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
     setCodeCopied(false);
   }, [operation?.code]);
   async function copyAuthorizationCode(code: string) {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCodeCopied(true);
-    } catch {
-      setCodeCopied(false);
-    }
+    setCodeCopied(await copyText(code));
   }
   const firstConnection = initialAdd && !data?.services.length;
   const liftPrimaryAction = Boolean(firstConnection && !(accessMethod === 'subscription' && codex) && draft && formId && onPrimaryActionChange);
@@ -628,13 +627,25 @@ export function ModelServicesPanel({ node, initialAdd = false, proxyContainer, f
         ? text("只改名称无需测试。新增或修改模型时只测试相关模型，更改连接设置时测试全部模型。测试可能使用少量额度。", "Renaming needs no test. Only new or changed models are tested unless connection settings change, which tests all models. Testing may use a small amount of credit.")
         : text("先验证所选模型能否回复，可能使用少量额度。","Verifying replies from the selected models may use a small amount of credit.")}</p>}
       {feedback}
-      {conflict && !offline && <div className="model-notice model-conflict" role="alert"><strong>{text('请核对电脑上的最新配置', 'Review the latest configuration')}</strong><p>{text('另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。', 'Another page may have changed this configuration. Your draft above has not been replaced.')}</p>
+      {conflict && !offline && (() => {
+        const reviewTitle = hasRevisionConflict
+          ? t('settings.models.reviewConflictTitle')
+          : reviewReason === 'unconfirmed'
+            ? t('settings.models.reviewUnconfirmedTitle')
+            : t('settings.models.reviewReconnectTitle');
+        const reviewBody = hasRevisionConflict
+          ? t('settings.models.reviewConflictBody')
+          : reviewReason === 'unconfirmed'
+            ? t('settings.models.reviewUnconfirmedBody')
+            : t('settings.models.reviewReconnectBody');
+        return <div className="model-notice model-conflict" role="alert"><strong>{reviewTitle}</strong><p>{reviewBody}</p>
         {!comparison ? <button type="button" onClick={() => void compare()}>{text('查看电脑上的最新配置', 'Compare latest configuration')}</button> : <>
           <div className="model-comparison"><div><strong>{text('电脑上的配置', 'On the computer')}</strong>{latestService ? <p>{latestService.display_name}<br />{latestService.base_url || text('服务商默认地址', 'Provider default URL')}<br />{latestService.models.map(m => m.id).join(', ')}</p> : <p>{draft.provider ? text('此服务已被移除。草稿仍保留，可复制内容后添加新服务。', 'This service was removed. Your draft is preserved; copy it into a new service.') : comparison.services.map(s => `${s.display_name}: ${s.models.map(m => m.id).join(', ')}`).join('; ') || text('还没有服务', 'No services')}</p>}</div>
             <div><strong>{text('你的草稿', 'Your draft')}</strong><p>{draft.display_name}<br />{draft.base_url || text('服务商默认地址', 'Provider default URL')}<br />{draft.models.map(m => m.id).join(', ')}</p></div></div>
           <div className="model-actions"><button type="button" onClick={() => { setDraft(latestService ? serviceDraft(latestService, comparison.revision) : null); resetFeedback(); }}>{text('使用电脑上的配置', 'Use computer configuration')}</button>
             <button type="button" disabled={!!draft.provider && !latestService} onClick={() => { setDraft({ ...draft, revision: comparison.revision }); resetFeedback(); setNotice(text('已核对最新版本。保存即可重新应用草稿。', 'Latest version reviewed. Save to reapply your draft.')); }}>{text('核对后重新应用我的修改', 'Reapply my changes after review')}</button></div>
-        </>}</div>}
+        </>}</div>;
+      })()}
       {!liftPrimaryAction && <div className={`model-footer${firstConnection ? ' model-footer-first' : ''}`}>{!firstConnection && <button type="button" disabled={busy} onClick={() => { setDraft(null); resetFeedback(); }}>{text('取消', 'Cancel')}</button>}<button className="model-primary" disabled={primaryDisabled}>{primaryLabel}</button></div>}
       {discoveredModels && (
         <ModelDiscoveryModal

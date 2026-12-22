@@ -79,6 +79,7 @@ import {
   toChatWsEvent,
   type ConversationState
 } from "./chat-stream-reducer";
+import { createDeltaBatcher, type DeltaBatcher } from "./delta-batcher";
 import { createThreadRefresh, patchPendingChatReads, refreshChatQueries, scheduleChatList, updateUnreadThreads } from "./chat-event-refresh";
 import { invalidateMessagePreviews } from "./message-preview-cache";
 import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
@@ -238,6 +239,7 @@ function streamReducer(
     | { type: "prepend_history"; timeline: TimelineItem[] }
     | { type: "retire_history"; conversationId: string }
     | { type: "event"; event: WsEvent; sendersById?: Record<string, string | undefined> }
+    | { type: "events"; events: WsEvent[]; sendersById?: Record<string, string | undefined> }
     | { type: "append_optimistic"; message: Message }
     | { type: "patch_thread_unread"; rootMessageId: string; unreadCount: number }
     | { type: "patch_thread_root"; message: Message }
@@ -349,6 +351,16 @@ function streamReducer(
       timeline,
       messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []),
     };
+  }
+  if (action.type === "events") {
+    let next = state;
+    for (const ev of action.events) {
+      const updated = applyWsEvent(next, ev, { sendersById: action.sendersById });
+      next = updated !== next && ev.type === "message.created" && !ev.thread_root_message_id
+        ? { ...updated, readThroughMessageId: ev.message_id }
+        : updated;
+    }
+    return next;
   }
   const next = applyWsEvent(state, action.event, { sendersById: action.sendersById });
   return next !== state && action.event.type === "message.created" && !action.event.thread_root_message_id
@@ -1089,6 +1101,12 @@ export function ChatWorkspacePage() {
   }, [conversationId]);
 
   const [streamState, dispatch] = useReducer(streamReducer, emptyConversationState);
+  const deltaBatcherRef = useRef<DeltaBatcher<WsEvent> | null>(null);
+  if (!deltaBatcherRef.current) {
+    deltaBatcherRef.current = createDeltaBatcher<WsEvent>((events) => {
+      dispatch({ type: "events", events, sendersById: sendersByIdRef.current });
+    });
+  }
   const [threadRefresh] = useState(() => createThreadRefresh(
     message => dispatch({ type: "patch_thread_root", message }),
     setUnreadThreads,
@@ -1204,6 +1222,7 @@ export function ChatWorkspacePage() {
       setHistoryCursor(null);
       setHasMoreHistory(null);
       setIsLoadingHistory(false);
+      deltaBatcherRef.current?.clear();
       dispatch({ type: "retire_history", conversationId: id });
     }
     return true;
@@ -1287,14 +1306,62 @@ export function ChatWorkspacePage() {
     () => new Set(desktopLocalAgents.keys()),
     [desktopLocalAgents],
   );
+  const artifactTimelineRef = useRef<TimelineItem[]>([]);
+  const artifactExtractionTimeline = useMemo(() => {
+    const prev = artifactTimelineRef.current;
+    if (prev.length === displayedTimeline.length) {
+      let onlyStreamingTextChanged = true;
+      for (let i = 0; i < displayedTimeline.length; i += 1) {
+        const nextItem = displayedTimeline[i]!;
+        const prevItem = prev[i]!;
+        if (nextItem === prevItem) continue;
+        if (
+          nextItem.type === "message" &&
+          prevItem.type === "message" &&
+          nextItem.message.id === prevItem.message.id &&
+          nextItem.message.delivery_status === "running" &&
+          prevItem.message.delivery_status === "running" &&
+          nextItem.message.attachments === prevItem.message.attachments &&
+          nextItem.message.tool_calls === prevItem.message.tool_calls
+        ) {
+          continue;
+        }
+        onlyStreamingTextChanged = false;
+        break;
+      }
+      if (onlyStreamingTextChanged) {
+        return prev;
+      }
+    }
+    artifactTimelineRef.current = displayedTimeline;
+    return displayedTimeline;
+  }, [displayedTimeline]);
+
   const conversationArtifacts = useMemo(() => {
     if (!displayConversation) return [];
-    return extractConversationArtifacts(displayedTimeline, {
+    return extractConversationArtifacts(artifactExtractionTimeline, {
       conversationId: displayConversation.id,
       isDesktop: isDesktopClient(),
       localAgentIds,
     });
-  }, [displayConversation?.id, displayedTimeline, localAgentIds]);
+  }, [displayConversation?.id, artifactExtractionTimeline, localAgentIds]);
+
+  const agentNodeNames = useMemo(
+    () => Object.fromEntries(publicAgents.filter(a => a.node_name).map(a => [a.agent_id!, a.node_name!])),
+    [publicAgents],
+  );
+  const globalAgentIds = useMemo(
+    () => publicAgents
+      .filter(a => a.work_mode === "global" && (a.role !== "personal" || (a.owner_user_id ?? a.owner_id) === selfUserId))
+      .map(a => a.agent_id!),
+    [publicAgents, selfUserId],
+  );
+  const manageableWorkAgentIds = useMemo(
+    () => publicAgents
+      .filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId)
+      .map(a => a.agent_id!),
+    [publicAgents, selfUserId],
+  );
 
   const conversationWorkCandidates = useMemo<SidebarWorkCandidate[]>(() => {
     if (!displayConversation) return [];
@@ -1358,10 +1425,12 @@ export function ChatWorkspacePage() {
     historyRequestRef.current = null;
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
+    deltaBatcherRef.current?.clear();
     if (conversationId) {
       dispatch({ type: "reset", conversationId, timeline: [] });
     }
     return () => {
+      deltaBatcherRef.current?.clear();
       jumpAbortRef.current?.abort();
       jumpAbortRef.current = null;
       clearMessageTargetHighlight(chatRootRef.current);
@@ -1407,6 +1476,7 @@ export function ChatWorkspacePage() {
         if (!latestIds.has(id) && !discardedMessageIds.has(id)) preserveMessageIds.add(id);
       }
     }
+    deltaBatcherRef.current?.flush();
     dispatch({ type: "reset", conversationId, timeline: restored, readThroughMessageId: messagesQuery.data.direct_read_through_message_id, preserveMessageIds, discardedMessageIds });
     if (messagesQuery.data.unread_threads !== undefined) {
       setUnreadThreads(messagesQuery.data.unread_threads);
@@ -1598,6 +1668,7 @@ export function ChatWorkspacePage() {
     setHistoryCursor(null);
     setHasMoreHistory(null);
     setIsLoadingHistory(false);
+    deltaBatcherRef.current?.clear();
     dispatch({ type: "retire_history", conversationId: id });
   }
 
@@ -1811,7 +1882,12 @@ export function ChatWorkspacePage() {
               pendingLiveMessageIdsRef.current.add(chatEvent.message_id);
             }
           }
-          dispatch({ type: "event", event: chatEvent, sendersById: sendersByIdRef.current });
+          if (chatEvent.type === "message.delta") {
+            deltaBatcherRef.current?.enqueue(chatEvent);
+          } else {
+            deltaBatcherRef.current?.flush();
+            dispatch({ type: "event", event: chatEvent, sendersById: sendersByIdRef.current });
+          }
         }
         if (applyRealtimeStatusEvent(queryClient, event)) {
           return;
@@ -1859,6 +1935,7 @@ export function ChatWorkspacePage() {
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
     return () => {
+      deltaBatcherRef.current?.clear();
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
       dispose();
@@ -1884,6 +1961,7 @@ export function ChatWorkspacePage() {
       pendingDiscardedMessageIdsRef.current.delete(created.id);
       pendingLiveMessageIdsRef.current.add(created.id);
     }
+    deltaBatcherRef.current?.flush();
     dispatch({ type: "append_optimistic", message: created });
     void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
   }
@@ -2214,6 +2292,35 @@ export function ChatWorkspacePage() {
   const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error) && !activeConversation;
   const historyError = messagesQuery.isError && !accessDenied && !visibleTimeline.length;
   const historyReady = streamState.conversation_id === conversationId && hasMoreHistory !== null;
+  const directCollaborationStatus = useMemo(() => {
+    if (
+      activeConversation?.type !== "direct" ||
+      activeConversation.is_observer ||
+      !headerAgentContext.agentId ||
+      hasContextWindow ||
+      isOffline ||
+      !historyReady ||
+      !selfUserId
+    ) {
+      return undefined;
+    }
+    return directAgentStatus(
+      streamState.messages,
+      selfUserId,
+      headerAgentContext.displayStatus === "offline",
+      headerAgentContext.displayStatus ? isAgentUnavailableForHandling(headerAgentContext.displayStatus) : false,
+    );
+  }, [
+    activeConversation?.type,
+    activeConversation?.is_observer,
+    headerAgentContext.agentId,
+    headerAgentContext.displayStatus,
+    hasContextWindow,
+    isOffline,
+    historyReady,
+    selfUserId,
+    streamState.messages,
+  ]);
   const waiting = Boolean(conversationId && (!activeConversation || !historyReady) && !detailError && !historyError && !isOffline);
   const [slowConversation, setSlowConversation] = useState<string | null>(null);
   useEffect(() => {
@@ -2639,14 +2746,7 @@ export function ChatWorkspacePage() {
               <PersonalAgentCollaboration
                 agentId={headerAgentContext.agentId}
                 state={isPersonalConversation ? personalAgent.data : undefined}
-                status={!hasContextWindow && !isOffline && historyReady && selfUserId
-                  ? directAgentStatus(
-                      streamState.messages,
-                      selfUserId,
-                      headerAgentContext.displayStatus === "offline",
-                      headerAgentContext.displayStatus ? isAgentUnavailableForHandling(headerAgentContext.displayStatus) : false,
-                    )
-                  : undefined}
+                status={directCollaborationStatus}
               /> : undefined}
             onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
               if (activeConversation.is_member === false) return;
@@ -2660,9 +2760,9 @@ export function ChatWorkspacePage() {
               const cid = displayConversation.id;
               dispatch({ type: "converge_credential_request", conversationId: cid, messageId, credentialRequest });
             }}
-            agentNodeNames={Object.fromEntries(publicAgents.filter(a => a.node_name).map(a => [a.agent_id!, a.node_name!]))}
-            globalAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.role!=='personal'||(a.owner_user_id ?? a.owner_id)===selfUserId)).map(a => a.agent_id!)}
-            manageableWorkAgentIds={publicAgents.filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId).map(a => a.agent_id!)}
+            agentNodeNames={agentNodeNames}
+            globalAgentIds={globalAgentIds}
+            manageableWorkAgentIds={manageableWorkAgentIds}
             mentionCandidates={mentionCandidates}
             composerStore={composerStore}
             onExitContext={hasContextWindow ? () => navigate(location.pathname, { replace: true, state: location.state }) : undefined}
@@ -2978,12 +3078,8 @@ export function ChatWorkspacePage() {
           selfUserId,
           teamDiscoveryEnabled: !soloState.isSoloPersonalOnly,
           canStartDirectChat: true,
-          globalAgentIds: publicAgents
-            .filter(a => a.work_mode === "global" && (a.role !== "personal" || (a.owner_user_id ?? a.owner_id) === selfUserId))
-            .map(a => a.agent_id!),
-          manageableWorkAgentIds: publicAgents
-            .filter(a => a.work_mode === "global" && (a.owner_user_id ?? a.owner_id) === selfUserId)
-            .map(a => a.agent_id!),
+          globalAgentIds,
+          manageableWorkAgentIds,
         });
         return (
           <IdentityCardPopover

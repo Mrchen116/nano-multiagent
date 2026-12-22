@@ -402,6 +402,12 @@ extension IMClient {
     }
 }
 
+enum ModelServiceReviewReason: Equatable, Sendable {
+    case conflict
+    case unconfirmed
+    case reconnected
+}
+
 /// One page follows only the operation it submitted; remote work outlives local polling.
 @MainActor @Observable final class ModelServicesState {
     let client: IMClient
@@ -423,6 +429,7 @@ extension IMClient {
     var busy = false
     var reading = false
     var needsReview = false
+    var reviewReason: ModelServiceReviewReason?
     var stoppedWaiting = false
     var uncertainSubmission = false
     // Independent read-only discovery state so fetching models never touches write tracking or status cache.
@@ -446,9 +453,19 @@ extension IMClient {
     var dirty: Bool { draft != originalDraft }
     var pending: Bool { trackedID != nil || uncertainSubmission || status?.operation?.running == true }
     var shouldPoll: Bool { status?.operation?.running == true && !stoppedWaiting && readError == nil }
-    var conflict: Bool {
+    var hasRevisionConflict: Bool {
         guard let draft else { return false }
-        return needsReview || error?.code == "conflict" || (status.map { $0.revision != draft.revision } ?? false)
+        return error?.code == "conflict" || (status.map { $0.revision != draft.revision } ?? false)
+    }
+    var conflict: Bool {
+        guard draft != nil else { return false }
+        return needsReview || hasRevisionConflict
+    }
+    var effectiveReviewReason: ModelServiceReviewReason? {
+        guard conflict else { return nil }
+        if hasRevisionConflict { return .conflict }
+        if uncertainSubmission { return .unconfirmed }
+        return reviewReason ?? .conflict
     }
     var canWrite: Bool { !discovering && status != nil && readError == nil && !busy && !reading && !pending }
     var catalog: [ModelServiceCatalog] { (status?.catalog ?? []).filter { $0.provider != "openai-codex" } }
@@ -475,12 +492,12 @@ extension IMClient {
     func closeEditor() {
         cancelVerification()
         cancelDiscovery()
-        draft = nil; originalDraft = nil; comparison = nil; needsReview = false; error = nil
+        draft = nil; originalDraft = nil; comparison = nil; needsReview = false; reviewReason = nil; error = nil
     }
 
     func clearFeedback() {
         cancelDiscovery()
-        error = nil; notice = nil; comparison = nil; needsReview = false
+        error = nil; notice = nil; comparison = nil; needsReview = false; reviewReason = nil
     }
 
     func load(compare: Bool = false) async {
@@ -498,7 +515,10 @@ extension IMClient {
             await receive(result)
         } catch is CancellationError {} catch {
             readError = settingsError(error)
-            if draft != nil { needsReview = true }
+            if draft != nil {
+                needsReview = true
+                if reviewReason == nil { reviewReason = .reconnected }
+            }
         }
     }
 
@@ -600,12 +620,12 @@ extension IMClient {
             if let issue = result.error {
                 trackedID = nil; trackedAction = nil; verificationDraft = nil
                 error = issue
-                if issue.code == "conflict" { needsReview = true }
+                if issue.code == "conflict" { needsReview = true; reviewReason = .conflict }
                 return
             }
             guard let operation = result.operation, input.operation_id == nil || operation.id == input.operation_id else {
                 trackedID = nil; trackedAction = nil; verificationDraft = nil
-                uncertainSubmission = true; needsReview = true
+                uncertainSubmission = true; needsReview = true; reviewReason = .unconfirmed
                 notice = L("节点尚未确认结果。请重读状态，草稿已保留。", "The node has not confirmed the result. Reload status; your draft is preserved.")
                 return
             }
@@ -624,7 +644,7 @@ extension IMClient {
         if operation.id != trackedID {
             // The node keeps only the latest operation, so the old result cannot be fetched again.
             self.trackedID = nil; trackedAction = nil; verificationDraft = nil; stoppedWaiting = false
-            needsReview = true; comparison = nil
+            needsReview = true; reviewReason = .conflict; comparison = nil
             notice = L("节点已开始后续操作，无法再确认本次结果。草稿已保留，请读取最新配置并核对后继续。", "The node has moved on to another operation, so this result can no longer be confirmed. Your draft is preserved; read and review the latest configuration before continuing.")
             return
         }

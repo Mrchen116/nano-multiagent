@@ -209,3 +209,42 @@ it('keeps local crew copy on FirstUseWelcome in Desktop solo mode', async () => 
   expect(await screen.findByText('欢迎来到你的本机团队')).toBeInTheDocument();
   expect(screen.getByText('账号已创建，本机团队已就绪')).toBeInTheDocument();
 });
+
+it('prefers an online node on FirstUseWelcome when the stored preferredNode is offline', async () => {
+  localStorage.setItem(
+    `nano-onboarding:${TEST_AUTH_USER.id}`,
+    JSON.stringify({ nodeId: 'node-old-offline' }),
+  );
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = String(input);
+    if (url.endsWith('/im/v1/onboarding')) {
+      return Response.json({
+        nodes: [
+          { node_id: 'node-old-offline', node_name: 'Old Mac', alias: null, status: 'offline' },
+          { node_id: 'node-new-online', node_name: 'Fresh Mac', alias: null, status: 'online' },
+        ],
+        agents: [],
+        install: { available: false, origin: 'https://example.test', command: 'install', script_url: 'https://example.test/install.sh' },
+      });
+    }
+    if (url.endsWith('/im/v1/nodes/node-new-online/setup')) {
+      return Response.json({
+        revision: 'r1',
+        default_model: 'openai/gpt-5',
+        models: [{ provider: 'openai', model: 'openai/gpt-5' }],
+        services: [],
+        catalog: [],
+      });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  renderRouter({
+    routes: [{ path: '/welcome', element: <FirstUseWelcome onNewChat={() => undefined} /> }],
+    initialEntries: ['/welcome'],
+    auth: { ...TEST_AUTH_USER, membership_status: 'active', owned_node_ids: ['node-old-offline', 'node-new-online'] },
+  });
+
+  expect(await screen.findByText('Fresh Mac')).toBeInTheDocument();
+  expect(screen.queryByText('Old Mac')).not.toBeInTheDocument();
+});

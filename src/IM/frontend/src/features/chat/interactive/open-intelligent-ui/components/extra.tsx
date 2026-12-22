@@ -7,6 +7,7 @@ import { Check, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { z } from "zod/v4";
+import { copyText } from "../../../../../clipboard";
 import { inline } from "./markdown";
 import { children, cx } from "./style";
 
@@ -130,7 +131,8 @@ export const Code = defineComponent({
     const [copied, setCopied] = useState(false);
     const code = str(props.code);
     const copy = () =>
-      void navigator.clipboard?.writeText(code).then(() => {
+      void copyText(code).then((ok) => {
+        if (!ok) return;
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       });

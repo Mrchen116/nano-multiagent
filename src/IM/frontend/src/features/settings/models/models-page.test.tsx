@@ -816,3 +816,40 @@ it('ignores stale async discover responses after closing the editor or switching
   expect(screen.queryByText('late-model-2')).not.toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
+
+it('defaults to an online node and distinguishes duplicate node names with status and short node ID suffix', async () => {
+  setLanguage('zh');
+  const offlineDup = { node_id: 'node-2026-aaa111', node_name: 'MacBook Pro', alias: null, status: 'offline' };
+  const onlineDup = { node_id: 'node-2026-bbb222', node_name: 'MacBook Pro', alias: null, status: 'online' };
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [offlineDup, onlineDup], agents: [], install });
+  mount();
+
+  const trigger = await screen.findByRole('combobox', { name: '选择电脑' });
+  expect(trigger).toHaveTextContent('MacBook Pro · 在线 (bbb222)');
+  expect(setupNode).toHaveBeenCalledWith('node-2026-bbb222', { action: 'status' });
+
+  await userEvent.click(trigger);
+  expect(screen.getByRole('option', { name: 'MacBook Pro · 离线 (aaa111)' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'MacBook Pro · 在线 (bbb222)' })).toBeInTheDocument();
+});
+
+it('shows timeout/unconfirmed review copy instead of misleading conflict copy when save fails over the network', async () => {
+  mount();
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  await userEvent.clear(screen.getByLabelText('Service name'));
+  await userEvent.type(screen.getByLabelText('Service name'), 'Timeout draft');
+
+  vi.mocked(setupNode).mockImplementation(async (_, input) => {
+    if (input.action === 'verify_save') {
+      throw new Error('Request timed out');
+    }
+    return snapshot;
+  });
+
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+  expect(await screen.findByText(/Request timed out or disconnected — save unconfirmed/i)).toBeInTheDocument();
+  expect(screen.getByText(/We could not confirm whether the previous save took effect/i)).toBeInTheDocument();
+  expect(screen.queryByText(/Another page may have changed this configuration/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Compare latest configuration' })).toBeInTheDocument();
+});

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "../../../i18n";
+import { copyText as copyTextToClipboard } from "../../../clipboard";
 
 export interface WebhookTokenModalProps {
   displayName: string;
@@ -24,13 +25,10 @@ export function WebhookTokenModal({
   const curlSnippet = `curl -X POST "${endpoint}" \\\n  -H "Authorization: Bearer ${token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"Test event","summary":"External webhook test","delivery":"immediate_wake"}'`;
 
   const copyText = async (field: "url" | "token" | "curl", text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedField(field);
-      setTimeout(() => setCopiedField(prev => (prev === field ? null : prev)), 2000);
-    } catch {
-      /* clipboard may be unavailable in non-secure test contexts */
-    }
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    setCopiedField(field);
+    setTimeout(() => setCopiedField(prev => (prev === field ? null : prev)), 2000);
   };
 
   const title = rotated
