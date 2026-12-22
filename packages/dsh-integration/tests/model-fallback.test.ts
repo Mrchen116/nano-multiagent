@@ -268,7 +268,8 @@ class Fixture extends LlmAdapter{
     } catch (error) {
       if (client) {
         try {
-          const state = (await client.rpc.request('session.observe', { sessionId: binding.sessionId })) as any;
+          // A stalled runtime must not hide the failure behind the outer test timeout.
+          const state = (await client.rpc.request('session.observe', { sessionId: binding.sessionId }, { timeoutMs: 1000 })) as any;
           logs += JSON.stringify({
             status: state.status,
             runs: state.modelRuns,
