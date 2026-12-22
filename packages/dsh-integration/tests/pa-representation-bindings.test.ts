@@ -25,6 +25,7 @@ import { codexPolicy, reviewEnvelope, reviewInput } from '../src/policy/codex-co
 import { CodexApproval } from '../src/policy/codex.js';
 import { retainInstructions, retainedEnvelope } from '../src/policy/retained-instructions.js';
 import { ApprovalSources, codexEntries } from '../src/policy/sources.js';
+import { fixtureCompletionModels } from './helpers/fixture-completion-models.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -77,14 +78,21 @@ describe('PA-represented Dreaming source views, reviewer bound_administrator, an
       const runtimeHome = join(dir, 'home');
       const repo = join(dir, 'repo');
       await mkdir(repo, { recursive: true });
+      const fixture = join(dir, 'binding.mjs');
+      await writeFile(fixture, `
+export const inject = ['llm'];
+export function apply(ctx) {
+  ctx.on('llm/stream', async function* () {
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'done' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+}`);
       await prepareProfile(runtimeHome, [
-        {
-          match: 'CHECK_OWNER_REF',
-          steps: [{ text: 'done' }],
-        },
+        fixtureCompletionModels([{ id: 'test' }]),
+        { insert: [{ id: 'binding', name: fixture }] },
       ]);
 
-      client = new RuntimeClient({ home: runtimeHome, cwd: repo });
+      client = new RuntimeClient({ home: runtimeHome, cwd: repo, env: { NANO_TEST_KEY: 'fixture' } });
       registerNoopTaskHosts(client);
       const homeSingle = join(dir, 'home-single');
       await mkdir(homeSingle, { recursive: true });
@@ -101,8 +109,8 @@ describe('PA-represented Dreaming source views, reviewer bound_administrator, an
             mode: 'single_thread',
             workspace: repo,
             agentHome: homeSingle,
-            provider: 'deepseek-official',
-            model: 'deepseek-flash',
+            provider: 'fixture',
+            model: 'test',
             toolAllowlist: ['send_message', 'schedule_create', 'schedule_list'],
             features: { cron_scheduling: true, intelligent_ui: false, memory_curation: true, skill_creation: false, task_graph: false },
             approval: { ...approvalDefaults, dangerouslySkipPermissions: true, globalRoot: dir },
@@ -139,6 +147,7 @@ describe('PA-represented Dreaming source views, reviewer bound_administrator, an
         .poll(async () => ((await client!.rpc.request('session.lookup', { sessionId: 's-f2', inputId: 'in-f2-1' })) as any).terminal, { timeout: 15_000 })
         .toBeTruthy();
       const observed = (await client.rpc.request('session.observe', { sessionId: 's-f2', afterSeq: 0 })) as { events: any[] };
+      expect(observed.events.find(e => e.type === 'turn/end')?.data.reason.kind).toBe('completed');
       const runtimeContexts = JSON.stringify(
         observed.events.filter(e => e.type === 'user/message' && e.data?.source?.kind === 'runtime-context'),
       );
@@ -221,7 +230,7 @@ describe('PA-represented Dreaming source views, reviewer bound_administrator, an
       });
       expect(capturedStreams[0]?.userText).toContain('"bound_administrator": "u_owner9"');
     } finally {
-      if (client) await client.shutdown().catch(() => {});
+      if (client) await client.shutdown();
       await rm(dir, { recursive: true, force: true });
     }
   });

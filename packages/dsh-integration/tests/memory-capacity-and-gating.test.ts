@@ -55,6 +55,7 @@ export function apply(ctx) {
             command: 'git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m oversized-proactive',
           }],
           undefined, // Trigger host consolidationIssues repair attempt 1 of 3
+          ['read', { file_path: stage + '/MEMORY.md' }],
           ['write', { file_path: stage + '/knowledge/proactivity-policy.md', content: policyDoc }],
           ['write', { file_path: stage + '/MEMORY.md', content: validEntry }],
           ['bash', {
@@ -188,7 +189,9 @@ export function apply(ctx) {
     await client.rpc.request('runtime.clock.advance', { nowMs: Date.parse('2027-03-16T03:05:00+08:00'), settle: true });
     let reviews = (await client.rpc.request('knowledge.facts', {}) as { reviews: { status: string }[] }).reviews;
     expect(reviews).toHaveLength(1);
-    expect(reviews[0]?.status).toBe('completed');
+    expect(reviews[0]?.status, JSON.stringify(reviews)).toBe('completed');
+    expect(execFileSync('git', ['log', '--format=%s'], { cwd: join(home, '.nanoassistant/memory'), encoding: 'utf8' }))
+      .toContain('split-proactive-policy\noversized-proactive');
     expect(await readFile(join(home, '.nanoassistant/memory/knowledge/proactivity-policy.md'), 'utf8')).toContain('晨报合并待拍板卡');
 
     // 2. Night 1 proactive_nightly receives <updated-formal-memory> AND <proactive-policy> once.

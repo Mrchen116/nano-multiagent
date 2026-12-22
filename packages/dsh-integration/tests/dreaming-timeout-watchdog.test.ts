@@ -19,6 +19,7 @@ describe('Dreaming 1h timeout watchdog', () => {
 
   it('aborts a hung whenIdle() run on timeout, records terminal state & receipt, releases locks/UpdateBarrier/nightly gate, and allows subsequent runs', async () => {
     let attempt = 0;
+    const idle = Promise.withResolvers<void>();
     let firstHandle: ReturnType<typeof makeFakeAgentHandle> | undefined;
     let secondHandle: ReturnType<typeof makeFakeAgentHandle> | undefined;
     const f = await makeDreamingWatchdogFixture(cleanups, {
@@ -28,6 +29,8 @@ describe('Dreaming 1h timeout watchdog', () => {
         attempt++;
         if (attempt === 1) {
           firstHandle = makeFakeAgentHandle({ sessionId, cwd: f.workspace, hangIdle: true });
+          const whenIdle = firstHandle.handle.agent.whenIdle;
+          firstHandle.handle.agent.whenIdle = () => { idle.resolve(); return whenIdle(); };
           return firstHandle.handle;
         }
         secondHandle = makeFakeAgentHandle({ sessionId, cwd: f.workspace, completeImmediately: true });
@@ -43,6 +46,8 @@ describe('Dreaming 1h timeout watchdog', () => {
       failures: 0,
     });
     await writeFile(join(f.library.root, 'scratch.tmp'), 'dirty');
+    // Start the deadline clock at the intended hang, independent of real Git startup.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     const barrier = new UpdateBarrier({
       agents: () => [],
@@ -52,11 +57,13 @@ describe('Dreaming 1h timeout watchdog', () => {
     });
 
     const firstRun = f.dreaming.start(f.parent, false);
-    await expect.poll(() => attempt).toBe(1);
+    await idle.promise;
+    expect(attempt).toBe(1);
     expect(f.dreaming.busy).toBe(true);
     expect(await barrier.prepare('update-while-stuck')).toEqual({ ready: false });
     expect((await f.dreaming.nightlyStatus('a')).completed).toBe(false);
 
+    await vi.advanceTimersByTimeAsync(500 + 60);
     const firstResult = await firstRun as { accepted: boolean; runId: string; state: string; reason?: string; summary?: string };
     expect(firstResult).toMatchObject({
       accepted: true,

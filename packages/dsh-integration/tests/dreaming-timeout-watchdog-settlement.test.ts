@@ -12,6 +12,7 @@ afterEach(async () => {
 
 describe('Dreaming 1h timeout watchdog settlement invariants', () => {
   it('keeps forceSettle result ownership when handle.dispose() hangs and preserves partial state when receipts are saved', async () => {
+    const idle = Promise.withResolvers<void>();
     let firstHandle: ReturnType<typeof makeFakeAgentHandle> | undefined;
     let releaseSlowSaveOwner!: () => void;
     let saveOwnerCalls = 0;
@@ -20,6 +21,8 @@ describe('Dreaming 1h timeout watchdog settlement invariants', () => {
       abortGraceMs: 40,
       agentCreate: async sessionId => {
         firstHandle = makeFakeAgentHandle({ sessionId, cwd: f.workspace, hangIdle: true, disposeHang: true });
+        const whenIdle = firstHandle.handle.agent.whenIdle;
+        firstHandle.handle.agent.whenIdle = () => { idle.resolve(); return whenIdle(); };
         return firstHandle.handle;
       },
     });
@@ -40,13 +43,19 @@ describe('Dreaming 1h timeout watchdog settlement invariants', () => {
       failures: 0,
     });
     await writeFile(join(f.library.root, 'scratch.tmp'), 'dirty');
+    // Start the deadline clock at the intended hang, independent of real Git startup.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
     const runPromise = f.dreaming.start(f.parent, false);
-    await expect.poll(() => Boolean(firstHandle)).toBe(true);
+    await idle.promise;
     const activeWork = (f.dreaming as any).active.get('a');
     activeWork.run.receipts = [{ path: 'MEMORY.md', saved: true, versionRecorded: true }];
-    await expect.poll(() => Boolean(releaseSlowSaveOwner), { timeout: 5_000 }).toBe(true);
+    await vi.advanceTimersByTimeAsync(200 + 40);
+    expect(releaseSlowSaveOwner).toBeDefined();
     releaseSlowSaveOwner();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(firstHandle!.wasDisposed()).toBe(true);
+    expect(f.warnings.some(w => w.includes('force-settled'))).toBe(true);
 
     const result = await runPromise as { accepted: boolean; runId: string; state: string; reason?: string; summary?: string };
     expect(result).toMatchObject({
@@ -62,11 +71,14 @@ describe('Dreaming 1h timeout watchdog settlement invariants', () => {
   });
 
   it('prevents double-finalization when extract() completes after forceSettle and prevents maintenance leaks when create() throws late', async () => {
+    const creating = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const f = await makeDreamingWatchdogFixture(cleanups, {
       timeoutMs: 80,
       abortGraceMs: 40,
       agentCreate: async () => {
-        await new Promise(resolve => setTimeout(resolve, 260));
+        creating.resolve();
+        await release.promise;
         throw new Error('late create failure');
       },
     });
@@ -79,12 +91,21 @@ describe('Dreaming 1h timeout watchdog settlement invariants', () => {
       failures: 0,
     });
     await writeFile(join(f.library.root, 'scratch.tmp'), 'dirty');
+    // Start the deadline clock at the intended hang, independent of real Git startup.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
-    const result = await f.dreaming.start(f.parent, false) as { state: string; reason?: string; runId: string };
+    const execute = vi.spyOn(f.dreaming as any, 'execute');
+    const run = f.dreaming.start(f.parent, false);
+    await creating.promise;
+    await vi.advanceTimersByTimeAsync(80 + 3 * 40);
+    const result = await run as { state: string; reason?: string; runId: string };
     expect(result).toMatchObject({ state: 'failed', reason: 'dreaming_timeout' });
     expect(f.dreaming.busy).toBe(false);
     expect((f.dreaming as any).maintenance.size).toBe(0);
-    await new Promise(resolve => setTimeout(resolve, 220));
+    expect(f.warnings.some(w => w.includes('force-settled'))).toBe(true);
+    release.resolve();
+    await execute.mock.results[0]!.value;
+    expect(f.finishedMaintenance).toEqual([]); // create failed before startMaintenance.
     expect((f.dreaming as any).maintenance.size).toBe(0);
     expect(f.runs.get(result.runId)?.state).toBe('failed');
   });

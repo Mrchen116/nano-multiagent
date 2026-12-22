@@ -19,7 +19,7 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
   const seed=await MemoryDocuments.open(join(home,'.nanoassistant'),'expert',new LocalFileSystem(new Context(),{cwd:home,diffBasisMaxBytes:10485760}));
   await seed.apply({operationId:'unrelated',path:'knowledge/unrelated.md',beforeHash:null,content:'An unrelated already verified topic.'});
   await seed.apply({operationId:'preferences',path:'knowledge/preferences.md',beforeHash:null,content:'Public updates only.'});
-  await symlink(join(home, '.nanoassistant/memory'), alias);
+  await symlink(join(home, '.nanoassistant/memory'), alias, process.platform === 'win32' ? 'junction' : 'dir');
   await seed.close();
   await writeFile(join(home, 'fixture.mjs'), `import {appendFileSync} from 'node:fs'; export const name='memory-fixture'; export const inject=['llm']; export function apply(ctx) { const steps=new Map(); ctx.on('llm/stream',async function*(o) { appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify(o)+'\\n'); const last=o.messages.findLast(m=>m.role==='user'&&m.source?.kind==='user'&&m.source.actorId);const n=steps.get(last?.id)||0;steps.set(last?.id,n+1);const input=last?.content.find(b=>b.type==='text')?.text;const calls=input==='learn'?${JSON.stringify(calls)}:input==='check-unreadable-role'?[['read',{file_path:${JSON.stringify(rolePath)}}]]:[];if(n<calls.length){const [name,args]=calls[n];yield {type:'block-end',index:0,block:{type:'tool-call',id:last.id+'-'+n,name,arguments:JSON.stringify(args)}};yield {type:'finish',reason:{kind:'tool-calls'}};}else{yield {type:'block-end',index:0,block:{type:'text',text:'done'}};yield {type:'finish',reason:{kind:'stop'}};} }); }`);
   try {
@@ -79,7 +79,10 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
     expect(JSON.stringify(latest.messages)).toContain('# Expert memory');
     expect(JSON.stringify(latest.messages)).not.toContain('Source generation:');
     expect(JSON.stringify(latest.messages)).not.toContain('fs-observation-policy');
-    expect(JSON.stringify(latest.messages)).toContain('knowledge/preferences.md');
+    const read = observed.events.find(e => e.type === 'tool/result' && e.data.message.toolCallId === 'learn-0')?.data.message;
+    expect(read.isError).not.toBe(true);
+    expect(read.content[0].text).toContain(`<path>${await realpath(page)}</path>`);
+    expect(read.content[0].text).toContain('Public updates only.');
     expect(JSON.stringify(latest.messages)).toContain('verified errors or missing steps');
     await submit('external-owner', 'feishu-open-id', 'owner');
     const external = JSON.parse((await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').at(-1)!);
@@ -92,6 +95,10 @@ it.each([false, true])('assembles the role agreement and protects formal memory 
       return request.messages.flatMap((message: {content?: Array<{text?: string}>}) => message.content ?? [])
         .findLast((block: {text?: string}) => block.text?.includes(fragment))?.text;
     };
+    // The initial snapshot is pinned until the next window, unlike an ordinary tool result.
+    expect(await client.rpc.request('session.command', {sessionId:binding.sessionId,id:'compact-before-link',action:'compact'})).toMatchObject({success:true});
+    await submit('check-memory-link');
+    expect(await currentContext('Memory directory:')).toContain('<memory_content>\n# Expert memory\n[Preferences](knowledge/preferences.md)\n</memory_content>');
     const oversized = 'OVERSIZED_ROLE_BODY ' + '💡'.repeat(1000);
     await writeFile(rolePath, oversized);
     await submit('check-oversized-role', 'collaborator');

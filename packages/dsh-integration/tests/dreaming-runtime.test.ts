@@ -6,7 +6,12 @@ import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
+// This journey launches two real DSH processes. Bound the maintenance and cold replay independently.
+const maintenanceBudgetMs = 25_000;
+const replayBudgetMs = 15_000;
+
 it.each([{personal:false,automatic:false},{personal:true,automatic:false},{personal:false,automatic:true}])('runs isolated Dreaming with real reads, application and a host receipt (personal=$personal, automatic=$automatic)', async ({personal,automatic}) => {
+  const started = performance.now();
   const { prepareProfile, RuntimeClient } = await import('../lib/client.js');
   const home = await mkdtemp(join(tmpdir(), 'nano-dreaming-runtime-')); let client: InstanceType<typeof RuntimeClient> | undefined; let logs='';
   await writeFile(join(home,'fixture.mjs'), `import {appendFileSync} from 'node:fs'; export const name='dream-fixture'; export const inject=['llm']; export function apply(ctx){ctx.on('session/disposed',session=>{if(String(session.id).startsWith('dreaming-'))appendFileSync(process.env.DSH_HOME+'/disposed.jsonl',JSON.stringify(session.id)+'\\n');},{global:true});const steps=new Map();ctx.on('llm/stream',async function*(o){appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify(o)+'\\n');const n=steps.get(o.sessionId)||0;steps.set(o.sessionId,n+1);let call;if(String(o.sessionId).startsWith('dreaming-')){const all=o.messages.map(m=>(m.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('')).join('\\n');const stage=all.match(/<memory_repository>\\n([^\\n]+)\\n<\\/memory_repository>/)[1];const calls=[['read',{file_path:stage+'/MEMORY.md'}],['read',{file_path:stage+'/knowledge/dream.md'}],['write',{file_path:stage+'/knowledge/dream.md',content:'Verified lesson: compare actual tool outcomes with assistant claims.'}],['write',{file_path:stage+'/MEMORY.md',content:${JSON.stringify(personal ? '# Personal memory\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## 核心索引\n\n[Verified lesson](knowledge/dream.md)\n' : '# Expert memory\n\n## 主动性与介入偏好\n\n暂无已确认的主动性偏好。\n\n## 核心索引\n\n[Verified lesson](knowledge/dream.md)\n')}}],['bash',{description:'Commit the verified memory batch',command:'git add -- MEMORY.md knowledge && git -c user.name=Nano -c user.email=memory@localhost commit -m consolidation'}]];call=calls[n];}else{const last=o.messages.findLast(m=>m.role==='user'&&m.source?.actorId==='owner');if(last?.content.some(b=>b.text==='maintain')&&!o.messages.some(m=>m.role==='tool'&&m.toolCallId==='manual-run'))call=['memory_maintenance',{action:'run',request_ref:'maintain'}];}if(call){yield {type:'block-end',index:0,block:{type:'tool-call',id:String(o.sessionId).startsWith('dreaming-')?'dream-'+n:'manual-run',name:call[0],arguments:JSON.stringify(call[1])}};yield {type:'finish',reason:{kind:'tool-calls'}};}else{yield {type:'block-end',index:0,block:{type:'text',text:'Experience recorded.'}};yield {type:'finish',reason:{kind:'stop'}};}});}`);
@@ -44,7 +49,7 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
       expect(foreground.tools.map((tool:any)=>tool.name).filter((name:string)=>['write','edit','memory_maintenance','git_commit'].includes(name))).toEqual([]);
     }
     const maintenance=requests.filter(request=>request.sessionId.startsWith('dreaming-'));
-    const commitResult=maintenance.at(-1).messages.find((message:any)=>message.role==='tool'&&message.toolName==='bash') ?? maintenance.at(-1).messages.filter((message:any)=>message.role==='tool').at(-1);
+    const commitResult=maintenance.at(-1).messages.find((message:any)=>message.role==='tool'&&message.toolCallId==='dream-4');
     expect(commitResult).toBeDefined();
     expect(commitResult.isError).not.toBe(true);
     expect(JSON.stringify(maintenance)).toContain('END-OF-VERIFIED-SOURCE');
@@ -121,6 +126,8 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     expect(warmPage.events.some(event => event.type === 'tool/result')).toBe(true);
     await expect(client.rpc.request('session.work.child', { sessionId: 'foreign-root', childId: dreamChildId, afterSeq: -1 })).rejects.toThrow();
     await client.shutdown();
+    const restarting = performance.now();
+    expect(restarting - started, 'maintenance and first shutdown').toBeLessThan(maintenanceBudgetMs);
     client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize',configuration);
@@ -140,11 +147,12 @@ it.each([{personal:false,automatic:false},{personal:true,automatic:false},{perso
     const repeatPage = await client.rpc.request('session.work.child', { sessionId: binding.sessionId, childId: dreamChildId, afterSeq: coldPage.throughSeq, modelVersion: coldPage.modelVersion }) as { durable: boolean; events: unknown[]; throughSeq: number; more: boolean };
     expect(repeatPage).toMatchObject({ durable: true, events: [], throughSeq: coldPage.throughSeq, more: false });
     await client.shutdown();client=undefined;
+    expect(performance.now() - restarting, 'cold replay and shutdown').toBeLessThan(replayBudgetMs);
   }catch(error){
     throw new Error(`${String(error)}\n${logs}`,{cause:error});
   }
   finally{if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
-},25000);
+},maintenanceBudgetMs + replayBudgetMs);
 
 it.each([{contextWindow:256000,fixed:0,maxBatches:3},{contextWindow:1000000,fixed:0,maxBatches:1},{contextWindow:256000,fixed:120000,maxBatches:10}])('bounds the full first request with $contextWindow capacity and $fixed fixed overhead', async ({contextWindow,fixed,maxBatches}) => {
   const { prepareProfile, RuntimeClient } = await import('../lib/client.js');

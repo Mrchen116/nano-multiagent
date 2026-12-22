@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,6 +61,7 @@ export function apply(ctx) {
             command: 'git add -- MEMORY.md knowledge && git -c user.name=Nano -c user.email=memory@localhost commit -m invalid-draft',
           }],
           undefined, // Finish turn -> host checks consolidationIssues and sends repair attempt 1 of 3!
+          ['read', { file_path: stage + '/MEMORY.md' }],
           ['write', {
             file_path: stage + '/MEMORY.md',
             content: '# Personal memory\\n\\n## 主动性与介入偏好\\n\\n暂无已确认的主动性偏好。\\n\\n## 当前重点事项\\n\\n暂无已整理的长期记忆。\\n',
@@ -120,7 +122,7 @@ export function apply(ctx) {
             name: 'bash',
             arguments: JSON.stringify({
               description: 'Commit structurally invalid PA MEMORY.md without proactive section',
-              command: "printf '%s' '# Broken PA memory without proactive section\\n' > MEMORY.md && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m broken-night3",
+              command: "node -e \\\"require('node:fs').writeFileSync('MEMORY.md','# Broken PA memory without proactive section')\\\" && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m broken-night3",
             }),
           },
         };
@@ -262,12 +264,17 @@ export function apply(ctx) {
     });
     await client.rpc.request('session.ensure', binding);
 
+    const memory = join(home, '.nanoassistant/memory');
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: memory, encoding: 'utf8' }).trim();
+    // Rollback must restore the exact LF bytes committed by the previous night.
+    git('config', 'core.autocrlf', 'false');
     // Night 1 (03:05 Day 2): ZERO chat turns occurred on Day 1, only unconsumed pendingTaskContext!
     const night1 = Date.parse('2027-03-16T03:05:00+08:00');
     await client.rpc.request('runtime.clock.advance', { nowMs: night1, settle: true });
 
     const reviewsAfterNight1 = (await client.rpc.request('knowledge.facts', {}) as { reviews: { status: string }[] }).reviews;
     expect(reviewsAfterNight1).toEqual([expect.objectContaining({ status: 'completed' })]);
+    expect(git('log', '--format=%s')).toContain('repaired-night1\ninvalid-draft');
     // One initial pre-fetch refresh with includePendingTaskContext: true, followed by two {} verifyCurrent checks (initial + 1 repair).
     expect(refreshArgsLog).toEqual([{ includePendingTaskContext: true }, {}, {}]);
     expect(memoryConversationCutoffs).toHaveLength(1);
@@ -308,6 +315,8 @@ export function apply(ctx) {
     const reviewsAfterNight2 = (await client.rpc.request('knowledge.facts', {}) as { reviews: { id: string; childSessionId: string; status: string }[] }).reviews;
     expect(reviewsAfterNight2).toHaveLength(2);
     expect(reviewsAfterNight2.every(r => r.status === 'completed')).toBe(true);
+    const validHead = git('rev-parse', 'HEAD');
+    expect(git('log', '--format=%s')).toContain('night2-promote');
     const validMemoryAfterNight2 = await readFile(join(home, '.nanoassistant/memory/MEMORY.md'), 'utf8');
     expect(validMemoryAfterNight2).toContain('### 免打扰禁区');
     expect(validMemoryAfterNight2).toContain('体脂与健身打卡类事项不主动建立任务卡或提醒');
@@ -333,7 +342,10 @@ export function apply(ctx) {
     await client.rpc.request('runtime.clock.advance', { nowMs: night3, settle: true });
     const reviewsAfterNight3 = (await client.rpc.request('knowledge.facts', {}) as { reviews: { status: string; summary?: string }[] }).reviews;
     expect(reviewsAfterNight3).toHaveLength(3);
-    expect(reviewsAfterNight3.map(r => r.status)).toContain('failed');
+    expect(reviewsAfterNight3[2]).toMatchObject({ status: 'failed', summary: expect.stringContaining('3 次修复反馈') });
+    expect(git('rev-parse', 'HEAD')).toBe(validHead);
+    expect(git('status', '--porcelain')).toBe('');
+    expect(git('reflog', '--format=%gs')).toContain('commit: broken-night3');
     expect(await readFile(join(home, '.nanoassistant/memory/MEMORY.md'), 'utf8')).toBe(validMemoryAfterNight2);
   } catch (error) {
     throw new Error(`${String(error)}\n${logs}`, { cause: error });
