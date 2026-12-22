@@ -65,13 +65,13 @@ export class NanoMemoryCandidate implements MemoryCandidate {
 
   private async prepareHistory(history: EvaluationHistory, limits: EvaluationLimits): Promise<PreparationResult> {
     this.stopped = false;
-    const started = Date.now();
+    const started = performance.now();
     let run: Running | undefined;
     const identity = freshEvaluationIdentity();
     const sources = [identity.conversationId];
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      timer = setTimeout(() => { this.stopped = true; this.kill(); }, limits.timeoutMs);
+      timer = setTimeout(() => this.cancel(), limits.timeoutMs);
       run = await this.launch('prepare', identity, limits, history);
       await run.peer.request('initializeHistory', history);
       await run.client.rpc.request('knowledge.sources.sync', { agentId: identity.agentId, snapshot: { revision: '1', allowed: sources, excluded: [] } });
@@ -80,7 +80,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
       const evidenceRef = join(run.dir, 'receipt.json');
       const receipt = { candidateId: this.id, historyDigest: hash(history), importedSessions: audit.importedSessions,
         importedMessages: audit.importedMessages, evidenceRef,
-        usage: { ...audit.usage, elapsedMs: Date.now() - started } };
+        usage: { ...audit.usage, elapsedMs: Math.round(performance.now() - started) } };
       await writeFile(evidenceRef, JSON.stringify({ ...receipt, ...audit, result }, null, 2));
       const chatSnapshot = join(run.dir, 'prepared-chat.sqlite');
       if (result.status === 'ready') await run.product!.snapshot(chatSnapshot);
@@ -110,7 +110,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const prepared = JSON.parse(await readFile(preparedRef, 'utf8')) as Prepared;
-      timer = setTimeout(() => { this.stopped = true; this.kill(); }, limits.timeoutMs);
+      timer = setTimeout(() => this.cancel(), limits.timeoutMs);
       run = await this.launch('answer', prepared.identity, limits, undefined, prepared);
       // The cold process has no source-authority cache. Establish the connected chat before the root assembles its first context.
       await run.client.rpc.request('knowledge.sources.sync', { agentId: prepared.identity.agentId,
@@ -134,7 +134,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
 
   /** Cancel owned work, retaining its audit directory. */
   async close(): Promise<void> {
-    this.stopped = true; this.kill();
+    this.cancel();
     await this.work;
     if (this.active) await this.stop(this.active);
   }
@@ -146,12 +146,22 @@ export class NanoMemoryCandidate implements MemoryCandidate {
   }
 
   private async failedAudit(run: Running, error: unknown) {
+    // A cancelled control RPC can reject before the OS has finished terminating the writer.
+    if (this.stopped) await run.client.exited;
     const evidenceRef = join(run.dir, 'failure.json');
     let audit: Partial<Audit> = {};
     try { audit = JSON.parse(await readFile(join(run.dir, 'usage.json'), 'utf8')) as Audit; } catch { /* Startup can fail before the recorder mounts. */ }
     const usage = audit.usage ?? { modelCalls: 0, inputTokens: null, outputTokens: null, costUsd: null, elapsedMs: 0 };
     await writeFile(evidenceRef, JSON.stringify({ ...audit, reason: String(error) }, null, 2));
     return { evidenceRef, usage, importedSessions: audit.importedSessions ?? 0, importedMessages: audit.importedMessages ?? 0 };
+  }
+
+  private cancel() {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.kill();
+    // The evaluation pipe has its own lifetime. Don't wait for EOF to reject in-flight RPCs.
+    this.active?.peer.close(new Error('Evaluation cancelled'));
   }
 
   private kill() {

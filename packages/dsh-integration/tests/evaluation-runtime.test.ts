@@ -216,11 +216,14 @@ it('settles cancelled preparation even when the evaluation pipe reports EOF late
     if (carrier !== 'evaluation') return open(carrier, input, output, onFailure);
     input.pipe(incoming, { end: false });
     outgoing.pipe(output);
-    input.once('close', () => { release = setTimeout(() => incoming.end(), 3600); });
+    input.once('close', () => {
+      if (!incoming.destroyed) release = setTimeout(() => incoming.end(), 3600);
+    });
     return open(carrier, incoming, outgoing, onFailure);
   });
   try {
     await verifyStalledPreparation();
+    expect(wire.mock.calls.some(([carrier]) => carrier === 'evaluation')).toBe(true);
     expect(incoming.readableEnded).toBe(false);
   } finally {
     wire.mockRestore();
@@ -238,9 +241,11 @@ async function verifyStalledPreparation() {
     // This deadline includes the cold DSH launch. Exercise cancellation *inside*
     // the stalled provider, and bound termination against the actual deadline.
     const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
-    const started = Date.now();
+    const wallStart = Date.now();
+    const started = performance.now();
     const result = await candidate.prepare(history, { ...limits, timeoutMs });
-    const elapsedMs = Date.now() - started;
+    const elapsedMs = performance.now() - started;
+    console.info('Preparation timing (ms)', { elapsedMs, wallMs: Date.now() - wallStart, timeoutMs, status: result.status });
     expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs - 50);
     expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
     expect(result.status, JSON.stringify(result)).toBe('incomplete');
@@ -250,7 +255,9 @@ async function verifyStalledPreparation() {
     expect(audit.processId).toBeGreaterThan(0);
     expect(await readFile(join(root, 'provider-entered'), 'utf8')).toBe(String(audit.processId));
     const usage = await stat(audit.requests.replace('requests.jsonl', 'usage.json'));
-    console.info('Preparation timing (ms)', { firstCall: Math.round(usage.mtimeMs - started), elapsedMs, timeoutMs });
+    console.info('First call (wall ms)', Math.round(usage.mtimeMs - wallStart));
+    expect(JSON.parse(await readFile(audit.requests.replace('requests.jsonl', 'usage.json'), 'utf8')))
+      .toMatchObject({ processId: audit.processId, usage: { modelCalls: 1 } });
     expect(() => process.kill(audit.processId, 0)).toThrow();
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }

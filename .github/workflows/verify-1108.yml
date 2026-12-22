@@ -37,6 +37,7 @@ jobs:
       - name: Temporary phase probe on built code
         shell: bash
         run: |
+          cp packages/dsh-integration/lib/evaluation.js "$RUNNER_TEMP/production.js"
           node --input-type=module <<'JS'
           import {readFileSync, writeFileSync} from 'node:fs';
           const file = 'packages/dsh-integration/lib/evaluation.js';
@@ -45,7 +46,7 @@ jobs:
            ['this.stopped = false;', 'this.stopped = false; const startMono=performance.now(), startWall=Date.now(); this.trace = key => console.info("phase", key, Math.round(performance.now()-startMono), Date.now()-startWall);this.trace("start");'],
            ['this.active = run;', 'this.active = run; this.trace("spawn"); client.process.once("exit",()=>this.trace("exit")); socket.once("close",()=>this.trace("pipe.close"));'],
            ['run = await this.launch(\'prepare\', identity, limits, history);','$& this.trace("launched");'],
-           ['this.stopped = true; this.kill();', 'this.trace("deadline"); this.stopped = true; this.kill(); this.trace("sent");'],
+           ['() => this.cancel(), limits.timeoutMs', '() => {this.trace("deadline"); this.cancel(); this.trace("sent");}, limits.timeoutMs'],
            ['const audit = await this.failedAudit(run, error);','this.trace("audit.in"); $& this.trace("audit.out");'],
            ['await run.product?.close();','this.trace("stop.in"); $& this.trace("product.closed");'],
            ['this.active = undefined;', 'this.active = undefined; this.trace("stop.out");']
@@ -54,3 +55,9 @@ jobs:
           JS
       - name: Real preparation deadline and delayed EOF
         run: pnpm exec vitest run packages/dsh-integration/tests/evaluation-runtime.test.ts --maxWorkers=1 --reporter=verbose -t "terminates a stalled|reports EOF late"
+
+      - name: Complete file with original compiled output
+        shell: bash
+        run: |
+          cp "$RUNNER_TEMP/production.js" packages/dsh-integration/lib/evaluation.js
+          pnpm exec vitest run packages/dsh-integration/tests/evaluation-runtime.test.ts --maxWorkers=1 --reporter=verbose
