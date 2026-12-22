@@ -202,7 +202,8 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
     const root = temps.makeTempDir('nano-cli-dream-normal-abort-');
     const { cfg, workspace } = await seedAgentWithTranscript(root, 'pa-cli-clean', 'root-cli-clean', 'codex');
     const healthyScript = makeFakeTraceCodex(root, join(root, 'clean-state.txt'), 'nothing_to_retain', 'no-secret');
-    const hangingScript = makeHangingCodexScript(root);
+    const pidFile = join(root, 'manual-stop.pid');
+    const hangingScript = makeHangingCodexScript(root, pidFile);
 
     const runtime = new CliMainRuntime({ agents: [cfg] });
     await runtime.start();
@@ -267,7 +268,12 @@ describe('CliDreamingRunner 1h timeout watchdog', () => {
         requestRef: 'm2',
         signal: abortController.signal,
       });
-      setTimeout(() => abortController.abort(new Error('manual stop')), 50).unref?.();
+      // Aborting during source selection skips the run. Exercise cancellation of a live CLI.
+      try {
+        await expect.poll(() => existsSync(pidFile), { timeout: 5000 }).toBe(true);
+      } finally {
+        abortController.abort(new Error('manual stop'));
+      }
       const aborted = await abortPromise;
       expect(aborted.status).toBe('failed');
       expect(aborted.reason ?? '').not.toContain('dreaming_timeout');

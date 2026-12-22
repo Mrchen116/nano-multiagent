@@ -376,7 +376,8 @@ it.each(['auth', 'models'])('reaps a pending %s probe on Gateway shutdown', asyn
   );
   const pending = manager.refresh();
   try {
-    await expect.poll(() => readFile(marker, 'utf8').catch(() => '')).not.toBe('');
+    // The models case starts two real processes before the shutdown under test.
+    await expect.poll(() => readFile(marker, 'utf8').catch(() => ''), { timeout: 3000 }).not.toBe('');
   } finally {
     controller.abort();
   }
