@@ -1,0 +1,37 @@
+name: Windows Node 1103
+on:
+  push:
+    branches: [unit/bugfix-1103-windows-node-files]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - shell: bash
+        run: |
+          git show 5826d2ae5688063a9431d2b1a63aa11e305c584e:tests/integration/windows/build-helpers.ps1 > build-helpers.ps1
+          git -c user.email=test@localhost -c user.name=ci merge --no-commit --no-ff bb8ca502555803cd4f675caa65d64077594ab442
+          git write-tree
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm --filter '@nano/node...' -r --if-present build
+      - run: ./build-helpers.ps1
+      - shell: bash
+        run: |
+          sed -i '/const child = spawn/i\  console.log(Date.now(), "hold start", path);' apps/node/tests/windows-file-lock.ts
+          sed -i '/if (String(first/i\    console.log(Date.now(), "held", path);' apps/node/tests/windows-file-lock.ts
+          sed -i '/await exited;/a\    console.log(Date.now(), "released", path);' apps/node/tests/windows-file-lock.ts
+          sed -i '/requests.push(action)/a\    console.log(Date.now(), action);' apps/node/tests/device-binding.test.ts
+          sed -i '/^    \/\/ [1-6]\./a\    console.log(Date.now(), "admin stage", new Error().stack?.split("\\n")[1]);' apps/node/tests/desktop-local-admin.test.ts
+          pnpm exec vitest run --reporter=verbose apps/node/tests/{device-binding,windows-directory-recovery,desktop-local-admin}.test.ts
