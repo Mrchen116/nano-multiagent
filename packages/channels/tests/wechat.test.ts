@@ -2,9 +2,12 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { leaveLegacyState, expectPrivateState } from './wechat-permissions.js';
+import * as permissions from '../src/wechat/state-permissions.js';
 import {
   WeChatConnection,
+  isWeChatChannelRevokedOnDisk,
   WeChatLoginCoordinator,
   assertWeChatAllowedUrl,
   chunkWeChatText,
@@ -229,17 +232,15 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     if (url === '/ilink/bot/getupdates') {
       activePolls++;
       maxConcurrentPolls = Math.max(maxConcurrentPolls, activePolls);
-      const done = () => { if (activePolls > 0) activePolls--; };
-      req.on('close', done);
+      // The request body finishes before a long poll ends. Count the response lifetime.
+      res.once('close', () => { activePolls--; });
       if (queuedUpdates.length > 0) {
         const next = queuedUpdates.shift()!;
-        done();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(next));
         return;
       }
       releasePoll = payload => {
-        done();
         if (!res.writableEnded) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payload));
@@ -324,10 +325,23 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     onError: () => {},
   });
 
+  const dbPath = join(stateDir, 'ch_wx_1.sqlite3');
   const first = makeConn(1);
+  const second = makeConn(1);
   try {
+    expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1')).toBe(false);
+    await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const denied = vi.spyOn(permissions, 'prepareWeChatState').mockRejectedValueOnce(new Error('ACL denied'));
+    try {
+      await expect(first.start()).rejects.toThrow('ACL denied');
+      await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(maxConcurrentPolls).toBe(0);
+    } finally {
+      denied.mockRestore();
+    }
+    await rm(stateDir, { recursive: true });
     await first.start();
-    await new Promise(r => setTimeout(r, 80));
+    await vi.waitFor(() => expect(releasePoll).toBeDefined());
 
     // Stranger got rate-limited once and never entered received
     expect(received).toHaveLength(1);
@@ -335,9 +349,7 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(received[0]?.parts).toEqual([{ type: 'text', text: '你好助手' }]);
     expect(sentMessages.filter(m => m.to === 'stranger_wxid')).toHaveLength(1);
 
-    // File permissions on state SQLite are 0600
-    const dbStat = await stat(join(stateDir, 'ch_wx_1.sqlite3'));
-    expect(dbStat.mode & 0o777).toBe(0o600);
+    await expectPrivateState(dbPath);
 
     // Typing indicator lifecycle: start -> renew -> cancel
     await first.setTyping('owner_wxid', true);
@@ -352,29 +364,37 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(sentMessages.at(-1)).toEqual({ to: 'owner_wxid', text: '收到，**主人**！' });
 
     // Stop first poller while getupdates is hanging, then start second: maxConcurrentPolls stays 1!
+    expect(activePolls).toBe(1);
     await first.stop();
-    expect(activePolls).toBe(0);
+    await vi.waitFor(() => expect(activePolls).toBe(0));
 
-    const second = makeConn(1);
+    // Reopening a legacy file must remove explicit grants as well as inherited ones.
+    await leaveLegacyState(dbPath);
+    await expect(expectPrivateState(dbPath)).rejects.toThrow('unexpected access');
+    const previousPoll = releasePoll;
     await second.start();
-    await new Promise(r => setTimeout(r, 40));
+    await vi.waitFor(() => expect(releasePoll).not.toBe(previousPoll));
+    await expectPrivateState(dbPath);
     expect(maxConcurrentPolls).toBe(1);
 
     // Trigger -14 token revocation: stops immediately without looping
     releasePoll?.({ ret: -14, errcode: -14, errmsg: 'session timeout' });
-    await new Promise(r => setTimeout(r, 60));
-    expect(activePolls).toBe(0);
-    expect(statuses).toContainEqual(expect.objectContaining({
+    await vi.waitFor(() => expect(statuses).toContainEqual(expect.objectContaining({
       state: 'failed',
       code: 'wechat_token_revoked',
-    }));
+    })));
+    expect(activePolls).toBe(0);
     await second.stop();
+    expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1', 1)).toBe(true);
 
     // purgeWeChatChannelState deletes sqlite3 + wal/shm
     await purgeWeChatChannelState(stateDir, 'ch_wx_1');
-    await expect(stat(join(stateDir, 'ch_wx_1.sqlite3'))).rejects.toThrow();
+    for (const suffix of ['', '-wal', '-shm']) {
+      await expect(stat(dbPath + suffix)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
   } finally {
     await first.stop();
+    await second.stop();
     await twin.close();
     await rm(stateDir, { recursive: true, force: true });
   }
