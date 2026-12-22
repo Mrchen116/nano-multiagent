@@ -40,3 +40,33 @@ Issues Found — 1 CRITICAL / 1 WARNING
 
 - R1-C1 accepted。核对前端 handleCloneAgent 的 busy、提示与刷新，已在本次审查安排、Runbook 和 M1 补充真实受审产物和独立结果检查。
 - R1-W1 accepted。补充 macOS 桌面 Web 面 1440×900 慢回执前后对照录屏。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex 独立设计审查者 /root/design
+- target: unit/refactor-1093-desktop-http @ df77e013b，基线 2e9325081
+- review_mode: closure
+- mode_reason: a5de8629a 至 df77e013b 仅补两项审查安排、运行说明和 M1 对应验收文字，单组范围、需求、接口及预算均未变化。
+- retained_from: Round 1
+- started_at: 2026-12-23T00:22:03+09:00
+- completed_at: 2026-12-23T00:22:30+09:00
+- duration: 27s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- **R1-C1 · closed**。Author Resolution 已采纳真实宿主和目标团队检查。design.md:54、72–74、80 将 product-journey-review 纳入 M1，规定从受审二进制进入页面，使用真实 IM 与节点，按隔离条件延迟创建回执超过旧阈值，独立核对页面和节点记录。apps/desktop/src/config.rs:48–70 支持相关参数，lib.rs:759–781 使用 start_host_server_full 与受管节点，host_server.rs:864–884、1233–1242 提供当前进程及 bootstrap 入口。明确交接版本、现场和原始证据，必需观察缺失保留 inconclusive。此处仅确认方案可执行，实际产品结果待实施后审查。
+- **R1-W1 · closed**。Author Resolution 已采纳前后对照。design.md:56 通过 macOS 桌面宿主 Web 面 Chromium 1440×900，在相同慢回执条件下记录选择、等待与目标团队结果。符合 docs/development/journey-recording.md 的 Desktop Web 面取证方式，不能外推至原生窗口或 Windows 实机。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
