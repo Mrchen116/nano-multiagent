@@ -66,3 +66,37 @@ Approved — 0 CRITICAL / 0 WARNING
 ### Recommendations
 
 无。
+
+## Round 3
+
+### Metadata
+
+- reviewer target: /root/recovery_design，独立 Gate 2，`b1bcc1963`
+- review_mode: delta
+- mode_reason: M1 仅重开 model、tool 两例的夹具生命周期与故障取证，未改共享接口、产品目标及其他场景
+- retained_from: Round 2，沿用 Round 1 的架构、五端、无契约增量及 A 组安排。此轮只核重开增量
+- started_at: 2026-12-23T05:14:16+09:00
+- completed_at: 2026-12-23T05:14:50+09:00
+- duration: 34s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- **证据边界**。[Windows 组合第 4 片](https://github.com/Mrchen116/nano-multiagent/actions/runs/51150599867/job/157969774136) 的去色日志 `4.txt:675–679,1219–1226` 确认 20,022 / 20,002 ms 整例超时，未定位到内部阶段。`report.md` 记录组合含 `d2e9e3234`，两次较快的历史结果不足以断定负载是唯一原因。目标测试从该版本至受审版本未变。
+- **阶段边界**。`model-connection-retry.test.ts:455–509` 把首次启动、业务、再次启动与回收放在同一计时内。本地 Vitest 4.1.11 的 runner 在测试函数外分别调用有界 beforeEach、afterEach。独立准备可截止首代 ensureRoot。提交到末次单个 x 校验的 20 秒仍含第二次真实启动、模型连接关闭、关停中止原因及恢复提示和 write-once。写入等待、关停和恢复原有 5 秒限制均保留，业务慢仍会失败。
+- **回收及验证**。`client.ts:205–212` 的 shutdown 等待子进程退出，旧测试的 server.close 未等待。新设计要求等客户端、连接及监听实际关闭再删目录。A 组应核查正常与受控超时路径均完整回收，分段记录可识别首次启动、写入、关停、重启、恢复及清理。以慢准备与慢关停正反例验证计时边界，保留原失败和新结果。无需改动全局 Vitest、运行时代码或 CI。此轮未运行测试，未判定实现及组合已通过。
+
+### 历史问题闭环
+
+R1-W1 维持 Round 2 的 closed。重开两例不改变此前十二文件历史基数。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
