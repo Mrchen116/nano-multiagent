@@ -8,6 +8,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
 
+// Two multi-workspace boots alone took 26s on Windows before shard contention.
 it('defaults new and existing Agents to context management and persists explicit workspace opt-out', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-context-default-'));
   const workspaces = Object.fromEntries(['fresh', 'old', 'disabled'].map(name => [name, join(home, name)]));
@@ -72,7 +73,7 @@ it('defaults new and existing Agents to context management and persists explicit
     expect((await tools('peer')).sort()).toEqual(contextTools);
   } catch (error) { throw new Error(`${String(error)}\n${logs}`,{cause:error}); }
   finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
-}, 30_000);
+}, process.platform === 'win32' ? 50_000 : 30_000);
 
 
 it('gives a private Personal Agent the same default context tools without business permissions', async () => {

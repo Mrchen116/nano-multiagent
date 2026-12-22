@@ -6,6 +6,7 @@ import { expect, it } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
+// Both cold DSH starts share this outer budget. Keep each turn and plugin deadline unchanged.
 it.each([[true, false], [false, false], [true, true], [false, true]])('keeps session effort and separates Skill catalogs from archived bodies (context windows=%s, skill callable=%s)', async (contextWindows, skillCallable) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-model-policy-')); let client: RuntimeClient | undefined; let logs='';
   await writeFile(join(home, 'fixture.mjs'), `import {appendFile}from'node:fs/promises';export const name='model-fixture';export const inject=['llm'];export function apply(ctx){let summaryFailed=false;ctx.on('llm/stream',async function*(o){await appendFile(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify({purpose:o.purpose,sessionId:o.sessionId,effort:o.reasoningEffort,messages:o.messages,system:o.system})+'\\n');if(o.purpose==='compaction'&&!summaryFailed){summaryFailed=true;yield{type:'block-end',index:0,block:{type:'text',text:'FAILED_PARTIAL_SUMMARY'}};yield{type:'finish',reason:{kind:'error',failure:{code:'SERVER',message:'temporary summary failure'}}};return;}yield{type:'block-end',index:0,block:{type:'text',text:o.purpose==='compaction'?'Preserve AUTH_FOCUS and continue the original task.':'A useful response. '.repeat(100)}};yield{type:'finish',reason:{kind:'stop'},usage:{inputTokens:100,outputTokens:20}};});}`);
@@ -62,7 +63,7 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     await client!.shutdown();client=undefined;
   }catch(error){throw new Error(`${String(error)}\n${logs}`,{cause:error});}
   finally{if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
-},20000);
+}, process.platform === 'win32' ? 35_000 : 20_000);
 
 it('leaves automatic compaction to the preset engine and routes manual compaction to it', async () => {
   const { Context } = await import('@deepseek-ai/cordis');

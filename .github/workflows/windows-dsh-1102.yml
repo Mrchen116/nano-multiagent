@@ -40,27 +40,5 @@ jobs:
 
           # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
           Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
-      - name: Compare original and fixed CC binding
-        shell: bash
-        run: |
-          git show c8498c97b:packages/dsh-integration/src/policy/file-approval.ts > packages/dsh-integration/cc-before.ts
-          node --input-type=module <<'NODE'
-          import { tmpdir } from 'node:os';
-          import { mkdtemp,realpath,rm } from 'node:fs/promises';
-          import { join } from 'node:path';
-          import { workspaceFileAllowed as before } from './packages/dsh-integration/cc-before.ts';
-          import { workspaceFileAllowed as after } from './packages/dsh-integration/lib/policy/file-approval.js';
-          import { approvalDefaults } from '@nano/product-contracts/approval';
-          import { strict as assert } from 'node:assert';
-          const workspaceRoot=await mkdtemp(join(tmpdir(),'proof-'));
-          const effectiveCwd=await realpath(workspaceRoot);
-          for (const file_path of ['ordinary.txt','../outside.txt','.git/config']) {
-            const args=[{workspaceRoot,effectiveCwd},'write',{file_path},{...approvalDefaults,rules:'cc'}];
-            const old=await before(...args), current=await after(...args);
-            console.log({workspaceRoot,effectiveCwd,file_path,old,current});
-            assert.equal(current,file_path==='ordinary.txt');
-          }
-          await rm(workspaceRoot,{recursive:true});
-          NODE
-      - name: Targeted approval and sandbox
-        run: pnpm test --reporter=verbose --maxWorkers=1 packages/dsh-integration/tests/approval-workspace.test.ts packages/dsh-integration/tests/approval.test.ts packages/dsh-integration/tests/eval-sandbox-tool-visibility.test.ts packages/dsh-integration/tests/apply-patch-approval.test.ts
+      - name: Targeted native regressions with default concurrency
+        run: pnpm test --reporter=verbose packages/dsh-integration/tests/approval.test.ts packages/dsh-integration/tests/approval-workspace.test.ts packages/dsh-integration/tests/codex-file-approval.test.ts packages/dsh-integration/tests/capabilities.test.ts packages/dsh-integration/tests/global-child-tools.test.ts packages/dsh-integration/tests/model-policy.test.ts packages/dsh-integration/tests/personal-security.test.ts packages/dsh-integration/tests/perf-1026-tool-schema-budget.test.ts packages/dsh-integration/tests/unified-ecosystem-and-agent-skills.test.ts packages/dsh-integration/tests/workspace-tools.test.ts packages/dsh-integration/tests/eval-sandbox-tool-visibility.test.ts packages/dsh-integration/tests/agent-context-default.test.ts packages/dsh-integration/tests/context-revalidation-provider.test.ts

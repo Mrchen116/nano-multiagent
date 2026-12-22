@@ -155,6 +155,7 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
   }
 }, 30_000);
 
+// Four independent runtime boots share one test budget. Each child turn still has 8s.
 it('uses current approval in both directions when the same child resumes after restart', async () => {
   const phase = trackTestPhases('initial runtime');
   const home = await mkdtemp(join(homedir(), '.nano-child-approval-'));
@@ -203,7 +204,7 @@ it('uses current approval in both directions when the same child resumes after r
     if (client) await client.shutdown();
     await rm(home, { recursive:true, force:true });
   }
-}, 40_000);
+}, process.platform === 'win32' ? 65_000 : 40_000);
 
 it('keeps protected temp descendants and scoped replacement tools in review', async () => {
   const home = await mkdtemp(join(tempRoot, 'nano-protected-file-approval-'));
