@@ -137,6 +137,13 @@ function applyJournalEventToTurns(turns: WorkTurn[], event: WorkJournalEvent): W
             : nextTurn.elapsed_ms,
       ...(p.error !== undefined ? { error: p.error } : {}),
       ...(p.usage && typeof p.usage === "object" ? { usage: p.usage as WorkTurn["usage"] } : {}),
+      ...(typeof p.model === "string" && p.model ? { model_id: p.model } : {}),
+      ...(nextTurn.origin === "dreaming" && typeof p.tool_count === "number" && Number.isSafeInteger(p.tool_count) && p.tool_count >= 0
+        ? { tool_count: p.tool_count }
+        : {}),
+      ...(nextTurn.origin === "dreaming" && (p.model_request_state === "none" || p.model_request_state === "requested")
+        ? { model_request_state: p.model_request_state }
+        : {}),
     };
   } else if (event.type === "permission_request") {
     nextTurn = { ...nextTurn, status: "waiting_permission" };

@@ -49,11 +49,57 @@ function inputBlocks(text: string) {
   return blocks;
 }
 const inside = (root: string, path: string) => { const rel=relative(root,path); return !rel.startsWith('..') && !isAbsolute(rel); };
+export const DEFAULT_DREAMING_ABORT_GRACE_MS = 5_000;
+
+async function awaitWhenIdleOrAbort(
+  whenIdle: () => Promise<unknown>,
+  signal: AbortSignal,
+  graceMs: number,
+): Promise<{ settled: boolean }> {
+  let settled = false;
+  let idleError: { value: unknown } | undefined;
+  const idle = Promise.resolve().then(whenIdle).then(
+    () => { settled = true; },
+    error => { settled = true; idleError = { value: error }; },
+  );
+  if (!signal.aborted) {
+    await new Promise<void>(resolve => {
+      const onAbort = () => resolve();
+      signal.addEventListener('abort', onAbort, { once: true });
+      void idle.then(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      });
+    });
+  }
+  if (!settled) {
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      idle,
+      new Promise<void>(resolve => {
+        graceTimer = setTimeout(resolve, graceMs);
+        graceTimer.unref?.();
+      }),
+    ]);
+    if (graceTimer !== undefined) clearTimeout(graceTimer);
+  }
+  if (idleError && !signal.aborted) throw idleError.value;
+  return { settled };
+}
+
+function abortReasonMessage(signal: AbortSignal): string {
+  if (signal.reason instanceof Error && signal.reason.message) return signal.reason.message;
+  if (typeof signal.reason === 'string' && signal.reason) return signal.reason;
+  return 'Dreaming cancelled';
+}
+
 interface Options {
   parent: Agent; config: AgentConfiguration; signal: AbortSignal; run: DreamingRun; owner: DreamingOwner;
   library: MemoryDocuments; sources: MemorySources; conversations(): string[]; input: DreamingInput;
   save(): Promise<void>; opened(handle: AgentHandle): void;
   verifyCurrent(): Promise<void>;
+  abortGraceMs?: number;
+  isFinalized?: () => boolean;
 }
 
 /** Execute a native empty-seed maintenance stage with its own recovery context. */
@@ -149,10 +195,27 @@ ${indexPreview}
 </memory_index>
 Source directory (data): ${JSON.stringify(sourceDirectory(run,owner).map(source=>({session_id:source.session_id,purpose:source.purpose,available_before:new Date(source.cutoff).toISOString()})))}
 IM source directory (data): ${JSON.stringify(conversations())}`;
+  const throwIfStopped = () => {
+    signal.throwIfAborted();
+    if (options.isFinalized?.()) throw new Error('dreaming_timeout: Dreaming already finalized');
+  };
+  if (signal.aborted || options.isFinalized?.()) {
+    void Promise.resolve().then(() => handle.dispose()).catch(() => {});
+    throwIfStopped();
+  }
   options.opened(handle);run.childSessionId=handle.agent.id;run.identityRecorded=true;run.state='running';await options.save();
+  if (signal.aborted || options.isFinalized?.()) {
+    void Promise.resolve().then(() => handle.dispose()).catch(() => {});
+    throwIfStopped();
+  }
   await host.nanoTrajectoryRuns.startMaintenance(parent,handle.agent,run.id,label);
-  const cancel=()=>handle.agent.cancel({kind:'hook',reason:'Dreaming cancelled'});
-  signal.addEventListener('abort',cancel,{once:true});
+  const abortGraceMs = typeof options.abortGraceMs === 'number' && Number.isFinite(options.abortGraceMs) && options.abortGraceMs > 0
+    ? options.abortGraceMs
+    : DEFAULT_DREAMING_ABORT_GRACE_MS;
+  const cancel = () => handle.agent.cancel({ kind: 'hook', reason: abortReasonMessage(signal) });
+  signal.addEventListener('abort', cancel, { once: true });
+  if (signal.aborted) cancel();
+  let skipFinalIdleWait = false;
   try{
     signal.throwIfAborted();
     const content=(text: string)=>inputBlocks(`${navigation()}\n\n${text}`);
@@ -164,7 +227,12 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
     handle.agent.followup(createUserMessage({source:{kind:'nano-system',actorId:config.agentId,channel:extraction?'dreaming-extraction':'dreaming',messageId:run.id},content:content(text)}));
     let feedback=0;
     while(true){
-      await handle.agent.whenIdle();signal.throwIfAborted();
+      const idleResult = await awaitWhenIdleOrAbort(() => handle.agent.whenIdle(), signal, abortGraceMs);
+      if (!idleResult.settled) {
+        skipFinalIdleWait = true;
+        signal.throwIfAborted();
+      }
+      signal.throwIfAborted();
       const events=handle.agent.session.snapshotEvents();
       const end=events.findLast(event=>event.type==='turn/start'||event.type==='turn/end');
       if(end?.type!=='turn/end'||end.data.reason.kind!=='completed')throw new Error('Dreaming did not complete normally; source progress is unchanged.');
@@ -217,7 +285,10 @@ IM source directory (data): ${JSON.stringify(conversations())}`;
     signal.removeEventListener('abort',cancel);
     // Read the current empty-seeded session once after cancellation can no
     // longer add events. Parent and other maintenance sessions stay untouched.
-    await handle.agent.whenIdle();
+    // Bound the wait so a stuck tool/turn that ignores abort cannot wedge finally forever.
+    if (!skipFinalIdleWait) {
+      await awaitWhenIdleOrAbort(() => handle.agent.whenIdle(), signal, abortGraceMs);
+    }
     let toolCount = 0;
     let totalTokens = 0;
     let reportedUsage = false;

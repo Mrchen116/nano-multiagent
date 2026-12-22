@@ -30,6 +30,27 @@ import {
 } from './memory-documents.js';
 import { MEMORY_INDEX_FILENAME } from './memory-index.js';
 
+export const DEFAULT_CLI_DREAMING_TIMEOUT_MS = 60 * 60 * 1000;
+const CLI_DREAMING_TIMEOUT_CODE = 'dreaming_timeout';
+const DEFAULT_CLI_DREAMING_ABORT_GRACE_MS = 5_000;
+
+function positiveMs(raw: number | undefined, fallback: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+async function awaitBounded(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const task = promise.catch(() => {});
+  await Promise.race([
+    task,
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer !== undefined) clearTimeout(timer);
+}
+
 const FORBIDDEN_STAGE_FILES = new Set([
   'knowledge/proactivity-signals.md',
   MEMORY_INDEX_FILENAME,
@@ -63,6 +84,10 @@ export interface CliDreamingRunnerOptions {
   resolveRootSessionId?: (agentId: string) => string | undefined;
   /** Optional clock provider. */
   now?: () => number;
+  /** Maximum wall-clock duration for one Dreaming run before aborting and releasing busy locks (default 1 hour). */
+  timeoutMs?: number;
+  /** Optional grace window after timeout abort before force-releasing locks (default min(5s, max(50ms, timeoutMs))). */
+  abortGraceMs?: number;
 }
 
 export interface CliDreamingRunResult {
@@ -190,10 +215,16 @@ async function runStatelessCliTurn(options: {
   instructions: string;
   prompt: string;
   executableOverride?: string;
+  signal?: AbortSignal;
+  abortGraceMs?: number;
+  isTimedOut?: () => boolean;
+  isFinalized?: () => boolean;
+  timeoutMessage?: () => string;
   recorder: DreamingTurnRecorder;
 }): Promise<{ state: CliEndState; text: string; observedModel?: string; totalTokens: number | null }> {
   const redact = (value: string) => (options.redact ? options.redact(value) : value);
   const { ledger, childSessionId, runId, agentId, turn, stage, channel, initialModel, now, onToolCall } = options.recorder;
+  const abortGraceMs = positiveMs(options.abortGraceMs, DEFAULT_CLI_DREAMING_ABORT_GRACE_MS);
   const modelRunId = `${runId}:turn:${turn}`;
   let observedModel: string | undefined;
   let lastAssistantText: string | undefined;
@@ -224,6 +255,7 @@ async function runStatelessCliTurn(options: {
 
   const scopeId = (rawId: string) => `t${turn}:${rawId}`;
   const recordNotice = (id: string, rawText: string) => {
+    if (options.isFinalized?.()) return;
     const clean = redact(rawText).trim();
     if (!clean) return;
     const key = id || clean;
@@ -242,131 +274,207 @@ async function runStatelessCliTurn(options: {
   const done = Promise.withResolvers<{ state: CliEndState; text: string; usage?: number | WorkUsage | null }>();
   let worker: Awaited<ReturnType<typeof openCliWorker>> | undefined;
   let outcome: { state: CliEndState; text: string; usage?: number | WorkUsage | null };
+  let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
+  let openTimedOut = false;
+
+  const abortMessage = () => redact(
+    options.isTimedOut?.()
+      ? (options.timeoutMessage?.() ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`)
+      : (options.signal?.reason instanceof Error
+          ? options.signal.reason.message
+          : typeof options.signal?.reason === 'string' && options.signal.reason
+            ? options.signal.reason
+            : 'Dreaming cancelled'),
+  );
+  const resolveAborted = () => {
+    done.resolve({
+      state: options.isTimedOut?.() ? 'failed' : 'interrupted',
+      text: abortMessage(),
+      usage: null,
+    });
+  };
+  const onAbort = () => {
+    if (worker) void worker.close().catch(() => {});
+    if (abortGraceTimer !== undefined) return;
+    abortGraceTimer = setTimeout(resolveAborted, abortGraceMs);
+    abortGraceTimer.unref?.();
+  };
+  options.signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    worker = await openCliWorker({
-      runtime: options.runtime,
-      acpLaunch: options.acpLaunch,
-      redact: options.redact,
-      cwd: options.cwd,
-      model: options.model && options.model !== options.runtime ? options.model : undefined,
-      reasoningEffort: options.reasoningEffort,
-      instructions: options.instructions,
-      prohibitNativeSubagents: true,
-      disallowedTools: options.runtime === 'claude' ? ['Agent', 'Task'] : undefined,
-      executableOverride: options.executableOverride,
-      onPermission: async () => ({
-        allow: false,
-        reason: 'Sandbox Dreaming runs without escalated host permissions.',
-      }),
-      onReport: async (reportId, text) => {
-        recordNotice(reportId, text);
-      },
-      onDetail: async (detailId, detail: RuntimeWorkerDetail) => {
-        const fact = detail.fact;
-        if (fact.type === 'turn_started') {
-          const model = (fact.payload as { model?: unknown }).model;
-          if (typeof model === 'string' && model.trim()) observedModel = model.trim();
-        } else if (fact.type === 'tool_start') {
-          const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
-          const rawCallId = typeof p.call_id === 'string' && p.call_id ? p.call_id : randomUUID();
-          const callId = scopeId(rawCallId);
-          const toolName = typeof p.tool_name === 'string' && p.tool_name ? p.tool_name : 'tool';
-          const serializedArgs = typeof p.arguments === 'string'
-            ? p.arguments
-            : JSON.stringify(p.arguments ?? {});
-          onToolCall();
-          ledger.appendEvent(
-            childSessionId,
-            turn,
-            'tool/call',
-            { turn, callId, name: toolName, native: true, arguments: redact(serializedArgs) },
-            now(),
-          );
-        } else if (fact.type === 'tool_end') {
-          const p = fact.payload as {
-            call_id?: string;
-            is_error?: boolean;
-            presentation?: { detail?: { content?: unknown }; summary?: string };
-          };
-          const rawCallId = typeof p.call_id === 'string' ? p.call_id : '';
-          if (!rawCallId) return;
-          const callId = scopeId(rawCallId);
-          const rawOut = p.presentation?.detail?.content ?? p.presentation?.summary ?? '';
-          const outText = redact(typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut ?? ''));
-          ledger.appendEvent(
-            childSessionId,
-            turn,
-            'tool/result',
-            {
+    if (options.signal?.aborted) {
+      outcome = {
+        state: options.isTimedOut?.() ? 'failed' : 'interrupted',
+        text: abortMessage(),
+        usage: null,
+      };
+    } else {
+      const openPromise = openCliWorker({
+        runtime: options.runtime,
+        acpLaunch: options.acpLaunch,
+        redact: options.redact,
+        cwd: options.cwd,
+        model: options.model && options.model !== options.runtime ? options.model : undefined,
+        reasoningEffort: options.reasoningEffort,
+        instructions: options.instructions,
+        prohibitNativeSubagents: true,
+        disallowedTools: options.runtime === 'claude' ? ['Agent', 'Task'] : undefined,
+        executableOverride: options.executableOverride,
+        signal: options.signal,
+        onPermission: async () => ({
+          allow: false,
+          reason: 'Sandbox Dreaming runs without escalated host permissions.',
+        }),
+        onReport: async (reportId, text) => {
+          recordNotice(reportId, text);
+        },
+        onDetail: async (detailId, detail: RuntimeWorkerDetail) => {
+          if (options.isFinalized?.()) return;
+          const fact = detail.fact;
+          if (fact.type === 'turn_started') {
+            const model = (fact.payload as { model?: unknown }).model;
+            if (typeof model === 'string' && model.trim()) observedModel = model.trim();
+          } else if (fact.type === 'tool_start') {
+            const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
+            const rawCallId = typeof p.call_id === 'string' && p.call_id ? p.call_id : randomUUID();
+            const callId = scopeId(rawCallId);
+            const toolName = typeof p.tool_name === 'string' && p.tool_name ? p.tool_name : 'tool';
+            const serializedArgs = typeof p.arguments === 'string'
+              ? p.arguments
+              : JSON.stringify(p.arguments ?? {});
+            onToolCall();
+            ledger.appendEvent(
+              childSessionId,
               turn,
-              message: {
-                toolCallId: callId,
-                isError: Boolean(p.is_error),
-                content: [{ type: 'text', text: outText }],
-              },
-            },
-            now(),
-          );
-        } else if (fact.type === 'message') {
-          const p = fact.payload as {
-            message_id?: string;
-            role?: string;
-            text?: string;
-            reasoning_content?: string;
-          };
-          if (p.role === 'assistant') {
-            const blocks: Array<{ type: string; text: string }> = [];
-            if (typeof p.reasoning_content === 'string' && p.reasoning_content.trim()) {
-              blocks.push({ type: 'reasoning', text: redact(p.reasoning_content) });
-            }
-            if (typeof p.text === 'string' && p.text.trim()) {
-              const cleanText = redact(p.text);
-              lastAssistantText = cleanText;
-              blocks.push({ type: 'text', text: cleanText });
-            }
-            if (blocks.length > 0) {
-              const rawMsgId = typeof p.message_id === 'string' && p.message_id ? p.message_id : randomUUID();
-              ledger.appendEvent(
-                childSessionId,
+              'tool/call',
+              { turn, callId, name: toolName, native: true, arguments: redact(serializedArgs) },
+              now(),
+            );
+          } else if (fact.type === 'tool_end') {
+            const p = fact.payload as {
+              call_id?: string;
+              is_error?: boolean;
+              presentation?: { detail?: { content?: unknown }; summary?: string };
+            };
+            const rawCallId = typeof p.call_id === 'string' ? p.call_id : '';
+            if (!rawCallId) return;
+            const callId = scopeId(rawCallId);
+            const rawOut = p.presentation?.detail?.content ?? p.presentation?.summary ?? '';
+            const outText = redact(typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut ?? ''));
+            ledger.appendEvent(
+              childSessionId,
+              turn,
+              'tool/result',
+              {
                 turn,
-                'assistant/message',
-                {
-                  turn,
-                  message: {
-                    id: scopeId(rawMsgId),
-                    content: blocks,
-                  },
+                message: {
+                  toolCallId: callId,
+                  isError: Boolean(p.is_error),
+                  content: [{ type: 'text', text: outText }],
                 },
-                now(),
-              );
+              },
+              now(),
+            );
+          } else if (fact.type === 'message') {
+            const p = fact.payload as {
+              message_id?: string;
+              role?: string;
+              text?: string;
+              reasoning_content?: string;
+            };
+            if (p.role === 'assistant') {
+              const blocks: Array<{ type: string; text: string }> = [];
+              if (typeof p.reasoning_content === 'string' && p.reasoning_content.trim()) {
+                blocks.push({ type: 'reasoning', text: redact(p.reasoning_content) });
+              }
+              if (typeof p.text === 'string' && p.text.trim()) {
+                const cleanText = redact(p.text);
+                lastAssistantText = cleanText;
+                blocks.push({ type: 'text', text: cleanText });
+              }
+              if (blocks.length > 0) {
+                const rawMsgId = typeof p.message_id === 'string' && p.message_id ? p.message_id : randomUUID();
+                ledger.appendEvent(
+                  childSessionId,
+                  turn,
+                  'assistant/message',
+                  {
+                    turn,
+                    message: {
+                      id: scopeId(rawMsgId),
+                      content: blocks,
+                    },
+                  },
+                  now(),
+                );
+              }
+            } else if (p.role === 'system' && typeof p.text === 'string') {
+              recordNotice(typeof p.message_id === 'string' ? p.message_id : detailId, p.text);
             }
-          } else if (p.role === 'system' && typeof p.text === 'string') {
-            recordNotice(typeof p.message_id === 'string' ? p.message_id : detailId, p.text);
+          } else if (fact.type === 'turn_end') {
+            const p = fact.payload as { model?: unknown; usage?: WorkUsage };
+            if (typeof p.model === 'string' && p.model.trim()) observedModel = p.model.trim();
+            if (p.usage && typeof p.usage === 'object') detailUsage = p.usage;
           }
-        } else if (fact.type === 'turn_end') {
-          const p = fact.payload as { model?: unknown; usage?: WorkUsage };
-          if (typeof p.model === 'string' && p.model.trim()) observedModel = p.model.trim();
-          if (p.usage && typeof p.usage === 'object') detailUsage = p.usage;
+        },
+        onEnd: async (_id, state, text, usage) => {
+          done.resolve({ state, text: redact(text), usage });
+        },
+      });
+      // Ensure a late-resolving worker spawned right around timeout abort is immediately closed.
+      void openPromise.then(lateWorker => {
+        if (openTimedOut) void lateWorker.close().catch(() => {});
+      }, () => {});
+      const opened = await Promise.race([
+        openPromise.then(value => ({ kind: 'opened' as const, value })),
+        done.promise.then(value => ({ kind: 'aborted' as const, value })),
+      ]);
+      if (opened.kind === 'aborted') {
+        openTimedOut = true;
+        outcome = opened.value;
+      } else {
+        worker = opened.value;
+        if (options.signal?.aborted) {
+          outcome = {
+            state: options.isTimedOut?.() ? 'failed' : 'interrupted',
+            text: abortMessage(),
+            usage: null,
+          };
+        } else {
+          await Promise.race([
+            worker.send(options.prompt),
+            done.promise,
+          ]);
+          outcome = await done.promise;
         }
-      },
-      onEnd: async (_id, state, text, usage) => {
-        done.resolve({ state, text: redact(text), usage });
-      },
-    });
-    await worker.send(options.prompt);
-    outcome = await done.promise;
+      }
+    }
   } catch (error) {
     const errText = redact(error instanceof Error ? error.message : String(error));
     outcome = { state: 'failed', text: errText, usage: null };
   } finally {
-    await worker?.close().catch(() => {});
+    options.signal?.removeEventListener('abort', onAbort);
+    if (abortGraceTimer !== undefined) {
+      clearTimeout(abortGraceTimer);
+      abortGraceTimer = undefined;
+    }
+    if (worker) await awaitBounded(worker.close().catch(() => {}), abortGraceMs);
+  }
+  if (options.isTimedOut?.()) {
+    outcome = {
+      state: 'failed',
+      text: abortMessage(),
+      usage: outcome.usage ?? null,
+    };
   }
 
   const effectiveModel = observedModel || initialModel;
   const effectiveUsage = outcome.usage ?? detailUsage ?? null;
   const normalizedUsage = normalizeUsageRecord(effectiveUsage);
   const totalTokens = extractTotalTokens(effectiveUsage);
+  if (options.isFinalized?.()) {
+    return { state: outcome.state, text: outcome.text, observedModel, totalTokens };
+  }
   const endedAt = now();
 
   if (outcome.state === 'completed') {
@@ -410,6 +518,7 @@ async function runStatelessCliTurn(options: {
       { turn, reason: { kind: terminalKind, message: outcome.text } },
       endedAt,
     );
+    const errorCode = options.isTimedOut?.() ? CLI_DREAMING_TIMEOUT_CODE : outcome.state;
     ledger.upsertModelRun(childSessionId, {
       id: modelRunId,
       sessionId: childSessionId,
@@ -419,7 +528,7 @@ async function runStatelessCliTurn(options: {
       attempts: [{
         turn,
         route: { provider: options.runtime, model: effectiveModel },
-        error: { message: outcome.text, code: outcome.state },
+        error: { message: outcome.text, code: errorCode },
       }],
     });
   }
@@ -483,12 +592,117 @@ export class CliDreamingRunner {
     if (this.busy(agentId)) {
       return Promise.resolve({ runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'busy' });
     }
-    const task = this.execute(agentId, runId, request).finally(() => this.inFlight.delete(agentId));
+    if (request?.signal?.aborted) {
+      return Promise.resolve({ runId, agentId, status: 'skipped', changedPaths: [], repairTurnsUsed: 0, reason: 'cancelled' });
+    }
+    const timeoutMs = positiveMs(this.options.timeoutMs, DEFAULT_CLI_DREAMING_TIMEOUT_MS);
+    const abortGraceMs = positiveMs(this.options.abortGraceMs, Math.min(DEFAULT_CLI_DREAMING_ABORT_GRACE_MS, Math.max(50, timeoutMs)));
+    const forceDelayMs = abortGraceMs * 3;
+    const runController = new AbortController();
+    const runState: {
+      timedOut: boolean;
+      timeoutError?: Error;
+      finalized: boolean;
+      cleanupStage?: () => void;
+      recordTimeoutNotice?: (msg: string) => void;
+      finalizeTimeout?: (err: Error) => CliDreamingRunResult;
+    } = { timedOut: false, finalized: false };
+
+    const forwardAbort = () => {
+      if (!runController.signal.aborted) {
+        runController.abort(request?.signal?.reason ?? new Error('Dreaming cancelled'));
+      }
+    };
+    if (request?.signal) {
+      if (request.signal.aborted) forwardAbort();
+      else request.signal.addEventListener('abort', forwardAbort, { once: true });
+    }
+
+    let resolveTask!: (value: CliDreamingRunResult) => void;
+    let rejectTask!: (error: unknown) => void;
+    const task = new Promise<CliDreamingRunResult>((resolve, reject) => {
+      resolveTask = resolve;
+      rejectTask = reject;
+    });
     this.inFlight.set(agentId, task);
+
+    let settled = false;
+    let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+    let forceTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearWatchdog = () => {
+      if (watchdogTimer !== undefined) { clearTimeout(watchdogTimer); watchdogTimer = undefined; }
+      if (forceTimer !== undefined) { clearTimeout(forceTimer); forceTimer = undefined; }
+      request?.signal?.removeEventListener('abort', forwardAbort);
+    };
+    const releaseInFlight = () => {
+      if (this.inFlight.get(agentId) === task) this.inFlight.delete(agentId);
+    };
+    const finish = (outcome: { ok: true; value: CliDreamingRunResult } | { ok: false; error: unknown }) => {
+      if (settled) return;
+      settled = true;
+      clearWatchdog();
+      releaseInFlight();
+      if (outcome.ok) resolveTask(outcome.value);
+      else rejectTask(outcome.error);
+    };
+
+    watchdogTimer = setTimeout(() => {
+      if (settled) return;
+      runState.timedOut = true;
+      runState.timeoutError = new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming exceeded ${timeoutMs}ms total timeout`);
+      console.warn(`[CliDreamingRunner] ${CLI_DREAMING_TIMEOUT_CODE}: Dreaming exceeded total timeout (agent=${agentId}, runId=${runId}, timeoutMs=${timeoutMs}); aborting.`);
+      try { runState.recordTimeoutNotice?.(runState.timeoutError.message); } catch { /* ignore notice failures */ }
+      runController.abort(runState.timeoutError);
+      forceTimer = setTimeout(() => {
+        if (settled) return;
+        const timeoutErr = runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming exceeded ${timeoutMs}ms total timeout`);
+        releaseInFlight();
+        let fallbackResult: CliDreamingRunResult = {
+          runId,
+          agentId,
+          status: 'failed',
+          changedPaths: [],
+          repairTurnsUsed: 0,
+          reason: timeoutErr.message,
+        };
+        try {
+          if (runState.finalizeTimeout && !runState.finalized) {
+            fallbackResult = runState.finalizeTimeout(timeoutErr);
+          }
+        } catch {
+          runState.finalized = true;
+        } finally {
+          runState.finalized = true;
+          try { runState.cleanupStage?.(); } catch { /* best-effort stage cleanup */ }
+        }
+        finish({ ok: true, value: fallbackResult });
+      }, forceDelayMs);
+      forceTimer.unref?.();
+    }, timeoutMs);
+    watchdogTimer.unref?.();
+
+    this.execute(agentId, runId, request, runController.signal, abortGraceMs, runState).then(
+      value => finish({ ok: true, value }),
+      error => finish({ ok: false, error }),
+    );
     return task;
   }
 
-  private async execute(agentId: string, runId: string, request?: DreamingRequest): Promise<CliDreamingRunResult> {
+  private async execute(
+    agentId: string,
+    runId: string,
+    request: DreamingRequest | undefined,
+    signal: AbortSignal,
+    abortGraceMs: number,
+    runState: {
+      timedOut: boolean;
+      timeoutError?: Error;
+      finalized: boolean;
+      cleanupStage?: () => void;
+      recordTimeoutNotice?: (msg: string) => void;
+      finalizeTimeout?: (err: Error) => CliDreamingRunResult;
+    },
+  ): Promise<CliDreamingRunResult> {
     const changedPaths: string[] = [];
     const facts: Record<string, unknown>[] = [];
     const skip = (reason: string): CliDreamingRunResult =>
@@ -499,9 +713,31 @@ export class CliDreamingRunner {
     if (!request && cfg.features?.dreaming === false) return skip('automatic_disabled');
     if (this.options.isAgentPaused?.(agentId)) return skip('agent_paused');
     const context = await this.options.getMemoryContext(agentId);
+    if (runState.finalized || runState.timedOut) {
+      return {
+        runId,
+        agentId,
+        status: 'failed',
+        changedPaths,
+        repairTurnsUsed: 0,
+        reason: runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`,
+      };
+    }
+    if (signal.aborted) return skip('cancelled');
     if (!context) return skip('agent_unavailable');
     const { documents: formalDocs, ledger } = context;
     const policy = await formalDocs.status();
+    if (runState.finalized || runState.timedOut) {
+      return {
+        runId,
+        agentId,
+        status: 'failed',
+        changedPaths,
+        repairTurnsUsed: 0,
+        reason: runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`,
+      };
+    }
+    if (signal.aborted) return skip('cancelled');
     if (cfg.personal && (policy.sourcesPending || !policy.sources)) return skip('sources_pending');
     const generation = cfg.personal ? policy.generation : undefined;
     const batch = ledger.dreamingBatch(agentId, this.options.references, cfg.personal ? policy.sources : undefined, request);
@@ -511,7 +747,7 @@ export class CliDreamingRunner {
       const current = this.options.getConfig(agentId);
       if (!current || current.mainRuntime !== cfg.mainRuntime || current.knowledge?.enabled === false ||
           current.knowledge?.memoryMode === 'legacy' || (!request && current.features?.dreaming === false) ||
-          this.options.isAgentPaused?.(agentId) || request?.signal?.aborted) return false;
+          this.options.isAgentPaused?.(agentId) || signal.aborted || runState.finalized) return false;
       const status = await formalDocs.status();
       return generation === undefined || (!status.sourcesPending && status.generation === generation);
     };
@@ -568,6 +804,12 @@ export class CliDreamingRunner {
       summary: string;
       facts?: Record<string, unknown>[];
     }): CliDreamingRunResult => {
+      if (runState.finalized) {
+        return params.result.reason
+          ? { ...params.result, reason: redact(params.result.reason) }
+          : params.result;
+      }
+      runState.finalized = true;
       const endedAt = this.nowFn();
       const safeSummary = redact(params.summary);
       const facts = params.facts ?? [];
@@ -613,6 +855,22 @@ export class CliDreamingRunner {
         ? { ...params.result, reason: redact(params.result.reason) }
         : params.result;
     };
+    runState.recordTimeoutNotice = recordStageNotice;
+    runState.finalizeTimeout = (timeoutErr: Error) => finalizeRun({
+      result: {
+        runId,
+        agentId,
+        status: 'failed',
+        changedPaths,
+        repairTurnsUsed,
+        reason: timeoutErr.message,
+      },
+      reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
+      summary: changedPaths.length > 0
+        ? `Dreaming partially completed before timeout (${changedPaths.length} page(s) saved: ${changedPaths.join(', ')}): ${timeoutErr.message}`
+        : `Dreaming failed: ${timeoutErr.message}`,
+      facts,
+    });
 
     if (isCustomAcpWorkerRuntime(runtime) && !acpLaunch) {
       const reason = `custom_acp_unconfigured:${runtime}`;
@@ -672,6 +930,11 @@ export class CliDreamingRunner {
         instructions: turnOpts.instructions,
         prompt: turnOpts.prompt,
         executableOverride: this.options.executableOverrides?.[runtime],
+        signal,
+        abortGraceMs,
+        isTimedOut: () => runState.timedOut,
+        isFinalized: () => runState.finalized,
+        timeoutMessage: () => runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`,
         recorder: {
           ledger,
           childSessionId,
@@ -708,9 +971,14 @@ export class CliDreamingRunner {
     const stageMemoryDir = join(stageRoot, 'memory');
     const stageRolloutsDir = join(stageRoot, 'rollouts');
     const maxRepairTurns = this.options.maxRepairTurns ?? 2;
+    runState.cleanupStage = () => {
+      rmSync(stageRoot, { recursive: true, force: true });
+    };
 
     try {
+      signal.throwIfAborted();
       const beforeBatch = await formalDocs.batchStart();
+      signal.throwIfAborted();
       const rawBeforeVersions = await formalDocs.versions();
       const beforeVersions = Object.fromEntries(
         Object.entries(rawBeforeVersions).map(([k, v]) => [k.replace(/\\/g, '/'), v]),
@@ -721,6 +989,14 @@ export class CliDreamingRunner {
       mkdirSync(stageRolloutsDir, { recursive: true });
 
       if (!await canPublish()) {
+        if (runState.timedOut) {
+          const reason = runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`;
+          return finalizeRun({
+            result: { runId, agentId, status: 'failed', changedPaths: [], repairTurnsUsed: 0, reason },
+            reviewStatus: 'failed',
+            summary: `Dreaming failed: ${reason}`,
+          });
+        }
         return finalizeRun({
           result: skip('sources_changed'),
           reviewStatus: 'cancelled',
@@ -756,7 +1032,7 @@ export class CliDreamingRunner {
             repairTurnsUsed: 0,
             reason,
           },
-          reviewStatus: extractOutcome.state === 'interrupted' ? 'cancelled' : 'failed',
+          reviewStatus: extractOutcome.state === 'interrupted' && !runState.timedOut ? 'cancelled' : 'failed',
           summary: `Dreaming failed during extraction: ${reason}`,
         });
       }
@@ -775,6 +1051,14 @@ export class CliDreamingRunner {
       }
       if (!rolloutSummary) {
         if (!await canPublish()) {
+          if (runState.timedOut) {
+            const reason = runState.timeoutError?.message ?? `${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`;
+            return finalizeRun({
+              result: { runId, agentId, status: 'failed', changedPaths: [], repairTurnsUsed: 0, reason },
+              reviewStatus: 'failed',
+              summary: `Dreaming failed: ${reason}`,
+            });
+          }
           return finalizeRun({
             result: skip('sources_changed'),
             reviewStatus: 'cancelled',
@@ -829,7 +1113,7 @@ export class CliDreamingRunner {
             repairTurnsUsed: 0,
             reason,
           },
-          reviewStatus: consolidateOutcome.state === 'interrupted' ? 'cancelled' : 'failed',
+          reviewStatus: consolidateOutcome.state === 'interrupted' && !runState.timedOut ? 'cancelled' : 'failed',
           summary: `Dreaming failed during consolidation: ${reason}`,
         });
       }
@@ -861,6 +1145,7 @@ export class CliDreamingRunner {
 
       let issues = await validateStage();
       while (issues.length > 0 && repairTurnsUsed < maxRepairTurns) {
+        signal.throwIfAborted();
         repairTurnsUsed++;
         const validationReport = [
           `Validation found ${issues.length} issue(s) in the staged memory repository. Fix ALL of them in place:`,
@@ -886,7 +1171,7 @@ export class CliDreamingRunner {
               issues,
               reason,
             },
-            reviewStatus: repairOutcome.state === 'interrupted' ? 'cancelled' : 'failed',
+            reviewStatus: repairOutcome.state === 'interrupted' && !runState.timedOut ? 'cancelled' : 'failed',
             summary: `Dreaming failed during repair #${repairTurnsUsed}: ${reason}`,
           });
         }
@@ -911,7 +1196,9 @@ export class CliDreamingRunner {
       }
 
       // Optimistic concurrency check against formal Git HEAD before writing back!
+      signal.throwIfAborted();
       const currentBatch = await formalDocs.batchStart();
+      if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
       if (currentBatch.head !== beforeBatch.head) {
         return finalizeRun({
           result: {
@@ -930,6 +1217,7 @@ export class CliDreamingRunner {
       // Atomically write back validated changed/added/deleted pages through formal MemoryDocuments.
       const stagedFiles = listStageMarkdownFiles(stageMemoryDir);
       if (!await canPublish()) {
+        if (runState.timedOut) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
         return finalizeRun({
           result: skip('sources_changed'),
           reviewStatus: 'cancelled',
@@ -937,6 +1225,8 @@ export class CliDreamingRunner {
         });
       }
       for (const [relPath, content] of stagedFiles) {
+        if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
+        signal.throwIfAborted();
         if (FORBIDDEN_STAGE_FILES.has(relPath)) continue;
         const beforeHash = beforeVersions[relPath] ?? null;
         const afterHash = sha256(content);
@@ -946,7 +1236,7 @@ export class CliDreamingRunner {
           path: relPath,
           beforeHash,
           content,
-        }, generation, request?.signal);
+        }, generation, signal);
         if (!receipt.saved) {
           const reason = `apply_failed:${relPath}:${receipt.error ?? 'unknown'}`;
           return finalizeRun({
@@ -979,13 +1269,15 @@ export class CliDreamingRunner {
 
       // Synchronize pages deleted inside the sandbox (never deleting MEMORY.md or protected host files).
       for (const [relPath, beforeHash] of Object.entries(beforeVersions)) {
+        if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
+        signal.throwIfAborted();
         if (!beforeHash || relPath === 'MEMORY.md' || FORBIDDEN_STAGE_FILES.has(relPath)) continue;
         if (stagedFiles.has(relPath)) continue;
         const receipt = await formalDocs.remove({
           operationId: `${runId}:delete:${relPath}`,
           path: relPath,
           beforeHash,
-        }, generation, request?.signal);
+        }, generation, signal);
         if (!receipt.saved) {
           const reason = `delete_failed:${relPath}:${receipt.error ?? 'unknown'}`;
           return finalizeRun({
@@ -1017,8 +1309,11 @@ export class CliDreamingRunner {
       }
 
       // Deterministically refresh host-managed `_index.md` without LLM tokens.
+      if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
+      signal.throwIfAborted();
       await formalDocs.syncMemoryIndex();
       if (!await canPublish()) {
+        if (runState.timedOut) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
         return finalizeRun({
           result: { ...skip('sources_changed'), status: 'conflict', repairTurnsUsed },
           reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
@@ -1026,6 +1321,7 @@ export class CliDreamingRunner {
           facts,
         });
       }
+      if (runState.finalized) throw runState.timeoutError ?? new Error(`${CLI_DREAMING_TIMEOUT_CODE}: Dreaming timed out`);
       ledger.confirmDreamingBatch(batch.keys);
 
       const summary = changedPaths.length
@@ -1047,8 +1343,27 @@ export class CliDreamingRunner {
         facts,
       });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      recordStageNotice(`Dreaming crashed: ${reason}`);
+      const reason = runState.timedOut && runState.timeoutError
+        ? runState.timeoutError.message
+        : (error instanceof Error ? error.message : String(error));
+      if (runState.finalized) {
+        return {
+          runId,
+          agentId,
+          status: 'failed',
+          changedPaths,
+          repairTurnsUsed,
+          reason,
+        };
+      }
+      const cancelledByCaller = signal.aborted && !runState.timedOut;
+      recordStageNotice(
+        runState.timedOut
+          ? `Dreaming timed out: ${reason}`
+          : cancelledByCaller
+            ? `Dreaming cancelled: ${reason}`
+            : `Dreaming crashed: ${reason}`,
+      );
       return finalizeRun({
         result: {
           runId,
@@ -1058,8 +1373,12 @@ export class CliDreamingRunner {
           repairTurnsUsed,
           reason,
         },
-        reviewStatus: changedPaths.length > 0 ? 'partial' : 'failed',
-        summary: `Dreaming failed: ${reason}`,
+        reviewStatus: changedPaths.length > 0 ? 'partial' : (cancelledByCaller ? 'cancelled' : 'failed'),
+        summary: cancelledByCaller
+          ? `Dreaming cancelled: ${reason}`
+          : (changedPaths.length > 0
+              ? `Dreaming partially completed before failure (${changedPaths.length} page(s) saved: ${changedPaths.join(', ')}): ${reason}`
+              : `Dreaming failed: ${reason}`),
         facts,
       });
     } finally {
