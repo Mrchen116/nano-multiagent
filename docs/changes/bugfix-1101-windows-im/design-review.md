@@ -41,3 +41,41 @@ Issues Found — 1 CRITICAL / 0 WARNING
 
 - R1-C1 accepted。设计的涉及范围、关键决策、审查安排和 M1 明确限定测试与扫描器修复。Windows CLI 解包和 Linux 容器各自留证。生产权限或载体缺陷另行报告，发现后不把本单冒充生产修复。
 - R1-R1 accepted。审查安排单列 relay-recovery 并发读锁，按原断言验证。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design1101（独立 Gate 2）
+- target: `5e888c2b035257701fe226aa4f956676221262ba`，对比 `4d8143d2d`
+- review_mode: delta
+- mode_reason: 删除可选的生产修复分支，复核受影响的权限验证、交付证据和 M1 范围。需求、共享接口、里程碑划分及退出条件未变。
+- started_at: 2026-12-23T02:05:27+09:00
+- completed_at: 2026-12-23T02:05:44+09:00
+- duration: 17s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1。提交差异仅含设计四处修订、R1 报告及作者答复。沿用原始 36 项失败并集、scanner 与资源生存期、统计故障、架构分工、五端和 no spec delta 的证据。
+- 复核 `design.md:10,27,49,67`。仅测试与清单的范围贯穿 M1，无产品交付载体或跨组件用户旅程变更。Windows 检查未被测试预处理的目录中实际生成物的 DACL，结论限于实测目录。仍须验证拒绝创建及明确报错，实测违反现行契约须保留失败并另报，不满足 M1 全通过条件。
+
+### 历史问题闭环
+
+- **R1-C1 — closed**。作者接受并收窄范围。已核对 Windows 编译后 CLI 解包、本机 IM 登录的验收安排，及 `.github/workflows/docker-im.yml:316–449` 的 Linux 独立导出、Compose 启动与历史验证。设计已明确两组证据不能推出 Windows 归档在 Linux 容器启动通过。无需为本次测试调整新增产品旅程审查。
+- **R1-R1 — closed**。作者接受建议，设计第 49 行已单列 relay-recovery 并发读锁和精确计数复核，对应首轮 `157762927076.txt:5990`。此处确认检查计划，实际通过情况待实施验收。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
+
+### Author Resolutions
+
+R2 无新增问题。依照复审边界仅处理验证与扫描器，保留真实失败。
