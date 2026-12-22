@@ -1,4 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { expectPrivateFile } from './helpers/private-file.js';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -32,7 +34,6 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     };
     const secretFile = join(dir, '.im_jwt_secret');
     expect(existsSync(secretFile)).toBe(true);
-    expect(statSync(secretFile).mode & 0o777).toBe(0o600);
     const persisted = readFileSync(secretFile, 'utf8').trim();
     expect(persisted.length).toBeGreaterThanOrEqual(32);
 
@@ -49,6 +50,7 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     expect(setupRes.statusCode).toBe(201);
     const cookieHeader = String(setupRes.headers['set-cookie']).split(';')[0]!;
     await app1.close();
+    expectPrivateFile(secretFile);
 
     // Restart with the same data directory and still no IM_JWT_SECRET env var.
     const app2 = (await createServer({ dbPath, publicUrl: 'http://localhost:8011' })) as FastifyInstance & {
@@ -99,10 +101,15 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     // Unwritable data directory must fail loudly.
     const readonlyDir = join(dir, 'readonly');
     mkdirSync(readonlyDir, { mode: 0o500 });
+    // Deny adding files on the temporary directory only. The Windows read-only flag does not do this.
+    if (process.platform === 'win32') {
+      const account = execFileSync('whoami.exe', {encoding:'utf8'}).trim();
+      execFileSync('icacls.exe', [readonlyDir, '/deny', account + ':(WD)']);
+    }
     try {
       expect(() => resolveSecret(join(readonlyDir, 'im.sqlite3'))).toThrow(/unable to persist IM JWT secret/);
     } finally {
-      chmodSync(readonlyDir, 0o700);
+      if (process.platform !== 'win32') chmodSync(readonlyDir, 0o700);
     }
   });
 });

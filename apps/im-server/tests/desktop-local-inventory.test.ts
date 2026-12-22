@@ -1,5 +1,4 @@
-import {mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join, resolve} from 'node:path';
 import {expect, it} from 'vitest';
 import {compareDesktopLocalSources} from '../../../scripts/contract-inventory/desktop-local.js';
@@ -7,13 +6,13 @@ import {discoverNative} from '../../../scripts/contract-inventory/native.js';
 import {discoverTypeScript} from '../../../scripts/contract-inventory/typescript.js';
 
 it('identifies a missing Node subcommand, Rust IPC sender, or boot writer independently of the other peers', () => {
-  const root = mkdtempSync(join(tmpdir(),'nano-local-contract-'));
+  // Let TypeScript resolve the actual workspace exports without a cross-drive node_modules junction.
+  const root = mkdtempSync(resolve('.nano-local-contract-'));
   const host = 'apps/desktop/src/host_server.rs', cli = 'apps/node/src/local-admin-cli.ts';
   const lan = 'apps/desktop/src/lan.rs';
   const native = [host, lan, ...['local_node','lib','tray','updater'].map(s=>'apps/desktop/src/'+s+'.rs')];
   const ts = [cli, 'apps/node/src/local-bridge.ts','apps/node/src/local-admin.ts','src/IM/frontend/src/desktop/desktop-context.ts'];
   try {
-    symlinkSync(resolve('node_modules'),join(root,'node_modules'),'junction');
     for (const file of [...native,...ts]) {
       mkdirSync(dirname(join(root,file)),{recursive:true});
       writeFileSync(join(root,file),readFileSync(file));
