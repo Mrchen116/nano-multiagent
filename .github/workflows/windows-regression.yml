@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   backend:
-    if: inputs.suite == 'nightly' && github.event_name != 'push'
+    if: inputs.suite == 'nightly'
     name: Windows backend (${{ matrix.shard }}/6)
     runs-on: windows-2025
     timeout-minutes: 45
