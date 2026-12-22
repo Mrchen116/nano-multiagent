@@ -1,15 +1,14 @@
+import { fixtureImport } from './helpers/fixture-import.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
 import { workDescendants } from './helpers/work-history.js';
 import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import type { TrajectoryRun } from '@nano/product-contracts';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
-const require = createRequire(import.meta.url);
 
 async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'nano-run-facts-'));
@@ -20,7 +19,7 @@ async function fixture() {
   const requestsPath = join(home, 'requests.jsonl');
   const failedObservation = join(home, 'failed-observation');
   await writeFile(join(home, 'fixture.mjs'), `import {appendFile,readFile} from 'node:fs/promises';
-  import {SessionQueryError} from ${JSON.stringify(require.resolve('@deepseek-ai/dsh-session-query'))};
+  import {SessionQueryError} from ${fixtureImport('@deepseek-ai/dsh-session-query')};
   export const name='run-facts-fixture';export const inject=['llm','tools','agents','subagents','sessionQuery'];export function apply(ctx){
     // Seed legacy DSH edges via its native tool so the historical navigation contract
     // remains exercised after Global switches new delegations to delegate_worker.
