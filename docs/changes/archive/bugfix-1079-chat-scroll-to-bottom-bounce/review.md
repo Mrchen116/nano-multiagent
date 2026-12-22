@@ -34,6 +34,13 @@
 3. **Round 3 — Approved**:
    - 新增 `notifyMessageScrollerNavigation(target)` 派发 `nano:chat-navigate-message` 冒泡事件覆盖 `message-pane.tsx` 与 `chat-workspace-page.tsx` 全部聊天内 `scrollIntoView` 跳转；合并重复分支并补齐钳位 no-op 与回复引用跳转单测。无剩余阻塞或回归问题。
 
+## 桌面原生验收表
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+|---|---|---|---|---|---|---|
+| 快捷键 | macOS WKWebView | 不涉及 | — | — | — | 误命中：`message-pane.tsx` 的 `onKeyDown` 仅用 `event.metaKey \|\| event.ctrlKey \|\| event.altKey` 显式忽略所有修饰快捷键，未新增或拦截任何系统/应用快捷键，仅识别无修饰键的 `PageUp`/`ArrowUp`/`Home` 滚动打断手势。 |
+| 快捷键 | Windows WebView2 | 不涉及 | — | — | — | 误命中：`message-pane.tsx` 的 `onKeyDown` 仅用 `event.metaKey \|\| event.ctrlKey \|\| event.altKey` 显式忽略所有修饰快捷键，未新增或拦截任何系统/应用快捷键，仅识别无修饰键的 `PageUp`/`ArrowUp`/`Home` 滚动打断手势。 |
+
 ## 流程收口
 
 - 受审提交：`db2ad0ba5daa01cdd1aead9e1be84de30a9a1727`
