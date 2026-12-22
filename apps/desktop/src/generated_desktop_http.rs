@@ -288,25 +288,47 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
     ("GET", "<fallback>"),
 ];
 
+enum TimeoutClass {
+    ClientDefault, Probe, Logout, Usage, Lan, FastApi, Sync, Bootstrap, ControlMutation,
+}
+
 pub(crate) struct Endpoint<const JSON: bool> {
     pub(crate) method: Method,
     pub(crate) path: &'static str,
+    timeout: TimeoutClass,
+}
+impl<const JSON: bool> Endpoint<JSON> {
+    fn build(&self, client: &reqwest::Client, origin: &str, path: &str) -> reqwest::RequestBuilder {
+        let request = client.request(self.method.clone(), format!("{}{}", origin, path));
+        let duration = match self.timeout {
+            TimeoutClass::ClientDefault => return request,
+            TimeoutClass::Probe => Duration::from_secs(2),
+            TimeoutClass::Logout => Duration::from_secs(3),
+            TimeoutClass::Usage => Duration::from_secs(4),
+            TimeoutClass::Lan => Duration::from_secs(5),
+            TimeoutClass::FastApi => Duration::from_secs(8),
+            TimeoutClass::Sync => Duration::from_secs(10),
+            TimeoutClass::Bootstrap => Duration::from_secs(15),
+            TimeoutClass::ControlMutation => inspection_timeout(CREATE_CONFIG_ACKS),
+        };
+        request.timeout(duration)
+    }
 }
 impl Endpoint<false> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path))
+        self.build(client, origin, self.path)
     }
 }
 impl Endpoint<true> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).json(body)
+        self.build(client, origin, self.path).json(body)
     }
     pub(super) fn encoded(&self, client: &reqwest::Client, origin: &str, body: bytes::Bytes) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).header("content-type", "application/json").body(body)
+        self.build(client, origin, self.path).header("content-type", "application/json").body(body)
     }
     pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
         let path = self.path.split('/').map(|s| if s.starts_with(':') { urlencoding_segment(id) } else { s.to_owned() }).collect::<Vec<_>>().join("/");
-        client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
+        self.build(client, origin, &path).json(body)
     }
 }
 pub(crate) struct KeyedUpdate<T>(Endpoint<true>, std::marker::PhantomData<T>);
@@ -372,145 +394,145 @@ impl UpdateState {
     }
 }
 
-pub(crate) const BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/bootstrap" };
-pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/internal/status" };
-pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link" };
-pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/internal/shutdown" };
-pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry" };
-pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry" };
-pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server" };
-pub(crate) const DISMISS_PENDING_SERVER: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/server/pending/dismiss" };
-pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context" };
-pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login" };
-pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register" };
-pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup" };
-pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/pair-redeem" };
-pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh" };
-pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout" };
+pub(crate) const BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/bootstrap", timeout: TimeoutClass::ClientDefault };
+pub(crate) const INTERNAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/internal/status", timeout: TimeoutClass::ClientDefault };
+pub(crate) const INTERNAL_DEEP_LINK: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/internal/deep-link", timeout: TimeoutClass::ClientDefault };
+pub(crate) const INTERNAL_SHUTDOWN: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/internal/shutdown", timeout: TimeoutClass::ClientDefault };
+pub(crate) const SEED_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/seed/retry", timeout: TimeoutClass::ClientDefault };
+pub(crate) const SOLO_RETRY: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/retry", timeout: TimeoutClass::ClientDefault };
+pub(crate) const SWITCH_SERVER: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/server", timeout: TimeoutClass::ClientDefault };
+pub(crate) const DISMISS_PENDING_SERVER: Endpoint<false> = Endpoint { method: Method::POST, path: "/desktop/v1/server/pending/dismiss", timeout: TimeoutClass::ClientDefault };
+pub(crate) const CONTEXT: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/context", timeout: TimeoutClass::ClientDefault };
+pub(crate) const AUTH_LOGIN: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/login", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_REGISTER: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/register", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_SETUP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/setup", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_PAIR_REDEEM: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/pair-redeem", timeout: TimeoutClass::Bootstrap };
+pub(crate) const AUTH_REFRESH: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/refresh", timeout: TimeoutClass::FastApi };
+pub(crate) const AUTH_LOGOUT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/logout", timeout: TimeoutClass::Logout };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference" };
+pub(crate) const USAGE_PREFERENCE: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/usage/preference", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference" };
+pub(crate) const SET_USAGE_PREFERENCE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/preference", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event" };
+pub(crate) const USAGE_EVENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/usage/event", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const NETWORK_PROXY: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/network-proxy" };
+pub(crate) const NETWORK_PROXY: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/network-proxy", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const UPDATE_NETWORK_PROXY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/network-proxy" };
+pub(crate) const UPDATE_NETWORK_PROXY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/network-proxy", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network" };
+pub(crate) const SOLO_NETWORK: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/solo/network", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network" };
+pub(crate) const UPDATE_SOLO_NETWORK: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/solo/network", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const WORKSPACES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspaces" };
+pub(crate) const WORKSPACES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspaces", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const MANAGE_WORKSPACES: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspaces/manage" };
+pub(crate) const MANAGE_WORKSPACES: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspaces/manage", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SOLO_DOCKER_EXPORT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export" };
+pub(crate) const SOLO_DOCKER_EXPORT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SOLO_DOCKER_EXPORT_REVEAL: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export/reveal" };
+pub(crate) const SOLO_DOCKER_EXPORT_REVEAL: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/solo/docker-export/reveal", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/local-node/solo-assets" };
+pub(crate) const LOCAL_SOLO_ASSETS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/local-node/solo-assets", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models" };
+pub(crate) const LOCAL_IMPORT_SOLO_MODELS: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/import-solo-models", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent" };
+pub(crate) const LOCAL_CLONE_SOLO_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/local-node/clone-solo-agent", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const WORKSPACE_FILE_META: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-meta" };
+pub(crate) const WORKSPACE_FILE_META: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-meta", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-read" };
+pub(crate) const WORKSPACE_FILE_READ: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/workspace/file-read", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview" };
+pub(crate) const WORKSPACE_HTML_PREVIEW: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/workspace/html-preview", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const WORK_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/work/prepare" };
+pub(crate) const WORK_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/work/prepare", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/state" };
+pub(crate) const SIDEBAR_BOOTSTRAP: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/state", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/sidebar/preferences" };
+pub(crate) const SIDEBAR_UPDATE_PREFS: Endpoint<true> = Endpoint { method: Method::PUT, path: "/desktop/v1/sidebar/preferences", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_EVENTS_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/events/prepare" };
+pub(crate) const SIDEBAR_EVENTS_PREPARE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/events/prepare", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_BROWSER_OPEN: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/open" };
+pub(crate) const SIDEBAR_BROWSER_OPEN: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/open", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_BROWSER_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/action" };
+pub(crate) const SIDEBAR_BROWSER_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/action", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_BROWSER_SNAPSHOT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/snapshot" };
+pub(crate) const SIDEBAR_BROWSER_SNAPSHOT: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/snapshot", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_BROWSER_SNAPSHOT_BYTES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/browser/snapshot" };
+pub(crate) const SIDEBAR_BROWSER_SNAPSHOT_BYTES: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/browser/snapshot", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_BROWSER_DOWNLOAD_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/download/action" };
+pub(crate) const SIDEBAR_BROWSER_DOWNLOAD_ACTION: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/browser/download/action", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_RECENT_DELETE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/recent/delete" };
+pub(crate) const SIDEBAR_RECENT_DELETE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/recent/delete", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_CONVERSATION_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/conversation/close" };
+pub(crate) const SIDEBAR_CONVERSATION_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/conversation/close", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_TERMINAL_CREATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/create" };
+pub(crate) const SIDEBAR_TERMINAL_CREATE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/create", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_TERMINAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/terminal/status" };
+pub(crate) const SIDEBAR_TERMINAL_STATUS: Endpoint<false> = Endpoint { method: Method::GET, path: "/desktop/v1/sidebar/terminal/status", timeout: TimeoutClass::ClientDefault };
 #[cfg(test)]
 #[allow(dead_code)]
-pub(crate) const SIDEBAR_TERMINAL_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/close" };
-pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest" };
-pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health" };
-pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap" };
-pub(crate) const LAN_IDENTITY: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/lan/identity" };
-pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy" };
-pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me" };
-pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members" };
-pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize" };
-pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize" };
-pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment" };
-pub(crate) const SYNC: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/sync" };
-pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/conversations" };
-pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket" };
-pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user" };
-pub(crate) const NODES: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/nodes" };
-pub(crate) const CREATE_NODE_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/agents" };
-pub(crate) const CONFIGURE_AGENT: Endpoint<true> = Endpoint { method: Method::PATCH, path: "/im/v1/agents/:agent_id/config" };
+pub(crate) const SIDEBAR_TERMINAL_CLOSE: Endpoint<true> = Endpoint { method: Method::POST, path: "/desktop/v1/sidebar/terminal/close", timeout: TimeoutClass::ClientDefault };
+pub(crate) const USAGE_INGEST: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/usage/ingest", timeout: TimeoutClass::Usage };
+pub(crate) const HEALTH: Endpoint<false> = Endpoint { method: Method::GET, path: "/health", timeout: TimeoutClass::Probe };
+pub(crate) const SOLO_BOOTSTRAP: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/solo-bootstrap", timeout: TimeoutClass::Sync };
+pub(crate) const LAN_IDENTITY: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/lan/identity", timeout: TimeoutClass::Lan };
+pub(crate) const SOLO_ACCESS_POLICY: Endpoint<true> = Endpoint { method: Method::PUT, path: "/im/v1/auth/solo-access-policy", timeout: TimeoutClass::FastApi };
+pub(crate) const IM_ME: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/auth/me", timeout: TimeoutClass::FastApi };
+pub(crate) const TEAM_MEMBERS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/company/members", timeout: TimeoutClass::FastApi };
+pub(crate) const WORKSPACE_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/workspace/authorize", timeout: TimeoutClass::FastApi };
+pub(crate) const TRAJECTORY_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize", timeout: TimeoutClass::FastApi };
+pub(crate) const ATTACHMENT_AUTHORIZE: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/agents/:agent_id/trajectory/authorize-attachment", timeout: TimeoutClass::FastApi };
+pub(crate) const SYNC: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/sync", timeout: TimeoutClass::Sync };
+pub(crate) const CONVERSATIONS: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/conversations", timeout: TimeoutClass::Sync };
+pub(crate) const WS_TICKET: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/auth/ws-ticket", timeout: TimeoutClass::FastApi };
+pub(crate) const USER_SOCKET: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/ws/user", timeout: TimeoutClass::ClientDefault };
+pub(crate) const NODES: Endpoint<false> = Endpoint { method: Method::GET, path: "/im/v1/nodes", timeout: TimeoutClass::Sync };
+pub(crate) const CREATE_NODE_AGENT: Endpoint<true> = Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/agents", timeout: TimeoutClass::ControlMutation };
+pub(crate) const CONFIGURE_AGENT: Endpoint<true> = Endpoint { method: Method::PATCH, path: "/im/v1/agents/:agent_id/config", timeout: TimeoutClass::Bootstrap };
 #[derive(serde::Serialize)]
 pub(crate) struct BeginNodeUpdate {
     pub(crate) version: String,
     pub(crate) sha256: String,
     pub(crate) request_id: String,
 }
-pub(crate) const NODE_UPDATE: KeyedUpdate<BeginNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update" }, std::marker::PhantomData);
+pub(crate) const NODE_UPDATE: KeyedUpdate<BeginNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update", timeout: TimeoutClass::Bootstrap }, std::marker::PhantomData);
 #[derive(serde::Serialize)]
 pub(crate) struct CancelNodeUpdate {
     pub(crate) operation_id: String,
 }
-pub(crate) const CANCEL_NODE_UPDATE: KeyedUpdate<CancelNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel" }, std::marker::PhantomData);
-pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json" };
-pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json" };
+pub(crate) const CANCEL_NODE_UPDATE: KeyedUpdate<CancelNodeUpdate> = KeyedUpdate(Endpoint { method: Method::POST, path: "/im/v1/nodes/:node_id/update/cancel", timeout: TimeoutClass::Bootstrap }, std::marker::PhantomData);
+pub(crate) const WINDOWS_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-win32-x64.json", timeout: TimeoutClass::Bootstrap };
+pub(crate) const MAC_MANIFEST: Endpoint<false> = Endpoint { method: Method::GET, path: "/install/manifest.desktop-darwin-arm64.json", timeout: TimeoutClass::Bootstrap };
 
 pub(super) fn valid_http_error(v: &Value) -> bool {
     v.as_object().is_some_and(|obj|

@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import {desktopEventConstants, renderWKOperations} from './render-window-bridge.js';
 import { renderDesktopLocal, validator } from './render-desktop-local.js';
-import { desktopHttp, desktopQueries, desktopUpstreamHttp, type DesktopHttpOperation } from '../packages/product-contracts/src/desktop-http.js';
+import { desktopHttp, desktopQueries, desktopUpstreamHttp, type DesktopHttpOperation, type DesktopHttpTimeout } from '../packages/product-contracts/src/desktop-http.js';
 import { controlHttp } from '../packages/product-contracts/src/im-control-http.js';
 import { trajectoryHttp } from '../packages/product-contracts/src/im-trajectory-http.js';
 import { nodeUpdateHttp } from '../packages/product-contracts/src/im-node-update-http.js';
@@ -65,8 +65,18 @@ const mounts = operations.map(op => {
 }).join('\n');
 
 const rustName = (name: string) => name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
-const constant = (name: string, {method, path, body}: {method: string; path: string; body: string}, testOnly = false) =>
-  `${testOnly ? '#[cfg(test)]\n#[allow(dead_code)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${body === 'json' || body === 'optional-json'}> = Endpoint { method: Method::${method}, path: "${path}" };`;
+const timeoutVariants = {
+  probe: 'Probe', logout: 'Logout', usage: 'Usage', lan: 'Lan', fast_api: 'FastApi',
+  sync: 'Sync', bootstrap: 'Bootstrap', control_mutation: 'ControlMutation', socket: 'ClientDefault',
+} satisfies Record<DesktopHttpTimeout | 'socket', string>;
+type Binding = {method: string; path: string; body: string; timeout?: keyof typeof timeoutVariants};
+function endpoint({method, path, timeout}: Binding) {
+  if (!timeout && !path.startsWith('/desktop/')) throw Error('Missing upstream timeout: ' + path);
+  const variant = timeout ? timeoutVariants[timeout] : 'ClientDefault';
+  return `Endpoint { method: Method::${method}, path: "${path}", timeout: TimeoutClass::${variant} }`;
+}
+const constant = (name: string, route: Binding, testOnly = false) =>
+  `${testOnly ? '#[cfg(test)]\n#[allow(dead_code)]\n' : ''}pub(crate) const ${rustName(name)}: Endpoint<${route.body === 'json' || route.body === 'optional-json'}> = ${endpoint(route)};`;
 const clients = [
   ...(['bootstrap','internalStatus','internalDeepLink','internalShutdown','seedRetry','soloRetry','switchServer','dismissPendingServer','context',
     'authLogin','authRegister','authSetup','authPairRedeem','authRefresh','authLogout'] as const).map(op => constant(op, desktopHttp[op])),
@@ -84,8 +94,7 @@ for (const [name, route] of Object.entries(desktopUpstreamHttp)) {
       return '    pub(crate) ' + key + ': String,';
     });
     clients.push('#[derive(serde::Serialize)]\npub(crate) struct ' + type + ' {\n' + fields.join('\n') + '\n}');
-    clients.push('pub(crate) const ' + rustName(name) + ': KeyedUpdate<' + type + '> = KeyedUpdate(Endpoint { method: Method::'
-      + route.method + ', path: "' + route.path + '" }, std::marker::PhantomData);');
+    clients.push(`pub(crate) const ${rustName(name)}: KeyedUpdate<${type}> = KeyedUpdate(${endpoint(route)}, std::marker::PhantomData);`);
   } else clients.push(constant(name, route));
 }
 const progress = nodeUpdateHttp.begin.response.pick({id:true,state:true,cancel_requested:true});
@@ -188,25 +197,47 @@ pub(super) const OPERATIONS: &[(&str, &str)] = &[
 ${operations.map(op => `    ("${desktopHttp[op].method}", "${desktopHttp[op].path}"),`).join('\n')}
 ];
 
+enum TimeoutClass {
+    ClientDefault, Probe, Logout, Usage, Lan, FastApi, Sync, Bootstrap, ControlMutation,
+}
+
 pub(crate) struct Endpoint<const JSON: bool> {
     pub(crate) method: Method,
     pub(crate) path: &'static str,
+    timeout: TimeoutClass,
+}
+impl<const JSON: bool> Endpoint<JSON> {
+    fn build(&self, client: &reqwest::Client, origin: &str, path: &str) -> reqwest::RequestBuilder {
+        let request = client.request(self.method.clone(), format!("{}{}", origin, path));
+        let duration = match self.timeout {
+            TimeoutClass::ClientDefault => return request,
+            TimeoutClass::Probe => Duration::from_secs(2),
+            TimeoutClass::Logout => Duration::from_secs(3),
+            TimeoutClass::Usage => Duration::from_secs(4),
+            TimeoutClass::Lan => Duration::from_secs(5),
+            TimeoutClass::FastApi => Duration::from_secs(8),
+            TimeoutClass::Sync => Duration::from_secs(10),
+            TimeoutClass::Bootstrap => Duration::from_secs(15),
+            TimeoutClass::ControlMutation => inspection_timeout(CREATE_CONFIG_ACKS),
+        };
+        request.timeout(duration)
+    }
 }
 impl Endpoint<false> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path))
+        self.build(client, origin, self.path)
     }
 }
 impl Endpoint<true> {
     pub(crate) fn request(&self, client: &reqwest::Client, origin: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).json(body)
+        self.build(client, origin, self.path).json(body)
     }
     pub(super) fn encoded(&self, client: &reqwest::Client, origin: &str, body: bytes::Bytes) -> reqwest::RequestBuilder {
-        client.request(self.method.clone(), format!("{}{}", origin, self.path)).header("content-type", "application/json").body(body)
+        self.build(client, origin, self.path).header("content-type", "application/json").body(body)
     }
     pub(crate) fn with_id(&self, client: &reqwest::Client, origin: &str, id: &str, body: &impl serde::Serialize) -> reqwest::RequestBuilder {
         let path = self.path.split('/').map(|s| if s.starts_with(':') { urlencoding_segment(id) } else { s.to_owned() }).collect::<Vec<_>>().join("/");
-        client.request(self.method.clone(), format!("{}{}", origin, path)).json(body)
+        self.build(client, origin, &path).json(body)
     }
 }
 pub(crate) struct KeyedUpdate<T>(Endpoint<true>, std::marker::PhantomData<T>);

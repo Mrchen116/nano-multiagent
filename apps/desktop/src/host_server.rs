@@ -62,17 +62,20 @@ pub(crate) mod lan;
 
 const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";
 
-/// Per-request timeouts for short IM auth, control, and polling calls so a
-/// stalled server cannot inherit the 150s proxy/transfer client default.
-pub(crate) const IM_AUTH_VERIFY_TIMEOUT: Duration = Duration::from_secs(8);
-pub(crate) const IM_AUTH_ESTABLISH_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const IM_AUTH_LOGOUT_TIMEOUT: Duration = Duration::from_secs(3);
-// Post-create clone patch may wait on a node RPC; cap well below 150s and
-// fall back to `heartbeat_synced: false` on timeout.
-pub(crate) const IM_AGENT_CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const IM_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
-pub(crate) const IM_NODE_UPDATE_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
-pub(crate) const IM_NODE_STATUS_POLL_TIMEOUT: Duration = Duration::from_secs(10);
+const API_TIMEOUT: Duration = Duration::from_secs(15);
+const PROXY_TIMEOUT: Duration = Duration::from_secs(150);
+
+struct ImClients {
+    api: reqwest::Client,
+    proxy: reqwest::Client,
+}
+
+impl ImClients {
+    fn via_broker(manager: &network_proxy::ProxyManager) -> Result<Self, String> {
+        let build = |timeout| manager.build_reqwest_client(reqwest::redirect::Policy::none(), timeout, None);
+        Ok(Self { api: build(API_TIMEOUT)?, proxy: build(PROXY_TIMEOUT)? })
+    }
+}
 
 #[derive(Clone)]
 struct VerifiedAuthIdentity {
@@ -376,7 +379,7 @@ pub struct HostSharedState {
     pub pending_server_switch: Mutex<Option<PendingServerSwitch>>,
     pub deep_link_error: Mutex<Option<String>>,
     pub network_proxy: Arc<crate::network_proxy::ProxyManager>,
-    pub http_client: RwLock<reqwest::Client>,
+    im_clients: RwLock<ImClients>,
     lan: lan::LanState,
     downloads: Mutex<system_actions::Downloads>,
     auth_cache: Mutex<HashMap<String, VerifiedAuthIdentity>>,
@@ -405,7 +408,7 @@ pub struct HostSharedState {
 
 impl HostSharedState {
     pub fn http_client(&self) -> reqwest::Client {
-        self.http_client.read().unwrap().clone()
+        self.im_clients.read().unwrap().api.clone()
     }
 
     fn compute_ui_bundle_cache_key(&self, storage_key: &str) -> UiBundleCacheKey {
@@ -488,12 +491,8 @@ impl HostSharedState {
     }
 
     pub fn rebuild_http_client(&self) {
-        if let Ok(next) = self.network_proxy.build_reqwest_client(
-            reqwest::redirect::Policy::none(),
-            Duration::from_secs(150),
-            None,
-        ) {
-            *self.http_client.write().unwrap() = next;
+        if let Ok(next) = ImClients::via_broker(&self.network_proxy) {
+            *self.im_clients.write().unwrap() = next;
         }
     }
 
@@ -1100,11 +1099,7 @@ pub async fn start_host_server_full(
     .await?;
     network_proxy.attach_ui_bridge(ui_bridge.clone());
 
-    let http_client = network_proxy.build_reqwest_client(
-        reqwest::redirect::Policy::none(),
-        Duration::from_secs(150),
-        None,
-    )?;
+    let im_clients = ImClients::via_broker(&network_proxy)?;
 
     let notification_center = Arc::new(NotificationCenterState::default());
     let needs_seed_unpack = dev_repo_root.is_none()
@@ -1159,7 +1154,7 @@ pub async fn start_host_server_full(
         pending_server_switch: Mutex::new(None),
         deep_link_error: Mutex::new(None),
         network_proxy,
-        http_client: RwLock::new(http_client),
+        im_clients: RwLock::new(im_clients),
         lan: lan::LanState::load(&paths),
         downloads: Mutex::default(),
         auth_cache: Mutex::new(HashMap::new()),
@@ -1364,9 +1359,8 @@ async fn authenticate_at(
     }
 
     lan::check(state, key, im_origin).await.map_err(|e| json_error(StatusCode::SERVICE_UNAVAILABLE,e))?;
-    let res = desktop_http::IM_ME.request(&state.im_client(key), im_origin)
+    let res = desktop_http::IM_ME.request(&state.im_api_client(key), im_origin)
         .bearer_auth(&token)
-        .timeout(IM_AUTH_VERIFY_TIMEOUT)
         .send()
         .await
         .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Upstream IM unavailable"))?;
@@ -3611,7 +3605,7 @@ async fn handle_local_clone_solo_agent(
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     let create_resp = match desktop_http::CREATE_NODE_AGENT
-        .with_id(&state.im_client(&storage_key), &im_origin, &team_node_id, &create_payload)
+        .with_id(&state.im_api_client(&storage_key), &im_origin, &team_node_id, &create_payload)
         .bearer_auth(&access_token)
         .send()
         .await
@@ -3688,7 +3682,7 @@ async fn handle_local_clone_solo_agent(
             return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
         }
         patch_cloned_agent_config(
-            &state.im_client(&storage_key),
+            &state.im_api_client(&storage_key),
             &im_origin,
             &target_agent_id,
             &Value::Object(patch_obj),
@@ -3757,7 +3751,6 @@ async fn patch_cloned_agent_config(
     match desktop_http::CONFIGURE_AGENT
         .with_id(client, im_origin, agent_id, patch)
         .bearer_auth(access_token)
-        .timeout(IM_AGENT_CONFIG_TIMEOUT)
         .send()
         .await
     {
@@ -4661,9 +4654,8 @@ async fn handle_local_trajectory_prepare(
     }
 
     // Step 1: Verify IM Agent-level trajectory authorization first (rejects deleted executions 410 and unauthorized 403)
-    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.im_client(&storage_key), &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
+    let upstream = match desktop_http::TRAJECTORY_AUTHORIZE.with_id(&state.im_api_client(&storage_key), &im_origin, &body.agent_id, &json!({ "session_id": body.session_id }))
         .bearer_auth(&access_token)
-        .timeout(IM_AUTH_VERIFY_TIMEOUT)
         .send()
         .await
     {
@@ -5239,9 +5231,8 @@ async fn authorize_chat_attachment(
 ) -> bool {
     if lan::check(state,&ticket.storage_key,&ticket.im_origin).await.is_err()
         || state.host_config.read().unwrap().context_epoch != ticket.epoch {return false;}
-    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.im_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
+    let Ok(res) = desktop_http::ATTACHMENT_AUTHORIZE.with_id(&state.im_api_client(&ticket.storage_key), &ticket.im_origin, &ticket.agent_id, &json!({ "sources": sources }))
         .bearer_auth(&ticket.access_token)
-        .timeout(IM_AUTH_VERIFY_TIMEOUT)
         .send()
         .await
     else {
@@ -5524,8 +5515,7 @@ async fn forward_im_auth_establish(
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
     // Deliberately omit X-IM-Session: browser so IM returns JSON { access_token, refresh_token, user }.
-    let res = match endpoint.encoded(&state.im_client(&storage_key), &im_origin, body_bytes)
-        .timeout(IM_AUTH_ESTABLISH_TIMEOUT)
+    let res = match endpoint.encoded(&state.im_api_client(&storage_key), &im_origin, body_bytes)
         .send()
         .await
     {
@@ -5684,8 +5674,7 @@ async fn exchange_refresh_token(
     token: &str,
 ) -> RefreshResult {
     lan::check(state, storage_key, runtime_origin).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
-    let res = match desktop_http::AUTH_REFRESH.request(&state.im_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
-        .timeout(Duration::from_secs(8))
+    let res = match desktop_http::AUTH_REFRESH.request(&state.im_api_client(storage_key), runtime_origin, &json!({ "refresh_token": token }))
         .send()
         .await
     {
@@ -5777,8 +5766,7 @@ async fn handle_im_auth_logout(
         {
             return Json(json!({"ok": true})).into_response();
         }
-        let _ = desktop_http::AUTH_LOGOUT.request(&state.im_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
-            .timeout(IM_AUTH_LOGOUT_TIMEOUT)
+        let _ = desktop_http::AUTH_LOGOUT.request(&state.im_api_client(&storage_key), &runtime_origin, &json!({ "refresh_token": entry.refresh_token }))
             .send()
             .await;
     }
@@ -5788,7 +5776,15 @@ async fn handle_im_auth_logout(
 // Kept in sync with inspectionTimeouts(true).rpcMs by im-proxy-budget.test.ts.
 const WINDOWS_INSPECTION_RPC_SECS: u64 = 210;
 const WINDOWS_CONFIG_ACK_SECS: u64 = 60;
+// Apply, query the durable receipt and replay once.
+const CREATE_CONFIG_ACKS: u64 = 3;
 const IM_RESPONSE_MARGIN_SECS: u64 = 20;
+
+fn inspection_timeout(config_acks: u64) -> Duration {
+    Duration::from_secs(
+        WINDOWS_INSPECTION_RPC_SECS + config_acks * WINDOWS_CONFIG_ACK_SECS + IM_RESPONSE_MARGIN_SECS,
+    )
+}
 
 fn im_proxy_request(
     client: &reqwest::Client,
@@ -5811,8 +5807,7 @@ fn im_proxy_request(
     // The target node can be Windows regardless of which OS is running this Desktop.
     let config_acks = match (method.as_str(), parts.as_slice()) {
         // A refreshed catalog shares the caller's original inspection deadline.
-        // Creation may then apply, query its durable receipt, and replay once.
-        ("POST", ["personal-agent"] | ["nodes", _, "agents"]) => 3,
+        ("POST", ["personal-agent"] | ["nodes", _, "agents"]) => CREATE_CONFIG_ACKS,
         ("GET", ["agents", _, "settings"]) => {
             let Ok(query) = Query::<desktop_http::SettingsQuery>::try_from_uri(uri) else {
                 // Invalid queries are rejected by IM without an inspection RPC.
@@ -5827,11 +5822,7 @@ fn im_proxy_request(
         | ("POST", ["nodes" | "agents", _, "prompt-preview"]) => 0,
         _ => return request,
     };
-    request.timeout(Duration::from_secs(
-        WINDOWS_INSPECTION_RPC_SECS
-            + config_acks * WINDOWS_CONFIG_ACK_SECS
-            + IM_RESPONSE_MARGIN_SECS,
-    ))
+    request.timeout(inspection_timeout(config_acks))
 }
 
 fn percent_decode_ascii(raw: &str) -> String {
@@ -6056,7 +6047,7 @@ async fn handle_im_http_proxy(
     if let Err(e) = lan::check(&state, &storage_key, &im_origin).await {
         return json_error(StatusCode::SERVICE_UNAVAILABLE,e);
     }
-    let mut builder = im_proxy_request(&state.im_client(&storage_key), &im_origin, &method, &uri);
+    let mut builder = im_proxy_request(&state.im_proxy_client(&storage_key), &im_origin, &method, &uri);
 
     let forward_headers: &[&str] = if html_preview_cookie_exempt {
         &["accept", "accept-language", "if-none-match"]
@@ -8994,6 +8985,30 @@ mod tests {
             .unwrap();
         assert_eq!(created.text().await.unwrap(), "ready");
         server.abort();
+    }
+
+    #[test]
+    fn generated_requests_set_their_own_deadlines() {
+        use desktop_http::*;
+        let client = reqwest::Client::new();
+        let origin = "http://127.0.0.1";
+        let check = |request: reqwest::RequestBuilder, seconds| {
+            let req = request.build().unwrap();
+            assert_eq!(req.timeout().copied(), Some(Duration::from_secs(seconds)), "{}", req.url());
+        };
+        check(CREATE_NODE_AGENT.with_id(&client, origin, "pc", &json!({})), 410);
+        check(CONFIGURE_AGENT.with_id(&client, origin, "agent", &json!({})), 15);
+        check(AUTH_LOGIN.encoded(&client, origin, bytes::Bytes::new()), 15);
+        check(AUTH_REFRESH.request(&client, origin, &json!({})), 8);
+        check(AUTH_LOGOUT.request(&client, origin, &json!({})), 3);
+        check(USAGE_INGEST.request(&client, origin, &json!({})), 4);
+        check(HEALTH.request(&client, origin), 2);
+        check(LAN_IDENTITY.request(&client, origin), 5);
+        check(IM_ME.request(&client, origin), 8);
+        check(NODES.request(&client, origin), 10);
+        check(CANCEL_NODE_UPDATE.with_id(&client, origin, "pc", &CancelNodeUpdate {
+            operation_id: "op".into(),
+        }), 15);
     }
 
     #[test]
@@ -14440,6 +14455,41 @@ function makeEnv(fetchImpl) {
     }
 
     #[tokio::test]
+    async fn api_and_proxy_client_defaults_survive_rebuild_and_lan_selection() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/", get(|| async {
+            tokio::time::sleep(Duration::from_secs(16)).await;
+            "complete"
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()), ..Default::default()
+        }).unwrap();
+        let host = start_host_server(paths, Some(&origin), None, Arc::new(NoopUiBridge::default()))
+            .await.unwrap();
+        let check = |key: &str| {
+            let api = host.state.im_api_client(key).get(&origin);
+            let proxy = host.state.im_proxy_client(key).get(&origin);
+            async move {
+                let start = Instant::now();
+                let (short, long) = tokio::join!(async {
+                    let err = api.send().await.unwrap_err();
+                    assert!(err.is_timeout());
+                    start.elapsed()
+                }, proxy.send());
+                assert!(short >= Duration::from_secs(14) && short < Duration::from_secs(19));
+                assert_eq!(long.unwrap().text().await.unwrap(), "complete");
+            }
+        };
+        let initial = check(&origin);
+        host.state.rebuild_http_client();
+        tokio::join!(initial, check(&origin), check("lan://d32caaf7-4858-41b0-8566-f5875a8d9213"));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn short_im_requests_time_out_without_inheriting_proxy_default() {
         use axum::routing::patch;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14550,7 +14600,7 @@ function makeEnv(fetchImpl) {
             );
         };
 
-        let im_client = host.state.im_client(&storage_key);
+        let im_client = host.state.im_api_client(&storage_key);
         let (me, cfg, traj, att, login, logout) = tokio::join!(
             async {
                 let start = Instant::now();
@@ -14620,19 +14670,19 @@ function makeEnv(fetchImpl) {
         );
 
         assert_eq!(me.1, StatusCode::SERVICE_UNAVAILABLE);
-        assert_bounded("IM_ME", me.0, IM_AUTH_VERIFY_TIMEOUT);
+        assert_bounded("IM_ME", me.0, Duration::from_secs(8));
         assert!(!cfg.1);
-        assert_bounded("CONFIGURE_AGENT", cfg.0, IM_AGENT_CONFIG_TIMEOUT);
+        assert_bounded("CONFIGURE_AGENT", cfg.0, Duration::from_secs(15));
         assert_eq!(traj.1, StatusCode::OK);
         assert_eq!(traj.2, json!({ "mode": "remote" }));
-        assert_bounded("TRAJECTORY_AUTHORIZE", traj.0, IM_AUTH_VERIFY_TIMEOUT);
+        assert_bounded("TRAJECTORY_AUTHORIZE", traj.0, Duration::from_secs(8));
         assert!(!att.1);
-        assert_bounded("ATTACHMENT_AUTHORIZE", att.0, IM_AUTH_VERIFY_TIMEOUT);
+        assert_bounded("ATTACHMENT_AUTHORIZE", att.0, Duration::from_secs(8));
         assert_eq!(login.1, StatusCode::SERVICE_UNAVAILABLE);
-        assert_bounded("AUTH_LOGIN", login.0, IM_AUTH_ESTABLISH_TIMEOUT);
+        assert_bounded("AUTH_LOGIN", login.0, Duration::from_secs(15));
         assert_eq!(logout.1, StatusCode::OK);
         assert_eq!(logout.2, json!({ "ok": true }));
-        assert_bounded("AUTH_LOGOUT", logout.0, IM_AUTH_LOGOUT_TIMEOUT);
+        assert_bounded("AUTH_LOGOUT", logout.0, Duration::from_secs(3));
 
         assert_eq!(me_hits.load(Ordering::SeqCst), 1);
         assert_eq!(cfg_hits.load(Ordering::SeqCst), 1);
@@ -14641,9 +14691,10 @@ function makeEnv(fetchImpl) {
         assert_eq!(login_hits.load(Ordering::SeqCst), 1);
         assert_eq!(logout_hits.load(Ordering::SeqCst), 1);
 
+        let proxy_client = host.state.im_proxy_client(&storage_key);
         // Preserve long timeouts for proxy and agent creation routes.
         let ordinary_proxy = im_proxy_request(
-            &im_client,
+            &proxy_client,
             &origin,
             &Method::GET,
             &"/im/v1/messages".parse().unwrap(),
@@ -14652,7 +14703,7 @@ function makeEnv(fetchImpl) {
         .unwrap();
         assert_eq!(ordinary_proxy.timeout(), None);
         let create_agent_proxy = im_proxy_request(
-            &im_client,
+            &proxy_client,
             &origin,
             &Method::POST,
             &"/im/v1/nodes/n1/agents".parse().unwrap(),

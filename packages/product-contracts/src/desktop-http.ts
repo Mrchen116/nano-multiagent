@@ -359,6 +359,14 @@ export type DesktopSidebarBrowserActionKind =
   | 'find_stop'
   | 'open_external_scheme';
 
+export type DesktopHttpTimeout = 'probe' | 'logout' | 'usage' | 'lan' | 'fast_api' | 'sync' | 'bootstrap' | 'control_mutation';
+
+function authRoute<const P extends string, const B extends 'json' | 'optional-json'>(
+  method: 'POST', path: P, body: B, timeout: DesktopHttpTimeout,
+) {
+  return {method, path, body, timeout} as const;
+}
+
 /** Loopback host operations, including the authentication overrides, transparent proxies and static fallback. */
 export const desktopHttp = {
   bootstrap: route('GET', '/desktop/bootstrap', 'none'),
@@ -456,12 +464,12 @@ export const desktopHttp = {
   sidebarTerminalSocket: route('GET', '/desktop/ws/terminal', 'none'),
   sidebarTerminalStatus: jsonRoute('GET', '/desktop/v1/sidebar/terminal/status', 'none', sidebarTerminalStatusReply),
   sidebarTerminalClose: jsonRoute('POST', '/desktop/v1/sidebar/terminal/close', 'json', ok),
-  authLogin: route(identityHttp.login.route.method, identityHttp.login.route.url, 'json'),
-  authRegister: route(identityHttp.register.route.method, identityHttp.register.route.url, 'json'),
-  authSetup: route(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json'),
-  authPairRedeem: route(identityHttp.pairRedeem.route.method, identityHttp.pairRedeem.route.url, 'json'),
-  authRefresh: route(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json'),
-  authLogout: route(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json'),
+  authLogin: authRoute(identityHttp.login.route.method, identityHttp.login.route.url, 'json', 'bootstrap'),
+  authRegister: authRoute(identityHttp.register.route.method, identityHttp.register.route.url, 'json', 'bootstrap'),
+  authSetup: authRoute(identityHttp.setup.route.method, identityHttp.setup.route.url, 'json', 'bootstrap'),
+  authPairRedeem: authRoute(identityHttp.pairRedeem.route.method, identityHttp.pairRedeem.route.url, 'json', 'bootstrap'),
+  authRefresh: authRoute(identityHttp.refresh.route.method, identityHttp.refresh.route.url, 'optional-json', 'fast_api'),
+  authLogout: authRoute(identityHttp.logout.route.method, identityHttp.logout.route.url, 'optional-json', 'logout'),
   imWebSocketProxy: route('GET', '/im/ws/*path', 'none'),
   imHttpProxy: route('ANY', '/im/*path', 'proxy'),
   staticFallback: route('GET', '<fallback>', 'none'),
@@ -492,33 +500,36 @@ export function desktopQueryPath<K extends QueryOperation>(operation: K, fields:
   return query.size ? path + '?' + query : path;
 }
 
-function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number]>(path: P, method: M) {
-  return {path, method, body: imHttpRequestBody(method, path)};
+function upstream<P extends ImHttpRouteTemplate, M extends (typeof imHttpRoutes)[NoInfer<P>]['methods'][number]>(
+  path: P, method: M, timeout: NoInfer<P> extends '/im/ws/user' ? 'socket' : DesktopHttpTimeout,
+) {
+  return {path, method, body: imHttpRequestBody(method, path), timeout};
 }
 
 /** Fixed upstream operations issued by the Desktop host independently of WebView forwarding. */
 export const desktopUpstreamHttp = {
-  usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method),
-  health: upstream('/health', 'GET'),
-  soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method),
-  lanIdentity: upstream(identityHttp.lanIdentity.route.url, identityHttp.lanIdentity.route.method),
-  soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method),
-  imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method),
-  teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method),
-  workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method),
-  trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method),
-  attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method),
-  sync: upstream('/im/v1/sync', 'GET'),
-  conversations: upstream('/im/v1/conversations', 'GET'),
-  wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST'),
-  userSocket: upstream('/im/ws/user', 'GET'),
-  nodes: upstream('/im/v1/nodes', 'GET'),
-  createNodeAgent: upstream(controlHttp.create.route.url, controlHttp.create.route.method),
-  configureAgent: upstream(controlHttp.configure.route.url, controlHttp.configure.route.method),
-  nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method),
-  cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method),
-  windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET'),
-  macManifest: upstream('/install/manifest.desktop-darwin-arm64.json', 'GET'),
+  usageIngest: upstream(usageHttp.ingest.route.url, usageHttp.ingest.route.method, 'usage'),
+  health: upstream('/health', 'GET', 'probe'),
+  soloBootstrap: upstream(identityHttp.soloBootstrap.route.url, identityHttp.soloBootstrap.route.method, 'sync'),
+  lanIdentity: upstream(identityHttp.lanIdentity.route.url, identityHttp.lanIdentity.route.method, 'lan'),
+  soloAccessPolicy: upstream(identityHttp.soloAccessPolicy.route.url, identityHttp.soloAccessPolicy.route.method, 'fast_api'),
+  imMe: upstream(identityHttp.me.route.url, identityHttp.me.route.method, 'fast_api'),
+  teamMembers: upstream(identityHttp.members.route.url, identityHttp.members.route.method, 'fast_api'),
+  workspaceAuthorize: upstream(trajectoryHttp.workspace.route.url, trajectoryHttp.workspace.route.method, 'fast_api'),
+  trajectoryAuthorize: upstream(trajectoryHttp.authorize.route.url, trajectoryHttp.authorize.route.method, 'fast_api'),
+  attachmentAuthorize: upstream(trajectoryHttp.attachment.route.url, trajectoryHttp.attachment.route.method, 'fast_api'),
+  sync: upstream('/im/v1/sync', 'GET', 'sync'),
+  conversations: upstream('/im/v1/conversations', 'GET', 'sync'),
+  wsTicket: upstream('/im/v1/auth/ws-ticket', 'POST', 'fast_api'),
+  userSocket: upstream('/im/ws/user', 'GET', 'socket'),
+  nodes: upstream('/im/v1/nodes', 'GET', 'sync'),
+  createNodeAgent: upstream(controlHttp.create.route.url, controlHttp.create.route.method, 'control_mutation'),
+  // Optional post-clone heartbeat sync must not delay a successful import for another creation budget.
+  configureAgent: upstream(controlHttp.configure.route.url, controlHttp.configure.route.method, 'bootstrap'),
+  nodeUpdate: upstream(nodeUpdateHttp.begin.route.url, nodeUpdateHttp.begin.route.method, 'bootstrap'),
+  cancelNodeUpdate: upstream(nodeUpdateHttp.cancel.route.url, nodeUpdateHttp.cancel.route.method, 'bootstrap'),
+  windowsManifest: upstream('/install/manifest.desktop-win32-x64.json', 'GET', 'bootstrap'),
+  macManifest: upstream('/install/manifest.desktop-darwin-arm64.json', 'GET', 'bootstrap'),
 } as const;
 
 type EmptyAction = Record<string, never>;

@@ -78,3 +78,46 @@ it('checks preview bytes without consuming the body or treating JSON as a file',
   expect(response.safeParse(new Response('data', {headers:{...headers,'x-crewden-file-size':'NaN'}})).success).toBe(false);
   expect(response.safeParse(new Response('data', {headers, status:206})).success).toBe(false);
 });
+
+it('limits proxy clients and rejects unbounded production clients in desktop inventory', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'nano-desktop-timeouts-'));
+  const host = 'apps/desktop/src/host_server.rs';
+  const transfer = 'apps/desktop/src/system_actions.rs';
+  try {
+    mkdirSync(join(temp, 'apps/desktop/src'), {recursive:true});
+    const inspect = (file:string, raw:string) => {
+      writeFileSync(join(temp, file), raw);
+      return compareDesktopHttpRoutes(discoverNative(temp, [file])).unexpectedInHost;
+    };
+    const call = 'im_proxy_request(&state.im_proxy_client(key), origin, method, uri)';
+    expect(inspect(host, `fn handle_im_http_proxy() { ${call}; }`)).toEqual([]);
+    expect(inspect(transfer, `fn transfer() { ${call}; }`)).toEqual([]);
+    expect(inspect(transfer, `fn transfer() { ${call.replace('im_proxy_client','im_api_client')}; }`))
+      .toEqual([expect.stringContaining('im_proxy_client')]);
+    expect(inspect(host, `fn poll() { ${call}; }`)).toEqual([expect.stringContaining('im_proxy_client')]);
+    expect(inspect(transfer, `fn transfer() { ${call}; } fn poll() { state.im_proxy_client(key); }`))
+      .toEqual([expect.stringContaining('im_proxy_client')]);
+    expect(inspect(host, `
+      // reqwest::Client::new()
+      #[cfg(test)] mod tests { fn test_only() { reqwest::Client::new(); } }
+      fn bounded() {
+        let _ = "state.im_proxy_client(key)";
+        reqwest::Client::builder().read_timeout(idle).build();
+        reqwest::Client::builder().timeout(total).build();
+      }
+    `)).toEqual([]);
+    for (const bad of [
+      'reqwest::Client::new()', 'Client::default()', 'ClientBuilder::new().build()',
+      'reqwest::Client::builder().connect_timeout(connect).build()',
+      'Client::builder().build().unwrap().get(url).timeout(short)',
+      'reqwest::Client::builder().build(); other.timeout(short)',
+      'Alias::builder().build()', 'Client::new().get(url).timeout(short)', 'reqwest::get(url)',
+      'Client::builder().redirect(policy.timeout(short)).build()',
+    ]) {
+      expect(inspect(host, `use reqwest::Client as Alias;\nfn poll() { ${bad}; }`), bad)
+        .toEqual([expect.stringMatching(/host_server\.rs:2 .*timeout/)]);
+    }
+  } finally {
+    rmSync(temp, {recursive:true, force:true});
+  }
+});

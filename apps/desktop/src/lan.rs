@@ -359,33 +359,41 @@ impl HostSharedState {
             .map(str::to_string)
     }
 
-    pub(crate) fn im_client(&self, key: &str) -> reqwest::Client {
+    pub(crate) fn im_api_client(&self, key: &str) -> reqwest::Client {
         if self.lan_id_for_key(key).is_some() {
-            direct_client().clone()
+            direct_clients().api.clone()
         } else {
             self.http_client()
         }
     }
+
+    pub(super) fn im_proxy_client(&self, key: &str) -> reqwest::Client {
+        if self.lan_id_for_key(key).is_some() {
+            direct_clients().proxy.clone()
+        } else {
+            self.im_clients.read().unwrap().proxy.clone()
+        }
+    }
 }
 
-fn direct_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
+fn direct_clients() -> &'static ImClients {
+    static CLIENTS: std::sync::OnceLock<ImClients> = std::sync::OnceLock::new();
+    CLIENTS.get_or_init(|| {
+        let build = |timeout| reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(150))
+            .timeout(timeout)
             .build()
-            .expect("LAN HTTP client")
+            .expect("LAN HTTP client");
+        ImClients { api: build(API_TIMEOUT), proxy: build(PROXY_TIMEOUT) }
     })
 }
 
 async fn probe_identity(origin: &str) -> Result<String, String> {
     let unavailable = "连不上这个地址，请检查内网连接或联系管理员。";
     let response = desktop_http::LAN_IDENTITY
-        .request(direct_client(), origin)
-        .timeout(Duration::from_secs(5))
+        .request(&direct_clients().api, origin)
         .send()
         .await
         .map_err(|_| unavailable)?;
@@ -424,7 +432,7 @@ async fn verify_legacy_session(
     let mismatch = "团队编号不符或当前登录已失效，未更新。请向管理员核对地址。";
     let response = desktop_http::AUTH_REFRESH
         .request(
-            direct_client(),
+            &direct_clients().api,
             origin,
             &json!({ "refresh_token": refresh_token }),
         )
