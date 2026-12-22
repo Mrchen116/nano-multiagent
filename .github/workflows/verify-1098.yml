@@ -1,0 +1,50 @@
+name: Targeted Windows isolated evaluation
+on:
+  push:
+    branches: [unit/bugfix-1098-windows-eval-ipc]
+permissions:
+  contents: read
+jobs:
+  evaluation-ipc:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm -r --if-present build
+      - name: Build current native process helpers
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e .
+      - name: Run offline evaluation IPC and Python clients
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "eval-ipc-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:TEMP = $root
+          $env:TMP = $root
+          $env:HOME = $root
+          $env:USERPROFILE = $root
+          $env:PYTHONUTF8 = "1"
+          $env:DSH_TELEMETRY_DISABLED = "1"
+          node node_modules/vitest/vitest.mjs run packages/dsh-integration/tests/dolphinbench-approval.test.ts packages/dsh-integration/tests/eval-sandbox-tool-visibility.test.ts packages/dsh-integration/tests/dolphinbench-evaluation.test.ts packages/dsh-integration/tests/evaluation-halo-rollover.test.ts packages/dsh-integration/tests/halo-runtime-e2e.test.ts packages/dsh-integration/tests/evaluation-worker-wire.test.ts packages/dsh-integration/tests/evaluation-runtime.test.ts apps/node/tests/logical-clock.test.ts evals/pa-eval-rig.test.ts evals/prospective/service.test.ts --reporter=verbose
+          exit $LASTEXITCODE
