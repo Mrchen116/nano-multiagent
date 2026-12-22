@@ -1,11 +1,12 @@
+import { fixtureImport } from './helpers/fixture-import.js';
 import {nativeRuntimeHome} from './helpers/native-runtime-home.js';
 import {registerNoopTaskHosts} from './helpers/noop-task-hosts.js';
-import {execFileSync, spawn} from 'node:child_process';
+import {ChildProcess, execFileSync, spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp, mkdir, stat, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {afterEach, expect, it} from 'vitest';
+import {afterEach, expect, it, vi} from 'vitest';
 import {ConfigurationInspector, prepareProfile, RuntimeClient} from '../lib/client.js';
 
 const cleanups: (()=>Promise<unknown>)[] = [];
@@ -24,6 +25,13 @@ async function waitForFile(path:string) {await expect.poll(async()=>readFile(pat
 // Reparented exited workers may remain zombies until init reaps them on Linux.
 // Only a non-zombie process can still execute or retain the resources we own.
 function processAlive(pid: number): boolean {
+  if (process.platform==='win32') {
+    try { process.kill(pid, 0); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code==='ESRCH') return false;
+      throw error;
+    }
+  }
   try {
     const state = execFileSync('ps', ['-p', String(pid), '-o', 'stat='], {encoding:'utf8'}).trim();
     return state.length > 0 && !state.startsWith('Z');
@@ -132,34 +140,58 @@ it.each(['responsive', 'blocked', 'during cleanup'] as const)('reclaims the insp
       ${pluginWait}
     }
   `);
-  // Pause the owner after the first real group signal, before any later cleanup can run.
-  const pauseOnGroupSignal=mode==='during cleanup' ? `
+  // Stop between the real tree termination and lease removal, even when Windows
+  // uses taskkill instead of signalling a POSIX process group.
+  const pauseDuringCleanup=mode==='during cleanup' ? `
     import {writeFileSync} from 'node:fs';
-    const kill = process.kill.bind(process);
-    process.kill = (pid, signal) => {
-      const sent = kill(pid, signal);
-      if (pid < 0) {
-        writeFileSync(${JSON.stringify(signalled)}, String(signal));
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);
-      }
-      return sent;
+    import fs from 'node:fs/promises';
+    import {dirname} from 'node:path';
+    import {syncBuiltinESMExports} from 'node:module';
+    const pause = () => {
+      writeFileSync(${JSON.stringify(signalled)}, 'terminated');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);
     };
+    if (process.platform==='win32') {
+      const rm = fs.rm;
+      fs.rm = (path, options) => {
+        if (dirname(path) === ${JSON.stringify(root)}) pause();
+        return rm(path, options);
+      };
+      syncBuiltinESMExports();
+    } else {
+      const kill = process.kill.bind(process);
+      process.kill = (pid, signal) => {
+        const sent = kill(pid, signal);
+        if (pid < 0) pause();
+        return sent;
+      };
+    }
   ` : '';
   await writeFile(ownerFile,`
-    import {ConfigurationInspector} from ${JSON.stringify(resolve('packages/dsh-integration/lib/client.js'))};
-    ${pauseOnGroupSignal}
+    import {ConfigurationInspector} from ${fixtureImport(resolve('packages/dsh-integration/lib/client.js'))};
+    ${pauseDuringCleanup}
     const inspector = new ConfigurationInspector({root:${JSON.stringify(root)},timeoutMs:60000});
     await inspector.inspect(${JSON.stringify({...input,profilePatch:[{insert:[{id:'owner-exit-fixture',name:plugin}]}]})});
   `);
-  const owner=spawn(process.execPath,[ownerFile],{stdio:'ignore'});
+  const owner=spawn(process.execPath,[ownerFile],{stdio:['ignore','ignore','inherit']});
   const exited=new Promise(resolve=>owner.once('exit',resolve));
   cleanups.push(async()=>{owner.kill('SIGKILL');await exited;});
   await waitForFile(marker);
   const directories=await readdir(root);
   const leasePath=join(root,directories[0]!,'inspection.json');
   const lease=JSON.parse(await readFile(leasePath,'utf8'));
-  cleanups.push(async()=>{try{process.kill(-lease.pid,'SIGKILL');}catch{}});
   const pluginPid=Number(await readFile(marker,'utf8'));
+  let reaped=false;
+  cleanups.push(async()=>{
+    if (reaped) return;
+    if (process.platform!=='win32') {
+      try { process.kill(-lease.pid,'SIGKILL'); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code!=='ESRCH') throw error;
+      }
+    } else {
+      for (const pid of [lease.pid,pluginPid]) if (processAlive(pid)) process.kill(pid,'SIGKILL');
+    }
+  });
   expect(processAlive(lease.pid)).toBe(true);
   expect(processAlive(pluginPid)).toBe(true);
   if (mode==='during cleanup') {
@@ -168,10 +200,14 @@ it.each(['responsive', 'blocked', 'during cleanup'] as const)('reclaims the insp
     await expect.poll(()=>processAlive(lease.pid),{timeout:3000}).toBe(false);
   }
   owner.kill('SIGKILL');await exited;
-  await expect.poll(()=>[processAlive(lease.pid), processAlive(pluginPid)],{timeout:3000}).toEqual([false,false]);
+  const treeExited=()=>expect.poll(()=>[processAlive(lease.pid), processAlive(pluginPid)],{timeout:3000}).toEqual([false,false]);
+  // Only POSIX preloads the owner watchdog. Windows recovers live trees from the lease.
+  if (process.platform!=='win32' || mode==='during cleanup') await treeExited();
   expect(JSON.parse(await readFile(leasePath,'utf8'))).toEqual(lease);
   const restarted=new ConfigurationInspector({root});cleanups.push(()=>restarted.close());
   await restarted.initialize();
+  await treeExited();
+  reaped=true;
   expect(processAlive(lease.pid)).toBe(false);
   expect(await readdir(root)).toEqual([]);
   expect(restarted.metrics().preview_orphan_total).toBe(1);
@@ -219,8 +255,8 @@ it('reclaims a plugin child after the inspection completes',async()=>{
   expect(inspector.metrics().preview_active).toBe(0);
 },15000);
 
-it.skipIf(process.platform==='win32')('recovers a legacy Windows lease after PID reuse without stopping the new process',async()=>{
-  const {root,home,inspector,input}=await fixture();
+it('recovers a legacy Windows lease after PID reuse without stopping the new process',async()=>{
+  const {root,inspector,input}=await fixture();
   const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
   await mkdir(dir,{recursive:true});
   const unrelated=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
@@ -233,30 +269,39 @@ it.skipIf(process.platform==='win32')('recovers a legacy Windows lease after PID
   cleanups.push(()=>restarted.close());
   // Only simulate Windows process discovery. Keep real leases, liveness probes and catalog workers.
   const platform=Object.getOwnPropertyDescriptor(process,'platform')!;
-  const path=process.env.PATH;
+  // Substitute only this PID's CIM query, without a Unix shell masquerading as powershell.exe.
+  let output: string;
+  const snapshot=(startMs?:number,children:(number|null)[]=[])=>{
+    output=JSON.stringify({command:'conhost.exe',startMs,children});
+  };
+  const prototype=ChildProcess.prototype as ChildProcess & {spawn(options:{file:string;args:string[]}):number};
+  const spawnProcess=prototype.spawn;
+  const probe=vi.spyOn(prototype,'spawn').mockImplementation(function(this:ChildProcess,options) {
+    if (options.file==='powershell.exe' && options.args.at(-1)?.includes(`ProcessId=${unrelated.pid} OR ParentProcessId=${unrelated.pid}`)) {
+      options={...options,file:process.execPath,args:[process.execPath,'-e',`console.log(${JSON.stringify(output)})`]};
+    }
+    return spawnProcess.call(this,options);
+  });
   try {
-    process.env.PATH=home+':'+path;
     Object.defineProperty(process,'platform',{value:'win32'});
-    const snapshot=(startMs?:number,children:(number|null)[]=[])=>writeFile(join(home,'powershell.exe'),
-      `#!/bin/sh\necho '${JSON.stringify({command:'conhost.exe',startMs,children})}'\n`,{mode:0o700});
-    await snapshot();
+    snapshot();
     await expect(inspector.initialize()).rejects.toMatchObject({code:'catalog_cleanup_failed'});
-    await snapshot(Math.floor(mtimeMs));
+    snapshot(Math.floor(mtimeMs));
     await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
     expect(await readdir(dir)).toEqual(['inspection.json']);
     const replacement=Math.ceil(mtimeMs)+1000;
     for (const child of [null,replacement-1,replacement]) {
-      await snapshot(replacement,[child]);
+      snapshot(replacement,[child]);
       const retry=new ConfigurationInspector({root});
       cleanups.push(()=>retry.close());
       await expect(retry.initialize()).rejects.toMatchObject({code:'catalog_cleanup_failed'});
       expect(await readdir(dir)).toEqual(['inspection.json']);
     }
-    await snapshot(replacement,[replacement+1]);
+    snapshot(replacement,[replacement+1]);
     await restarted.initialize();
   } finally {
     Object.defineProperty(process,'platform',platform);
-    process.env.PATH=path;
+    probe.mockRestore();
   }
   expect(restarted.metrics().preview_orphan_total).toBe(1);
   await expect(restarted.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
