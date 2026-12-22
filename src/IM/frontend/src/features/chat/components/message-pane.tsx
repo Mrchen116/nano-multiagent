@@ -99,7 +99,7 @@ import {
   type ReplyReference,
   type TimelineItem
 } from "../chat-types";
-import { Avatar, AvatarIdentities, ConversationAvatar, agentAvatarDot, directAvatarId, pairAvatarIds } from "./avatar";
+import { Avatar, AvatarIdentities, ConversationAvatar, actorAvatarId, actorsEqual, agentAvatarDot, directAvatarId, pairAvatarIds } from "./avatar";
 import { AgentProcessingFailedNotice } from "./agent-health-ui";
 import { useMentionDirectory } from "./mention-directory";
 import { reconstructWireContent, parseMentions, mentionPlainText, plainPreviewText, mentionNameMap, mentionDisplayName, resolveMentionSpans, trimDraftWithEntities } from "./mention-parser";
@@ -114,7 +114,7 @@ import type {
   SlashSkillCandidate,
 } from "./slash-candidates";
 import { TokenChip } from "./token-chip";
-import { ToolCallsPanel } from "./tool-calls-panel";
+import { AvailableMessageIdsContext, type AvailableMessageIdsStore, ToolCallsPanel } from "./tool-calls-panel";
 import { remarkMention } from "./remark-mention";
 import { formatSystemNotice } from "../system-notice";
 import type { Contact } from "../contacts-api";
@@ -446,6 +446,23 @@ export function MessagePane({
     prevAnchoredIdsRef.current = next;
     return next;
   }, [messages]);
+  const anchoredMessageIdsRef = useRef<ReadonlySet<string>>(anchoredMessageIds);
+  const anchoredMessageIdsListenersRef = useRef<Set<() => void>>(new Set());
+  const anchoredMessageIdsStore = useMemo<AvailableMessageIdsStore>(() => ({
+    getSnapshot: () => anchoredMessageIdsRef.current,
+    subscribe: (listener) => {
+      const listeners = anchoredMessageIdsListenersRef.current;
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  }), []);
+  useLayoutEffect(() => {
+    if (anchoredMessageIdsRef.current === anchoredMessageIds) return;
+    anchoredMessageIdsRef.current = anchoredMessageIds;
+    anchoredMessageIdsListenersRef.current.forEach(listener => listener());
+  }, [anchoredMessageIds]);
   const {session:desktopHistory} = useDesktopHistory();
   const directory = useMentionDirectory();
   const optimisticOwner = selfUserId ?? "";
@@ -2170,10 +2187,37 @@ export function MessagePane({
     );
   }
 
-  const chatActors = useMemo(() => [
-    ...messages.map(message => ({ ...message.sender, user_id: message.sender_user_id })),
-    ...conversation.participants,
-  ], [messages, conversation.participants]);
+  const chatActorsCacheRef = useRef<Map<string, Actor>>(new Map());
+  const prevChatActorsRef = useRef<Actor[]>([]);
+  const chatActors = useMemo(() => {
+    const prevCache = chatActorsCacheRef.current;
+    const nextCache = new Map<string, Actor>();
+    const deduped = new Map<string, Actor>();
+    const putActor = (candidate: Actor) => {
+      const key = actorAvatarId(candidate);
+      const cached = prevCache.get(key);
+      const stabilized = cached && actorsEqual(cached, candidate) ? cached : candidate;
+      deduped.set(key, stabilized);
+      nextCache.set(key, stabilized);
+    };
+    for (const message of messages) {
+      const sender = message.sender.user_id === message.sender_user_id
+        ? message.sender
+        : { ...message.sender, user_id: message.sender_user_id };
+      putActor(sender);
+    }
+    for (const participant of conversation.participants) {
+      putActor(participant);
+    }
+    chatActorsCacheRef.current = nextCache;
+    const next = Array.from(deduped.values());
+    const prev = prevChatActorsRef.current;
+    if (prev.length === next.length && prev.every((actor, index) => actor === next[index])) {
+      return prev;
+    }
+    prevChatActorsRef.current = next;
+    return next;
+  }, [messages, conversation.participants]);
   const hasHeaderAvatar = conversation.type === "group"
     || Boolean(pairAvatarIds(conversation, selfUserId))
     || Boolean(directAvatarId(conversation, selfUserId));
@@ -2479,6 +2523,7 @@ export function MessagePane({
         />
       )}
       <div ref={messagesContainerRef} className="chat-pane-messages" onScroll={handleMessagesScroll}>
+        <AvailableMessageIdsContext.Provider value={anchoredMessageIdsStore}>
         <div ref={messageListRef} className="chat-pane-message-list">
           {!!missingRoots?.length && (
             <nav className="desktop-history-topics" aria-label={t("chat.messagePane.savedTopics")}>
@@ -2565,7 +2610,6 @@ export function MessagePane({
                         hasTopic={Boolean(topic)}
                         topicPreview={topic?.preview}
                         onOpenThreadEntry={openThread}
-                        availableMessageIds={anchoredMessageIds}
                         key={renderKey}
                         message={item.message}
                         repeatedTime={repeatedTime}
@@ -2662,6 +2706,7 @@ export function MessagePane({
           )}
           {collaborationContent}
         </div>
+        </AvailableMessageIdsContext.Provider>
       </div>
       {showScrollBottomPill && (
         <button
@@ -3703,6 +3748,46 @@ function MentionChip({ targetId, displayName, participants, onMentionClick }: {
   );
 }
 
+type CodeBlockResizeRegistry = {
+  ctor: typeof ResizeObserver;
+  observer: ResizeObserver;
+  wrappers: WeakMap<Element, HTMLElement>;
+};
+
+let codeBlockResizeRegistry: CodeBlockResizeRegistry | null = null;
+
+function getCodeBlockResizeRegistry(): CodeBlockResizeRegistry | null {
+  if (typeof ResizeObserver === "undefined") return null;
+  if (!codeBlockResizeRegistry || codeBlockResizeRegistry.ctor !== ResizeObserver) {
+    const wrappers = new WeakMap<Element, HTMLElement>();
+    const observer = new ResizeObserver((entries) => {
+      // Phase 1 (read-only): measure all resized scrollports before any style writes
+      // so mounting multiple code blocks never interleaves layout reads and writes.
+      // WebKit can omit a nested horizontal scrollbar from a Grid row's height.
+      // Reserve the scrollport's actual outer height without forcing a scrollbar.
+      const updates: Array<{ wrapper: HTMLElement; height: string }> = [];
+      for (const entry of entries) {
+        const wrapper = wrappers.get(entry.target);
+        if (!wrapper) continue;
+        const borderBox = Array.isArray(entry.borderBoxSize)
+          ? entry.borderBoxSize[0]
+          : entry.borderBoxSize;
+        const rawHeight =
+          typeof borderBox?.blockSize === "number"
+            ? borderBox.blockSize
+            : entry.target.getBoundingClientRect().height;
+        updates.push({ wrapper, height: `${rawHeight}px` });
+      }
+      // Phase 2 (write-only): apply changed minBlockSize values in one batch.
+      for (const { wrapper, height } of updates) {
+        if (wrapper.style.minBlockSize !== height) wrapper.style.minBlockSize = height;
+      }
+    });
+    codeBlockResizeRegistry = { ctor: ResizeObserver, observer, wrappers };
+  }
+  return codeBlockResizeRegistry;
+}
+
 function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: React.ComponentPropsWithoutRef<"pre"> & {
   copyLabel: string;
   onCopyCode?(codeElement: HTMLElement): void;
@@ -3716,17 +3801,15 @@ function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: Rea
   useLayoutEffect(() => {
     const wrapper = wrapperRef.current;
     const pre = preRef.current;
-    if (!wrapper || !pre || typeof ResizeObserver === "undefined") return;
-    // WebKit can omit a nested horizontal scrollbar from a Grid row's height.
-    // Reserve the scrollport's actual outer height without forcing a scrollbar.
-    const reserveSpace = () => {
-      const height = `${pre.getBoundingClientRect().height}px`;
-      if (wrapper.style.minBlockSize !== height) wrapper.style.minBlockSize = height;
+    if (!wrapper || !pre) return;
+    const registry = getCodeBlockResizeRegistry();
+    if (!registry) return;
+    registry.wrappers.set(pre, wrapper);
+    registry.observer.observe(pre, { box: "border-box" });
+    return () => {
+      registry.wrappers.delete(pre);
+      registry.observer.unobserve?.(pre);
     };
-    reserveSpace();
-    const observer = new ResizeObserver(reserveSpace);
-    observer.observe(pre, { box: "border-box" });
-    return () => observer.disconnect();
   }, []);
 
   const handleOpenInArtifactPanel = () => {
