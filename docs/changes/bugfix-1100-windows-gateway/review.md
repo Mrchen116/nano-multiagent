@@ -24,6 +24,8 @@
 
 ## Findings 与关闭
 
+- I1：合入复核时发现配对归档命令将绝对盘符交给 tar。#892 的同一写法在 Git Bash 启动 Vitest 时失败，见 [原始日志](https://github.com/Mrchen116/nano-multiagent/actions/runs/51121059909/job/157866495204)。M2 仍需在 Bash 父进程下验证归档，保留校验、命令转发和全部其他断言。
+
 无存活 findings。[首次定向运行](https://github.com/Mrchen116/nano-multiagent/actions/runs/51111900049) 5 项均因临时副本无法定位工作区依赖失败。2692a977d 从原位置逐项解析直接依赖再创建目录连接，Windows Server 2025 复跑 5/5。M1 受审提交相对实跑 SHA 只移除临时 workflow。后续 [组合运行](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561) 的两项追加失败（分片 2、4）已由 M2 的同机对照与完整复跑闭合。
 
 ## 流程收口
