@@ -256,9 +256,83 @@ struct WorkspaceSupervisionSlot {
 
 const SUPERVISE_BASE_RETRY_SECS: u64 = 30;
 const SUPERVISE_MISMATCH_MAX_BACKOFF_SECS: u64 = 300;
+const GATEWAY_CONFIG_MISMATCH_CODE: &str = "gateway_config_mismatch";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SupervisionFailure {
+    code: String,
+    message: String,
+    config_path: Option<String>,
+}
+
+impl SupervisionFailure {
+    fn from_message(message: impl Into<String>) -> Self {
+        let message = message.into();
+        let code = if is_gateway_config_mismatch_error(&message) {
+            GATEWAY_CONFIG_MISMATCH_CODE
+        } else {
+            "supervision_failed"
+        };
+        Self {
+            code: code.to_string(),
+            message,
+            config_path: None,
+        }
+    }
+
+    fn from_response(code: Option<&str>, message: &str, config_path: Option<&str>) -> Self {
+        let resolved_code = if code == Some(GATEWAY_CONFIG_MISMATCH_CODE)
+            || is_gateway_config_mismatch_error(message)
+        {
+            GATEWAY_CONFIG_MISMATCH_CODE
+        } else {
+            code.unwrap_or("supervision_failed")
+        };
+        Self {
+            code: resolved_code.to_string(),
+            message: message.to_string(),
+            config_path: config_path.filter(|s| !s.is_empty()).map(str::to_string),
+        }
+    }
+
+    fn to_host_error(&self) -> crate::host_server::LocalNodeSupervisionError {
+        crate::host_server::LocalNodeSupervisionError {
+            code: self.code.clone(),
+            message: self.message.clone(),
+            config_path: self.config_path.clone(),
+        }
+    }
+}
 
 fn is_gateway_config_mismatch_error(error: &str) -> bool {
     error.contains("Gateway state belongs to another config")
+}
+
+fn apply_supervision_failure(
+    state: &crate::host_server::HostSharedState,
+    storage_key: &str,
+    slot: &mut WorkspaceSupervisionSlot,
+    failure: &SupervisionFailure,
+) -> (Duration, bool) {
+    let (backoff, should_log) = record_supervision_error(
+        &mut slot.consecutive_errors,
+        &mut slot.last_error,
+        &failure.message,
+    );
+    state.set_node_supervision_error(storage_key, failure.to_host_error());
+    (backoff, should_log)
+}
+
+fn apply_supervision_success(
+    state: &crate::host_server::HostSharedState,
+    storage_key: &str,
+    slot: &mut WorkspaceSupervisionSlot,
+) {
+    slot.first_check = false;
+    slot.login_pending = false;
+    slot.consecutive_errors = 0;
+    slot.last_error = None;
+    state.clear_node_supervision_error(storage_key);
 }
 
 /// Compute the retry delay and whether to emit a WARN log for a supervision failure.
@@ -393,6 +467,7 @@ fn spawn_managed_node_supervisor(
                             );
                         }
                         slots.remove(&storage_key);
+                        state.clear_node_supervision_error(&storage_key);
                         continue;
                     };
                     waiting_session_logged.remove(&storage_key);
@@ -401,6 +476,7 @@ fn spawn_managed_node_supervisor(
                         std::collections::hash_map::Entry::Occupied(mut occ) => {
                             if occ.get().owner != owner {
                                 initial_login_owners.remove(&storage_key);
+                                state.clear_node_supervision_error(&storage_key);
                                 occ.insert(WorkspaceSupervisionSlot {
                                     owner: owner.clone(),
                                     first_check: true,
@@ -457,21 +533,15 @@ fn spawn_managed_node_supervisor(
                     ) {
                         Ok(true) => {
                             crate::updater::clear_startup_promotion_backup(&state, &storage_key);
-                            slot.first_check = false;
-                            slot.login_pending = false;
-                            slot.consecutive_errors = 0;
-                            slot.last_error = None;
+                            apply_supervision_success(&state, &storage_key, slot);
                             initial_login_owners.remove(&storage_key);
                         }
                         Ok(false) => {}
-                        Err(error) => {
-                            let (backoff, should_log) = record_supervision_error(
-                                &mut slot.consecutive_errors,
-                                &mut slot.last_error,
-                                &error,
-                            );
+                        Err(failure) => {
+                            let (backoff, should_log) =
+                                apply_supervision_failure(&state, &storage_key, slot, &failure);
                             if should_log {
-                                append_host_log(Some(&state.paths), "WARN", &error);
+                                append_host_log(Some(&state.paths), "WARN", &failure.message);
                             }
                             if slot.first_check
                                 && crate::updater::rollback_startup_promotion_if_needed(
@@ -482,6 +552,7 @@ fn spawn_managed_node_supervisor(
                                 slot.next_check_at = std::time::Instant::now();
                                 slot.consecutive_errors = 0;
                                 slot.last_error = None;
+                                state.clear_node_supervision_error(&storage_key);
                                 delay = Duration::from_millis(200);
                             } else {
                                 slot.next_check_at = std::time::Instant::now() + backoff;
@@ -508,9 +579,11 @@ fn supervise_node(
     is_foreground: bool,
     login: bool,
     expected_running: &mut bool,
-) -> Result<bool, String> {
+) -> Result<bool, SupervisionFailure> {
     let paths = &state.paths;
-    let dir = paths.connection_dir(storage_key)?;
+    let dir = paths
+        .connection_dir(storage_key)
+        .map_err(SupervisionFailure::from_message)?;
     let pointer = dir.join(".desktop-active.json");
     if !pointer.is_file()
         || dir.join(".desktop-switch.json").exists()
@@ -518,9 +591,10 @@ fn supervise_node(
     {
         return Ok(false);
     }
-    let mut active: serde_json::Value =
-        serde_json::from_slice(&fs::read(&pointer).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let mut active: serde_json::Value = serde_json::from_slice(
+        &fs::read(&pointer).map_err(|e| SupervisionFailure::from_message(e.to_string()))?,
+    )
+    .map_err(|e| SupervisionFailure::from_message(e.to_string()))?;
     let stopped = active["user_stopped"].as_bool() == Some(true);
     if stopped && !first_check {
         *expected_running = false;
@@ -540,7 +614,8 @@ fn supervise_node(
             return Ok(true);
         }
     }
-    let bundle = resolve_active_bundle(paths, storage_key, state.dev_repo_root.as_deref())?;
+    let bundle = resolve_active_bundle(paths, storage_key, state.dev_repo_root.as_deref())
+        .map_err(SupervisionFailure::from_message)?;
     let inspect = run_local_admin_sync(
         paths,
         &bundle,
@@ -550,9 +625,24 @@ fn supervise_node(
         None,
         None,
         Some(storage_key),
-    )?;
+    )
+    .map_err(SupervisionFailure::from_message)?;
     if !inspect.ok {
-        return Err(inspect.body["detail"].to_string());
+        let fallback = inspect.body["detail"].to_string();
+        return Err(SupervisionFailure::from_response(
+            inspect.body["code"].as_str(),
+            inspect.body["detail"].as_str().unwrap_or(&fallback),
+            inspect.body["config_path"].as_str(),
+        ));
+    }
+    if let Some(conflict) = inspect.body.get("state_conflict").filter(|v| v.is_object()) {
+        return Err(SupervisionFailure::from_response(
+            conflict["code"].as_str().or(Some(GATEWAY_CONFIG_MISMATCH_CODE)),
+            conflict["message"]
+                .as_str()
+                .unwrap_or("Gateway state belongs to another config; refusing to signal it"),
+            conflict["config_path"].as_str(),
+        ));
     }
     let enabled = inspect.body["autostart"].as_bool() == Some(true);
     let online = inspect.body["ownership"] == "managed_online";
@@ -567,7 +657,7 @@ fn supervise_node(
     if stopped && online {
         // The Windows gateway logon task can beat the Desktop logon item.
         active["user_stopped"] = json!(false);
-        write_private_json(&pointer, &active)?;
+        write_private_json(&pointer, &active).map_err(SupervisionFailure::from_message)?;
     }
     let start = offline && (*expected_running || (enabled && (has_state || first_check)));
     if online || start {
@@ -596,9 +686,15 @@ fn supervise_node(
         None,
         Some(&json!({ "action": action })),
         Some(storage_key),
-    )?;
+    )
+    .map_err(SupervisionFailure::from_message)?;
     if !result.ok {
-        return Err(result.body["detail"].to_string());
+        let fallback = result.body["detail"].to_string();
+        return Err(SupervisionFailure::from_response(
+            result.body["code"].as_str(),
+            result.body["detail"].as_str().unwrap_or(&fallback),
+            result.body["config_path"].as_str(),
+        ));
     }
     Ok(true)
 }
@@ -958,5 +1054,171 @@ mod tests {
             record_supervision_error(&mut consecutive, &mut last_error, "transient bridge error");
         assert_eq!(delay, Duration::from_secs(30));
         assert!(should_log);
+    }
+
+    #[tokio::test]
+    async fn supervision_config_mismatch_exposes_to_context_dedupes_notify_and_clears_on_recovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        fs::create_dir_all(fake_repo.join("apps/node/lib")).unwrap();
+        fs::write(
+            fake_repo.join("src/IM/frontend/dist/index.html"),
+            "<!doctype html><html><head></head><body>ok</body></html>",
+        )
+        .unwrap();
+        fs::write(
+            fake_repo.join("packages/dsh-trajectory-viewer/dist/index.html"),
+            "<!doctype html><html><body>traj</body></html>",
+        )
+        .unwrap();
+        fs::write(fake_repo.join("apps/node/lib/cli.js"), "").unwrap();
+
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            dev_repo_root: Some(fake_repo),
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        let active_origin = "http://127.0.0.1:8011".to_string();
+        write_private_json(
+            &paths.host_config_path(),
+            &crate::config::PersistedHostConfig {
+                persisted_port: 0,
+                im_origin: active_origin.clone(),
+                context_epoch: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let ui = Arc::new(NoopUiBridge::default());
+        let host = start_host_server_full(
+            paths,
+            None,
+            None,
+            cli.dev_repo_root.clone(),
+            None,
+            ui.clone(),
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let fetch_ctx = || async {
+            client
+                .get(format!("http://127.0.0.1:{}/desktop/v1/context", host.port))
+                .header("Cookie", &cap_pair)
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap()
+        };
+
+        let initial_ctx = fetch_ctx().await;
+        assert!(initial_ctx["local_node_error"].is_null());
+        let initial_notifications = *ui.context_update_count.lock().unwrap();
+
+        let mut slot = WorkspaceSupervisionSlot {
+            owner: "owner-1".to_string(),
+            first_check: true,
+            expected_running: true,
+            login_pending: false,
+            next_check_at: std::time::Instant::now(),
+            consecutive_errors: 0,
+            last_error: None,
+        };
+        let failure = SupervisionFailure::from_response(
+            Some(GATEWAY_CONFIG_MISMATCH_CODE),
+            "Gateway state belongs to another config; refusing to signal it",
+            Some("/other/config.yaml"),
+        );
+
+        let (backoff1, log1) =
+            apply_supervision_failure(&host.state, &active_origin, &mut slot, &failure);
+        assert_eq!(backoff1, Duration::from_secs(30));
+        assert!(log1);
+        assert_eq!(
+            *ui.context_update_count.lock().unwrap(),
+            initial_notifications + 1
+        );
+
+        let conflict_ctx = fetch_ctx().await;
+        assert_eq!(
+            conflict_ctx["local_node_error"],
+            json!({
+                "code": "gateway_config_mismatch",
+                "message": "Gateway state belongs to another config; refusing to signal it",
+                "config_path": "/other/config.yaml",
+            })
+        );
+
+        // Repeating the identical failure backs off and must not spam host-context notifications.
+        let (backoff2, log2) =
+            apply_supervision_failure(&host.state, &active_origin, &mut slot, &failure);
+        assert_eq!(backoff2, Duration::from_secs(60));
+        assert!(!log2);
+        assert_eq!(
+            *ui.context_update_count.lock().unwrap(),
+            initial_notifications + 1
+        );
+
+        // An unrelated workspace's failure must not leak into the active context or trigger a notify.
+        let mut other_slot = WorkspaceSupervisionSlot {
+            owner: "owner-1".to_string(),
+            first_check: true,
+            expected_running: true,
+            login_pending: false,
+            next_check_at: std::time::Instant::now(),
+            consecutive_errors: 0,
+            last_error: None,
+        };
+        let other_failure = SupervisionFailure::from_response(
+            Some(GATEWAY_CONFIG_MISMATCH_CODE),
+            "Gateway state belongs to another config; refusing to signal it",
+            Some("/unrelated/config.yaml"),
+        );
+        apply_supervision_failure(
+            &host.state,
+            "https://other.example.com",
+            &mut other_slot,
+            &other_failure,
+        );
+        assert_eq!(
+            *ui.context_update_count.lock().unwrap(),
+            initial_notifications + 1
+        );
+        assert_eq!(fetch_ctx().await["local_node_error"]["config_path"], "/other/config.yaml");
+
+        // Recovery clears the active workspace's error and emits one context notification.
+        apply_supervision_success(&host.state, &active_origin, &mut slot);
+        assert_eq!(
+            *ui.context_update_count.lock().unwrap(),
+            initial_notifications + 2
+        );
+        assert!(fetch_ctx().await["local_node_error"].is_null());
+        // The unrelated workspace entry remains isolated until that workspace recovers.
+        assert!(host
+            .state
+            .node_supervision_error("https://other.example.com")
+            .is_some());
     }
 }

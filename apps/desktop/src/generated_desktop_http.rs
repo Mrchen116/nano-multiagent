@@ -560,7 +560,11 @@ pub(super) fn valid_context_reply(v: &Value) -> bool {
         && obj.get("network_proxy_auth_required").is_none_or(|v| v.as_object().is_some_and(|obj|
         obj.get("source").is_some_and(|v| matches!(v.as_str(), Some("system" | "manual")))
         && obj.get("proxy_url").is_some_and(|v| v.is_string())
-        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())) || v.is_null()))
+        && obj.get("realm").is_some_and(|v| v.is_string() || v.is_null())) || v.is_null())
+        && obj.get("local_node_error").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())) || v.is_null()))
 }
 
 pub(super) fn valid_network_proxy_reply(v: &Value) -> bool {
@@ -798,6 +802,10 @@ pub(super) fn valid_local_inspect_reply(v: &Value) -> bool {
         && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
+        && obj.get("state_conflict").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())))
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
@@ -1197,6 +1205,10 @@ pub(super) fn valid_local_config_reply(v: &Value) -> bool {
         && obj.get("active_tasks").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("version").is_none_or(|v| v.is_string())
         && obj.get("autostart").is_none_or(|v| v.is_boolean())
+        && obj.get("state_conflict").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("code").is_some_and(|v| v.is_string())
+        && obj.get("message").is_some_and(|v| v.is_string())
+        && obj.get("config_path").is_none_or(|v| v.is_string())))
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|

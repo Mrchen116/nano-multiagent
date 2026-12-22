@@ -9,7 +9,14 @@ import { WebSocketServer } from "ws";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
-import { manageGateway, processBirth } from "../src/lifecycle.js";
+import {
+  GATEWAY_CONFIG_MISMATCH_CODE,
+  GATEWAY_CONFIG_MISMATCH_MESSAGE,
+  GatewayConfigMismatchError,
+  inspectGatewayStateConflict,
+  manageGateway,
+  processBirth,
+} from "../src/lifecycle.js";
 import type { NodeConfigurationFile } from "../src/configuration.js";
 const exec = promisify(execFile);
 
@@ -601,3 +608,136 @@ it("authenticates through a Basic-auth HTTP CONNECT proxy with special-character
     await rm(home, { recursive: true, force: true });
   }
 }, 30000);
+
+it("self-heals stale foreign .gateway-state.json for dead or reused PIDs while refusing live foreign configs", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "nano-state-mismatch-")));
+  const configPath = join(dir, "config.yaml");
+  const otherConfigPath = join(dir, "other", "config.yaml");
+  const stateFile = join(dir, ".gateway-state.json");
+  const config: NodeConfigurationFile = {
+    node: { node_id: "mismatch-test", user_id: "owner" },
+    im_service: { url: "http://127.0.0.1:9", token: "test" },
+    agents: [],
+    gateway: { autostart: false, startup_timeout_seconds: 20 },
+    llm: { default_model: "", providers: [] },
+  };
+  let exitedPid = 0;
+  let foreignProc: ReturnType<typeof spawn> | undefined;
+  const stderrChunks: string[] = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  try {
+    await writeFile(configPath, JSON.stringify(config));
+
+    // Spawn a short-lived process and wait for it to exit so we get a guaranteed-dead PID.
+    const deadChild = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+    await new Promise<void>((res) => deadChild.once("exit", () => res()));
+    exitedPid = deadChild.pid!;
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: exitedPid,
+        config_path: otherConfigPath,
+        process_start: "Sat Jan  1 00:00:00 2022",
+        ready: true,
+      }),
+    );
+
+    // Read-only classification and `status` must not delete the stale state file.
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "dead_mismatch" });
+    const statusRes = await manageGateway(configPath, config, "status");
+    expect(statusRes.text).toBe("NOT RUNNING");
+    expect(JSON.parse(await readFile(stateFile, "utf8")).config_path).toBe(otherConfigPath);
+
+    // Real mutating `stop` cleans up the stale dead foreign state file and logs clearly.
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    await expect(manageGateway(configPath, config, "stop")).resolves.toMatchObject({ text: "STOPPED", success: true });
+    process.stderr.write = origWrite;
+    await expect(readFile(stateFile)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(stderrChunks.join("")).toContain("removing stale .gateway-state.json");
+
+    // Re-seed dead mismatched state and verify the real CLI `start` heals and launches the node cleanly.
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: exitedPid,
+        config_path: otherConfigPath,
+        process_start: "Sat Jan  1 00:00:00 2022",
+        ready: true,
+      }),
+    );
+    const cli = (...args: string[]) =>
+      exec(
+        process.execPath,
+        [resolve("apps/node/lib/cli.js"), ...args, "--config", configPath],
+        { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: dir }, timeout: 30000 },
+      );
+    const startRes = await cli("start");
+    expect(startRes.stdout).toContain("Gateway started");
+    expect(startRes.stderr).toContain("removing stale .gateway-state.json");
+    const healedState = JSON.parse(await readFile(stateFile, "utf8"));
+    expect(healedState.config_path).toBe(configPath);
+    expect(healedState.ready).toBe(true);
+    await cli("stop");
+
+    // Start an unrelated live process to test PID reuse and live foreign config protection.
+    foreignProc = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
+    await new Promise<void>((res) => foreignProc!.once("spawn", () => res()));
+    const foreignBirth = await processBirth(foreignProc.pid!);
+    expect(foreignBirth).toBeTruthy();
+
+    // Case 1: Live PID with a DIFFERENT recorded birth -> original foreign process exited (PID reused).
+    await writeFile(
+      stateFile,
+      JSON.stringify({
+        pid: foreignProc.pid,
+        config_path: otherConfigPath,
+        process_start: "different birth",
+        ready: true,
+      }),
+    );
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "dead_mismatch" });
+    await expect(manageGateway(configPath, config, "stop")).resolves.toMatchObject({ text: "STOPPED", success: true });
+    await expect(readFile(stateFile)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+
+    // Case 2: Live PID with matching birth -> active foreign node; refuse to signal and keep state file.
+    const liveForeignState = {
+      pid: foreignProc.pid,
+      config_path: otherConfigPath,
+      process_start: foreignBirth,
+      ready: true,
+    };
+    await writeFile(stateFile, JSON.stringify(liveForeignState));
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "live_mismatch" });
+    await expect(manageGateway(configPath, config, "stop")).rejects.toMatchObject({
+      name: "GatewayConfigMismatchError",
+      code: GATEWAY_CONFIG_MISMATCH_CODE,
+      message: GATEWAY_CONFIG_MISMATCH_MESSAGE,
+      stateConfigPath: otherConfigPath,
+    });
+    await expect(manageGateway(configPath, config, "start")).rejects.toBeInstanceOf(GatewayConfigMismatchError);
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+    expect(JSON.parse(await readFile(stateFile, "utf8"))).toEqual(liveForeignState);
+
+    // Case 3: Live PID with missing process_start -> fail closed, keep state file, refuse to signal.
+    const missingBirthState = {
+      pid: foreignProc.pid,
+      config_path: otherConfigPath,
+      process_start: "",
+      ready: true,
+    };
+    await writeFile(stateFile, JSON.stringify(missingBirthState));
+    await expect(inspectGatewayStateConflict(configPath)).resolves.toMatchObject({ kind: "live_mismatch" });
+    await expect(manageGateway(configPath, config, "start")).rejects.toBeInstanceOf(GatewayConfigMismatchError);
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+    expect(JSON.parse(await readFile(stateFile, "utf8"))).toEqual(missingBirthState);
+  } finally {
+    process.stderr.write = origWrite;
+    foreignProc?.kill();
+    await manageGateway(configPath, config, "stop").catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 45000);

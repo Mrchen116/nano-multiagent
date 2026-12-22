@@ -1614,13 +1614,17 @@ pub fn run_local_admin_sync(
                 .unwrap_or("Local node operation failed")
                 .to_string();
             let code = parsed["error_code"].as_str().unwrap_or("local_admin_error");
+            let mut body = json!({
+                "code": code,
+                "detail": message,
+            });
+            if let Some(config_path) = parsed["config_path"].as_str().filter(|s| !s.is_empty()) {
+                body["config_path"] = json!(config_path);
+            }
             return Ok(LocalAdminResult {
                 status,
                 ok: false,
-                body: json!({
-                    "code": code,
-                    "detail": message,
-                }),
+                body,
             });
         }
     }
