@@ -1,0 +1,73 @@
+# chore-1090 Windows 持续回归方案
+
+## Changelog
+
+## 现状分析
+
+### 涉及范围
+基线 d1040208c 的 ci.yml 在 Ubuntu 跑六片，桌面契约仅选测 Windows。ci_change_scope.py 负责路径与累计差异。新增独立 Windows workflow、tests/integration 下探针和选路回归。
+### 既有约束
+保留归档、并行度与已有检查。默认 main 不接收仅在 develop 放置的 schedule。已有每日 develop workflow_dispatch（Actions 50878625645 等）可直接挂载，不改调度者。
+### 可复用能力
+复用 desktop-candidate 构建步骤、Windows smoke 的 host-state 和 bootstrap、现有 IM/ws 依赖、GitHub hosted windows-2025 单次虚机。真实发布页有 Crewden-Desktop-Setup-x64.exe 和资产摘要。开发 bundle 指向编译后的 apps/node/lib、IM 和前端。
+### 相关历史
+bugfix-1075 升级前准入、1077 换址、1078 毒事件、1080 孤儿回合提供反例。#874–879 未合入时允许探针真实判红，保留证据，不放宽断言。
+
+## 架构总览
+
+CI 范围输出增补 windows_smoke，后接独立 Windows 源码 job。每日 develop dispatch 同时调用 Windows 夜间 workflow，后端矩阵和安装回归互不依赖。专属开发分支可临时用 push 入口只触发同一组 Windows jobs 取证，交付删除临时入口。
+
+## 关键决策
+
+- 增量选路覆盖 apps 下 IM、节点、桌面、packages 下 DSH、PA、契约和关联依赖、Windows 构建和探针自身。全量及不确定路径保守运行，其他 scope 不变。
+- 只在临时根运行。脚本控制生命周期、超时、进程归属，Windows 强杀前比对本次 PID、父子链或命令行及路径。失败也执行清理，安装和系统级注入限 GitHub 临时 Windows runner。日志只上传合成场景脱敏诊断，不传配置、数据库、身份文件。
+- 用真实桌面、IM、Node、执行子进程，仅模型替换为回环随机端口受控服务。源码跳过打包，夜间在有空格的临时路径静默安装当前最新稳定版（相对未发布候选的 N-1，记录 tag 和校验 SHA），实际启动写入旧 SQLite、配置、versions，再覆盖安装本次构建，检查命中新包、原身份、历史与后续回复。
+- 六片沿用 pnpm test --shard 和完整构建依赖，fail-fast 关闭。产品失败与探针错误都红，证据区分归因。
+
+## 接口与数据流
+
+1. 独立真实 IM 随机端口，通过本机非回环私网 IPv4 和有效会话验证同源 WS 5 秒内 stream.ready、异源升级前 403，禁止 1008。独立报告，失败仍尝试 Solo。
+2. debug crewden-desktop.exe --headless-host --isolated-root 临时根 --dev-repo-root 仓根，明确 CREWDEN_NODE_BIN 并构建 Windows 受管宿主。通过 bootstrap 和桌面客户端 HTTP 入口核对 Solo ready 与节点 online（源码 90 秒），model-setup status 15 秒，保存本地模型并首次查 capabilities，核实返回实时能力。创建 PA，读角色 200，发唯一消息并核对 WS 45 秒内收到目标回复。
+3. Stub 确认第二轮请求已挂起才强杀对应 gateway。检查旧状态自愈、PID 更替、重新在线、第二轮曾运行且最终收口、第一轮仍在、第三轮回复。按产品允许路径触发重启。扫描宿主、IM、节点与子进程日志及探针观测，unsupported_message_type、1008、startup_stalled、未处理 -32004、重复 403、夜间异常 400 判红。限时、缺失证据均失败。
+4. 夜间对安装后栈增加 IM、节点、执行子进程强杀，用隔离链路制造永久 403 和畸形记录，40 秒延迟、断连恢复和 LAN 地址切换。各故障确认到达目标并检查有界恢复与真实请求，禁止影响 runner 外部网络。自动恢复不受产品支持时按公开重启或换址入口操作，区分恢复手段。注入预期拒绝与意外重试分开。
+5. 每个场景输出耗时和断言阶段，依赖失败不伪报其后步骤成功。单测覆盖选路、异常与合法对照，实跑保留 Actions 原始 job 与脱敏 artifact。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 验证投影 |
+|---|---|---|
+| Web | platform-exempt | 不改界面，观察客户端协议 |
+| Desktop (macOS) | platform-exempt | 保留现有契约 |
+| Desktop (Windows) | platform-exempt | 只测现有源码与安装包 |
+| iOS | platform-exempt | 保留原选路 |
+| Node (macOS / Windows / Linux) | platform-exempt | 仅新增 Windows 回归 |
+
+## 本次审查安排
+
+| 审查编组 | 必须回答的问题 / 对应目标 | 能力与使用阶段 | 证据方法、范围与共享定位 |
+|---|---|---|---|
+| A | 能否检出假绿，是否破坏已有 CI，真实安装与跨进程恢复证据是否成立 | change-code-review + product-journey-review 实施后 | 终版 diff、Windows Actions 各 job 原始记录和诊断、测试反例，复核从真实安装器到对话恢复，不涉及模型质量 |
+
+无界面变更，验收对象为 CI 的无头检查结果，不录屏。
+
+## 契约层增量 (delta-spec)
+
+no spec delta。沿用 gateway/service-lifecycle、im/agents-nodes 与 personal-agent 的现有行为，不改变产品、模型输入或随包技能。
+
+## 风险与回退
+
+Windows 原有测试或未合入缺陷可能判红，留下失败证据和 active unit。回退本单新增检查即可，不改原有门禁。
+
+## 一次性部署迁移
+
+无。
+
+## Runbook for Reviewer
+
+无常驻服务。前置为 hosted Windows runner、仓库只读发布资产和当前 checkout，核对 gh release view 资产、job SHA。用 gh run view RUN --log 与 gh run download RUN 检查原始证据。源码构建后 node tests/integration/windows-e2e-smoke.mjs 启动，finally 调用同根 --stop。夜间仅在全新 hosted runner 按工作流运行，检查安装摘要、前后数据和故障恢复阶段。缺任一必要观察记录为未验。
+
+## Milestones
+
+| ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
+|---|---|---|---|---|---|
+| M1 | Windows 回归 | 无 | A | Windows 检查、选路及测试 | [reviewer] 三个 Scenario 有真实 Windows 证据且旧检查保留；[worker] 选路与反例、源码及夜间任务运行，归因失败并记录边界 |
