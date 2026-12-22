@@ -22,10 +22,14 @@ export async function expectPrivateState(path: string, live: boolean) {
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $user
     foreach ($path in ($env:STATE_PATHS | ConvertFrom-Json)) {
-      $acl = Get-Acl -LiteralPath $path
+      $acl = if ([IO.Directory]::Exists($path)) {
+        [IO.Directory]::GetAccessControl($path)
+      } else {
+        [IO.File]::GetAccessControl($path)
+      }
       $acl.GetOwner($sid).Value
       foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
-        "$($rule.IdentityReference.Value) $($rule.AccessControlType) $($rule.FileSystemRights)"
+        $rule.IdentityReference.Value, $rule.AccessControlType, $rule.FileSystemRights -join ' '
       }
       '---'
     }

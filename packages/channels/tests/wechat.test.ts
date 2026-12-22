@@ -1,10 +1,10 @@
 import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { allowOtherReaders, expectPrivateState } from './wechat-permissions.js';
-import * as permissions from '../src/wechat/state-permissions.js';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { allowOtherReaders, expectPrivateState } from './wechat-permissions.js';
+import * as permissions from '../src/wechat/state-permissions.js';
 import {
   WeChatConnection,
   isWeChatChannelRevokedOnDisk,
@@ -232,17 +232,15 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     if (url === '/ilink/bot/getupdates') {
       activePolls++;
       maxConcurrentPolls = Math.max(maxConcurrentPolls, activePolls);
-      const done = () => { if (activePolls > 0) activePolls--; };
-      req.on('close', done);
+      // The request body finishes before a long poll ends. Count the response lifetime.
+      res.once('close', () => { activePolls--; });
       if (queuedUpdates.length > 0) {
         const next = queuedUpdates.shift()!;
-        done();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(next));
         return;
       }
       releasePoll = payload => {
-        done();
         if (!res.writableEnded) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payload));
@@ -341,6 +339,7 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     } finally {
       denied.mockRestore();
     }
+    await rm(stateDir, { recursive: true });
     await first.start();
     await vi.waitFor(() => expect(releasePoll).toBeDefined());
 
@@ -365,8 +364,9 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(sentMessages.at(-1)).toEqual({ to: 'owner_wxid', text: '收到，**主人**！' });
 
     // Stop first poller while getupdates is hanging, then start second: maxConcurrentPolls stays 1!
+    expect(activePolls).toBe(1);
     await first.stop();
-    expect(activePolls).toBe(0);
+    await vi.waitFor(() => expect(activePolls).toBe(0));
 
     // Reopening a legacy file must remove explicit grants as well as inherited ones.
     await allowOtherReaders(dbPath);
@@ -385,6 +385,7 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     })));
     expect(activePolls).toBe(0);
     await second.stop();
+    expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1', 1)).toBe(true);
 
     // purgeWeChatChannelState deletes sqlite3 + wal/shm
     await purgeWeChatChannelState(stateDir, 'ch_wx_1');
