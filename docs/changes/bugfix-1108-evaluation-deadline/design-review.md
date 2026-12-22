@@ -73,3 +73,7 @@ Approved（0 CRITICAL / 0 WARNING）
 ### Recommendations
 
 - **R2-R1** 晚归回归可同时检查本次审计目录的 receipt.json 与 prepared.json。仅检查返回对象或新写出的 failure.json 无法发现旧的 ready 收据残留。用原探针的一条消息检查非零导入数和零模型调用，避免默认空审计误通过。
+
+### Author Resolutions
+
+- R2-R1 accepted，真实晚快照用例同时核对 receipt.json、非零导入、零调用、prepared.json 不存在和进程已退出。
