@@ -43,3 +43,49 @@ Approved
 
 - R1-R1 accepted。按去掉 .cjs 的名称选择协议，保留双向审批结果核对。
 - R1-R2 accepted。独立路径反例检查后备命令不执行，按文件对照 Windows 报告。
+
+## Round 2
+
+### Metadata
+
+- reviewer 为独立 Gate 2 reviewer `/root/design`
+- target 为 `3d2010140f19df66f7401ca96bf5eae177b51d8b`，复核 incident.md、design.md 全文、M1-cli 证据与新增 M2-lifetime 骨架
+- review_mode 为 full
+- mode_reason 为用户明确将两项实际运行时竞态纳入 1B，生产职责与 milestone 均已变化
+- started_at 2026-12-22T16:43:50Z
+- completed_at 2026-12-22T16:45:05Z
+- duration 75s
+
+### Verdict
+
+Approved
+
+0 CRITICAL / 0 WARNING
+
+### Coverage
+
+- M1 与归因。核对初始六片报告、M1-cli/evidence.md 及 review.md。保留原有 86 个失败项的逐文件对照，原始协议替身、隔离入口、真实 argv、ACL、身份与审批核验仍属 M1。Windows 第 8、9 次定向运行均在 `cli-dreaming-runner.ts:1385` 删除目录时发生 EPERM，分别涉及挂起上下文后的健康批次与握手超时，第 8 次另见空闲退出复用失败。早先一轮全绿不能覆盖后续复现。
+- 主会话。[退出实验](https://github.com/Mrchen116/nano-multiagent/actions/runs/51111960925/job/157834375726) 中 PID 8148 在 exitCode 仍为 null 时已报 ESRCH，第二次 session/prompt 写入早于 exit 和 close。5152 的受控复现进一步记录 write EPIPE。`apps/node/src/main.ts:573` 组装的 CliMainRuntime 在 `runtime/cli-main-runtime.ts:1648,1904,2091,2511` 已有复用入口、进程引用和撤销旧回调及网关的路径。只在下一次发送前据退出事实选用既有恢复，维持原会话 ID 核验与发送失败不重放。沿用 `drivers/process-tree.ts` 的 ESRCH 判据，不把 EPERM 当退出，不在读帧路径丢弃尾帧。
+- Dreaming。[关闭屏障](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112716969/job/157837044752) 中，5228 占用批次目录，7796 记录同一 cwd 和父 PID，删除失败后释放屏障时二者仍存活，随后才开始 taskkill。可证该顺序足以触发错误，不能外推所有历史 EPERM 的原因或默认配置的频率。该次日志还有 runner 回收孤儿进程的记录，修复后须独立证明进程与目录回收。
+- 归属与关闭边界。`apps/node/src/main.ts:414,581` 将同一 runner 注入主运行时。`knowledge/cli-dreaming-runner.ts:424-461,649-679,923-975,1384-1386` 显示握手期间可先退出等待，强制结算与 finally 都可能删目录。Codex、Claude、ACP 分别在 `drivers/drivers.ts:262,656` 和 `drivers/acp-driver.ts:138` 转发 onSpawn，先于握手返回。CliProcess 负责进程关闭，runner 负责本批目录和单次结算。复用共享 close 的结果，按批收齐后再删，避免重复终止、吞掉错误或按时间猜测文件释放。关闭拒绝不得视为成功。原 watchdog、手动取消、强制回执和已完成结果保持独立于后台清理，不延长产品时限。
+- 契约与审查。对照 `docs/specs/gateway/global-agent.md:666-670` 和 `agent-capabilities.md:1611-1631` 的主引擎续接与隔离沙箱保证。保留原有身份、恢复条件、上下文组装、模型可见回执和正式记忆提交规则，no spec delta 成立。五端矩阵将三系统 Node 运行时纳入验证，未改桌面容器、界面、跨组件旅程、工具语义、Prompt、模型可见状态字段或迁移。受控协议进程配合真实 Windows 进程和目录观测可直接判断竞态，无需外部账号、原型或录屏。
+- 里程碑。M1 替身支持 M2 反例，两个 milestone 串行，职责与文件归属明确。保留排除项和原 CI，Windows 须覆盖原 117 项及新增反例，检查新旧 PID、唯一提交、忙状态、回执和事后目录删除，配合 macOS 窄测、独立代码审查与 PR 门禁。此轮只批准设计，尚未确认任何 M2 修复或归档条件。
+
+### 历史问题闭环
+
+- R1-R1，Author Resolution 为 accepted。复核 `external-worker-approval.test.ts:13` 取 basename 时移除 .cjs，保留按引擎区分的协议。closed。
+- R1-R2，Author Resolution 为 accepted。核对第 9 次 Windows 日志中 codex.exe、claude.cmd、agy.bat 混装哨兵对照，隔离后缺失命令均查找不到，私有入口可解析。closed。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- R2-R1 在屏障实验中分别记录批处理父 PID 和实际 Node 子 PID 退出，确认回收由被测运行时完成，避免将 runner 退出后的孤儿清理计为成功。
+- R2-R2 同步检查正常提炼已完成但关闭尚在进行时的结果和账本，确保清理等待不会让 watchdog 另发超时回执。
+
+### Author Resolutions
+
+- R2-R1 accepted。关闭屏障覆盖父子 PID、实际工作目录和释放后删除，不依赖 runner 清理。
+- R2-R2 accepted。覆盖正常结果与慢退出重叠，检查回执、强制边界和异步删除。
