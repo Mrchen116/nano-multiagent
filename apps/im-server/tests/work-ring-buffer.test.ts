@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
+import { workSyncLimits } from '@nano/product-contracts';
 import { skeletonizeWorkEventForSync } from '@nano/product-contracts/work-payload-bounds';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import { createServer } from '../src/server.js';
@@ -327,7 +328,7 @@ describe('M2 IM Tier 2 skeleton ring buffer, canonical_seq, revisions & exemptio
         const events = raw.map(e => skeletonizeWorkEventForSync(e, sha256(JSON.stringify(e.payload))));
         batch.push(...events);
         seq += events.length;
-        if (t % 10 === 0 || t === TURNS_PER_AGENT) {
+        if (batch.length + events.length > workSyncLimits.batchEvents || t === TURNS_PER_AGENT) {
           const res = await postBatch('j-bench', seq - batch.length, batch);
           expect(res.statusCode, res.body).toBe(200);
           expect(res.json().through_seq).toBe(seq - 1);
