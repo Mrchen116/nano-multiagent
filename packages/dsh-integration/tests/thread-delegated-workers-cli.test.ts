@@ -21,10 +21,11 @@ describe('thread-delegated external CLI workers', () => {
       await mkdir(fakeBin, { recursive: true });
 
       const capturePath = join(dir, 'claude-thread-capture.json');
+      const inspected = join(dir, 'mcp-inspected');
       const claudeScript = writeCliFixture(
         join(fakeBin, 'claude'),
         `#!${process.execPath}
-const { readFileSync, statSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 
@@ -84,6 +85,8 @@ async function runThreadMcp(handback) {
         mcpServers: Object.keys(mcpConfig.mcpServers ?? {}),
         mcpResult,
       }));
+      // Reporting completion lets the driver delete mcp.json. Keep it live for the ACL check.
+      while (!existsSync(${JSON.stringify(inspected)})) await new Promise(resolve => setTimeout(resolve, 10));
       process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: cliSessionId, model: 'claude-test' }) + '\\n');
       process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', session_id: cliSessionId, is_error: false, result: 'cli-turn-done' }) + '\\n');
     }
@@ -208,6 +211,7 @@ export function apply(ctx) {
       expect(cap.isFile).toBe(true);
       if (process.platform === 'win32') expectPrivateWindowsFile(cap.argv[cap.argv.indexOf('--mcp-config') + 1]);
       else expect(cap.fileMode).toBe(0o600);
+      await writeFile(inspected, 'ok');
       expect(cap.argv.join(' ')).not.toContain('NANO_WORKER_THREAD_KEY');
       expect(cap.mcpResult.listed).toEqual(['parent_report', 'thread_handback', 'thread_read', 'thread_reply']);
       // Non-owner group reply under !policy.enabled failed closed cleanly without prompting an interactive card.

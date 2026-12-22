@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A controlled subprocess speaking the portions of all three transports used by a main turn.
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 
@@ -76,7 +76,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (mode === 'crash' || mode === 'restore-crash') process.exit(9);
   if (mode === 'reject') return send({ id, error: { code: -32002, message: 'model unavailable' } });
   if (mode === 'disconnect') {
-    process.stdout.end();
+    // Windows pipes have no half-close. Close the writer while stdin keeps the peer alive.
+    if (process.platform === 'win32') closeSync(1);
+    else process.stdout.end();
+    log({ disconnected: process.pid });
     return;
   }
   if (mode === 'tool') {

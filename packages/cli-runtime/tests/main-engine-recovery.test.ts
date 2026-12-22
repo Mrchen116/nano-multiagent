@@ -167,10 +167,10 @@ it('leaves the root running when recovery would interrupt scheduled work', async
   f.mode('silent');
   await f.start();
   await f.submit('task','schedule');
-  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
   await expect(f.rt.request('configuration.usage', { agentId: 'a' })).resolves.toMatchObject({ busy: [] });
   await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
   expect(f.rt.getSessionState('s')).toBe('running');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
 });
 
 it('protects a turn containing both an Inbox wake and a scheduled followup', async () => {
@@ -354,6 +354,7 @@ describe('Global ACP recovery', () => {
     await f.submit('first');
     await f.rt.drainAgent('a');
     const pid = f.wire()[0].pid;
+    if (mode === 'disconnect') expect(f.wire()).toContainEqual({ disconnected: pid });
     await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
     f.mode('ok');
     await f.submit('second');
