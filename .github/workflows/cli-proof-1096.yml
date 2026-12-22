@@ -22,6 +22,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
       - name: Build native helpers
+        id: native
         run: |
           $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
@@ -37,7 +38,7 @@ jobs:
       - name: Probe custom PATH
         run: pnpm exec vitest run apps/node/tests/desktop-local-admin.test.ts -t 'probes workers with candidate PATH'
       - name: CLI fixtures
-        if: success() || failure()
+        if: always() && steps.native.outcome == 'success' && !cancelled()
         run: >-
           pnpm exec vitest run --maxWorkers=2
           apps/node/tests/cli-main-node-bootstrap.test.ts

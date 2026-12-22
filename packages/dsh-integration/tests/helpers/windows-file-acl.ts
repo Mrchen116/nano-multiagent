@@ -7,7 +7,7 @@ export function expectPrivateWindowsFile(file: string) {
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const output = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
     $ErrorActionPreference = 'Stop'
-    $acl = Get-Acl -LiteralPath $env:FIXTURE_MCP_PATH
+    $acl = [System.IO.File]::GetAccessControl($env:FIXTURE_MCP_PATH)
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544') # User, SYSTEM, Administrators
     $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])

@@ -15,9 +15,12 @@ afterEach(async () => {
 
 function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number) {
   const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
-  const executableOverride = writeCliFixture(join(root, 'cli.mjs'),
-    readFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), 'utf8'));
-  const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: executableOverride, args: [], env: {} };
+  const script = join(root, 'cli.mjs');
+  const source = readFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), 'utf8');
+  // ACP accepts a command plus arguments. It must own stdout directly for the live disconnect test.
+  const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: process.execPath, args: [script], env: {} };
+  const executableOverride = runtime === 'acp:lab' ? process.execPath : writeCliFixture(script, source);
+  if (runtime === 'acp:lab') writeFileSync(script, source);
   const cfg: AgentConfiguration = {
     agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
     mode: 'global', mainRuntime: runtime, model: 'candidate', provider: runtime,
@@ -164,6 +167,7 @@ it('leaves the root running when recovery would interrupt scheduled work', async
   f.mode('silent');
   await f.start();
   await f.submit('task','schedule');
+  await waitFor(() => expect(f.wire().some(m => m.method === 'session/prompt')).toBe(true));
   await expect(f.rt.request('configuration.usage', { agentId: 'a' })).resolves.toMatchObject({ busy: [] });
   await expect(f.rt.recoverAgent('a',false)).rejects.toMatchObject({code:'agent_busy'});
   expect(f.rt.getSessionState('s')).toBe('running');

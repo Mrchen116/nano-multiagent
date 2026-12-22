@@ -72,7 +72,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
     const dir = await makeTempDir('nano-worker-probers-');
     const codexBin = await makeStubScript(
       dir,
-      'stub-codex',
+      'stub-codex.mjs',
       `
       import { createInterface } from 'node:readline';
       const rl = createInterface({ input: process.stdin });
@@ -107,7 +107,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
     );
     const claudeBin = await makeStubScript(
       dir,
-      'stub-claude',
+      'stub-claude.mjs',
       `
       import { createInterface } from 'node:readline';
       const rl = createInterface({ input: process.stdin });
@@ -138,7 +138,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
     );
     const agyBin = await makeStubScript(
       dir,
-      'stub-agy',
+      'stub-agy.mjs',
       `
       import { createInterface } from 'node:readline';
       const rl = createInterface({ input: process.stdin });

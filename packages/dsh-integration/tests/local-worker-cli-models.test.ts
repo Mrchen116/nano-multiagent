@@ -7,8 +7,11 @@ import type { WorkerModelOption } from '@nano/product-contracts';
 import { openCliWorker } from '../src/local-workers/drivers.js';
 
 const tempDirs: string[] = [];
+const workers: Awaited<ReturnType<typeof openCliWorker>>[] = [];
 
 afterEach(async () => {
+  // stop() interrupts a turn but leaves reusable sessions holding the working directory.
+  await Promise.all(workers.splice(0).map(worker => worker.close()));
   vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true });
@@ -60,6 +63,7 @@ describe('local-worker CLI model passthrough', () => {
       onDetail: async () => {},
       onEnd: codexEnded,
     });
+    workers.push(codexWorker);
     await codexWorker.send('hello');
     await expect.poll(() => codexEnded.mock.calls.length).toBe(1);
     await codexWorker.stop();
@@ -98,6 +102,7 @@ describe('local-worker CLI model passthrough', () => {
       onDetail: async () => {},
       onEnd: async () => {},
     });
+    workers.push(claudeWorker);
     await claudeWorker.send('hello');
     await claudeWorker.stop();
     const claudeArgs = JSON.parse(await readFile(join(dir, 'claude-args.json'), 'utf8')) as string[];
@@ -159,6 +164,7 @@ describe('local-worker CLI model passthrough', () => {
       onDetail: async () => {},
       onEnd: async () => {},
     });
+    workers.push(agyWorker);
     await agyWorker.send('hello');
     await agyWorker.stop();
     const agyFrames = (await readFile(join(dir, 'agy-frames.jsonl'), 'utf8'))
