@@ -1,4 +1,4 @@
-import { closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
+import { evaluationEndpoint, closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -14,7 +14,7 @@ import {
 import { prepareProfile, RuntimeClient } from '../client.js';
 import type { HaloAppServerSpec, HaloRuntimeStage } from './halo-runtime.js';
 import {
-  denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct,
+  denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, registerEvaluationProduct, startEvaluationClient,
   type EvaluationProductCallbacks, type EvaluationProductInput,
 } from './product-host.js';
 
@@ -272,7 +272,7 @@ export class NanoHaloEvaluationController {
     await rm(join(home, 'runtime.json'), { force: true });
 
     const socketDir = await mkdtemp(join(tmpdir(), 'nhalo-'));
-    const socketPath = join(socketDir, 'control');
+    const endpoint = evaluationEndpoint(socketDir);
     const runtimePluginPath = fileURLToPath(new URL('./halo-runtime.js', import.meta.url));
     await prepareProfile(home, [
       ...this.options.providerPatch,
@@ -281,7 +281,7 @@ export class NanoHaloEvaluationController {
           id: 'nano-halo-evaluation',
           name: runtimePluginPath,
           config: {
-            socket: socketPath,
+            socket: endpoint.path,
             workspace,
             agentId: params.identity.agentId,
             ownerId: params.identity.ownerId,
@@ -369,7 +369,7 @@ export class NanoHaloEvaluationController {
       cwd: workspace,
     };
 
-    const client = new RuntimeClient({ home, cwd: workspace, env: this.options.environment, onLog: this.options.onLog });
+    const client = startEvaluationClient(endpoint, { home, cwd: workspace, env: this.options.environment, onLog: this.options.onLog });
     const { deliveries, deliver } = evaluationDeliveries(dir, 2);
     const product = this.options.createProduct({
       configuration,
@@ -411,7 +411,7 @@ export class NanoHaloEvaluationController {
       });
       await client.rpc.request('runtime.timezone', { timezone: this.options.timeZone });
 
-      control = await connectEvaluationControl(socketPath, 8000);
+      control = await connectEvaluationControl(endpoint, 8000);
       const { peer } = control;
 
       const sandbox: ActiveHaloSandbox = {

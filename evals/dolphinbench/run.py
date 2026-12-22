@@ -27,6 +27,9 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from eval_common import WorkerProcess  # noqa: E402
+
 
 PERSONA_TIMEZONES = {
     "morgan": "America/Los_Angeles",
@@ -74,23 +77,18 @@ def atomic_write_json(path: Path, data: Any) -> None:
             time.sleep(0.5 * (attempt + 1))
 
 
-class ServiceBridge:
+class ServiceBridge(WorkerProcess):
     """JSON-lines RPC client over the long-lived `evals/dolphinbench/service.ts` worker."""
 
     def __init__(self, repo_root: Path, env: dict[str, str]) -> None:
-        self._proc = subprocess.Popen(
-            ["pnpm", "exec", "tsx", str(repo_root / "evals/dolphinbench/service.ts")],
-            cwd=str(repo_root),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=sys.stderr,
-            text=True,
-            bufsize=1,
-            env=env,
+        super().__init__(
+            repo_root / "evals/dolphinbench/service.ts", repo_root, env=env
         )
         self._next_id = 1
 
-    def call(self, method: str, params: dict[str, Any]) -> Any:
+    def call(
+        self, method: str, params: dict[str, Any], *, timeout_s: float | None = None
+    ) -> Any:
         assert self._proc.stdin is not None and self._proc.stdout is not None
         req_id = self._next_id
         self._next_id += 1
@@ -98,8 +96,11 @@ class ServiceBridge:
             json.dumps({"id": req_id, "method": method, "params": params}) + "\n"
         )
         self._proc.stdin.flush()
+        deadline = time.monotonic() + timeout_s if timeout_s is not None else None
         while True:
-            line = self._proc.stdout.readline()
+            line = self._readline(
+                None if deadline is None else max(0, deadline - time.monotonic())
+            )
             if not line:
                 rc = self._proc.poll()
                 raise RuntimeError(
@@ -120,18 +121,13 @@ class ServiceBridge:
             return resp["result"]
 
     def close(self) -> None:
-        if self._proc.poll() is not None:
-            return
         try:
-            self.call("close", {})
-        except Exception:
+            if self._proc.poll() is None:
+                self.call("close", {}, timeout_s=5)
+        except (OSError, RuntimeError, ValueError):
             pass
-        try:
-            if self._proc.stdin:
-                self._proc.stdin.close()
-            self._proc.wait(timeout=5)
-        except Exception:
-            self._proc.kill()
+        finally:
+            self._finish(5)
 
 
 def parse_range(spec: str | None, total: int) -> tuple[int, int]:

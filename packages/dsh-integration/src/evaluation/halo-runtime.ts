@@ -110,7 +110,7 @@ function normalizeTextContent(blocks: unknown[]): string {
  *
  * Args:
  *   ctx: Isolated DSH Cordis context for one sandbox run.
- *   config: Sandbox paths, stage, limits, and UDS control socket location.
+ *   config: Sandbox paths, stage, limits, and local control endpoint location.
  */
 export function apply(ctx: Context, config: HaloRuntimeConfig) {
   const started = Date.now();
@@ -362,7 +362,7 @@ export function apply(ctx: Context, config: HaloRuntimeConfig) {
     return;
   });
 
-  listenForEvaluationControl(ctx, config.socket, peer => {
+  return listenForEvaluationControl(ctx, config.socket, peer => {
     apps.bind(peer);
 
     peer.handle('beginTurn', async value => {
