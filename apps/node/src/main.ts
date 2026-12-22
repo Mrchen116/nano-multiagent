@@ -763,6 +763,7 @@ const wechatStateRoot = join(home, 'wechat-state');
 let wechatLogin: WeChatLoginCoordinator;
 const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   snapshot: () => workerModelCatalog.snapshot(),
+  cachedSnapshot: () => workerModelCatalog.cachedSnapshot(),
   refresh: () => refreshWorkerCatalogAndBroadcast('always'),
 });
 const verification = new RuntimeVerification(configuration,runtime,modelSetup);

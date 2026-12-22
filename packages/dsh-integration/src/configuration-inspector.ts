@@ -105,6 +105,16 @@ const STANDARD_PLUGIN_DIR_ENTRIES = new Set([
 const AGENT_CONTEXT_BUNDLE = 'dsh-agent-context';
 const DEFAULT_RESIDENT_IDLE_MS = 5 * 60_000;
 
+/** Return the default startup-progress silence budget before declaring `startup_stalled`.
+ *
+ * Windows Defender scans and slow VM CPU contention can stall a single synchronous
+ * native or bundle load past 30s without emitting a completed-module notification,
+ * so Windows uses 60s (40% of its 150s startupMs, matching POSIX's 7s/20s ratio).
+ */
+export function defaultStartupIdleMs(windows: boolean, workerMs: number): number {
+  return windows ? Math.max(workerMs, 60_000) : workerMs;
+}
+
 async function hasNoCustomAgentPlugins(config: AgentConfiguration, cwd: string): Promise<boolean> {
   const agentHome = resolveAgentHome(config, cwd);
   if (!agentHome) return true;
@@ -636,7 +646,7 @@ export class ConfigurationInspector {
     const startupMs = startupBudget && installedProfile(input) ? startupBudget : 0;
     const executionMs = startupMs ? this.options.managedTimeoutMs ?? budgets.managedWorkerMs : workerMs;
     const startupDeadline = started + startupMs;
-    const startupIdleMs = this.options.startupIdleMs ?? budgets.workerMs;
+    const startupIdleMs = this.options.startupIdleMs ?? defaultStartupIdleMs(process.platform === 'win32', budgets.workerMs);
     const deadline = Math.min(input.deadlineAt ?? Infinity, started + startupMs + executionMs);
     let timeoutReason: string | undefined, armedReason: string, expiresAt: number, modules = 0;
     const expire = () => {
@@ -672,7 +682,7 @@ export class ConfigurationInspector {
       checkDeadline();
       worker = slot.worker!;
       stage = startupMs ? 'startup' : 'initialize';
-      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs,prewarmed:false,resident:false});
+      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs,...(startupMs ? {startup_idle_ms:startupIdleMs} : {}),prewarmed:false,resident:false});
       const operation = (async () => {
         if (startupMs) {
           const unsubscribe = worker!.rpc.onNotification((method,value) => {
@@ -689,7 +699,10 @@ export class ConfigurationInspector {
           this.log('inspection.loaded', {...trace,modules,elapsed_ms:Date.now()-started});
           stage = 'initialize';
           clearTimeout(timer);
-          timer = armStartup();
+          // `runtime.health` already unregistered `configuration.startup.progress`, so
+          // `initialize` emits no progress notifications; bound it by the remaining `startupMs`
+          // cap (or earlier request deadline) instead of re-arming the silence-based timer.
+          timer = armDeadline(startupDeadline, 'startup_limit');
         }
         await worker!.rpc.request('initialize', {protocol:1, agents:[], bindings:[], providers:input.providers, packageManager:input.packageManager});
         checkDeadline();
