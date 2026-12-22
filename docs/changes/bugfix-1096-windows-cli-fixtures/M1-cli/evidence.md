@@ -25,3 +25,16 @@
 macOS 采用 Node 24.22.1，隔离 HOME 与 PATH。d550831dc 上同范围 117 项通过，dc35b982f 复跑变动的 main-engine-recovery 与 thread-delegated-workers-cli 共 39 项通过。独立运行命令及完整 Windows 文件清单可在末次运行的 CLI fixtures 步骤复查。
 
 本次保留全部相关业务断言。没有验证商业 CLI 登录、外部模型服务或发布安装包。未改生产代码。单次调度用例的提前关停超时发生在启动期间，测试仍检验提交后立即禁止重启，再确认 prompt 送达后清理。没有据此证明生产环境任意启动时点关停均无竞态。
+
+## 独立审查后的复验
+
+- Windows 原先把含 git.exe 的整个目录加回 PATH。独立反例在同目录放入同名命令，替身缺失时会错误命中。现在筛掉混装目录。macOS 的 Node 解释器路径中有空格时，原先绝对路径 shebang 报 ENOENT。现在用带引用的 exec，独立验证空参数、空格、符号、中文与退出码。
+- [70324680c](https://github.com/Mrchen116/nano-multiagent/actions/runs/51108553759/job/157822418939) 在同步 78388b111 后运行，混装 .exe、.cmd、.bat 哨兵均验证了隔离前后及私有入口。115/117，委派额外 3/3。真实握手后，正常 Dreaming 结果清理时 EPERM，idle-exit 中进程已退出但下一回合报 error。未改变两处断言。
+- macOS 在 70324680c 的两次完整范围尝试中分别见认证探针启动标记超过默认 1 秒和 50ms 手动取消早于 CLI 启动导致 skipped。改为等待 PID 事件，探针准备阶段等待上限 3 秒，原 5 秒测试总限、退出检查和产品时限保持。ae9b6f087 本地 11 项窄测和 117 项定向测试均通过。
+- [ae9b6f087](https://github.com/Mrchen116/nano-multiagent/actions/runs/51109321928/job/157825115368) 在 Windows 重新验证了三个混装目录反例和基线全部 86 项，均通过。额外委派 3/3。定向套件整体 116/117，唯一失败是原本未报错的握手超时用例，清理路径再次报 EPERM。没有重试掩盖该失败。
+
+## 后续生产路径排查边界
+
+- 两轮 EPERM 在不同用例均来自生产 CliDreamingRunner.execute 末尾的 rmSync(stageRoot)，不是创建 CLI 的错误。测试注入的 abortGraceMs 为 50ms，默认值为 5000ms。运行时有界等待 worker.close 后删除工作目录，握手未完成的 worker 也可能稍后才关闭。未确认是哪一处句柄持有，也不推断默认时限的线上复现率。
+- idle-exit 单次出现错误终态，旧 PID 已退出。应另查进程退出与 driver.ended 可见之间是否有间隙，证据不足以断定机制。保留立即发送下一次输入及成功断言。
+- 以上运行时结果均如实上报。本单只处理替身启动、隔离及测试端观测，没有调整生产关闭顺序、放宽清理或替换恢复语义。不能由单次成功推断 Windows 整体稳定。
