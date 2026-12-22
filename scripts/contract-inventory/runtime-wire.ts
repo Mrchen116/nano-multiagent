@@ -50,6 +50,7 @@ export const runtimeDiagnostics = new Map<string, readonly string[]>([
   ['packages/dsh-integration/tests/workflow-lifecycle.test.ts',['workflow.read','workflow.control','workflow.catalog','session.status']],
   ['packages/dsh-integration/tests/personal-security.test.ts',['pa.evidence']],
   ['packages/dsh-integration/tests/cron.test.ts',['session.capabilities','schedule.enabled','schedule.evidence','configuration.features']],
+  ['packages/dsh-integration/tests/memory-runtime.test.ts',['configuration.role']],
 ]);
 
 const prefix = 'packages/dsh-integration/src/';
