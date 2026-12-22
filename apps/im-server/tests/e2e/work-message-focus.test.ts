@@ -75,4 +75,4 @@ it('reads one exact reply summary across a thousand persisted wakes and a retire
   expect((await read('/im/v1/agents/assistant/work/focus?message_id=reply-1')).status).toBe(404);
   expect((await read(`${base}/focus?message_id=reply-1`, f.tokens.outsider)).status).toBe(403);
   expect((await f.http('GET', `${base}/focus?message_id=reply-1`)).status).toBe(401);
-});
+}, 30_000); // Includes process startup, 1,000 persisted turns and 50 real HTTP pages. Frame deadlines stay unchanged.

@@ -1,3 +1,4 @@
+import { seedDatabaseFile } from './helpers/database-file.js';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,13 +10,13 @@ const version = '0.2.0';
 const manifest = { version, source_commit: 'a'.repeat(40), sha256: 'b'.repeat(64), package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0', download_url: `https://github.com/Mrchen116/nano-multiagent/releases/download/v${version}/nano-node.tgz` };
 
 const closers: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+afterEach(async () => { for (const close of closers.splice(0).reverse()) await close(); });
 async function fixture(published = true) {
   const dir = mkdtempSync(join(tmpdir(), 'nano-onboarding-'));
   if (published) {
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
   }
-  const app = await createServer({ dbPath: join(dir, 'im.sqlite3'), publicUrl: 'https://nano.example', nodeReleaseDir: dir });
+  const app = await createServer({ dbPath: seedDatabaseFile(join(dir, 'im.sqlite3')), publicUrl: 'https://nano.example', nodeReleaseDir: dir });
   closers.push(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
   const pair = await registerActiveUser(app.im.identity, 'alice', 'password1', 'Alice');
   app.im.identity.initializeCompany(pair.user.id);
@@ -149,7 +150,7 @@ it('serves Desktop macOS arm64 and Windows x64 materials side-by-side with light
   }
 
   const iosApp = await createServer({
-    dbPath: join(dir, 'im-ios.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'https://nano.example',
     nodeReleaseDir: dir,
     iosDownloadUrl: 'https://testflight.apple.com/join/crewden',
@@ -160,7 +161,7 @@ it('serves Desktop macOS arm64 and Windows x64 materials side-by-side with light
   });
 
   const insecureIosApp = await createServer({
-    dbPath: join(dir, 'im-ios-http.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'https://nano.example',
     nodeReleaseDir: dir,
     iosDownloadUrl: 'http://insecure.example/app',
@@ -323,7 +324,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
 
   // 1) Default (allowPrivateHttp=false): private HTTP IM hides desktop_* and unix script.
   const closedApp = await createServer({
-    dbPath: join(dir, 'closed.sqlite3'),
+    dbPath: seedDatabaseFile(join(dir, 'closed.sqlite3')),
     publicUrl: 'http://10.24.8.15:8011',
     nodeReleaseDir: dir,
     allowPrivateHttp: false,
@@ -336,7 +337,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
 
   // 2) Private HTTP enabled + trusted self-hosted release base: lights up desktop_win32_x64 while keeping available=false & windows_x64=null.
   const privateApp = await createServer({
-    dbPath: join(dir, 'private.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'http://10.24.8.15:8011',
     nodeReleaseDir: dir,
     allowPrivateHttp: true,
@@ -355,7 +356,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
 
   // 3) Public/official cleartext HTTP is ALWAYS blocked even if allowPrivateHttp=true!
   const publicHttpApp = await createServer({
-    dbPath: join(dir, 'public-http.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'http://im.crewden.work',
     nodeReleaseDir: dir,
     allowPrivateHttp: true,

@@ -43,9 +43,12 @@ it('upgrades old rows once without activating pending or suspended accounts or c
   const schema = readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8')
     .replace(/personal_space_enabled INTEGER NOT NULL DEFAULT 0,\s*/g, '')
     .replace(/\s*space_id TEXT NOT NULL DEFAULT 'company:default',/g, '');
+  // Create the legacy fixture in one commit, then migrate the closed file twice as before.
+  old.exec('BEGIN;');
   old.exec(schema);
   old.prepare("INSERT INTO users(id,username,display_name,owner_id,membership_status,created_at) VALUES('old','old','Old','old','suspended','then')").run();
   old.prepare("INSERT INTO conversations(id,title,owner_id,created_at) VALUES('old-chat','Old','old','then')").run();
+  old.exec('COMMIT;');
   old.close();
   for (let i = 0; i < 2; i++) {
     const db = openDatabase(path);

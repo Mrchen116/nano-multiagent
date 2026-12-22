@@ -15,7 +15,7 @@ afterEach(async () => {
 async function setupServer() {
   const dir = mkdtempSync(join(tmpdir(), 'nano-im-cli-main-'));
   const app = await createServer({
-    dbPath: join(dir, 'im.sqlite3'),
+    dbPath: ':memory:', uploadDir: join(dir, 'uploads'),
     publicUrl: 'https://nano.example',
     nodeReleaseDir: dir,
   });

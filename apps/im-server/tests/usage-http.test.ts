@@ -1,7 +1,8 @@
+import {seedDatabaseFile} from './helpers/database-file.js';
 import { DatabaseSync } from 'node:sqlite';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { createServer as createHttpServer } from 'node:http';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -9,7 +10,20 @@ import { createServer } from '../src/server.js';
 import { randomUUID } from 'node:crypto';
 const closers:(()=>Promise<void>)[]=[];
 afterEach(async()=>{for(const close of closers.splice(0))await close();});
-async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest'){const dir=mkdtempSync(join(tmpdir(),'usage-http-'));const app=await createServer({dbPath:join(dir,'im.sqlite'),publicUrl:'http://127.0.0.1:19400',usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test'}});closers.push(async()=>{await app.close();await new Promise(r=>setTimeout(r,30));rmSync(dir,{recursive:true,force:true});});const pair=await registerActiveUser(app.im.identity,'tester','test-password','Tester');const headers={authorization:`Bearer ${pair.access_token}`};await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available).toBe(true);return {app,headers,owner:pair.user.owner_id,dir};}
+async function fixture(receiverUrl='https://stats.example.test/im/v1/usage/ingest', storage: 'disk' | 'memory' = 'disk'){
+ const dir=mkdtempSync(join(tmpdir(),'usage-http-'));
+ const app=await createServer({
+  dbPath:seedDatabaseFile(join(dir,'im.sqlite')),publicUrl:'http://127.0.0.1:19400',
+  // Queue and rate-limit tests retain real worker transactions without timing hundreds of NTFS journal flushes.
+  usage:{receiverUrl,allowPrivateHttp:true,token:'test-write',acceptToken:'test-write',channel:'test',
+   path:storage==='memory'?':memory:':undefined},
+ });
+ closers.push(async()=>{await app.close();rmSync(dir,{recursive:true,force:true});});
+ const pair=await registerActiveUser(app.im.identity,'tester','test-password','Tester');
+ const headers={authorization:`Bearer ${pair.access_token}`};
+ await expect.poll(()=>app.im.usage?.state(pair.user.owner_id).available,{timeout:5000}).toBe(true);
+ return {app,headers,owner:pair.user.owner_id,dir};
+}
 it('requires explicit consent and rejects statistics fields outside the fixed vocabulary',async()=>{
  const {app,headers}=await fixture();const state=await app.inject({url:'/im/v1/usage/consent',headers});expect(state.json().enabled).toBe(false);expect(state.headers['cache-control']).toBe('no-store');
  const enabled=await app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled:true,receiver:state.json().receiver,policy_version:'1'}});expect(enabled.statusCode).toBe(200);expect(enabled.json().enabled).toBe(true);
@@ -25,7 +39,7 @@ it('ingest credentials cannot read business or administrator data and duplicate 
  expect((await app.inject({url:'/im/v1/conversations',headers:write})).statusCode).toBe(401);
 });
 it('a failed telemetry worker never stops health or normal application reads',async()=>{
- const {app,headers}=await fixture();app.im.usage?.close();
+ const {app,headers}=await fixture();await app.im.usage?.close();
  expect((await app.inject({url:'/health'})).statusCode).toBe(200);
  expect((await app.inject({url:'/im/v1/conversations',headers})).statusCode).toBe(200);
  expect((await app.inject({url:'/im/v1/usage/consent',headers})).json().enabled).toBe(false);
@@ -50,25 +64,38 @@ it('pauses immediately and reports unsaved withdrawal when the storage directory
  const {app,headers,owner,dir}=await fixture();const c=app.im.usage!.state(owner);
  const patch=(enabled:boolean)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled,receiver:c.receiver,policy_version:'1'}});
  expect((await patch(true)).statusCode).toBe(200);
- chmodSync(dir,0o555);
+ // The successful PATCH queues two snapshot writes. Wait for their real journals to close first.
+ await expect.poll(()=> (app.im.usage as any).outstanding,{timeout:5000}).toBe(0);
+ expect(app.im.usage!.state(owner)).toMatchObject({available:true,enabled:true});
+ // Block SQLite's DELETE journal itself, including on systems that ignore POSIX write bits.
+ const journal=join(dir,'im.sqlite.usage.sqlite-journal');
+ mkdirSync(journal);
  try {
   const failed=await patch(false);expect(failed.statusCode).toBe(503);
   const state=(await app.inject({url:'/im/v1/usage/consent',headers})).json();expect(state.enabled).toBe(false);expect(state.suspended).toBe(true);
   expect((await app.inject({url:'/im/v1/conversations',headers})).statusCode).toBe(200);
- }finally{chmodSync(dir,0o755);}
+ }finally{rmSync(journal,{recursive:true});}
  const saved=await patch(false);expect(saved.statusCode).toBe(200);expect(saved.json().suspended).toBe(false);expect(saved.json().enabled).toBe(false);
 });
 
 it('withdrawal bypasses a saturated statistics queue and blocks the actual worker sender',async()=>{
  let received=0;const sink=createHttpServer((_req,res)=>{received++;res.writeHead(200,{'content-type':'application/json'});res.end('{"status":"ok"}');});
  await new Promise<void>(resolve=>sink.listen(0,'127.0.0.1',resolve));closers.push(()=>new Promise<void>(resolve=>sink.close(()=>resolve())));
- const address=sink.address() as {port:number};const {app,owner}=await fixture(`http://127.0.0.1:${address.port}/im/v1/usage/ingest`);
+ const address=sink.address() as {port:number};const {app,owner}=await fixture(`http://127.0.0.1:${address.port}/im/v1/usage/ingest`,'memory');
  await app.im.usage!.consent(owner,true);
  for(let i=0;i<300;i++)app.im.usage!.metric(owner,'requests',1,`request-${i}`);
- await app.im.usage!.consent(owner,false).catch(()=>undefined);
+ expect((app.im.usage as any).outstanding).toBe(256);
+ await expect(app.im.usage!.consent(owner,false)).rejects.toThrow('usage_unavailable');
+ expect(app.im.usage!.state(owner)).toMatchObject({enabled:false,suspended:true});
  await expect.poll(()=> (app.im.usage as any).outstanding).toBe(0);
  await (app.im.usage as any).request('flush',[]);
  expect(received).toBe(0);expect(app.im.usage!.state(owner).enabled).toBe(false);
+ // A dead sender must not pass the zero-delivery assertion.
+ await app.im.usage!.consent(owner,false);
+ await app.im.usage!.consent(owner,true);
+ app.im.usage!.metric(owner,'requests',1,'after-renewal');
+ await (app.im.usage as any).request('flush',[]);
+ expect(received).toBe(1);
 });
 it('attributes success to the consenting initiator even when the Agent owner opts out, without crossing consent generations',async()=>{
  const {app,owner}=await fixture();await app.im.usage!.consent(owner,true);
@@ -285,6 +312,7 @@ it('delivers independent account rows even when an older receiver rejects local 
  const {Usage}=await import('../src/usage.js');
  const u=new Usage({mode:'personal',receiverUrl:'http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest',allowPrivateHttp:true,token:'test-write'},join(dir,'usage.sqlite'),()=>true,()=>'owner');
  try{
+  await expect.poll(()=>u.state('owner').available,{timeout:5000}).toBe(true);
   await u.setDesktop(randomUUID());
   const desktop=u.factState('owner');
   u.metric('owner','agents_created');
@@ -293,12 +321,12 @@ it('delivers independent account rows even when an older receiver rejects local 
   expect(accepted).toEqual([account.generation]);
   expect(rejected).toEqual([desktop.generation]);
  }finally{
-  u.close();await new Promise<void>(resolve=>sink.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});
+  await u.close();await new Promise<void>(resolve=>sink.close(()=>resolve()));rmSync(dir,{recursive:true,force:true});
  }
 });
 
 it('separates trusted Tunnel visitors but keeps one quota for an untrusted peer',async()=>{
- const {app}=await fixture();
+ const {app}=await fixture(undefined,'memory');
  const previous=process.env.IM_TRUSTED_PROXY;
  process.env.IM_TRUSTED_PROXY='127.0.0.1';
  const day=new Date().toISOString().slice(0,10);
