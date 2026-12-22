@@ -50,6 +50,34 @@ jobs:
             }
           } finally {for(const dir of [fixture,mixed])rmSync(dir,{recursive:true,force:true})}
           '@ | node --input-type=module
+      - name: Compare atomic replacement during and after a read
+        run: |
+          @'
+          import {open,writeFile,readFile,mkdtemp,rename,rm} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import assert from 'node:assert/strict';
+          const dir=await mkdtemp(join(tmpdir(),'worker-read-'));
+          const file=join(dir,'worker.json'), next=join(dir,'update.tmp');
+          try {
+            await writeFile(file,'running');
+            await writeFile(next,'completed');
+            const reader=await open(file,'r');
+            let replaced=false;
+            try {
+              assert.equal(await reader.readFile('utf8'),'running');
+              await rename(next,file);
+              replaced=true;
+              console.log('open reader permitted replacement');
+            } catch(e) {
+              console.log('open reader blocked replacement', e.code);
+              if(e.code!=='EPERM') throw e;
+            } finally {await reader.close()}
+            if(!replaced) await rename(next,file);
+            assert.equal(await readFile(file,'utf8'),'completed');
+            console.log('reader closed, replacement verified');
+          } finally {await rm(dir,{recursive:true,force:true})}
+          '@ | node --input-type=module
       - name: Build native helpers
         id: native
         run: |
