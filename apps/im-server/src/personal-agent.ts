@@ -350,6 +350,45 @@ export class PersonalAgents {
       owner_direct:direct,owner_internal:isOwnerInternalConversation(this.db,message.conversation_id,b.owner_id),addressed_to_owner:addressedOwner,addressed_to_agent:addressedAgent||trustedSystemFailureNotice,explicit_mentioned_agent_ids:explicit,
       ...(provider||sourceId?{provider_source_time:provider?.source_time??null,context_only:provider?.context_only===true}:{})};
   }
+  /** Build a per-query resolver for the subset of `sourceFacts` projected into `Work.query` items.
+   *
+   * Caches per-conversation channel and membership checks across all messages in one page so
+   * multi-message PA reads/searches avoid N+1 SQL lookups while matching `sourceFacts` exactly.
+   */
+  createQuerySourceFactsResolver(b: Row): (message: Row, chat: Row) => { is_owner: boolean; conversation_type: string; delivery: 'participant' | 'observer' } {
+    const agentUserId = this.ctx.messaging.agentUser(b.agent_id).id;
+    const convCache = new Map<string, { externalParticipant: boolean; providerOwner: string | undefined; isAgentMember: boolean }>();
+    const getConvFacts = (chat: Row) => {
+      const cid = String(chat.id);
+      const cached = convCache.get(cid);
+      if (cached) return cached;
+      const channel = this.externalChannel(b, chat);
+      const providerOwner = channel ? externalChannelOwnerId(channel) : undefined;
+      const externalParticipant = Boolean(channel && channel.agent_id === b.agent_id && channel.node_id === b.node_id);
+      const isAgentMember = chat.external_source
+        ? externalParticipant
+        : Boolean(one(this.db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', cid, agentUserId));
+      const entry = { externalParticipant, providerOwner, isAgentMember };
+      convCache.set(cid, entry);
+      return entry;
+    };
+    return (message: Row, chat: Row) => {
+      const { externalParticipant, providerOwner, isAgentMember } = getConvFacts(chat);
+      const task = taskNotice(message);
+      const participant = chat.external_source
+        ? externalParticipant
+        : (!task || threadAddressesAgent(this.db, message.id, b.agent_id)) && isAgentMember;
+      const isOwner = message.sender_type === 'user'
+        && message.sender_user_id === b.owner_user_id
+        && (!message.sender_source_id || message.sender_source_id === providerOwner)
+        && !message.pa_agent_id;
+      return {
+        is_owner: isOwner,
+        conversation_type: chat.type,
+        delivery: participant ? 'participant' : 'observer',
+      };
+    };
+  }
   private addressedAgents(message:Row):string[] {
     const reply=message.interaction_reply_json?JSON.parse(message.interaction_reply_json):message.interaction_reply;
     const quoted=message.reply_to_json?JSON.parse(message.reply_to_json):message.reply_to;
