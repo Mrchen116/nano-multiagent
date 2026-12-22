@@ -182,8 +182,33 @@ export class MessageRecords {
       attachmentsJson = JSON.stringify(verified);
     }
     this.db.prepare('UPDATE messages SET content=?,attachments_json=coalesce(?,attachments_json),delivery_status=?,token_usage_json=?,elapsed_ms=?,kernel_message_id=?,awaiting_permission_at=NULL WHERE id=?').run(p.final_content??m.content,attachmentsJson??null,p.delivery_status??'completed',p.token_usage?JSON.stringify(p.token_usage):null,p.elapsed_ms??null,p.kernel_message_id??null,m.id);
+    if (m.sender_type === 'agent' && !m.thread_root_message_id && (p.delivery_status ?? 'completed') === 'completed') {
+      const row = this.db.prepare(`
+        SELECT m.rowid AS row_id FROM messages m
+        JOIN conversations c ON c.id=m.conversation_id
+        WHERE m.id=? AND c.type='direct' AND c.external_source IS NULL
+      `).get(m.id) as { row_id: number } | undefined;
+      if (row) this.markDirectMessagesReplied(m.conversation_id, m.sender.id, Number(row.row_id));
+    }
     syncMessageFts(this.db, m.id);
     if(m.thread_root_message_id) recordThreadDelivery(this.db,m.id);
+  }
+  private markDirectMessagesReplied(conversationId: string, agentId: string, replyRowId: number): void {
+    // Any completed main-timeline DM reply settles prior pending turns in that DM regardless of reply_to.
+    this.db.prepare(`
+      UPDATE direct_message_turns SET replied=1
+      WHERE replied=0
+        AND EXISTS (
+          SELECT 1 FROM messages prev
+          JOIN relay_tasks r ON r.message_id=prev.id
+          WHERE prev.id=direct_message_turns.message_id
+            AND prev.conversation_id=?
+            AND prev.thread_root_id IS NULL
+            AND prev.rowid < ?
+            AND r.idempotency_key NOT LIKE 'retry:%'
+            AND json_extract(r.payload_json,'$.agent_id')=?
+        )
+    `).run(conversationId, replyRowId, agentId);
   }
   /** Apply the existing provisional-message deletion semantics and roll back the projection it wrote on insert.
    * Notes:
@@ -249,14 +274,30 @@ export class MessageRecords {
     if (recipient?.type === 'agent' && !next.pa_agent_id && !next.thread_root_message_id && !isAgentDisableRequested(this.db, recipient.id)) {
       const relay = this.db.prepare(`
         SELECT r.receipt_status,d.session_id,d.turn_id, json_extract(t.payload,'$.status') AS turn_status
-        FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
+        FROM relay_tasks r
+        JOIN messages m ON m.id=r.message_id
+        JOIN conversations c ON c.id=r.conversation_id
         LEFT JOIN direct_message_turns d ON d.message_id=r.message_id
         LEFT JOIN agent_work_turns t USING(session_id,turn_id)
         WHERE r.message_id=? AND c.type='direct' AND c.external_source IS NULL
           AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
           AND COALESCE(d.replied,0)=0
           AND json_extract(r.payload_json,'$.agent_id')=?
-      `).get(next.id, recipient.id);
+          AND NOT EXISTS (
+            SELECT 1 FROM messages reply
+            WHERE reply.conversation_id=m.conversation_id
+              AND reply.thread_root_id IS NULL
+              AND reply.rowid > m.rowid
+              AND (
+                (reply.sender_type='agent' AND reply.sender_user_id=?)
+                OR (
+                  reply.sender_type='system'
+                  AND json_extract(reply.system_notice_json,'$.kind')='agent_processing_failed'
+                  AND json_extract(reply.system_notice_json,'$.agent_id')=?
+                )
+              )
+          )
+      `).get(next.id, recipient.id, recipient.user_id, recipient.id);
       if (relay && (!relay.turn_status || relay.turn_status === 'running' || relay.turn_status === 'waiting_permission')) {
         const wait=relay.turn_status==='running' ? this.ports.agentWait?.(recipient.id,String(relay.session_id),String(relay.turn_id),viewerId) : undefined;
         next = {...next, ...(wait && {agent_wait:wait}), agent_handling: relay.turn_status === 'running' ? 'thinking'
@@ -595,7 +636,7 @@ export class MessageRecords {
     const id = randomUUID().replaceAll("-", "");
     const at = extra.created_at ?? now();
     const sourceAgent=type==='agent'?(this.db.prepare("SELECT agent_id FROM agent_profiles a JOIN users u ON u.username='agent:'||a.agent_id WHERE u.id=?").get(sender) as MessageAgent|undefined):undefined;
-    this.db
+    const insertResult = this.db
       .prepare(
         `INSERT INTO messages(id,conversation_id,sender_user_id,sender_type,content,attachments_json,delivery_status,created_at,caller_idempotency_key,sender_display_name,sender_source_id,timezone,lifecycle_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
@@ -615,6 +656,16 @@ export class MessageRecords {
         sourceAgent?lifecycle(this.db,sourceAgent.agent_id).revision:null,
       );
     const convRow = this.db.prepare('SELECT * FROM conversations WHERE id=?').get(cId) as Record<string, unknown> | undefined;
+    if (
+      type === 'agent' &&
+      !extra.thread_root_id &&
+      status === 'completed' &&
+      sourceAgent?.agent_id &&
+      convRow?.type === 'direct' &&
+      !convRow?.external_source
+    ) {
+      this.markDirectMessagesReplied(cId, sourceAgent.agent_id, Number(insertResult.lastInsertRowid));
+    }
     const isInternalThread = Boolean(extra.thread_root_id && !convRow?.external_source);
     const groupedThread = Boolean(extra.thread_root_id && convRow?.type === 'group');
     if (!extra.thread_root_id) {

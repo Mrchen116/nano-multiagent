@@ -526,6 +526,41 @@ export class WorkRecords {
         if (firstWorkerRecord)
           this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.worker_records_revision',?) WHERE session_id=?").run(revision, e.session_id);
         this.project({event: e, fact}, revision, observedAt, useSkeleton);
+        const linkDirectMessageTurn = (messageId: string, conversationId?: string) => {
+          const linked = this.db.prepare(`
+            INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id,replied)
+            SELECT r.message_id,?,?,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM messages reply JOIN users agent_u ON agent_u.id=reply.sender_user_id
+                WHERE reply.conversation_id=m.conversation_id
+                  AND reply.thread_root_id IS NULL
+                  AND reply.sender_type='agent'
+                  AND reply.delivery_status='completed'
+                  AND agent_u.username='agent:'||?
+                  AND reply.rowid > m.rowid
+              ) THEN 1 ELSE 0 END
+            FROM relay_tasks r
+            JOIN messages m ON m.id=r.message_id
+            JOIN conversations c ON c.id=r.conversation_id
+            WHERE r.message_id=? AND (? IS NULL OR r.conversation_id=?)
+              AND m.thread_root_id IS NULL
+              AND c.type='direct' AND c.external_source IS NULL
+              AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
+              AND json_extract(r.payload_json,'$.agent_id')=? AND json_extract(r.payload_json,'$.metadata.agent_receipt')=1
+          `).run(
+            e.session_id,
+            e.turn_id!,
+            e.root_agent_id,
+            messageId,
+            conversationId ?? null,
+            conversationId ?? null,
+            e.root_agent_id,
+          );
+          if (linked.changes) {
+            const chatId = conversationId ?? one(this.db, 'SELECT conversation_id FROM messages WHERE id=?', messageId)?.conversation_id;
+            if (typeof chatId === 'string' && chatId) changedChats.add(chatId);
+          }
+        };
         if (e.turn_id && fact?.type === 'inbox_read_committed') {
           // Work sources may include other chats, partial reads and PA observations.
           // Match only the actual recipient of a still-open human DM.
@@ -533,24 +568,30 @@ export class WorkRecords {
             if (!ref || typeof ref !== 'object' || !('complete_message' in ref) || ref.complete_message !== true ||
                 !('message_id' in ref) || typeof ref.message_id !== 'string' ||
                 !('conversation_id' in ref) || typeof ref.conversation_id !== 'string') continue;
-            const linked = this.db.prepare(`
-              INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id)
-              SELECT r.message_id,?,? FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
-              WHERE r.message_id=? AND r.conversation_id=? AND c.type='direct' AND c.external_source IS NULL
-                AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
-                AND json_extract(r.payload_json,'$.agent_id')=? AND json_extract(r.payload_json,'$.metadata.agent_receipt')=1
-            `).run(e.session_id,e.turn_id,ref.message_id,ref.conversation_id,e.root_agent_id);
-            if (linked.changes) changedChats.add(ref.conversation_id);
+            linkDirectMessageTurn(ref.message_id, ref.conversation_id);
+          }
+        } else if (e.turn_id && (fact?.type === 'turn_started' || fact?.type === 'turn_start')) {
+          // External CLI turns report the triggering human message directly on turn_started
+          // without emitting DSH's inbox_read_committed event.
+          const trigger = fact.payload.trigger as { kind?: unknown; source?: { messageId?: unknown } } | null | undefined;
+          if (trigger?.kind === 'human' && typeof trigger.source?.messageId === 'string' && trigger.source.messageId) {
+            linkDirectMessageTurn(trigger.source.messageId);
           }
         } else if (e.turn_id && e.type === 'message_sent' && typeof e.payload.message_id === 'string') {
-          // A late, unquoted reply to an earlier turn must not dismiss newer input.
-          const reply = one(this.db, `SELECT conversation_id, json_extract(reply_to_json,'$.message_id') AS quoted
+          // Any main-timeline DM reply from this turn settles all prior messages in the
+          // same conversation regardless of reply_to, without dismissing newer input.
+          const reply = one(this.db, `SELECT rowid, conversation_id
             FROM messages WHERE id=? AND sender_type='agent' AND thread_root_id IS NULL`, e.payload.message_id);
           if (reply && this.db.prepare(`
             UPDATE direct_message_turns SET replied=1 WHERE session_id=? AND turn_id=? AND replied=0
-              AND message_id=COALESCE(?,message_id)
-              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=direct_message_turns.message_id AND m.conversation_id=?)
-          `).run(e.session_id,e.turn_id,reply.quoted,reply.conversation_id).changes) changedChats.add(reply.conversation_id);
+              AND EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.id=direct_message_turns.message_id
+                  AND m.conversation_id=?
+                  AND m.thread_root_id IS NULL
+                  AND m.rowid < ?
+              )
+          `).run(e.session_id, e.turn_id, reply.conversation_id, reply.rowid).changes) changedChats.add(reply.conversation_id);
         } else if (e.turn_id && ['turn_end','run_completed','run_failed','run_cancelled','permission_request','permission_resolved'].includes(e.type)) {
           for (const row of all(this.db, `SELECT m.conversation_id FROM direct_message_turns d
             JOIN messages m ON m.id=d.message_id WHERE d.session_id=? AND d.turn_id=?`, e.session_id, e.turn_id))
