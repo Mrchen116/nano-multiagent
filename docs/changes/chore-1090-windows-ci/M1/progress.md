@@ -109,3 +109,12 @@
 - [片 6](https://github.com/Mrchen116/nano-multiagent/actions/runs/51170897105/job/158040146394) 的 personal-contact-blocks 迁移重开和 custom-acp-main-runtime 各自触发 15 秒外层超时，实测 21178、28468 ms。前 3 轮均通过，同片相邻出现。IM 文件与第三轮相同，缺少可确认的分阶段归因。
 
 此轮为未合入修复的组合观察。实际正式六片仍须等待相关修复与主线程协调后，在最新 develop 同步版本上执行。
+
+## 第五轮组合与桌面复核
+
+[51190505750](https://github.com/Mrchen116/nano-multiagent/actions/runs/51190505750) 使用 develop@ae1e0df01 和 #893@1cfce1bf1、#895@8c1695859、#899@776c29aa3、本分支 2e7f31eb6。联合提交 e9a202001 与八个作业实际检出的 f3bd4a010 树均为 cffd9708c4e4fb19a8dbced3f99a1a1dc8c6ceb9。之后 develop@174e2a58c 合入 #893，复核该步骤树与实际合入树相同。临时入口 d5f0b67d6 直接调用两个 suite，增加固定检出、后端树校验和 verbose。一次运行 27 分 54 秒，临时分支已清理。原生旅程采用本地受控模型和无头宿主。
+
+- [源码](https://github.com/Mrchen116/nano-multiagent/actions/runs/51190505750/job/158108057815) 通过同源与异源、Solo 与节点 6185 ms 就绪、冷 Inspector、角色和首条回复。强杀后 10814 ms 收口，收到第 3 条回复。
+- [安装](https://github.com/Mrchen116/nano-multiagent/actions/runs/51190505750/job/158108058340) 校验同一 v2.12.0 稳定包摘要，原址升级 efd38c44，慢启动注入 40006 ms，身份和历史保留。节点和 DSH 中断后分别 9246、8323 ms 收口，IM 经桌面重启恢复。403 与 400 分别 8 次、1 次，后续健康事件均确认。新 Relay 919 ms 在线，换址后收到第 10 条回复。各旅程扫描四份日志无匹配异常，正常卸载。
+- 六片 3005 项通过、1 项失败、17 项跳过，未处理异常 0。与第四轮 3023 项的路径、标题、重数、跳过和分片一致。原 148 项、前两轮重复 12 项及仅一轮失败的 24 项均通过。[片 5](https://github.com/Mrchen116/nano-multiagent/actions/runs/51190505750/job/158108058357) 子任务读工具 11047 ms，延迟 EOF 下 18003 ms 发起取消，18020 ms 退出，prepare 内部 18030.562 ms，满足原 21000 ms 上限。[片 6](https://github.com/Mrchen116/nano-multiagent/actions/runs/51190505750/job/158108058414) IM 迁移重开、ACP 各 593、1949 ms。上轮四项均通过。
+- [片 1](https://github.com/Mrchen116/nano-multiagent/actions/runs/51190505750/job/158108058373) 的 apps/im-server/tests/messaging-model-invariants.test.ts 第 100 行消息去重、权限卡、广播和旧库升级用例 23898 ms，触发 15000 ms 外层超时，退出 1。前四轮分别 4597、6130、4727、7179 ms。IM 文件与第四轮相同，缺少阶段耗时，须分开观察真实消息操作、文件库初始化、重开与清理。维持阻塞，未重跑、未更改时限或断言。

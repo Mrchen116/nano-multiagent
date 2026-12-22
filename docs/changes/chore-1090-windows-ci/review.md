@@ -42,3 +42,9 @@
 | 普通 400 报错 | change-code-review 独立 closure | pass | 两项反例通过；独立验证事件、游标、上传分片和 preHandler 前的 400 均触发记录，普通非 WorkSync 路径不误判 |
 | 新装中断和带数据升级 | product-journey-review 独立增量与 closure | pass | 核对 51161971480 和 51166684756 的实际 checkout、源码、稳定安装包摘要、原址升级、故障恢复、日志和卸载；仅限该版本和合成模型 |
 | 最终后端与每日入口 | change-code-review 独立增量 | pending | 组合取证与正式六片分开，取得后者证据前保持 active，不申请合入 |
+
+## 第五轮独立增量核验
+
+/root/windows_validation 对本地 2e7f31eb6、基线 ae1e0df01 和[第五轮联合实跑](M1/progress.md#第五轮组合与桌面复核)进行了 change-code-review 与 product-journey-review 增量核验。原 11 项作业保障等价，Windows 探针与 reusable 相对 03ed2cdef 未变。源码和原址升级混沌两项通过。临时入口无法证明正式 PR 选路或合入后每日派发。
+
+审查快照含 5 个已结束的后端分片，2562 项通过、1 项失败、15 项跳过。片 1 触发 15 秒超时，整体 **Blocked (Inconclusive)**。片 5 在独立审查后完成，执行者复核 443 通过、2 跳过。此补充未改变审查裁决，保持 active。
