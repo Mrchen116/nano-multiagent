@@ -1199,6 +1199,8 @@ export class WorkerModelCatalogManager {
   private readonly inFlight = new Map<ExternalCliRuntime, Promise<void>>();
   private writeChain: Promise<void> = Promise.resolve();
   private lastProbes: DesktopWorkerProbeItem[] = [];
+  private probesInFlight?: Promise<DesktopWorkerProbeItem[]>;
+  private coldWarmInFlight?: Promise<void>;
   private onAuthChangedCallback?: () => void;
 
   constructor(
@@ -1363,14 +1365,79 @@ export class WorkerModelCatalogManager {
     return map.get(runtime)?.auth_status ?? 'unknown';
   }
 
+  private resolveInitialProbes(): Promise<DesktopWorkerProbeItem[]> {
+    if (this.lastProbes.length > 0) return Promise.resolve(this.lastProbes);
+    if (!this.probesInFlight) {
+      const run = this.probeExecutables()
+        .then(result => {
+          if (this.lastProbes.length === 0) this.lastProbes = result;
+          return this.lastProbes;
+        })
+        .finally(() => {
+          if (this.probesInFlight === run) this.probesInFlight = undefined;
+        });
+      this.probesInFlight = run;
+    }
+    return this.probesInFlight;
+  }
+
+  private hasWarmAuthCache(probes: readonly DesktopWorkerProbeItem[]): boolean {
+    for (const runtime of cliWorkerRuntimes) {
+      const probe = probes.find(item => item.runtime === runtime);
+      if (!probe?.available || !probe.resolved_path) continue;
+      const existing = this.authCache.get(runtime);
+      if (!existing || existing.resolvedPath !== probe.resolved_path) return false;
+    }
+    return true;
+  }
+
+  private startColdWarmup(): void {
+    if (this.coldWarmInFlight || this.deps.signal?.aborted) return;
+    const warm = this.snapshot()
+      .then(items => {
+        if (this.deps.signal?.aborted) return;
+        if (items.some(item => item.runtime !== 'dsh' && item.auth_status !== 'unknown')) {
+          this.onAuthChangedCallback?.();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.coldWarmInFlight === warm) this.coldWarmInFlight = undefined;
+      });
+    this.coldWarmInFlight = warm;
+  }
+
+  /** Return cached worker runtimes without blocking on cold executable or auth probes.
+   *
+   * Triggers a single-flight background warmup when executable probes or initial
+   * auth checks have not completed yet, and returns `undefined` so callers avoid
+   * presenting synthetic `auth_probe_failed` states during cold boot.
+   */
+  async cachedSnapshot(): Promise<WorkerRuntimeCatalogItem[] | undefined> {
+    if (this.lastProbes.length === 0 || !this.hasWarmAuthCache(this.lastProbes)) {
+      this.startColdWarmup();
+      return undefined;
+    }
+    await this.ensureLoaded();
+    const acpLaunches = await this.loadAcpLaunches();
+    // Re-check after awaiting I/O so concurrent refresh/removeRuntime cannot push us onto a blocking probe.
+    const probes = this.lastProbes;
+    if (probes.length === 0 || !this.hasWarmAuthCache(probes)) {
+      this.startColdWarmup();
+      return undefined;
+    }
+    const authStates = await this.ensureAuthProbed(probes, false, { allowStaleWhileRevalidate: true });
+    return buildWorkerRuntimeCatalog(this.nodeConfig(), probes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
+  }
+
   /** Fast catalog snapshot using SWR (<=60s) zero-token auth check + disk/memory model cache. */
   async snapshot(probes?: DesktopWorkerProbeItem[]): Promise<WorkerRuntimeCatalogItem[]> {
     await this.ensureLoaded();
     const [resolvedProbes, acpLaunches] = await Promise.all([
-      probes ? Promise.resolve(probes) : (this.lastProbes.length ? Promise.resolve(this.lastProbes) : this.probeExecutables()),
+      probes ? Promise.resolve(probes) : this.resolveInitialProbes(),
       this.loadAcpLaunches(),
     ]);
-    this.lastProbes = resolvedProbes;
+    if (probes) this.lastProbes = probes;
     const authStates = await this.ensureAuthProbed(resolvedProbes, false, { allowStaleWhileRevalidate: true });
     return buildWorkerRuntimeCatalog(this.nodeConfig(), resolvedProbes, this.cache, this.fresh, this.failed, acpLaunches, authStates);
   }
