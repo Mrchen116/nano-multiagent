@@ -7,9 +7,11 @@ import {lstat, mkdir, mkdtemp, readdir, readFile, rm} from 'node:fs/promises';
 import {isAbsolute, join} from 'node:path';
 import {isDeepStrictEqual, promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
+import {load as loadYaml} from 'js-yaml';
 import type {ProfilePnpmInvocation} from '@deepseek-ai/dsh-app-boot';
+import {resolveAgentHome} from './agent-home.js';
 import type {AgentConfiguration} from './index.js';
-import {prepareProfile, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
+import {prepareProfile, RpcError, RuntimeClient, standardProfilePatch, type InspectionWorkerOptions} from './client.js';
 import {terminateRuntimeTree} from './runtime-health.js';
 
 const execute = promisify(execFile);
@@ -43,6 +45,8 @@ interface Options {
   startupTimeoutMs?: number;
   startupIdleMs?: number;
   managedTimeoutMs?: number;
+  residentTimeoutMs?: number;
+  residentIdleMs?: number;
   maxWorkers?: number;
   retryMs?: number;
 }
@@ -50,6 +54,12 @@ interface WorkerSlot {
   id: string;
   home?: string;
   worker?: RuntimeClient;
+}
+interface ResidentWorker {
+  slot: WorkerSlot;
+  key: string;
+  busy: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 interface Flight {
   id: string;
@@ -85,6 +95,94 @@ async function hasNoConfiguredExtensions(extensions: AgentConfiguration['extensi
   return true;
 }
 
+const STANDARD_PLUGIN_DIR_ENTRIES = new Set([
+  'package.json',
+  'cordis.patch.yml',
+  'pnpm-workspace.yaml',
+  'runtime.json',
+  'nano-tool-owners.json',
+]);
+const AGENT_CONTEXT_BUNDLE = 'dsh-agent-context';
+const DEFAULT_RESIDENT_IDLE_MS = 5 * 60_000;
+
+async function hasNoCustomAgentPlugins(config: AgentConfiguration, cwd: string): Promise<boolean> {
+  const agentHome = resolveAgentHome(config, cwd);
+  if (!agentHome) return true;
+  const dir = join(agentHome, 'plugins');
+  let entries: string[];
+  try {
+    entries = await readdir(dir);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  if (entries.length === 0) return true;
+  if (entries.some(name => !STANDARD_PLUGIN_DIR_ENTRIES.has(name))) return false;
+  if (entries.includes('cordis.patch.yml')) {
+    try {
+      const parsed = loadYaml(await readFile(join(dir, 'cordis.patch.yml'), 'utf8'));
+      if (parsed !== undefined && parsed !== null && (!Array.isArray(parsed) || parsed.length > 0)) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (entries.includes('pnpm-workspace.yaml')) {
+    try {
+      const parsed = loadYaml(await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf8')) as { packages?: unknown } | null | undefined;
+      if (parsed && parsed.packages !== undefined && (!Array.isArray(parsed.packages) || parsed.packages.some(item => item !== '.'))) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  if (entries.includes('runtime.json')) {
+    try {
+      const parsed = JSON.parse(await readFile(join(dir, 'runtime.json'), 'utf8')) as unknown;
+      if (!Array.isArray(parsed) || parsed.length > 0) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (entries.includes('package.json')) {
+    try {
+      const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, unknown>;
+        devDependencies?: Record<string, unknown>;
+        optionalDependencies?: Record<string, unknown>;
+        dsh?: { profile?: { bundles?: unknown; localPackages?: unknown; linkedRoots?: unknown; overlays?: unknown } };
+      };
+      for (const depMap of [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies]) {
+        if (depMap && Object.keys(depMap).some(name => name !== AGENT_CONTEXT_BUNDLE)) return false;
+      }
+      const profile = pkg.dsh?.profile;
+      if (profile !== undefined) {
+        if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) return false;
+        if (profile.bundles !== undefined && (!Array.isArray(profile.bundles) || profile.bundles.some(b => b !== AGENT_CONTEXT_BUNDLE))) return false;
+        if (profile.localPackages !== undefined && (!Array.isArray(profile.localPackages) || profile.localPackages.length > 0)) return false;
+        if (profile.linkedRoots !== undefined && (!Array.isArray(profile.linkedRoots) || profile.linkedRoots.length > 0)) return false;
+        if (profile.overlays !== undefined && (!Array.isArray(profile.overlays) || profile.overlays.length > 0)) return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function isResidentPreviewEligible(input: ConfigurationInspection): Promise<boolean> {
+  if (input.method !== 'preview' || !installedProfile(input)) return false;
+  if (!await hasNoConfiguredExtensions(input.config.extensions)) return false;
+  return hasNoCustomAgentPlugins(input.config, input.cwd);
+}
+
+function isResidentWorkerAlive(worker: RuntimeClient | undefined): worker is RuntimeClient {
+  return Boolean(worker && worker.process.exitCode === null && worker.process.signalCode === null && !worker.rpcDisconnect);
+}
+
+function isDeterministicRpcRejection(error: unknown): boolean {
+  return error instanceof RpcError && error.code === -32602;
+}
+
 async function isFreshEmptyWorkspace(input: ConfigurationInspection): Promise<boolean> {
   if (input.method !== 'catalog' || !input.freshDefaultWorkspace || input.config.workspace !== input.cwd || !installedProfile(input)) return false;
   try {
@@ -103,6 +201,7 @@ export class ConfigurationInspector {
   private readonly flights = new Map<string, Flight>();
   private readonly failures = new Map<string, {until: number; error: Error; agentId: string; cwd: string}>();
   private readonly pendingReleases = new Set<Promise<void>>();
+  private resident?: ResidentWorker;
   private generation = 0;
   private closed = false;
   private startup?: Promise<void>;
@@ -264,6 +363,7 @@ export class ConfigurationInspector {
       this.generation++;
       this.failures.clear();
       for (const flight of this.flights.values()) flight.abort.abort(cancelled());
+      this.evictIdleResident('invalidate');
       return;
     }
     for (const [id, failure] of this.failures) {
@@ -271,6 +371,53 @@ export class ConfigurationInspector {
     }
     for (const flight of this.flights.values()) {
       if (matches(flight)) flight.abort.abort(cancelled());
+    }
+  }
+
+  private scheduleSlotRelease(slot: WorkerSlot, trace: Record<string, unknown>, immediate: boolean) {
+    const bgRelease = this.release(slot, trace, immediate)
+      .then(() => {
+        this.log('cleanup.done', trace);
+      })
+      .catch(() => {
+        // cleanupError is recorded by release() and recovered before the next inspection.
+      })
+      .finally(() => {
+        this.pendingReleases.delete(bgRelease);
+        this.log('inspection.released', {refresh_id: slot.id});
+      });
+    this.pendingReleases.add(bgRelease);
+  }
+
+  private evictIdleResident(reason: string): void {
+    const current = this.resident;
+    if (!current || current.busy) return;
+    if (current.idleTimer) clearTimeout(current.idleTimer);
+    current.idleTimer = undefined;
+    this.resident = undefined;
+    this.scheduleSlotRelease(current.slot, {refresh_id: current.slot.id, resident_evict: reason}, true);
+  }
+
+  private armResidentIdleTimer(entry: ResidentWorker): void {
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    const idleMs = this.options.residentIdleMs ?? DEFAULT_RESIDENT_IDLE_MS;
+    if (!Number.isFinite(idleMs) || idleMs <= 0) return;
+    entry.idleTimer = setTimeout(() => {
+      if (this.resident === entry && !entry.busy) this.evictIdleResident('idle');
+    }, idleMs);
+    entry.idleTimer.unref();
+  }
+
+  private promoteResidentWorker(slot: WorkerSlot, envKey: string): void {
+    const entry: ResidentWorker = {slot, key: envKey, busy: false};
+    this.resident = entry;
+    this.armResidentIdleTimer(entry);
+    const worker = slot.worker;
+    if (worker) {
+      void worker.exited.then(
+        () => { if (this.resident === entry && !entry.busy) this.evictIdleResident('exited'); },
+        () => { if (this.resident === entry && !entry.busy) this.evictIdleResident('exited'); },
+      );
     }
   }
 
@@ -332,9 +479,144 @@ export class ConfigurationInspector {
     this.log('inspection.done', {...trace, result: outcome, elapsed_ms: elapsed, ...(activeOverride !== undefined ? {preview_active: activeOverride} : {})});
   }
 
+  private async runResidentPreview(
+    resident: ResidentWorker,
+    flight: Flight,
+    key: string,
+    input: ConfigurationInspection,
+    budgets: ReturnType<typeof inspectionTimeouts>,
+    started: number,
+    trace: Record<string, unknown>,
+  ): Promise<{ fallback: true } | { fallback: false; value: unknown }> {
+    const worker = resident.slot.worker;
+    if (!isResidentWorkerAlive(worker)) {
+      if (this.resident === resident) this.resident = undefined;
+      if (resident.idleTimer) clearTimeout(resident.idleTimer);
+      resident.idleTimer = undefined;
+      await this.release(resident.slot, {...trace, resident_evict: 'unhealthy'}, true);
+      return {fallback: true};
+    }
+    resident.busy = true;
+    if (resident.idleTimer) clearTimeout(resident.idleTimer);
+    resident.idleTimer = undefined;
+
+    const residentMs = this.options.residentTimeoutMs ?? budgets.residentMs;
+    const deadline = Math.min(input.deadlineAt ?? Infinity, Date.now() + residentMs);
+    let timeoutReason: string | undefined;
+    const expire = () => {
+      timeoutReason = input.deadlineAt !== undefined && input.deadlineAt < started + residentMs ? 'request_deadline' : 'resident_limit';
+      flight.abort.abort(new InspectionError('catalog_timeout', 'Resident capability inspection deadline exceeded'));
+    };
+    const signal = flight.abort.signal;
+    if (!signal.aborted && Date.now() >= deadline) expire();
+    if (signal.aborted) {
+      resident.busy = false;
+      if (this.resident === resident && isResidentWorkerAlive(worker)) this.armResidentIdleTimer(resident);
+      const failure = signal.reason instanceof InspectionError ? signal.reason : cancelled();
+      const outcome = failure.code === 'catalog_timeout' ? 'timeout' : failure.code === 'catalog_cancelled' ? 'cancelled' : 'error';
+      this.recordOutcome(outcome, Date.now() - started, trace, this.active - 1);
+      throw failure;
+    }
+    const timer = setTimeout(expire, Math.max(0, deadline - Date.now()));
+    const abort = () => worker.rpc.notify('configuration.cancel', {});
+    signal.addEventListener('abort', abort, {once: true});
+    this.log('inspection.start', {...trace, worker_pid: worker.process.pid, remaining_ms: deadline - Date.now(), startup_ms: 0, prewarmed: true, resident: true});
+    try {
+      const operation = worker.rpc.request('configuration.preview', {
+        config: input.config,
+        cwd: input.cwd,
+      });
+      let rejectAbort: () => void;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        rejectAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', rejectAbort, {once: true});
+        if (signal.aborted) rejectAbort();
+      });
+      let result: unknown;
+      try {
+        result = await Promise.race([operation, aborted]);
+      } finally {
+        signal.removeEventListener('abort', rejectAbort!);
+      }
+      if (!signal.aborted && Date.now() >= deadline) expire();
+      signal.throwIfAborted();
+      if (flight.generation !== this.generation || this.closed) throw cancelled();
+      resident.busy = false;
+      if (this.resident === resident && isResidentWorkerAlive(worker)) {
+        this.armResidentIdleTimer(resident);
+      } else {
+        if (this.resident === resident) this.resident = undefined;
+        this.scheduleSlotRelease(resident.slot, {...trace, operation_result: 'current'}, true);
+      }
+      flight.completed = true;
+      this.active--;
+      if (this.flights.get(key) === flight) this.flights.delete(key);
+      this.recordOutcome('current', Date.now() - started, trace, this.active);
+      return {fallback: false, value: result};
+    } catch (error) {
+      resident.busy = false;
+      // Deterministic capability validation rejections leave the resident worker clean and reusable.
+      if (!signal.aborted && !this.closed && flight.generation === this.generation && isDeterministicRpcRejection(error) && isResidentWorkerAlive(worker)) {
+        if (this.resident === resident) this.armResidentIdleTimer(resident);
+        const failure = new InspectionError('catalog_failed', 'Capability inspection failed');
+        this.log('inspection.operation_failed', {...trace, stage: 'preview', code: failure.code, resident: true, elapsed_ms: Date.now() - started});
+        this.recordOutcome('error', Date.now() - started, trace, this.active - 1);
+        throw failure;
+      }
+      if (this.resident === resident) this.resident = undefined;
+      const failure = error instanceof InspectionError ? error : new InspectionError('catalog_failed', 'Capability inspection failed');
+      const disconnected = !signal.aborted && !this.closed && flight.generation === this.generation && !isResidentWorkerAlive(worker);
+      this.log('inspection.operation_failed', {
+        ...trace,
+        stage: 'preview',
+        code: failure.code,
+        resident: true,
+        cause_code: (error as NodeJS.ErrnoException | undefined)?.code,
+        rpc_disconnect: worker.rpcDisconnect,
+        timeout_reason: timeoutReason,
+        elapsed_ms: Date.now() - started,
+      });
+      let finalFailure = failure;
+      try {
+        await this.release(resident.slot, {...trace, operation_result: failure.code, resident_evict: disconnected ? 'unhealthy' : failure.code}, false);
+        this.log('cleanup.done', {...trace, elapsed_ms: Date.now() - started});
+      } catch (releaseErr) {
+        finalFailure = releaseErr as InspectionError;
+      }
+      if (finalFailure === failure && disconnected && (input.deadlineAt === undefined || Date.now() < input.deadlineAt)) {
+        this.log('inspection.resident_fallback', {...trace, reason: 'resident_unhealthy'});
+        return {fallback: true};
+      }
+      const outcome = finalFailure.code === 'catalog_timeout' ? 'timeout' : finalFailure.code === 'catalog_cancelled' ? 'cancelled' : 'error';
+      this.recordOutcome(outcome, Date.now() - started, trace, this.active - 1);
+      throw finalFailure;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
   private async run(flight: Flight, key: string, input: ConfigurationInspection, fresh: boolean): Promise<unknown> {
     const started = Date.now();
     const budgets = inspectionTimeouts(process.platform === 'win32',input.nodeCatalog);
+    const trace = {request_id:input.requestId,refresh_id:flight.id,agent_id:input.config.agentId};
+    const residentEligible = await isResidentPreviewEligible(input);
+    const residentEnvKey = residentEligible
+      ? createHash('sha256').update(JSON.stringify([flight.generation, input.providers, input.packageManager])).digest('hex')
+      : undefined;
+    if (residentEligible && residentEnvKey && this.resident && !this.resident.busy) {
+      if (this.resident.key === residentEnvKey) {
+        const hit = await this.runResidentPreview(this.resident, flight, key, input, budgets, started, trace);
+        if (!hit.fallback) return hit.value;
+      } else {
+        const stale = this.resident;
+        if (stale.idleTimer) clearTimeout(stale.idleTimer);
+        stale.idleTimer = undefined;
+        this.resident = undefined;
+        await this.release(stale.slot, {...trace, resident_evict: 'config_changed'}, true);
+      }
+    }
+
     const workerMs = this.options.timeoutMs ?? budgets.workerMs;
     const startupBudget = this.options.startupTimeoutMs ?? budgets.startupMs;
     const startupMs = startupBudget && installedProfile(input) ? startupBudget : 0;
@@ -363,20 +645,20 @@ export class ConfigurationInspector {
       signal.throwIfAborted();
     };
     const slot: WorkerSlot = {id:flight.id};
+    const canPromoteResident = Boolean(residentEligible && residentEnvKey && !this.resident);
     let worker: RuntimeClient | undefined;
     let result: unknown;
     let failure: InspectionError | undefined;
     let stage = 'recovery';
-    const trace = {request_id:input.requestId,refresh_id:flight.id,agent_id:input.config.agentId};
     const abort = () => worker?.rpc.notify('configuration.cancel', {});
     signal.addEventListener('abort', abort, {once:true});
     try {
-      await this.launch(slot, {deadlineAt:deadline,requestId:input.requestId,startupProgress:!!startupMs},
+      await this.launch(slot, {deadlineAt:canPromoteResident ? undefined : deadline,requestId:input.requestId,startupProgress:!!startupMs},
         input.cwd,input.profilePatch ?? [],checkDeadline);
       checkDeadline();
       worker = slot.worker!;
       stage = startupMs ? 'startup' : 'initialize';
-      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs,prewarmed:false});
+      this.log('inspection.start', {...trace,worker_pid:worker.process.pid,remaining_ms:deadline-Date.now(),startup_ms:startupMs,prewarmed:false,resident:false});
       const operation = (async () => {
         if (startupMs) {
           const unsubscribe = worker!.rpc.onNotification((method,value) => {
@@ -436,24 +718,16 @@ export class ConfigurationInspector {
     }
 
     if (!failure) {
-      // Return successful result immediately and reclaim the disposable process/home asynchronously.
       flight.completed = true;
       this.active--;
       if (this.flights.get(key) === flight) this.flights.delete(key);
       const elapsed = Date.now() - started;
       this.recordOutcome('current', elapsed, trace, this.active);
-      const bgRelease = this.release(slot, {...trace, operation_result: 'current'}, true)
-        .then(() => {
-          this.log('cleanup.done', {...trace, elapsed_ms: Date.now() - started});
-        })
-        .catch(() => {
-          // cleanupError is recorded by release() and recovered before the next inspection.
-        })
-        .finally(() => {
-          this.pendingReleases.delete(bgRelease);
-          this.log('inspection.released', {refresh_id: flight.id});
-        });
-      this.pendingReleases.add(bgRelease);
+      if (canPromoteResident && residentEnvKey && !this.closed && !this.resident && flight.generation === this.generation && isResidentWorkerAlive(worker)) {
+        this.promoteResidentWorker(slot, residentEnvKey);
+      } else {
+        this.scheduleSlotRelease(slot, {...trace, operation_result: 'current'}, true);
+      }
       return result;
     }
 

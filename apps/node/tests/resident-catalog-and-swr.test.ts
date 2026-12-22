@@ -145,7 +145,7 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     }
     expect(inspect).toHaveBeenCalledTimes(2);
 
-    // 5) Prompt preview ALWAYS uses isolated inspector and never calls residentCatalog.
+    // 5) Prompt preview routes through ConfigurationInspector (which owns the resident preview worker) and never calls residentCatalog.
     inspect.mockResolvedValueOnce({ prompt: 'system prompt text', section_count: 3 });
     let previewReply: unknown;
     await requests.preview(
@@ -156,6 +156,37 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     expect(inspect).toHaveBeenCalledTimes(3);
     expect(inspect.mock.calls[2]?.[0]).toMatchObject({ method: 'preview', requestId: 'req-preview' });
     expect(previewReply).toMatchObject({ preview: { prompt: 'system prompt text', section_count: 3 } });
+  });
+
+  it('fails fast with catalog_timeout when residentCatalog exceeds the tightened resident timeout budget', async () => {
+    vi.useFakeTimers();
+    try {
+      const dir = await mkdtemp(join(tmpdir(), 'nano-node-resident-timeout-'));
+      temps.push(dir);
+      const configuration = await makeNodeConfig(dir);
+      const residentCatalog = vi.fn().mockImplementation(() => new Promise(() => {}));
+      const inspect = vi.fn();
+      const inspector = { inspect } as unknown as ConfigurationInspector;
+      const requests = new CapabilityRequests({
+        configuration,
+        inspector,
+        residentCatalog,
+        packageManager: undefined as never,
+      });
+
+      let replied: unknown;
+      const pending = requests.catalog(
+        { agent_id: 'a1' },
+        { requestId: 'req-hang', deadlineAt: Date.now() + 180_000 },
+        async value => { replied = value; },
+      );
+      await vi.advanceTimersByTimeAsync(31_000);
+      await pending;
+      expect(replied).toMatchObject({ error_code: 'catalog_timeout' });
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

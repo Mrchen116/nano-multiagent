@@ -893,6 +893,9 @@ export default class NanoRuntime {
           () => unregister?.(),
           () => this.cron.disposeAgent(previewId,true),
           ...(isolatedAgentHome ? [() => rm(isolatedAgentHome, { recursive: true, force: true })] : []),
+          ...(inspection && process.env.DSH_HOME
+            ? [() => rm(join(process.env.DSH_HOME!, 'sessions', previewId), { recursive: true, force: true })]
+            : []),
         ]) {
           try {await dispose();} catch (error) {errors.push(error);}
         }

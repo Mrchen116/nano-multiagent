@@ -11,9 +11,9 @@ use crate::config::{
 use crate::local_im::{
     bundle_supports_solo, disable_tailscale_serve_for_solo, ensure_solo_node_connected_background,
     is_solo_available, rebootstrap_active_solo_session, reconcile_or_inspect_solo_network,
-    solo_error_guidance, spawn_solo_workspace_startup,
+    solo_error_guidance, solo_im_health_timeout, spawn_solo_workspace_startup,
     start_and_rebootstrap_solo_im_process, stop_active_solo_im, sync_solo_access_policy,
-    ManagedSoloImProcess, SoloStartupState,
+    ManagedSoloImProcess, SoloStartupPhase, SoloStartupProgress, SoloStartupState,
 };
 use crate::local_node::{
     configure_hidden_command, ensure_seed_bundle_installed, has_pending_seed_bundle,
@@ -152,6 +152,7 @@ pub struct HostSharedState {
     read_history: Mutex<HistoryStore>,
     pub seed_status: RwLock<SeedPreparationState>,
     pub solo_status: RwLock<SoloStartupState>,
+    pub solo_startup_progress: RwLock<SoloStartupProgress>,
     pub solo_im: Mutex<Option<ManagedSoloImProcess>>,
     pub(crate) usage: usage::Usage,
     pub tailscale_served_port: Mutex<Option<u16>>,
@@ -248,12 +249,34 @@ impl HostSharedState {
 
     pub(crate) fn set_solo_ready(&self) {
         *self.solo_status.write().unwrap() = SoloStartupState::Ready;
+        self.clear_solo_startup_progress();
         let _ = write_host_state_snapshot(self);
     }
 
     pub(crate) fn set_solo_failed(&self, msg: String) {
         *self.solo_status.write().unwrap() = SoloStartupState::Failed(msg);
+        self.clear_solo_startup_progress();
         let _ = write_host_state_snapshot(self);
+    }
+
+    pub(crate) fn begin_solo_startup_progress(&self, phase: SoloStartupPhase) {
+        *self.solo_startup_progress.write().unwrap() = SoloStartupProgress::start(phase);
+    }
+
+    pub(crate) fn set_solo_startup_phase(&self, phase: SoloStartupPhase) {
+        self.solo_startup_progress.write().unwrap().set_phase(phase);
+    }
+
+    pub(crate) fn clear_solo_startup_progress(&self) {
+        self.solo_startup_progress.write().unwrap().clear();
+    }
+
+    pub fn solo_startup_phase(&self) -> Option<SoloStartupPhase> {
+        self.solo_startup_progress.read().unwrap().phase
+    }
+
+    pub fn solo_startup_elapsed_ms(&self) -> Option<u64> {
+        self.solo_startup_progress.read().unwrap().elapsed_ms()
     }
 
     pub fn solo_error(&self) -> Option<String> {
@@ -722,6 +745,12 @@ pub async fn start_host_server_full(
         SoloStartupState::Ready
     };
 
+    let initial_solo_progress = if host_cfg.is_solo() {
+        SoloStartupProgress::start(SoloStartupPhase::PreparingRuntime)
+    } else {
+        SoloStartupProgress::default()
+    };
+
     let sidebar_store = Arc::new(Mutex::new(crate::sidebar_state::SidebarStore::load(&paths)));
     let sidebar_browser = Arc::new(crate::sidebar_browser::SidebarBrowserManager::new(
         paths.clone(),
@@ -742,6 +771,7 @@ pub async fn start_host_server_full(
         read_history: Mutex::new(HistoryStore::new(paths.desktop_home.join("read-history"))),
         seed_status: RwLock::new(initial_seed_state),
         solo_status: RwLock::new(initial_solo_state),
+        solo_startup_progress: RwLock::new(initial_solo_progress),
         solo_im: Mutex::new(None),
         tailscale_served_port: Mutex::new(None),
         solo_transition_lock: tokio::sync::Mutex::new(()),
@@ -1408,14 +1438,26 @@ fn build_context_payload(state: &HostSharedState) -> Value {
     let seed_err = state.seed_error();
     let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
     let solo_state = state.effective_solo_state(&cfg);
+    let solo_starting = cfg.is_solo() && solo_state.as_str() == "starting";
     let solo_failed = cfg.is_solo() && solo_state.as_str() == "failed";
-    let include_failure_logs = seed_err.is_some() || solo_failed;
-    let host_log_tail = if include_failure_logs {
+    let solo_phase = if solo_starting {
+        state.solo_startup_phase().map(SoloStartupPhase::as_str)
+    } else {
+        None
+    };
+    let solo_elapsed_ms = if solo_starting {
+        state.solo_startup_elapsed_ms()
+    } else {
+        None
+    };
+    let solo_slow = solo_starting && solo_elapsed_ms.unwrap_or(0) >= 30_000;
+    let include_logs = seed_err.is_some() || solo_failed || solo_slow;
+    let host_log_tail = if include_logs {
         read_log_tail(&state.paths.host_log_path(), 4096)
     } else {
         None
     };
-    let solo_log_tail = if include_failure_logs {
+    let solo_log_tail = if include_logs {
         read_log_tail(&state.paths.solo_im_log_path(), 4096)
     } else {
         None
@@ -1439,6 +1481,9 @@ fn build_context_payload(state: &HostSharedState) -> Value {
         "solo_available": is_solo_available(state),
         "solo_startup_state": solo_state.as_str(),
         "solo_startup_error": if cfg.is_solo() { solo_state.error() } else { None },
+        "solo_startup_phase": solo_phase,
+        "solo_startup_elapsed_ms": solo_elapsed_ms,
+        "solo_startup_timeout_secs": solo_im_health_timeout().as_secs(),
         "last_remote_im_origin": cfg.last_remote_im_origin,
         "network_proxy_effective": network_proxy_effective,
         "network_proxy_auth_required": network_proxy_auth_required,
@@ -2186,7 +2231,10 @@ async fn handle_solo_retry(
     }
     let can_retry = state.is_seed_ready()
         && state.host_config.read().unwrap().is_solo()
-        && matches!(*state.solo_status.read().unwrap(), SoloStartupState::Failed(_));
+        && matches!(
+            *state.solo_status.read().unwrap(),
+            SoloStartupState::Failed(_) | SoloStartupState::Starting
+        );
     if can_retry {
         spawn_solo_workspace_startup(state.clone());
     }
@@ -5230,7 +5278,7 @@ async fn handle_im_auth_logout(
 }
 
 // Kept in sync with inspectionTimeouts(true).rpcMs by im-proxy-budget.test.ts.
-const WINDOWS_INSPECTION_RPC_SECS: u64 = 2_590;
+const WINDOWS_INSPECTION_RPC_SECS: u64 = 210;
 const WINDOWS_CONFIG_ACK_SECS: u64 = 60;
 const IM_RESPONSE_MARGIN_SECS: u64 = 20;
 
@@ -5868,8 +5916,19 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     let seed_err = state.seed_error();
     let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
     let solo_state = state.effective_solo_state(&cfg);
+    let solo_starting = cfg.is_solo() && solo_state.as_str() == "starting";
     let solo_err = if cfg.is_solo() { solo_state.error() } else { None };
     let solo_guidance = solo_err.as_deref().map(solo_error_guidance);
+    let solo_phase = if solo_starting {
+        state.solo_startup_phase().map(SoloStartupPhase::as_str)
+    } else {
+        None
+    };
+    let solo_elapsed_ms = if solo_starting {
+        state.solo_startup_elapsed_ms()
+    } else {
+        None
+    };
     let host_log_tail = read_log_tail(&state.paths.host_log_path(), 4096);
     let solo_log_tail = read_log_tail(&state.paths.solo_im_log_path(), 4096);
     let saved_remote_workspaces: Vec<Value> = cfg
@@ -5896,6 +5955,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         "workspaceMode": cfg.workspace_mode.as_str(),
         "soloStartupState": solo_state.as_str(),
         "soloStartupError": solo_err,
+        "soloStartupPhase": solo_phase,
+        "soloStartupElapsedMs": solo_elapsed_ms,
+        "soloStartupTimeoutSecs": solo_im_health_timeout().as_secs(),
         "soloErrorGuidance": solo_guidance,
         "lastRemoteImOrigin": cfg.last_remote_im_origin,
         "officialImOrigin": crate::config::OFFICIAL_IM_ORIGIN,
@@ -5950,6 +6012,10 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   @keyframes slide {
     0% { transform: translateX(-85%); }
     100% { transform: translateX(260%); }
+  }
+  .startup-meta {
+    display: none; margin-top: 10px; font-size: 12px; color: #7C7391;
+    line-height: 1.45;
   }
   .error-box {
     display: none; margin-top: 18px; padding: 12px 14px; border-radius: 12px;
@@ -6074,6 +6140,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     <h1 id="heading">正在准备运行环境…</h1>
     <p id="desc">首次启动正在解压内置运行环境，无需打开命令行，准备完成后将自动进入工作台。</p>
     <div class="bar-track" id="progress"><div class="bar-fill"></div></div>
+    <div class="startup-meta" id="startup-meta" data-testid="solo-startup-meta"></div>
     <div class="error-box" id="error-box">
       <div id="error-text"></div>
       <div class="log-path" id="log-path"></div>
@@ -6232,22 +6299,55 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
 
   let soloStartingSince = null;
 
-  function soloStartingCopy(elapsedMs) {
-    if (elapsedMs >= 35000) {
-      return {
-        heading: "本机服务加载较慢，仍在等待就绪…",
-        desc: "本机工作区服务仍在启动中，请耐心稍候（最多等待 90 秒）；如需立即使用，可点击下方「加入团队」。"
-      };
+  function formatElapsedZh(elapsedMs) {
+    const totalSecs = Math.max(0, Math.floor(elapsedMs / 1000));
+    if (totalSecs < 60) return totalSecs + " 秒";
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return secs === 0 ? (mins + " 分钟") : (mins + " 分 " + secs + " 秒");
+  }
+
+  function formatTimeoutZh(timeoutSecs) {
+    const secs = typeof timeoutSecs === "number" && timeoutSecs > 0 ? timeoutSecs : 180;
+    return secs >= 60 && secs % 60 === 0 ? ((secs / 60) + " 分钟") : (secs + " 秒");
+  }
+
+  function soloPhaseLabel(phase) {
+    switch (phase) {
+      case "preparing_runtime": return "准备运行环境与数据目录";
+      case "launching_im": return "启动本机工作区服务";
+      case "waiting_im_ready": return "等待本机工作区服务就绪";
+      case "connecting_node": return "连接本机助手节点";
+      default: return "初始化本机工作区";
     }
-    if (elapsedMs >= 12000) {
+  }
+
+  function soloPhaseHeading(phase) {
+    switch (phase) {
+      case "preparing_runtime": return "正在准备本机运行环境…";
+      case "launching_im": return "正在启动本机工作区服务…";
+      case "waiting_im_ready": return "正在等待本机工作区服务就绪…";
+      case "connecting_node": return "正在连接本机助手节点…";
+      default: return "正在启动本机团队…";
+    }
+  }
+
+  function soloStartingCopy(elapsedMs, phase, timeoutSecs) {
+    const meta = "当前阶段：" + soloPhaseLabel(phase) + " · 已等待 " + formatElapsedZh(elapsedMs);
+    if (elapsedMs >= 30000) {
+      const cap = formatTimeoutZh(timeoutSecs);
       return {
-        heading: "仍在启动本机团队…",
-        desc: "首次启动或安全软件扫描本地组件时可能需要 30–60 秒，请稍候；也可先点击下方「加入团队」。"
+        heading: "本机团队仍在初始化中…",
+        desc: "首次启动或杀毒软件扫描可能耗时较长，服务仍在正常初始化中，请耐心稍候（最多等待 " + cap + "）；也可以查看日志或重试。",
+        meta,
+        showSecondaryActions: true
       };
     }
     return {
-      heading: "正在启动本机团队…",
-      desc: "正在准备这台电脑上的本机团队，完成后将自动进入引导。"
+      heading: soloPhaseHeading(phase),
+      desc: "正在准备这台电脑上的本机团队，完成后将自动进入引导。",
+      meta,
+      showSecondaryActions: false
     };
   }
 
@@ -6275,16 +6375,10 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     const hasFailure = (!latestState.seedReady && Boolean(latestState.seedError))
       || (currentMode === "solo" && latestState.soloStartupState === "failed");
     const progress = document.getElementById("progress");
+    const startupMeta = document.getElementById("startup-meta");
     const errBox = document.getElementById("error-box");
     const actions = document.getElementById("actions");
     const logDetail = document.getElementById("log-detail");
-    if (logDetail) {
-      if (!hasFailure) {
-        logDetail.style.display = "none";
-      } else if (logDetail.style.display === "block") {
-        logDetail.textContent = formatLogDetail(latestState);
-      }
-    }
     const retryBtn = document.getElementById("retry-btn");
     const heading = document.getElementById("heading");
     const desc = document.getElementById("desc");
@@ -6298,10 +6392,16 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
 
     if (!latestState.seedReady) {
       soloStartingSince = null;
+      if (startupMeta) startupMeta.style.display = "none";
+      if (logDetail) {
+        if (!hasFailure) logDetail.style.display = "none";
+        else if (logDetail.style.display === "block") logDetail.textContent = formatLogDetail(latestState);
+      }
       if (latestState.seedError) {
         retryTarget = "seed";
         heading.textContent = "运行环境初始化未完成";
         desc.textContent = latestState.seedErrorGuidance || "初始化过程中遇到异常，请根据下方错误说明排查后点击重试。";
+        retryBtn.className = "";
         retryBtn.textContent = "重试初始化";
         progress.style.display = "none";
         errBox.style.display = "block";
@@ -6323,8 +6423,13 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     if (currentMode === "solo" && latestState.soloStartupState === "failed") {
       soloStartingSince = null;
       retryTarget = "solo";
+      if (startupMeta) startupMeta.style.display = "none";
+      if (logDetail && logDetail.style.display === "block") {
+        logDetail.textContent = formatLogDetail(latestState);
+      }
       heading.textContent = "本机工作区未能启动";
       desc.textContent = state.soloErrorGuidance || soloGuidanceFor(latestState.soloStartupError);
+      retryBtn.className = "";
       retryBtn.textContent = "重试启动";
       progress.style.display = "none";
       errBox.style.display = "block";
@@ -6333,19 +6438,41 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       const logs = [latestState.soloLogPath, latestState.hostLogPath].filter(Boolean).join(" / ");
       document.getElementById("log-path").textContent = "本机日志：" + logs;
     } else {
+      let showSecondaryActions = false;
       if (currentMode === "solo") {
         if (soloStartingSince === null) soloStartingSince = Date.now();
-        const copy = soloStartingCopy(Date.now() - soloStartingSince);
+        const backendElapsed = typeof latestState.soloStartupElapsedMs === "number"
+          ? Math.max(0, latestState.soloStartupElapsedMs)
+          : 0;
+        const elapsedMs = Math.max(backendElapsed, Date.now() - soloStartingSince);
+        const copy = soloStartingCopy(elapsedMs, latestState.soloStartupPhase, latestState.soloStartupTimeoutSecs);
         heading.textContent = copy.heading;
         desc.textContent = copy.desc;
+        if (startupMeta) {
+          startupMeta.textContent = copy.meta;
+          startupMeta.style.display = "block";
+        }
+        showSecondaryActions = copy.showSecondaryActions;
       } else {
         soloStartingSince = null;
+        if (startupMeta) startupMeta.style.display = "none";
         heading.textContent = "正在启动本机团队…";
         desc.textContent = "正在准备这台电脑上的本机团队，完成后将自动进入引导。";
       }
       progress.style.display = "block";
       errBox.style.display = "none";
-      actions.style.display = "none";
+      if (showSecondaryActions) {
+        retryTarget = "solo";
+        retryBtn.className = "btn-secondary";
+        retryBtn.textContent = "重试";
+        actions.style.display = "flex";
+        if (logDetail && logDetail.style.display === "block") {
+          logDetail.textContent = formatLogDetail(latestState);
+        }
+      } else {
+        actions.style.display = "none";
+        if (logDetail) logDetail.style.display = "none";
+      }
     }
   }
 
@@ -6383,6 +6510,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         workspaceMode: data.workspace_mode,
         soloStartupState: data.solo_startup_state,
         soloStartupError: data.solo_startup_error,
+        soloStartupPhase: data.solo_startup_phase ?? null,
+        soloStartupElapsedMs: data.solo_startup_elapsed_ms ?? null,
+        soloStartupTimeoutSecs: data.solo_startup_timeout_secs ?? latestState.soloStartupTimeoutSecs,
         imOrigin: data.im_origin,
         pendingServerSwitch: null,
         deepLinkError: null,
@@ -6456,6 +6586,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         workspaceMode: data.workspace_mode,
         soloStartupState: data.solo_startup_state,
         soloStartupError: data.solo_startup_error,
+        soloStartupPhase: data.solo_startup_phase ?? null,
+        soloStartupElapsedMs: data.solo_startup_elapsed_ms ?? null,
+        soloStartupTimeoutSecs: data.solo_startup_timeout_secs ?? latestState.soloStartupTimeoutSecs,
         imOrigin: data.im_origin,
         pendingServerSwitch: null,
         deepLinkError: null,
@@ -6493,6 +6626,8 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       seedErrorGuidance: null,
       soloStartupState: "starting",
       soloStartupError: null,
+      soloStartupPhase: retryTarget === "solo" ? "preparing_runtime" : null,
+      soloStartupElapsedMs: retryTarget === "solo" ? 0 : null,
       soloErrorGuidance: null,
       workspaceMode: currentMode
     });
@@ -6567,6 +6702,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         workspaceMode: data.workspace_mode,
         soloStartupState: data.solo_startup_state,
         soloStartupError: data.solo_startup_error,
+        soloStartupPhase: data.solo_startup_phase ?? null,
+        soloStartupElapsedMs: data.solo_startup_elapsed_ms ?? null,
+        soloStartupTimeoutSecs: data.solo_startup_timeout_secs ?? latestState.soloStartupTimeoutSecs,
         imOrigin: data.im_origin,
         pendingServerSwitch: null,
         deepLinkError: null,
@@ -6609,6 +6747,9 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
         workspaceMode: ctx.workspace_mode,
         soloStartupState: ctx.solo_startup_state,
         soloStartupError: ctx.solo_startup_error,
+        soloStartupPhase: ctx.solo_startup_phase ?? null,
+        soloStartupElapsedMs: ctx.solo_startup_elapsed_ms ?? null,
+        soloStartupTimeoutSecs: ctx.solo_startup_timeout_secs ?? latestState.soloStartupTimeoutSecs,
         imOrigin: ctx.im_origin,
         pendingServerSwitch: ctx.pending_server_switch ?? null,
         deepLinkError: ctx.deep_link_error ?? null,
@@ -12044,8 +12185,11 @@ process.stdin.on('end', () => {{
         *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
         host.state.host_config.write().unwrap().workspace_mode = WorkspaceMode::Solo;
         *host.state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        host.state
+            .begin_solo_startup_progress(SoloStartupPhase::PreparingRuntime);
 
         let html = render_seed_preparation_html(&host.state);
+        assert!(html.contains("data-testid=\"solo-startup-meta\""));
         let script_start = html.find("<script>").unwrap() + "<script>".len();
         let script_end = html[script_start..].find("</script>").unwrap() + script_start;
         let script_file = tmp.path().join("slow-solo-splash.js");
@@ -12076,12 +12220,25 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const scriptSrc = fs.readFileSync(process.argv[2], 'utf8');
 let now = 1000;
+let currentPhase = 'launching_im';
+let backendElapsed = 8000;
+const fetched = [];
 const elements = new Map();
-const makeEl = (id) => ({
-  id, style: {}, textContent: '', value: '', placeholder: '', disabled: false, className: '',
-  classList: { add() {}, remove() {}, contains() { return false; } },
-  setAttribute() {}, appendChild() {}, focus() {}, addEventListener() {},
-});
+const makeEl = (id) => {
+  const listeners = new Map();
+  return {
+    id, style: {}, textContent: '', value: '', placeholder: '', disabled: false, className: '',
+    classList: { add() {}, remove() {}, contains() { return false; } },
+    setAttribute() {}, appendChild() {}, focus() {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    click() {
+      for (const fn of listeners.get('click') || []) fn({ preventDefault() {} });
+    },
+  };
+};
 const getEl = (id) => {
   if (!elements.has(id)) elements.set(id, makeEl(id));
   return elements.get(id);
@@ -12091,30 +12248,69 @@ const ctx = vm.createContext({
   Date: { now: () => now },
   window: { location: { replace() {}, reload() {} }, addEventListener() {} },
   document: { getElementById: getEl, createElement: () => makeEl('btn') },
-  fetch: async () => ({
-    ok: true,
-    json: async () => ({
-      seed_ready: true, workspace_mode: 'solo', solo_startup_state: 'starting',
-      im_origin: 'http://127.0.0.1:18011',
-      pending_server_switch: null, deep_link_error: null,
-    }),
-  }),
+  fetch: async (url, init) => {
+    fetched.push({ url, method: init && init.method });
+    return {
+      ok: true,
+      json: async () => ({
+        seed_ready: true, workspace_mode: 'solo', solo_startup_state: 'starting',
+        solo_startup_phase: currentPhase,
+        solo_startup_elapsed_ms: backendElapsed,
+        solo_startup_timeout_secs: 180,
+        solo_log_tail: backendElapsed >= 30000 ? 'booting im-server...' : null,
+        host_log_tail: backendElapsed >= 30000 ? 'waiting for health' : null,
+        im_origin: 'http://127.0.0.1:18011',
+        pending_server_switch: null, deep_link_error: null,
+      }),
+    };
+  },
   setInterval: (fn) => { intervals.push(fn); return 1; },
   encodeURIComponent,
 });
 vm.runInContext(scriptSrc, ctx);
 (async () => {
-  assert.equal(getEl('heading').textContent, '正在启动本机团队…');
-  now += 15000;
+  // Initial phase: preparing_runtime, elapsed < 30s -> calm progress, actions hidden.
+  assert.equal(getEl('heading').textContent, '正在准备本机运行环境…');
+  assert.match(getEl('startup-meta').textContent, /准备运行环境与数据目录/);
+  assert.equal(getEl('actions').style.display, 'none');
+
+  // Phase transition to launching_im at 8s.
+  now += 8000;
   intervals[0]();
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(getEl('heading').textContent, '仍在启动本机团队…');
-  assert.match(getEl('desc').textContent, /30–60 秒/);
-  now += 25000;
+  assert.equal(getEl('heading').textContent, '正在启动本机工作区服务…');
+  assert.match(getEl('startup-meta').textContent, /启动本机工作区服务 · 已等待 8 秒/);
+  assert.equal(getEl('actions').style.display, 'none');
+
+  // Phase transition to waiting_im_ready at 32s -> calm 30s reassurance + secondary log/retry controls.
+  currentPhase = 'waiting_im_ready';
+  backendElapsed = 32000;
+  now += 24000;
   intervals[0]();
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(getEl('heading').textContent, '本机服务加载较慢，仍在等待就绪…');
-  assert.match(getEl('desc').textContent, /90 秒/);
+  assert.equal(getEl('heading').textContent, '本机团队仍在初始化中…');
+  assert.match(getEl('desc').textContent, /首次启动或杀毒软件扫描可能耗时较长/);
+  assert.match(getEl('desc').textContent, /3 分钟/);
+  assert.match(getEl('startup-meta').textContent, /等待本机工作区服务就绪 · 已等待 32 秒/);
+  assert.equal(getEl('progress').style.display, 'block');
+  assert.equal(getEl('error-box').style.display, 'none');
+  assert.equal(getEl('actions').style.display, 'flex');
+  assert.equal(getEl('retry-btn').className, 'btn-secondary');
+  assert.equal(getEl('retry-btn').textContent, '重试');
+
+  // Secondary "查看本机日志" stays open and displays live log tails while still starting.
+  getEl('view-log-btn').click();
+  assert.equal(getEl('log-detail').style.display, 'block');
+  assert.match(getEl('log-detail').textContent, /booting im-server/);
+  intervals[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(getEl('log-detail').style.display, 'block');
+
+  // Secondary "重试" triggers POST /desktop/v1/solo/retry and resets elapsed timer.
+  getEl('retry-btn').click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(fetched.some((req) => req.url === '/desktop/v1/solo/retry' && req.method === 'POST'));
+  assert.equal(getEl('actions').style.display, 'none');
 })().catch((e) => { console.error(e); process.exit(1); });
 "#,
             )
@@ -12131,6 +12327,75 @@ vm.runInContext(scriptSrc, ctx);
                 String::from_utf8_lossy(&out.stderr)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn solo_startup_context_exposes_phase_elapsed_logs_after_30s_and_allows_retry_while_starting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths.clone(),
+            None,
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Ready;
+        host.state.host_config.write().unwrap().workspace_mode = WorkspaceMode::Solo;
+        *host.state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        host.state
+            .begin_solo_startup_progress(SoloStartupPhase::WaitingImReady);
+
+        fs::create_dir_all(paths.solo_im_log_path().parent().unwrap()).unwrap();
+        fs::write(paths.solo_im_log_path(), "solo-im slow startup line\n").unwrap();
+        append_host_log(Some(&paths), "INFO", "desktop host startup probe");
+
+        // Under 30s: phase/elapsed/timeout are exposed while log tails stay omitted.
+        let early_ctx = build_context_payload(&host.state);
+        assert!(desktop_http::valid_context_reply(&early_ctx));
+        assert_eq!(early_ctx["solo_startup_phase"], json!("waiting_im_ready"));
+        assert!(early_ctx["solo_startup_elapsed_ms"].as_u64().is_some());
+        assert_eq!(
+            early_ctx["solo_startup_timeout_secs"],
+            json!(solo_im_health_timeout().as_secs())
+        );
+        assert!(early_ctx["solo_log_tail"].is_null());
+
+        // Over 30s: slow startup exposes live log tails for the secondary "查看本机日志" action.
+        {
+            let mut progress = host.state.solo_startup_progress.write().unwrap();
+            progress.started_at = Instant::now().checked_sub(Duration::from_secs(35));
+        }
+        let slow_ctx = build_context_payload(&host.state);
+        assert!(desktop_http::valid_context_reply(&slow_ctx));
+        assert!(slow_ctx["solo_startup_elapsed_ms"].as_u64().unwrap_or(0) >= 30_000);
+        assert!(
+            slow_ctx["solo_log_tail"]
+                .as_str()
+                .is_some_and(|s| s.contains("solo-im slow startup line"))
+        );
+
+        // POST /desktop/v1/solo/retry while Starting cancels the in-flight attempt and resets progress.
+        let (prev_cancel_tx, prev_cancel_rx) = watch::channel(false);
+        *host.state.solo_start_cancel.lock().unwrap() = Some(prev_cancel_tx);
+        let client = reqwest::Client::new();
+        let retry_res = client
+            .post(format!("http://127.0.0.1:{}/desktop/v1/solo/retry", host.port))
+            .header("cookie", format!("{}={}", CAP_COOKIE_NAME, host.state.cap_token))
+            .header("origin", format!("http://127.0.0.1:{}", host.port))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retry_res.status(), StatusCode::OK);
+        assert!(*prev_cancel_rx.borrow(), "retrying while Starting must cancel prior startup");
     }
 
     #[tokio::test]
