@@ -1,4 +1,4 @@
-import { closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
+import { evaluationEndpoint, closeEvaluationControl, connectEvaluationControl, type EvaluationControl } from './control.js';
 import { appendFileSync, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rename, writeFile, cp, readdir, rm } from 'node:fs/promises';
@@ -12,7 +12,7 @@ import type { NanoEvaluationProduct } from '../evaluation.js';
 import type { AppServerSpec } from './dolphinbench-runtime.js';
 import {
   copyPreparedMemory, denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
-  freshEvaluationIdentity, registerEvaluationProduct, type EvaluationIdentity, type EvaluationProductInput,
+  freshEvaluationIdentity, registerEvaluationProduct, startEvaluationClient, type EvaluationIdentity, type EvaluationProductInput,
 } from './product-host.js';
 
 export type DolphinBenchArm = 'product' | 'search-only' | 'memory-only';
@@ -372,7 +372,7 @@ export class NanoDolphinBenchController {
     // Always recreate fresh runtime.json profile configuration pointing to the new control socket.
     await rm(join(home, 'runtime.json'), { force: true });
     const socketDir = await mkdtemp(join(tmpdir(), 'ndb-'));
-    const socketPath = join(socketDir, 'control');
+    const endpoint = evaluationEndpoint(socketDir);
     await prepareProfile(home, [
       ...this.options.providerPatch,
       {
@@ -380,7 +380,7 @@ export class NanoDolphinBenchController {
           id: 'nano-dolphinbench-evaluation',
           name: '@nano/dsh-integration/evaluation/dolphinbench-runtime',
           config: {
-            socket: socketPath,
+            socket: endpoint.path,
             workspace,
             agentId: identity.agentId,
             ownerId: identity.ownerId,
@@ -403,7 +403,7 @@ export class NanoDolphinBenchController {
       ...this.options.environment,
       TZ: this.options.timeZone,
     };
-    const client = new RuntimeClient({
+    const client = startEvaluationClient(endpoint, {
       home,
       cwd: workspace,
       env,
@@ -481,7 +481,7 @@ export class NanoDolphinBenchController {
     registerEvaluationProduct(client.rpc, () => product);
     try {
       await client.rpc.request('initialize', { protocol: 1, agents: [configuration], bindings: [binding] });
-      const control = await connectEvaluationControl(socketPath, 5000);
+      const control = await connectEvaluationControl(endpoint, 5000);
       return { ...control, client, socketDir, dir, workspace, identity, product, deliveries };
     } catch (error) {
       try { await product.close(); } catch { /* ignore */ }

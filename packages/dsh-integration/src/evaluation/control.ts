@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
 import { once } from 'node:events';
-import { createConnection, createServer, type Socket } from 'node:net';
+import { createServer, Socket } from 'node:net';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { LlmCallConfig } from '@deepseek-ai/dsh-llm';
@@ -17,31 +19,70 @@ export function closeEvaluationControl({ peer, socket }: EvaluationControl) {
   try { peer.close(); } finally { socket.destroy(); }
 }
 
+export interface EvaluationEndpoint { path: string; token?: string }
+
+/** Keep the pipe name independent from the admission token. Only the path goes in the profile. */
+export function evaluationEndpoint(dir: string): EvaluationEndpoint {
+  return process.platform === 'win32'
+    ? { path: `\\\\.\\pipe\\nano-eval-${randomUUID()}`, token: `nano-ctrl-auth-${randomUUID()}` }
+    : { path: join(dir, 'control') };
+}
+
 /** Each evaluation plugin owns its listener and the streams behind its RPC peers. */
-export function listenForEvaluationControl(ctx: Context, path: string, bind: (peer: RpcPeer) => void) {
-  const connections = new Map<Socket, RpcPeer>();
+export async function listenForEvaluationControl(ctx: Context, path: string, bind: (peer: RpcPeer) => void) {
+  const token = process.platform === 'win32' ? process.env.NANO_EVAL_PIPE_TOKEN : undefined;
+  if (process.platform === 'win32') {
+    delete process.env.NANO_EVAL_PIPE_TOKEN;
+    if (!token) throw new Error('Missing evaluation pipe credential');
+  }
+  const connections = new Map<Socket, RpcPeer | undefined>();
   const server = createServer(socket => {
-    const peer = RpcPeer.open('evaluation', socket, socket);
-    connections.set(socket, peer);
+    connections.set(socket, undefined);
     socket.once('close', () => connections.delete(socket));
-    bind(peer);
+    socket.on('error', () => socket.destroy());
+    function accept() {
+      const peer = RpcPeer.open('evaluation', socket, socket);
+      connections.set(socket, peer);
+      bind(peer);
+    }
+    if (!token) return accept();
+    // Read exactly the preface. The first RPC can arrive in the same packet.
+    socket.setTimeout(5000, () => socket.destroy());
+    socket.on('readable', function authenticate() {
+      const prefix = socket.read(token!.length);
+      if (!prefix) return;
+      socket.off('readable', authenticate);
+      socket.setTimeout(0);
+      if (prefix.toString() !== token) return socket.destroy();
+      accept();
+      socket.resume();
+    });
   });
   server.listen(path);
+  await once(server, 'listening');
   ctx.effect(() => () => new Promise<void>(done => {
     server.close(() => done());
     for (const [socket, peer] of connections) {
-      closeEvaluationControl({ peer, socket });
+      peer?.close();
+      socket.destroy();
     }
   }));
 }
 
+/** Connect an owned socket before exposing its first request to the runtime. */
+export async function attachEvaluationControl(socket: Socket, endpoint: EvaluationEndpoint) {
+  socket.connect(endpoint.path);
+  await once(socket, 'connect');
+  if (endpoint.token) socket.write(endpoint.token);
+}
+
 /** Wait only while the child's socket path has yet to appear. */
-export async function connectEvaluationControl(path: string, timeoutMs: number): Promise<EvaluationControl> {
+export async function connectEvaluationControl(endpoint: EvaluationEndpoint, timeoutMs: number): Promise<EvaluationControl> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const socket = createConnection(path);
+    const socket = new Socket();
     try {
-      await once(socket, 'connect');
+      await attachEvaluationControl(socket, endpoint);
       return { socket, peer: RpcPeer.open('evaluation', socket, socket) };
     } catch (error) {
       socket.destroy();

@@ -1,9 +1,10 @@
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { resolveHaloIdleDayWindow } from './halo/service.js';
 import {
+  exportSandboxArchive,
   launchPaEvalRig,
   zonedWallClockMs,
 } from './pa-eval-rig.js';
@@ -116,6 +117,7 @@ function makeIdentity(tag: string) {
 describe('pa-eval-rig discrete event logical clock stepping', () => {
   it('fires 21:00 daily schedule on time and runs 03:00 overnight Dreaming on a single jump to 03:05', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pa-rig-overnight-'));
+    onTestFinished(() => rm(root, {recursive: true, force: true}));
     const pluginPath = await writeDeterministicEvalLlmPlugin(root);
     const startMs = Date.parse('2026-06-03T10:00:00.000Z'); // 18:00 +08:00
     const at2100 = Date.parse('2026-06-03T13:00:00.000Z'); // 21:00 +08:00
@@ -188,7 +190,15 @@ describe('pa-eval-rig discrete event logical clock stepping', () => {
       }
     } finally {
       await rig.close();
-      await rm(root, { recursive: true, force: true });
+    }
+    const sandboxDir = join(root, 'sandbox');
+    const archive = await exportSandboxArchive({
+      archiveDir: join(root, 'archive'), sandboxDir, identity, stage: 'lifecycle', timezone: 'Asia/Shanghai',
+    });
+    const profile = await readFile(join(archive, 'runtime/profiles/nano/cordis.patch.yml'), 'utf8');
+    expect(profile).toContain('nano-halo-evaluation');
+    for (const text of [profile, await readFile(join(sandboxDir, 'audit/requests.jsonl'), 'utf8')]) {
+      expect(text.includes('nano-ctrl-auth-')).toBe(false);
     }
   }, 45_000);
 
