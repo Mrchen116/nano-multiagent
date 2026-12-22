@@ -71,7 +71,8 @@ describe('ConfigurationInspector resident prompt preview worker', () => {
     const residentPid = startsAfterFirst[0]!.worker_pid!;
     expect(startsAfterFirst[0]!.prewarmed).toBe(false);
 
-    // 2. Second prompt preview (different agent/workspace) reuses the SAME warm resident worker PID!
+    // 2. Second prompt preview (different agent/workspace + creation preview without agentHome)
+    //    reuses the SAME warm resident worker PID without creating WorkspaceOwner plugins dirs!
     const second = await inspector.inspect({
       method: 'preview',
       cwd: ws2,
@@ -80,12 +81,25 @@ describe('ConfigurationInspector resident prompt preview worker', () => {
     }) as { prompt: string; section_count: number };
     expect(second.prompt).toContain('agent-b');
     expect(inspector.metrics().preview_active).toBe(0);
+    expect(await readdir(ws1)).toEqual([]);
+    expect(await readdir(ws2)).toEqual([]);
+
+    const creationPreview = await inspector.inspect({
+      method: 'preview',
+      cwd: ws1,
+      config: makeConfig('preview', ws1),
+      providers,
+    }) as { prompt: string; section_count: number };
+    expect(creationPreview.prompt).toContain('preview');
 
     const startsAfterSecond = events.filter(e => e.event === 'inspection.start');
-    expect(startsAfterSecond).toHaveLength(2);
+    expect(startsAfterSecond).toHaveLength(3);
     expect(startsAfterSecond[1]!.worker_pid).toBe(residentPid);
     expect(startsAfterSecond[1]!.prewarmed).toBe(true);
     expect(startsAfterSecond[1]!.resident).toBe(true);
+    expect(startsAfterSecond[2]!.worker_pid).toBe(residentPid);
+    expect(startsAfterSecond[2]!.prewarmed).toBe(true);
+    expect(startsAfterSecond[2]!.resident).toBe(true);
 
     // 3. If the resident worker dies unexpectedly, the next preview falls back cleanly to a fresh cold worker.
     process.kill(residentPid, 'SIGKILL');
@@ -121,15 +135,30 @@ describe('ConfigurationInspector resident prompt preview worker', () => {
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     const root = join(dir, 'inspections');
     const ws = join(dir, 'ws');
-    await mkdir(ws, { recursive: true });
+    const slowWs = join(dir, 'ws-slow');
+    const preload = join(dir, 'delay-slow-ws.cjs');
+    await Promise.all([mkdir(ws, { recursive: true }), mkdir(slowWs, { recursive: true })]);
+    // Deterministically stall preview only when scanning `ws-slow` so residentTimeoutMs always triggers mid-flight.
+    await writeFile(
+      preload,
+      `const fs = require('node:fs');
+const origRealpath = fs.promises.realpath;
+fs.promises.realpath = async function(p, ...args) {
+  if (String(p).includes('ws-slow')) {
+    await new Promise(r => setTimeout(r, 800));
+  }
+  return origRealpath.call(this, p, ...args);
+};
+`,
+    );
 
     const events: Array<{ event: string; worker_pid?: number; timeout_reason?: string; resident?: boolean }> = [];
     const inspector = new ConfigurationInspector({
       root,
       maxWorkers: 1,
-      residentTimeoutMs: 25,
+      residentTimeoutMs: 120,
       retryMs: 0,
-      env: { NANO_TEST_PROVIDER_KEY: 'test-key' },
+      env: { NANO_TEST_PROVIDER_KEY: 'test-key', NODE_OPTIONS: '--require=' + JSON.stringify(preload) },
       onLog: line => {
         if (line.startsWith('{"component":"node.configuration-inspector"')) {
           events.push(JSON.parse(line));
@@ -147,12 +176,12 @@ describe('ConfigurationInspector resident prompt preview worker', () => {
     });
     const warmPid = events.find(e => e.event === 'inspection.start')!.worker_pid!;
 
-    // Trigger resident timeout (1ms budget) -> must fail fast with catalog_timeout, kill/evict warmPid, and free slot!
+    // Trigger deterministic resident timeout (120ms vs 800ms stall) -> must fail fast, kill/evict warmPid, and free slot!
     await expect(
       inspector.inspect({
         method: 'preview',
-        cwd: ws,
-        config: makeConfig('timed-out', ws),
+        cwd: slowWs,
+        config: makeConfig('timed-out', slowWs),
         providers,
       }),
     ).rejects.toMatchObject({ code: 'catalog_timeout' });

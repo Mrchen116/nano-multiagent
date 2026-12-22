@@ -1857,8 +1857,7 @@ async fn handle_post_workspaces_manage(
                         stop_solo_node_only(&state).await;
                         stop_active_solo_im(&state).await;
                         disable_tailscale_serve_for_solo(&state).await;
-                        *state.solo_status.write().unwrap() = SoloStartupState::Ready;
-                        let _ = write_host_state_snapshot(&state);
+                        state.set_solo_ready();
                     } else {
                         stop_managed_node_for_storage_key_async(&state, &updated_entry.storage_key)
                             .await;
@@ -2088,8 +2087,7 @@ async fn handle_put_server(
                     session,
                 });
             state.set_notification_session(daemon_session);
-            *state.solo_status.write().unwrap() = SoloStartupState::Ready;
-            let _ = write_host_state_snapshot(&state);
+            state.set_solo_ready();
             if !state
                 .paths
                 .solo_connection_dir()
@@ -2160,6 +2158,9 @@ async fn handle_put_server(
             });
         state.set_notification_session(daemon_session);
         *state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        if !startup_already_in_flight {
+            state.begin_solo_startup_progress(SoloStartupPhase::PreparingRuntime);
+        }
         let _ = write_host_state_snapshot(&state);
         drop(_solo_guard);
         if state.is_seed_ready() && !startup_already_in_flight {
@@ -2211,9 +2212,10 @@ async fn handle_put_server(
     match apply_server_switch(&state, &normalized_target) {
         Ok(cfg) => {
             if _solo_guard.is_some() {
-                *state.solo_status.write().unwrap() = SoloStartupState::Ready;
+                state.set_solo_ready();
+            } else {
+                let _ = write_host_state_snapshot(&state);
             }
-            let _ = write_host_state_snapshot(&state);
             drop(_solo_guard);
             crate::updater::on_server_switched(&state, &prev_key, &cfg.storage_key());
             Json(build_context_payload(&state)).into_response()
@@ -6618,6 +6620,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
 
   document.getElementById("retry-btn").addEventListener("click", async () => {
     const ep = retryTarget === "solo" ? INIT.soloRetry : INIT.retry;
+    ctxSeq += 1;
     soloStartingSince = retryTarget === "solo" ? Date.now() : null;
     applyState({
       ...latestState,
@@ -6631,7 +6634,31 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       soloErrorGuidance: null,
       workspaceMode: currentMode
     });
-    try { await fetch(ep.path, { method: ep.method }); } catch {}
+    const seq = ctxSeq;
+    try {
+      const res = await fetch(ep.path, { method: ep.method });
+      if (!res.ok || seq !== ctxSeq) return;
+      const ctx = await res.json().catch(() => null);
+      if (!ctx || seq !== ctxSeq) return;
+      applyState({
+        seedReady: Boolean(ctx.seed_ready),
+        seedError: ctx.seed_error,
+        seedErrorGuidance: ctx.seed_error_guidance,
+        workspaceMode: ctx.workspace_mode,
+        soloStartupState: ctx.solo_startup_state,
+        soloStartupError: ctx.solo_startup_error,
+        soloStartupPhase: ctx.solo_startup_phase ?? null,
+        soloStartupElapsedMs: ctx.solo_startup_elapsed_ms ?? null,
+        soloStartupTimeoutSecs: ctx.solo_startup_timeout_secs ?? latestState.soloStartupTimeoutSecs,
+        imOrigin: ctx.im_origin,
+        pendingServerSwitch: ctx.pending_server_switch ?? null,
+        deepLinkError: ctx.deep_link_error ?? null,
+        hostLogPath: ctx.host_log_path,
+        soloLogPath: INIT.soloLogPath,
+        hostLogTail: ctx.host_log_tail,
+        soloLogTail: ctx.solo_log_tail
+      });
+    } catch {}
   });
 
   async function dismissDeepLinkModal() {
@@ -12250,6 +12277,10 @@ const ctx = vm.createContext({
   document: { getElementById: getEl, createElement: () => makeEl('btn') },
   fetch: async (url, init) => {
     fetched.push({ url, method: init && init.method });
+    if (url === '/desktop/v1/solo/retry') {
+      currentPhase = 'preparing_runtime';
+      backendElapsed = 0;
+    }
     return {
       ok: true,
       json: async () => ({

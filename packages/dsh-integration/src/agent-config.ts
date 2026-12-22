@@ -49,10 +49,12 @@ export class ConfigurationScopes extends Service {
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
   private readonly beforeOwnerPlugin?: () => Promise<void>;
-  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>}) {
+  private readonly directContextOverride?: (agentId: string) => { contextBundleEnabled: boolean } | undefined;
+  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>; directContextOverride?: (agentId: string) => { contextBundleEnabled: boolean } | undefined}) {
     super(ctx, 'nanoConfiguration'); this.host = ctx; this.configurations = options.configurations;
     trackForkCreation(ctx);
     this.beforeOwnerPlugin = options.beforeOwnerPlugin;
+    this.directContextOverride = options.directContextOverride;
     this.extensions = new WorkspaceExtensions(ctx, (id, catalogChanged) => {this.tools.update(id); if (catalogChanged) options.changed(id);}, this.beforeOwnerPlugin);
     this.tools = new ToolSelection(
       ctx,
@@ -279,13 +281,14 @@ export class ConfigurationScopes extends Service {
     this.host.nanoComputer.register(ctx);
     await this.features(scope);
     const freshCatalog = config.freshDefaultWorkspace === true && !!process.env.NANO_CONFIGURATION_INSPECTION_ID;
+    const directContext = freshCatalog ? { contextBundleEnabled: true } : this.directContextOverride?.(agentId);
     if (freshCatalog) {
       // Catalogs enable the preview's schedule owner asynchronously. Let its
       // tools register before the workspace contributions, as in a full mount.
       const scheduled = ctx.isolate('nanoScheduleOwner', Cron.scheduleOwnerRealm(agentId));
       await new Promise<void>(ready => scheduled.inject(['nanoScheduleOwner'], () => ready()));
     }
-    await this.extensions.attach(ctx, config, freshCatalog);
+    await this.extensions.attach(ctx, config, directContext);
     if (this.host.get('nanoCredentials') && this.host.get('nanoDynamicMcp')) {
       registerCredentialAndMcpTools(ctx, agent => this.forAgent(agent));
       if (!process.env.NANO_CONFIGURATION_INSPECTION_ID) {

@@ -493,7 +493,12 @@ export class ConfigurationInspector {
       if (this.resident === resident) this.resident = undefined;
       if (resident.idleTimer) clearTimeout(resident.idleTimer);
       resident.idleTimer = undefined;
-      await this.release(resident.slot, {...trace, resident_evict: 'unhealthy'}, true);
+      try {
+        await this.release(resident.slot, {...trace, resident_evict: 'unhealthy'}, true);
+      } catch (releaseErr) {
+        this.recordOutcome('error', Date.now() - started, trace, this.active - 1);
+        throw releaseErr;
+      }
       return {fallback: true};
     }
     resident.busy = true;
@@ -613,7 +618,12 @@ export class ConfigurationInspector {
         if (stale.idleTimer) clearTimeout(stale.idleTimer);
         stale.idleTimer = undefined;
         this.resident = undefined;
-        await this.release(stale.slot, {...trace, resident_evict: 'config_changed'}, true);
+        try {
+          await this.release(stale.slot, {...trace, resident_evict: 'config_changed'}, true);
+        } catch (releaseErr) {
+          this.recordOutcome('error', Date.now() - started, trace, this.active - 1);
+          throw releaseErr;
+        }
       }
     }
 
@@ -654,7 +664,7 @@ export class ConfigurationInspector {
     signal.addEventListener('abort', abort, {once:true});
     try {
       await this.launch(slot, {deadlineAt:canPromoteResident ? undefined : deadline,requestId:input.requestId,startupProgress:!!startupMs},
-        input.cwd,input.profilePatch ?? [],checkDeadline);
+        canPromoteResident ? undefined : input.cwd,input.profilePatch ?? [],checkDeadline);
       checkDeadline();
       worker = slot.worker!;
       stage = startupMs ? 'startup' : 'initialize';

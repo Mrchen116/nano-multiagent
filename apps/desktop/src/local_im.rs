@@ -1851,7 +1851,9 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
     }
 
     // Ensure Solo IM data directories and log file are writable before spawning child process.
-    state.set_solo_startup_phase(SoloStartupPhase::PreparingRuntime);
+    if !is_cancelled(cancel_rx.as_ref()) {
+        state.set_solo_startup_phase(SoloStartupPhase::PreparingRuntime);
+    }
     let solo_dir = state.paths.solo_im_data_dir();
     let uploads_dir = state.paths.solo_im_uploads_dir();
     fs::create_dir_all(&solo_dir)
@@ -1887,7 +1889,9 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
         if is_cancelled(cancel_rx.as_ref()) {
             return Err(SoloStartFailure::Cancelled);
         }
-        state.set_solo_startup_phase(SoloStartupPhase::LaunchingIm);
+        if !is_cancelled(cancel_rx.as_ref()) {
+            state.set_solo_startup_phase(SoloStartupPhase::LaunchingIm);
+        }
         let port = pick_solo_im_port(
             if attempt == 0 { preferred_port } else { 0 },
             &tried_ports,
@@ -1992,7 +1996,9 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
         };
 
         // Poll GET /health up to `health_timeout` (default 180s), racing against cancellation and early child exit.
-        state.set_solo_startup_phase(SoloStartupPhase::WaitingImReady);
+        if !is_cancelled(cancel_rx.as_ref()) {
+            state.set_solo_startup_phase(SoloStartupPhase::WaitingImReady);
+        }
         let health_started = Instant::now();
         let health_deadline = health_started + health_timeout;
         let mut healthy = false;
@@ -2197,7 +2203,9 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         .unwrap_or(false);
 
     if !user_stopped {
-        state.set_solo_startup_phase(SoloStartupPhase::ConnectingNode);
+        if !is_cancelled(cancel_rx.as_ref()) {
+            state.set_solo_startup_phase(SoloStartupPhase::ConnectingNode);
+        }
         let state_for_node = state.clone();
         let bundle_clone = bundle.clone();
         let origin_for_node = runtime_origin.clone();
@@ -2425,6 +2433,9 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
         {
             return;
         }
+        *state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        state.begin_solo_startup_progress(SoloStartupPhase::PreparingRuntime);
+        let _ = crate::host_server::write_host_state_snapshot(&state);
         let bundle = match resolve_active_bundle(
             &state.paths,
             SOLO_STORAGE_KEY,
@@ -2432,6 +2443,9 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
         ) {
             Ok(b) => b,
             Err(err) => {
+                if *cancel_rx.borrow() {
+                    return;
+                }
                 append_host_log(
                     Some(&state.paths),
                     "ERROR",
@@ -2447,7 +2461,8 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
 
         let mut outcome =
             start_and_bootstrap_solo_for_bundle(&state, &bundle, Some(cancel_rx.clone())).await;
-        if matches!(outcome, Err(SoloStartFailure::Error(_)))
+        if !*cancel_rx.borrow()
+            && matches!(outcome, Err(SoloStartFailure::Error(_)))
             && crate::updater::rollback_startup_promotion_if_needed(&state, SOLO_STORAGE_KEY)
         {
             if let Ok(restored_bundle) = resolve_active_bundle(
@@ -2462,6 +2477,10 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
                 )
                 .await;
             }
+        }
+
+        if *cancel_rx.borrow() {
+            return;
         }
 
         match outcome {
