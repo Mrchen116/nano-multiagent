@@ -1,0 +1,101 @@
+name: CLI fixture proof 1096
+on:
+  push:
+    branches: [unit/bugfix-1096-windows-cli-fixtures]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
+      - name: Collect lifecycle traces
+        run: |
+          foreach ($name in 'codex','claude','agy') {
+            if (Get-Command $name -ErrorAction SilentlyContinue) { throw "Ambient CLI: $name" }
+          }
+          @'
+          const cp=require('node:child_process'),fs=require('node:fs'),path=require('node:path');
+          const active=new Map(), pending=new Map();
+          const log=(...args)=>console.error('LIFETIME',Date.now(),process.pid,...args);
+          const kill=process.kill;
+          function state(pid){try{kill(pid,0);return 'live'}catch(e){return e.code}}
+          const original=cp.ChildProcess.prototype.spawn;
+          cp.ChildProcess.prototype.spawn=function(options) {
+            const r=original.apply(this,arguments);
+            const cwd=String(options.cwd||''), exe=path.basename(options.file);
+            if(/taskkill/i.test(exe)) {
+              const pid=Number(options.args[options.args.findIndex(x=>x==='/pid')+1]);
+              if(active.has(pid)) {
+                log('taskkill begin',pid, this.pid);
+                this.on('close',code=>log('taskkill close',pid,code,state(pid)));
+              }
+            }
+            if(!/nano-cli-(dream-|recovery-)/i.test(cwd))return r;
+            if(!/^(cmd|node).exe$/i.test(exe))return r;
+            active.set(this.pid,{cwd,child:this});
+            log('spawn',this.pid,exe,cwd);
+            this.on('exit',code=>log('exit-event',this.pid,code));
+            this.on('close',code=>log('close-event',this.pid,code));
+            const send=this.stdin.write;
+            this.stdin.write=function(line) {
+              let method;
+              try {method=JSON.parse(line).method}catch{}
+              if(method==='session/prompt'||method==='initialize')log('write',method,...[...active.keys()].map(p=>p+'='+state(p)));
+              return send.apply(this,arguments);
+            };
+            return r;
+          };
+          process.kill=function(pid,sig) {
+            if(sig===0 && active.has(pid) && state(pid)!=='live') log('probe',pid,state(pid),'exitCode',active.get(pid).child.exitCode);
+            return kill.apply(this,arguments);
+          };
+          const rm=fs.rmSync;
+          fs.rmSync=function(dir) {
+            if(/nano-cli-dream-[^\\/]+$/.test(String(dir))) {
+              const stage=[...active].filter(([,v])=>v.cwd.toLowerCase().startsWith(dir.toLowerCase()));
+              if(stage.length) {
+                log('rm-stage',dir,...stage.map(([p,v])=>p+'='+state(p)+' event='+v.child.exitCode));
+                try {return rm.apply(this,arguments)}catch(e){log('rm-failed',dir,e.code,...stage.map(([p])=>p+'='+state(p)));throw e}
+              }
+            }
+            return rm.apply(this,arguments);
+          }
+          if(process.argv[1]?.endsWith('.mjs') && /nano-cli-dream-/.test(process.cwd())) {
+            fs.appendFileSync(process.env.DIAG_MARKER, JSON.stringify({pid:process.pid,parent:process.ppid,cwd:process.cwd(),at:Date.now()})+'\n')
+          }
+          require('node:module').syncBuiltinESMExports();
+          '@ | Set-Content trace.cjs
+          $env:DIAG_MARKER = "$env:RUNNER_TEMP/peers.jsonl"
+          $env:NODE_OPTIONS = "--require=$pwd/trace.cjs"
+          $failed=0
+          $test="packages/cli-runtime/tests/main-engine-recovery.test.ts"
+          $watch="packages/cli-runtime/tests/cli-dreaming-timeout-watchdog.test.ts"
+          foreach ($round in 1..3) {
+            pnpm exec vitest run $test $watch -t 'recovers from idle-exit|force-settles when getMemoryContext|handles pre-aborted request.signal' --reporter=verbose
+            if ($LASTEXITCODE) { $failed=1 }
+          }
+          Write-Host 'CONTROL synchronous OS exit before event dispatch'
+          $inputTest=Get-Content -Raw $test
+          $before='await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());'
+          $after='const deadline = performance.now() + 3000; while (performance.now() < deadline) { try { process.kill(pid,0) } catch { break; }} expect(() => process.kill(pid,0)).toThrow();'
+          $inputTest.Replace($before,$after).Replace("expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');","console.error('REASONS', (await f.observe()).filter(e => e.type === 'turn/end').map(e=>e.data.reason)); expect((await f.observe()).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind).toBe('completed');") | Set-Content $test
+          pnpm exec vitest run $test -t 'recovers from idle-exit' --reporter=verbose
+          if ($LASTEXITCODE) { $failed=1 }
+          Get-Content $env:DIAG_MARKER
+          exit $failed
