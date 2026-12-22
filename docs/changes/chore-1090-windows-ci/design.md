@@ -2,12 +2,14 @@
 
 ## Changelog
 
+- M1 接手修订。Windows 夜间后端保留六台并行，每片固定一个 Vitest worker。详见关键决策和 M1 退出标准。接手时 PR 为 5826d2ae5，已同步 develop@a5a3a7d8e，原作者的 R1/R2 与实测记录保留。原审查线程属于另一会话，本轮交新独立 reviewer 核对增量。
+
 ## 现状分析
 
 ### 涉及范围
 基线 d1040208c 的 ci.yml 在 Ubuntu 跑六片，桌面契约仅选测 Windows。ci_change_scope.py 负责路径与累计差异。新增独立 Windows workflow、tests/integration 下探针和选路回归。
 ### 既有约束
-保留归档、并行度与已有检查。默认 main 不接收仅在 develop 放置的 schedule。已有每日 develop workflow_dispatch（Actions 50878625645 等）可直接挂载，不改调度者。
+保留归档、原有 Ubuntu 与 PR 的并行度及所有已有检查。默认 main 不接收仅在 develop 放置的 schedule。已有每日 develop workflow_dispatch（Actions 50878625645 等）可直接挂载，不改调度者。
 ### 可复用能力
 复用 desktop-candidate 构建步骤、Windows smoke 的 host-state 和 bootstrap、现有 IM/ws 依赖、GitHub hosted windows-2025 单次虚机。真实发布页有 Crewden-Desktop-Setup-x64.exe 和资产摘要。开发 bundle 指向编译后的 apps/node/lib、IM 和前端。
 ### 相关历史
@@ -22,7 +24,9 @@ CI 范围输出增补 windows_smoke，后接独立 Windows 源码 job。每日 d
 - 增量选路覆盖 apps 下 IM、节点、桌面、packages 下 DSH、PA、契约和关联依赖、Windows 构建和探针自身。全量及不确定路径保守运行，其他 scope 不变。
 - 只在临时根运行。脚本控制生命周期、超时、进程归属，Windows 强杀前比对本次 PID、父子链或命令行及路径。失败也执行清理，安装和系统级注入限 GitHub 临时 Windows runner。日志只上传合成场景脱敏诊断，不传配置、数据库、身份文件。
 - 用真实桌面、IM、Node、执行子进程，仅模型替换为回环随机端口受控服务。源码跳过打包，夜间在有空格的临时路径静默安装当前最新稳定版（相对未发布候选的 N-1，记录 tag 和校验 SHA），实际启动写入旧 SQLite、配置、versions，再覆盖安装本次构建，检查命中新包、原身份、历史与后续回复。
-- 六片沿用 pnpm test --shard 和完整构建依赖，fail-fast 关闭。产品失败与探针错误都红，证据区分归因。
+- 仅新增 Windows nightly 后端在原 Ubuntu 的 `pnpm test --shard=${{ matrix.shard }}/6` 后追加 `--maxWorkers=1`。六个独立 windows-2025 作业继续并行，保留完整构建、两种原生 helper、45 分钟作业上限、fail-fast 关闭、测试原有时限和非零退出。禁止路径或标题过滤、额外跳过、失败重试和容错放行。契约测试对照 Ubuntu 原命令、矩阵、工作流入口与失败传播，PR 和 Ubuntu 不携带新参数。
+- 同一提交 7923d9639、同镜像的[默认并行](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561)与[单 worker](https://github.com/Mrchen116/nano-multiagent/actions/runs/51137476209)均跑 3,018 项，标题、分片、重复次数和 17 个跳过相同。原 21 个外层超时有 18 个通过，3 个仍超时，另有 4 个新超时。失败 32 → 16，墙钟 14:51 → 23:56，最慢作业 23:52。夜间接受这笔时间成本来减少并行争用干扰。不同托管实例各跑一次，不能把净差当作确定收益。两次均失败的用例及后续新报都要追踪。
+- 真实执行分开验收。开发取证时先跑最新已合入产品的源码烟测及安装升级，暂不触发后端；未合入修复只允许在独立临时组合上取证。相关修复到位、协调就绪后再运行六片，合入基线更新后以本单最新实现和最新 develop 做最终验收。组合结果不得作为单个 PR 通过证明。留存每个作业原始结论、跳过、未处理异常及失败明细，区分同名不同失败。
 
 ## 接口与数据流
 
@@ -64,13 +68,13 @@ Windows 原有测试或未合入缺陷可能判红，留下失败证据和 activ
 
 ## Runbook for Reviewer
 
-无常驻服务。前置为 hosted Windows runner、仓库只读发布资产和当前 checkout，核对 gh release view 资产、job SHA。用 gh run view RUN --log 与 gh run download RUN 检查原始证据。源码构建后 node tests/integration/windows-e2e-smoke.mjs 启动，finally 调用同根 --stop。夜间仅在全新 hosted runner 按工作流运行，检查安装摘要、前后数据和故障恢复阶段。缺任一必要观察记录为未验。
+无常驻服务。前置为 hosted Windows runner、仓库只读发布资产和当前 checkout，核对 gh release view 资产、job SHA。用 gh run view RUN --log 与 gh run download RUN 检查原始证据。源码构建后 node tests/integration/windows-e2e-smoke.mjs 启动，finally 调用同根 --stop。夜间仅在全新 hosted runner 按工作流运行，检查安装摘要、前后数据和故障恢复阶段。取证入口只发往本单临时分支，核对与正式 workflow_call 的参数、步骤和版本。阶段性单独验证桌面只取原 desktop 作业，避免附带发起未协调的后端六片。交付前需验证完整 nightly 可复用工作流与 CI 正式调用条件。缺任一必要观察记录为未验。
 
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | Windows 回归 | 无 | A | Windows 检查、选路及测试 | [reviewer] 三个 Scenario 有真实 Windows 证据且旧检查保留；[worker] 选路与反例、源码及夜间任务运行，归因失败并记录边界 |
+| M1 | Windows 回归 | 无 | A | Windows 检查、选路及测试 | [reviewer] 三个 Scenario 有真实 Windows 证据且旧检查保留；[worker] 选路与反例、真实源码与 N-1 升级混沌、最新集成版本的完整 Windows 六片均通过；保留原失败和版本对照，归档后再验 PR 正常 CI |
 
 ## M1 故障与观测细则
 
