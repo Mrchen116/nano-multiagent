@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AgentConfiguration } from "@nano/product-contracts";
 import { prepareProfile, RuntimeClient } from "@nano/dsh-integration/client";
 import { NodeConfiguration } from "../src/configuration.js";
 import { providerProfiles } from "../src/providers.js";
@@ -154,9 +155,12 @@ describe("native Anthropic adapter", () => {
   let client: RuntimeClient;
   let logs = "";
   const sessions = ["adaptive", "high", "max", "none"];
+  let agents: AgentConfiguration[];
+  const trace = (stage: string) => { if (process.env.NANO_SCALE_TRACE) console.info(Date.now(), stage); };
 
   // Bound native boot separately from the four real HTTP requests and their terminal receipts.
   beforeAll(async () => {
+    trace("provider boot");
     home = await mkdtemp(join(tmpdir(), "nano-provider-"));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const path = join(home, "node.json");
@@ -205,7 +209,7 @@ describe("native Anthropic adapter", () => {
       },
     });
     registerEmptyTaskContext(client);
-    const agents = [
+    agents = [
       config.runtime({
         agent_id: "adaptive",
         workspace_root: join(home,"adaptive"),
@@ -227,7 +231,12 @@ describe("native Anthropic adapter", () => {
       agents,
       bindings: [],
     });
-    for (const agent of agents) {
+    trace("provider initialized");
+  }, 20_000);
+
+  // Session preparation mounts four different workspaces. No model calls occur in this step.
+  beforeAll(async () => {
+    await Promise.all(agents.map(async agent => {
       const sessionId = agent.agentId;
       await client.rpc.request("session.ensure", {
         sessionId,
@@ -236,7 +245,8 @@ describe("native Anthropic adapter", () => {
         ownerId: "owner",
         cwd: agent.workspace,
       });
-    }
+      trace("provider ready " + sessionId);
+    }));
   }, 20_000);
 
   afterAll(async () => {
@@ -276,6 +286,7 @@ describe("native Anthropic adapter", () => {
           )
           .toBe("completed");
       }
+      trace("provider requests completed");
       expect(bodies).toHaveLength(4);
       expect(bodies[0]!.thinking).toMatchObject({ type: "adaptive" });
       expect(bodies[1]!.output_config).toMatchObject({ effort: "high" });

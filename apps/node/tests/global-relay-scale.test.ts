@@ -148,16 +148,18 @@ describe('cold Relay across 50 configured workspaces', () => {
   beforeEach(async () => { cold=await seedColdRuntime(); }, 150_000);
   afterEach(async () => { await cold?.dispose(); });
 
-  // initialize registers presets before their workspace plugin mounts have settled.
-  // Bound real profile loading separately from session admission and recovery.
-  beforeEach(async () => {
-    const {root,other,native,step}=cold;
-    step('workspace profiles');
-    await Promise.all([root,other].map(async binding=>{
-      const view=await native.rpc.request('plugins.manage',{agentId:binding.agentId,action:'list_bundles'}) as {workspace:string};
-      expect(await realpath(view.workspace)).toBe(await realpath(binding.cwd));
-    }));
-  }, 150_000);
+  // Cold initialization registers presets before their workspace plugin mounts settle.
+  // Check progress for both halves of the real fleet without opening any session.
+  for (const offset of [0,25]) {
+    beforeEach(async () => {
+      const {agents,native,step}=cold;
+      step('workspace profiles '+(offset+1)+'-'+(offset+25));
+      await Promise.all(agents.slice(offset,offset+25).map(async agent=>{
+        const view=await native.rpc.request('plugins.manage',{agentId:agent.agentId,action:'list_bundles'}) as {workspace:string};
+        expect(await realpath(view.workspace)).toBe(await realpath(agent.workspace));
+      }));
+    }, 150_000);
+  }
 
   it('keeps a second Global available through Relay while an old child blocks recovery of its own root', async () => {
     const {home,store,agents,root,other,child,native,lines,step,deadline}=cold;
