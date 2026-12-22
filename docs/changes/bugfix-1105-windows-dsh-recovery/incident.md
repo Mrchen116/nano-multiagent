@@ -15,7 +15,7 @@
 
 ## 现象与复现
 
-[组合六片](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112347408) 有 25 个指定失败（17 个与上轮同名，8 个新增报告）。[同机聚焦](https://github.com/Mrchen116/nano-multiagent/actions/runs/51115615257/job/157847269827) 的 closed 用例在旧树通过，组合侧未在五秒内收到 incomplete 的 turn/end。其它新增多数仅在分片并发时超时。
+[组合六片](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112347408) 有 24 个指定失败（17 个与上轮同名，7 个新增报告）。复验统计十二文件的全部用例，历史失败另行对照。[同机聚焦](https://github.com/Mrchen116/nano-multiagent/actions/runs/51115615257/job/157847269827) 的 closed 用例在旧树通过，组合侧未在五秒内收到 incomplete 的 turn/end。其它新增多数仅在分片并发时超时。
 
 ## 影响范围
 
