@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import {backgroundCli, verifyGatewayIdentity} from './gateway-release-fixture.js';
 const execFileAsync = promisify(execFile);
 import { createServer as createImServer } from '../../im-server/src/server.js';
 import { bootstrapNode } from '../src/bootstrap.js';
@@ -245,13 +246,16 @@ describe('Node one-time pairing code X25519 binding, CLI pair auto-bootstrap/sta
         })
       ).json();
       const explicitBgConfig = join(dir, 'bg-node', 'config.yaml');
-      await execFileAsync(
-        process.execPath,
-        [cliJs, 'pair', '--config', explicitBgConfig, '--im-service-url', origin, '--pairing-code', bgPairRes.code],
-        { env: childEnv },
-      );
+      const backgroundEntry = await backgroundCli();
       try {
+        await execFileAsync(
+          process.execPath,
+          [backgroundEntry, 'pair', '--config', explicitBgConfig, '--im-service-url', origin, '--pairing-code', bgPairRes.code],
+          { env: childEnv },
+        );
+        if (process.platform === 'win32') await verifyGatewayIdentity(backgroundEntry, explicitBgConfig);
         const bgCfg = await NodeConfiguration.read(explicitBgConfig);
+        expect(bgCfg.value.node.node_id).not.toBe(onlineNodeId);
         let bgOnline = false;
         const bgDeadline = Date.now() + 10_000;
         while (Date.now() < bgDeadline) {
@@ -269,7 +273,7 @@ describe('Node one-time pairing code X25519 binding, CLI pair auto-bootstrap/sta
         }
         expect(bgOnline).toBe(true);
       } finally {
-        await execFileAsync(process.execPath, [cliJs, 'stop', '--config', explicitBgConfig], {
+        await execFileAsync(process.execPath, [backgroundEntry, 'stop', '--config', explicitBgConfig], {
           env: childEnv,
         }).catch(() => {});
       }
