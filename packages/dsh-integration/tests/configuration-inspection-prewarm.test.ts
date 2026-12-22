@@ -52,12 +52,12 @@ it('preserves native workspace and layered credentials when a user plugin is pre
   const {dir,root,inspector,events,candidate} = await fixture();
   const manifest = join(dir,'plugins.json'), marker = join(dir,'plugin-observation');
   await writeFile(manifest,JSON.stringify([{module:'./probe.mjs'}]));
-  await writeFile(join(dir,'probe.mjs'),`import {writeFileSync} from 'node:fs';
+  await writeFile(join(dir,'probe.mjs'),`import {realpathSync, writeFileSync} from 'node:fs';
     export const name='native-credential-probe';
     export async function apply(ctx) {
       const inherited=await ctx.credentials.resolve('NANO_TEST_PROVIDER_KEY');
       const project=await ctx.credentials.resolve('NANO_TEST_WORKSPACE_KEY');
-      writeFileSync(${JSON.stringify(marker)},JSON.stringify([ctx.profileContext.cwd,inherited?.value,project?.value]));
+      writeFileSync(${JSON.stringify(marker)},JSON.stringify([realpathSync.native(ctx.profileContext.cwd),inherited?.value,project?.value]));
     }`);
   const input=await candidate('custom-env');
   // Even with an empty new workspace an owner can declare a sibling relative manifest.

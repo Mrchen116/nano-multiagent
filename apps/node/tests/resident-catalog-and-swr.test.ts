@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InspectionError, RpcError, type ConfigurationInspector } from '@nano/dsh-integration/client';
-import type { DesktopWorkerProbeItem } from '@nano/product-contracts';
+import { inspectionTimeouts, type DesktopWorkerProbeItem } from '@nano/product-contracts';
 import { CapabilityRequests } from '../src/capability-requests.js';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
 import {
@@ -14,6 +14,7 @@ import {
 
 const temps: string[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   while (temps.length) await rm(temps.pop()!, { recursive: true, force: true });
 });
 
@@ -159,36 +160,39 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
   });
 
   it('fails fast with catalog_timeout when residentCatalog exceeds the tightened resident timeout budget', async () => {
-    vi.useFakeTimers();
-    try {
-      const dir = await mkdtemp(join(tmpdir(), 'nano-node-resident-timeout-'));
-      temps.push(dir);
-      const configuration = await makeNodeConfig(dir);
-      const residentCatalog = vi.fn().mockImplementation(() => new Promise(() => {}));
-      const inspect = vi.fn();
-      const inspector = { inspect } as unknown as ConfigurationInspector;
-      const requests = new CapabilityRequests({
-        configuration,
-        inspector,
-        residentCatalog,
-        packageManager: undefined as never,
-      });
+    const dir = await mkdtemp(join(tmpdir(), 'nano-node-resident-timeout-'));
+    temps.push(dir);
+    const configuration = await makeNodeConfig(dir);
+    const entered = Promise.withResolvers<void>();
+    const residentCatalog = vi.fn(() => {
+      entered.resolve();
+      return new Promise<never>(() => {});
+    });
+    const inspect = vi.fn();
+    const inspector = { inspect } as unknown as ConfigurationInspector;
+    const requests = new CapabilityRequests({
+      configuration,
+      inspector,
+      residentCatalog,
+      packageManager: undefined as never,
+    });
 
-      let replied: unknown;
-      const pending = requests.catalog(
-        { agent_id: 'a1' },
-        { requestId: 'req-hang', deadlineAt: Date.now() + 180_000 },
-        async value => { replied = value; },
-      );
-      console.log('before jump', residentCatalog.mock.calls.length, vi.getTimerCount());
-      await vi.advanceTimersByTimeAsync(31_000);
-      console.log('after jump', residentCatalog.mock.calls.length, vi.getTimerCount());
-      await pending;
-      expect(replied).toMatchObject({ error_code: 'catalog_timeout' });
-      expect(inspect).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+    vi.useFakeTimers();
+    let replied: unknown;
+    const pending = requests.catalog(
+      { agent_id: 'a1' },
+      { requestId: 'req-hang', deadlineAt: Date.now() + 180_000 },
+      async value => { replied = value; },
+    );
+    // Workspace creation is real async I/O. The resident timer is armed just before the probe.
+    await entered.promise;
+    const { residentMs } = inspectionTimeouts(process.platform === 'win32');
+    await vi.advanceTimersByTimeAsync(residentMs - 1);
+    expect(replied).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(replied).toMatchObject({ error_code: 'catalog_timeout' });
+    expect(inspect).not.toHaveBeenCalled();
   });
 });
 
@@ -225,7 +229,7 @@ describe('refactor-1019 WorkerModelCatalogManager SWR background auth refresh', 
   it('returns cached auth immediately on stale snapshot, deduplicates single-flight refresh, persists unauthenticated eviction, and fires onAuthChanged only on change', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-swr-'));
     temps.push(dir);
-    console.log('SWR fake timers',vi.isFakeTimers());let nowMs = 1_000_000;
+    let nowMs = 1_000_000;
     let authCalls = 0;
     let releaseAuth: ((value: CliAuthProbeOutcome) => void) | undefined;
 
@@ -293,7 +297,7 @@ describe('refactor-1019 WorkerModelCatalogManager SWR background auth refresh', 
   it('discards stale in-flight background SWR result when superseded by force refresh or removeRuntime', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-swr-gen-'));
     temps.push(dir);
-    console.log('SWR fake timers',vi.isFakeTimers());let nowMs = 1_000_000;
+    let nowMs = 1_000_000;
     let releaseStaleBg: ((value: CliAuthProbeOutcome) => void) | undefined;
     let callIdx = 0;
 
