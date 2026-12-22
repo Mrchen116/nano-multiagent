@@ -58,12 +58,13 @@ export function apply(ctx){
     expect(requests[0].tools.find((tool:any)=>tool.name==='bash').parameters.properties.timeoutMs.description).toContain('kills the command');
     const reviews=(await client.rpc.request('knowledge.facts',{}) as any).reviews;
     expect(reviews).toHaveLength(1);
-    console.log(mode, reviews[0].summary, JSON.stringify(requests.at(-1).messages.filter((m:any)=>m.role==='tool')));
-    expect(reviews[0].status).toBe(mode==='timeout'?'completed':'failed');
+    expect(reviews[0].status, reviews[0].summary).toBe(mode==='timeout'?'completed':'failed');
     expect(await readFile(join(home,'.nanoassistant/memory/.git/started'),'utf8')).toBe('started');
     if(mode==='timeout'){
       const result=requests.at(-1).messages.find((message:any)=>message.toolCallId==='slow'&&message.role==='tool');
       expect(JSON.stringify(result.content)).toContain('[timed out after 1500ms]');
+    }else{
+      expect(reviews[0].summary).toContain('整理进度未推进');
     }
     await delay(3200);
     await expect(readFile(join(home,'.nanoassistant/memory/late.md'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
