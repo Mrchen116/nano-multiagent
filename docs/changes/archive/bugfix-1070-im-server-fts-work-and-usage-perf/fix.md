@@ -13,7 +13,7 @@ Platform-Parity-Exempt: Pure IM Server internal SQLite performance, ring-buffer 
 
 1. **A4 — 流式 FTS 仅在终态同步**：
    - 移除 `MessageRecords.appendDelta()` 内的 `syncMessageFts()` 调用。
-   - 核查并补齐所有终态/编辑路径的 FTS 同步：`insert()`、`complete()`、`discard()`（删除触发器 `trg_messages_fts_delete`）、watchdog 超时失败、外部终态对账，以及新增补齐 `AgentLifecycles.interruptMessages()`、`cleanupInFlightAndRelaysInTx()` 与 `gateway.ts` 失败提示文案更新路径的 `syncMessageFts()`。
+   - 核查并补齐所有终态/编辑路径的 FTS 同步：`insert()`、`complete()`、`discard()`（删除触发器 `trg_messages_fts_delete`）、watchdog 超时失败、外部终态对账，以及新增补齐 `AgentLifecycles.interruptMessages()`、`cleanupRevokedConversationsInTx()` 与 `gateway.ts` 失败提示文案更新路径的 `syncMessageFts()`。
 2. **B2 — 按 root 节流 ring-buffer 裁剪 + `revision()` 走 `agent_work_revisions` 水位**：
    - `WorkRecords.append()` 返回各 root 本批新增事件数 `appliedCountsByRoot` 与是否包含终态事件 `terminalRoots`，并在同一事务内原子更新 `agent_work_revisions`。
    - `Work.append()` 按 root 维护节流状态（记入 `edgeRingBuffer` 标记以覆盖跨批次 HTTP skeleton 后的 `turn_end`），仅在终态事件、累计 64 条事件或距上次裁剪满 30 秒时触发 `pruneAgentRingBuffer()`；显式调用 `work.pruneAgentRingBuffer()` 立即执行并重置节流状态。
