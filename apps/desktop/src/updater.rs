@@ -2228,7 +2228,7 @@ async fn obtain_im_access_token(
     runtime_origin: &str,
     bearer_override: Option<String>,
 ) -> Option<(String, String)> {
-    crate::host_server::lan::check(storage_key, runtime_origin).await.ok()?;
+    crate::host_server::lan::check(state, storage_key, runtime_origin).await.ok()?;
     if let Some(token) = bearer_override {
         if let Ok(res) = desktop_http::IM_ME.request(&state.im_client(storage_key), runtime_origin).bearer_auth(&token).send().await {
             if res.status().is_success() {
@@ -2944,7 +2944,7 @@ fn spawn_online_node_update_poller(
                     return;
                 }
             }
-            if crate::host_server::lan::check(&storage_key,&runtime_origin).await.is_err() {
+            if crate::host_server::lan::check(&state, &storage_key, &runtime_origin).await.is_err() {
                 poll_interval = next_poller_interval(poll_interval, false);
                 continue;
             }

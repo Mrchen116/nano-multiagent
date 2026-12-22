@@ -100,29 +100,47 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     `${nonceCookieName}=${value}; Max-Age=${age}; Path=/im/v1/auth/oauth; HttpOnly; SameSite=Lax${shouldUseSecureCookie(request) ? "; Secure" : ""}`;
   const effectivePublicOrigin = () => (ctx.soloMode ? soloShareOrigin(ctx.db) : null) ?? ctx.publicUrl;
 
-  // Only an exact, currently published LAN origin may identify this Solo database.
+  const isCanonicalRfc1918Host = (host: string): boolean => {
+    const parts = host.split(':');
+    if (parts.length > 2) return false;
+    const [ip, portStr] = parts;
+    if (!ip || !isRfc1918Ipv4(ip)) return false;
+    if (portStr === undefined) return true;
+    if (!/^[1-9]\d{0,4}$/.test(portStr)) return false;
+    return Number(portStr) <= 65535;
+  };
+
+  // Return this database's persistent LAN IM ID when reached over an allowed RFC1918 HTTP Host.
+  // Solo mode requires LAN sharing to be enabled and the exact origin published; standalone IM
+  // requires non-public HTTP mode and a canonical RFC1918 IPv4 Host header.
   const lanIdentity = (request: FastifyRequest) => {
-    if (!ctx.soloMode || !ctx.soloAllowLan) return;
     const host = request.headers.host ?? '';
-    if (!isRfc1918Ipv4(host.split(':')[0]!)) return;
-    const allowed = ctx.db.prepare(`SELECT 1 FROM solo_team_hosting, json_each(allowed_origins_json)
-      WHERE singleton=1 AND json_each.value=?`).get('http://' + host);
-    if (!allowed) return;
+    if (!isCanonicalRfc1918Host(host)) return;
+    if (ctx.soloMode) {
+      if (!ctx.soloAllowLan) return;
+      const allowed = ctx.db.prepare(`SELECT 1 FROM solo_team_hosting, json_each(allowed_origins_json)
+        WHERE singleton=1 AND json_each.value=?`).get('http://' + host);
+      if (!allowed) return;
+    } else {
+      if (process.env.IM_PUBLIC_MODE === "1" || isHttps) return;
+      const forwardedProto = String(request.headers["x-forwarded-proto"] ?? "");
+      if (forwardedProto.split(",").some((part) => part.trim().toLowerCase() === "https")) return;
+      const forwarded = String(request.headers["forwarded"] ?? "");
+      if (/(?:^|[;,\s])proto\s*=\s*"?https"?(?=$|[;,\s])/i.test(forwarded)) return;
+    }
     const read = () => ctx.db.prepare('SELECT lan_im_id FROM solo_lan_identity WHERE singleton=1').get();
     return identityHttp.lanIdentity.response.parse(read() ?? identity.transaction(() => {
       ctx.db.prepare('INSERT OR IGNORE INTO solo_lan_identity VALUES(1,?)').run(randomUUID());
       return read();
     }));
   };
-  if (ctx.soloMode) {
-    app.route({
-      ...identityHttp.lanIdentity.route,
-      handler(request, reply) {
-        reply.header('Cache-Control', 'no-store');
-        return lanIdentity(request) ?? reply.code(404).send({detail:'LAN sharing unavailable'});
-      },
-    });
-  }
+  app.route({
+    ...identityHttp.lanIdentity.route,
+    handler(request, reply) {
+      reply.header('Cache-Control', 'no-store');
+      return lanIdentity(request) ?? reply.code(404).send({detail:'LAN sharing unavailable'});
+    },
+  });
 
   const respond = (
     operation:
@@ -136,7 +154,13 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
     reply: FastifyReply,
   ) => {
     reply.header("Cache-Control", "no-store");
-    const binding = operation === identityHttp.login || operation === identityHttp.register ? lanIdentity(request) : undefined;
+    const binding =
+      operation === identityHttp.login ||
+      operation === identityHttp.register ||
+      operation === identityHttp.setup ||
+      operation === identityHttp.refresh
+        ? lanIdentity(request)
+        : undefined;
     if (!browser(request)) return operation.session.program.parse({...pair, ...binding});
     const session = pair.refresh_token.split(".").length === 3
       ? identity.refreshBrowser(pair.refresh_token)

@@ -8,8 +8,8 @@ import {useAuthStore} from "../features/auth/auth-store";
 import {retryOfflineSessionNow} from "../features/auth/auth-session";
 import {retryUserStreamNow} from "../realtime/user-stream";
 import {desktopLan} from "./desktop-api";
-import {getDesktopStorageKey, updateDesktopBootContext} from "./desktop-context";
-import {parseLanAddress} from "./lan-address";
+import {getDesktopBootContext, getDesktopStorageKey, updateDesktopBootContext} from "./desktop-context";
+import {isLanStorageKey, isPrivateLanOrigin, parseLanAddress} from "./lan-address";
 import "../features/chat/components/join-requests-entry.css";
 import "./desktop-lan.css";
 
@@ -25,12 +25,17 @@ function useText() {
 
 /** Share a local-only status query and one editable panel across the active workspace. */
 export function LanProvider({children}: {children: ReactNode}) {
+  const boot = getDesktopBootContext();
   const key = getDesktopStorageKey();
   const user = useAuthStore(s => s.user);
   const solo = key === "solo://local";
+  const lanEligible =
+    solo ||
+    isLanStorageKey(key) ||
+    (boot?.workspaceMode === "remote" && isPrivateLanOrigin(boot.imOrigin));
   const query = useQuery({
     queryKey: ["desktop-lan", key, user?.id], queryFn: () => desktopLan.status(),
-    enabled: solo || !!key?.startsWith("lan://"), retry: false,
+    enabled: lanEligible, retry: false,
     refetchInterval: solo ? 5000 : false,
   });
   const [trigger, setTrigger] = useState<Trigger>();

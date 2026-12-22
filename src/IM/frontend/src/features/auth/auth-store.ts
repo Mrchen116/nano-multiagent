@@ -1,4 +1,5 @@
 import { getDesktopBootContext, getDesktopStorageKey, updateDesktopBootContext } from "../../desktop/desktop-context";
+import { isLanStorageKey } from "../../desktop/lan-address";
 import { create } from "zustand";
 import type { AuthUser, BrowserSession } from '@nano/product-contracts/im-identity-http';
 import { forgetAllOriginChatListCaches, forgetChatListCache } from "../chat/chat-list-cache";
@@ -24,7 +25,8 @@ function clearPersistedComposerDraftKeys(userId?: string): void {
         }
         if (key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) {
           // A failed login in another workspace shares this Desktop origin.
-          if (key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}lan://`) &&
+          const scopedOwnerKey = key.slice(COMPOSER_DRAFT_STORAGE_PREFIX.length).split("::")[0];
+          if (desktopPrefix && isLanStorageKey(scopedOwnerKey) &&
               !key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}${desktopPrefix}::`)) continue;
           if (!userId || key.endsWith(`::${userId}`)) {
             toRemove.push(key);

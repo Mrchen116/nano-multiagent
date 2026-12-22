@@ -104,3 +104,60 @@ it("preserves the LAN outbox and draft on a workspace switch, then clears them o
   expect(composerStoreFor("alice").get("chat")).toBeUndefined();
   expect(await listSendAttempts("alice","chat")).toHaveLength(0);
 });
+
+it("enables LAN address recovery and preserves drafts for legacy standalone http://<LAN-IP> workspaces",async()=>{
+  setLanguage("zh");
+  vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}});
+  const legacyOrigin = "http://192.168.10.5:8011";
+  const nextOrigin = "http://192.168.10.25:8011";
+  const legacyBoot = {
+    imOrigin: legacyOrigin,
+    platform: "darwin-arm64" as const,
+    contextEpoch: 1,
+    workspaceMode: "remote" as const,
+    storageKey: legacyOrigin,
+  };
+  setDesktopBootContextForTest(legacyBoot);
+  const session = {access_token:"test",user:testAuthUser("bob","bob","Bob")};
+  useAuthStore.getState().setSession(session);
+  writeComposerSnapshot(composerStoreFor("bob"),"chat",{...EMPTY_COMPOSER_SNAPSHOT,draft:"standalone draft",revision:"r1"});
+  vi.spyOn(desktopLan,"status").mockResolvedValue({...status, role:"member", current_origin:legacyOrigin, pending:false});
+  const verify = vi.spyOn(desktopLan,"verify").mockResolvedValue({ticket:"legacy-ticket"});
+  const commit = vi.spyOn(desktopLan,"commit").mockResolvedValue({ok:true,context_epoch:2});
+  render(<QueryClientProvider client={new QueryClient()}><LanProvider>
+    <LanEntry mode="offline"/>
+  </LanProvider></QueryClientProvider>);
+  const trigger = await screen.findByText("更新连接地址");
+  fireEvent.click(trigger);
+  fireEvent.change(screen.getByLabelText("管理员提供的新地址"),{target:{value:nextOrigin}});
+  fireEvent.click(screen.getByText("验证并更新"));
+  await waitFor(()=>expect(verify).toHaveBeenCalledWith(legacyOrigin, nextOrigin));
+  await waitFor(()=>expect(commit).toHaveBeenCalledWith(legacyOrigin, "legacy-ticket"));
+  expect(getDesktopBootContext()).toMatchObject({imOrigin:nextOrigin, storageKey:legacyOrigin, contextEpoch:2});
+  expect(composerStoreFor("bob").get("chat")?.draft).toBe("standalone draft");
+  act(()=>useAuthStore.getState().clear());
+});
+
+it("does not query desktopLan on HTTPS, loopback, or plain Web sessions",async()=>{
+  const spy = vi.spyOn(desktopLan,"status").mockResolvedValue({...status, role:"member"});
+  for (const ctx of [
+    null,
+    {imOrigin:"https://im.nanoim.win", platform:"darwin-arm64" as const, contextEpoch:1, workspaceMode:"remote" as const, storageKey:"https://im.nanoim.win"},
+    {imOrigin:"http://127.0.0.1:8011", platform:"darwin-arm64" as const, contextEpoch:1, workspaceMode:"remote" as const, storageKey:"http://127.0.0.1:8011"},
+  ]) {
+    setDesktopBootContextForTest(ctx);
+    const view = render(<QueryClientProvider client={new QueryClient()}><LanProvider><LanEntry mode="offline"/></LanProvider></QueryClientProvider>);
+    expect(screen.queryByText("更新连接地址")).toBeNull();
+    view.unmount();
+  }
+  expect(spy).not.toHaveBeenCalled();
+});
+
+it("clears plain Web localStorage composer drafts on sign-out even on a private RFC1918 LAN origin",()=>{
+  setDesktopBootContextForTest(null);
+  const draftKey = "crewden:composer-drafts::http://192.168.10.5:8011::web-user";
+  localStorage.setItem(draftKey, JSON.stringify({chat:{draft:"secret"}}));
+  useAuthStore.getState().setSession({access_token:"test",user:testAuthUser("web-user","web-user","Web User")});
+  act(()=>useAuthStore.getState().clear());
+  expect(localStorage.getItem(draftKey)).toBeNull();
+});
