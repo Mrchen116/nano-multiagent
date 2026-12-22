@@ -130,3 +130,35 @@ Round 2 无阻断项。R2-R1、R2-R2 属可选建议。前版屏障已分别核�
 ### Author Resolutions
 
 - R3-W1 accepted。复核 runtime.clock.advance 先 tick(A) 再 await whenIdle(A)，确实可能把新增的清理等待和失败带给 B。改为保留原结算等待，单独提供显式资源空闲等待。双助手覆盖见设计末尾。
+
+## Round 4
+
+### Metadata
+
+- reviewer 为独立 Gate 2 reviewer `/root/design`
+- target 为 `9baa7e43f53516f830bc629c1b0c6cd6774097dc`
+- review_mode 为 delta
+- mode_reason 为 R3-W1 修订增加 runner 方法、逻辑时钟调用点及双助手验收
+- retained_from: Round 3。原始故障、进程与目录证据、单批结算与回收、Windows 定向范围和其他平台安排不变
+- started_at 2026-12-22T18:44:20Z
+- completed_at 2026-12-22T18:44:40Z
+- duration 20s
+
+### Verdict
+
+Approved
+
+0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+- R3-W1，Author Resolution 为 accepted，closed。`design.md:103-107` 明确将逻辑时钟调用点纳入范围。`cli-dreaming-runner.ts:575-578` 现有等待只观察 inFlight 并容忍本次运行失败，提取为 whenSettled 可使 `cli-main-runtime.ts:651-655` 保持逐助手 tick 和结算顺序。清理延迟与失败不会进入时钟循环。显式 whenIdle 则复用该结算等待并收齐对应助手待完成的清理，保留等待者对失败的可见性。
+- 已核对 `apps/node/src/main.ts:414,573-581` 的实际注入与仓内调用点。此调整局限于 CLI 运行时，未变更 DSH、跨包协议、模型可见状态、调度时限或现有回执。修订要求实际经过 runtime.clock.advance，在 A 关闭被阻塞及清理失败两种情况下分别检查 B 收到 tick 和实际结果，并同时核对 A 的显式等待、错误与诊断。该对照覆盖上轮缺口。此轮只确认设计闭环，实际 PID、目录、双助手结果及原定向套件仍待实现验收。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
