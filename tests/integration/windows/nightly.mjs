@@ -156,7 +156,10 @@ export async function nightly(desktop,root,stub) {
     await app.api(network,{lan_enabled:false},180000,'PUT');
   } finally {
     try { app.stop(); } finally {
-      try { scan(dir,true,forbidden); } finally { install(join(base,'unins000.exe')); }
+      try {
+        scan(dir,true,forbidden);
+        assert(!existsSync(marker('unexpected400')),'unexpected WorkSync HTTP 400');
+      } finally { install(join(base,'unins000.exe')); }
     }
   }
 }

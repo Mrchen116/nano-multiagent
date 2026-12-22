@@ -1,4 +1,6 @@
 import {test} from 'node:test';
+import {createRequire} from 'node:module';
+import {observeWorkSync} from './faults.cjs';
 import assert from 'node:assert/strict';
 import {diagnostics} from './logs.mjs';
 
@@ -16,4 +18,30 @@ test('reject hidden failures including repeated forbidden responses across proce
   assert(!JSON.stringify(entry).includes('private'));
   assert(JSON.stringify(entry).includes('CreateProcess'));
   assert.deepEqual(diagnostics([['im','elapsed_ms=1008\nHTTP 403\nelapsed_ms=400']],true).errors,[]);
+});
+
+test('reject ordinary WorkSync 400s even without HTTP status in gateway logs', async () => {
+  const fastify = createRequire(new URL('../../../apps/im-server/package.json',import.meta.url))('fastify')();
+  const records = [];
+  let injecting = true;
+  observeWorkSync(fastify, name => name === 'malformed' && injecting, name => records.push(name));
+  const journal = '/im/v1/gateway/work-sync/journals/ci';
+  const options = {config: {workSync:true}};
+  fastify.post(journal + '/events',options,async (req,reply) => {
+    assert.equal(req.body.events[0].payload.run_id, req.body.events[0].event_id === 'target' ? false : 'ok');
+    return reply.code(400).send({detail:'invalid_event'});
+  });
+  fastify.get(journal,options,async (_,reply) => reply.code(400).send({detail:'invalid_work_progress'}));
+  const append = id => fastify.inject({method:'POST',url:journal+'/events',payload:{events:[{event_id:id,payload:{run_id:'ok'}}]}});
+  try {
+    assert.equal((await append('target')).statusCode,400);
+    assert.deepEqual(records,['malformed.results']);
+    assert.equal((await append('other')).statusCode,400);
+    injecting = false;
+    assert.equal((await fastify.inject(journal)).statusCode,400);
+    assert.deepEqual(records,['malformed.results','unexpected400','unexpected400']);
+    // A replay after clearing the injection must fail even for the original id.
+    assert.equal((await append('target')).statusCode,400);
+    assert.deepEqual(records.slice(3),['unexpected400','malformed.results']);
+  } finally { await fastify.close(); }
 });
