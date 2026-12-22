@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
+import { copyText } from "../../../clipboard";
 import { useTranslation } from "../../../i18n";
 import type { Message } from "../chat-types";
 import { failureCategoryLabel } from "../system-notice";
@@ -17,27 +18,8 @@ function FailureDetails({ message }: { message: Message }) {
 
   async function copy() {
     if (!detail || !dialog.current) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(detail);
-        setCopyState("success");
-      } else {
-        // LAN HTTP lacks the Clipboard API. Selecting rendered text loses trailing newlines.
-        const area = document.createElement("textarea");
-        area.value = detail;
-        area.readOnly = true;
-        area.style.cssText = "position:fixed;opacity:0;pointer-events:none";
-        dialog.current.append(area);
-        try {
-          area.select();
-          setCopyState(document.execCommand("copy") ? "success" : "error");
-        } finally {
-          area.remove();
-        }
-      }
-    } catch {
-      setCopyState("error");
-    }
+    const copied = await copyText(detail, { container: dialog.current });
+    setCopyState(copied ? "success" : "error");
   }
 
   return (

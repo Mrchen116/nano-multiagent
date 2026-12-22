@@ -1,6 +1,7 @@
 import { AlertCircle, Check, Copy, Info, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { copyText } from "../../../clipboard";
 import { ExcelParseError, parseExcelWorkbook, type ParsedExcelCell, type ParsedExcelWorkbook } from "./excel-parser";
 
 export interface ExcelArtifactViewProps {
@@ -83,13 +84,10 @@ export function ExcelArtifactView({ data, fileName, zh }: ExcelArtifactViewProps
     if (!selectedCell) return;
     const value = selectedCell.text || selectedCell.formula || "";
     if (!value) return;
-    try {
-      await navigator.clipboard.writeText(value);
+    if (await copyText(value)) {
       setCopiedCell(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedCell(false), 1400);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts.
     }
   };
 

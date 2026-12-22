@@ -7,6 +7,7 @@ import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markd
 import remarkGfm from "remark-gfm";
 
 import { useTranslation } from "../../../i18n";
+import { copyText } from "../../../clipboard";
 import { openDesktopExternal } from "../../../desktop/desktop-api";
 import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
 import { authFetch } from "../../auth/auth-fetch";
@@ -440,13 +441,10 @@ export function AttachmentPreviewModal({
 
   async function handleCopy() {
     if (!activeText) return;
-    try {
-      await navigator.clipboard.writeText(activeText.text);
+    if (await copyText(activeText.text)) {
       setCopied(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard API may be unavailable in restricted contexts.
     }
   }
 

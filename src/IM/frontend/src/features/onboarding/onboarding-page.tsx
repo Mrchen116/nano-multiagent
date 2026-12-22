@@ -30,6 +30,7 @@ import { useIsMobile } from '../../hooks/use-is-mobile';
 import { OnboardingWelcome } from './onboarding-welcome';
 import { ProductHeader } from '../home/product-header';
 import { getCurrentLanguage, useTranslation } from '../../i18n';
+import { copyText } from '../../clipboard';
 import { useAuthStore } from '../auth/auth-store';
 import { createPersonalAgent, getPersonalAgent, type CreatePersonalAgent, type PersonalAgentBinding } from '../personal-agent/personal-agent-api';
 import { updateAccount } from '../settings/im-settings-api';
@@ -39,6 +40,7 @@ import { upsertNodeAcpWorker } from '../settings/agents/im-agent-config-api';
 import { CustomAcpWorkerModal } from '../settings/nodes/custom-acp-worker-modal';
 import { getOnboarding, setupNode } from './onboarding-api';
 import { bindingTargetKey } from './binding-target';
+import { formatNodeOptionLabel, selectPreferredNode } from './node-option-label';
 import { InstallPlatformPicker, suggestedPlatform, WindowsInstallPanel } from './windows-install';
 import './onboarding.css';
 
@@ -66,9 +68,13 @@ export function OnboardingPage() {
   const [windowsOpened, setWindowsOpened] = useState(false);
   const targetKey = bindingTargetKey(user.id);
   const [bindingTarget, setBindingTarget] = useState(() => localStorage.getItem(targetKey));
+  const [explicitBindingTarget, setExplicitBindingTarget] = useState(false);
   useEffect(() => {
     const onBinding = (event: StorageEvent) => {
-      if (event.key === targetKey) setBindingTarget(event.newValue);
+      if (event.key === targetKey) {
+        setBindingTarget(event.newValue);
+        setExplicitBindingTarget(event.newValue !== null);
+      }
     };
     window.addEventListener('storage', onBinding);
     return () => window.removeEventListener('storage', onBinding);
@@ -95,6 +101,7 @@ export function OnboardingPage() {
         localStorage.setItem(targetKey, connected.node_id);
         setNodeId(connected.node_id);
         setBindingTarget(connected.node_id);
+        setExplicitBindingTarget(true);
       }
       await importDesktopSoloModels({ providers: readySoloServices.map(s => s.provider_name) });
       await Promise.all([
@@ -158,9 +165,18 @@ export function OnboardingPage() {
   const [acpModalError, setAcpModalError] = useState<string | null>(null);
   const personal = useQuery({queryKey:['personal-agent',user.id],queryFn:getPersonalAgent,retry:false,refetchInterval:3000});
   const state = useQuery({ queryKey: ['onboarding', user.id], queryFn: getOnboarding, refetchInterval: 3000 });
-  const selectedId = cliProxy?.nodeId ?? reconnectId ?? bindingTarget ?? personal.data?.binding?.node_id ?? nodeId;
-  const node = state.data?.nodes.find(n => n.node_id === selectedId)
-    ?? (!cliProxy && bindingTarget === null && !reconnectId ? state.data?.nodes.find(n => n.status === 'online') ?? state.data?.nodes[0] : undefined);
+  const nodes = state.data?.nodes ?? [];
+  const explicitSelectedId = cliProxy?.nodeId
+    ?? reconnectId
+    ?? (editingModel && nodeId ? nodeId : null)
+    ?? (explicitBindingTarget ? bindingTarget : null)
+    ?? personal.data?.binding?.node_id;
+  const awaitingNewBinding = bindingTarget === '' && !cliProxy && !reconnectId;
+  const node = awaitingNewBinding
+    ? undefined
+    : explicitSelectedId
+      ? nodes.find(n => n.node_id === explicitSelectedId)
+      : selectPreferredNode(nodes, bindingTarget || nodeId || null);
   const currentNodeId = node?.node_id;
   const modelNode = useRef(draft.nodeId);
   useEffect(() => {
@@ -175,6 +191,7 @@ export function OnboardingPage() {
     if (!reconnectId || currentNodeId !== reconnectId) return;
     localStorage.setItem(targetKey, reconnectId);
     setBindingTarget(reconnectId);
+    setExplicitBindingTarget(true);
     setSearchParams(params => { params.delete('node'); return params; }, { replace: true });
   }, [reconnectId, currentNodeId, targetKey, setSearchParams]);
   const setup = useQuery({ queryKey: ['node-setup', user.id, currentNodeId], queryFn: () => setupNode(currentNodeId!, { action: 'status' }), enabled: !!currentNodeId && node?.status === 'online', refetchInterval: 2000, retry: false });
@@ -292,7 +309,16 @@ export function OnboardingPage() {
   const suggestedStep = soloMode
     ? (existingAgent ? 3 : configured ? 2 : 1)
     : (node?.status !== 'online' ? 0 : existingAgent ? 3 : configured ? 2 : 1);
-  useEffect(() => { if (currentNodeId && !nodeId) setNodeId(currentNodeId); }, [currentNodeId, nodeId]);
+  useEffect(() => {
+    if (!currentNodeId || editingModel) return;
+    if (!nodeId || (!explicitBindingTarget && !cliProxy && !reconnectId && !personal.data?.binding?.node_id && nodeId !== currentNodeId)) {
+      setNodeId(currentNodeId);
+    }
+    if (!explicitBindingTarget && bindingTarget && bindingTarget !== currentNodeId) {
+      localStorage.setItem(targetKey, currentNodeId);
+      setBindingTarget(currentNodeId);
+    }
+  }, [currentNodeId, editingModel, nodeId, explicitBindingTarget, cliProxy, reconnectId, personal.data?.binding?.node_id, bindingTarget, targetKey]);
   useEffect(() => { if (viewStep === null && setup.data && !configured && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, configured, existingAgent, node?.status]);
   const operation = setup.data?.operation;
   const working = operation?.state === 'waiting' || operation?.state === 'testing';
@@ -438,8 +464,9 @@ export function OnboardingPage() {
     ) : '';
   async function copy() {
     if (!install?.available) return;
-    try { await navigator.clipboard.writeText(installMethod === 'manual' ? install.command : installPrompt); setCopied(true); setCopyError(false); }
-    catch { setCopied(false); setCopyError(true); }
+    const ok = await copyText(installMethod === 'manual' ? install.command : installPrompt);
+    setCopied(ok);
+    setCopyError(!ok);
   }
   const setupLink = `${window.location.origin}/onboarding`;
   const showWelcome = !soloMode && !started && bindingTarget === null && state.data !== undefined && state.data.nodes.length === 0 && personal.data !== undefined && !existingAgent;
@@ -534,7 +561,7 @@ export function OnboardingPage() {
           {personal.isError && <div className="onboarding-error" role="alert"><p>{text('暂时无法确认个人助手状态，已填写的内容会保留。', 'We couldn’t check your personal assistant. Your input is preserved.')}</p><button className="onboarding-link" onClick={() => void personal.refetch()}>{text('重新检查助手状态', 'Retry assistant status')}</button></div>}
           {step === 0 && <><span className="onboarding-card-eyebrow">{text('第一步 · 工作环境', 'Your node')}</span><h2>{text('连接你的工作节点', 'Connect your node')}</h2><p className="onboarding-sub">{text('安装并启动 Crewden 节点，让助手可以执行任务、处理文件。', 'Install and start a Crewden node where your assistant will run tasks and work with files.')}</p>
 
-            {phoneHandoff && <div className="onboarding-handoff"><strong>{text('正在用手机？到电脑上继续', 'On your phone? Continue on a computer')}</strong><p>{text('在工作电脑上打开此链接，登录同一账号即可接着设置。', 'Open this link on your work computer and sign in to the same account to continue.')}</p><div><input aria-label={text('电脑端设置链接', 'Computer setup link')} value={setupLink} readOnly /><button className="onboarding-secondary" onClick={async () => { try { await navigator.clipboard.writeText(setupLink); setLinkCopied(true); setLinkCopyError(false); } catch { setLinkCopyError(true); } }}>{linkCopied ? text('已复制', 'Copied') : text('复制链接', 'Copy link')}</button></div>{linkCopyError && <p role="alert">{text('请选中上方链接手动复制。', 'Select and copy the link above.')}</p>}</div>}
+            {phoneHandoff && <div className="onboarding-handoff"><strong>{text('正在用手机？到电脑上继续', 'On your phone? Continue on a computer')}</strong><p>{text('在工作电脑上打开此链接，登录同一账号即可接着设置。', 'Open this link on your work computer and sign in to the same account to continue.')}</p><div><input aria-label={text('电脑端设置链接', 'Computer setup link')} value={setupLink} readOnly /><button className="onboarding-secondary" onClick={async () => { const ok = await copyText(setupLink); setLinkCopied(ok); setLinkCopyError(!ok); }}>{linkCopied ? text('已复制', 'Copied') : text('复制链接', 'Copy link')}</button></div>{linkCopyError && <p role="alert">{text('请选中上方链接手动复制。', 'Select and copy the link above.')}</p>}</div>}
             {phoneHandoff && <button className="onboarding-install-toggle" aria-expanded={installExpanded} onClick={() => setInstallExpanded(!installExpanded)}>{text('查看电脑上的安装步骤', 'View computer installation steps')} <span aria-hidden="true">{installExpanded ? '−' : '+'}</span></button>}
             {(!phoneHandoff || installExpanded) && <div className="onboarding-install-content">
             {isDesktopClient() ? (
@@ -544,6 +571,7 @@ export function OnboardingPage() {
                   localStorage.setItem(targetKey, connectedId);
                   setNodeId(connectedId);
                   setBindingTarget(connectedId);
+                  setExplicitBindingTarget(true);
                   void state.refetch();
                 }}
               />
@@ -592,9 +620,10 @@ export function OnboardingPage() {
                 localStorage.setItem(targetKey, selected);
                 setNodeId(selected);
                 setBindingTarget(selected);
+                setExplicitBindingTarget(true);
               }}>
                 {!currentNodeId && <option value="" disabled>{text('选择节点', 'Choose node')}</option>}
-                {state.data.nodes.map(n => <option key={n.node_id} value={n.node_id}>{n.alias || n.node_name}</option>)}
+                {state.data.nodes.map(n => <option key={n.node_id} value={n.node_id}>{formatNodeOptionLabel(n, state.data!.nodes, t)}</option>)}
               </select>
             </label>}
             {installAvailable || node ? <p className={`onboarding-status ${node?.status === 'online' ? 'ok' : ''}`} role="status"><span />{node ? `${node.alias || node.node_name} · ${node.status === 'online' ? text('已连接', 'Connected') : text('暂时离线', 'Offline')}` : windows && windowsOpened ? t('computers.windows.waiting') : text('等待节点连接，连接后会自动更新', 'Waiting for your node. This updates when it connects.')}</p> : null}

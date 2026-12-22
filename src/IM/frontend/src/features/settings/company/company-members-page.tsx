@@ -8,6 +8,7 @@ import { Link, Navigate } from "react-router-dom";
 
 import { useIsMobile } from "../../../hooks/use-is-mobile";
 import { useTranslation } from "../../../i18n";
+import { copyText } from "../../../clipboard";
 import type { CompanyMember, MemberAction } from '@nano/product-contracts/im-identity-http';
 import { changeMember, listMembers } from "../../auth/member-api";
 import { createMemberResetLink } from "../../auth/auth-api";
@@ -166,7 +167,9 @@ export function CompanyMembersPage() {
                 className="im-btn im-btn-primary"
                 onClick={() => {
                   if (!resetDialog) return;
-                  void navigator.clipboard?.writeText(resetDialog.url).then(() => setResetCopied(true)).catch(() => {});
+                  void copyText(resetDialog.url).then((ok) => {
+                    if (ok) setResetCopied(true);
+                  });
                 }}
               >
                 {resetCopied ? t("auth.common.copied") : t("company.resetLinkCopy")}

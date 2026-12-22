@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, Copy, Download, Play } from 'lucide-react';
 import { isDesktopClient } from '../../desktop/desktop-context';
 import { useTranslation } from '../../i18n';
+import { copyText } from '../../clipboard';
 import { accountEnabled, useAuthStore } from '../auth/auth-store';
 import type { PublicInstallMaterials } from '../onboarding/onboarding-api';
 import './public-download-section.css';
@@ -300,13 +301,9 @@ export function PublicDownloadSection({
 
   async function copyCommand() {
     if (!unixCommand) return;
-    try {
-      await navigator.clipboard.writeText(unixCommand);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copyText(unixCommand);
+    setCopied(ok);
+    if (ok) window.setTimeout(() => setCopied(false), 2000);
   }
 
   return (

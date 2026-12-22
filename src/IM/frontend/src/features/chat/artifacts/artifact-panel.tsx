@@ -1,3 +1,4 @@
+import { copyText } from "../../../clipboard";
 import {
   Activity,
   ArrowLeft,
@@ -921,7 +922,7 @@ export function ArtifactPanel({
                   onClick={() => {
                     const url = tabContextMenu.tab.source.kind === "browser" ? tabContextMenu.tab.source.url : null;
                     setTabContextMenu(null);
-                    if (url) void navigator.clipboard?.writeText(url).catch(() => {});
+                    if (url) void copyText(url);
                   }}
                 >
                   <span className="artifact-tab-menu-label">

@@ -18,6 +18,7 @@ import { CustomAcpWorkerModal } from "../features/settings/nodes/custom-acp-work
 import { computerName, computerVersion } from "../features/settings/nodes/node-display";
 import { nodeUpdateNeedsRecovery, nodeUpdateSwitching } from "../features/settings/nodes/node-update-panel";
 import { useTranslation } from "../i18n";
+import { copyText } from "../clipboard";
 import {
   controlDesktopLocalNode,
   deleteDesktopAcpWorker,
@@ -1058,13 +1059,11 @@ export function DesktopLocalComputerCard({
               type="button"
               className="desktop-btn compact"
               onClick={() => {
-                void navigator.clipboard
-                  ?.writeText(logs.join("\n"))
-                  .then(() => {
-                    setLogCopied(true);
-                    window.setTimeout(() => setLogCopied(false), 1800);
-                  })
-                  .catch(() => {});
+                void copyText(logs.join("\n")).then((ok) => {
+                  if (!ok) return;
+                  setLogCopied(true);
+                  window.setTimeout(() => setLogCopied(false), 1800);
+                });
               }}
             >
               {logCopied ? text("已复制", "Copied") : text("复制日志", "Copy logs")}
