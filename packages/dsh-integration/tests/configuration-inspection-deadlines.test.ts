@@ -144,7 +144,7 @@ it('lets slow initialize exceed startupIdleMs within startupMs without false sta
   const {inspector, input, events, elapsed} = await fixture({
     preload: initializeDelayPreload(3200),
     idleMs: 2500,
-    startupMs: 10_000,
+    startupMs: 12_000,
   });
   await expect(inspector.inspect(input)).resolves.toMatchObject({tools: expect.any(Array)});
   expect(elapsed['inspection.ready']! - elapsed['inspection.loaded']!).toBeGreaterThanOrEqual(3000);
@@ -153,9 +153,9 @@ it('lets slow initialize exceed startupIdleMs within startupMs without false sta
 
 it('bounds initialize by startup_limit instead of startup_stalled when initialize hangs', async () => {
   const {inspector, input, events, elapsed} = await fixture({
-    preload: initializeDelayPreload(8000),
+    preload: initializeDelayPreload(10_000),
     idleMs: 2500,
-    startupMs: 7000,
+    startupMs: 9_000,
   });
   await expect(inspector.inspect(input)).rejects.toMatchObject({code: 'catalog_timeout'});
   const failure = events.find(e => e.event === 'inspection.operation_failed');

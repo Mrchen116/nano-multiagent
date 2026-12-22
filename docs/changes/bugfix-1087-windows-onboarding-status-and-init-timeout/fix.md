@@ -4,7 +4,7 @@
 
 - Related: bugfix-1076-windows-startup-progress-and-resident-prompt-preview, refactor-1019-resident-capability-catalog
 
-Platform-Parity-Exempt: 本单仅修复 Node 侧 `ModelSetup` / `WorkerModelCatalogManager` 冷启动阻塞与 `packages/dsh-integration` 的 `ConfigurationInspector` `initialize` 阶段超时及 Windows 启动静默阈值；不改动共享契约（`packages/product-contracts`）、IM 服务端、Web/iOS/Desktop 客户端源码。
+Platform-Parity-Exempt: 本单修复 Node 侧 `ModelSetup` / `WorkerModelCatalogManager` 冷启动非阻塞快照与 `packages/dsh-integration` 的 `ConfigurationInspector` `initialize` 阶段超时及 Windows 启动静默阈值，并同步补齐 Web `PersonalAgentDialog` 在 `main_runtimes` 冷启动省略期间的轮询与加载态；Desktop（macOS / Windows）共享同一 Web 前端产物，iOS（`PersonalAssistantSetup.swift:273-279,492,510`）已有每 5 秒自动轮询自愈，无需改动共享契约、IM 服务端或原生客户端源码。
 
 ## 原始报告
 
@@ -29,7 +29,7 @@ Windows 复测 N2 反馈两处已核实的根因：
 |---|---|---|---|
 | M1-fix | `initialize` 阶段是否不再误套 `startup_stalled` 且仍受 `startupMs` / `request_deadline` 上限约束；Windows `runtime.health` 60s 静默阈值是否合理且不影响 POSIX 或 `inspectionTimeouts` 契约；`ModelSetup` 的 `action: 'status'` 是否冷启动非阻塞、避免伪造 `auth_probe_failed`、去重单飞探测且不破坏 `snapshot()` / `refresh_cli` / 既有测试 | change-code-review | 见 `review.md` 与下方验证记录 |
 
-**关键旅程录屏**: 不录：本单仅修改 `packages/dsh-integration` 与 `apps/node` 后端超时及冷启动快照逻辑，无前端 UI 或桌面原生交互改动，由真实子进程巡检超时测试与 `ModelSetup` / `WorkerModelCatalogManager` 单元测试覆盖。
+**关键旅程录屏**: 不录：核心改动位于 `packages/dsh-integration` 与 `apps/node` 后端超时/冷启动快照逻辑，`personal-agent-dialog.tsx` 仅补充冷启动 `main_runtimes` 省略时的 2s 轮询与「正在读取可用引擎…」文案守卫，由真实子进程巡检超时测试、Node 单元测试及前端 `personal-agent.test.tsx` 回归覆盖。
 
 ## 修复
 
@@ -41,6 +41,9 @@ Windows 复测 N2 反馈两处已核实的根因：
    - `WorkerModelCatalogManager` 新增 `resolveInitialProbes()` 单飞去重冷启动可执行文件探测（且不覆盖已完成 `refresh()` 写入的更新 `lastProbes`），以及 `hasWarmAuthCache()` 与 `cachedSnapshot()`：在冷启动（`lastProbes` 为空或任一可用内置 CLI 尚未写入匹配 `resolved_path` 的 `authCache`）时立即发起单飞后台预热并返回 `undefined`，避免阻塞请求或伪造 `auth_probe_failed`；在热态（包括超过 60s TTL 的陈旧缓存）下于 `await ensureLoaded()` / `await loadAcpLaunches()` 后二次复核 `lastProbes` 与 `hasWarmAuthCache()` 以防竞态回退阻塞路径，随后通过 `allowStaleWhileRevalidate: true` 立即返回缓存目录并在后台刷新；后台冷预热完成且至少有一个非 `dsh` 运行时得到明确认证状态（`!== 'unknown'`）时触发一次 `onAuthChangedCallback`。
    - `ModelSetup` 的 `mainRuntimes` 依赖增加可选 `cachedSnapshot?()`；除 `action: 'refresh_cli'` 继续等待 `refresh()` 外，其余读取/回包路径（含 `action: 'status'`）优先调用 `cachedSnapshot()`（未提供时保持原有 `snapshot()` 兼容语义），使首次设置第 2 步立即返回已保存模型服务与静态目录而不被冷启动外部 CLI 探测阻塞数十秒。
    - `apps/node/src/main.ts` 为 `ModelSetup` 接入 `cachedSnapshot: () => workerModelCatalog.cachedSnapshot()`。
+
+3. **`src/IM/frontend/src/features/personal-agent/personal-agent-dialog.tsx`**（独立审查 Round 1 `medium` #1）：
+   - 当 `setup` 返回 `models: []` 且 `main_runtimes` 尚为 `undefined`（冷启动预热尚未完成）时，按 `2000ms` 轮询并在 `!runtime` 期间继续展示「正在读取可用引擎…」，避免纯 CLI 用户误见「所选电脑没有可用引擎…」。iOS `PersonalAssistantSetup.swift:273-279,492,510` 已有每 5 秒自动轮询自愈。
 
 ## 验证
 
@@ -55,6 +58,9 @@ Windows 复测 N2 反馈两处已核实的根因：
   - `apps/node/tests/cli-main-node-bootstrap.test.ts`：5/5 passed；
   - `apps/node/tests/model-setup.test.ts`：24/24 passed；
   - `apps/node/tests/worker-models.test.ts` & `apps/node/tests/worker-models-bridge.test.ts`：8/8 passed。
+- 前端（`src/IM/frontend`，独立 `npm ci --offline`）：
+  - `tsc -b`：零错误通过；
+  - `vitest run src/features/personal-agent/personal-agent.test.tsx src/features/onboarding/onboarding-page.test.tsx`：54/54 passed（含新增 `keeps checking and avoids false missing-engine help while cold main_runtimes probe is pending`）。
 - 门禁脚本（`GITHUB_BASE_REF=develop`）：
   - `pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py`：18/18 passed；
   - `scripts/check_platform_parity.py --base-ref develop --head-ref unit/bugfix-1087-windows-onboarding-status-and-init-timeout`：通过；

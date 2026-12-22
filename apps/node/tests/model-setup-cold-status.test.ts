@@ -172,28 +172,62 @@ describe('ModelSetup cold status and WorkerModelCatalogManager.cachedSnapshot', 
       return next.main_runtimes?.find(item => item.runtime === 'codex')?.ready_for_main;
     }, { timeout: 2000 }).toBe(true);
 
-    const refreshed = await setup.handle({ action: 'refresh_cli' });
+    const refreshGate = deferred<DesktopWorkerProbeItem[]>();
+    const refreshManager = new WorkerModelCatalogManager(
+      () => dir,
+      () => cfg.value,
+      () => refreshGate.promise,
+      () => ({}),
+      { probeAuth: async () => authResult('authenticated', Date.now()) },
+    );
+    const refreshSetup = new ModelSetup(
+      cfg,
+      { request: runtimeRequest, onNotification: () => () => {} },
+      undefined,
+      {
+        snapshot: () => refreshManager.snapshot(),
+        cachedSnapshot: () => refreshManager.cachedSnapshot(),
+        refresh: () => refreshManager.refresh(),
+      },
+    );
+    let refreshDone = false;
+    const refreshing = refreshSetup.handle({ action: 'refresh_cli' }).then(result => {
+      refreshDone = true;
+      return result;
+    });
+    await expect.poll(() => refreshDone, { timeout: 50 }).toBe(false);
+    refreshGate.resolve(codexProbes(true));
+    const refreshed = await refreshing;
+    expect(refreshDone).toBe(true);
     expect(refreshed.main_runtimes?.find(item => item.runtime === 'codex')?.ready_for_main).toBe(true);
     expect(runtimeRequest).not.toHaveBeenCalled();
   });
 
-  it('skips spurious onAuthChanged when no external CLI is installed and does not let stale cold probes clobber refresh', async () => {
+  it('skips spurious onAuthChanged when no external CLI is installed, retries rejected probes, and does not let stale cold probes clobber refresh', async () => {
     const dir = makeTempDir('nano-cold-empty-');
     const cfg = await createNodeConfig(dir);
     const onAuthChanged = vi.fn();
+    let probeAttempt = 0;
     const manager = new WorkerModelCatalogManager(
       () => dir,
       () => cfg.value,
-      async () => codexProbes(false),
+      async () => {
+        probeAttempt += 1;
+        if (probeAttempt === 1) throw new Error('transient probe failure');
+        return codexProbes(false);
+      },
       () => ({}),
       { onAuthChanged },
     );
 
     expect(await manager.cachedSnapshot()).toBeUndefined();
+    await expect.poll(() => probeAttempt, { timeout: 2000 }).toBe(1);
+    expect(await manager.cachedSnapshot()).toBeUndefined();
     await expect.poll(async () => {
       const items = await manager.cachedSnapshot();
       return items?.find(item => item.runtime === 'codex')?.unready_reason;
     }, { timeout: 2000 }).toBe('not_installed');
+    expect(probeAttempt).toBe(2);
     expect(onAuthChanged).not.toHaveBeenCalled();
 
     const staleDir = makeTempDir('nano-cold-race-');
@@ -209,8 +243,8 @@ describe('ModelSetup cold status and WorkerModelCatalogManager.cachedSnapshot', 
     expect(await raceManager.cachedSnapshot()).toBeUndefined();
     await raceManager.refresh(codexProbes(false));
     oldProbe.resolve(codexProbes(true));
-    await new Promise(resolve => setTimeout(resolve, 30));
-    const after = await raceManager.cachedSnapshot();
-    expect(after?.find(item => item.runtime === 'codex')?.available).toBe(false);
+    await oldProbe.promise;
+    const after = await raceManager.snapshot();
+    expect(after.find(item => item.runtime === 'codex')?.available).toBe(false);
   });
 });
