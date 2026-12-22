@@ -1,3 +1,5 @@
+import { channel } from 'node:diagnostics_channel';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -277,24 +279,32 @@ async function verifyStalledPreparation() {
     // This deadline includes the cold DSH launch. Exercise cancellation *inside*
     // the stalled provider, and bound termination against the actual deadline.
     const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
+    const teardown = channel('nano.memory-evaluation.teardown');
+    const phases: Record<string, number> = {};
+    const mark = (key: unknown) => { phases[String(key)] = Math.round(performance.now() - started); };
+    teardown.subscribe(mark);
     const wallStart = Date.now();
     const started = performance.now();
-    const result = await candidate.prepare(history, { ...limits, timeoutMs });
+    const result = await candidate.prepare(history, { ...limits, timeoutMs }).finally(() => teardown.unsubscribe(mark));
     const elapsedMs = performance.now() - started;
-    console.info('Preparation timing (ms)', { elapsedMs, wallMs: Date.now() - wallStart, timeoutMs, status: result.status });
-    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs - 50);
-    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
+    console.info('Preparation timing (ms)', { elapsedMs, wallMs: Date.now() - wallStart, timeoutMs, status: result.status, phases });
+    const pid = Number(readFileSync(join(root, 'provider-entered'), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrow();
     expect(result.status, JSON.stringify(result)).toBe('incomplete');
     if (result.status === 'ready' || !result.receipt) throw new Error('Missing interrupted preparation evidence');
     expect(result.receipt.usage.modelCalls).toBe(1);
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
     expect(audit.processId).toBeGreaterThan(0);
-    expect(await readFile(join(root, 'provider-entered'), 'utf8')).toBe(String(audit.processId));
+    expect(pid).toBe(audit.processId);
     const usage = await stat(audit.requests.replace('requests.jsonl', 'usage.json'));
     console.info('First call (wall ms)', Math.round(usage.mtimeMs - wallStart));
     expect(JSON.parse(await readFile(audit.requests.replace('requests.jsonl', 'usage.json'), 'utf8')))
       .toMatchObject({ processId: audit.processId, usage: { modelCalls: 1 } });
     expect(() => process.kill(audit.processId, 0)).toThrow();
+    expect(Object.keys(phases)).toEqual(['cancel', 'signalled', 'peerClosed', 'exited', 'usageRead', 'auditWritten', 'productClosed', 'removed']);
+    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs - 50);
+    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }
 

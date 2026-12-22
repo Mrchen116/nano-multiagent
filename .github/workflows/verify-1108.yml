@@ -8,6 +8,10 @@ jobs:
   deadline:
     runs-on: windows-2025
     timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        instance: [1, 2]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,42 +38,6 @@ jobs:
 
           # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
           Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
-      - name: Record cancellation, exit and each database close
-        shell: bash
-        run: |
-          node --input-type=module <<'JS'
-          import {readFileSync, writeFileSync} from 'node:fs'
-          const patch=(file,steps)=>{
-           let source=readFileSync(file,'utf8')
-           for(const [from,to] of steps){if(!source.includes(from))throw Error(from);source=source.replace(from,to)}
-           writeFileSync(file,source)
-          }
-          patch('packages/dsh-integration/lib/evaluation.js',[
-           ['const started = performance.now();',`$&
-                const times={};const mark=k=>{times[k]=Math.round(performance.now()-started)};
-                this.mark=globalThis.__auditMark=mark;
-                let last=started,worst=0,when=0;
-                const tick=setInterval(()=>{const now=performance.now();if(now-last>worst){worst=now-last;when=last-started}last=now},50);
-                this.report=()=>{clearInterval(tick);console.info('PHASE',JSON.stringify({...times,loopGap:Math.round(worst),gapStart:Math.round(when)}))};`],
-           ['timer = setTimeout(() => this.cancel(), limits.timeoutMs);','timer = setTimeout(() => {this.mark("deadline"); this.cancel();this.mark("cancelled");},limits.timeoutMs);'],
-           ['this.active = run;', '$& this.mark("spawn");client.process.once("exit",()=>this.mark("exit"));socket.once("close",()=>this.mark("socket"));'],
-           ["run = await this.launch('prepare', identity, limits, history);",'$& this.mark("launch");'],
-           ["const result = await run.peer.request('prepare', history);",'this.mark("request"); $&'],
-           ['const audit = await this.failedAudit(run, error);','this.mark("reject"); $& this.mark("audited");'],
-           ["this.stopped = true;",'$& this.mark("kill");'],
-           ['this.kill();','$& this.mark("killed");'],
-           ["const evidenceRef = join(run.dir, 'failure.json');",'this.mark("exited"); $&'],
-           ["const usage = audit.usage ??",'this.mark("read"); this.mark("calls"+(audit.usage?.modelCalls??"missing")); $&'],
-           ['await run.product?.close();','this.mark("stop"); $& this.mark("productClosed");'],
-           ['await rm(run.socketDir, { recursive: true, force: true });','this.mark("rm"); $& this.mark("done");this.report();']
-          ]);
-          patch('evals/owner-chat-product.ts',[
-           ['await paRuntime.stop();','await paRuntime.stop();globalThis.__auditMark("pa");'],
-           ['inbox.close(); store.close(); chat.close();','inbox.close();globalThis.__auditMark("inbox");store.close();globalThis.__auditMark("store");chat.close();globalThis.__auditMark("chat");']
-          ]);
-
-
-          JS
       - name: Independent queue pressure during stalled preparation
         shell: bash
         run: |
@@ -120,3 +88,15 @@ jobs:
           }
           TS
           node --import tsx ./probe-1108.mts
+      - name: Complete runtime file without instrumentation
+        run: pnpm exec vitest run packages/dsh-integration/tests/evaluation-runtime.test.ts --maxWorkers=1 --reporter=verbose
+      - name: Six serial independent pairs, retain all failures
+        shell: pwsh
+        run: |
+          $code = 0
+          1..6 | ForEach-Object {
+            Write-Host "Pair $_"
+            pnpm exec vitest run packages/dsh-integration/tests/evaluation-runtime.test.ts --maxWorkers=1 --reporter=verbose -t "terminates a stalled|reports EOF late"
+            if ($LASTEXITCODE -ne 0) { $code = 1 }
+          }
+          exit $code

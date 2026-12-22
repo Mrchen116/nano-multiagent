@@ -1,5 +1,6 @@
 import { evaluationEndpoint, attachEvaluationControl } from './evaluation/control.js';
-import { appendFileSync } from 'node:fs';
+import { channel } from 'node:diagnostics_channel';
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -43,7 +44,8 @@ export interface NanoEvaluationProduct extends EvaluationProductCallbacks {
   close(): Promise<void>;
 }
 interface Audit { requests: string; deniedTools: number; importedSessions: number; importedMessages: number; usage: EvaluationUsage }
-interface Running { client: RuntimeClient; peer: RpcPeer; socket: Socket; socketDir: string; dir: string; workspace: string; rootSessionId: string; binding: SessionBinding; product?: NanoEvaluationProduct; audit?: Audit; stopping?: Promise<void> }
+const teardown = channel('nano.memory-evaluation.teardown');
+interface Running { stage: 'prepare' | 'answer'; client: RuntimeClient; peer: RpcPeer; socket: Socket; socketDir: string; dir: string; workspace: string; rootSessionId: string; binding: SessionBinding; product?: NanoEvaluationProduct; audit?: Audit; stopping?: Promise<void> }
 interface Prepared { workspace: string; chatSnapshot: string; identity: EvaluationIdentity }
 
 /** Exercise Nano's native memory services while keeping benchmark control data outside them. */
@@ -160,21 +162,36 @@ export class NanoMemoryCandidate implements MemoryCandidate {
 
   private async failedAudit(run: Running, error: unknown) {
     // A cancelled control RPC can reject before the OS has finished terminating the writer.
+    const cancelled = this.stopped && run.stage === 'prepare';
     if (this.stopped) await run.client.exited;
+    if (cancelled) teardown.publish('exited');
+    // After exit, don't queue the two small local records behind unrelated libuv work.
+    const path = join(run.dir, 'usage.json');
     const evidenceRef = join(run.dir, 'failure.json');
     let audit: Partial<Audit> = {};
-    try { audit = JSON.parse(await readFile(join(run.dir, 'usage.json'), 'utf8')) as Audit; } catch { /* Startup can fail before the recorder mounts. */ }
+    try {
+      audit = JSON.parse(cancelled ? readFileSync(path, 'utf8') : await readFile(path, 'utf8')) as Audit;
+    } catch { /* Startup can fail before the recorder mounts. */ }
+    if (cancelled) teardown.publish('usageRead');
     const usage = audit.usage ?? { modelCalls: 0, inputTokens: null, outputTokens: null, costUsd: null, elapsedMs: 0 };
-    await writeFile(evidenceRef, JSON.stringify({ ...audit, reason: String(error) }, null, 2));
+    const record = JSON.stringify({ ...audit, reason: String(error) }, null, 2);
+    if (cancelled) {
+      writeFileSync(evidenceRef, record);
+      teardown.publish('auditWritten');
+    } else await writeFile(evidenceRef, record);
     return { evidenceRef, usage, importedSessions: audit.importedSessions ?? 0, importedMessages: audit.importedMessages ?? 0 };
   }
 
   private cancel() {
     if (this.stopped) return;
     this.stopped = true;
+    const preparing = this.active?.stage === 'prepare';
+    if (preparing) teardown.publish('cancel');
     this.kill();
+    if (preparing) teardown.publish('signalled');
     // The evaluation pipe has its own lifetime. Don't wait for EOF to reject in-flight RPCs.
     this.active?.peer.close(new Error('Evaluation cancelled'));
+    if (preparing) teardown.publish('peerClosed');
   }
 
   private kill() {
@@ -195,7 +212,13 @@ export class NanoMemoryCandidate implements MemoryCandidate {
       try { await run.client.shutdown(); } catch { this.kill(); await run.client.exited; }
       finally { clearTimeout(watchdog); }
     }
-    run.peer.close(); run.socket.destroy(); await rm(run.socketDir, { recursive: true, force: true });
+    run.peer.close(); run.socket.destroy();
+    if (this.stopped && run.stage === 'prepare') {
+      teardown.publish('productClosed');
+      // This private directory contains at most the Unix control socket, never the workspace.
+      rmSync(run.socketDir, { recursive: true, force: true });
+      teardown.publish('removed');
+    } else await rm(run.socketDir, { recursive: true, force: true });
     if (this.active === run) this.active = undefined;
   }
 
@@ -219,7 +242,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
     const socket = new Socket();
     // Install ownership before any awaited runtime initialization, so deadlines can kill it.
     const binding = evaluationSession(identity, workspace);
-    const run: Running = { client, socket, peer: RpcPeer.open('evaluation', socket, socket), dir, socketDir, workspace, rootSessionId, binding };
+    const run: Running = { stage, client, socket, peer: RpcPeer.open('evaluation', socket, socket), dir, socketDir, workspace, rootSessionId, binding };
     this.active = run;
     const { deliver } = evaluationDeliveries(dir);
     await writeFile(join(dir, 'deliveries.json'), '[]');
