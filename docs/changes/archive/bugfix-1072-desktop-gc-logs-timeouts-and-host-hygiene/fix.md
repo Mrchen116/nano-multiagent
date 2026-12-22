@@ -11,7 +11,7 @@
 1. **A1（磁盘持续膨胀）**：`versions/<sha>`、`runtimes/<sha>`、Windows junction 对应的 `seed-content-*` / `ota-rt-*` 底层目录以及 `cache/`、`cache/installers/` 下的子目录从未被垃圾回收，长期运行与多次更新后持续占用 C:/D: 盘空间。
 2. **Q2（全新/覆盖安装残留待推广更新缓存）**：运行官方安装器执行 `--prepare-seed` 后，`update-offers/` 缓存的 `advertised_manifest`、`.desktop-switch.json` 以及 `desktop-ui-active.json` 中残留的旧状态未被彻底清理，新装应用首次启动可能立即尝试切换回旧缓存更新。
 3. **B5（静态资源服务同步阻塞 Tokio 异步线程）**：`host_server.rs` 的 `handle_static_or_spa` 在异步运行时线程上同步解析活跃 UI bundle 并执行 `fs::read` / `fs::read_to_string` / `is_file()`。
-4. **B6（日志尾读取整文件、日志无限增长、失败页持续 600ms 轮询）**：`host_server.rs` 与 `local_im.rs` 的 `read_log_tail` 读取整个日志文件；`desktop-host.log`、`solo-im.log`、`gateway.log`、`node-update.log` 缺少大小上限轮转；宿主启动准备/失败页进入终态 `failed` 后仍以 600ms 频率持续轮询 `/desktop/v1/context`。
+4. **B6（日志尾读取整文件、日志无限增长、失败页持续 600ms 轮询）**：`host_server.rs` 与 `local_im.rs` 的 `read_log_tail` 读取整个日志文件；`desktop-host.log`、`solo-im/im-server.log`、`gateway.log`、`node-update.log` 缺少大小上限轮转；宿主启动准备/失败页进入终态 `failed` 后仍以 600ms 频率持续轮询 `/desktop/v1/context`。
 5. **B7（更新轮询器每秒拉起 `node.exe` 并重复推送 UI 事件）**：`spawn_solo_task_drain_poller` 与 `spawn_online_node_update_poller` 固定 1 秒轮询且在状态未变化时反复触发 `notify_ui_updater_changed`。
 6. **B8（`quit::run` 持锁读取子进程 stdout 无超时）**：`quit::run` 在调用方持有 `node_lifecycle_lock` 期间无限阻塞于 `stdout.read_to_end`，子进程卡死会永久锁死节点管理与托盘操作。
 7. **B9（更新清单检查超时过长、缺少连接超时且 `checking` 卡住后忽略手动重试）**：清单检查沿用 150 秒客户端超时；`lan.rs` 与 `network_proxy/mod.rs` 默认缺少 `connect_timeout`；且 `phase == "checking"` 时点击手动检查会被静默忽略。
@@ -44,7 +44,7 @@
 
 - **A1 磁盘 GC（`apps/desktop/src/file_io.rs`、`apps/desktop/src/updater.rs`、`apps/desktop/src/lib.rs`）**：
   - 在 `file_io.rs` 新增 `remove_file_with_retry` 与 `remove_dir_all_with_retry`，对 symlink / Windows 目录联接仅删链接本身不穿透目标，并在 Windows 共享/访问冲突（5/32/33/145）时短暂退避重试，仍被占用则优雅跳过。
-  - 在 `updater.rs` 扩展 `prune_stale_update_cache` 并新增 `prune_stale_desktop_artifacts_on_startup`：汇总 `seed-current.json`、`desktop-ui-active.json`（含 `origins` 与 `previous_ui` 回滚指针）、`update-offers/`（已就绪版本与安装器）、各连接 `.desktop-active.json` / `.desktop-switch.json` / `.windows-active.json` / `.windows-switch.json` 以及 `descriptor-*.json` / `.release-manifest.json` 的引用集合，并追踪 `versions/<kept>/runtime` 与 `runtimes/<kept>` 的 symlink/junction 及规范化底层目录，安全清理未引用的 `versions/<sha>`、`runtimes/<sha>`、`seed-content-*`、`ota-rt-*` 与 `cache/` 下的陈旧文件和子目录；在 `lib.rs` 宿主启动就绪后后台执行启动 GC。
+  - 在 `updater.rs` 扩展 `prune_stale_update_cache` 并新增 `prune_stale_desktop_artifacts_on_startup` / `spawn_startup_artifact_gc`：汇总 `seed-current.json`、`desktop-ui-active.json`（含 `origins` 与 `previous_ui` 回滚指针）、`update-offers/`（已就绪版本与安装器）、各连接 `.desktop-active.json` / `.desktop-switch.json` / `.windows-active.json` / `.windows-switch.json` 以及 `descriptor-*.json` / `.release-manifest.json` 的引用集合，并在 Windows 上做大小写无关路径匹配以追踪 `versions/<kept>/runtime` 与 `runtimes/<kept>` 的 symlink/junction 及规范化底层目录；运行时 GC 保留在途 `seed-content-*`/`ota-rt-*`/`.ota-*`/`.seed-*`，启动 GC 串行持有 `updater.task_lock` 后安全清理全部未引用孤儿目录与 `cache/` 陈旧文件/子目录。
 - **Q2 全新安装器待推广缓存清理（`apps/desktop/src/local_node.rs`）**：
   - 新增 `clear_stale_pending_update_state`，清理 `update-offers/` 缓存的 `advertised_manifest` 与各连接 `.desktop-switch.json`；在 `advance_managed_active_pointers_to_seed` 同步清空 `deferred_auto` 并调用上述清理；在 `prepare_installer_seed`（`--prepare-seed`）无论种子 SHA 是否与磁盘既有值一致，均强制对齐活跃指针并清空陈旧待推广缓存。
 - **B5 静态资源异步化与活跃 UI Bundle 缓存（`apps/desktop/src/host_server.rs`）**：
@@ -56,11 +56,11 @@
   - 在 `host_server.rs` 启动准备/失败页脚本新增 `isTerminalFailureState` / `stopPolling` / `syncPolling`，进入终态 `failed` 后停止 600ms `setInterval`，点击重试、`focus` 或宿主上下文事件仍可即时刷新。
 - **B7 更新轮询退避与事件去重（`apps/desktop/src/updater.rs`）**：
   - `spawn_solo_task_drain_poller` 与 `spawn_online_node_update_poller` 改为 3 秒起步、无变化时逐步退避至 10 秒（状态变化重置为 3 秒），且仅在 `phase` 或 `active_tasks` 真正变化时调用 `notify_ui_updater_changed`。
-- **B8 `quit::run` 运行时硬超时（`apps/desktop/src/quit.rs`）**：
-  - 引入 `run_with_timeout`（普通调用 45 秒上限、退出阶段按退出宽限期封顶 8 秒），双线程排空 stdout/stderr 并循环 `try_wait`，超时后强制 `kill` + `wait` 并返回 `io::ErrorKind::TimedOut`，子进程退出后对管道排空也加 2 秒上限以防孙进程继承管道句柄导致永久挂起。
+- **B8 `quit::run` 运行时硬超时（`apps/desktop/src/quit.rs`、`apps/desktop/src/local_node.rs`）**：
+  - 引入 `run_with_timeout` 与按命令分类的超时策略（`Connect` / `Lifecycle` / `Config` 为 Windows 180 秒 / 非 Windows 120 秒以覆盖冷启动与回滚预算，其余快速只读命令 45 秒，退出阶段按退出宽限期封顶 8 秒），双线程排空 stdout/stderr 并循环 `try_wait`，超时后强制 `kill` + `wait` 并返回 `io::ErrorKind::TimedOut`，子进程退出后对管道排空加 2 秒上限以防孙进程继承管道句柄导致永久挂起。
 - **B9 清单超时、连接超时与手动重试接管（`apps/desktop/src/updater.rs`、`apps/desktop/src/lan.rs`、`apps/desktop/src/network_proxy/mod.rs`）**：
   - 清单请求设置 15 秒单次请求超时；为 `lan.rs` `direct_client` 与 `network_proxy/mod.rs` `build_reqwest_client` 默认配置 5 秒 `connect_timeout`（保留 150 秒总超时用于长 RPC）。
-  - 为 `OriginUpdaterRuntime` 增加 `check_generation` 与 `checking_started_at`，允许手动检查（或超期 `checking`）递世代次接管卡死检查，并阻止旧请求晚到结果覆盖新状态或遗留卡死态。
+  - 为 `OriginUpdaterRuntime` 增加 `check_generation` 与 `checking_started_at`，允许手动检查（或超期 `checking`）递世代次接管卡死检查，并在内存状态提交以及 `update-offers/` 磁盘读写前统一校验代次，阻止旧请求晚到结果覆盖新状态或误删有效 offer。
 - **B10 Windows Toast `clear_stale` 容错（`apps/desktop/src/notifications.rs`）**：
   - 抽取跨平台 `has_stale_toast_entry` 遍历逻辑，在 `windows_notify::clear_stale` 中对单条 Toast 的 `GetAt` / XML / `GetAttribute("launch")` COM 错误记录 WARN 日志并 `continue`，确保不提前中止并继续检测与调用 `ClearWithId`。
 - **B15 启动残留清理、监管退避去重与 Windows Launcher 异步加载（`apps/desktop/src/quit.rs`、`apps/desktop/src/config.rs`、`apps/desktop/src/local_im.rs`、`apps/desktop/src/lib.rs`、`packaging/windows/Launcher.cs`）**：

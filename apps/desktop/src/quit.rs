@@ -60,7 +60,6 @@ pub fn begin() -> Instant {
     })
 }
 
-const LOCAL_ADMIN_RUNTIME_TIMEOUT: Duration = Duration::from_secs(45);
 const LOCAL_ADMIN_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const PIPE_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
 
@@ -70,6 +69,7 @@ pub fn run(
     cmd: &mut std::process::Command,
     input: &serde_json::Value,
     stopping: bool,
+    runtime_timeout: Duration,
 ) -> io::Result<Output> {
     let timeout = if stopping {
         started()
@@ -77,7 +77,7 @@ pub fn run(
             .unwrap_or(LOCAL_ADMIN_STOP_TIMEOUT)
             .min(LOCAL_ADMIN_STOP_TIMEOUT)
     } else {
-        LOCAL_ADMIN_RUNTIME_TIMEOUT
+        runtime_timeout
     };
     run_with_timeout(cmd, input, stopping, timeout)
 }

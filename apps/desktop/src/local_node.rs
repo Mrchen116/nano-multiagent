@@ -1432,6 +1432,22 @@ pub struct LocalAdminResult {
     pub body: Value,
 }
 
+fn local_admin_runtime_timeout_for_os(subcommand: LocalAdminCommand, is_windows: bool) -> std::time::Duration {
+    match subcommand {
+        // Connect (up to 45s bindDevice + Gateway cold start), Lifecycle (120s Win / 60s macOS
+        // cold start + 15s shutdown grace), and Config (restart + rollback on failure) need a
+        // budget exceeding Node's own lifecycle timeout while still bounding wedged subprocesses.
+        LocalAdminCommand::Connect | LocalAdminCommand::Lifecycle | LocalAdminCommand::Config => {
+            if is_windows {
+                std::time::Duration::from_secs(180)
+            } else {
+                std::time::Duration::from_secs(120)
+            }
+        }
+        _ => std::time::Duration::from_secs(45),
+    }
+}
+
 /// Invoke `apps/node/lib/cli.js local-admin <subcommand>` using the active managed Node binary.
 pub fn run_local_admin_sync(
     paths: &DesktopPaths,
@@ -1550,7 +1566,8 @@ pub fn run_local_admin_sync(
         let end = (SystemTime::now() + left).duration_since(UNIX_EPOCH).unwrap_or_default();
         cmd.env("CREWDEN_DESKTOP_EXIT_DEADLINE_MS", end.as_millis().to_string());
     }
-    let output = crate::quit::run(&mut cmd, input, quit.is_some())
+    let runtime_timeout = local_admin_runtime_timeout_for_os(subcommand, cfg!(windows));
+    let output = crate::quit::run(&mut cmd, input, quit.is_some(), runtime_timeout)
         .map_err(|e| format!("Failed waiting for local-admin: {}", e))?;
     let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -2411,6 +2428,30 @@ process.stdin.on('end', () => {{
             serde_json::from_str(&fs::read_to_string(conn_dir.join(".desktop-active.json")).unwrap()).unwrap();
         assert_eq!(refreshed_node["sha256"], json!(seed_sha));
         assert_eq!(refreshed_node["version"], json!("1.5.0"));
+    }
+
+    #[test]
+    fn local_admin_runtime_timeout_covers_gateway_cold_start_and_bounds_fast_commands() {
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Inspect, true),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Supervise, false),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Lifecycle, true),
+            std::time::Duration::from_secs(180)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Connect, true),
+            std::time::Duration::from_secs(180)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Config, false),
+            std::time::Duration::from_secs(120)
+        );
     }
 }
 

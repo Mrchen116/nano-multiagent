@@ -677,10 +677,7 @@ pub fn run_from_env() -> Result<(), String> {
             )
             .await?;
             if running.state.is_seed_ready() {
-                let gc_paths = paths.clone();
-                std::thread::spawn(move || {
-                    updater::prune_stale_desktop_artifacts_on_startup(&gc_paths);
-                });
+                updater::spawn_startup_artifact_gc(running.state.clone());
             }
             spawn_managed_node_supervisor(running.state.clone(), cli.background);
             if let Some(rx) = running.take_shutdown_receiver() {
@@ -707,10 +704,7 @@ pub fn run_from_env() -> Result<(), String> {
         coord.clone(),
     ))?;
     if running.state.is_seed_ready() {
-        let gc_paths = paths.clone();
-        std::thread::spawn(move || {
-            updater::prune_stale_desktop_artifacts_on_startup(&gc_paths);
-        });
+        updater::spawn_startup_artifact_gc(running.state.clone());
     }
 
     let host_state = running.state.clone();

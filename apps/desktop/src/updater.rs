@@ -1061,12 +1061,47 @@ async fn stage_hot_bundle(
     .map_err(|e| (e, "disk_or_unpack_failed"))
 }
 
-fn record_direct_child_name(
+fn normalize_gc_name_for_os(name: &str, case_insensitive: bool) -> String {
+    if case_insensitive {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_string()
+    }
+}
+
+fn normalize_windows_path_string(path: &Path) -> String {
+    crate::local_node::normalize_windows_verbatim_path(path.to_path_buf())
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn record_direct_child_name_for_os(
     candidate: &Path,
     parent_raw: &Path,
     parent_canon: &Path,
+    case_insensitive: bool,
     out: &mut HashSet<String>,
 ) {
+    if case_insensitive {
+        let cand_norm = normalize_windows_path_string(candidate);
+        for parent in [parent_raw, parent_canon] {
+            let parent_norm = normalize_windows_path_string(parent);
+            if parent_norm.is_empty() {
+                continue;
+            }
+            if let Some(rest) = cand_norm.strip_prefix(&parent_norm) {
+                if let Some(after_sep) = rest.strip_prefix('\\') {
+                    if let Some(child) = after_sep.split('\\').next().filter(|s| !s.is_empty()) {
+                        out.insert(child.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+        return;
+    }
     let normalized = crate::local_node::normalize_windows_verbatim_path(candidate.to_path_buf());
     for ancestor in normalized.ancestors() {
         let Some(parent) = ancestor.parent() else {
@@ -1081,6 +1116,15 @@ fn record_direct_child_name(
             break;
         }
     }
+}
+
+fn record_direct_child_name(
+    candidate: &Path,
+    parent_raw: &Path,
+    parent_canon: &Path,
+    out: &mut HashSet<String>,
+) {
+    record_direct_child_name_for_os(candidate, parent_raw, parent_canon, cfg!(windows), out);
 }
 
 fn collect_runtime_link_targets(
@@ -1113,6 +1157,19 @@ pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]
 /// Startup garbage collection that also sweeps orphaned staging directories and partial downloads.
 pub fn prune_stale_desktop_artifacts_on_startup(paths: &DesktopPaths) {
     prune_stale_update_cache_inner(paths, &[], true);
+}
+
+/// Run startup artifact GC serialized against `updater.task_lock` so it never races with
+/// `spawn_updater_daemon` / `stage_hot_bundle` staging a new hot bundle or runtime.
+pub fn spawn_startup_artifact_gc(state: Arc<HostSharedState>) {
+    tokio::spawn(async move {
+        let _guard = state.updater.task_lock.lock().await;
+        let paths = state.paths.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            prune_stale_desktop_artifacts_on_startup(&paths);
+        })
+        .await;
+    });
 }
 
 fn prune_stale_update_cache_inner(
@@ -1231,7 +1288,10 @@ fn prune_stale_update_cache_inner(
     let versions_canon = fs::canonicalize(&versions_dir)
         .map(crate::local_node::normalize_windows_verbatim_path)
         .unwrap_or_else(|_| versions_raw.clone());
-    let mut keep_version_names: HashSet<String> = keep_shas.clone();
+    let mut keep_version_names: HashSet<String> = keep_shas
+        .iter()
+        .map(|s| normalize_gc_name_for_os(s, cfg!(windows)))
+        .collect();
     for root in &keep_version_roots {
         record_direct_child_name(root, &versions_raw, &versions_canon, &mut keep_version_names);
     }
@@ -1240,26 +1300,42 @@ fn prune_stale_update_cache_inner(
     let runtimes_canon = fs::canonicalize(&runtimes_dir)
         .map(crate::local_node::normalize_windows_verbatim_path)
         .unwrap_or_else(|_| runtimes_raw.clone());
-    let mut keep_runtime_names: HashSet<String> = keep_shas.clone();
-    for ver_name in &keep_version_names {
-        let ver_rt = versions_dir.join(ver_name).join("runtime");
-        if ver_rt.exists() || fs::symlink_metadata(&ver_rt).is_ok() {
-            collect_runtime_link_targets(&ver_rt, &runtimes_raw, &runtimes_canon, &mut keep_runtime_names);
+    let mut keep_runtime_names: HashSet<String> = keep_shas
+        .iter()
+        .map(|s| normalize_gc_name_for_os(s, cfg!(windows)))
+        .collect();
+    if let Ok(entries) = fs::read_dir(&versions_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !keep_version_names.contains(&normalize_gc_name_for_os(name, cfg!(windows))) {
+                continue;
+            }
+            let ver_rt = path.join("runtime");
+            if ver_rt.exists() || fs::symlink_metadata(&ver_rt).is_ok() {
+                collect_runtime_link_targets(&ver_rt, &runtimes_raw, &runtimes_canon, &mut keep_runtime_names);
+            }
         }
     }
     // Follow junction/symlink indirection inside `runtimes/` (e.g. `runtimes/<sha>` -> `runtimes/seed-content-*`).
     for _ in 0..2 {
-        let snapshot: Vec<String> = keep_runtime_names.iter().cloned().collect();
         let before = keep_runtime_names.len();
-        for rt_name in snapshot {
-            let rt_entry = runtimes_dir.join(&rt_name);
-            if fs::symlink_metadata(&rt_entry).is_ok() {
-                collect_runtime_link_targets(
-                    &rt_entry,
-                    &runtimes_raw,
-                    &runtimes_canon,
-                    &mut keep_runtime_names,
-                );
+        if let Ok(entries) = fs::read_dir(&runtimes_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if keep_runtime_names.contains(&normalize_gc_name_for_os(name, cfg!(windows))) {
+                    collect_runtime_link_targets(
+                        &path,
+                        &runtimes_raw,
+                        &runtimes_canon,
+                        &mut keep_runtime_names,
+                    );
+                }
             }
         }
         if keep_runtime_names.len() == before {
@@ -1274,7 +1350,7 @@ fn prune_stale_update_cache_inner(
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if keep_version_names.contains(name) {
+            if keep_version_names.contains(&normalize_gc_name_for_os(name, cfg!(windows))) {
                 continue;
             }
             if (name.starts_with(".seed-") || name.starts_with(".ota-")) && !clean_stale_temps {
@@ -1291,7 +1367,12 @@ fn prune_stale_update_cache_inner(
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if keep_runtime_names.contains(name) {
+            if keep_runtime_names.contains(&normalize_gc_name_for_os(name, cfg!(windows))) {
+                continue;
+            }
+            if (name.starts_with("seed-content-") || name.starts_with("ota-rt-"))
+                && !clean_stale_temps
+            {
                 continue;
             }
             let _ = crate::file_io::remove_dir_all_with_retry(&path);
@@ -1324,14 +1405,7 @@ fn prune_stale_update_cache_inner(
             } else if keep_shas.iter().any(|sha| !sha.is_empty() && name.contains(sha)) {
                 continue;
             }
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                let _ = crate::file_io::remove_dir_all_with_retry(&path);
-            } else {
-                let _ = crate::file_io::remove_file_with_retry(&path);
-            }
+            let _ = crate::file_io::remove_dir_all_with_retry(&path);
         }
     }
 }
@@ -1781,6 +1855,16 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
     notify_ui_updater_changed(state, &storage_key);
 }
 
+fn is_current_check_generation(state: &HostSharedState, origin: &str, expected_gen: u64) -> bool {
+    state
+        .updater
+        .by_origin
+        .lock()
+        .unwrap()
+        .get(origin)
+        .is_some_and(|rt| rt.check_generation == expected_gen)
+}
+
 fn finish_update_check(
     state: &HostSharedState,
     origin: &str,
@@ -1913,6 +1997,9 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             return build_updater_snapshot(&state);
         }
     }
+    if !is_current_check_generation(&state, &storage_key, my_generation) {
+        return build_updater_snapshot(&state);
+    }
 
     let network_failure = |include_empty_phase: bool| {
         finish_update_check(&state, &storage_key, Some(my_generation), |rt| {
@@ -1946,6 +2033,9 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
             _ => false,
         };
         if unpublished {
+            if !is_current_check_generation(&state, &storage_key, my_generation) {
+                return build_updater_snapshot(&state);
+            }
             let _ = fs::remove_file(advertised_manifest_path(&state.paths, &storage_key));
             return no_target("unpublished");
         }
@@ -1966,6 +2056,9 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         return invalid_manifest();
     };
 
+    if !is_current_check_generation(&state, &storage_key, my_generation) {
+        return build_updater_snapshot(&state);
+    }
     let _ = write_private_json(&advertised_manifest_path(&state.paths, &storage_key), &raw_json);
     let Some(mode) = classify_target_release(&current_bundle.version, current_bundle.sha256.as_deref(), &manifest) else {
         return no_target("up_to_date");
@@ -2851,24 +2944,39 @@ fn spawn_online_node_update_poller(
                     return;
                 }
             }
-            if crate::host_server::lan::check(&storage_key,&runtime_origin).await.is_err() { continue; }
+            if crate::host_server::lan::check(&storage_key,&runtime_origin).await.is_err() {
+                poll_interval = next_poller_interval(poll_interval, false);
+                continue;
+            }
             let Ok(res) = desktop_http::NODES.request(&state.im_client(&storage_key), &runtime_origin).bearer_auth(&token).send().await else {
+                poll_interval = next_poller_interval(poll_interval, false);
                 continue;
             };
             if res.status() == reqwest::StatusCode::UNAUTHORIZED {
                 if let Some((renewed, _)) = obtain_im_access_token(&state, &storage_key, &runtime_origin, None).await { token = renewed; }
+                poll_interval = next_poller_interval(poll_interval, false);
                 continue;
             }
-            let Ok(rows) = res.json::<Vec<NodeUpdateRow>>().await else { continue; };
+            let Ok(rows) = res.json::<Vec<NodeUpdateRow>>().await else {
+                poll_interval = next_poller_interval(poll_interval, false);
+                continue;
+            };
             let latest = state.host_config.read().unwrap().clone();
             if latest.storage_key() != storage_key || latest.context_epoch != context_epoch { return; }
             let Some(op) = rows.into_iter().find(|row| row.node_id == node_id)
-                .and_then(|row| row.update).and_then(|update| update.operation) else { continue; };
-            if op.id != op_id { continue; }
+                .and_then(|row| row.update).and_then(|update| update.operation) else {
+                poll_interval = next_poller_interval(poll_interval, false);
+                continue;
+            };
+            if op.id != op_id {
+                poll_interval = next_poller_interval(poll_interval, false);
+                continue;
+            }
             let op_state = op.state.as_str();
             match op_state {
                 "requested" | "downloading" | "installing" | "waiting" => {
                     if op.cancel_requested {
+                        poll_interval = next_poller_interval(poll_interval, false);
                         continue;
                     }
                     let changed = {
@@ -4145,6 +4253,17 @@ mod tests {
         );
         write_ui_active_file(&paths, &ui_file).unwrap();
 
+        // Runtime GC (`clean_stale_temps = false`) must NOT delete in-flight `seed-content-*` / `ota-rt-*`
+        // or `.ota-*` staging dirs while a concurrent install may be extracting into them.
+        prune_stale_update_cache(&paths, &[]);
+        assert!(orphan_seed_backing.is_dir(), "runtime GC must preserve in-flight seed-content-* dir");
+        assert!(orphan_ota_backing.is_dir(), "runtime GC must preserve in-flight ota-rt-* dir");
+        assert!(stale_stage_dir.is_dir(), "runtime GC must preserve in-flight .ota-* stage dir");
+        assert!(!versions_dir.join(&orphan_ver).exists(), "runtime GC still prunes unreferenced old versions");
+        assert!(!orphan_rt_dir.exists(), "runtime GC still prunes unreferenced old runtime shas");
+        assert!(!stale_cache_subdir.exists(), "runtime GC still prunes unreferenced cache subdirs");
+
+        // Startup GC (`clean_stale_temps = true`) sweeps orphaned backing dirs, staging dirs, and .part-* files.
         prune_stale_desktop_artifacts_on_startup(&paths);
 
         // Retained: active version, rollback version, active runtime + linked backing dir, kept descriptor, installers dir.
@@ -4164,6 +4283,17 @@ mod tests {
         assert!(!orphan_ota_backing.exists());
         assert!(!stale_cache_subdir.exists());
         assert!(!stale_part.exists());
+
+        // Windows case-insensitive path matching retains intermediate runtime junctions despite drive/dir casing differences.
+        let mut win_keep = HashSet::new();
+        record_direct_child_name_for_os(
+            Path::new(r"c:\users\alice\crewden\runtimes\44444444\bin\node.exe"),
+            Path::new(r"C:\Users\Alice\Crewden\runtimes"),
+            Path::new(r"C:\Users\Alice\Crewden\runtimes"),
+            true,
+            &mut win_keep,
+        );
+        assert!(win_keep.contains("44444444"));
     }
 
     #[tokio::test]
@@ -4207,17 +4337,21 @@ mod tests {
         let route = format!("/install/manifest.{plat}.json");
         let calls = Arc::new(AtomicU64::new(0));
         let calls_srv = calls.clone();
+        let slow_release = Arc::new(tokio::sync::Notify::new());
+        let slow_release_srv = slow_release.clone();
         let app = Router::new().route(
             &route,
             get(move || {
                 let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+                let notify = slow_release_srv.clone();
                 async move {
                     if n == 0 {
-                        // First check hangs longer than the manual retry.
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "slow error")
-                    } else {
+                        // First check hangs until manual retry completes, then returns 404 (unpublished).
+                        notify.notified().await;
                         (axum::http::StatusCode::NOT_FOUND, "not published")
+                    } else {
+                        // Second (manual) check returns 500 -> distinct failure state so we can verify gen-1 cannot clobber it.
+                        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "manual probe failed")
                     }
                 }
             }),
@@ -4225,7 +4359,7 @@ mod tests {
         let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         let host = start_host_server_full(
-            paths,
+            paths.clone(),
             Some(&origin),
             None,
             None,
@@ -4234,6 +4368,11 @@ mod tests {
         )
         .await
         .unwrap();
+
+        // Plant a sentinel offer file so we can prove superseded gen-1 (returning 404) does NOT delete it on disk.
+        let offer_path = advertised_manifest_path(&paths, &origin);
+        fs::create_dir_all(offer_path.parent().unwrap()).unwrap();
+        fs::write(&offer_path, br#"{"sentinel":true}"#).unwrap();
 
         // Start a hung background check, wait briefly until it enters `checking`.
         let bg_state = host.state.clone();
@@ -4246,12 +4385,20 @@ mod tests {
         }
         assert_eq!(build_updater_snapshot(&host.state).phase, "checking");
 
-        // Manual retry MUST supersede the hung `checking` attempt and return `unpublished`.
+        // Manual retry MUST supersede the hung `checking` attempt and complete with gen-2's result.
         let manual_snap = check_for_updates(host.state.clone(), true).await;
-        assert_eq!(manual_snap.phase, "unpublished");
+        assert_eq!(manual_snap.phase, "failed");
+        assert_eq!(manual_snap.error_code.as_deref(), Some("network_unreachable"));
         assert!(calls.load(Ordering::SeqCst) >= 2);
 
-        bg_task.abort();
+        // Now let the superseded gen-1 404 response finish: it must neither clobber phase nor delete offer_path!
+        slow_release.notify_one();
+        let _ = bg_task.await.unwrap();
+        let after_snap = build_updater_snapshot(&host.state);
+        assert_eq!(after_snap.phase, "failed");
+        assert_eq!(after_snap.error_code.as_deref(), Some("network_unreachable"));
+        assert!(offer_path.is_file(), "superseded check must not remove advertised_manifest on disk");
+
         srv.abort();
     }
 
