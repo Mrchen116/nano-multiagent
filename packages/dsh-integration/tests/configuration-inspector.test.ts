@@ -307,3 +307,14 @@ it('waits cleanly for background success release on maxWorkers=1 without catalog
   expect(await readdir(root)).toEqual([]);
   expect(inspector.metrics().preview_active).toBe(0);
 },20000);
+
+it('cleans up temporary directory and avoids poisoning future inspections when worker spawn fails without a pid', async () => {
+  const {root, inspector, input} = await fixture();
+  const missingCwd = join(root, 'definitely-does-not-exist-cwd');
+  await expect(inspector.inspect({...input, cwd: missingCwd})).rejects.toThrow();
+  expect(await readdir(root)).toEqual([]);
+  // Subsequent valid inspection must succeed without catalog_cleanup_failed.
+  await expect(inspector.inspect(input)).resolves.toMatchObject({tools: expect.any(Array)});
+  await inspector.close();
+  expect(await readdir(root)).toEqual([]);
+}, 20000);

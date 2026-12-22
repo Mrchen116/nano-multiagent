@@ -181,3 +181,87 @@ it('records the child exit status when initialization loses its stdio connection
     expect(event).toMatchObject({pid: supervisor.process!.pid, code: 73, signal: null});
   } finally { await supervisor.shutdown(); await rm(home, {recursive: true, force: true}); }
 });
+
+it('allows suspend() followed by a fresh start() on the same RuntimeSupervisor while keeping shutdown() terminal', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-suspend-'));
+  let launches = 0;
+  const supervisor = new RuntimeSupervisor({
+    home, cwd: home,
+    initialize: async rpc => { launches++; await rpc.request('initialize', {protocol: 1, agents: [], bindings: []}); },
+    onReady: async () => {}, onError: () => {},
+  });
+  try {
+    await prepareProfile(home);
+    await supervisor.start();
+    const firstPid = supervisor.process!.pid;
+    expect(supervisor.available).toBe(true);
+    expect(launches).toBe(1);
+
+    await supervisor.suspend();
+    expect(supervisor.available).toBe(false);
+
+    await supervisor.start();
+    expect(supervisor.available).toBe(true);
+    expect(launches).toBe(2);
+    expect(supervisor.process!.pid).not.toBe(firstPid);
+
+    await supervisor.shutdown();
+    await expect(supervisor.start()).rejects.toThrow('Agent is disabled');
+  } finally {
+    await supervisor.shutdown().catch(() => {});
+    await rm(home, {recursive: true, force: true});
+  }
+}, 25_000);
+
+it('drains in-flight start() during suspend() and retains ownership if suspend() fails', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-dsh-suspend-race-'));
+  let releaseReady!: () => void;
+  let onReadyEntered!: () => void;
+  const readyEntered = new Promise<void>(resolve => { onReadyEntered = resolve; });
+  let readyCalls = 0;
+  let failUnavailableOnce = false;
+  const supervisor = new RuntimeSupervisor({
+    home, cwd: home,
+    initialize: async rpc => { await rpc.request('initialize', {protocol: 1, agents: [], bindings: []}); },
+    onReady: async () => {
+      readyCalls++;
+      if (readyCalls === 1) {
+        onReadyEntered();
+        await new Promise<void>(resolve => { releaseReady = resolve; });
+      }
+    },
+    onUnavailable: async () => {
+      if (failUnavailableOnce) {
+        failUnavailableOnce = false;
+        throw new Error('simulated unavailable failure');
+      }
+    },
+    onError: () => {},
+  });
+  try {
+    await prepareProfile(home);
+    const firstStart = supervisor.start();
+    await readyEntered;
+
+    // Trigger suspend() while first start() is paused inside onReady(), plus a concurrent start().
+    const suspending = supervisor.suspend();
+    const secondStart = supervisor.start();
+    releaseReady();
+    await firstStart.catch(() => {});
+    await suspending;
+    await secondStart;
+    expect(supervisor.available).toBe(true);
+    expect(readyCalls).toBe(2);
+
+    // If suspend() throws during stopOwned(), supervisor must NOT clear client/stopping.
+    failUnavailableOnce = true;
+    await expect(supervisor.suspend()).rejects.toThrow('simulated unavailable failure');
+    expect(supervisor.process).toBeDefined();
+    await expect(supervisor.start()).rejects.toThrow('Agent is disabled');
+    await supervisor.shutdown();
+    expect(supervisor.process?.exitCode !== null || supervisor.process?.signalCode !== null).toBe(true);
+  } finally {
+    await supervisor.shutdown().catch(() => {});
+    await rm(home, {recursive: true, force: true});
+  }
+}, 25_000);

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +8,7 @@ import {
   claimGateway,
   gatewayState,
   readRecentGatewayLogFailure,
+  reapDeadProcessLock,
   shouldKeepGatewayReadyOnOrdinaryUnavailable,
 } from '../src/lifecycle.js';
 import { readLogTail } from '../src/local-admin.js';
@@ -218,5 +219,39 @@ describe('Bounded gateway.log tail and startup failure reads', () => {
     expect(failure).not.toContain('secretpw');
     expect(failure).not.toContain('tok_12345');
     expect(failure).toContain('[redacted-auth]');
+  });
+});
+
+describe('Gateway process lock reaping conservative degradation', () => {
+  it('does not steal an active lock when liveness probe rejects (e.g. Windows boot-filetime timeout) and tolerates null JSON markers', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'nano-lock-reap-'));
+    tempDirs.push(root);
+    const lockDir = join(root, '.gateway-lifecycle.lock');
+    const ownerDir = join(root, '.gateway-owner');
+    const ownerFile = join(ownerDir, '.gateway-lifecycle.lock.json');
+    await mkdir(lockDir, { recursive: true });
+    await mkdir(ownerDir, { recursive: true });
+    await writeFile(ownerFile, JSON.stringify({ pid: process.pid, process_start: 'fake-birth', acquired_at: Date.now() }));
+    // Age lockDir well past ORPHAN_LOCK_WITHOUT_OWNER_MS so only the conservative probe guard prevents reaping.
+    const oldTime = new Date(Date.now() - 60_000);
+    await utimes(lockDir, oldTime, oldTime);
+
+    const reapedOnProbeFailure = await reapDeadProcessLock(lockDir, {
+      isAlive: async () => {
+        throw new Error('ETIMEDOUT querying boot-filetime');
+      },
+    });
+    expect(reapedOnProbeFailure).toBe(false);
+    expect(existsSync(lockDir)).toBe(true);
+
+    // Corrupt/null JSON marker with a fresh lockDir must not throw TypeError or steal the lock.
+    const nowTime = new Date();
+    await utimes(lockDir, nowTime, nowTime);
+    await writeFile(ownerFile, 'null', 'utf8');
+    const reapedOnFreshNull = await reapDeadProcessLock(lockDir, {
+      isAlive: async () => false,
+    });
+    expect(reapedOnFreshNull).toBe(false);
+    expect(existsSync(lockDir)).toBe(true);
   });
 });

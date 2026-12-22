@@ -129,6 +129,7 @@ function verificationTargets(provider: ModelProvider, previous: ModelProvider | 
 /** Node-owned edits hold secrets in memory and expose only a safe product snapshot. */
 export class ModelSetup {
   private operation?: Operation;
+  private activeAction?: SetupRequest['action'];
   private pending?: Promise<void>;
   private abort?: AbortController;
   private catalog?: Promise<CatalogEntry[]>;
@@ -210,7 +211,7 @@ export class ModelSetup {
       } else if (input.action === 'cancel') {
         if (!this.committing && (!input.operation_id || input.operation_id === this.operation?.id)) {
           this.abort?.abort();
-          if (this.pending) await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+          if (this.pending && this.activeAction === 'login') await this.runtime.request('model.setup.cancel', {}).catch(() => {});
         }
       } else if (input.action === 'discover') {
         if (this.pending || this.rollback) throw new ModelSetupError('busy', 'Another model change is running. Wait for it to finish.');
@@ -267,20 +268,21 @@ export class ModelSetup {
         let existingUrl: URL | undefined;
         try { existingUrl = new URL(existing.base_url); } catch { existingUrl = undefined; }
         if (existingUrl && existingUrl.origin === targetUrl.origin) {
-          const credential = await this.runtime.request('model.setup.credential', { provider: existing.name }) as Credential;
+          const credential = await this.requestRuntime('model.setup.credential', { provider: existing.name }) as Credential;
           const storedKey = credential.record?.key && credential.record.key !== 'nano-local-proxy' ? credential.record.key : undefined;
           key = existing.api_key || storedKey || undefined;
         }
       }
     }
     try {
-      const response = await this.runtime.request('model.setup.discover', {
+      const response = await this.requestRuntime('model.setup.discover', {
         base_url: base,
         protocol: input.protocol,
         ...(key ? { api_key: key } : {}),
       }) as { models?: DiscoveredModel[] };
       return response?.models ?? [];
     } catch (error) {
+      if (error instanceof ModelSetupError) throw error;
       if (error instanceof RpcError && error.data) throw diagnosticToSetupError(error.data);
       throw new ModelSetupError('connection_failed', 'Could not fetch models from this service. Check the URL, protocol and API key, or add models manually.');
     }
@@ -374,9 +376,10 @@ export class ModelSetup {
     this.configuration.assertModelUpdate(next, input.revision!);
     const operation: Operation = { id: input.action === 'verify_save' ? input.operation_id : randomUUID(), state: input.action === 'login' ? 'waiting' : 'testing' };
     this.operation = operation;
+    this.activeAction = input.action;
     this.verified = undefined;
     this.abort = new AbortController();
-    this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.abort = undefined; this.committing = false; });
+    this.pending = this.run(input, provider, previous, next, operation, this.abort.signal).finally(() => { this.pending = undefined; this.activeAction = undefined; this.abort = undefined; this.committing = false; });
   }
   private applyResolvedNativeReasoning(provider: ModelProvider, resolvedModels?: ProbeResult['resolved_models']) {
     if (!provider.native) return;
@@ -534,7 +537,10 @@ export class ModelSetup {
   /** Cancel and drain the operation before shutting down the live runtime. */
   async stop(): Promise<void> {
     this.abort?.abort();
-    if (this.pending) { await this.runtime.request('model.setup.cancel', {}).catch(() => {}); await this.pending; }
+    if (this.pending) {
+      if (this.activeAction === 'login') await this.runtime.request('model.setup.cancel', {}).catch(() => {});
+      await this.pending;
+    }
     this.unsubscribe();
   }
 }

@@ -301,6 +301,12 @@ export class ConfigurationInspector {
     await prepareProfile(slot.home, patch); check();
     slot.worker = new RuntimeClient({home:slot.home,cwd:cwd ?? slot.home,env:this.options.env,onLog:this.options.onLog,
       inspectionWorker:{...options,id:slot.id}});
+    // If spawn failed asynchronously before assigning a PID, surface the spawn error without
+    // writing an unrecoverable PID-less inspection.json lease file.
+    if (typeof slot.worker.process.pid !== 'number') {
+      await slot.worker.exited;
+      throw new Error('Configuration inspection worker exited without a process ID');
+    }
     // Flush identity before sending any operation that can mount user plugins.
     writeFileSync(join(slot.home,'inspection.json'),JSON.stringify({id:slot.id,pid:slot.worker.process.pid}),{mode:0o600});
   }
@@ -511,7 +517,7 @@ function killGroup(pid: number, signal: NodeJS.Signals) {
   catch (error) {if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;}
 }
 async function terminateWorker(worker: RuntimeClient, immediate = false): Promise<void> {
-  if (!worker.process.pid) {await worker.exited;return;}
+  if (!worker.process.pid) {await worker.exited.catch(() => {});return;}
   if (process.platform === 'win32' && (worker.process.exitCode !== null || worker.process.signalCode !== null)) {
     // A live process at this PID would now be a different owner.
     if (await groupAlive(worker.process.pid)) throw cleanupFailed();

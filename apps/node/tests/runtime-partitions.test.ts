@@ -357,3 +357,87 @@ it('admits only the held global root continuation during restart', async () => {
   await expect(runtime.request('session.submit',{...next,source:{...source,kind:'human'}})).rejects.toThrow('reconnecting');
   await expect(runtime.request('session.submit',next)).resolves.toMatchObject({accepted:true,durable:true});
 });
+
+it('reclaims ordinary via suspend() so it can wake cleanly for initialRole and Relay reconnect, and never wakes on cancel', async () => {
+  let terminated = false;
+  let suspends = 0;
+  let starts = 0;
+  const host = new Host();
+  host.available = false;
+  host.start = async () => {
+    if (terminated) throw new Error('Agent is disabled');
+    starts++;
+    host.available = true;
+  };
+  host.suspend = async () => {
+    suspends++;
+    host.available = false;
+  };
+  host.shutdown = async () => {
+    terminated = true;
+    host.available = false;
+  };
+  let hasProviders = true;
+  const runtime = new RuntimePartitions({
+    agents: [config('a')],
+    bindings: () => [],
+    lazyOrdinaryDsh: () => !hasProviders,
+    create: () => host,
+    onError: error => { throw error; },
+  });
+  await runtime.start();
+  expect(starts).toBe(1);
+
+  // Removing the last DSH agent reclaims ordinary via suspend(), not terminal shutdown().
+  runtime.removeAgent('a');
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(true);
+  expect(suspends).toBe(1);
+  expect(terminated).toBe(false);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+
+  // Cancel RPCs on dormant ordinary must short-circuit without waking it.
+  expect(await runtime.request('model.setup.cancel', {})).toEqual({});
+  expect(await runtime.request('model.setup.cancelVerify', { operationId: 'op-1' })).toEqual({});
+  expect(starts).toBe(1);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+
+  // configuration.prepare with initialRole must wake dormant ordinary instead of throwing Runtime recovery pending.
+  host.result['configuration.prepare'] = { ready: true };
+  const intent = { operationId: 'create-2', fingerprint: 'fp-2', config: config('b'), initialRole: 'Coordinate work.' };
+  expect(await runtime.request('configuration.prepare', intent)).toEqual({ ready: true });
+  expect(starts).toBe(2);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+
+  // Reclaim again, then simulate Relay reconnect calling runtime.start() with providers configured.
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  await runtime.start();
+  expect(starts).toBe(3);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+
+  // Terminal shutdown still terminates the host.
+  await runtime.shutdown();
+  expect(terminated).toBe(true);
+});
+
+it('does not mark ordinary dormant when suspend() fails during reclaimDormantOrdinaryIfEmpty()', async () => {
+  const errors: unknown[] = [];
+  const host = new Host();
+  host.available = false;
+  host.start = async () => { host.available = true; };
+  host.suspend = async () => {
+    host.available = false;
+    throw new Error('suspend failed');
+  };
+  const runtime = new RuntimePartitions({
+    agents: [config('a')],
+    bindings: () => [],
+    create: () => host,
+    onError: error => { errors.push(error); },
+  });
+  await runtime.start();
+  runtime.removeAgent('a');
+  expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(false);
+  expect(runtime.isDormant('ordinary')).toBe(false);
+  expect(errors).toHaveLength(1);
+});
