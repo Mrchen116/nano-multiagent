@@ -164,7 +164,7 @@ export class MessageRecords {
     const existing=this.db.prepare('SELECT content FROM messages WHERE id=?').get(messageId) as {content:string}|undefined;
     const offset=existing?String(existing.content??'').length:0;
     this.db.prepare('UPDATE messages SET content=content||? WHERE id=?').run(text,messageId);
-    syncMessageFts(this.db, messageId);
+    // Avoid O(L^2) per-delta FTS rebuilds; terminal paths (complete/fail/watchdog) sync FTS once.
     return offset;
   }
   /** Store the producer's final text/statistics and release its permission wait. */

@@ -180,8 +180,10 @@ it('keeps messages_fts synchronized across updates, deletes, bulk copies and sta
   const msg = ctx.messaging.insertMessage('peer', 'u1', 'user', 'initial alpha', [], null, 'running');
   expect(searchMessages(db, { targets: ['peer'], terms: ['alpha'], action: 'search' }).map(r => r.id)).toEqual([msg.id]);
 
-  // appendDelta and complete keep FTS updated
+  // appendDelta skips per-delta FTS rebuilds; complete syncs accumulated delta and final content once
   ctx.messaging.records.appendDelta(msg.id, ' appended beta');
+  expect(searchMessages(db, { targets: ['peer'], terms: ['beta'], action: 'search' })).toEqual([]);
+  ctx.messaging.records.complete(ctx.messaging.message(msg.id), { kind: 'message_completed' });
   expect(searchMessages(db, { targets: ['peer'], terms: ['beta'], action: 'search' }).map(r => r.id)).toEqual([msg.id]);
   ctx.messaging.records.complete(ctx.messaging.message(msg.id), { kind: 'message_completed', final_content: 'finalized gamma' });
   expect(searchMessages(db, { targets: ['peer'], terms: ['alpha'], action: 'search' })).toEqual([]);

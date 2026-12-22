@@ -1,6 +1,6 @@
 import {LiveWork} from './work-progress.js';
 import { taskNotice } from './task-context-access.js';
-import { agentMessageSources, paPrincipal } from './pa-principal.js';
+import { agentMessageSources, agentMessageSourcesBatch, paPrincipal } from './pa-principal.js';
 import { workHttp } from '@nano/product-contracts/im-work-http';
 import {rejectDeletedExecution} from './agent-deletion.js';
 import { isRasterImageMime, projectStickerForAgent } from '@nano/product-contracts';
@@ -66,9 +66,12 @@ function splitTarget(db: ImContext['db'], raw: unknown): { conversationId?: stri
 }
 
 export class Work {
+  private static readonly RING_BUFFER_PRUNE_EVENT_THRESHOLD = 64;
+  private static readonly RING_BUFFER_PRUNE_INTERVAL_MS = 30_000;
   private readonly progress = new WeakMap<Connection, WorkProgress>();
   // A cursor-only report can settle an earlier read without appending any Work event.
   private readonly waiting = new WeakMap<Connection, Map<string, SyncState>>();
+  private readonly ringBufferPruneState = new Map<string, { pendingEvents: number; lastPrunedAt: number; edgeRingBuffer: boolean }>();
 
   /** Publish newly confirmed scopes to readers of this connection's incomplete records.
    *
@@ -146,7 +149,41 @@ export class Work {
   replyAnchor(root: string, messageId: string) { return this.records.replyAnchor(root, messageId); }
   currentSeqOffset(root: string, node: string, journalId?: string) { return this.records.currentSeqOffset(root, node, journalId); }
   pruneAgentRingBuffer(root: string, options?: Parameters<WorkRecords['pruneAgentRingBuffer']>[1]) {
-    return this.records.pruneAgentRingBuffer(root, options);
+    const result = this.records.pruneAgentRingBuffer(root, options);
+    const prev = this.ringBufferPruneState.get(root);
+    this.ringBufferPruneState.set(root, {
+      pendingEvents: 0,
+      lastPrunedAt: options?.nowMs ?? Date.now(),
+      edgeRingBuffer: prev?.edgeRingBuffer ?? false,
+    });
+    return result;
+  }
+  private shouldPruneRingBuffer(
+    root: string,
+    deltaEvents: number,
+    hasTerminal: boolean,
+    nowMs: number,
+    edgeRingBufferActive: boolean,
+  ): boolean {
+    const prev = this.ringBufferPruneState.get(root);
+    const edgeRingBuffer = edgeRingBufferActive || (prev?.edgeRingBuffer ?? false);
+    if (!edgeRingBuffer) return false;
+    const pendingEvents = (prev?.pendingEvents ?? 0) + deltaEvents;
+    const lastPrunedAt = prev?.lastPrunedAt ?? 0;
+    if (
+      hasTerminal
+      || pendingEvents >= Work.RING_BUFFER_PRUNE_EVENT_THRESHOLD
+      || (prev !== undefined && nowMs - lastPrunedAt >= Work.RING_BUFFER_PRUNE_INTERVAL_MS)
+    ) {
+      this.ringBufferPruneState.set(root, { pendingEvents, lastPrunedAt, edgeRingBuffer });
+      return true;
+    }
+    this.ringBufferPruneState.set(root, {
+      pendingEvents,
+      lastPrunedAt: prev ? lastPrunedAt : nowMs,
+      edgeRingBuffer,
+    });
+    return false;
   }
   slimLegacyBatch(maxAgents?: number) { return this.records.slimLegacyBatch(maxAgents); }
   revision(root: string) { return this.records.revision(root); }
@@ -204,7 +241,7 @@ export class Work {
     const turn = raw as unknown as WorkTurnView;
     const scope = typeof turn.scope === 'string' && turn.scope ? turn.scope : 'global_main';
     const items = Array.isArray(turn.items)
-      ? turn.items.map(item => this.records.enrichNodeItem(root, turn.session_id, turn.turn_id, scope, item, includeLink))
+      ? this.records.enrichNodeItems(root, turn.session_id, turn.turn_id, scope, turn.items, includeLink)
       : [];
     return { ...turn, scope, items };
   }
@@ -245,8 +282,13 @@ export class Work {
       view_mode: preview ? 'preview' : 'full',
     });
     if (data && Array.isArray(data.items)) {
-      const items = (data.items as WorkItemView[]).map(item =>
-        this.records.enrichNodeItem(root, sessionId, turnId, registered.scope, item, watermarked || afterRevision !== undefined),
+      const items = this.records.enrichNodeItems(
+        root,
+        sessionId,
+        turnId,
+        registered.scope,
+        data.items as WorkItemView[],
+        watermarked || afterRevision !== undefined,
       );
       const revision = typeof data.revision === 'number' ? data.revision : undefined;
       return {
@@ -270,8 +312,13 @@ export class Work {
       limit,
     });
     if (data && Array.isArray(data.items)) {
-      const items = (data.items as WorkItemView[]).map(item =>
-        this.records.enrichNodeItem(root, sessionId, '', registered.scope, item, false),
+      const items = this.records.enrichNodeItems(
+        root,
+        sessionId,
+        '',
+        registered.scope,
+        data.items as WorkItemView[],
+        false,
       );
       return {
         items,
@@ -354,7 +401,7 @@ export class Work {
       const control_items = separate
         ? []
         : Array.isArray(data.control_items)
-          ? (data.control_items as WorkItemView[]).map(item => this.records.enrichNodeItem(root, sessionId, '', registered.scope, item, false))
+          ? this.records.enrichNodeItems(root, sessionId, '', registered.scope, data.control_items as WorkItemView[], false)
           : [];
       // If an online node does not carry an IM-historical session (e.g. uploaded historical journal or rebuilt disk), fall back to IM rows.
       if (!before && turns.length === 0 && control_items.length === 0) {
@@ -419,7 +466,7 @@ export class Work {
         const control_items = separate
           ? []
           : Array.isArray(data.control_items) && resolvedMainId
-            ? (data.control_items as WorkItemView[]).map(item => this.records.enrichNodeItem(root, resolvedMainId, '', 'global_main', item, false))
+            ? this.records.enrichNodeItems(root, resolvedMainId, '', 'global_main', data.control_items as WorkItemView[], false)
             : imBase.control_items;
         // Fall back to IM when the online node has no local turns for an IM-retained session.
         if (!before && combinedBefore === undefined && turns.length === 0 && control_items.length === 0 && imBase.turns.length > 0) {
@@ -456,15 +503,25 @@ export class Work {
     // registration can establish a lower bound for live observations.
     const liveSince = connection && this.ctx.gateway.nodes.get(node) === connection ? connection.connectedAt : undefined;
     const edgeRelay = connection?.workEdgeRelay === true;
-    const {ack, appliedRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical, liveSince, edgeRelay);
+    const {ack, appliedRoots, appliedCountsByRoot, terminalRoots, changedChats, appliedEvents} = this.records.append(node, batch, historical, liveSince, edgeRelay);
     for (const chat of changedChats) this.ctx.messaging.event(chat, null, 'message.receipts_changed', {});
     for (const event of appliedEvents) this.ctx.usageFacts?.work(node, batch.journal_id, event);
     const edgeRingBufferActive = edgeRelay || batch.events.some(event => event.skeleton === true);
+    const nowMs = Date.now();
     for (const root of appliedRoots) {
-      // Run IM ring-buffer pruning strictly AFTER usageFacts.work() for edge-relay/skeleton agents.
+      // Run IM ring-buffer pruning strictly AFTER usageFacts.work() for edge-relay/skeleton agents,
+      // coalesced per root so mid-turn delta batches do not trigger a full prune on every append().
       // Legacy non-work_edge_relay nodes keep full IM history until upgraded (handled by background slimming if opted in).
-      if (edgeRingBufferActive) {
-        this.records.pruneAgentRingBuffer(root, { pruneCompletedNonIndexEvents: true });
+      if (
+        this.shouldPruneRingBuffer(
+          root,
+          appliedCountsByRoot.get(root) ?? 0,
+          terminalRoots.has(root),
+          nowMs,
+          edgeRingBufferActive,
+        )
+      ) {
+        this.pruneAgentRingBuffer(root, { pruneCompletedNonIndexEvents: true, nowMs });
       }
       this.live.refresh(root);
       this.notifyUpdated(root, node);
@@ -920,9 +977,61 @@ export class Work {
     }
     const ids: string[] = snapshot?.ids ?? currentIds,
       available = new Set(currentIds);
-    const projectItem = (m: ReturnType<typeof agentMessageSources>, content: Row | undefined, partIndex: number, partCount: number, snippetTruncated = false) => {
-      const messageConversation = one(this.db,"SELECT * FROM conversations WHERE id=?",m.conversation_id)!;
-      const personalFacts=personal?this.ctx.personal!.sourceFacts(personal,m):undefined;
+    const conversationById = new Map<string, Row>();
+    const loadConversations = (cids: Iterable<string>) => {
+      const missing: string[] = [];
+      for (const cid of cids) {
+        if (!conversationById.has(cid)) missing.push(cid);
+      }
+      if (!missing.length) return;
+      for (const row of all(
+        this.db,
+        'SELECT * FROM conversations WHERE id IN (SELECT value FROM json_each(?))',
+        JSON.stringify([...new Set(missing)]),
+      )) {
+        conversationById.set(String(row.id), row);
+      }
+    };
+    let listedTitlesById: Map<string, string> | undefined;
+    const conversationTitleById = new Map<string, string>();
+    if (target) conversationTitleById.set(String(target.id), String(target.title));
+    const titleForConversation = (cid: string): string => {
+      if (target) return target.title;
+      const cached = conversationTitleById.get(cid);
+      if (cached !== undefined) return cached;
+      if (!listedTitlesById) {
+        listedTitlesById = new Map(conversations().map((chat: Row) => [String(chat.id), String(chat.title)]));
+      }
+      const listed = listedTitlesById.get(cid);
+      const resolved = listed ?? s.conversation(cid, viewerFor(cid), readerId).title;
+      conversationTitleById.set(cid, resolved);
+      return resolved;
+    };
+    const ownerCanReadByConv = new Map<string, boolean>();
+    const ownerCanRead = (cid: string): boolean => {
+      const cached = ownerCanReadByConv.get(cid);
+      if (cached !== undefined) return cached;
+      const allowed = !!conversationAccess(this.db, cid, personal!.owner_user_id);
+      ownerCanReadByConv.set(cid, allowed);
+      return allowed;
+    };
+    const resolvePersonalFacts = personal ? this.ctx.personal!.createQuerySourceFactsResolver(personal) : undefined;
+    const personalPolicyRevision = personal && !memory ? this.ctx.personal!.policy(personal.binding_id).revision : undefined;
+    const paSourceReads = personal && !memory ? new Map<string, string>() : undefined;
+    const projectItem = (
+      m: ReturnType<typeof agentMessageSources>,
+      content: Row | undefined,
+      partIndex: number,
+      partCount: number,
+      snippetTruncated = false,
+      precomputedPersonalFacts?: { is_owner: boolean; conversation_type: string; delivery: 'participant' | 'observer' },
+    ) => {
+      let messageConversation = conversationById.get(m.conversation_id);
+      if (!messageConversation) {
+        messageConversation = one(this.db, "SELECT * FROM conversations WHERE id=?", m.conversation_id)!;
+        conversationById.set(m.conversation_id, messageConversation);
+      }
+      const personalFacts = precomputedPersonalFacts ?? (resolvePersonalFacts ? resolvePersonalFacts(m, messageConversation) : undefined);
       const externalHuman = !!messageConversation.external_source && m.sender_type === 'user' && !!m.sender_source_id;
       const messageTarget = m.thread_root_message_id ? `${m.conversation_id}:${m.thread_root_message_id}` : m.conversation_id;
       const sourceUrlQuery = m.thread_root_message_id
@@ -953,9 +1062,9 @@ export class Work {
           channel: messageConversation.external_source ?? "web",
           conversation_id: m.conversation_id,
           target: messageTarget,
-          name: target?.title ?? conversations().find((chat: Row) => chat.id === m.conversation_id)?.title ?? s.conversation(m.conversation_id, viewerFor(m.conversation_id),readerId).title,
+          name: titleForConversation(m.conversation_id),
           ...(personalFacts?{conversation_type:personalFacts.conversation_type,delivery:personalFacts.delivery}:{}),
-          ...(personal ? {owner_can_read: !!conversationAccess(this.db, m.conversation_id, personal.owner_user_id)} : {}),
+          ...(personal ? {owner_can_read: ownerCanRead(m.conversation_id)} : {}),
           url: `${this.ctx.publicUrl.replace(/\/$/, '')}/chat/${encodeURIComponent(m.conversation_id)}?${sourceUrlQuery}`,
         },
         ...(m.interactive ? {interactive:Object.fromEntries(Object.entries(m.interactive).filter(([key])=>key!=='format'&&key!=='catalog_version'))} : {}),
@@ -975,6 +1084,20 @@ export class Work {
         ...(snippetTruncated ? { snippet_truncated: true } : {}),
       };
     };
+    const hydratedById = new Map<string, ReturnType<typeof agentMessageSources>>();
+    const ensureHydrated = (startOffset: number, count: number) => {
+      const batchIds: string[] = [];
+      for (let i = startOffset; i < ids.length && batchIds.length < count; i++) {
+        const candidateId = ids[i]!;
+        if (available.has(candidateId) && !hydratedById.has(candidateId)) {
+          batchIds.push(candidateId);
+        }
+      }
+      if (!batchIds.length) return;
+      const enriched = agentMessageSourcesBatch(this.db, s.records.messagesByIds(batchIds));
+      for (const msg of enriched) hydratedById.set(msg.id, msg);
+      loadConversations(enriched.map(msg => msg.conversation_id));
+    };
     let offset = cursor?.offset ?? 0,
       part = cursor?.part ?? 0,
       budget = 24000,
@@ -987,7 +1110,10 @@ export class Work {
         part = 0;
         continue;
       }
-      const m = agentMessageSources(this.db, s.message(id));
+      if (!hydratedById.has(id)) {
+        ensureHydrated(offset, limit - page.length);
+      }
+      const m = hydratedById.get(id)!;
       if (!m.content && !m.sticker && !m.attachments.length && !m.interactive && !m.task_cards?.length && !m.attachment_annotations?.length) {
         offset++;
         part = 0;
@@ -1014,6 +1140,12 @@ export class Work {
           ...a,
         })),
       );
+      let messageConversation = conversationById.get(m.conversation_id);
+      if (!messageConversation) {
+        messageConversation = one(this.db, "SELECT * FROM conversations WHERE id=?", m.conversation_id)!;
+        conversationById.set(m.conversation_id, messageConversation);
+      }
+      const personalFacts = resolvePersonalFacts ? resolvePersonalFacts(m, messageConversation) : undefined;
       // Structured-only messages still need a result row for their payload.
       const partCount = Math.max(1, parts.length);
       while (part < partCount && page.length < limit) {
@@ -1022,13 +1154,26 @@ export class Work {
         if (cost > budget || (content?.type === "image" && images >= 4)) break;
         budget -= cost;
         if (content?.type === "image") images++;
-        if(personal && !memory) this.db.prepare("INSERT OR REPLACE INTO pa_source_reads VALUES(?,?,?,?)").run(personal.binding_id,m.id,m.conversation_id,this.ctx.personal!.policy(personal.binding_id).revision);
-        page.push(projectItem(m, content, part, partCount, snippetTruncated));
+        if (paSourceReads) paSourceReads.set(m.id, m.conversation_id);
+        page.push(projectItem(m, content, part, partCount, snippetTruncated, personalFacts));
         part++;
       }
       if (part < partCount) break;
       offset++;
       part = 0;
+    }
+    if (paSourceReads && paSourceReads.size > 0) {
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO pa_source_reads(binding_id,message_id,conversation_id,policy_revision)
+           SELECT ?, json_extract(value,'$.message_id'), json_extract(value,'$.conversation_id'), ?
+           FROM json_each(?)`,
+        )
+        .run(
+          personal!.binding_id,
+          personalPolicyRevision!,
+          JSON.stringify([...paSourceReads.entries()].map(([message_id, conversation_id]) => ({ message_id, conversation_id }))),
+        );
     }
     let threadRootProjection: Row | undefined;
     if (p.action === "read" && effectiveThreadRoot && !p.cursor && !p.before_message_id && !p.around_message_id && !p.message_id) {
