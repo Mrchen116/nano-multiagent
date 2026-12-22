@@ -360,6 +360,8 @@ export class InboxStore {
       this.db.prepare(`UPDATE journal SET event=json_object('seq',seq,'event_id',event_id,'root_agent_id',?,
         'session_id','redacted','type',?,'payload',json('{}')) WHERE json_extract(event,'$.root_agent_id')=?
         AND json_extract(event,'$.type')!=?`).run(agentId, workRedactedType, agentId, workRedactedType);
+      this.db.prepare(`DELETE FROM work_journal_quarantine
+        WHERE json_valid(raw_event)=1 AND json_extract(raw_event,'$.root_agent_id')=?`).run(agentId);
       this.workStore.purgeAgent(agentId, sessionIds);
     });
   }
@@ -1892,7 +1894,6 @@ export class InboxStore {
     this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', '0');
     this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', '0');
     this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_floor', '0');
-    this.journalId = nextJournalId;
     // Re-seed durable session registrations so IM knows all active/retired sessions on the new journal.
     const sessions = this.workStore.allRegisteredSessions();
     let seq = 0;
@@ -1941,6 +1942,7 @@ export class InboxStore {
     }
     const projSeq = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('projection_seq') as { value: string } | undefined)?.value ?? 0);
     this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('projection_seq_base', String(Math.max(0, projSeq - seq)));
+    this.journalId = nextJournalId;
     return nextJournalId;
   }
   publication(id: string): { target: string; body: string; state: string; result: string | null; source: string | null } | undefined { return this.db.prepare('SELECT target,body,state,result,source FROM publications WHERE id=?').get(id) as { target: string; body: string; state: string; result: string | null; source: string | null } | undefined; }

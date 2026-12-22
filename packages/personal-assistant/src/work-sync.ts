@@ -206,7 +206,13 @@ export class WorkSync {
       const firstBody = JSON.stringify({ from_seq: from, events });
       const previous = cursor.through_seq;
       if (Buffer.byteLength(firstBody) > limits.batchTargetBytes || cursor.pending_event) {
-        cursor = await this.uploadEvent(first, cursor);
+        try {
+          cursor = await this.uploadEvent(first, cursor);
+        } catch (error) {
+          if (error instanceof SyncError && error.status === 400 && quarantinableServerCodes.has(error.code) &&
+            await recoverCorruptJournal(error, new Map([[from, error.code]]))) continue;
+          throw error;
+        }
       } else {
         while (events.length < limits.batchEvents) {
           let nextRaw: WorkJournalEvent | undefined;
