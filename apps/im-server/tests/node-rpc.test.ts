@@ -1,14 +1,21 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {inspectionTimeouts} from '@nano/product-contracts';
-import {NodeRpc} from '../src/node-rpc.js';
+import {MAX_TIMED_OUT_CONFIG_REPLIES, NodeRpc, TIMED_OUT_CONFIG_REPLY_TTL_MS, type LateReplyEvent} from '../src/node-rpc.js';
 
 afterEach(() => vi.useRealTimers());
 function fixture() {
   const connection = {};
   const sent: {type:string; payload:object}[] = [];
-  const transport = {windows: () => false, current: () => connection, updating: () => false, send: (_node:string, frame:{type:string;payload:object}) => {sent.push(frame); return true;}};
+  const lateReplies: LateReplyEvent[] = [];
+  const transport = {
+    windows: () => false,
+    current: () => connection,
+    updating: () => false,
+    send: (_node:string, frame:{type:string;payload:object}) => {sent.push(frame); return true;},
+    onLateReply: (event: LateReplyEvent) => { lateReplies.push(event); },
+  };
   const rpc = new NodeRpc(transport);
-  return {connection, sent, transport, rpc};
+  return {connection, sent, lateReplies, transport, rpc};
 }
 
 it('correlates by command and connection and preserves receipt metadata', async () => {
@@ -52,7 +59,7 @@ it('preserves offline, update, timeout and shutdown outcomes and ignores late re
   const timed = expect(rpc.request('node','agent.config.get',{request_id:'timed',agent_id:'agent'})).rejects.toMatchObject({statusCode:504});
   await vi.advanceTimersByTimeAsync(10000);
   await timed;
-  expect(rpc.accept(connection,'agent.config',{request_id:'timed',agent:{}})).toBe(false);
+  expect(rpc.accept(connection,'agent.config',{request_id:'timed',agent:{}})).toBe(true);
   const stopped = expect(rpc.request('node','agent.config.get',{agent_id:'agent'})).rejects.toThrow('server stopped');
   rpc.close();
   await stopped;
@@ -186,5 +193,95 @@ it('consumes late node.agent.role and other non-configuration replies without re
   expect(rpc.accept(connection, 'agent.created', {request_id: 'unmatched-create'})).toBe(false);
   expect(rpc.accept(connection, 'agent.config.apply.result', {request_id: 'unmatched-apply'})).toBe(false);
   expect(rpc.accept(connection, 'unknown.frame', {request_id: 'unmatched-unknown'})).toBe(false);
+  rpc.close();
+});
+
+it('gives Windows agent.config.get and node.agent.role.request 60s deadlines', async () => {
+  vi.useFakeTimers();
+  const {rpc, transport, connection, sent} = fixture();
+  transport.windows = () => true;
+  const configRead = rpc.request('node', 'agent.config.get', {request_id: 'win-cfg', agent_id: 'pa_1'});
+  const roleRead = rpc.request('node', 'node.agent.role.request', {request_id: 'win-role', agent_id: 'pa_1'});
+  expect(sent[0]).toMatchObject({type: 'agent.config.get', payload: {request_id: 'win-cfg', deadline_at: Date.now() + 60_000}});
+  expect(sent[1]).toMatchObject({type: 'node.agent.role.request', payload: {request_id: 'win-role', deadline_at: Date.now() + 60_000}});
+  await vi.advanceTimersByTimeAsync(45_000);
+  expect(rpc.accept(connection, 'agent.config', {request_id: 'win-cfg', agent_id: 'pa_1', agent: null})).toBe(true);
+  expect(rpc.accept(connection, 'node.agent.role', {request_id: 'win-role', role: {content: '# Role', version: 'v1'}})).toBe(true);
+  await expect(configRead).resolves.toMatchObject({agent_id: 'pa_1', agent: null});
+  await expect(roleRead).resolves.toMatchObject({role: {content: '# Role', version: 'v1'}});
+  rpc.close();
+});
+
+it('idempotently absorbs timed-out configuration replies with diagnostics without weakening matching rules', async () => {
+  vi.useFakeTimers();
+  const {rpc, transport, connection, lateReplies} = fixture();
+  transport.windows = () => true;
+  const createReq = expect(rpc.request('node', 'agent.create', {
+    request_id: 'late-create',
+    operation_id: 'op-late',
+    candidate_fingerprint: 'fp-late',
+    expected_previous_fingerprint: null,
+    agent: {agent_id: 'pa_late'},
+  })).rejects.toMatchObject({statusCode: 504});
+  const applyReq = expect(rpc.request('node', 'agent.config.apply', {
+    request_id: 'late-apply',
+    operation_id: 'op-apply',
+    candidate_fingerprint: 'fp-apply',
+    expected_previous_fingerprint: 'fp-prev',
+    agent: {agent_id: 'pa_late'},
+  })).rejects.toMatchObject({statusCode: 504});
+  const statusReq = expect(rpc.request('node', 'agent.config.operation.status', {
+    request_id: 'late-status',
+    operation_id: 'op-late',
+  })).rejects.toMatchObject({statusCode: 504});
+  const getReq = expect(rpc.request('node', 'agent.config.get', {
+    request_id: 'late-get',
+    agent_id: 'pa_late',
+  })).rejects.toMatchObject({statusCode: 504});
+  await vi.advanceTimersByTimeAsync(60_000);
+  await Promise.all([createReq, applyReq, statusReq, getReq]);
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  // Wrong connection or mismatched response type must still be rejected.
+  expect(rpc.accept({}, 'agent.created', {request_id: 'late-create', operation_id: 'op-late', status: 'applied'})).toBe(false);
+  expect(rpc.accept(connection, 'agent.config', {request_id: 'late-create', agent: null})).toBe(false);
+  expect(lateReplies).toHaveLength(0);
+
+  // Matching late configuration replies are absorbed idempotently and emit diagnostics.
+  expect(rpc.accept(connection, 'agent.created', {request_id: 'late-create', operation_id: 'op-late', status: 'applied'})).toBe(true);
+  expect(rpc.accept(connection, 'agent.created', {request_id: 'late-create', operation_id: 'op-late', status: 'applied'})).toBe(true);
+  expect(rpc.accept(connection, 'agent.config.apply.result', {request_id: 'late-apply', status: 'applied'})).toBe(true);
+  expect(rpc.accept(connection, 'agent.config.operation.status.result', {request_id: 'late-status', status: 'applied'})).toBe(true);
+  expect(rpc.accept(connection, 'agent.config', {request_id: 'late-get', agent_id: 'pa_late', agent: null})).toBe(true);
+  expect(lateReplies).toEqual([
+    expect.objectContaining({nodeId: 'node', command: 'agent.create', responseType: 'agent.created', requestId: 'late-create', reason: 'timeout', timeoutMs: 60_000, ageMs: 5_000}),
+    expect.objectContaining({nodeId: 'node', command: 'agent.create', responseType: 'agent.created', requestId: 'late-create', reason: 'timeout', timeoutMs: 60_000, ageMs: 5_000}),
+    expect.objectContaining({nodeId: 'node', command: 'agent.config.apply', responseType: 'agent.config.apply.result', requestId: 'late-apply', reason: 'timeout', timeoutMs: 60_000, ageMs: 5_000}),
+    expect.objectContaining({nodeId: 'node', command: 'agent.config.operation.status', responseType: 'agent.config.operation.status.result', requestId: 'late-status', reason: 'timeout', timeoutMs: 60_000, ageMs: 5_000}),
+    expect.objectContaining({nodeId: 'node', command: 'agent.config.get', responseType: 'agent.config', requestId: 'late-get', reason: 'timeout', timeoutMs: 60_000, ageMs: 5_000}),
+  ]);
+
+  // Entries expire after TTL and are cleared on disconnect.
+  await vi.advanceTimersByTimeAsync(TIMED_OUT_CONFIG_REPLY_TTL_MS);
+  expect(rpc.accept(connection, 'agent.created', {request_id: 'late-create', status: 'applied'})).toBe(false);
+
+  const disconnectedReq = expect(rpc.request('node', 'agent.config.get', {request_id: 'dc-get', agent_id: 'pa_late'})).rejects.toMatchObject({statusCode: 504});
+  await vi.advanceTimersByTimeAsync(60_000);
+  await disconnectedReq;
+  rpc.disconnect(connection);
+  expect(rpc.accept(connection, 'agent.config', {request_id: 'dc-get', agent_id: 'pa_late', agent: null})).toBe(false);
+  rpc.close();
+});
+
+it('caps tracked timed-out configuration replies in FIFO order', async () => {
+  vi.useFakeTimers();
+  const {rpc, connection} = fixture();
+  const pending = Array.from({length: MAX_TIMED_OUT_CONFIG_REPLIES + 1}, (_, i) =>
+    expect(rpc.request('node', 'agent.config.get', {request_id: `cap-${i}`, agent_id: 'pa'})).rejects.toMatchObject({statusCode: 504}),
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  await Promise.all(pending);
+  expect(rpc.accept(connection, 'agent.config', {request_id: 'cap-0', agent: null})).toBe(false);
+  expect(rpc.accept(connection, 'agent.config', {request_id: `cap-${MAX_TIMED_OUT_CONFIG_REPLIES}`, agent: null})).toBe(true);
   rpc.close();
 });
