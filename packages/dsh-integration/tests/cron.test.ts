@@ -130,7 +130,10 @@ it('recovers admitted schedule identity when the process dies before the timer r
         if (!session.snapshotEvents().some(event => event.type==='agent/inbox/spliced' && event.data.inserted.some(message => message.source?.kind==='schedule'))) return;
         const original=session.snapshotEvents().filter(event=>event.type==='agent/inbox/spliced').flatMap(event=>event.data.inserted).find(message=>message.source?.kind==='schedule');
         if(original)writeFileSync(process.env.DSH_HOME+'/original-admission',original.id);
-        return new Promise(() => setTimeout(() => process.kill(process.pid, 'SIGKILL'), 100));
+        return new Promise(() => setTimeout(() => {
+          writeFileSync(process.env.DSH_HOME+'/kill-pid', String(process.pid));
+          process.kill(process.pid, 'SIGKILL');
+        }, 100));
       });
     }`);
     await prepareProfile(home, [{ insert: [{ id: 'flush-fault', name: fault }] }]);
@@ -144,7 +147,11 @@ it('recovers admitted schedule identity when the process dies before the timer r
       action: 'create',
       args: { title: 'gap', prompt: 'gap', rrule: onceAfterRRule(1500) },
     }) as { id: string };
-    expect((await client.exited).signal).toBe('SIGKILL'); client = undefined;
+    const exit = await client.exited;
+    // A self-issued SIGKILL on Windows reports TerminateProcess's status, without a signal.
+    expect(await readFile(join(home, 'kill-pid'), 'utf8')).toBe(String(client.process.pid));
+    expect(exit).toEqual(process.platform === 'win32' ? { code: 1, signal: null } : { code: null, signal: 'SIGKILL' });
+    client = undefined;
     await prepareProfile(home); agent.features.cron_scheduling = false;
     client = startClient();
     registerNoopTaskHosts(client);

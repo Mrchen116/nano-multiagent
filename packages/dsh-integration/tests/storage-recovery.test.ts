@@ -16,11 +16,13 @@ function writeFault(directory: string, marker: string): string {
   return `
 import { existsSync, writeFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import { sep } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 const fault = ${JSON.stringify(marker)};
 const open = fs.open;
 fs.open = async (path, ...args) => {
-  if (String(path).includes(${JSON.stringify('/' + directory + '/.')}) && existsSync(fault)) {
+  if (String(path).split(sep).join('/').includes(${JSON.stringify('/' + directory + '/.')}) && existsSync(fault)) {
+    writeFileSync(fault + '.hit', String(path));
     throw Object.assign(new Error('ENOSPC: no space left on device, open ' + path), {code: 'ENOSPC'});
   }
   return open(path, ...args);
@@ -114,6 +116,7 @@ export function apply(ctx) {
     await expect(readFile(join(home, 'model-requests'), 'utf8')).rejects.toMatchObject({code: 'ENOENT'});
     expect(submissions).toEqual(['inbox-wake:a:1']);
 
+    expect(await readFile(fault + '.hit', 'utf8')).toContain(home);
     await rm(fault);
     await global.recover();
     expect(submissions).toEqual(['inbox-wake:a:1']);
@@ -203,6 +206,7 @@ export function apply(ctx) {
     const observe = () => runtime.rpc.request('session.observe', {sessionId: 's'});
     await expect(observe()).rejects.toThrow('ENOSPC');
 
+    expect(await readFile(fault + '.hit', 'utf8')).toContain(home);
     await rm(fault);
     await expect(observe()).rejects.toThrow('ENOSPC');
     await submitOwnerText(runtime, 's', 'next', 'New request');

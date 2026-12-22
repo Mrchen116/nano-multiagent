@@ -32,12 +32,14 @@ export function apply(ctx) {
         if (mode === 'cancelled') ctx.agents.get(request.sessionId).cancel({kind:'hook',reason:'Fixture cancellation'});
         throw new Error('Fixture model failure');
       }
+      // Dreaming's bash tool uses the platform executor. Use the same byte writer on both shells.
+      const writeBytes = (file, data) => \`node -e "require('node:fs').writeFileSync('\${file}',Buffer.from('\${Buffer.from(data).toString('base64')}','base64'))"\`;
       const calls = mode === 'missing-entry'
         ? [['bash', {description:'Commit deletion of the root entry',command:'git rm -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m "Remove entry" && git status --porcelain'}, 'commit-deletion']]
         : mode === 'git-conversion'
-        ? [['bash', {description:'Commit a normalized Markdown page',command:"git config core.autocrlf true && printf 'A line.\\r\\n' > converted.md && git add -- converted.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Normalize page'"}, 'normalized-page']]
+        ? [['bash', {description:'Commit a normalized Markdown page',command:"git config core.autocrlf true && " + writeBytes('converted.md','A line.\\r\\n') + " && git add -- converted.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Normalize page'"}, 'normalized-page']]
         : mode === 'rollback-after-three'
-        ? [['bash', {description:'Commit a change and leave new scratch files',command:"printf '%s' '# Batch edit' > MEMORY.md && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Batch edit' && mkdir -p scratch && touch scratch/new.txt untracked.md"}, 'invalid-batch']]
+        ? [['bash', {description:'Commit a change and leave new scratch files',command:writeBytes('MEMORY.md','# Batch edit') + " && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Batch edit' && mkdir scratch && " + writeBytes('scratch/new.txt','') + " && " + writeBytes('untracked.md','')}, 'invalid-batch']]
         : mode === 'unread-write' ? [write]
         : mode === 'failed-read-write' ? [['read', { file_path: stage + '/missing.md' }], write]
         : ['body-only', 'legacy-oversized-index', 'oversized-index'].includes(mode) ? [
@@ -60,12 +62,12 @@ export function apply(ctx) {
           call = undefined;
         } else if (mode === 'oversized-index' || mode === 'legacy-oversized-index') {
           if (mode === 'legacy-oversized-index' || feedbackCount === 3) {
-            call = ['bash', {description:'Shorten the entry and commit the repair',command:"printf '%s' '# Short entry' > MEMORY.md && git add -- . && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Shorten entry'"}, 'batch-commit'];
+            call = ['bash', {description:'Shorten the entry and commit the repair',command:writeBytes('MEMORY.md','# Short entry') + " && git add -- . && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Shorten entry'"}, 'batch-commit'];
           }
         } else if (mode === 'missing-entry') {
-          call = ['bash', {description:'Restore and commit the root entry',command:"printf '%s' '# Restored entry' > MEMORY.md && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Restore entry'"}, 'batch-commit'];
+          call = ['bash', {description:'Restore and commit the root entry',command:writeBytes('MEMORY.md','# Restored entry') + " && git add -- MEMORY.md && git -c user.name=Nano -c user.email=memory@localhost commit -m 'Restore entry'"}, 'batch-commit'];
         } else if (mode === 'git-conversion') {
-          call = ['bash', {description:'Make working-tree bytes match Git',command:'git config core.autocrlf false && git show HEAD:converted.md > converted.md && git add -- converted.md'}, 'batch-commit'];
+          call = ['bash', {description:'Make working-tree bytes match Git',command:'git config core.autocrlf false && ' + writeBytes('converted.md','A line.\\n') + ' && git add -- converted.md'}, 'batch-commit'];
         } else if (mode === 'committed-non-markdown') {
           call = ['bash', {description:'Remove the unsupported committed file',command:'git rm -- .gitignore && git -c user.name=Nano -c user.email=memory@localhost commit -m "Remove unsupported file"'}, 'batch-commit'];
         } else {
@@ -117,6 +119,8 @@ export function apply(ctx) {
       const memoryRoot = join(home, '.nanoassistant/memory');
       const git = (...args: string[]) => execFileSync('git', args, {cwd:memoryRoot,encoding:'utf8'}).trim();
       if (mode === 'rollback-after-three') {
+        // Keep rollback byte-exact. The git-conversion case separately requires CRLF conversion.
+        git('config','core.autocrlf','false');
         await writeFile(join(memoryRoot, 'previous.md'), 'Earlier successful batch.');
         git('add','--','previous.md');
         git('-c','user.name=Nano','-c','user.email=memory@localhost','commit','-m','Earlier successful batch');

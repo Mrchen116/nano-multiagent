@@ -7,6 +7,7 @@ import { expect, it } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
+// Windows cold starts dominate this multi-boot case. Keep each wire and receipt deadline unchanged.
 it.each(['http-error','empty-block','partial-content'])('confirms actual model content across %s, queueing, cancellation and restart', async failure => {
   const home = await mkdtemp(join(tmpdir(), 'nano-inbox-wire-'));
   const requests: {body: any; response: ServerResponse}[] = [];
@@ -126,4 +127,4 @@ it.each(['http-error','empty-block','partial-content'])('confirms actual model c
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(home,{recursive:true,force:true});
   }
-},30000);
+}, process.platform === 'win32' ? 45_000 : 30_000);

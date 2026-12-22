@@ -1,14 +1,22 @@
+import { channel } from 'node:diagnostics_channel';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { setTimeout as wait } from 'node:timers/promises';
+import { expect, it, vi } from 'vitest';
+import { RpcPeer } from '../lib/rpc.js';
 import { Session } from '@deepseek-ai/dsh-session';
 import { createHistoryView } from 'dsh-agent-context';
 import { NanoMemoryCandidate } from '../lib/evaluation.js';
 import { fixtureOptions, history, limits } from './fixtures/evaluation.js';
 
+// Keep real SQLite writes and checkpoints on the job's scratch volume in CI.
+const caseRoot = process.env.RUNNER_TEMP || tmpdir();
+
 it('freezes initial memory without forcing maintenance when no automatic cycle has arrived', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-not-due-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-not-due-'));
   const candidate = new NanoMemoryCandidate(await fixtureOptions(root));
   const recent = { ...history, sessions: [{ ...history.sessions[0]!, turns: [{ role: 'user' as const, content: 'I live in Berlin.' }] }] };
   try {
@@ -24,7 +32,7 @@ it('freezes initial memory without forcing maintenance when no automatic cycle h
 }, 60000);
 
 it('imports dialogue segments as restorable windows of one persistent Global session', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-windows-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-windows-'));
   const candidate = new NanoMemoryCandidate(await fixtureOptions(root));
   const recent = { ...history, sessions: history.sessions.map((session, index) => ({ ...session,
     timestamp: history.sessions[0]!.timestamp + index * 60000 })) };
@@ -55,7 +63,7 @@ it('imports dialogue segments as restorable windows of one persistent Global ses
     const { identity } = JSON.parse(await readFile(result.preparedRef, 'utf8'));
     expect(saved.header.id).toBe(identity.rootSessionId);
     expect(new Set(calls.map((event: {data:{arguments:string}}) => JSON.parse(event.data.arguments).target))).toEqual(new Set([identity.conversationId]));
-    const firstRead = saved.events.find((event: {type:string}) => event.type === 'tool/result' && typeof event.surfaceOp !== 'object');
+    const firstRead = saved.events.find((event: {type:string; surfaceOp?:unknown}) => event.type === 'tool/result' && typeof event.surfaceOp !== 'object');
     expect(JSON.parse(firstRead.data.message.content[0].text)).toMatchObject({ conversation_type: 'direct', delivery: 'participant', channel: 'web',
       messages: [expect.objectContaining({ sender: { id: identity.ownerId, type: 'user', name: 'Owner', is_owner: true } }), expect.anything()] });
     for (const row of map) {
@@ -66,7 +74,7 @@ it('imports dialogue segments as restorable windows of one persistent Global ses
 }, 60000);
 
 it('replays only arrived history and freezes naturally formed memory for isolated answers', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-'));
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate(options);
   try {
@@ -190,7 +198,7 @@ it('replays only arrived history and freezes naturally formed memory for isolate
 }, 60000);
 
 it('returns incomplete at a model-call limit and closes the runtime before accepting another case', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-budget-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-budget-'));
   const candidate = new NanoMemoryCandidate(await fixtureOptions(root));
   try {
     const result = await candidate.prepare(history, { ...limits, maxModelCalls: 1 });
@@ -202,33 +210,110 @@ it('returns incomplete at a model-call limit and closes the runtime before accep
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }, 60000);
 
-it('terminates a stalled provider at the preparation deadline and retains its usage evidence', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-timeout-'));
+it('does not publish a ready case when sealing the real chat crosses the deadline', async () => {
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-snapshot-'));
+  const options = await fixtureOptions(root);
+  const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
+  let snapshotAt = -1;
+  const candidate = new NanoMemoryCandidate({ ...options, createProduct(input) {
+    const product = options.createProduct(input);
+    return { ...product, async snapshot(path) {
+      await product.snapshot(path);
+      snapshotAt = performance.now() - started;
+      await wait(timeoutMs + 200 - snapshotAt);
+    } };
+  } });
+  const started = performance.now();
+  try {
+    const result = await candidate.prepare({ ...history, sessions: [history.sessions[0]!] }, { ...limits, timeoutMs });
+    const elapsedMs = performance.now() - started;
+    console.info('Delayed snapshot (ms)', { snapshotAt, elapsedMs, timeoutMs, status: result.status });
+    expect(snapshotAt).toBeGreaterThan(0);
+    expect(snapshotAt).toBeLessThan(timeoutMs);
+    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs);
+    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
+    expect(result.status).toBe('incomplete');
+    expect(result.preparedRef).toBeUndefined();
+    expect(result.receipt).toMatchObject({ importedSessions: 1, importedMessages: 2, usage: { modelCalls: 0 } });
+    const evidence = result.receipt!.evidenceRef;
+    expect(evidence).toBe(join(dirname(evidence), 'receipt.json'));
+    const audit = JSON.parse(await readFile(evidence, 'utf8'));
+    expect(audit.result.status).toBe('incomplete');
+    await expect(stat(join(dirname(evidence), 'prepared.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(audit.processId).toBeGreaterThan(0);
+    expect(() => process.kill(audit.processId, 0)).toThrow();
+  } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
+}, 25000);
+
+it('terminates a stalled provider at the preparation deadline and retains its usage evidence', () =>
+  verifyStalledPreparation(), 25000);
+
+it('settles cancelled preparation even when the evaluation pipe reports EOF late', async () => {
+  // Relay all real frames, but withhold the control pipe's EOF after the child exits.
+  const incoming = new PassThrough(), outgoing = new PassThrough();
+  const open = RpcPeer.open;
+  let release: ReturnType<typeof setTimeout> | undefined;
+  const wire = vi.spyOn(RpcPeer, 'open').mockImplementation((carrier, input, output, onFailure) => {
+    if (carrier !== 'evaluation') return open(carrier, input, output, onFailure);
+    input.pipe(incoming, { end: false });
+    outgoing.pipe(output);
+    input.once('close', () => {
+      if (!incoming.destroyed) release = setTimeout(() => incoming.end(), 3600);
+    });
+    return open(carrier, incoming, outgoing, onFailure);
+  });
+  try {
+    await verifyStalledPreparation();
+    expect(wire.mock.calls.some(([carrier]) => carrier === 'evaluation')).toBe(true);
+    expect(incoming.readableEnded).toBe(false);
+  } finally {
+    wire.mockRestore();
+    clearTimeout(release);
+    incoming.destroy();
+    outgoing.destroy();
+  }
+}, 25000);
+
+async function verifyStalledPreparation() {
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-timeout-'));
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate({ ...options, environment: { ...options.environment, EVALUATION_HANG: '1' } });
   try {
     // This deadline includes the cold DSH launch. Exercise cancellation *inside*
     // the stalled provider, and bound termination against the actual deadline.
     const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
-    const started = Date.now();
-    const result = await candidate.prepare(history, { ...limits, timeoutMs });
-    const elapsedMs = Date.now() - started;
-    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs - 50);
-    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
+    const teardown = channel('nano.memory-evaluation.teardown');
+    const phases: Record<string, number> = {};
+    const mark = (key: unknown) => { phases[String(key)] = Math.round(performance.now() - started); };
+    teardown.subscribe(mark);
+    const wallStart = Date.now();
+    const started = performance.now();
+    const result = await candidate.prepare(history, { ...limits, timeoutMs }).finally(() => teardown.unsubscribe(mark));
+    const elapsedMs = performance.now() - started;
+    console.info('Preparation timing (ms)', { elapsedMs, wallMs: Date.now() - wallStart, timeoutMs, status: result.status, phases });
+    const pid = Number(readFileSync(join(root, 'provider-entered'), 'utf8'));
+    expect(pid).toBeGreaterThan(0);
+    expect(() => process.kill(pid, 0)).toThrow();
     expect(result.status, JSON.stringify(result)).toBe('incomplete');
     if (result.status === 'ready' || !result.receipt) throw new Error('Missing interrupted preparation evidence');
     expect(result.receipt.usage.modelCalls).toBe(1);
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
     expect(audit.processId).toBeGreaterThan(0);
+    expect(pid).toBe(audit.processId);
     const usage = await stat(audit.requests.replace('requests.jsonl', 'usage.json'));
-    console.info('Preparation timing (ms)', { firstCall: Math.round(usage.mtimeMs - started), elapsedMs, timeoutMs });
+    console.info('First call (wall ms)', Math.round(usage.mtimeMs - wallStart));
+    expect(JSON.parse(await readFile(audit.requests.replace('requests.jsonl', 'usage.json'), 'utf8')))
+      .toMatchObject({ processId: audit.processId, usage: { modelCalls: 1 } });
     expect(() => process.kill(audit.processId, 0)).toThrow();
+    expect(Object.keys(phases)).toEqual(['cancel', 'signalled', 'peerClosed', 'exited', 'usageRead', 'auditWritten', 'productClosed', 'removed']);
+    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs - 50);
+    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
-}, 25000);
+}
 
 
 it('isolates parallel case runtimes and keeps a sealed chat reusable after another case is cancelled', async () => {
-  const roots = await Promise.all(['a', 'b'].map(label => mkdtemp(join(tmpdir(), `nano-eval-parallel-${label}-`))));
+  const roots = await Promise.all(['a', 'b'].map(label => mkdtemp(join(caseRoot, `nano-eval-parallel-${label}-`))));
   const options = await Promise.all(roots.map(fixtureOptions));
   for (const option of options) option.environment!.EVALUATION_CHAT_ONLY = '1';
   const candidates = options.map(option => new NanoMemoryCandidate(option));
