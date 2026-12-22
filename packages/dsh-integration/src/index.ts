@@ -52,7 +52,7 @@ import { TaskExecutionDriver } from './task-execution.js';
 import { TaskContextDriver } from './task-context.js';
 import { ProductBridge } from './product-bridge.js';
 import { discoverSkillCatalog, skillCatalog } from './capabilities.js';
-import { assessResidentCatalogEligibility, buildResidentTools, ResidentToolTemplates } from './resident-catalog.js';
+import { assessResidentCatalogEligibility, buildResidentTools, inspectAgentPluginsDirectory, ResidentToolTemplates } from './resident-catalog.js';
 import * as SelectedSkills from './capabilities.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
 import { KnowledgeRuntime } from './knowledge/runtime.js';
@@ -177,6 +177,7 @@ export default class NanoRuntime {
     }});
     const liveAgents = new WeakSet<Agent>();
     const previewRoleHomes = new Map<string, string>();
+    const previewDirectContext = new Map<string, { contextBundleEnabled: boolean }>();
     let workers!: LocalWorkers;
     ctx.on('agent/inbox/inserted', ({agent, message}) => {
       if (!liveAgents.has(agent)) return;
@@ -331,7 +332,8 @@ export default class NanoRuntime {
     const beforeOwnerPlugin = inspection && process.env.NANO_INSPECTION_STARTUP_PROGRESS === '1'
       ? () => ownerPluginLimit ??= this.peer.request('configuration.inspection.owner_plugin', {}).then(()=>{}) : undefined;
     ctx.plugin(ConfigurationScopes, {configurations:this.configurations, beforeOwnerPlugin,
-      changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId})});
+      changed:agentId => this.peer.notify('configuration.catalog.changed', {agentId}),
+      directContextOverride: agentId => previewDirectContext.get(agentId)});
     const descendantReader = new DescendantReader(ctx);
     const boundRoot = (id: string): string | undefined => {
       let current: string | undefined = id;
@@ -849,6 +851,19 @@ export default class NanoRuntime {
       if (!isolatedAgentHome && !catalogOnly && requested.agentHome) {
         previewRoleHomes.set(previewId, requested.agentHome);
       }
+      if (!catalogOnly) {
+        if (isolatedAgentHome) {
+          previewDirectContext.set(previewId, { contextBundleEnabled: true });
+        } else {
+          const previewAgentHome = resolveAgentHome(requested, cwd);
+          if (previewAgentHome) {
+            const pluginsCheck = await inspectAgentPluginsDirectory(join(previewAgentHome, 'plugins'));
+            if (pluginsCheck.kind === 'standard') {
+              previewDirectContext.set(previewId, { contextBundleEnabled: pluginsCheck.contextBundleEnabled });
+            }
+          }
+        }
+      }
       observe('preview.start');
       try {
         inspectionAbort.signal.throwIfAborted();
@@ -893,11 +908,15 @@ export default class NanoRuntime {
           () => unregister?.(),
           () => this.cron.disposeAgent(previewId,true),
           ...(isolatedAgentHome ? [() => rm(isolatedAgentHome, { recursive: true, force: true })] : []),
+          ...(inspection && process.env.DSH_HOME
+            ? [() => rm(join(process.env.DSH_HOME!, 'sessions', previewId), { recursive: true, force: true })]
+            : []),
         ]) {
           try {await dispose();} catch (error) {errors.push(error);}
         }
         this.configurations.delete(preset);
         previewRoleHomes.delete(previewId);
+        previewDirectContext.delete(previewId);
         observe(errors.length ? 'cleanup.error' : 'cleanup.done');
         if (errors.length) throw new AggregateError(errors,'Temporary preview cleanup failed');
       }

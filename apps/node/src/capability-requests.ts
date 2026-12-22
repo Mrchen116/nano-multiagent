@@ -130,6 +130,14 @@ export class CapabilityRequests {
           const freshWorkspace = nodeDefaults && allocated ? { freshDefaultWorkspace: true as const } : {};
           let resolved: CatalogPayload | undefined;
           if (this.options.residentCatalog) {
+            const residentBudgetMs = inspectionTimeouts(process.platform === 'win32', nodeCatalog).residentMs;
+            const residentController = new AbortController();
+            const forwardAbort = () => residentController.abort(signal.reason);
+            signal.addEventListener('abort', forwardAbort, { once: true });
+            const residentTimer = setTimeout(
+              () => residentController.abort(new InspectionError('catalog_timeout', 'Resident capability inspection deadline exceeded')),
+              Math.max(0, Math.min(residentBudgetMs, deadlineAt - Date.now())),
+            );
             try {
               resolved = await raceWithSignal(
                 this.options.residentCatalog({
@@ -139,16 +147,20 @@ export class CapabilityRequests {
                   ...freshWorkspace,
                   residentOnly: true,
                 }),
-                signal,
+                residentController.signal,
               );
             } catch (error) {
               if (signal.aborted) throw signal.reason;
+              if (residentController.signal.aborted) throw residentController.signal.reason;
               const code = diagnosticCode(error);
               if (code && ['catalog_cancelled', 'catalog_timeout', 'catalog_busy', 'catalog_cleanup_failed'].includes(code)) {
                 throw error instanceof InspectionError ? error : new InspectionError(code as 'catalog_timeout' | 'catalog_busy' | 'catalog_cancelled' | 'catalog_cleanup_failed', error instanceof Error ? error.message : String(error));
               }
               // Fall back to on-demand isolated inspection on resident_catalog_ineligible or partition disconnect.
               resolved = undefined;
+            } finally {
+              clearTimeout(residentTimer);
+              signal.removeEventListener('abort', forwardAbort);
             }
           }
           if (resolved) {

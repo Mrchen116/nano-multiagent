@@ -43,6 +43,57 @@ impl SoloStartupState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoloStartupPhase {
+    PreparingRuntime,
+    LaunchingIm,
+    WaitingImReady,
+    ConnectingNode,
+}
+
+impl SoloStartupPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PreparingRuntime => "preparing_runtime",
+            Self::LaunchingIm => "launching_im",
+            Self::WaitingImReady => "waiting_im_ready",
+            Self::ConnectingNode => "connecting_node",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SoloStartupProgress {
+    pub phase: Option<SoloStartupPhase>,
+    pub started_at: Option<Instant>,
+}
+
+impl SoloStartupProgress {
+    pub fn start(phase: SoloStartupPhase) -> Self {
+        Self {
+            phase: Some(phase),
+            started_at: Some(Instant::now()),
+        }
+    }
+
+    pub fn set_phase(&mut self, phase: SoloStartupPhase) {
+        self.phase = Some(phase);
+        if self.started_at.is_none() {
+            self.started_at = Some(Instant::now());
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.phase = None;
+        self.started_at = None;
+    }
+
+    pub fn elapsed_ms(&self) -> Option<u64> {
+        self.started_at
+            .map(|started| started.elapsed().as_millis().min(u64::MAX as u128) as u64)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedSoloImPid {
     pub pid: u32,
@@ -1723,7 +1774,7 @@ pub async fn rebootstrap_active_solo_session(
     Ok((view, refresh_token))
 }
 
-const DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS: u64 = 90;
+const DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS: u64 = 180;
 const DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS: u64 = 60;
 const MIN_SOLO_STARTUP_TIMEOUT_SECS: u64 = 1;
 const MAX_SOLO_STARTUP_TIMEOUT_SECS: u64 = 600;
@@ -1736,7 +1787,8 @@ fn parse_solo_startup_timeout(raw: Option<&str>, default_secs: u64) -> Duration 
     Duration::from_secs(secs)
 }
 
-fn solo_im_health_timeout() -> Duration {
+/// Resolve the Solo IM startup readiness hard cap (default 180s, overridable via `CREWDEN_SOLO_IM_HEALTH_TIMEOUT_SECS`).
+pub fn solo_im_health_timeout() -> Duration {
     let raw = std::env::var("CREWDEN_SOLO_IM_HEALTH_TIMEOUT_SECS").ok();
     parse_solo_startup_timeout(raw.as_deref(), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS)
 }
@@ -1802,6 +1854,9 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
     }
 
     // Ensure Solo IM data directories and log file are writable before spawning child process.
+    if !is_cancelled(cancel_rx.as_ref()) {
+        state.set_solo_startup_phase(SoloStartupPhase::PreparingRuntime);
+    }
     let solo_dir = state.paths.solo_im_data_dir();
     let uploads_dir = state.paths.solo_im_uploads_dir();
     fs::create_dir_all(&solo_dir)
@@ -1837,6 +1892,9 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
     for attempt in 0..3 {
         if is_cancelled(cancel_rx.as_ref()) {
             return Err(SoloStartFailure::Cancelled);
+        }
+        if !is_cancelled(cancel_rx.as_ref()) {
+            state.set_solo_startup_phase(SoloStartupPhase::LaunchingIm);
         }
         let port = pick_solo_im_port(
             if attempt == 0 { preferred_port } else { 0 },
@@ -1941,11 +1999,27 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
             job_handle,
         };
 
-        // Poll GET /health up to `health_timeout` (default 90s), racing against cancellation and early child exit.
+        // Poll GET /health up to `health_timeout` (default 180s), racing against cancellation and early child exit.
+        if !is_cancelled(cancel_rx.as_ref()) {
+            state.set_solo_startup_phase(SoloStartupPhase::WaitingImReady);
+        }
         let health_started = Instant::now();
         let health_deadline = health_started + health_timeout;
         let mut healthy = false;
         let mut addr_in_use = false;
+        let check_early_exit = |child: &mut Child, log_path: &Path| -> Option<(bool, String)> {
+            let exit_status = child.try_wait().ok().flatten()?;
+            let tail = read_log_tail(log_path, 24);
+            let in_use = tail.contains("EADDRINUSE")
+                || tail.contains("address already in use")
+                || (tail.contains("syscall: 'listen'") && tail.contains("errno:"));
+            let err = if tail.is_empty() {
+                format!("本机工作区服务进程提前退出（状态码 {}）。", exit_status)
+            } else {
+                format!("本机工作区服务启动失败：{}", tail)
+            };
+            Some((in_use, err))
+        };
         while let Some(remaining) = health_deadline.checked_duration_since(Instant::now()) {
             if remaining.is_zero() {
                 break;
@@ -1955,19 +2029,9 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
                 let _ = tokio::task::spawn_blocking(move || stop_managed_solo_im_blocking(proc, &paths)).await;
                 return Err(SoloStartFailure::Cancelled);
             }
-            if let Ok(Some(exit_status)) = proc.child.try_wait() {
-                let tail = read_log_tail(&log_path, 24);
-                if tail.contains("EADDRINUSE")
-                    || tail.contains("address already in use")
-                    || (tail.contains("syscall: 'listen'") && tail.contains("errno:"))
-                {
-                    addr_in_use = true;
-                }
-                last_err = if tail.is_empty() {
-                    format!("本机工作区服务进程提前退出（状态码 {}）。", exit_status)
-                } else {
-                    format!("本机工作区服务启动失败：{}", tail)
-                };
+            if let Some((in_use, err)) = check_early_exit(&mut proc.child, &log_path) {
+                addr_in_use = in_use;
+                last_err = err;
                 let _ = fs::remove_file(state.paths.solo_im_pid_path());
                 break;
             }
@@ -1996,6 +2060,12 @@ async fn start_and_rebootstrap_solo_im_process_with_timeout(
                     healthy = true;
                     break;
                 }
+            }
+            if let Some((in_use, err)) = check_early_exit(&mut proc.child, &log_path) {
+                addr_in_use = in_use;
+                last_err = err;
+                let _ = fs::remove_file(state.paths.solo_im_pid_path());
+                break;
             }
             let Some(sleep_remaining) = health_deadline.checked_duration_since(Instant::now()) else {
                 break;
@@ -2137,6 +2207,9 @@ pub async fn start_and_bootstrap_solo_for_bundle(
         .unwrap_or(false);
 
     if !user_stopped {
+        if !is_cancelled(cancel_rx.as_ref()) {
+            state.set_solo_startup_phase(SoloStartupPhase::ConnectingNode);
+        }
         let state_for_node = state.clone();
         let bundle_clone = bundle.clone();
         let origin_for_node = runtime_origin.clone();
@@ -2344,9 +2417,13 @@ pub fn ensure_solo_node_connected_background(state: Arc<HostSharedState>) {
 
 /// Asynchronously supervise Solo IM + Solo Node startup under `solo_transition_lock` (foreground or background keep-alive).
 pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
+    let had_returning_solo_session = state.has_returning_solo_session();
     let (cancel_tx, cancel_rx) = watch::channel(false);
-    *state.solo_start_cancel.lock().unwrap() = Some(cancel_tx);
+    if let Some(prev_cancel) = state.solo_start_cancel.lock().unwrap().replace(cancel_tx) {
+        let _ = prev_cancel.send(true);
+    }
     *state.solo_status.write().unwrap() = SoloStartupState::Starting;
+    state.begin_solo_startup_progress(SoloStartupPhase::PreparingRuntime);
     let _ = crate::host_server::write_host_state_snapshot(&state);
 
     tokio::spawn(async move {
@@ -2361,6 +2438,9 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
         {
             return;
         }
+        *state.solo_status.write().unwrap() = SoloStartupState::Starting;
+        state.begin_solo_startup_progress(SoloStartupPhase::PreparingRuntime);
+        let _ = crate::host_server::write_host_state_snapshot(&state);
         let bundle = match resolve_active_bundle(
             &state.paths,
             SOLO_STORAGE_KEY,
@@ -2368,12 +2448,16 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
         ) {
             Ok(b) => b,
             Err(err) => {
+                if *cancel_rx.borrow() {
+                    return;
+                }
                 append_host_log(
                     Some(&state.paths),
                     "ERROR",
                     &format!("Resolve active bundle for Solo failed: {}", err),
                 );
                 *state.solo_status.write().unwrap() = SoloStartupState::Failed(err);
+                state.clear_solo_startup_progress();
                 let _ = crate::host_server::write_host_state_snapshot(&state);
                 state.ui_bridge.notify_host_context_updated();
                 return;
@@ -2382,7 +2466,8 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
 
         let mut outcome =
             start_and_bootstrap_solo_for_bundle(&state, &bundle, Some(cancel_rx.clone())).await;
-        if matches!(outcome, Err(SoloStartFailure::Error(_)))
+        if !*cancel_rx.borrow()
+            && matches!(outcome, Err(SoloStartFailure::Error(_)))
             && crate::updater::rollback_startup_promotion_if_needed(&state, SOLO_STORAGE_KEY)
         {
             if let Ok(restored_bundle) = resolve_active_bundle(
@@ -2399,10 +2484,15 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
             }
         }
 
+        if *cancel_rx.borrow() {
+            return;
+        }
+
         match outcome {
             Ok(()) => {
                 crate::updater::clear_startup_promotion_backup(&state, SOLO_STORAGE_KEY);
                 *state.solo_status.write().unwrap() = SoloStartupState::Ready;
+                state.clear_solo_startup_progress();
                 let _ = crate::host_server::write_host_state_snapshot(&state);
                 let foreground_is_solo = state.host_config.read().unwrap().is_solo();
                 if foreground_is_solo {
@@ -2421,7 +2511,11 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
                         });
                     state.set_notification_session(daemon_session);
                     state.ui_bridge.notify_host_context_updated();
-                    state.ui_bridge.reload_webview(None);
+                    // Returning Solo users are already browsing the live React SPA in `offline_cached`
+                    // mode; skip hard webview reload so the SPA upgrades in-place without losing drafts.
+                    if !had_returning_solo_session {
+                        state.ui_bridge.reload_webview(None);
+                    }
                 } else {
                     state.ui_bridge.notify_host_context_updated();
                 }
@@ -2434,6 +2528,7 @@ pub fn spawn_solo_workspace_startup(state: Arc<HostSharedState>) {
                     &format!("Solo workspace startup failed: {}", msg),
                 );
                 *state.solo_status.write().unwrap() = SoloStartupState::Failed(msg);
+                state.clear_solo_startup_progress();
                 let _ = crate::host_server::write_host_state_snapshot(&state);
                 state.ui_bridge.notify_host_context_updated();
             }
@@ -2819,15 +2914,15 @@ gateway:
     fn solo_startup_timeout_defaults_clamping_and_poll_backoff() {
         assert_eq!(
             parse_solo_startup_timeout(None, DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
-            Duration::from_secs(90)
+            Duration::from_secs(180)
         );
         assert_eq!(
             parse_solo_startup_timeout(None, DEFAULT_SOLO_NODE_READY_TIMEOUT_SECS),
             Duration::from_secs(60)
         );
         assert_eq!(
-            parse_solo_startup_timeout(Some(" 180 "), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
-            Duration::from_secs(180)
+            parse_solo_startup_timeout(Some(" 90 "), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
+            Duration::from_secs(90)
         );
         assert_eq!(
             parse_solo_startup_timeout(Some("0"), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
@@ -2839,7 +2934,7 @@ gateway:
         );
         assert_eq!(
             parse_solo_startup_timeout(Some("not-a-number"), DEFAULT_SOLO_IM_HEALTH_TIMEOUT_SECS),
-            Duration::from_secs(90)
+            Duration::from_secs(180)
         );
         assert_eq!(
             solo_health_poll_interval(Duration::from_millis(0)),
@@ -2861,6 +2956,22 @@ gateway:
             solo_node_ready_poll_interval(Duration::from_secs(3)),
             Duration::from_millis(300)
         );
+
+        let mut progress = SoloStartupProgress::default();
+        assert_eq!(progress.phase, None);
+        assert_eq!(progress.elapsed_ms(), None);
+        progress.set_phase(SoloStartupPhase::PreparingRuntime);
+        assert_eq!(progress.phase.map(SoloStartupPhase::as_str), Some("preparing_runtime"));
+        assert!(progress.elapsed_ms().is_some());
+        progress.set_phase(SoloStartupPhase::LaunchingIm);
+        assert_eq!(progress.phase.map(SoloStartupPhase::as_str), Some("launching_im"));
+        progress.set_phase(SoloStartupPhase::WaitingImReady);
+        assert_eq!(progress.phase.map(SoloStartupPhase::as_str), Some("waiting_im_ready"));
+        progress.set_phase(SoloStartupPhase::ConnectingNode);
+        assert_eq!(progress.phase.map(SoloStartupPhase::as_str), Some("connecting_node"));
+        progress.clear();
+        assert_eq!(progress.phase, None);
+        assert_eq!(progress.elapsed_ms(), None);
     }
 
     #[tokio::test]

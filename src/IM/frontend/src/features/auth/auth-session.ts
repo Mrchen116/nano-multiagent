@@ -22,6 +22,7 @@ interface OfflineRecoveryController {
   revision: number;
   attemptIndex: number;
   inFlight: boolean;
+  pendingRetry: boolean;
   retryTimer: ReturnType<typeof setTimeout> | null;
   initialGraceTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeStore: () => void;
@@ -235,6 +236,7 @@ async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
     controller.retryTimer = null;
   }
   controller.inFlight = true;
+  controller.pendingRetry = false;
   let result: SessionReadiness;
   try {
     result = await startRefresh(revision);
@@ -251,6 +253,12 @@ async function runOfflineRecoveryAttempt(revision: number): Promise<void> {
   }
   if (result.status === "ready" || result.status === "signed_out") {
     stopOfflineRecovery();
+    return;
+  }
+  if (controller.pendingRetry) {
+    controller.pendingRetry = false;
+    controller.attemptIndex = 0;
+    void runOfflineRecoveryAttempt(revision);
     return;
   }
   if (controller.initialGraceTimer !== null) {
@@ -302,6 +310,7 @@ function startOfflineRecovery(revision: number): void {
     revision,
     attemptIndex: 0,
     inFlight: false,
+    pendingRetry: false,
     retryTimer: null,
     initialGraceTimer: setTimeout(() => {
       if (offlineRecovery !== controller) return;
@@ -326,10 +335,18 @@ function startOfflineRecovery(revision: number): void {
 }
 
 /** Immediately trigger an offline-cached session refresh attempt (e.g., from a Retry button). */
-export function retryOfflineSessionNow(): void {
+export function retryOfflineSessionNow(options?: { queueIfInFlight?: boolean }): void {
   const current = useAuthStore.getState();
   if (current.sessionMode !== "offline_cached") return;
   if (offlineRecovery && offlineRecovery.revision === current.revision) {
+    if (offlineRecovery.inFlight) {
+      if (options?.queueIfInFlight) {
+        offlineRecovery.attemptIndex = 0;
+        offlineRecovery.pendingRetry = true;
+        useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+      }
+      return;
+    }
     if (offlineRecovery.retryTimer !== null) {
       clearTimeout(offlineRecovery.retryTimer);
       offlineRecovery.retryTimer = null;

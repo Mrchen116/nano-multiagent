@@ -109,9 +109,9 @@ export class WorkspaceExtensions {
    * Args:
    *   ctx: Native preset scope receiving the tools.
    *   config: Node-owned Agent Home, workspace and capability selection.
-   *   freshCatalog: An isolated catalog inspection for a directory just created by Node.
+   *   directContext: Skip creating a persistent WorkspaceOwner/watchers; mount built-in context bundle directly iff `contextBundleEnabled`.
    */
-  async attach(ctx: Context, config: AgentConfiguration, freshCatalog: boolean): Promise<void> {
+  async attach(ctx: Context, config: AgentConfiguration, directContext?: { contextBundleEnabled: boolean }): Promise<void> {
     const mountContext = () => ctx.isolate('compaction', Symbol()).plugin(ContextRolloverEngine, {modelSurface: 'always'}).await();
     if (!config.workspace) {
       await mountContext();
@@ -119,14 +119,16 @@ export class WorkspaceExtensions {
     }
     const workspace = await realpath(config.workspace);
     const agentHome = await canonicalAgentPath(resolveAgentHome(config, workspace)!);
-    const owner = freshCatalog ? undefined : await this.owner(agentHome, workspace);
+    const owner = directContext ? undefined : await this.owner(agentHome, workspace);
     ctx.tools.register({
       ...PLUGIN_MANAGER_TOOL_SCHEMA,
       execute: async (args, exec) => (owner ?? await this.owner(agentHome, workspace)).command(args as PluginCommand, exec.callId, exec.signal),
     });
     const baseline = new Set(ctx.tools.schemas(scopeOf(ctx)).map(tool => tool.name));
     if (!owner) {
-      await mountContext();
+      if (directContext?.contextBundleEnabled !== false) {
+        await mountContext();
+      }
       const addedSchemas = ctx.tools.schemas(scopeOf(ctx)).filter(tool => !baseline.has(tool.name));
       const tools = addedSchemas.map(tool => tool.name);
       const toolSchemas = new Map<string, CatalogToolSchema>(
