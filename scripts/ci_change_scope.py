@@ -173,6 +173,7 @@ FRONTEND_IOS_PREFIXES = (
 )
 FRONTEND_IOS_FILES = FRONTEND_CORE_SHARED_FILES | frozenset(
     {
+        "src/IM/frontend/src/clipboard.ts",
         "src/IM/frontend/src/features/chat/interactive/renderer-library.ts",
         "src/IM/frontend/vite.ios.config.ts",
     }
