@@ -112,7 +112,12 @@ it('purges cold A history and projection cache while B executes and reads in the
     await writeFile(file('a-want-lease'), '');
     await expect.poll(() => access(file('a-held')).then(() => true, () => false), {timeout: 5000}).toBe(true);
     const lockPath = join(home, 'sessions', target!.directory, 'session.lock');
-    const lockInode = (await stat(lockPath)).ino;
+    // Windows uses a named semaphore. The concurrent purge must still see the held lease.
+    const lockIdentity = async () => {
+      if (process.platform !== 'win32') return (await stat(lockPath)).ino;
+      await expect(access(lockPath)).rejects.toHaveProperty('code', 'ENOENT');
+    };
+    const lockInode = await lockIdentity();
     await expect(rpc.request('agent.deletion.purge', {...operation, plan})).rejects.toThrow('root-a');
     await expect(access(log)).resolves.toBeUndefined();
     await expect(access(childLog)).rejects.toHaveProperty('code', 'ENOENT');
@@ -125,7 +130,7 @@ it('purges cold A history and projection cache while B executes and reads in the
     await expect(purge).resolves.toMatchObject({purged: true, sessionIds: ['a-child','root-a']});
     await expect(access(log)).rejects.toHaveProperty('code', 'ENOENT');
     await expect(access(childLog)).rejects.toHaveProperty('code', 'ENOENT');
-    expect((await stat(lockPath)).ino).toBe(lockInode);
+    expect(await lockIdentity()).toBe(lockInode);
     await expect(access(cache)).rejects.toHaveProperty('code', 'ENOENT');
     await expect(access(file('exports/cm9vdC1h.jsonl'))).rejects.toHaveProperty('code', 'ENOENT');
     expect(await readdir(file('deletion-staging'))).toEqual([]);

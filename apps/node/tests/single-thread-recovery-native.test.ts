@@ -6,6 +6,7 @@ import {prepareProfile, RuntimeClient} from '@nano/dsh-integration/client';
 import {NodeStore, SingleThread} from '@nano/personal-assistant';
 import type {AgentConfiguration, RuntimeEvent, SessionBinding, TaskExecutionSnapshot} from '@nano/product-contracts';
 
+// Three native boots share this case. Windows took 29.6s before the task variant timed out on boot three.
 it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SIGKILL before Node observes it', async (source) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-single-recovery-'));
   const store = new NodeStore(join(home, 'node.sqlite3'), 'owner');
@@ -51,7 +52,10 @@ it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SI
             writeFileSync(process.env.DSH_HOME+'/original-admission', original.id);
             // Hold the timer's receipt commit. The persistence participant
             // runs independently and the cold replay proves the exact ID survived.
-            setTimeout(() => process.kill(process.pid, 'SIGKILL'), 120);
+            setTimeout(() => {
+              writeFileSync(process.env.DSH_HOME+'/kill-pid', String(process.pid));
+              process.kill(process.pid, 'SIGKILL');
+            }, 120);
           }
           return new Promise(() => {});
         });
@@ -108,7 +112,10 @@ it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SI
         content:[{type:'text',text:'Task assignment'}], source:{kind:'system',channel:'task-notice',actorId:'a',messageId:'task-notice'}})
         .catch(() => client!.exited);
     }
-    expect((await client!.exited).signal).toBe('SIGKILL');
+    const exit = await client!.exited;
+    // A self-issued SIGKILL on Windows reports TerminateProcess's status, without a signal.
+    expect(await readFile(join(home, 'kill-pid'), 'utf8')).toBe(String(client!.process.pid));
+    expect(exit).toEqual(process.platform === 'win32' ? { code: 1, signal: null } : { code: null, signal: 'SIGKILL' });
     client = undefined;
     expect(await readFile(join(home, 'root-reads'), 'utf8')).toBe('read\n');
     taskActive = false;
@@ -143,4 +150,4 @@ it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SI
     store.close();
     await rm(home, {recursive: true, force: true});
   }
-}, 30_000);
+}, process.platform === 'win32' ? 45_000 : 30_000);

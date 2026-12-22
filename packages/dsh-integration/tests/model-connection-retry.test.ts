@@ -5,8 +5,8 @@ import { createServer as createTcpServer } from 'node:net';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
-import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
+import { prepareProfile, RuntimeClient, terminateRuntimeTree } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
 
@@ -43,17 +43,19 @@ function submit(client: RuntimeClient, inputId: string) {
 // Submission acknowledges admission. Read the durable result only after this input's turn ends.
 async function submitAndWaitForEnd(client: RuntimeClient, inputId: string) {
   const ended = Promise.withResolvers<void>();
-  let consumed = false;
+  let consumedSeq: number | undefined;
   const unsubscribe = client.rpc.onNotification((method, data) => {
     if (method !== 'session.event' || data.sessionId !== 'root') return;
-    if (data.event.type === 'user/message' && data.event.data.id === inputId) consumed = true;
-    if (consumed && data.event.type === 'turn/end') ended.resolve();
+    if (data.event.type === 'user/message' && data.event.data.id === inputId) consumedSeq = data.event.seq;
+    if (consumedSeq !== undefined && data.event.type === 'turn/end' && data.event.seq > consumedSeq) ended.resolve();
   });
   try {
-    await submit(client, inputId);
-    const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId}`)), 5000);
+    expect(await submit(client, inputId), inputId).toMatchObject({ accepted: true });
+    const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId} (consumedSeq=${consumedSeq})`)), 5000);
     try { await ended.promise; } finally { clearTimeout(timer); }
-    return await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
+    const receipt = await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
+    expect(receipt, inputId).toMatchObject({ accepted: true, pending: false, consumedSeq, turn: expect.any(Number), terminal: expect.any(Object) });
+    return receipt;
   } finally {
     unsubscribe();
   }
@@ -63,7 +65,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
   const home = await mkdtemp(join(tmpdir(), 'nano-model-connection-'));
   let client: RuntimeClient | undefined;
   let logs = '';
-  let phase: 'delegate' | 'proxy-offline' | 'recovered' | 'incomplete' | 'server-error' = 'delegate';
+  let phase: 'delegate' | 'proxy-offline' | 'recovered' | 'cancel' | 'incomplete' | 'server-error' = 'delegate';
   let child: string | undefined;
   let rootDelegated = false;
   const ordinaryRequests: string[] = [];
@@ -74,6 +76,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     for await (const chunk of req) raw += chunk;
     const { messages } = JSON.parse(raw);
     const session = String(req.headers['x-agent-session-id']);
+    if (phase === 'cancel') { res.destroy(); return; }
     if (phase === 'incomplete' || phase === 'server-error') ordinaryRequests.push(session);
     const firstChild = session !== 'root' && child === undefined;
     if (firstChild) child = session;
@@ -122,7 +125,21 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
   try {
     await listen(0);
     const port = (server.address() as { port: number }).port;
-    await configureProvider(home, `http://127.0.0.1:${port}/v1`, 'anthropic-messages', undefined, 1500);
+    // Windows has no SIGSTOP. Pause this runtime's event loop across the 1500 ms idle deadline.
+    const pause = fault === 'stalled' && process.platform === 'win32' ? join(home,'pause.mjs') : undefined;
+    if (pause) await writeFile(pause, `import fs from 'node:fs';
+export function apply() {
+  const marker = process.env.DSH_HOME+'/pause';
+  const timer = setInterval(() => {
+    if (!fs.existsSync(marker)) return;
+    clearInterval(timer);
+    const start = Date.now();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1800);
+    fs.writeFileSync(marker+'.done',String(Date.now()-start));
+  },10);
+  timer.unref();
+}`);
+    await configureProvider(home, `http://127.0.0.1:${port}/v1`, 'anthropic-messages', pause, 1500);
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
     await ensureRoot(client, home, ['subagent']);
     const pid = client.process.pid;
@@ -130,7 +147,10 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     await expect.poll(() => parked.size, { timeout: 7000 }).toBe(3);
     const sessions = [...parked];
     if (fault === 'closed') await close();
-    else {
+    else if (pause) {
+      await writeFile(join(home,'pause'),'');
+      await expect.poll(async()=>Number(await readFile(join(home,'pause.done'),'utf8')),{timeout:3000}).toBeGreaterThan(1500);
+    } else {
       // Suspend only this isolated DSH process while all three model streams are pending.
       client.process.kill('SIGSTOP');
       await new Promise(resolve => setTimeout(resolve, 1800));
@@ -187,16 +207,20 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     }
 
     await expect.poll(async () => (await observeRoot(client!)).status).toBe('idle');
-    await close();
+    // Drop the actual request without leaving an OS connect attempt in flight at cancellation.
+    phase = 'cancel';
     const previousRetries = retryEvents((await observeRoot(client!)).events).length;
-    await submit(client, 'Cancel during connection wait');
+    const cancelledInput = 'Cancel during connection wait';
+    expect(await submit(client, cancelledInput)).toMatchObject({ accepted: true });
     await expect.poll(async () => retryEvents((await observeRoot(client!)).events).slice(previousRetries)
       .map(event => event.data.mode)).toEqual(['always']);
     await client.rpc.request('session.cancel', { sessionId: 'root' });
     const cancelled = (await observeRoot(client!)).events.filter(event => event.type === 'turn/end').at(-1);
     expect(cancelled?.data.reason.kind).toBe('aborted');
 
-    await listen(port);
+    expect(await client.rpc.request('session.lookup', { sessionId: 'root', inputId: cancelledInput }))
+      .toMatchObject({ pending: false, turn: cancelled?.data.turn, terminal: { kind: 'aborted' } });
+    await expect.poll(async () => (await observeRoot(client!)).status).toBe('idle');
     for (const failure of ['incomplete', 'server-error'] as const) {
       phase = failure;
       const previousRetries = retryEvents((await observeRoot(client!)).events).length;
@@ -350,7 +374,11 @@ it('keeps Dreaming on its original step through connection loss and permits canc
       if (inputId === 'maintain' && !hasResult('save-once')) {
         call = { name: 'bash', id: 'save-once', input: {
           description: 'Save and commit a lesson before the connection fails',
-          command: 'test -z "$DSH_NANO_WORKER_ENV_ORIGINALS" && ' +
+          command: process.platform === 'win32' ?
+            "if ($env:DSH_NANO_WORKER_ENV_ORIGINALS) { throw 'carrier leaked' }; " +
+            "[IO.File]::AppendAllText((Join-Path $PWD 'recovery.md'), \"Remember once`n\"); " +
+            "git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery" :
+            'test -z "$DSH_NANO_WORKER_ENV_ORIGINALS" && ' +
             "printf 'Remember once\\n' >> recovery.md && git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery",
         } };
       } else if (phase !== 'recovered') {
@@ -424,43 +452,91 @@ export function apply(ctx) { ctx.on('session/event', (session, event) => {
   }
 }, 35000);
 
-it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s without repeating its action', async phase => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-quit-'));
+describe.each(['model', 'tool'])('', phase => {
+  let home: string;
   let client: RuntimeClient | undefined;
+  const tool = process.platform === 'win32' ? 'pwsh' : 'bash';
   let restarting = false, parked = false, closed = false, recovery = '';
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const reply = beginAnthropicReply(res, 'quit');
-    if (restarting) {
-      recovery = JSON.stringify(JSON.parse(raw).messages);
-      reply.text('Checked the action.');
-      reply.finish('end_turn', 5);
-    } else if (!raw.includes('tool_result')) {
-      reply.blocks([{ type: 'tool_use', id: 'write-once', name: 'bash', input: {
-        description: 'Save progress', command: 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : ''),
-      } }]);
-      reply.finish('tool_use', 10);
-    } else {
-      parked = true;
-      res.on('close', () => { closed = true; });
-    }
-  });
+  let startedAt: number;
+  const mark = (stage: string) => console.log('shutdown recovery', phase, stage, Date.now() - startedAt);
   const launch = () => new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
-  try {
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
-    client = launch();
-    await ensureRoot(client, home, ['bash']);
-    await submit(client, 'Save progress once');
+
+  // A Vitest deadline alone does not unblock a pending native RPC.
+  const bounded = async (runtime: RuntimeClient, label: string, ms: number, operation: Promise<void>) => {
+    const timeout = Promise.withResolvers<never>();
+    const timer = setTimeout(() => timeout.reject(new Error(`${label} exceeded ${ms}ms`)), ms);
+    try {
+      await Promise.race([operation, timeout.promise]);
+    } catch (error) {
+      const child = runtime.process;
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        await terminateRuntimeTree(child.pid);
+        await runtime.exited;
+      }
+      throw error;
+    } finally { clearTimeout(timer); }
+  };
+  const stop = (runtime: RuntimeClient) => bounded(runtime, 'shutdown', 5000, runtime.shutdown());
+
+  // Keep both the first cold boot and fixture cleanup out of the 20s recovery deadline.
+  aroundEach(async run => {
+    startedAt = Date.now();
+    home = await mkdtemp(join(tmpdir(), 'nano-quit-'));
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const reply = beginAnthropicReply(res, 'quit');
+      if (restarting) {
+        recovery = JSON.stringify(JSON.parse(raw).messages);
+        reply.text('Checked the action.');
+        reply.finish('end_turn', 5);
+      } else if (!raw.includes('tool_result')) {
+        const command = tool === 'pwsh'
+          ? "[IO.File]::AppendAllText((Join-Path $PWD 'actions'), 'x')" + (phase === 'tool' ? '; Start-Sleep 60' : '')
+          : 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : '');
+        reply.blocks([{ type: 'tool_use', id: 'write-once', name: tool, input: {
+          description: 'Save progress', command,
+        } }]);
+        reply.finish('tool_use', 10);
+      } else {
+        parked = true;
+        res.on('close', () => { closed = true; });
+      }
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
+      client = launch();
+      await bounded(client, 'initial startup', 20000, ensureRoot(client, home, [tool]));
+      mark('ready');
+      await run();
+    } finally {
+      try {
+        if (client && client.process.exitCode === null && client.process.signalCode === null) await stop(client);
+      } finally {
+        const closedServer = new Promise<void>(resolve => server.close(() => resolve()));
+        server.closeAllConnections();
+        await closedServer;
+        await rm(home, { recursive: true, force: true });
+        mark('cleaned');
+      }
+    }
+  }, 35000); // Allow teardown after the 20s startup limit, even if shutdown and tree cleanup each need 5s.
+
+  it(`recovers a Global after host shutdown during a ${phase} without repeating its action`, async ({ signal }) => {
+    await submit(client!, 'Save progress once');
     await expect.poll(async () => (phase === 'tool' || parked) && await readFile(join(home, 'actions'), 'utf8').catch(() => ''), {timeout:5000}).toBe('x');
+    mark('written');
     const started = Date.now();
-    await client.shutdown();
+    await stop(client!);
     expect(Date.now() - started).toBeLessThan(5000);
+    mark('stopped');
     if (phase === 'model') await expect.poll(() => closed).toBe(true);
+    signal.throwIfAborted();
     restarting = true;
     client = launch();
-    await ensureRoot(client, home, ['bash']);
+    await ensureRoot(client, home, [tool]);
+    mark('restarted');
     const {events} = await observeRoot(client);
     expect(events.find(e => e.type === 'turn/end')?.data.reason).toMatchObject({
       kind: 'aborted', reason: {kind: 'hook', reason: 'nano-node-shutdown'},
@@ -468,10 +544,6 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
     await expect.poll(() => recovery, {timeout:5000}).toContain('inspect its actual state before repeating any side effect');
     expect(recovery).toContain('write-once');
     expect(await readFile(join(home, 'actions'), 'utf8')).toBe('x');
-  } finally {
-    await client?.shutdown();
-    server.closeAllConnections();
-    server.close();
-    await rm(home, {recursive:true, force:true});
-  }
-}, 20000);
+    mark('recovered');
+  }, 20000);
+});
