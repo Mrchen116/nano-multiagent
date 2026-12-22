@@ -35,3 +35,19 @@ chore-1090 的 [windows-2025 后端分片 51091637783](https://github.com/Mrchen
 #### Scenario: 发布标识错误或前台入口崩溃
 - **WHEN** 使用非法 SHA、错误 .ready 或合法版本中的崩溃入口
 - **THEN** 宿主拒绝错误身份，合法版本崩溃能迅速返回对应原因且不泄露凭据。
+
+## 范围追加（M2）
+
+“#890 同文件 device-pairing:338、lifecycle:450 两项确定失败（/bin/bash、锁内仍 RUNNING），不局限最初5项，请按流程补齐并在 Windows 复验这两份完整文件，保留安装脚本与活锁断言。”
+
+[组合运行 51132986561](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561) 第 2 片安装测试返回 null，第 4 片等到锁释放后仍读到存活 PID。M1 原范围不包含这两例，本轮追加。前者直接从原生 Windows 启动 /bin/bash 并拼接 POSIX PATH。后者普通 Node 哨兵只监听 SIGTERM，Windows stop 却依赖标准宿主的实例管道，测试还丢弃了 stop 的退出状态。两个症状均非整例超时。需实测首次失败原因与修复后结果。
+
+### Requirement: 安装转发与锁的真实输入
+
+#### Scenario: 安装脚本接到配对码
+- **WHEN** 在可用的 Bash 中用本地受控下载、真实归档和配对码执行原安装脚本
+- **THEN** 校验及解包完成，CLI 精确收到一次 pair、正确的 IM 地址及原配对码，不进入交互 setup，不允许真实下载。
+
+#### Scenario: 锁持有者强杀、正常停止和并发回收
+- **WHEN** 锁持有者意外退出，或活跃的 stop 持锁等待所属进程停机，或多个 CLI 竞争回收旧锁
+- **THEN** 死锁立即恢复；活锁未被抢占，stop 确认成功且后续状态为 NOT RUNNING；并发回收期间不破坏新持有者的锁或误杀其他实例。
