@@ -282,3 +282,42 @@ def test_reason_version(dispatch, legacy, expected, monkeypatch):
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
     c.execute(x.run, x.job, x.router.nonce, 35)
     assert x.receipts == ["claimed", expected]
+
+
+def test_unrelated_listing_timeout_keeps_seen_candidate(dispatch, monkeypatch):
+    import subprocess
+
+    x = dispatch
+    x.runs.append(dict(x.run, id=25))
+    original = c.api
+
+    def api(path, **kw):
+        if path.startswith("actions/runs/25/jobs"):
+            x.now += 10
+            raise subprocess.TimeoutExpired("gh", 10)
+        return original(path, **kw)
+
+    monkeypatch.setattr(c, "api", api)
+    x.router.poll()
+    assert x.receipts == ["busy"]
+
+
+def test_ready_during_final_github_recheck(dispatch, monkeypatch):
+    x = dispatch
+    x.router.poll()
+    x.now += 29
+    x.router.active.done.return_value = True
+    original = c.current
+
+    def current(*args):
+        x.now += 1
+        (x.out / "ready").write_text(str(int(x.now)))
+        x.now += 2
+        return original(*args)
+
+    monkeypatch.setattr(c, "current", current)
+    x.router.poll()
+    x.router.pool.submit.assert_called_once_with(
+        c.execute, x.run, x.job, x.router.nonce, 220
+    )
+    assert x.receipts == ["busy"]

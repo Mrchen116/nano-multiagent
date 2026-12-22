@@ -201,7 +201,12 @@ def candidates(seen):
         key = run["id"], run["run_attempt"]
         if key in seen or not trusted(run):
             continue
-        jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        try:
+            jobs = api(f"actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+        except subprocess.SubprocessError as exc:
+            # One slow run must not invalidate candidates already discovered.
+            print(run["id"], type(exc).__name__, flush=True)
+            continue
         for job in jobs:
             if not job["name"].startswith("Mini iOS #") or job["status"] not in (
                 "in_progress",
@@ -245,16 +250,18 @@ class Dispatcher:
             and services_ok()
         )
 
-    def poll(self):
+    def idle(self):
         if self.active and self.active.done():
             done, self.active = self.active, None
             done.result()
-        idle = not self.active and ready()
+        return not self.active and ready()
+
+    def poll(self):
         if self.pending:
             run, job = self.pending
             if age(job) >= 220 or not current(run, job):
                 self.pending = None
-            elif idle:
+            elif self.idle():
                 self.pending = None
                 self.start(run, job, 220)
                 return
@@ -267,6 +274,7 @@ class Dispatcher:
             else:
                 return
 
+        idle = self.idle()
         if not idle and not self.busy():
             return
         for run, job in candidates(self.seen):
