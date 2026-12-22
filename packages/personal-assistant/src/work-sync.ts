@@ -2,7 +2,7 @@ import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash } from 'node:crypto';
 import { workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
 import { skeletonizeWorkEventForSync } from '@nano/product-contracts/work-payload-bounds';
-import type { InboxStore } from './inbox.js';
+import { WorkJournalCorruptError, type InboxStore } from './inbox.js';
 
 interface Options {
   nodeId: string;
@@ -16,8 +16,10 @@ interface Options {
   onError: (error: unknown) => void;
 }
 class SyncError extends Error {
-  constructor(readonly code: string, readonly pause = false, readonly retryAfterMs = 0) { super(code); }
+  constructor(readonly code: string, readonly pause = false, readonly retryAfterMs = 0, readonly status?: number) { super(code); }
 }
+const quarantinableServerCodes = new Set(['invalid_event', 'invalid_scope']);
+const batchShrinkableServerCodes = new Set(['invalid_event', 'invalid_scope', 'invalid_sequence', 'invalid_arguments']);
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 /** Own the recoverable Work stream without using or reconnecting the chat socket. */
@@ -121,7 +123,7 @@ export class WorkSync {
     if (!response.ok) {
       const retryAfter = Number(response.headers.get('retry-after')) * 1000;
       const detail = workObject(result) && typeof result.detail === 'string' ? result.detail : `work_sync_http_${response.status}`;
-      throw new SyncError(detail, [400, 409, 413].includes(response.status), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0);
+      throw new SyncError(detail, [400, 409, 413].includes(response.status), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0, response.status);
     }
     if (!this.started) throw new SyncError('work_sync_stopped');
     const cursor = workSyncCursor.safeParse(result);
@@ -169,8 +171,28 @@ export class WorkSync {
     }
     if (cursor.through_seq > inbox.throughSeq) this.backoff = 1_000;
     this.acknowledge(cursor);
+    let quarantineRecoveries = 0;
+    const recoverCorruptJournal = async (error: unknown, rejectedReasons?: ReadonlyMap<number, string>): Promise<boolean> => {
+      this.options.onError(error);
+      // Bound quarantine rollovers per synchronize() pass so a persistent defect cannot spin.
+      if (quarantineRecoveries >= 2) return false;
+      const recovered = inbox.quarantineCorruptJournal(cursor.through_seq, rejectedReasons);
+      if (!recovered.quarantined.length) return false;
+      quarantineRecoveries++;
+      params = { journal_id: inbox.journalId };
+      cursor = await this.request(workSyncHttp.cursor.request({ params }));
+      this.acknowledge(cursor);
+      this.backoff = 1_000;
+      return true;
+    };
     while (this.started && (this.options.available?.() ?? true) && cursor.through_seq < inbox.journalSeq) {
-      const firstRaw = inbox.journal(cursor.through_seq, 1)[0];
+      let firstRaw: WorkJournalEvent | undefined;
+      try {
+        firstRaw = inbox.journal(cursor.through_seq, 1)[0];
+      } catch (error) {
+        if (error instanceof WorkJournalCorruptError && await recoverCorruptJournal(error)) continue;
+        throw error;
+      }
       if (!firstRaw || firstRaw.seq !== cursor.through_seq + 1) throw new SyncError('work_sync_local_journal_gap', true);
       const first = this.prepareWireEvent(firstRaw);
       if (first.type === workRedactedType && cursor.pending_event?.event_id === first.event_id) {
@@ -187,14 +209,45 @@ export class WorkSync {
         cursor = await this.uploadEvent(first, cursor);
       } else {
         while (events.length < limits.batchEvents) {
-          const nextRaw = inbox.journal(Number(events.at(-1)!.seq), 1)[0];
+          let nextRaw: WorkJournalEvent | undefined;
+          try {
+            nextRaw = inbox.journal(Number(events.at(-1)!.seq), 1)[0];
+          } catch (error) {
+            if (error instanceof WorkJournalCorruptError) {
+              // Flush the already-validated prefix first; the next loop iteration will quarantine the corrupt row.
+              break;
+            }
+            throw error;
+          }
           if (!nextRaw) break;
           if (nextRaw.seq !== from + events.length) throw new SyncError('work_sync_local_journal_gap', true);
           const next = this.prepareWireEvent(nextRaw);
           if (Buffer.byteLength(JSON.stringify({ from_seq: from, events: [...events, next] })) > limits.batchTargetBytes) break;
           events.push(next);
         }
-        cursor = await this.request(workSyncHttp.append.request({ params, body: { from_seq: from, events } }));
+        try {
+          cursor = await this.request(workSyncHttp.append.request({ params, body: { from_seq: from, events } }));
+        } catch (error) {
+          if (error instanceof SyncError && error.status === 400 && batchShrinkableServerCodes.has(error.code)) {
+            if (events.length > 1) {
+              // Retry the first event alone so good preceding events advance before isolating any bad row.
+              try {
+                cursor = await this.request(workSyncHttp.append.request({ params, body: { from_seq: from, events: [first] } }));
+              } catch (singleError) {
+                if (singleError instanceof SyncError && singleError.status === 400 && quarantinableServerCodes.has(singleError.code) &&
+                  await recoverCorruptJournal(singleError, new Map([[from, singleError.code]]))) continue;
+                throw singleError;
+              }
+            } else if (quarantinableServerCodes.has(error.code) &&
+              await recoverCorruptJournal(error, new Map([[from, error.code]]))) {
+              continue;
+            } else {
+              throw error;
+            }
+          } else {
+            throw error;
+          }
+        }
       }
       this.acknowledge(cursor);
       if (cursor.through_seq <= previous) throw new SyncError('work_sync_no_progress');

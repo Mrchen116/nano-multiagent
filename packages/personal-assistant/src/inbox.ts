@@ -32,6 +32,29 @@ export const MAX_INBOX_READ_CHARS = 8_000;
 export const MAX_INBOX_READ_IMAGES = 4;
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
+/** Raised when a persisted journal row cannot be decoded as a valid WorkJournalEvent. */
+export class WorkJournalCorruptError extends Error {
+  constructor(
+    readonly seq: number,
+    readonly eventId: string,
+    readonly reason: string,
+    options?: { cause?: unknown },
+  ) {
+    super(`work_sync_invalid_journal_event seq=${seq} event_id=${eventId}: ${reason}`, options);
+    this.name = 'WorkJournalCorruptError';
+  }
+}
+
+/** Diagnostic record preserved when a corrupt journal row is quarantined during WorkSync recovery. */
+export interface QuarantinedWorkJournalEntry {
+  journal_id: string;
+  seq: number;
+  event_id: string;
+  raw_event: string;
+  reason: string;
+  quarantined_at: string;
+}
+
 /** Durable cross-chat inbox; a read does not itself advance consumption. */
 export class InboxStore {
   journalId: string;
@@ -67,6 +90,15 @@ export class InboxStore {
       CREATE TABLE IF NOT EXISTS scope_cancelled(agent_id TEXT,message_id TEXT,PRIMARY KEY(agent_id,message_id));
       CREATE TABLE IF NOT EXISTS journal(seq INTEGER PRIMARY KEY,event_id TEXT UNIQUE,event TEXT);
       CREATE INDEX IF NOT EXISTS journal_root_agent ON journal(json_extract(event,'$.root_agent_id'));
+      CREATE TABLE IF NOT EXISTS work_journal_quarantine(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        journal_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        event_id TEXT NOT NULL,
+        raw_event TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        quarantined_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS inbox_deleted_agents(agent_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS inbox_deleted_sessions(session_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS work_checkpoints(session_id TEXT PRIMARY KEY,root_session_id TEXT NOT NULL,checkpoint TEXT NOT NULL);
@@ -1634,20 +1666,23 @@ export class InboxStore {
   }
   /** Keep delivery facts behind their native Work position so they cannot create a newer turn first. */
   appendAfterWork(event: WorkDraft, seq?: number): void {
-    if (this.deletedAgent(event.root_agent_id)) return;
+    if (typeof event.root_agent_id === 'string' && event.root_agent_id && this.deletedAgent(event.root_agent_id)) return;
+    const bounded = this.boundPayloads ? boundWorkEventForStorage(event) : event;
+    // Validate the exact serialized envelope before any SQLite query or deferred insert so malformed drafts fail fast.
+    decodeWorkEvent(JSON.parse(JSON.stringify({ ...bounded, seq: 1 })));
     if (seq === undefined || (this.workCut(event.session_id)?.throughSeq ?? -1) >= seq) this.append(event);
     else this.db.prepare('INSERT OR IGNORE INTO work_waiting_facts VALUES(?,?,?,?)').run(event.session_id, seq, event.event_id, JSON.stringify(event));
   }
   append(event: WorkDraft): void {
     let appendedEvent: WorkJournalEvent | null = null;
     writeTransaction(this.db, () => {
-      if (this.deletedAgent(event.root_agent_id)) return;
-      if (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id) || this.workStore.hasDedupEvent(event.event_id)) return;
+      if (typeof event.root_agent_id === 'string' && event.root_agent_id && this.deletedAgent(event.root_agent_id)) return;
+      if (typeof event.event_id === 'string' && event.event_id &&
+        (this.db.prepare('SELECT 1 FROM journal WHERE event_id=?').get(event.event_id) || this.workStore.hasDedupEvent(event.event_id))) return;
       const bounded = this.boundPayloads ? boundWorkEventForStorage(event) : event;
       const seq = this.journalSeq + 1;
-      const full = { ...bounded, seq };
-      const decoded = decodeWorkEvent(full);
-      const body = JSON.stringify(full);
+      const body = JSON.stringify({ ...bounded, seq });
+      const decoded = decodeWorkEvent(JSON.parse(body));
       this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, event.event_id, body);
       this.db
         .prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=max(CAST(metadata.value AS INTEGER),CAST(excluded.value AS INTEGER))')
@@ -1679,12 +1714,17 @@ export class InboxStore {
     return result;
   }
   journal(after: number, limit = 100): WorkJournalEvent[] {
-    const rows = this.db.prepare('SELECT seq,event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit);
+    const rows = this.db.prepare('SELECT seq,event_id,event FROM journal WHERE seq>? ORDER BY seq LIMIT ?').all(after, limit);
     return rows.map(row => {
+      const seq = Number(row.seq);
+      const eventId = String(row.event_id ?? '');
       try {
-        return decodeWorkEvent(JSON.parse(String(row.event))).event;
+        const decoded = decodeWorkEvent(JSON.parse(String(row.event))).event;
+        if (decoded.seq !== seq) throw new Error(`seq mismatch: expected ${seq}, got ${decoded.seq}`);
+        return decoded;
       } catch (cause) {
-        throw new Error(`work_sync_invalid_journal_event seq=${row.seq}: ${String(cause)}`, { cause });
+        const reason = cause instanceof Error ? cause.message : String(cause);
+        throw new WorkJournalCorruptError(seq, eventId, reason, { cause });
       }
     });
   }
@@ -1781,40 +1821,127 @@ export class InboxStore {
    * mints a fresh journal_id & transport seq starting at 1 while preserving monotonic node_work_* local_seq.
    */
   rolloverJournal(): string {
+    return writeTransaction(this.db, () => this.rolloverJournalLocked([]));
+  }
+  /**
+   * Quarantine corrupt or server-rejected unacknowledged journal rows into `work_journal_quarantine`
+   * and roll over to a fresh journal_id carrying over all remaining valid unacknowledged events.
+   *
+   * Args:
+   *   throughSeq: Highest sequence already confirmed by IM on the current journal.
+   *   rejectedReasons: Optional map of seq -> rejection reason for rows rejected by IM.
+   * Returns:
+   *   Quarantined entries, active journal ID after recovery, and count of retained unacknowledged events.
+   */
+  quarantineCorruptJournal(
+    throughSeq: number,
+    rejectedReasons?: ReadonlyMap<number, string>,
+  ): { quarantined: QuarantinedWorkJournalEntry[]; journalId: string; retainedCount: number } {
     return writeTransaction(this.db, () => {
-      const nextJournalId = randomUUID();
-      this.db.prepare('DELETE FROM journal').run();
-      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal', nextJournalId);
-      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', '0');
-      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', '0');
-      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_floor', '0');
-      this.journalId = nextJournalId;
-      // Re-seed durable session registrations so IM knows all active/retired sessions on the new journal.
-      const sessions = this.workStore.allRegisteredSessions();
-      let seq = 0;
-      for (const s of sessions) {
-        if (this.deletedAgent(s.root_agent_id)) continue;
-        if (!['global_main', 'subagent', 'workflow', 'cron'].includes(s.scope)) continue;
-        seq += 1;
-        const payload = JSON.parse(s.payload) as Record<string, unknown>;
-        const ev: WorkJournalEvent = {
-          seq,
-          event_id: `${s.session_id}:registered:${nextJournalId.slice(0, 8)}`,
-          root_agent_id: s.root_agent_id,
-          session_id: s.session_id,
-          type: 'session_registered',
-          observed_at: s.updated_at,
-          payload: { ...payload, scope: s.scope },
-        };
-        this.db.prepare('INSERT INTO journal VALUES(?,?,?)').run(seq, ev.event_id, JSON.stringify(ev));
+      const rows = this.db
+        .prepare('SELECT seq,event_id,event FROM journal WHERE seq>? ORDER BY seq ASC')
+        .all(throughSeq) as { seq: number; event_id: string | null; event: string }[];
+      const quarantined: QuarantinedWorkJournalEntry[] = [];
+      const valid: WorkJournalEvent[] = [];
+      const quarantinedAt = new Date(this.clockNow()).toISOString();
+      const insertQuarantine = this.db.prepare(
+        'INSERT INTO work_journal_quarantine(journal_id,seq,event_id,raw_event,reason,quarantined_at) VALUES(?,?,?,?,?,?)',
+      );
+      for (const row of rows) {
+        const seq = Number(row.seq);
+        const eventId = String(row.event_id ?? '');
+        const rawEvent = String(row.event ?? '');
+        const explicitReason = rejectedReasons?.get(seq);
+        if (explicitReason) {
+          const entry: QuarantinedWorkJournalEntry = {
+            journal_id: this.journalId, seq, event_id: eventId, raw_event: rawEvent, reason: explicitReason, quarantined_at: quarantinedAt,
+          };
+          insertQuarantine.run(entry.journal_id, entry.seq, entry.event_id, entry.raw_event, entry.reason, entry.quarantined_at);
+          quarantined.push(entry);
+          continue;
+        }
+        try {
+          const decoded = decodeWorkEvent(JSON.parse(rawEvent)).event;
+          if (decoded.seq !== seq) throw new Error(`seq mismatch: expected ${seq}, got ${decoded.seq}`);
+          if (decoded.type === workRedactedType || this.deletedAgent(decoded.root_agent_id)) continue;
+          valid.push(decoded);
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          const entry: QuarantinedWorkJournalEntry = {
+            journal_id: this.journalId, seq, event_id: eventId, raw_event: rawEvent, reason, quarantined_at: quarantinedAt,
+          };
+          insertQuarantine.run(entry.journal_id, entry.seq, entry.event_id, entry.raw_event, entry.reason, entry.quarantined_at);
+          quarantined.push(entry);
+        }
       }
-      if (seq > 0) {
-        this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', String(seq));
-      }
-      const projSeq = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('projection_seq') as { value: string } | undefined)?.value ?? 0);
-      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('projection_seq_base', String(Math.max(0, projSeq - seq)));
-      return nextJournalId;
+      if (!quarantined.length) return { quarantined: [], journalId: this.journalId, retainedCount: valid.length };
+      const journalId = this.rolloverJournalLocked(valid);
+      return { quarantined, journalId, retainedCount: valid.length };
     });
+  }
+  /** Read quarantined journal rows for diagnostics and audit tests. */
+  quarantinedJournalEvents(): QuarantinedWorkJournalEntry[] {
+    return this.db
+      .prepare('SELECT journal_id,seq,event_id,raw_event,reason,quarantined_at FROM work_journal_quarantine ORDER BY id ASC')
+      .all() as unknown as QuarantinedWorkJournalEntry[];
+  }
+  private rolloverJournalLocked(carryOver: readonly WorkJournalEvent[]): string {
+    const nextJournalId = randomUUID();
+    this.db.prepare('DELETE FROM journal').run();
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal', nextJournalId);
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('through', '0');
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', '0');
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_floor', '0');
+    this.journalId = nextJournalId;
+    // Re-seed durable session registrations so IM knows all active/retired sessions on the new journal.
+    const sessions = this.workStore.allRegisteredSessions();
+    let seq = 0;
+    const insertJournal = this.db.prepare('INSERT INTO journal VALUES(?,?,?)');
+    for (const s of sessions) {
+      if (this.deletedAgent(s.root_agent_id)) continue;
+      if (!['global_main', 'subagent', 'workflow', 'cron'].includes(s.scope)) continue;
+      let payload: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(s.payload);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        payload = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const nextSeq = seq + 1;
+      const ev: WorkJournalEvent = {
+        seq: nextSeq,
+        event_id: `${s.session_id}:registered:${nextJournalId.slice(0, 8)}`,
+        root_agent_id: s.root_agent_id,
+        session_id: s.session_id,
+        type: 'session_registered',
+        observed_at: s.updated_at,
+        payload: { ...payload, scope: s.scope },
+      };
+      try {
+        const body = JSON.stringify(ev);
+        decodeWorkEvent(JSON.parse(body));
+        insertJournal.run(nextSeq, ev.event_id, body);
+        seq = nextSeq;
+      } catch {
+        // Never poison a fresh journal with corrupted historical session metadata.
+      }
+    }
+    for (const ev of carryOver) {
+      if (ev.type === workRedactedType || this.deletedAgent(ev.root_agent_id)) continue;
+      const nextSeq = seq + 1;
+      const renumbered: WorkJournalEvent = { ...ev, seq: nextSeq };
+      const body = JSON.stringify(renumbered);
+      decodeWorkEvent(JSON.parse(body));
+      insertJournal.run(nextSeq, renumbered.event_id, body);
+      seq = nextSeq;
+    }
+    if (seq > 0) {
+      this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('journal_seq', String(seq));
+    }
+    const projSeq = Number((this.db.prepare('SELECT value FROM metadata WHERE key=?').get('projection_seq') as { value: string } | undefined)?.value ?? 0);
+    this.db.prepare('INSERT INTO metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('projection_seq_base', String(Math.max(0, projSeq - seq)));
+    return nextJournalId;
   }
   publication(id: string): { target: string; body: string; state: string; result: string | null; source: string | null } | undefined { return this.db.prepare('SELECT target,body,state,result,source FROM publications WHERE id=?').get(id) as { target: string; body: string; state: string; result: string | null; source: string | null } | undefined; }
   /** Read uncertain sends owned by this execution session without replaying them. */
