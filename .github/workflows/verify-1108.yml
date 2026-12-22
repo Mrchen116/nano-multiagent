@@ -1,0 +1,73 @@
+name: Isolated Memory deadline proof
+on:
+  push:
+    branches: [unit/bugfix-1108-evaluation-deadline-timing]
+permissions:
+  contents: read
+jobs:
+  deadline:
+    runs-on: windows-2025
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        instance: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm -r --if-present build
+      - name: Build Windows helpers as in 5826d2ae5
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - name: Real store timings on system and job temp
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from 'node:fs'
+          const f='evals/owner-chat-product.ts'
+          let src=readFileSync(f,'utf8')
+          for (const [target,replacement] of [
+           ["const chat = new EvaluationChat({", "const t0=performance.now();const when=()=>Math.round(performance.now()-t0); $&"],
+           ["let currentTurnTime", "const openChat=when(); $&"],
+           ["const inbox = new InboxStore", "const openNode=when(); $&"],
+           ["store.bind({", "const openInbox=when(); $&"],
+           ["async close() { try { await paRuntime.stop(); } finally { inbox.close(); store.close(); chat.close(); } },", "async close() { const start=when();try { await paRuntime.stop(); } finally { const pa=when();inbox.close();const inboxEnd=when();store.close();const nodeEnd=when();chat.close(); const end=when();console.info('DBTIME',JSON.stringify({drive:directory.slice(0,2),openChat,openNode:openNode-openChat,openInbox:openInbox-openNode,pa:pa-start,inbox:inboxEnd-pa,node:nodeEnd-inboxEnd,chat:end-nodeEnd,close:end-start})); } },"]
+          ]) {if(!src.includes(target))throw Error(target);src=src.replace(target,replacement)}
+          writeFileSync(f,src)
+          const test='packages/dsh-integration/tests/evaluation-runtime.test.ts';
+          const code=readFileSync(test,'utf8')
+          writeFileSync(test,code.replace("join(tmpdir(), 'nano-eval-timeout-')","join(process.env.TRIAL_ROOT || tmpdir(), 'nano-eval-timeout-')"));
+          JS
+      - name: Paired system and job roots, no ignored failures
+        shell: pwsh
+        run: |
+          $code = 0
+          Get-Volume | Select-Object DriveLetter, FileSystemType, SizeRemaining, Size
+          $roots = @('system','job','job','system','job','system','system','job')
+          if (${{ matrix.instance }} -eq 2) { [array]::Reverse($roots) }
+          foreach ($root in $roots) {
+            Write-Host "Root $root"
+            $env:TRIAL_ROOT = if ($root -eq "system") { "" } else { $env:RUNNER_TEMP }
+            pnpm exec vitest run packages/dsh-integration/tests/evaluation-runtime.test.ts --maxWorkers=1 --reporter=verbose -t "terminates a stalled|reports EOF late"
+            if ($LASTEXITCODE -ne 0) { $code = 1 }
+          }
+          exit $code
