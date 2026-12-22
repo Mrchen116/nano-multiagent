@@ -64,6 +64,9 @@ it('pauses immediately and reports unsaved withdrawal when the storage directory
  const {app,headers,owner,dir}=await fixture();const c=app.im.usage!.state(owner);
  const patch=(enabled:boolean)=>app.inject({url:'/im/v1/usage/consent',method:'PATCH',headers,payload:{enabled,receiver:c.receiver,policy_version:'1'}});
  expect((await patch(true)).statusCode).toBe(200);
+ // The successful PATCH queues two snapshot writes. Wait for their real journals to close first.
+ await expect.poll(()=> (app.im.usage as any).outstanding,{timeout:5000}).toBe(0);
+ expect(app.im.usage!.state(owner)).toMatchObject({available:true,enabled:true});
  // Block SQLite's DELETE journal itself, including on systems that ignore POSIX write bits.
  const journal=join(dir,'im.sqlite.usage.sqlite-journal');
  mkdirSync(journal);
