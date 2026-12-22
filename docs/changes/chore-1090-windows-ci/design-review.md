@@ -70,3 +70,41 @@ Approved，0 CRITICAL / 0 WARNING。
 ### Recommendations
 
 无。
+
+## Round 3
+
+### Metadata
+
+- reviewer: Codex /root/windows_design（独立接手，原 /root/design 所在会话已更换）
+- target: 07561482ab21b3c42497210649254080df83a5ef，基线 origin/develop@a5a3a7d8e65e51cc1fca13397e588da4de965391
+- review_mode: full
+- mode_reason: 与 Round 2 的 369db1b40 对照，需求未变，M1 退出标准由执行并归因改为最新集成通过。重新核对现有调用链、审查分工、历次裁决与三次实跑，覆盖接手后的基线和并行策略变化。
+- started_at: 2026-12-23T05:26:11+09:00
+- completed_at: 2026-12-23T05:27:35+09:00
+- duration: 0:01:24
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。仅裁决设计。原实施审查的 Blocked (Inconclusive) 保持有效。
+
+### Coverage 与证据
+
+- 选路与职责。对照基线，ci.yml 的 changes 仍先验 PR 归档，新增 windows_smoke 输出由 scripts/ci_change_scope.py 在既有判定后追加，覆盖相关路径、移动和全量回退。源码作业依赖该输出，夜间只从 develop 的 workflow_dispatch 调用。沿用 R1 记录的每日派发来源，本轮没有实测未来派发。Windows 构建与分片参数归 reusable workflow，探针负责隔离与观测，无需改产品、调度者、代理、Mini 或原 PR 作业。
+- 后端。ci.yml:224–268 仍在 Ubuntu 跑原六片，package.json 的 test 直接进入 vitest run，vitest.config.ts 定义全套目录及默认时限。设计仅对 windows-regression.yml 的 nightly backend 追加 --maxWorkers=1，片间并行，保留两种原生 helper、完整构建、六片、45 分钟、fail-fast 关闭和失败退出。冻结点工作流及 tests/contract/test_windows_regression.py 仍为旧命令等式，M1 须按 design.md:27 同步改为对照原命令加唯一参数，并核对入口和失败传播。
+- [51132986561](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561) 与 [51137476209](https://github.com/Mrchen116/nano-multiagent/actions/runs/51137476209) 的临时工作流只差分支与 worker 参数。12 份分片日志均核验输入 7923d9639 的树 4b8961112、镜像 windows-2025-vs2026 20261213.340.1。逐条核对 all-tests.tsv 所指日志及超时信息，两轮 3,018 项的分片、标题、重数和 17 项跳过一致，失败 32 → 16。原 21 项外层超时转通过 18 项，仍超时 3 项，新增超时 4 项。墙钟 14:51 → 23:56，单 worker 最慢作业 23:52。证据支持在新增夜间任务接受更长耗时，不能推断全部失败都由并行造成。
+- [51150599867](https://github.com/Mrchen116/nano-multiagent/actions/runs/51150599867) 已换输入树 c93b758e8，2,999 通过、17 跳过、4 失败，片 4 和 5 判红。configuration-inspection-prewarm、model-connection-retry 两项及 evaluation-runtime 仍需逐项核对。先验最新基线源码及安装，后端等待协调，未合入组合只作归因。最终以本单同步最新 develop 后的完整工作流和正式调用条件为准，保留首轮 148 项失败及后续失败、跳过、未处理异常和版本对照。单一 M1 无并行所有权冲突，必验未通过继续 active，归档后再验正常 PR CI。
+- product-journey-review 设计核对。apps/desktop/src/config.rs 提供隔离无头源码入口，packaging/desktop/windows/CrewdenDesktop.iss 的 DataRoot 与 PrepareToInstall 支持真实覆盖安装。设计覆盖 LAN 允许和拒绝、Solo 与节点就绪、PA 回复、强杀收口与旧记录。夜间要求校验稳定包 tag 和摘要，在带空格目录实际安装、写入数据、候选覆盖并核验版本、身份、历史及后续请求，再做进程故障、慢启动、同步异常、重连和换址。审查编组 A 要求核对真实 Windows 作业与脱敏诊断，受控模型只用于验证产品链路。原始作业或必要观察缺失不能通过。
+- no spec delta。只加验证，未改变生命周期、助手、节点契约或模型可读信息，无需更新随包技能、迁移、界面原型或可见旅程录屏。保留五端豁免和变更外的既有检查。
+
+### 历史问题闭环
+
+- **R1-W1 closed**。复核 Author Resolution 与 design.md:81。configuration-inspector.ts:527、577、718 区分常驻和冷检查，可按同一 refresh_id 配对成功结果。40 秒延迟须确认实际受阻及同一 IM 实例恢复。
+- **R1-W2 closed**。复核 Author Resolution 与 design.md:82。work-sync.ts:21–27、63、225–229、303–372 支持区分格式隔离、403 三次短退避与单条确认。仍须看到后续不同健康事件获 IM 确认，普通流程异常照常判红。Round 2 无新增问题。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
