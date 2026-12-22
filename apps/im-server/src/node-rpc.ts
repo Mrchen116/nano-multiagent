@@ -158,7 +158,7 @@ export class NodeRpc<Connection> {
       };
       const abort = () => stop(abortError());
       const timer = setTimeout(() => {
-        if (CONFIGURATION_COMMANDS.has(command)) {
+        if (CONFIGURATION_COMMANDS.has(command) && connection !== undefined && this.transport.current(nodeId) === connection) {
           this.recordTimedOutConfigReply(requestId, {
             connection,
             nodeId,

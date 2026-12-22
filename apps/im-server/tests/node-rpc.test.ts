@@ -47,7 +47,7 @@ it('rejects malformed consumed fields but accepts old partial configuration snap
   rpc.close();
 });
 
-it('preserves offline, update, timeout and shutdown outcomes and ignores late replies', async () => {
+it('preserves offline, update, timeout and shutdown outcomes and absorbs timed-out config replies', async () => {
   vi.useFakeTimers();
   const {rpc, transport, connection} = fixture();
   transport.updating = () => true;
@@ -270,6 +270,22 @@ it('idempotently absorbs timed-out configuration replies with diagnostics withou
   await disconnectedReq;
   rpc.disconnect(connection);
   expect(rpc.accept(connection, 'agent.config', {request_id: 'dc-get', agent_id: 'pa_late', agent: null})).toBe(false);
+
+  // If disconnect occurs before a durable configuration request times out, the closed connection must not be retained.
+  const staleConn = {};
+  transport.current = () => staleConn;
+  const durableAfterDc = expect(rpc.request('node', 'agent.create', {
+    request_id: 'dc-before-timeout',
+    operation_id: 'op-dc',
+    candidate_fingerprint: 'fp-dc',
+    expected_previous_fingerprint: null,
+    agent: {agent_id: 'pa_dc'},
+  })).rejects.toMatchObject({statusCode: 504});
+  transport.current = () => connection;
+  rpc.disconnect(staleConn);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await durableAfterDc;
+  expect(rpc.accept(staleConn, 'agent.created', {request_id: 'dc-before-timeout', operation_id: 'op-dc', status: 'applied'})).toBe(false);
   rpc.close();
 });
 
