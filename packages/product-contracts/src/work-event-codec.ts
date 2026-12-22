@@ -3,9 +3,9 @@ import type {DecodedWorkEvent, ReceivedWorkFact, WorkAppendBatch, WorkJournalEve
 import {isWorkerRuntime} from './worker-runtimes.js';
 
 /** A domain error mapped by each HTTP/WS adapter, without coupling contracts to HTTP. */
-export type WorkEventErrorCode = 'invalid_event' | 'invalid_scope' | 'invalid_sequence' | 'invalid_arguments';
+export const WORK_EVENT_ERRORS = ['invalid_event', 'invalid_scope', 'invalid_sequence', 'invalid_arguments'] as const;
 export class WorkEventError extends Error {
-  constructor(message: WorkEventErrorCode) { super(message); }
+  constructor(readonly code: typeof WORK_EVENT_ERRORS[number]) { super(code); }
 }
 export const workObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown) => typeof value === 'string';

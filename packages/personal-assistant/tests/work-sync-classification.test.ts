@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { WORK_SYNC_ERROR_STATUS } from '@nano/product-contracts';
+import { WORK_SYNC_ERRORS } from '@nano/product-contracts';
 import { classifyWorkSyncError } from '../src/work-sync.js';
 
 test('only declared status/detail pairs enable event recovery', () => {
@@ -11,15 +11,17 @@ test('only declared status/detail pairs enable event recovery', () => {
     [401, 'retry', ['invalid_runtime_token']],
     [403, 'retry', ['node_not_registered']],
     [403, 'forbidden', ['scope_not_allowed']],
+    [404, 'retry', ['scope_not_allowed']],
     [409, 'pause', ['event_identity_conflict', 'part_identity_conflict', 'invalid_worker_parent',
       'session_identity_conflict', 'retired_main_session', 'main_session_conflict', 'work_redaction_required']],
     [413, 'pause', ['event_too_large']],
     [429, 'retry', ['work_sync_busy', 'work_sync_quota']],
   ] as const;
-  expect(groups.flatMap(([, , codes]) => [...codes]).sort()).toEqual(Object.keys(WORK_SYNC_ERROR_STATUS).sort());
+  const declared = Object.entries(WORK_SYNC_ERRORS).flatMap(([status, codes]) => codes.map(code => [Number(status), code]));
+  const expected = groups.flatMap(([status, , codes]) => codes.map(code => [status, code]));
+  expect(declared.sort()).toEqual(expected.sort());
   for (const [status, action, codes] of groups) {
     for (const code of codes) {
-      expect(WORK_SYNC_ERROR_STATUS[code]).toBe(status);
       expect(classifyWorkSyncError(status, code)).toBe(action);
     }
   }

@@ -1,6 +1,6 @@
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash } from 'node:crypto';
-import { WORK_SYNC_ERROR_STATUS, type WorkSyncErrorCode, workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
+import { type WorkSyncStatus, type WorkSyncErrorCode, workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
 import { skeletonizeWorkEventForSync } from '@nano/product-contracts/work-payload-bounds';
 import { WorkJournalCorruptError, type InboxStore } from './inbox.js';
 
@@ -16,39 +16,30 @@ interface Options {
   onError: (error: unknown) => void;
 }
 type SyncAction = 'quarantine' | 'shrink' | 'forbidden' | 'pause' | 'retry';
-const serverActions = {
-  invalid_event: 'quarantine',
-  invalid_scope: 'quarantine',
-  invalid_sequence: 'shrink',
-  invalid_arguments: 'shrink',
-  invalid_work_redactions: 'pause',
-  invalid_journal: 'pause',
-  invalid_work_progress: 'pause',
-  invalid_part: 'pause',
-  part_hash_mismatch: 'pause',
-  event_hash_mismatch: 'pause',
-  invalid_runtime_token: 'retry',
-  node_not_registered: 'retry',
-  scope_not_allowed: 'forbidden',
-  event_identity_conflict: 'pause',
-  part_identity_conflict: 'pause',
-  invalid_worker_parent: 'pause',
-  session_identity_conflict: 'pause',
-  retired_main_session: 'pause',
-  main_session_conflict: 'pause',
-  work_redaction_required: 'pause',
-  event_too_large: 'pause',
-  work_sync_busy: 'retry',
-  work_sync_quota: 'retry',
-} satisfies Record<WorkSyncErrorCode, SyncAction>;
-
-function knownDetail(code: string): code is WorkSyncErrorCode {
-  return Object.hasOwn(WORK_SYNC_ERROR_STATUS, code);
-}
+const serverActions: Partial<Record<number, Record<string, SyncAction>>> = {
+  400: {
+    invalid_event: 'quarantine', invalid_scope: 'quarantine',
+    invalid_sequence: 'shrink', invalid_arguments: 'shrink',
+    invalid_work_redactions: 'pause', invalid_journal: 'pause', invalid_work_progress: 'pause',
+    invalid_part: 'pause', part_hash_mismatch: 'pause', event_hash_mismatch: 'pause',
+  },
+  401: { invalid_runtime_token: 'retry' },
+  403: { node_not_registered: 'retry', scope_not_allowed: 'forbidden' },
+  // A parent session that hasn't registered yet is not a revoked Agent.
+  404: { scope_not_allowed: 'retry' },
+  409: {
+    event_identity_conflict: 'pause', part_identity_conflict: 'pause', invalid_worker_parent: 'pause',
+    session_identity_conflict: 'pause', retired_main_session: 'pause', main_session_conflict: 'pause',
+    work_redaction_required: 'pause',
+  },
+  413: { event_too_large: 'pause' },
+  429: { work_sync_busy: 'retry', work_sync_quota: 'retry' },
+} satisfies { [S in WorkSyncStatus]: Record<WorkSyncErrorCode<S>, SyncAction> };
 
 /** Only matching status/detail pairs can authorize narrowing or isolating an upload. */
 export function classifyWorkSyncError(status: number, code: string): SyncAction {
-  if (knownDetail(code) && WORK_SYNC_ERROR_STATUS[code] === status) return serverActions[code];
+  const actions = serverActions[status];
+  if (actions && Object.hasOwn(actions, code)) return actions[code];
   return [400, 409, 413].includes(status) ? 'pause' : 'retry';
 }
 

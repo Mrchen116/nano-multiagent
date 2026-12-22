@@ -30,7 +30,7 @@ export function getWorkSyncDirectory(db: DatabaseSync): string | undefined {
 export function authenticateWorkSync(ctx: ImContext, request: FastifyRequest): RuntimeIdentity {
   const token = /^Bearer\s+(.+)$/i.exec(request.headers.authorization ?? '')?.[1];
   const identity = token ? ctx.identity.authenticateRuntime(token) : null;
-  if (!identity) failWorkSync('invalid_runtime_token');
+  if (!identity) failWorkSync(401, 'invalid_runtime_token');
   return identity;
 }
 
@@ -45,11 +45,11 @@ export async function registerWorkRedactions(
   ctx: ImContext, identity: RuntimeIdentity, operation: { agent_id: string; operation_id: string }, manifest: WorkRedactionManifest,
 ): Promise<void> {
   const { db } = ctx, { node_id: node, owner_id: owner, node_epoch: epoch } = identity;
-  if (!workObject(manifest)) failWorkSync('invalid_work_redactions');
+  if (!workObject(manifest)) failWorkSync(400, 'invalid_work_redactions');
   const { journal_id: journal, entries } = manifest;
-  if (typeof journal !== 'string' || !journal || journal.length > 200 || !Array.isArray(entries)) failWorkSync('invalid_work_redactions');
+  if (typeof journal !== 'string' || !journal || journal.length > 200 || !Array.isArray(entries)) failWorkSync(400, 'invalid_work_redactions');
   if (!one(db, 'SELECT 1 FROM node_binding_state WHERE node_id=? AND owner_id=? AND node_epoch=? AND runtime_token_hash IS NOT NULL', node, owner, epoch))
-    failWorkSync('node_not_registered');
+    failWorkSync(403, 'node_not_registered');
 
   const staged = transaction(db, () => {
     const files = new Set<string>();
@@ -60,16 +60,16 @@ export async function registerWorkRedactions(
       WHERE node_id=? AND journal_id=? AND event_id=? AND seq<>?`);
     for (const entry of entries) {
       if (!entry || !integer(entry.seq) || entry.seq < 1 || typeof entry.event_id !== 'string' || !entry.event_id)
-        failWorkSync('invalid_work_redactions');
+        failWorkSync(400, 'invalid_work_redactions');
       const { seq, event_id: event } = entry;
       const matches = (row: Row) => row.node_id === node && row.journal_id === journal && row.seq === seq && row.event_id === event;
       const redactions = all(db, 'SELECT * FROM work_sync_redactions WHERE (node_id=? AND journal_id=? AND seq=?) OR event_id=?', node, journal, seq, event);
       if (redactions.some(row => !matches(row) || row.root_agent_id !== operation.agent_id || row.operation_id !== operation.operation_id))
-        failWorkSync('event_identity_conflict');
+        failWorkSync(409, 'event_identity_conflict');
       const committed = all(db, 'SELECT node_id,journal_id,seq,event_id,root_agent_id FROM agent_work_events WHERE (node_id=? AND journal_id=? AND seq=?) OR event_id=?', node, journal, seq, event);
-      if (committed.some(row => !matches(row) || row.root_agent_id !== operation.agent_id)) failWorkSync('event_identity_conflict');
+      if (committed.some(row => !matches(row) || row.root_agent_id !== operation.agent_id)) failWorkSync(409, 'event_identity_conflict');
       const uploads = findUploads.all(node, journal, seq, node, journal, event, seq) as Row[];
-      if (uploads.some(row => row.seq !== seq || row.event_id !== event || row.owner_id !== owner)) failWorkSync('event_identity_conflict');
+      if (uploads.some(row => row.seq !== seq || row.event_id !== event || row.owner_id !== owner)) failWorkSync(409, 'event_identity_conflict');
 
       db.prepare('INSERT OR IGNORE INTO work_sync_redactions VALUES(?,?,?,?,?,?)').run(node, journal, seq, event, operation.agent_id, operation.operation_id);
       db.prepare('DELETE FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?').run(node, journal, seq);
@@ -185,24 +185,24 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
   };
   const scope = (request: FastifyRequest) => {
     const identity = authenticateWorkSync(ctx, request), p = request.params as Row, journal = p.journal_id;
-    if (typeof journal !== 'string' || !journal.length || journal.length > 200) failWorkSync('invalid_journal');
+    if (typeof journal !== 'string' || !journal.length || journal.length > 200) failWorkSync(400, 'invalid_journal');
     const body = request.body as Row | undefined;
-    if (body && ['node_id', 'owner_id', 'node_epoch'].some(key => key in body)) failWorkSync('invalid_arguments');
+    if (body && ['node_id', 'owner_id', 'node_epoch'].some(key => key in body)) failWorkSync(400, 'invalid_arguments');
     const produced = request.headers['x-work-produced-seq'], pending = request.headers['x-work-processing-pending'];
     if (produced !== undefined || pending !== undefined) {
-      if (typeof produced !== 'string' || !/^\d+$/.test(produced) || !integer(Number(produced)) || typeof pending !== 'string' || !['true', 'false'].includes(pending)) failWorkSync('invalid_work_progress');
+      if (typeof produced !== 'string' || !/^\d+$/.test(produced) || !integer(Number(produced)) || typeof pending !== 'string' || !['true', 'false'].includes(pending)) failWorkSync(400, 'invalid_work_progress');
       const scoped = request.headers['x-work-ready-agents'];
       let readyAgents: Map<string, WorkReadyCut> | undefined;
       if (scoped !== undefined) {
-        if (typeof scoped !== 'string' || scoped.length > 8192) failWorkSync('invalid_work_progress');
+        if (typeof scoped !== 'string' || scoped.length > 8192) failWorkSync(400, 'invalid_work_progress');
         let values: unknown;
         try { values = JSON.parse(Buffer.from(scoped, 'base64url').toString('utf8')); }
-        catch { failWorkSync('invalid_work_progress'); }
-        if (!workObject(values)) failWorkSync('invalid_work_progress');
+        catch { failWorkSync(400, 'invalid_work_progress'); }
+        if (!workObject(values)) failWorkSync(400, 'invalid_work_progress');
         readyAgents = new Map();
         for (const [agent, cut] of Object.entries(values)) {
           const seq = workObject(cut) ? cut.main : cut;
-          if (!agent || !integer(seq) || seq > Number(produced)) failWorkSync('invalid_work_progress');
+          if (!agent || !integer(seq) || seq > Number(produced)) failWorkSync(400, 'invalid_work_progress');
           readyAgents.set(agent, workObject(cut) ? {main: seq} : seq);
         }
       }
@@ -230,7 +230,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
       const connection = ctx.gateway.nodes.get(identity.node_id);
       if (connection?.owner_id === identity.owner_id && connection.node_epoch === identity.node_epoch) connections.set(request, connection);
       if (active >= limits.globalConcurrency || activeNodes.has(identity.node_id))
-        failWorkSync('work_sync_busy');
+        failWorkSync(429, 'work_sync_busy');
       active++; activeNodes.add(identity.node_id); leases.set(request, identity.node_id); cleanup();
       await Promise.all(removals);
     },
@@ -245,19 +245,19 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
       const idHash = workEventIdentityHash(event);
       const idReceipt = one(db, 'SELECT event_id,identity_sha256 FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, event.seq);
       if (idReceipt) {
-        if (idReceipt.event_id !== event.event_id || idReceipt.identity_sha256 !== idHash) failWorkSync('event_identity_conflict');
+        if (idReceipt.event_id !== event.event_id || idReceipt.identity_sha256 !== idHash) failWorkSync(409, 'event_identity_conflict');
         continue;
       }
       const receipt = one(db, 'SELECT event_id,sha256 FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND seq=? LIMIT 1', identity.node_id, journal, event.seq);
       if (receipt) {
-        if (receipt.event_id !== event.event_id) failWorkSync('event_identity_conflict');
+        if (receipt.event_id !== event.event_id) failWorkSync(409, 'event_identity_conflict');
         if (receipt.sha256 !== hash(JSON.stringify(event))) {
           // Allow seamless full<->skeleton retry if the committed event's content fingerprint matches.
           const committedEvent = one(db, 'SELECT payload,identity_sha256 FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, event.seq);
           const committedHash = committedEvent
             ? (committedEvent.identity_sha256 ?? hash(String(committedEvent.payload)))
             : null;
-          if (!committedHash || committedHash !== idHash) failWorkSync('event_identity_conflict');
+          if (!committedHash || committedHash !== idHash) failWorkSync(409, 'event_identity_conflict');
         }
       }
     }
@@ -285,19 +285,19 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
   app.route({ ...options, ...jsonRouteOptions(workSyncHttp.uploadPart), handler: serve(async request => {
     const { identity, journal } = scope(request), p = request.params as Row;
     const parsed = workSyncHttp.uploadPart.bodySchema.safeParse(request.body);
-    if (!parsed.success) failWorkSync('invalid_part');
+    if (!parsed.success) failWorkSync(400, 'invalid_part');
     const seq = Number(p.seq), part = Number(p.part), payload = parsed.data;
     if (!integer(seq) || seq < 1 || !integer(part) || !payload || typeof payload.event_id !== 'string' || !payload.event_id.length || payload.event_id.length > 300 ||
-      !sha256(payload.sha256) || !sha256(payload.part_sha256) || !integer(payload.total_bytes) || payload.total_bytes < 1 || !integer(payload.total_parts)) failWorkSync('invalid_part');
-    if (payload.total_bytes > limits.eventMaxBytes) failWorkSync('event_too_large');
+      !sha256(payload.sha256) || !sha256(payload.part_sha256) || !integer(payload.total_bytes) || payload.total_bytes < 1 || !integer(payload.total_parts)) failWorkSync(400, 'invalid_part');
+    if (payload.total_bytes > limits.eventMaxBytes) failWorkSync(413, 'event_too_large');
     if (payload.total_parts !== Math.ceil(payload.total_bytes / limits.chunkBytes) || part >= payload.total_parts ||
-      typeof payload.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload.data)) failWorkSync('invalid_part');
+      typeof payload.data !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(payload.data)) failWorkSync(400, 'invalid_part');
     const bytes = Buffer.from(payload.data, 'base64');
     const size = Math.min(limits.chunkBytes, payload.total_bytes - part * limits.chunkBytes);
-    if (bytes.length !== size || hash(bytes) !== payload.part_sha256) failWorkSync('part_hash_mismatch');
+    if (bytes.length !== size || hash(bytes) !== payload.part_sha256) failWorkSync(400, 'part_hash_mismatch');
     const currentBinding = () => {
       const current = authenticateWorkSync(ctx, request);
-      if (current.owner_id !== identity.owner_id || current.node_id !== identity.node_id || current.node_epoch !== identity.node_epoch) failWorkSync('invalid_runtime_token');
+      if (current.owner_id !== identity.owner_id || current.node_id !== identity.node_id || current.node_epoch !== identity.node_epoch) failWorkSync(401, 'invalid_runtime_token');
     };
     const redacted = (): WorkSyncCursor | undefined => {
       const root = workRedaction(db, identity.node_id, journal, seq, payload.event_id);
@@ -312,21 +312,21 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     if (removed) return removed;
     const committed = one(db, 'SELECT * FROM work_sync_uploads WHERE node_id=? AND journal_id=? AND seq=? AND committed=1 LIMIT 1', identity.node_id, journal, seq);
     if (committed) {
-      if (committed.event_id !== payload.event_id) failWorkSync('event_identity_conflict');
+      if (committed.event_id !== payload.event_id) failWorkSync(409, 'event_identity_conflict');
       const idRow = one(db, 'SELECT was_skeleton FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, seq);
       // A previously skeleton-committed event may be retried as a full chunked upload when edgeRelay is off.
       if (idRow?.was_skeleton === 1) return cursor(identity, journal);
       if (committed.sha256 !== payload.sha256 || committed.total_bytes !== payload.total_bytes || committed.total_parts !== payload.total_parts)
-        failWorkSync('event_identity_conflict');
+        failWorkSync(409, 'event_identity_conflict');
       return cursor(identity, journal);
     }
     const previous = through(identity.node_id, journal);
     if (seq > previous + 1) return cursor(identity, journal);
     if (seq <= previous) {
       const event = one(db, 'SELECT event_id FROM agent_work_events WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, seq);
-      if (event && event.event_id !== payload.event_id) failWorkSync('event_identity_conflict');
+      if (event && event.event_id !== payload.event_id) failWorkSync(409, 'event_identity_conflict');
       const idReceipt = one(db, 'SELECT event_id FROM work_sync_identities WHERE node_id=? AND journal_id=? AND seq=?', identity.node_id, journal, seq);
-      if (idReceipt && idReceipt.event_id !== payload.event_id) failWorkSync('event_identity_conflict');
+      if (idReceipt && idReceipt.event_id !== payload.event_id) failWorkSync(409, 'event_identity_conflict');
       return cursor(identity, journal);
     }
     const id = hash(JSON.stringify([identity.owner_id, identity.node_id, identity.node_epoch, journal, seq, payload.event_id, payload.sha256]));
@@ -339,11 +339,11 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
       removeFiles(upload.id);
       upload = undefined;
     }
-    if (upload && (upload.id !== id || upload.total_bytes !== payload.total_bytes || upload.total_parts !== payload.total_parts)) failWorkSync('event_identity_conflict');
+    if (upload && (upload.id !== id || upload.total_bytes !== payload.total_bytes || upload.total_parts !== payload.total_parts)) failWorkSync(409, 'event_identity_conflict');
     if (!upload) {
       const reserved = one(db, 'SELECT coalesce(sum(total_bytes),0) bytes FROM work_sync_uploads WHERE committed=0')!.bytes;
       if (payload.total_bytes > limits.nodeStagingBytes || reserved + payload.total_bytes > limits.globalStagingBytes)
-        failWorkSync('work_sync_quota');
+        failWorkSync(429, 'work_sync_quota');
       db.prepare('INSERT INTO work_sync_uploads VALUES(?,?,?,?,?,?,?,?,?,?,?,0)').run(id, identity.owner_id, identity.node_id, identity.node_epoch,
         journal, seq, payload.event_id, payload.sha256, payload.total_bytes, payload.total_parts, Date.now());
       upload = { id, ...payload };
@@ -352,7 +352,7 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
     uploadsInFlight.set(id, new Promise<void>(resolve => { finish = resolve; }));
     try {
       const old = one(db, 'SELECT sha256 FROM work_sync_parts WHERE upload_id=? AND part=?', id, part);
-      if (old && old.sha256 !== payload.part_sha256) failWorkSync('part_identity_conflict');
+      if (old && old.sha256 !== payload.part_sha256) failWorkSync(409, 'part_identity_conflict');
       if (!old) {
         const folder = join(directory, id); mkdirSync(folder, { recursive: true, mode: 0o700 });
         if (process.platform !== 'win32') {
@@ -390,10 +390,10 @@ export function registerWorkSyncRoutes(app: FastifyInstance, ctx: ImContext): vo
         }
         const removed = redacted();
         if (removed) return removed;
-        if (offset !== payload.total_bytes || digest.digest('hex') !== payload.sha256) failWorkSync('event_hash_mismatch');
+        if (offset !== payload.total_bytes || digest.digest('hex') !== payload.sha256) failWorkSync(400, 'event_hash_mismatch');
         let event: unknown;
-        try { event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { failWorkSync('invalid_event'); }
-        if (!workObject(event) || event.seq !== seq || event.event_id !== payload.event_id) failWorkSync('event_identity_conflict');
+        try { event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { failWorkSync(400, 'invalid_event'); }
+        if (!workObject(event) || event.seq !== seq || event.event_id !== payload.event_id) failWorkSync(409, 'event_identity_conflict');
         currentBinding();
         const committedAck = ctx.gateway.work.append(identity.node_id, { journal_id: journal, from_seq: seq, events: [event] }, true, connections.get(request));
         transaction(db, () => {
