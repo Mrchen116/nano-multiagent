@@ -1,3 +1,4 @@
+import { seedDatabaseFile } from './helpers/database-file.js';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,7 @@ async function fixture(published = true) {
   if (published) {
     writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
   }
-  const app = await createServer({ dbPath: join(dir, 'im.sqlite3'), publicUrl: 'https://nano.example', nodeReleaseDir: dir });
+  const app = await createServer({ dbPath: seedDatabaseFile(join(dir, 'im.sqlite3')), publicUrl: 'https://nano.example', nodeReleaseDir: dir });
   closers.push(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
   const pair = await registerActiveUser(app.im.identity, 'alice', 'password1', 'Alice');
   app.im.identity.initializeCompany(pair.user.id);
@@ -323,7 +324,7 @@ it('enforces strict HTTPS by default and enables self-contained Desktop material
 
   // 1) Default (allowPrivateHttp=false): private HTTP IM hides desktop_* and unix script.
   const closedApp = await createServer({
-    dbPath: join(dir, 'closed.sqlite3'),
+    dbPath: seedDatabaseFile(join(dir, 'closed.sqlite3')),
     publicUrl: 'http://10.24.8.15:8011',
     nodeReleaseDir: dir,
     allowPrivateHttp: false,
