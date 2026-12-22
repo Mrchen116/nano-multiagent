@@ -76,8 +76,9 @@ it('defaults new and existing Agents to context management and persists explicit
 }, process.platform === 'win32' ? 50_000 : 30_000);
 
 
-// A single cold runtime start took over 15s under Windows shard load.
+// The original 15s outer limit expired under Windows shard load. Track startup separately.
 it('gives a private Personal Agent the same default context tools without business permissions', async () => {
+  const phase = trackTestPhases('PA runtime startup');
   const home = await mkdtemp(join(tmpdir(), 'nano-pa-context-default-'));
   let client: RuntimeClient | undefined;
   try {
@@ -86,11 +87,17 @@ it('gives a private Personal Agent the same default context tools without busine
     const config = {agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'deepseek-official',model:'deepseek-flash',toolAllowlist:[],
       personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1}};
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
+    phase('PA session');
     await client.rpc.request('session.ensure',{sessionId:'pa-default',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
+    phase('PA capabilities');
     const view = await client.rpc.request('session.capabilities',{sessionId:'pa-default'}) as {tools:string[]};
     expect(view.tools).toEqual(expect.arrayContaining(contextTools));
     expect(view.tools).not.toContain('bash'); expect(view.tools).not.toContain('pwsh'); expect(view.tools).not.toContain('plugin_manager');
-  } finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
+  } finally {
+    phase('PA cleanup');
+    try { await client?.shutdown(); }
+    finally { await rm(home,{recursive:true,force:true}); }
+  }
 }, process.platform === 'win32' ? 30_000 : 15_000);
 
 it.each(['cc','codex','dsh'] as const)('allows bounded internal context operations with %s Auto off while retaining child business denial', async (rules) => {
