@@ -118,3 +118,42 @@ Approved（0 CRITICAL / 0 WARNING）
 
 - R3-R1 accepted，阶段订阅限于实际准备调用，立即记录总时长、阶段和返回时的实际进程存活检查，保留全部原断言。
 - R3-R2 accepted，按 run 的阶段与取消状态选择退出后本地收尾。正常路径和答题不改变文件处理方式。
+
+## Round 4
+
+- reviewer: Codex /root/deadline_design，独立 Gate 2 复审
+- target: c44c7f26a5258f140029b6e8f585df8a4777ad65，incident.md 第五场景、design.md:46 与 M1 增量
+- review_mode: delta
+- mode_reason: 本轮只改变单个集成测试文件的用例根目录来源，实际数据库、计时、共享接口和交付边界不变
+- retained_from: Round 3，保留前四场景的预算、进程回收、排队反例、交付与隔离要求。五端、审查能力和无迁移判断仍适用
+- started_at: 2026-12-23T07:16:48+09:00
+- completed_at: 2026-12-23T07:17:31+09:00
+- duration: 43s
+
+### Verdict
+
+Approved（0 CRITICAL / 0 WARNING）
+
+### Coverage 与证据
+
+- /private/tmp/nano-1108-evidence/158071839012.txt、158071839554.txt 中，两个受控排队探针分别于 18,102 和 18,083 ms 返回，均早于独立 stat 完成，有一次调用且 PID 已消失。两机完整文件各 8/8，另计重复对照 22/24。158071839012.txt:802–843 中普通挂起和延迟 EOF 分别耗时 21,215.68、22,160.79 ms，从 auditWritten 到 productClosed 分别 3,192、4,042 ms。后者实际报 provider-entered 缺失，同时已记录操作超界，不能认定该次确实进入模型。src/evaluation.ts:207–220 的 productClosed 也覆盖等待退出、关闭通信，两段间隔无法单独定位到某个库。
+- 核查同目录 158079965723.txt、158079966332.txt 的插桩、交叉顺序和实际 DBTIME 行。两机按相反顺序交替切换同一挂起测试根，每机每种根各 8 次，32/32。系统临时根三库打开合计 1,528–3,800 ms，整个关闭 75–2,213 ms。作业根打开合计 102–196 ms，关闭 10–12 ms。PA.stop 全部为 0–1 ms。这是两机同一代码在不同位置的实测差异，能支持优先用作业临时根。两盘的交叉样本均未超限，不能由此断定上轮两次或更早样本的唯一原因，也不能保证后续磁盘延迟有固定上界。
+- packages/dsh-integration/src/evaluation.ts:225–235 从 options.root 派生各阶段目录，evals/owner-chat-product.ts:23–32、100 用该目录实际打开、关闭三库。tests/evaluation-runtime.test.ts 的各个 mkdtemp 共用作业提供的父目录即可保留随机隔离、真实 IO、锁、同步、快照和逐例清理。单独的短控制目录由运行时分配和清理，仍走原路径。未设置 RUNNER_TEMP 时保留本机默认行为，无需更改生产、全局环境、CI 或产品契约。
+- M1 须在最终未插桩版本分开记录每台 Windows 的完整文件与各 6 对重复对照。核对实际作业根、生效的本机回退、并行隔离、真实进入、PID、用量与清理。保持 Windows [17,950, 21,000) ms 和整例 25 秒等原断言，不用复跑覆盖原失败。现有交叉对照只更换挂起用例的目录，不能代替全文件改动后的验收。本轮仅审设计和已有日志，未执行测试。
+
+### 历史问题闭环
+
+- R3-R1 accepted，closed。tests/evaluation-runtime.test.ts:282–307 对单次调用订阅阶段，结束即解除，先记录时间和阶段再读取进入标记、核对 PID 与用量。标记缺失的原始日志仍保留超界数值。
+- R3-R2 accepted，closed。src/evaluation.ts:163–182、215–222 用取消状态与 prepare 阶段限定同步收尾，答题和正常操作保留原文件处理。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R4-R1** 交付证据可分别记录用例数据根是否位于 RUNNER_TEMP 下、是否已清除该实例子目录，无需打印完整路径。区分运行时单独持有的短控制目录，避免把作业根变化描述成所有临时文件都已迁移。
+
+### Author Resolutions
+
+- R4-R1 accepted，使用作业临时目录的现场记录创建与回收数量。仅测试数据根改变，运行时短控制目录由控制器另行管理。
