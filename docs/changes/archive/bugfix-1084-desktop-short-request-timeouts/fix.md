@@ -35,7 +35,7 @@
   - `direct_client`（`lan.rs`）与 `http_client`（`host_server.rs`）保持 `5s connect_timeout + 150s` 总超时不变；
   - `handle_im_proxy`（`host_server.rs:5762`）、`transfer`（`system_actions.rs:334`）、`CREATE_NODE_AGENT`（`host_server.rs:3353`）保持长超时不变；
   - `stream_read` 中的 `SYNC` / `CONVERSATIONS` 超时写在请求构造闭包内，确保 401 刷新重试同样受短超时约束；
-  - 所有短超时使用 `host_server.rs` 集中定义的命名 `pub(crate) const` 常量，不散落魔法数字。
+  - 本次新增/补齐的短超时均使用 `host_server.rs` 集中定义的命名 `pub(crate) const` 常量，不散落魔法数字（既有多处已带显式短超时的调用保持原字面量，避免扩大 diff）。
 
 ## 本次审查安排
 
@@ -68,12 +68,12 @@
   10. `apps/desktop/src/updater.rs`：`obtain_im_access_token` 中 `IM_ME` -> `IM_AUTH_VERIFY_TIMEOUT`
   11. `apps/desktop/src/updater.rs`：`begin_node_update`（`NODE_UPDATE`）与 `request_node_cancellation`（`CANCEL_NODE_UPDATE`）-> `IM_NODE_UPDATE_CONTROL_TIMEOUT`
   12. `apps/desktop/src/updater.rs`：`spawn_online_node_update_poller` 中 `NODES` -> `IM_NODE_STATUS_POLL_TIMEOUT`
-- 核查其余 `im_client` / `direct_client` / `http_client` 调用点：
+- 核查其余 `im_client` / `direct_client` / `http_client` 调用点（以下行号为基线 `9088db43e` 位置）：
   - `lan.rs:388,431`（5s）、`host_server.rs:2147`（800ms）、`host_server.rs:5392`（8s）、`notifications.rs:1261,1306`（8s）、`updater.rs:1982`（15s）、`usage.rs:305,437`（4s）、`local_im.rs:1164,1749,2041`（8s/10s/<=1.2s）均已带显式短超时，无遗漏短调用点；
   - `direct_client`（`lan.rs:377-378`）与 `http_client`（`host_server.rs:847-851`）继续保留 `5s connect_timeout + 150s` 总超时；
-  - `handle_im_proxy`（`host_server.rs:5762`）、`transfer`（`system_actions.rs:334`）与 `CREATE_NODE_AGENT`（`host_server.rs:3353`）保持长超时不变。
+  - `handle_im_proxy`（`host_server.rs:5762`）、`transfer`（`system_actions.rs:334`）与直接调用的 `CREATE_NODE_AGENT`（`host_server.rs:3353`）保持 150s 默认超时不变，代理路由 `POST /im/v1/nodes/:node_id/agents` 仍由 `im_proxy_request` 覆盖为 410s。
 - 新增 3 组并发慢服务端（`std::future::pending` 建连后永久挂起）真实超时回归测试：
-  - `host_server::tests::short_im_requests_time_out_without_inheriting_proxy_default`（覆盖全部 6 处 `host_server.rs` 短调用 + 验证 `im_proxy_request` 未给普通代理覆盖短超时且 `CREATE_NODE_AGENT` 仍为 410s）
+  - `host_server::tests::short_im_requests_time_out_without_inheriting_proxy_default`（覆盖全部 6 处 `host_server.rs` 短调用 + 验证 `im_proxy_request` 未给普通代理覆盖短超时且代理路径 `POST /im/v1/nodes/:node_id/agents` 仍为 410s）
   - `notifications::tests::hung_notification_http_calls_time_out_without_waiting_150s`（覆盖 `SYNC`、`CONVERSATIONS` 回退及 `WS_TICKET`）
   - `updater::tests::hung_updater_im_calls_time_out_without_waiting_150s`（覆盖 `IM_ME`、`NODE_UPDATE`、`CANCEL_NODE_UPDATE` 及 `NODES` 轮询超时后下一轮恢复）
 
