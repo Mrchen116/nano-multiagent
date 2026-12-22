@@ -314,6 +314,8 @@ describe('M2 IM Tier 2 skeleton ring buffer, canonical_seq, revisions & exemptio
     for (const agentId of agentIds) {
       const reg = { seq: seq++, event_id: `${agentId}:reg`, root_agent_id: agentId, session_id: `${agentId}:main`, type: 'session_registered', observed_at: new Date(benchBaseMs).toISOString(), payload: { scope: 'global_main', runtime: 'dsh' } };
       expect((await postBatch('j-bench', reg.seq, [reg])).statusCode).toBe(200);
+      // Exercise real batched uploads without making disk flush latency the storage metric.
+      const batch: unknown[] = [];
       for (let t = 1; t <= TURNS_PER_AGENT; t++) {
         // Realistic multi-item turn: turn_started + 24 KiB tool_end + assistant message w/ reasoning + message_sent + turn_end.
         const obs = new Date(benchBaseMs + t * stepMs).toISOString();
@@ -322,9 +324,14 @@ describe('M2 IM Tier 2 skeleton ring buffer, canonical_seq, revisions & exemptio
         const turnEnd = { ...base[base.length - 1]!, seq: seq + base.length };
         const raw = [...base.slice(0, -1), msgEv, turnEnd];
         const events = raw.map(e => skeletonizeWorkEventForSync(e, sha256(JSON.stringify(e.payload))));
-        const res = await postBatch('j-bench', seq, events);
-        expect(res.statusCode, res.body).toBe(200);
+        batch.push(...events);
         seq += events.length;
+        if (t % 5 === 0 || t === TURNS_PER_AGENT) {
+          const res = await postBatch('j-bench', seq - batch.length, batch);
+          expect(res.statusCode, res.body).toBe(200);
+          expect(res.json().through_seq).toBe(seq - 1);
+          batch.length = 0;
+        }
       }
     }
     db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM;');

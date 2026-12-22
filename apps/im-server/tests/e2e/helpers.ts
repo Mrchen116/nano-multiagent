@@ -96,6 +96,12 @@ export async function start(existingDbPath?: string, environment: NodeJS.Process
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  cleanups.push(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      await once(child, "exit");
+    }
+  });
   child.stderr!.on("data", (d) => (stderr += d));
   const port = await new Promise<number>((resolve, reject) => {
     const timeout = setTimeout(() => reject(Error(stderr)), 10000);
@@ -110,12 +116,6 @@ export async function start(existingDbPath?: string, environment: NodeJS.Process
       clearTimeout(timeout);
       reject(Error(stderr));
     });
-  });
-  cleanups.push(async () => {
-    if (child.exitCode === null) {
-      child.kill("SIGTERM");
-      await once(child, "exit");
-    }
   });
   const base = `http://127.0.0.1:${port}`;
   const http = async (

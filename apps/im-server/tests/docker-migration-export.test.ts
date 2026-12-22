@@ -1,11 +1,12 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { expect, it } from "vitest";
+import { expectPrivateFile } from './helpers/private-file.js';
 import { openDatabase } from "../src/db.js";
 import {
   DockerMigrationExportError,
@@ -13,6 +14,15 @@ import {
 } from "../src/docker-migration-export.js";
 import { createIdentity } from "../src/identity.js";
 import { createServer, resolveSecret } from "../src/server.js";
+
+function extractArchive(archive: string, destination: string) {
+  // Windows inbox tar can reject PAX paths outside the active ANSI code page.
+  if (process.platform === 'win32') {
+    execFileSync('python', ['-X', 'utf8', '-m', 'tarfile', '-e', archive, destination]);
+  } else {
+    execFileSync('tar', ['-xzf', archive, '-C', destination]);
+  }
+}
 
 function parseTarHeaders(tarBytes: Buffer) {
   const entries: Array<{ path: string; uid: number; gid: number; mode: number; typeflag: string }> = [];
@@ -239,7 +249,7 @@ it('upgrades only the copied legacy Solo database and keeps its application poli
     });
     const extract = join(root, 'extracted');
     await mkdir(extract);
-    execFileSync('tar', ['-xzf', result.archive_path, '-C', extract]);
+    extractArchive(result.archive_path, extract);
     const copied = new DatabaseSync(join(extract, 'crewden-im-migration/seed-data/im_service.sqlite3'), {readOnly: true});
     try {
       expect(copied.prepare('SELECT public_application_enabled FROM team_settings').get()).toEqual({public_application_enabled: 0});
@@ -291,7 +301,7 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
       admin_username: "team_founder",
       public_url: "http://192.168.1.88:18088",
     });
-    expect((await stat(result.archive_path)).mode & 0o077).toBe(0);
+    expectPrivateFile(result.archive_path);
 
     // 1. Live Solo DB MUST remain 100% untouched (owner username, sessions, pairing codes, online node, and existing team initialization).
     expect(
@@ -313,10 +323,10 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     expect(headers.some((h) => h.path.endsWith(`uploads/${seeded.longAttachmentName}`))).toBe(true);
     expect(headers.some((h) => h.path.endsWith(".tmp"))).toBe(false);
 
-    // 3. Extract with system tar and verify docker-compose.yml, README (zero password leak), and SQLite state.
+    // 3. Extract the archive and verify docker-compose.yml, README (zero password leak), and SQLite state.
     const extractDir = join(root, "extracted");
     await mkdir(extractDir, { recursive: true });
-    execFileSync("tar", ["-xzf", result.archive_path, "-C", extractDir]);
+    extractArchive(result.archive_path, extractDir);
     const migRoot = join(extractDir, "crewden-im-migration");
 
     const readme = await readFile(join(migRoot, "README-MIGRATE.txt"), "utf8");

@@ -43,9 +43,21 @@ it('restores the original binding and drains both agents through 3228 without sk
   expect(await ensure('peer','second')).toMatchObject({type:'ack'});
   inbox.append(registration);
   inbox.append({...registration,root_agent_id:'peer',session_id:'second',event_id:'second:registered',payload:{scope:'global_main'}});
-  const append = (i:number) => inbox.append({root_agent_id:i%2?'peer':'global',session_id:i%2?'second':'main',
-    event_id:'fact-'+i,type:'recording_degraded',payload:{text:String(i)}});
-  for(let i=3;i<=3205;i++) append(i);
+  const fact = (i:number) => ({root_agent_id:i%2?'peer':'global',session_id:i%2?'second':'main',
+    event_id:'fact-'+i,type:'recording_degraded' as const,payload:{text:String(i)}});
+  const append = (i:number) => inbox.append(fact(i));
+  // Seed the long acknowledged prefix through real per-session transactions. The corrupt
+  // boundary and all alternating events after it still commit one at a time.
+  // Keep both agents in each full upload batch.
+  for (let start=3; start<=3205; start+=20) {
+    const block = Array.from({length:Math.min(20,3206-start)}, (_, i) => fact(start+i));
+    for (const session of ['second','main']) {
+      const events = block.filter(event => event.session_id === session);
+      const throughSeq = (inbox.workCut(session)?.throughSeq ?? 0) + events.length;
+      inbox.commitWork(session, {rootSessionId:session, throughSeq, replayFrom:throughSeq+1, modelVersion:'none'}, events);
+    }
+  }
+  expect(inbox.journalSeq).toBe(3205);
   sync.start();
   await expect.poll(()=>inbox.throughSeq,{timeout:15000}).toBe(3205);
   await sync.stop();

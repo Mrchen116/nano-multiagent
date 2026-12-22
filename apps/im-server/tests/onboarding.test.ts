@@ -9,7 +9,7 @@ const version = '0.2.0';
 const manifest = { version, source_commit: 'a'.repeat(40), sha256: 'b'.repeat(64), package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0', download_url: `https://github.com/Mrchen116/nano-multiagent/releases/download/v${version}/nano-node.tgz` };
 
 const closers: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+afterEach(async () => { for (const close of closers.splice(0).reverse()) await close(); });
 async function fixture(published = true) {
   const dir = mkdtempSync(join(tmpdir(), 'nano-onboarding-'));
   if (published) {
