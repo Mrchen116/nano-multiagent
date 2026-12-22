@@ -105,6 +105,40 @@ const STANDARD_PLUGIN_DIR_ENTRIES = new Set([
 const AGENT_CONTEXT_BUNDLE = 'dsh-agent-context';
 const DEFAULT_RESIDENT_IDLE_MS = 5 * 60_000;
 
+// Only startup emits progress. Once health succeeds, silence during initialize is expected.
+type InspectionPhase =
+  | { kind: 'startup'; startupDeadline: number; idleAt: number }
+  | { kind: 'initialize'; startupDeadline: number }
+  | { kind: 'worker'; workerDeadline: number }
+  | { kind: 'owner_plugin'; workerDeadline: number; pluginDeadline: number }
+  | { kind: 'resident'; residentDeadline: number };
+
+type PhaseBudget = { expiresAt: number } & (
+  | { kind: 'startup'; reason: 'startup_stalled' | 'startup_limit' }
+  | { kind: 'initialize'; reason: 'startup_limit' }
+  | { kind: 'worker'; reason: 'worker_limit' }
+  | { kind: 'owner_plugin'; reason: 'owner_plugin_limit' }
+  | { kind: 'resident'; reason: 'resident_limit' }
+);
+
+function phaseBudget(phase: InspectionPhase): PhaseBudget {
+  const {kind} = phase;
+  switch (kind) {
+    case 'startup':
+      return phase.idleAt < phase.startupDeadline
+        ? {kind, expiresAt: phase.idleAt, reason: 'startup_stalled'}
+        : {kind, expiresAt: phase.startupDeadline, reason: 'startup_limit'};
+    case 'initialize':
+      return {kind, expiresAt: phase.startupDeadline, reason: 'startup_limit'};
+    case 'worker':
+      return {kind, expiresAt: phase.workerDeadline, reason: 'worker_limit'};
+    case 'owner_plugin':
+      return {kind, expiresAt: Math.min(phase.workerDeadline, phase.pluginDeadline), reason: 'owner_plugin_limit'};
+    case 'resident':
+      return {kind, expiresAt: phase.residentDeadline, reason: 'resident_limit'};
+  }
+}
+
 /** Return the default startup-progress silence budget before declaring `startup_stalled`.
  *
  * Windows Defender scans and slow VM CPU contention can stall a single synchronous
@@ -520,10 +554,11 @@ export class ConfigurationInspector {
     resident.idleTimer = undefined;
 
     const residentMs = this.options.residentTimeoutMs ?? budgets.residentMs;
-    const deadline = Math.min(input.deadlineAt ?? Infinity, Date.now() + residentMs);
-    let timeoutReason: string | undefined;
+    const budget = phaseBudget({kind:'resident', residentDeadline:Date.now() + residentMs});
+    const deadline = Math.min(input.deadlineAt ?? Infinity, budget.expiresAt);
+    let timeoutReason: PhaseBudget['reason'] | 'request_deadline' | undefined;
     const expire = () => {
-      timeoutReason = input.deadlineAt !== undefined && input.deadlineAt < started + residentMs ? 'request_deadline' : 'resident_limit';
+      timeoutReason = input.deadlineAt !== undefined && input.deadlineAt < started + residentMs ? 'request_deadline' : budget.reason;
       flight.abort.abort(new InspectionError('catalog_timeout', 'Resident capability inspection deadline exceeded'));
     };
     const signal = flight.abort.signal;
@@ -648,21 +683,19 @@ export class ConfigurationInspector {
     const startupDeadline = started + startupMs;
     const startupIdleMs = this.options.startupIdleMs ?? defaultStartupIdleMs(process.platform === 'win32', budgets.workerMs);
     const deadline = Math.min(input.deadlineAt ?? Infinity, started + startupMs + executionMs);
-    let timeoutReason: string | undefined, armedReason: string, expiresAt: number, modules = 0;
+    let timeoutReason: PhaseBudget['reason'] | 'request_deadline' | undefined;
+    let budget: PhaseBudget, expiresAt: number, modules = 0;
     const expire = () => {
-      timeoutReason = armedReason;
+      timeoutReason = budget.expiresAt > deadline ? 'request_deadline' : budget.reason;
       flight.abort.abort(new InspectionError('catalog_timeout', 'Capability inspection deadline exceeded'));
     };
-    const armDeadline = (at: number, reason: string) => {
-      expiresAt = Math.min(deadline,at);
-      armedReason = at > deadline ? 'request_deadline' : reason;
+    const armDeadline = (phase: InspectionPhase) => {
+      budget = phaseBudget(phase);
+      expiresAt = Math.min(deadline, budget.expiresAt);
       return setTimeout(expire, Math.max(0, expiresAt-Date.now()));
     };
-    const armStartup = () => {
-      const idleAt = Date.now()+startupIdleMs;
-      return idleAt < startupDeadline ? armDeadline(idleAt,'startup_stalled') : armDeadline(startupDeadline,'startup_limit');
-    };
-    let timer = startupMs ? armStartup() : armDeadline(started+workerMs,'worker_limit');
+    const armStartup = () => armDeadline({kind:'startup', startupDeadline, idleAt:Date.now()+startupIdleMs});
+    let timer = startupMs ? armStartup() : armDeadline({kind:'worker', workerDeadline:started+workerMs});
     const signal = flight.abort.signal;
     const checkDeadline = () => {
       if (!signal.aborted && Date.now() >= expiresAt) expire();
@@ -673,7 +706,7 @@ export class ConfigurationInspector {
     let worker: RuntimeClient | undefined;
     let result: unknown;
     let failure: InspectionError | undefined;
-    let stage = 'recovery';
+    let stage: 'recovery' | 'startup' | 'initialize' | ConfigurationInspection['method'] = 'recovery';
     const abort = () => worker?.rpc.notify('configuration.cancel', {});
     signal.addEventListener('abort', abort, {once:true});
     try {
@@ -699,20 +732,17 @@ export class ConfigurationInspector {
           this.log('inspection.loaded', {...trace,modules,elapsed_ms:Date.now()-started});
           stage = 'initialize';
           clearTimeout(timer);
-          // `runtime.health` already unregistered `configuration.startup.progress`, so
-          // `initialize` emits no progress notifications; bound it by the remaining `startupMs`
-          // cap (or earlier request deadline) instead of re-arming the silence-based timer.
-          timer = armDeadline(startupDeadline, 'startup_limit');
+          timer = armDeadline({kind:'initialize', startupDeadline});
         }
         await worker!.rpc.request('initialize', {protocol:1, agents:[], bindings:[], providers:input.providers, packageManager:input.packageManager});
         checkDeadline();
         if (startupMs) {
           clearTimeout(timer);
-          timer = armDeadline(Date.now()+executionMs,'worker_limit');
+          timer = armDeadline({kind:'worker', workerDeadline:Date.now()+executionMs});
           worker!.rpc.handle('configuration.inspection.owner_plugin', () => {
             checkDeadline();
             clearTimeout(timer);
-            timer = armDeadline(Math.min(expiresAt,Date.now()+workerMs),'owner_plugin_limit');
+            timer = armDeadline({kind:'owner_plugin', workerDeadline:expiresAt, pluginDeadline:Date.now()+workerMs});
             this.log('inspection.owner_plugin', {...trace,remaining_ms:expiresAt-Date.now()});
             return {};
           });

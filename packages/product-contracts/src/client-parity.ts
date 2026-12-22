@@ -10,6 +10,17 @@ import { COLLABORATION_SCOPES } from './collaboration.js';
 import { TASK_MODES, TASK_STATUSES, TASK_WAIT_KINDS } from './task-graphs.js';
 import { workerModelProbeStatuses, workerRuntimes } from './worker-runtimes.js';
 
+/** Close frames emitted by /im/ws/user. Other peers may send additional codes. */
+export const USER_STREAM_CLOSE_CODES = {
+  goingAway: 1001,
+  unsupportedData: 1003,
+  policyViolation: 1008,
+  messageTooBig: 1009,
+  tryAgainLater: 1013,
+  replaced: 4009,
+} as const;
+export type UserStreamCloseCode = typeof USER_STREAM_CLOSE_CODES[keyof typeof USER_STREAM_CLOSE_CODES];
+
 export const USER_NOTIFICATION_KINDS = [
   'human_message',
   'mention',

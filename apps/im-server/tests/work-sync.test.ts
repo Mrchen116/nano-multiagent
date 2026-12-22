@@ -54,6 +54,18 @@ test('an offline machine reads its durable journal with runtime credentials, wit
   expect((await f.request('GET', prefix, undefined, 'wrong-token')).statusCode).toBe(401);
   expect((await f.request('GET', '/im/v1/conversations')).statusCode).toBe(401);
 });
+
+test('missing parent and revoked scope share a detail but keep distinct statuses without advancing the cursor', async () => {
+  const f = await fixture();
+  for (const [root, status] of [['root', 404], ['outsider', 403]] as const) {
+    const child = { ...event(1, { scope: 'subagent', parent_session_id: 'missing' }), root_agent_id: root };
+    const response = await f.request('POST', `${prefix}/events`, { from_seq: 1, events: [child] });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toMatchObject({ detail: 'scope_not_allowed' });
+    expect((await f.request('GET')).json()).toMatchObject({ through_seq: 0 });
+  }
+});
+
 test('advancing a cursor never rewrites previously committed hash receipts',async()=>{
  const f=await fixture();await f.request('POST',`${prefix}/events`,{from_seq:1,events:[event(1)]});
  const original=f.db.prepare('SELECT * FROM work_sync_uploads LIMIT 1').get() as any;

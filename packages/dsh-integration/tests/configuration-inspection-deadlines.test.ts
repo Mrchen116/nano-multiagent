@@ -78,18 +78,20 @@ it.each(['workspace manifest','global manifest','Cordis profile'])('enforces the
 },20_000);
 
 it('includes custom root plugins in the original hard deadline',async()=>{
-  const {home,inspector,input,failures}=await fixture();
+  const {home,inspector,input,failures,events}=await fixture();
   const plugin=join(home,'extra.mjs');
   await writeFile(plugin,"export const name='extra'; export function apply(){}");
   const profilePatch=[{insert:[{id:'root-plugin',name:plugin}]}];
   await expect(inspector.inspect({...input,profilePatch})).rejects.toMatchObject({code:'catalog_timeout'});
   expect(failures).toEqual(['initialize']);
+  expect(events.find(e=>e.event==='inspection.operation_failed')?.timeout_reason).toBe('worker_limit');
 },10_000);
 
 it('honors an earlier caller deadline during managed bootstrap',async()=>{
-  const {inspector,input,failures}=await fixture();
+  const {inspector,input,failures,events}=await fixture();
   await expect(inspector.inspect({...input,deadlineAt:Date.now()+500})).rejects.toMatchObject({code:'catalog_timeout'});
   expect(failures).toEqual(['startup']);
+  expect(events.find(e=>e.event==='inspection.operation_failed')?.timeout_reason).toBe('request_deadline');
 },10_000);
 
 it('fails a stalled managed bootstrap without waiting for its hard limit',async()=>{

@@ -1,3 +1,4 @@
+import { failWorkSync } from './work-sync-error.js';
 import {LiveWork} from './work-progress.js';
 import { taskNotice } from './task-context-access.js';
 import { agentMessageSources, agentMessageSourcesBatch, paPrincipal } from './pa-principal.js';
@@ -42,7 +43,7 @@ import type { NodeParams } from '@nano/product-contracts/node-rpc';
  */
 export function readWorkBatch(input: unknown) {
   try { return decodeWorkBatch(input); }
-  catch (error) { if (error instanceof WorkEventError) fail(400, error.message); throw error; }
+  catch (error) { if (error instanceof WorkEventError) failWorkSync(400, error.code); throw error; }
 }
 type WorkProgress = { journal: string; produced: number; pending: boolean; readyAgents?: Map<string, WorkReadyCut> };
 type SyncState = 'current' | 'main_only' | 'catching_up' | 'unknown';
