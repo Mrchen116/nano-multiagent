@@ -1,0 +1,59 @@
+name: Windows combined backend proof
+on:
+  push:
+    branches: [unit/chore-1090-windows-ci]
+permissions:
+  contents: read
+jobs:
+  backend:
+    name: Windows focused comparison
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0d479cbe99484060d5386cc54100bc8a664f4f68
+          fetch-depth: 0
+      - name: Verify isolated composition of 1090, 1095, 1096, 1097
+        shell: bash
+        run: |
+          git -c user.name=ci -c user.email=ci@localhost merge --no-commit --no-ff 7cbe7b6173e119ba7b65f101f8a16e79222cf771
+          tree=$(git write-tree)
+          echo "Verified Windows input tree $tree"
+          test "$tree" = e1b026fa57e77e44a8d184430389411f8c352285
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e .
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+
+      - name: Same runner before and combined, only twenty additional failures
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $before = Join-Path $env:RUNNER_TEMP 'before'
+          git worktree add --detach $before 09f8ac05b1e744333b2414f1feb22df8f236eb6f
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $failures = 0
+          foreach ($dir in @($before, $env:GITHUB_WORKSPACE)) {
+            Push-Location $dir
+            Write-Host "Focused run in $dir"
+            pnpm install --frozen-lockfile --config.package-import-method=copy
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            npm --prefix src/IM/frontend ci
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            pnpm build
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & "$env:GITHUB_WORKSPACE/tests/integration/windows/build-helpers.ps1"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            pnpm test --reporter=verbose apps/im-server/tests/e2e/work-message-focus.test.ts apps/im-server/tests/usage-http.test.ts apps/im-server/tests/watchdog.test.ts apps/im-server/tests/wechat-shadow-receipts.test.ts apps/node/tests/providers.test.ts apps/node/tests/windows-directory-recovery.test.ts packages/dsh-integration/tests/codex-file-approval.test.ts packages/dsh-integration/tests/configuration-inspection-deadlines.test.ts packages/dsh-integration/tests/configuration-inspector.test.ts packages/dsh-integration/tests/context-short-ids.test.ts packages/dsh-integration/tests/dreaming-timeout-watchdog-settlement.test.ts packages/dsh-integration/tests/inbox-delivery.test.ts packages/dsh-integration/tests/model-connection-retry.test.ts packages/dsh-integration/tests/pa-representation-bindings.test.ts packages/dsh-integration/tests/supervisor.test.ts packages/dsh-integration/tests/task-thread-affinity.test.ts packages/personal-assistant/tests/token-usage-fallback.test.ts -t 'reads one exact reply summary across a thousand persisted wakes and a retired main execution$|requires explicit consent and rejects statistics fields outside the fixed vocabulary$|times out only running replies whose latest event or creation predates the cutoff$|tracks sent \-> received \-> read double\-checkmark receipts on owner 1:1 WeChat shadow chats for PA and Global Agent while excluding groups, non\-owners, and SingleThread$|sends adaptive thinking and selectable proxy effort through the actual native Anthropic HTTP adapter$|retries workspace and home locks and resumes a partially detached deletion$|uses current approval in both directions when the same child resumes after restart$|counts real file loads through a slow bootstrap and respects ready$|enforces the short deadline before a blocking owner plugin in Cordis profile$|kills an event\-loop\-blocked plugin at the deadline, then reads again without restarting the execution runtime$|uses visible short IDs to recover original tool text after native reset and process restart$|prevents double\-finalization when extract\(\) completes after forceSettle and prevents maintenance leaks when create\(\) throws late$|confirms actual model content across empty\-block, queueing, cancellation and restart$|confirms actual model content across http\-error, queueing, cancellation and restart$|confirms actual model content across partial\-content, queueing, cancellation and restart$|keeps parent and nested turns through closed connections and resumes original work$|injects host bound_administrator into Codex/CC/DSH tool and thread_reply reviewers \(F1\) and preserves binding\.ownerRef across ownerRef\-omitting session\.ensure calls \(F2\)$|recycles a live process with stalled asynchronous FS and retains old and new input identities$|delivers short conversation_id \+ thread_root_id \+ delivery_target in global system prompt and task\-feedback for global and single_thread modes$|queries agentJournal by root_agent_id, emits onJournalAppended, and exposes isDeletedAgent$'
+            if ($LASTEXITCODE) { $failures++ }
+            Pop-Location
+          }
+          exit $failures
