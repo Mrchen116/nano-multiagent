@@ -50,9 +50,12 @@ async function submitAndWaitForEnd(client: RuntimeClient, inputId: string) {
     if (consumed && data.event.type === 'turn/end') ended.resolve();
   });
   try {
-    await submit(client, inputId);
+    expect(await submit(client, inputId)).toMatchObject({accepted:true});
     const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId}`)), 5000);
-    try { await ended.promise; } finally { clearTimeout(timer); }
+    try { await ended.promise; } catch(error) {
+      console.log(inputId,consumed,await client.rpc.request('session.lookup',{sessionId:'root',inputId}),JSON.stringify((await observeRoot(client)).events.slice(-14).map(e=>[e.type,e.type==='llm/retry'?e.data:e.data.id])));
+      throw error;
+    } finally { clearTimeout(timer); }
     return await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
   } finally {
     unsubscribe();
@@ -122,7 +125,20 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
   try {
     await listen(0);
     const port = (server.address() as { port: number }).port;
-    await configureProvider(home, `http://127.0.0.1:${port}/v1`, 'anthropic-messages', undefined, 1500);
+    const pause = fault === 'stalled' && process.platform === 'win32' ? join(home,'pause.mjs') : undefined;
+    if (pause) await writeFile(pause, `import fs from 'node:fs';
+export function apply() {
+  const marker = process.env.DSH_HOME+'/pause';
+  const timer = setInterval(() => {
+    if (!fs.existsSync(marker)) return;
+    clearInterval(timer);
+    const start = Date.now();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1800);
+    fs.writeFileSync(marker+'.done',String(Date.now()-start));
+  },10);
+  timer.unref();
+}`);
+    await configureProvider(home, `http://127.0.0.1:${port}/v1`, 'anthropic-messages', pause, 1500);
     client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
     await ensureRoot(client, home, ['subagent']);
     const pid = client.process.pid;
@@ -130,7 +146,10 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     await expect.poll(() => parked.size, { timeout: 7000 }).toBe(3);
     const sessions = [...parked];
     if (fault === 'closed') await close();
-    else {
+    else if (pause) {
+      await writeFile(join(home,'pause'),'');
+      await expect.poll(async()=>Number(await readFile(join(home,'pause.done'),'utf8')),{timeout:3000}).toBeGreaterThan(1500);
+    } else {
       // Suspend only this isolated DSH process while all three model streams are pending.
       client.process.kill('SIGSTOP');
       await new Promise(resolve => setTimeout(resolve, 1800));
@@ -340,6 +359,7 @@ it('keeps Dreaming on its original step through connection loss and permits canc
     const session = String(req.headers['x-agent-session-id']);
     const blocks = messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : []);
     const hasResult = (id: string) => blocks.some((block: any) => block.type === 'tool_result' && block.tool_use_id === id);
+    if(hasResult('save-once')) console.log('save',JSON.stringify(blocks.find((b:any)=>b.tool_use_id==='save-once')).slice(0,650));
     let call: { name: string; input: object; id: string } | undefined;
     if (session === 'root') {
       if (inputId !== 'experience' && !hasResult(inputId)) {
@@ -350,7 +370,9 @@ it('keeps Dreaming on its original step through connection loss and permits canc
       if (inputId === 'maintain' && !hasResult('save-once')) {
         call = { name: 'bash', id: 'save-once', input: {
           description: 'Save and commit a lesson before the connection fails',
-          command: 'test -z "$DSH_NANO_WORKER_ENV_ORIGINALS" && ' +
+          command: process.platform === 'win32' ?
+            "if ($env:DSH_NANO_WORKER_ENV_ORIGINALS) { throw 'carrier leaked' }; [IO.File]::AppendAllText((Join-Path $PWD 'recovery.md'), \"Remember once\u0060n\"); git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery" :
+            'test -z "$DSH_NANO_WORKER_ENV_ORIGINALS" && ' +
             "printf 'Remember once\\n' >> recovery.md && git add -- recovery.md && git -c user.name=Nano -c user.email=memory@localhost commit -m recovery",
         } };
       } else if (phase !== 'recovered') {
@@ -427,6 +449,7 @@ export function apply(ctx) { ctx.on('session/event', (session, event) => {
 it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s without repeating its action', async phase => {
   const home = await mkdtemp(join(tmpdir(), 'nano-quit-'));
   let client: RuntimeClient | undefined;
+  const tool = process.platform === 'win32' ? 'pwsh' : 'bash';
   let restarting = false, parked = false, closed = false, recovery = '';
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -437,12 +460,12 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
       reply.text('Checked the action.');
       reply.finish('end_turn', 5);
     } else if (!raw.includes('tool_result')) {
-      reply.blocks([{ type: 'tool_use', id: 'write-once', name: 'bash', input: {
-        description: 'Save progress', command: 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : ''),
+      reply.blocks([{ type: 'tool_use', id: 'write-once', name: tool, input: {
+        description: 'Save progress', command: tool === 'pwsh' ? "[IO.File]::AppendAllText((Join-Path $PWD 'actions'), 'x')" + (phase === 'tool' ? '; Start-Sleep 60' : '') : 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : ''),
       } }]);
       reply.finish('tool_use', 10);
     } else {
-      parked = true;
+      console.log('parked',raw.slice(-600)); parked = true;
       res.on('close', () => { closed = true; });
     }
   });
@@ -451,7 +474,7 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
     client = launch();
-    await ensureRoot(client, home, ['bash']);
+    await ensureRoot(client, home, [tool]);
     await submit(client, 'Save progress once');
     await expect.poll(async () => (phase === 'tool' || parked) && await readFile(join(home, 'actions'), 'utf8').catch(() => ''), {timeout:5000}).toBe('x');
     const started = Date.now();
@@ -460,7 +483,7 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
     if (phase === 'model') await expect.poll(() => closed).toBe(true);
     restarting = true;
     client = launch();
-    await ensureRoot(client, home, ['bash']);
+    await ensureRoot(client, home, [tool]);
     const {events} = await observeRoot(client);
     expect(events.find(e => e.type === 'turn/end')?.data.reason).toMatchObject({
       kind: 'aborted', reason: {kind: 'hook', reason: 'nano-node-shutdown'},

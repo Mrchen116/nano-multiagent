@@ -43,6 +43,7 @@ it('clears cold durable inbox once per disable revision and preserves fresh post
 
 it('drains A descendants, Bash and PTY while B continues in the same host, then enables A without restarting', async () => {
   const home=await mkdtemp(join(tmpdir(),'nano-native-disable-'));
+  const bashPath=process.platform==='win32'?join(process.env.ProgramFiles!, 'Git','bin','bash.exe'):'/bin/bash';
   let logs='';
   const bindings=[binding(home),{...binding(home),agentId:'b',sessionId:'root-b'}];
   const supervisor=new RuntimeSupervisor({home,cwd:home,onLog:t=>{logs+=t;},initialize:async rpc=>{
@@ -62,7 +63,7 @@ export function apply(ctx) {
     const child=await ctx.subagents.startActivation({provider:'spawn',label:'hold child',delivery:'caller',parent:agent,prompt:[{type:'text',text:'hold child'}],signal:new AbortController().signal});
     const grandchild=await ctx.subagents.startActivation({provider:'spawn',label:'hold grandchild',delivery:'caller',parent:ctx.agents.get(child.childId),prompt:[{type:'text',text:'hold grandchild'}],signal:new AbortController().signal});
     const continued=await ctx.subagents.startActivation({provider:'spawn',label:'persistent child',delivery:'parent',parent:agent,prompt:[{type:'text',text:'hold continued'}],signal:new AbortController().signal});
-    const shell=ctx.subprocess.spawn({argv:['/bin/bash','-c',"trap '' TERM; (trap '' TERM; while true; do echo tick >> "+id+"-bash; sleep .03; done) & wait"],cwd:home,stdio:{stdin:'ignore',stdout:'ignore',stderr:'ignore'},graceMs:150});
+    const shell=ctx.subprocess.spawn({argv:[${JSON.stringify(bashPath)},'-c',"trap '' TERM; (trap '' TERM; while true; do echo tick >> "+id+"-bash; sleep .03; done) & wait"],cwd:home,stdio:{stdin:'ignore',stdout:'ignore',stderr:'ignore'},graceMs:150});
     const job=ctx.jobs.start({kind:'bash',label:'managed tree',owner:grandchild.childId,run:()=>({cancel:()=>shell.terminate(),done:shell.done.then(()=>({status:'killed'}))})});
     const pty=await ctx.terminals.spawn(agent,{type:'shell',cwd:home});
     ctx.jobs.start({kind:'pty-send',label:'managed terminal',owner:agent.id,run:()=>{const send=ctx.terminals.startSend(agent,pty.sessionId,{text:'while true; do echo tick >> '+id+'-pty; sleep .03; done',submit:true});return {cancel:()=>send.cancel(),done:send.done.then(()=>({status:'killed'}))};}});
@@ -70,7 +71,7 @@ export function apply(ctx) {
   }catch(error){await writeFile(process.env.DSH_HOME+'/error',String(error));}},0);});
 }`);
     const native = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'));
-    await prepareProfile(home,[{insert:[{id:'terminals',name:native.resolve('@deepseek-ai/dsh-terminal')},{id:'terminal-bash',name:native.resolve('@deepseek-ai/dsh-terminal-bash')},{id:'disable-fixture',name:join(home,'fixture.mjs')}]}]);
+    await prepareProfile(home,[{insert:[{id:'terminals',name:native.resolve('@deepseek-ai/dsh-terminal')},{id:'terminal-bash',name:native.resolve('@deepseek-ai/dsh-terminal-bash'),config:{shellPath:bashPath}},{id:'disable-fixture',name:join(home,'fixture.mjs')}]}]);
     await supervisor.start();
     const pid=supervisor.process!.pid,instance=supervisor.processInstanceId;
     for(const id of ['root','root-b']) {

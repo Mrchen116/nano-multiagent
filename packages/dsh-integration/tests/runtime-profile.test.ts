@@ -1,7 +1,7 @@
 import { submitOwnerText } from './helpers/native-session.js';
 import { mkdtemp, rm, writeFile, readFile, readlink, symlink, unlink, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, toNamespacedPath } from 'node:path';
 import { expect, it } from 'vitest';
 import { nativeRuntimeHome } from './helpers/native-runtime-home.js';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
@@ -28,7 +28,14 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
     // A retained checkout and a deleted checkout must both be refreshed.
     for (const [i, path] of links.entries()) {
       await unlink(path);
-      await symlink(i === 0 ? previous : join(home, 'deleted-install'), path, 'dir');
+      const target = i === 0 ? previous : join(home, 'deleted-install');
+      const windows = process.platform === 'win32';
+      await symlink(target, path, windows ? 'junction' : 'dir');
+      if (windows) {
+        await expect(prepareProfile(home)).rejects.toThrow('Unrecognized DSH profile junction');
+        expect(await readlink(path)).toBe(target);
+        await writeFile(path + '.crewden-target', toNamespacedPath(target).toLowerCase());
+      }
     }
     const retained = join(home, 'session-state.txt');
     await writeFile(retained, 'persistent session state');
@@ -128,7 +135,7 @@ it('records the runtime decision to stop when its control input closes', async (
     client = startClient({ onLog: text => { log += text; } });
     await client.rpc.request('initialize', {protocol: 1, agents: [], bindings: []});
     client.process.stdin.end();
-    await client.exited;
+    console.log('control exit',await client.exited,client.rpcDisconnect);
     await expect.poll(() => log).toContain('"event":"dsh.rpc_self_stop"');
     const line = log.split('\n').find(value => value.startsWith('{"event":"dsh.rpc_self_stop"'))!;
     expect(JSON.parse(line)).toMatchObject({pid: client.process.pid, source: 'input_closed'});
