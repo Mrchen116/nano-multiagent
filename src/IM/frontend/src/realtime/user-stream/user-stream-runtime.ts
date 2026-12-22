@@ -127,7 +127,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   let resyncHandledGeneration: number | null = null;
 
   // Same-origin multi-tab WebSocket sharing state (`BroadcastChannel` + `navigator.locks`).
-  type TabRole = "direct" | "leader" | "follower";
+  type TabRole = "direct" | "electing" | "leader" | "follower";
   let tabRole: TabRole = "direct";
   let tabScopeKey: string | null = null;
   let tabChannel: TabChannel | null = null;
@@ -527,20 +527,21 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     }
   }
 
-  function scheduleReplacedVisibleBackoff(): void {
-    if (subscribers.size === 0 || tabRole === "follower") return;
+  function scheduleReplacedVisibleBackoff(options?: { requestedByVisibleFollower?: boolean }): void {
+    if (subscribers.size === 0 || tabRole === "follower" || tabRole === "electing") return;
     setReadContinuity(null);
     clearGraceState();
     clearTimers();
     pausedReplaced = true;
+    const allowHiddenLeaderReconnect = Boolean(options?.requestedByVisibleFollower);
     const retryAt = Date.now() + REPLACED_VISIBLE_BACKOFF_MS;
     pendingRetryAt = retryAt;
     pendingStatusKind = "replaced";
     setConnectionStatus({ kind: "replaced", retryAt });
     retryTimer = window.setTimeout(() => {
       retryTimer = null;
-      if (subscribers.size === 0 || tabRole === "follower") return;
-      if (isHidden()) {
+      if (subscribers.size === 0 || tabRole === "follower" || tabRole === "electing") return;
+      if (isHidden() && !allowHiddenLeaderReconnect) {
         // Tab moved to background during the calm window; stay dormant until foregrounded.
         pendingRetryAt = null;
         pendingStatusKind = "replaced";
@@ -618,7 +619,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   }
 
   function retryNow(): void {
-    if (subscribers.size === 0) return;
+    if (subscribers.size === 0 || tabRole === "electing") return;
     if (pendingStatusKind === "cooldown" || connectionStatus?.kind === "cooldown") return;
     if (tabRole === "follower") {
       if (tabScopeKey) {
@@ -694,6 +695,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   }
 
   const handleOnline = () => {
+    if (tabRole === "electing") return;
     if (tabRole === "follower") {
       if (tabScopeKey) {
         postToLeader({ type: "probe_liveness", scopeKey: tabScopeKey, tabId });
@@ -710,6 +712,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   };
 
   const handleVisibilityChange = () => {
+    if (tabRole === "electing") return;
     if (!isHidden()) {
       if (tabRole === "follower") {
         if (!tabScopeKey) return;
@@ -732,7 +735,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   };
 
   const handleFocus = () => {
-    if (isHidden()) return;
+    if (tabRole === "electing" || isHidden()) return;
     if (tabRole === "follower") {
       if (tabScopeKey && connectionStatus?.kind === "replaced" && connectionStatus.retryAt === null) {
         postToLeader({ type: "wake_replaced", scopeKey: tabScopeKey, tabId });
@@ -920,6 +923,12 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   async function startFollowerSession(coordGen: number, userId: string): Promise<void> {
     if (coordGen !== tabCoordGeneration || tabRole !== "follower" || subscribers.size === 0) return;
     clearFollowerRetryTimer();
+    clearTimers();
+    if (socket) {
+      const stray = socket;
+      socket = null;
+      stray.close();
+    }
     generation += 1;
     const currentGeneration = generation;
     const readiness = await dependencies.ensureSession();
@@ -937,9 +946,9 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       return;
     }
     const latest = dependencies.getSession();
-    if (latest.userId !== readiness.userId || latest.accessToken !== readiness.accessToken) return;
-    activeUserId = readiness.userId;
-    activeToken = readiness.accessToken;
+    if (latest.userId !== readiness.userId || !latest.accessToken) return;
+    activeUserId = latest.userId;
+    activeToken = latest.accessToken;
 
     const initialCursor = readCursor(readiness.userId);
     try {
@@ -1026,7 +1035,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
           return;
         case "visible_replaced":
           if (pausedReplaced && retryTimer === null) {
-            scheduleReplacedVisibleBackoff();
+            scheduleReplacedVisibleBackoff({ requestedByVisibleFollower: true });
           }
           return;
         default:
@@ -1113,6 +1122,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       return;
     }
     tabChannel = channel;
+    tabRole = "electing";
     channel.onmessage = (event) => handleTabMessage(event.data, coordGen, userId);
 
     let heldAsLeader = false;
@@ -1128,11 +1138,30 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
     const promoteToLeader = () => {
       if (coordGen !== tabCoordGeneration || subscribers.size === 0) return;
+      const wasPausedReplaced =
+        tabRole === "follower" && latestLeaderStatus?.kind === "replaced" && latestLeaderStatus.retryAt === null;
       clearFollowerRetryTimer();
       followerLockAbort = null;
       followerSynced = false;
       followerQueuedEvents = [];
       tabRole = "leader";
+      if (wasPausedReplaced && isHidden()) {
+        clearGraceState();
+        clearTimers();
+        pausedReplaced = true;
+        pendingRetryAt = null;
+        pendingStatusKind = "replaced";
+        setConnectionStatus({ kind: "replaced", retryAt: null });
+        broadcastToFollowers({
+          type: "leader_hello",
+          scopeKey: nextScopeKey,
+          leaderId: tabId,
+          status: connectionStatus,
+          continuousAccount,
+          cursor: readCursor(userId),
+        });
+        return;
+      }
       broadcastToFollowers({
         type: "leader_hello",
         scopeKey: nextScopeKey,
@@ -1196,7 +1225,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     const sameScope = !dependencies.tabCoordination || nextScope === tabScopeKey;
     if (current.userId === activeUserId && sameScope) {
       if (current.accessToken === activeToken) return;
-      if (tabRole === "follower") {
+      if (tabRole === "follower" || tabRole === "electing") {
         activeToken = current.accessToken;
         return;
       }

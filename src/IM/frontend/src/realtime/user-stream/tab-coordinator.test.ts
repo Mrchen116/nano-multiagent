@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   createUserStreamRuntime,
+  REPLACED_VISIBLE_BACKOFF_MS,
   type TabChannel,
   type TabCoordinationProvider,
   type TabLockManager,
@@ -381,5 +382,150 @@ describe("multi-tab shared user stream coordination", () => {
     expect(FakeSocket.instances).toHaveLength(4);
     FakeSocket.instances[3]!.admit();
     expect(fallbackTab.continuities.at(-1)).toBe("carol");
+  });
+
+  it("reconnects after calm 20s backoff when leader is hidden but a follower is visible on Close(4009)", async () => {
+    const bus = new InMemoryBroadcastBus();
+    const locks = new InMemoryLockManager();
+
+    const hiddenLeader = createTab(bus, locks, { hidden: () => true });
+    await settle();
+    const ws1 = FakeSocket.instances[0]!;
+    ws1.admit();
+
+    const visibleFollower = createTab(bus, locks, { hidden: () => false });
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Server evicts hidden leader with Close(4009); visible follower requests calm backoff and leader reconnects at 20s.
+    ws1.onclose?.({ code: 4009 });
+    expect(hiddenLeader.statuses.at(-1)?.kind).toBe("replaced");
+    expect(hiddenLeader.statuses.at(-1)?.retryAt).not.toBeNull();
+    expect(visibleFollower.statuses.at(-1)?.kind).toBe("replaced");
+
+    await vi.advanceTimersByTimeAsync(REPLACED_VISIBLE_BACKOFF_MS - 1);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.admit();
+    expect(hiddenLeader.statuses.at(-1)).toBeNull();
+    expect(visibleFollower.statuses.at(-1)).toBeNull();
+  });
+
+  it("does not spawn a duplicate socket on token refresh during async election or wedge follower during ensureSession", async () => {
+    const bus = new InMemoryBroadcastBus();
+    const realLocks = new InMemoryLockManager();
+
+    const leader = createTab(bus, realLocks);
+    await settle();
+    const ws1 = FakeSocket.instances[0]!;
+    ws1.admit();
+
+    // Deferred lock manager + deferred ensureSession to reproduce both async races deterministically.
+    let resolveLockProbe!: () => void;
+    const delayedLocks: TabLockManager = {
+      request: async (name, options, callback) => {
+        if (options.ifAvailable) {
+          await new Promise<void>((resolve) => { resolveLockProbe = resolve; });
+        }
+        return realLocks.request(name, options, callback);
+      },
+    };
+    let resolveEnsure!: (value: { status: "ready"; userId: string; accessToken: string }) => void;
+    const session = { userId: "user-a", accessToken: "tok-1" };
+    const sessionListeners = new Set<() => void>();
+    const cursors = new Map<string, number>();
+    const followerEvents: UserStreamEvent[] = [];
+    const followerContinuities: Array<string | null> = [];
+    const followerRuntime = createUserStreamRuntime({
+      getSession: () => ({ ...session }),
+      subscribeSession: (listener) => {
+        sessionListeners.add(listener);
+        return () => sessionListeners.delete(listener);
+      },
+      ensureSession: () => new Promise((resolve) => { resolveEnsure = resolve; }),
+      createSocket: (url) => new FakeSocket(url),
+      readCursor: (uid) => cursors.get(uid) ?? 0,
+      writeCursor: (uid, value) => { cursors.set(uid, value); },
+      sync: async () => ({ maxEventId: 0 }),
+      reportError: vi.fn(),
+      resolveUrl: (token) => `ws://im.test/im/ws/user?token=${token}`,
+      tabCoordination: {
+        getScopeKey: (uid) => `ws-default:${uid}`,
+        createChannel: (name) => bus.open(name),
+        locks: delayedLocks,
+      },
+      isDocumentHidden: () => false,
+    });
+    const disposeFollower = followerRuntime.subscribe({
+      onEvent: (ev) => followerEvents.push(ev),
+      onReadContinuity: (acc) => followerContinuities.push(acc),
+    });
+    disposers.push(disposeFollower);
+
+    // 1. Token refresh arrives while follower is still electing -> must NOT call beginConnection() or open a 2nd socket.
+    session.accessToken = "tok-2";
+    for (const listener of sessionListeners) listener();
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Release election -> enters startFollowerSession() awaiting ensureSession().
+    resolveLockProbe();
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // 2. Token rotates again while ensureSession() is in flight -> follower must NOT wedge unsynced.
+    session.accessToken = "tok-3";
+    for (const listener of sessionListeners) listener();
+    resolveEnsure({ status: "ready", userId: "user-a", accessToken: "tok-2" });
+    await settle();
+
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(followerContinuities.at(-1)).toBe("user-a");
+    ws1.message({
+      op: "event",
+      event_type: "future.persisted",
+      event_id: 99,
+      data: { ok: true },
+    });
+    expect(followerEvents).toHaveLength(1);
+    expect(followerEvents[0]!.eventId).toBe(99);
+    expect(leader.events).toHaveLength(1);
+  });
+
+  it("keeps a promoted hidden follower paused after Close(4009) until foregrounded", async () => {
+    const bus = new InMemoryBroadcastBus();
+    const locks = new InMemoryLockManager();
+    let followerHidden = true;
+
+    const leader = createTab(bus, locks, { hidden: () => true });
+    await settle();
+    const ws1 = FakeSocket.instances[0]!;
+    ws1.admit();
+
+    const follower = createTab(bus, locks, { hidden: () => followerHidden });
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Both tabs are hidden and receive Close(4009) -> paused dormant.
+    ws1.onclose?.({ code: 4009 });
+    expect(leader.statuses.at(-1)).toEqual({ kind: "replaced", retryAt: null });
+    expect(follower.statuses.at(-1)).toEqual({ kind: "replaced", retryAt: null });
+
+    // Leader closes -> hidden follower promotes to leader but stays dormant without opening a background WS!
+    leader.dispose();
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(follower.statuses.at(-1)).toEqual({ kind: "replaced", retryAt: null });
+
+    // Once user foregrounds the promoted tab, it smoothly reclaims a live socket.
+    followerHidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.admit();
+    expect(follower.statuses.at(-1)).toBeNull();
   });
 });
