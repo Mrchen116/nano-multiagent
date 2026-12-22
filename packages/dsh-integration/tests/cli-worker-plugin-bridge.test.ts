@@ -1,6 +1,7 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -58,10 +59,9 @@ export function apply(ctx) {
     await writeFile(join(agentPluginsDir, 'plugins.json'), JSON.stringify([{ module: './agent-ext.mjs' }]));
 
     // Fake claude CLI executable that captures argv, reads mcp.json, invokes nano-tools MCP tools/list & tools/call, and returns result
-    const claudeScript = join(fakeBin, 'claude');
     const capturePath = join(dir, 'claude-capture.json');
-    await writeFile(
-      claudeScript,
+    const claudeScript = writeCliFixture(
+      join(fakeBin, 'claude'),
       `#!${process.execPath}
 const { readFileSync, writeFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -126,7 +126,6 @@ async function runToolsMcp() {
 })();
 `,
     );
-    await chmod(claudeScript, 0o755);
 
     await writeFile(
       join(runtimeHome, 'fixture.mjs'),
@@ -158,7 +157,7 @@ export function apply(ctx) {
       { insert: [{ id: 'cli-plugin-fixture', name: join(runtimeHome, 'fixture.mjs') }] },
     ]);
 
-    vi.stubEnv('PATH', `${fakeBin}${delimiter}${process.env.PATH ?? ''}`);
+    vi.stubEnv('PATH', cliFixturePath(fakeBin));
     vi.stubEnv('NANO_TEST_KEY', undefined);
     vi.stubEnv('DSH_HOME', 'user-home');
     vi.stubEnv('DSH_USER_AGENT_SUFFIX', 'user-suffix');

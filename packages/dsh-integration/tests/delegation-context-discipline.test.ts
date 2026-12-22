@@ -1,6 +1,7 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { syncBuiltinSkills } from '@nano/personal-assistant';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
@@ -22,9 +23,8 @@ it('assembles consumer-isolated Root/PA, DSH worker, and external CLI worker col
     await mkdir(fakeBin, { recursive: true });
     await syncBuiltinSkills(builtinRoot);
 
-    const claudeScript = join(fakeBin, 'claude');
-    await writeFile(
-      claudeScript,
+    const claudeScript = writeCliFixture(
+      join(fakeBin, 'claude'),
       `#!${process.execPath}
 const { readFileSync, writeFileSync } = require('node:fs');
 const { createInterface } = require('node:readline');
@@ -49,7 +49,6 @@ writeFileSync(${JSON.stringify(cliPromptCapture)}, promptText);
 })();
 `,
     );
-    await chmod(claudeScript, 0o755);
 
     await writeFile(
       join(runtimeHome, 'fixture.mjs'),
@@ -98,7 +97,7 @@ export function apply(ctx) {
       { insert: [{ id: 'delegation-context-fixture', name: join(runtimeHome, 'fixture.mjs') }] },
     ]);
 
-    vi.stubEnv('PATH', `${fakeBin}${delimiter}${process.env.PATH ?? ''}`);
+    vi.stubEnv('PATH', cliFixturePath(fakeBin));
     client = new RuntimeClient({ home: runtimeHome, cwd: runtimeHome, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     const skillRoots = [

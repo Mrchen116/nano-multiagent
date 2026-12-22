@@ -1,6 +1,8 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
+import { expectPrivateWindowsFile } from './helpers/windows-file-acl.js';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
@@ -18,10 +20,9 @@ describe('thread-delegated external CLI workers', () => {
       await mkdir(runtimeHome, { recursive: true });
       await mkdir(fakeBin, { recursive: true });
 
-      const claudeScript = join(fakeBin, 'claude');
       const capturePath = join(dir, 'claude-thread-capture.json');
-      await writeFile(
-        claudeScript,
+      const claudeScript = writeCliFixture(
+        join(fakeBin, 'claude'),
         `#!${process.execPath}
 const { readFileSync, statSync, writeFileSync } = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -90,7 +91,6 @@ async function runThreadMcp(handback) {
 })();
 `,
       );
-      await chmod(claudeScript, 0o755);
 
       await writeFile(
         join(runtimeHome, 'fixture.mjs'),
@@ -133,7 +133,7 @@ export function apply(ctx) {
         { insert: [{ id: 'cli-thread-fixture', name: join(runtimeHome, 'fixture.mjs') }] },
       ]);
 
-      vi.stubEnv('PATH', `${fakeBin}${delimiter}${process.env.PATH ?? ''}`);
+      vi.stubEnv('PATH', cliFixturePath(fakeBin));
       client = new RuntimeClient({ home: runtimeHome, cwd: runtimeHome, env: { NANO_TEST_KEY: 'fixture' }, onLog: text => { logs += text; } });
       registerNoopTaskHosts(client);
       let boundWorkerId = '';
@@ -206,7 +206,8 @@ export function apply(ctx) {
 
       const cap = JSON.parse(await readFile(capturePath, 'utf8'));
       expect(cap.isFile).toBe(true);
-      expect(cap.fileMode).toBe(0o600);
+      if (process.platform === 'win32') expectPrivateWindowsFile(cap.argv[cap.argv.indexOf('--mcp-config') + 1]);
+      else expect(cap.fileMode).toBe(0o600);
       expect(cap.argv.join(' ')).not.toContain('NANO_WORKER_THREAD_KEY');
       expect(cap.mcpResult.listed).toEqual(['parent_report', 'thread_handback', 'thread_read', 'thread_reply']);
       // Non-owner group reply under !policy.enabled failed closed cleanly without prompting an interactive card.

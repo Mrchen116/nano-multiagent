@@ -1,4 +1,5 @@
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,9 +15,8 @@ afterEach(async () => {
 
 function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: number) {
   const root = mkdtempSync(join(tmpdir(), 'nano-cli-recovery-'));
-  const executableOverride = join(root, 'cli.mjs');
-  copyFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), executableOverride);
-  chmodSync(executableOverride, 0o755);
+  const executableOverride = writeCliFixture(join(root, 'cli.mjs'),
+    readFileSync(new URL('./fixtures/recovery-cli.mjs', import.meta.url), 'utf8'));
   const acpLaunch = { id: 'acp:lab' as const, display_name: 'Lab', command: executableOverride, args: [], env: {} };
   const cfg: AgentConfiguration = {
     agentId: 'a', revision: 'one', workspace: join(root, 'work'), agentHome: join(root, 'home'),
@@ -43,7 +43,7 @@ function fixture(runtime: ExternalCliMainRuntime = 'acp:lab', idleTimeoutMs?: nu
   const verify = (signal = AbortSignal.timeout(3000)) => verifyCliReply({
     runtime, acpLaunch, executableOverride, runtimeEnv: { CODEX_HOME: root }, model: cfg.model, reasoningEffort: 'low',
   }, signal);
-  return { root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
+  return { executableOverride, root, rt, cfg, mode, wire, start, submit, observe, verify, advance: () => { now += 21 * 60_000; } };
 }
 
 it.each(['ok', 'restore-resume'])('resumes only the interrupted foreground turn under the restart hold (%s)', async mode => {
@@ -260,7 +260,7 @@ describe.each(engines)('%s main engine', runtime => {
 
 it('isolates global Codex instructions on macOS sandbox-exec and verifies directly on Windows/Linux', async () => {
   const f = fixture('codex');
-  const cli = join(f.root, 'cli.mjs');
+  const cli = f.executableOverride;
   expect(resolveCodexVerificationLaunch(cli, { CODEX_HOME: f.root }, { platform: 'darwin', sandboxExecutable: cli }))
     .toEqual({ executable: cli, args: ['app-server', '--listen', 'stdio://'] });
 

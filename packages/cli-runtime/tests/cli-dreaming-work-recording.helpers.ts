@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfiguration } from '@nano/product-contracts';
@@ -275,9 +276,7 @@ rl.on('line', line => {
   }
 });
 `;
-  writeFileSync(scriptPath, script, 'utf8');
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeCliFixture(scriptPath, script);
 }
 
 export async function seedAgentWithTranscript(

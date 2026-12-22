@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -23,11 +24,11 @@ async function makeTempDir(prefix: string): Promise<string> {
 describe('local-worker CLI model passthrough', () => {
   it('passes explicit model to Codex (thread/start), Claude (--model), and Antigravity (session/set_config_option + onModelsObserved)', async () => {
     const dir = await makeTempDir('nano-cli-model-pass-');
-    vi.stubEnv('PATH', `${dir}:${process.env.PATH}`);
+    vi.stubEnv('PATH', cliFixturePath(dir));
     const mcp = { command: 'mcp-bridge', args: ['parent-socket'], env: {} };
 
     // 1. Codex stub
-    await writeFile(
+    writeCliFixture(
       join(dir, 'codex'),
       `#!${process.execPath}\n` +
         `const fs = require('node:fs');
@@ -46,7 +47,6 @@ describe('local-worker CLI model passthrough', () => {
             emit({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'interrupted' } } });
           }
         });`,
-      { mode: 0o755 },
     );
     const codexEnded = vi.fn(async () => {});
     const codexWorker = await openCliWorker({
@@ -71,7 +71,7 @@ describe('local-worker CLI model passthrough', () => {
     expect(codexFrames.find(f => f.method === 'turn/start')?.params.effort).toBe('xhigh');
 
     // 2. Claude stub
-    await writeFile(
+    writeCliFixture(
       join(dir, 'claude'),
       `#!${process.execPath}\n` +
         `const fs = require('node:fs');
@@ -86,7 +86,6 @@ describe('local-worker CLI model passthrough', () => {
             emit({ type: 'result', subtype: 'success', result: 'done', session_id: sid });
           }
         });`,
-      { mode: 0o755 },
     );
     const claudeWorker = await openCliWorker({
       runtime: 'claude',
@@ -109,7 +108,7 @@ describe('local-worker CLI model passthrough', () => {
 
     // 3. Antigravity stub
     const observedCalls: Array<{ models: WorkerModelOption[]; defaultModel: string | null }> = [];
-    await writeFile(
+    writeCliFixture(
       join(dir, 'agy'),
       `#!${process.execPath}\n` +
         `const fs = require('node:fs');
@@ -146,7 +145,6 @@ describe('local-worker CLI model passthrough', () => {
           if (m.method === 'session/set_config_option') emit({ jsonrpc: '2.0', id: m.id, result: {} });
           if (m.method === 'session/prompt') emit({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
         });`,
-      { mode: 0o755 },
     );
     const agyWorker = await openCliWorker({
       runtime: 'antigravity',

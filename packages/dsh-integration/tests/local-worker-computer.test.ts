@@ -1,3 +1,4 @@
+import { expectPrivateWindowsFile } from './helpers/windows-file-acl.js';
 import {readFile, stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {expect, it, vi} from 'vitest';
@@ -27,7 +28,8 @@ it('mounts Claude computer MCP alongside the exact parent reporting permission',
   expect(args.slice(args.indexOf('--allowedTools')+1,args.indexOf('--mcp-config')))
     .toEqual(['mcp__nano-parent__send_message','mcp__nano-computer__computer_use']);
   const config = args[args.indexOf('--mcp-config')+1]!;
-  expect((await stat(config)).mode & 0o777).toBe(0o600);
+  if (process.platform === 'win32') expectPrivateWindowsFile(config);
+  else expect((await stat(config)).mode & 0o777).toBe(0o600);
   expect(JSON.parse(await readFile(config, 'utf8'))).toEqual({mcpServers:{'nano-parent':mcp,'nano-computer':launch}});
   expect(args[args.indexOf('--permission-mode')+1]).toBe('auto');
 });

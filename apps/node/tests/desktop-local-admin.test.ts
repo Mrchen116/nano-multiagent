@@ -1,6 +1,7 @@
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,7 +15,7 @@ import {
   updateLocalNodeConfig,
 } from '../src/local-admin.js';
 import { LocalNodeBridge } from '../src/local-bridge.js';
-import { gatewayPlist, processBirth } from '../src/lifecycle.js';
+import { gatewayLabel, gatewayPlist, processBirth } from '../src/lifecycle.js';
 
 // The Windows candidate supplies a loopback SMB path in addition to its local drive.
 const workspaceParents = [tmpdir(), ...(process.env.CREWDEN_TEST_UNC_PARENT ? [process.env.CREWDEN_TEST_UNC_PARENT] : [])];
@@ -98,8 +99,7 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
     await mkdir(customBin, { recursive: true });
     await mkdir(join(workspace, 'reports'), { recursive: true });
     await mkdir(join(workspace, 'scripts'), { recursive: true });
-    await writeFile(join(customBin, 'claude'), '#!/bin/sh\necho ok\n');
-    await chmod(join(customBin, 'claude'), 0o755);
+    const claude = writeCliFixture(join(customBin, 'claude'), 'console.log("ok")');
     await writeFile(join(workspace, 'reports', 'perf.md'), '# Report\n');
     await writeFile(join(workspace, 'scripts', 'run.sh'), '#!/bin/sh\necho hi\n');
     await writeFile(outside, 'secret');
@@ -169,7 +169,7 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
     expect(supervision).toEqual({ ownership: 'takeover_available', node_name: 'Air-Studio', version: 'source', autostart: true, scheduled_at_login: false });
 
     const probed = await probeDesktopWorkers(customBin);
-    expect(probed.find(w => w.runtime === 'claude')?.resolved_path).toBe(join(customBin, 'claude'));
+    expect(probed.find(w => w.runtime === 'claude')?.resolved_path).toBe(claude);
 
     // 3. Rejects socks:// proxy and unregistered tool_approval_model even when agents=[].
     const emptyConfigPath = join(installRoot, 'connections', 'empty', 'config.yaml');
@@ -213,10 +213,9 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
 
     // 4. Accepts `antigravity` worker_runtime, blocks restart when active_tasks > 0 unless confirm_restart: true,
     //    and allows `stop` even when config has an unregistered tool_approval_model!
-    await writeFile(join(customBin, 'agy'), '#!/bin/sh\necho ok\n');
-    await chmod(join(customBin, 'agy'), 0o755);
+    const agy = writeCliFixture(join(customBin, 'agy'), 'console.log("ok")');
     const probedWithAgy = await probeDesktopWorkers(customBin);
-    expect(probedWithAgy.find(w => w.runtime === 'antigravity')?.available).toBe(true);
+    expect(probedWithAgy.find(w => w.runtime === 'antigravity')).toMatchObject({available: true, resolved_path: agy});
 
     const activeBridge = new LocalNodeBridge({
       configPath,
@@ -289,14 +288,17 @@ it('enforces owner_id isolation, probes workers with candidate PATH, validates e
     expect(stoppedInvalid.ok).toBe(true);
 
     // 5. Autostart toggle writes only inside NANO_TEST_AUTOSTART_DIR without touching ~/Library/LaunchAgents.
-    expect(gatewayPlist(configPath).startsWith(autostartDir)).toBe(true);
+    const registration = process.platform === 'win32'
+      ? join(autostartDir, gatewayLabel(configPath) + '.win-autostart')
+      : gatewayPlist(configPath);
+    expect(registration.startsWith(autostartDir)).toBe(true);
     await controlLocalNodeLifecycle({ origin: 'https://im.example.com', ownerId: 'owner-alice', action: 'autostart-on', configPath });
-    expect(await readFile(gatewayPlist(configPath), 'utf8')).toContain(configPath);
+    expect(await readFile(registration, 'utf8')).toContain(process.platform === 'win32' ? 'enabled' : configPath);
     await controlLocalNodeLifecycle({ origin: 'https://im.example.com', ownerId: 'owner-alice', action: 'autostart-off', configPath });
-    await expect(readFile(gatewayPlist(configPath), 'utf8')).rejects.toThrow();
+    await expect(readFile(registration, 'utf8')).rejects.toThrow();
 
     // A failed native registration must restore the last saved preference.
-    const brokenRegistration = gatewayPlist(configPath);
+    const brokenRegistration = registration;
     await mkdir(brokenRegistration, { recursive: true });
     await expect(controlLocalNodeLifecycle({
       origin: 'https://im.example.com', ownerId: 'owner-alice', action: 'autostart-on', configPath,

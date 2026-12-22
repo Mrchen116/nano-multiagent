@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -26,10 +27,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 async function makeStubScript(dir: string, name: string, scriptBody: string): Promise<string> {
-  const filePath = join(dir, name);
-  await writeFile(filePath, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8');
-  await chmod(filePath, 0o755);
-  return filePath;
+  return writeCliFixture(join(dir, name), scriptBody);
 }
 
 function baseNodeConfig(ownerRoot?: string): NodeConfigurationFile {

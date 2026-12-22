@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeRuntimeResult } from '@nano/product-contracts/runtime-rpc';
@@ -23,12 +24,12 @@ afterEach(() => {
 });
 
 function makeHangingCodexScript(dir: string, pidFile?: string): string {
-  const scriptPath = join(dir, 'fake-hanging-codex.mjs');
+  const scriptPathFile = join(dir, 'fake-hanging-codex.mjs');
   const writePid = pidFile
     ? `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');\n`
     : '';
-  writeFileSync(
-    scriptPath,
+  const scriptPath = writeCliFixture(
+    scriptPathFile,
     `#!/usr/bin/env node
 import { createInterface } from 'node:readline';
 ${writePid}
@@ -50,23 +51,19 @@ rl.on('line', line => {
   }
 });
 `,
-    'utf8',
   );
-  chmodSync(scriptPath, 0o755);
   return scriptPath;
 }
 
 function makeHandshakeHangCodexScript(dir: string): string {
-  const scriptPath = join(dir, 'fake-handshake-hang-codex.mjs');
-  writeFileSync(
-    scriptPath,
+  const scriptPathFile = join(dir, 'fake-handshake-hang-codex.mjs');
+  const scriptPath = writeCliFixture(
+    scriptPathFile,
     `#!/usr/bin/env node
 // Never reply to initialize so openCliWorker hangs until timeout abort.
 setInterval(() => {}, 10_000);
 `,
-    'utf8',
   );
-  chmodSync(scriptPath, 0o755);
   return scriptPath;
 }
 
