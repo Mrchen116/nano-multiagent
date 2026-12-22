@@ -25,17 +25,21 @@ export function UserStreamConnectionNotice() {
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [streamStatus, setStreamStatus] = useState<UserStreamConnectionStatus>(null);
   useEffect(() => subscribeUserStream({ onEvent: () => undefined, onConnectionStatus: setStreamStatus }), []);
-  useEffect(() => {
-    if (soloStartup.state === "ready" && !soloStartup.handoffPending) {
-      setLogsExpanded(false);
-    }
-  }, [soloStartup.state, soloStartup.handoffPending]);
-
   const showSoloBanner =
     soloStartup.active &&
     (soloStartup.state === "starting" ||
       soloStartup.state === "failed" ||
       (soloStartup.handoffPending && sessionMode === "offline_cached"));
+  const soloElapsedMs = soloStartup.elapsedMs ?? 0;
+  const soloIsSlow =
+    soloStartup.state === "starting" && soloElapsedMs >= SOLO_STARTUP_SLOW_THRESHOLD_MS;
+  const soloShowActions = soloStartup.state === "failed" || soloIsSlow;
+
+  useEffect(() => {
+    if (!showSoloBanner || !soloShowActions) {
+      setLogsExpanded(false);
+    }
+  }, [showSoloBanner, soloShowActions]);
 
   if (showSoloBanner) {
     if (soloStartup.state === "ready") {
@@ -47,9 +51,7 @@ export function UserStreamConnectionNotice() {
         </div>
       );
     }
-    const elapsedMs = soloStartup.elapsedMs ?? 0;
-    const elapsedSecs = Math.max(0, Math.floor(elapsedMs / 1000));
-    const isSlow = soloStartup.state === "starting" && elapsedMs >= SOLO_STARTUP_SLOW_THRESHOLD_MS;
+    const elapsedSecs = Math.max(0, Math.floor(soloElapsedMs / 1000));
     const timeoutMinutes = Math.max(1, Math.round(soloStartup.timeoutSecs / 60));
     const phaseLabel = soloStartup.phase
       ? t(`realtime.soloStartup.phases.${soloStartup.phase}`)
@@ -60,7 +62,7 @@ export function UserStreamConnectionNotice() {
       message = soloStartup.error
         ? t("realtime.soloStartup.failedWithError", { error: soloStartup.error })
         : t("realtime.soloStartup.failed");
-    } else if (isSlow) {
+    } else if (soloIsSlow) {
       message = phaseLabel
         ? t("realtime.soloStartup.startingSlowWithPhase", {
             phase: phaseLabel,
@@ -80,8 +82,10 @@ export function UserStreamConnectionNotice() {
         : t("realtime.soloStartup.starting");
     }
 
-    const showActions = soloStartup.state === "failed" || isSlow;
-    const logDetail = formatDesktopSoloLogDetail(soloStartup);
+    const logDetail = formatDesktopSoloLogDetail(soloStartup, {
+      soloLogLabel: t("realtime.soloStartup.soloLogLabel"),
+      hostLogLabel: t("realtime.soloStartup.hostLogLabel"),
+    });
     const toggleLogs = () => {
       const next = !logsExpanded;
       setLogsExpanded(next);
@@ -98,14 +102,17 @@ export function UserStreamConnectionNotice() {
       >
         <div className="im-stream-notice-main">
           <span>{message}</span>
-          {showActions && (
+          {soloShowActions && (
             <>
               <button
                 type="button"
                 className="im-stream-notice-action"
                 data-testid="solo-startup-retry-btn"
                 disabled={soloStartup.retrying}
-                onClick={() => void retryDesktopSoloStartupNow()}
+                onClick={() => {
+                  setLogsExpanded(false);
+                  void retryDesktopSoloStartupNow();
+                }}
               >
                 {soloStartup.state === "failed"
                   ? t("realtime.soloStartup.retryStart")
@@ -124,7 +131,7 @@ export function UserStreamConnectionNotice() {
             </>
           )}
         </div>
-        {logsExpanded && (
+        {soloShowActions && logsExpanded && (
           <pre className="im-stream-notice-logs" data-testid="solo-startup-log-panel">
             {logDetail || t("realtime.soloStartup.noLogsYet")}
           </pre>

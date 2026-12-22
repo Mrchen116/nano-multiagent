@@ -13,6 +13,7 @@ import {
   getDesktopBootContext,
   isDesktopClient,
   isDesktopSoloMode,
+  subscribeDesktopBootContext,
   updateDesktopBootContext,
   type DesktopSoloStartupState,
 } from "./desktop-context";
@@ -39,13 +40,30 @@ export interface DesktopSoloStartupSnapshot {
   syncedBootKey: string | null;
 }
 
+export interface DesktopSoloLogLabels {
+  soloLogLabel: string;
+  hostLogLabel: string;
+}
+
 let requestSeq = 0;
 let handoffTimer: ReturnType<typeof setTimeout> | null = null;
+let updatingBootFromSelf = false;
 
 function clearHandoffTimer(): void {
   if (handoffTimer !== null) {
     clearTimeout(handoffTimer);
     handoffTimer = null;
+  }
+}
+
+function updateBootContextFromMonitor(
+  changes: Parameters<typeof updateDesktopBootContext>[0],
+): void {
+  updatingBootFromSelf = true;
+  try {
+    updateDesktopBootContext(changes);
+  } finally {
+    updatingBootFromSelf = false;
   }
 }
 
@@ -55,6 +73,7 @@ function computeBootKey(): string | null {
   if (!boot) return null;
   return [
     boot.storageKey ?? "",
+    boot.imOrigin,
     String(boot.contextEpoch),
     boot.workspaceMode ?? "remote",
     boot.soloStartupState ?? "ready",
@@ -105,8 +124,9 @@ export const useDesktopSoloStartupStore = create<DesktopSoloStartupSnapshot>(() 
   readBootSnapshot(),
 );
 
-/** Synchronize store state if the active Desktop boot context changed (e.g. workspace switch or test override). */
+/** Synchronize store state when the active Desktop boot context changes outside this monitor. */
 export function syncDesktopSoloStartupFromBoot(): void {
+  if (updatingBootFromSelf) return;
   const nextKey = computeBootKey();
   const current = useDesktopSoloStartupStore.getState();
   if (nextKey === current.syncedBootKey) return;
@@ -114,6 +134,8 @@ export function syncDesktopSoloStartupFromBoot(): void {
   requestSeq += 1;
   useDesktopSoloStartupStore.setState(readBootSnapshot());
 }
+
+subscribeDesktopBootContext(syncDesktopSoloStartupFromBoot);
 
 /** Reset Solo startup monitor state in unit tests. */
 export function resetDesktopSoloStartupForTest(): void {
@@ -126,7 +148,7 @@ function applySoloContext(ctx: DesktopHostContextResponse, seq: number): void {
   if (seq !== requestSeq) return;
   if (ctx.workspace_mode !== "solo") {
     clearHandoffTimer();
-    updateDesktopBootContext({
+    updateBootContextFromMonitor({
       workspaceMode: ctx.workspace_mode,
       soloStartupState: ctx.solo_startup_state,
       soloStartupError: ctx.solo_startup_error ?? null,
@@ -142,13 +164,25 @@ function applySoloContext(ctx: DesktopHostContextResponse, seq: number): void {
   }
 
   const prev = useDesktopSoloStartupStore.getState();
+  const boot = getDesktopBootContext();
   const nextState: DesktopSoloStartupState = ctx.solo_startup_state;
   const nextError = ctx.solo_startup_error ?? null;
-  updateDesktopBootContext({
+  // Solo IM may bind a fallback loopback port while starting; sync imOrigin when epoch matches
+  // so subsequent Desktop systemActionEpoch() checks stay aligned without a full webview reload.
+  const shouldSyncOrigin =
+    Boolean(ctx.im_origin?.trim()) &&
+    (!boot || ctx.context_epoch === boot.contextEpoch);
+  updateBootContextFromMonitor({
+    ...(shouldSyncOrigin ? { imOrigin: ctx.im_origin } : {}),
     soloStartupState: nextState,
     soloStartupError: nextError,
   });
   const nextBootKey = computeBootKey();
+
+  const nextHostLogTail =
+    ctx.host_log_tail !== undefined ? ctx.host_log_tail : prev.hostLogTail;
+  const nextSoloLogTail =
+    ctx.solo_log_tail !== undefined ? ctx.solo_log_tail : prev.soloLogTail;
 
   const becameReady =
     (prev.state === "starting" || prev.state === "failed") && nextState === "ready";
@@ -173,8 +207,8 @@ function applySoloContext(ctx: DesktopHostContextResponse, seq: number): void {
       error: null,
       hostLogPath: ctx.host_log_path || prev.hostLogPath,
       soloLogPath: ctx.solo_log_path || prev.soloLogPath,
-      hostLogTail: ctx.host_log_tail ?? prev.hostLogTail,
-      soloLogTail: ctx.solo_log_tail ?? prev.soloLogTail,
+      hostLogTail: nextHostLogTail,
+      soloLogTail: nextSoloLogTail,
       retrying: false,
       handoffPending: shouldHandoff,
       syncedBootKey: nextBootKey,
@@ -212,8 +246,8 @@ function applySoloContext(ctx: DesktopHostContextResponse, seq: number): void {
     error: nextError,
     hostLogPath: ctx.host_log_path || prev.hostLogPath,
     soloLogPath: ctx.solo_log_path || prev.soloLogPath,
-    hostLogTail: ctx.host_log_tail ?? prev.hostLogTail,
-    soloLogTail: ctx.solo_log_tail ?? prev.soloLogTail,
+    hostLogTail: nextHostLogTail,
+    soloLogTail: nextSoloLogTail,
     retrying: false,
     handoffPending: false,
     syncedBootKey: nextBootKey,
@@ -239,7 +273,7 @@ export async function retryDesktopSoloStartupNow(): Promise<void> {
   requestSeq += 1;
   const seq = requestSeq;
   const now = Date.now();
-  updateDesktopBootContext({
+  updateBootContextFromMonitor({
     soloStartupState: "starting",
     soloStartupError: null,
   });
@@ -250,6 +284,8 @@ export async function retryDesktopSoloStartupNow(): Promise<void> {
     elapsedMs: 0,
     startingSince: now,
     error: null,
+    hostLogTail: null,
+    soloLogTail: null,
     retrying: true,
     handoffPending: false,
     syncedBootKey: computeBootKey(),
@@ -265,16 +301,19 @@ export async function retryDesktopSoloStartupNow(): Promise<void> {
 }
 
 /** Format host & Solo IM log paths and tails for the expandable diagnostic panel. */
-export function formatDesktopSoloLogDetail(snap: DesktopSoloStartupSnapshot): string {
+export function formatDesktopSoloLogDetail(
+  snap: DesktopSoloStartupSnapshot,
+  labels: DesktopSoloLogLabels,
+): string {
   const parts: string[] = [];
   if (snap.soloLogPath) {
-    parts.push(`本机工作区日志：${snap.soloLogPath}`);
+    parts.push(`${labels.soloLogLabel}: ${snap.soloLogPath}`);
   }
   if (snap.soloLogTail) {
     parts.push(snap.soloLogTail);
   }
   if (snap.hostLogPath) {
-    parts.push(`桌面宿主日志：${snap.hostLogPath}`);
+    parts.push(`${labels.hostLogLabel}: ${snap.hostLogPath}`);
   }
   if (snap.hostLogTail) {
     parts.push(snap.hostLogTail);
@@ -284,9 +323,12 @@ export function formatDesktopSoloLogDetail(snap: DesktopSoloStartupSnapshot): st
 
 /** Monitor local Desktop Solo startup in the background while returning users browse cached chat UI. */
 export function useDesktopSoloStartupMonitor(): DesktopSoloStartupSnapshot {
-  syncDesktopSoloStartupFromBoot();
   const snapshot = useDesktopSoloStartupStore();
   const sessionMode = useAuthStore((s) => s.sessionMode);
+
+  useEffect(() => {
+    syncDesktopSoloStartupFromBoot();
+  }, []);
 
   useEffect(() => {
     if (snapshot.handoffPending && sessionMode !== "offline_cached") {

@@ -2560,6 +2560,8 @@
       "retryStart": "重试启动",
       "viewLogs": "查看本机日志",
       "hideLogs": "收起日志",
+      "soloLogLabel": "本机工作区日志",
+      "hostLogLabel": "桌面宿主日志",
       "noLogsYet": "暂无可展示的本机日志，请稍后重试查看。",
       "phases": {
         "preparing_runtime": "准备运行环境",

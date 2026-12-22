@@ -10,7 +10,10 @@ import { RequireAuth } from "../features/auth/require-auth";
 import * as userStream from "../realtime/user-stream";
 import { UserStreamConnectionNotice } from "../realtime/user-stream/connection-notice";
 import * as desktopApi from "./desktop-api";
-import { setDesktopBootContextForTest } from "./desktop-context";
+import {
+  getDesktopBootContext,
+  setDesktopBootContextForTest,
+} from "./desktop-context";
 import {
   resetDesktopSoloStartupForTest,
   SOLO_STARTUP_POLL_INTERVAL_MS,
@@ -196,9 +199,11 @@ describe("Desktop Solo returning-user instant offline-cache launch", () => {
       "running migrations...",
     );
 
-    // Transition starting -> ready triggers retryOfflineSessionNow(), upgrades to online,
+    // Transition starting -> ready (even if Solo IM bound a fallback port like 18012)
+    // triggers retryOfflineSessionNow(), syncs boot.imOrigin, upgrades to online,
     // removes the startup banner, stops polling, and preserves the mounted component + draft!
     currentCtx = makeContext({
+      im_origin: "http://127.0.0.1:18012",
       solo_startup_state: "ready",
       solo_startup_phase: null,
       solo_startup_elapsed_ms: null,
@@ -208,6 +213,7 @@ describe("Desktop Solo returning-user instant offline-cache launch", () => {
     });
 
     expect(retryOfflineSpy).toHaveBeenCalledTimes(1);
+    expect(getDesktopBootContext()?.imOrigin).toBe("http://127.0.0.1:18012");
     expect(useAuthStore.getState().sessionMode).toBe("online");
     expect(useDesktopSoloStartupStore.getState().state).toBe("ready");
     expect(screen.queryByTestId("solo-startup-notice")).not.toBeInTheDocument();
@@ -303,13 +309,17 @@ describe("Desktop Solo returning-user instant offline-cache launch", () => {
     expect(logPanel.textContent).toContain("Error: SQLITE_BUSY");
     expect(logPanel.textContent).toContain("Solo startup exited with code 1");
 
-    // Clicking "重试启动" calls retryDesktopSoloStartup() (POST /desktop/v1/solo/retry) and resumes polling to ready.
+    // Clicking "重试启动" calls retryDesktopSoloStartup() (POST /desktop/v1/solo/retry),
+    // collapses & clears stale log tails, and resumes polling to ready.
     await act(async () => {
       fireEvent.click(screen.getByTestId("solo-startup-retry-btn"));
       await Promise.resolve();
     });
     expect(retrySoloSpy).toHaveBeenCalledTimes(1);
     expect(useDesktopSoloStartupStore.getState().state).toBe("starting");
+    expect(useDesktopSoloStartupStore.getState().soloLogTail).toBeNull();
+    expect(useDesktopSoloStartupStore.getState().hostLogTail).toBeNull();
+    expect(screen.queryByTestId("solo-startup-log-panel")).not.toBeInTheDocument();
 
     currentCtx = makeContext({
       solo_startup_state: "ready",

@@ -2582,6 +2582,8 @@
       "retryStart": "Retry startup",
       "viewLogs": "View local logs",
       "hideLogs": "Hide logs",
+      "soloLogLabel": "Local workspace log",
+      "hostLogLabel": "Desktop host log",
       "noLogsYet": "No local log output is available yet.",
       "phases": {
         "preparing_runtime": "Preparing runtime",
