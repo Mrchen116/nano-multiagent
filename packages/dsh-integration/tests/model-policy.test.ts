@@ -22,7 +22,14 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     phase('initial session');
     if (!contextWindows) {
       await client!.rpc.request('plugins.manage',{agentId:'a',action:'set_bundle',target:'dsh-agent-context',enabled:false});
-      await expect.poll(async () => (await client!.rpc.request('plugins.manage',{agentId:'a',action:'list_bundles'}) as {pending?:unknown}).pending).toBeUndefined();
+      // The RPC accepts a background change. Verify its outcome before exercising legacy compaction.
+      const view = () => client!.rpc.request('plugins.manage', {agentId:'a',action:'list_bundles'}) as Promise<{
+        pending?: unknown; error?: string; entries: {name: string; enabled: boolean}[];
+      }>;
+      await expect.poll(async () => (await view()).pending, process.platform === 'win32' ? {timeout: 5000} : {}).toBeUndefined();
+      const settled = await view();
+      expect(settled.error).toBeUndefined();
+      expect(settled.entries.find(entry => entry.name === 'dsh-agent-context')?.enabled).toBe(false);
     }
     const submit=async(id:string)=>{await client!.rpc.request('session.submit',{sessionId:binding.sessionId,inputId:id,mode:'followup',content:[{type:'text',text:(id==='one'?'/skill:retained\n':'')+'Retain my authentication strategy. '.repeat(100)}],source:{kind:'human',actorId:'owner',channel:'test',messageId:id}});await expect.poll(async()=>(await client!.rpc.request('session.lookup',{sessionId:binding.sessionId,inputId:id})as{terminal?:unknown}).terminal).toBeTruthy();};
     await submit('one');await submit('two');
