@@ -12,8 +12,11 @@ import { createHistoryView } from 'dsh-agent-context';
 import { NanoMemoryCandidate } from '../lib/evaluation.js';
 import { fixtureOptions, history, limits } from './fixtures/evaluation.js';
 
+// Keep real SQLite writes and checkpoints on the job's scratch volume in CI.
+const caseRoot = process.env.RUNNER_TEMP || tmpdir();
+
 it('freezes initial memory without forcing maintenance when no automatic cycle has arrived', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-not-due-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-not-due-'));
   const candidate = new NanoMemoryCandidate(await fixtureOptions(root));
   const recent = { ...history, sessions: [{ ...history.sessions[0]!, turns: [{ role: 'user' as const, content: 'I live in Berlin.' }] }] };
   try {
@@ -29,7 +32,7 @@ it('freezes initial memory without forcing maintenance when no automatic cycle h
 }, 60000);
 
 it('imports dialogue segments as restorable windows of one persistent Global session', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-windows-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-windows-'));
   const candidate = new NanoMemoryCandidate(await fixtureOptions(root));
   const recent = { ...history, sessions: history.sessions.map((session, index) => ({ ...session,
     timestamp: history.sessions[0]!.timestamp + index * 60000 })) };
@@ -71,7 +74,7 @@ it('imports dialogue segments as restorable windows of one persistent Global ses
 }, 60000);
 
 it('replays only arrived history and freezes naturally formed memory for isolated answers', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-'));
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate(options);
   try {
@@ -195,7 +198,7 @@ it('replays only arrived history and freezes naturally formed memory for isolate
 }, 60000);
 
 it('returns incomplete at a model-call limit and closes the runtime before accepting another case', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-budget-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-budget-'));
   const candidate = new NanoMemoryCandidate(await fixtureOptions(root));
   try {
     const result = await candidate.prepare(history, { ...limits, maxModelCalls: 1 });
@@ -208,7 +211,7 @@ it('returns incomplete at a model-call limit and closes the runtime before accep
 }, 60000);
 
 it('does not publish a ready case when sealing the real chat crosses the deadline', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-snapshot-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-snapshot-'));
   const options = await fixtureOptions(root);
   const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
   let snapshotAt = -1;
@@ -272,7 +275,7 @@ it('settles cancelled preparation even when the evaluation pipe reports EOF late
 }, 25000);
 
 async function verifyStalledPreparation() {
-  const root = await mkdtemp(join(tmpdir(), 'nano-eval-timeout-'));
+  const root = await mkdtemp(join(caseRoot, 'nano-eval-timeout-'));
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate({ ...options, environment: { ...options.environment, EVALUATION_HANG: '1' } });
   try {
@@ -310,7 +313,7 @@ async function verifyStalledPreparation() {
 
 
 it('isolates parallel case runtimes and keeps a sealed chat reusable after another case is cancelled', async () => {
-  const roots = await Promise.all(['a', 'b'].map(label => mkdtemp(join(tmpdir(), `nano-eval-parallel-${label}-`))));
+  const roots = await Promise.all(['a', 'b'].map(label => mkdtemp(join(caseRoot, `nano-eval-parallel-${label}-`))));
   const options = await Promise.all(roots.map(fixtureOptions));
   for (const option of options) option.environment!.EVALUATION_CHAT_ONLY = '1';
   const candidates = options.map(option => new NanoMemoryCandidate(option));
