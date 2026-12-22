@@ -20,6 +20,8 @@ export function checkErrorResponse(req: FastifyRequest, reply: FastifyReply, pay
       String(reply.getHeader('content-type')).startsWith('text/html')) return;
   if (payload == null && (route.startsWith('/install/') || route.startsWith('/downloads/') || route.startsWith('/media/'))) return;
   if (payload == null && reply.statusCode === 416 && route === mediaHttp.videoStream.url) return;
+  // @fastify/websocket replies with an empty 404 for non-upgrade HTTP requests to WebSocket routes.
+  if ((payload == null || payload === '') && reply.statusCode === 404 && route.startsWith('/im/ws/')) return;
   const body = jsonBody(reply,payload,`${req.method} ${route} (${reply.statusCode})`);
   if (route.startsWith('/im/v1/intelligent-ui/api/') && imResourceError.safeParse(body).success) return;
   imHttpError.parse(body);

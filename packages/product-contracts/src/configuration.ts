@@ -1,3 +1,4 @@
+import { normalizeLegacyScheduleTools } from './capabilities.js';
 import { isCollaborationScope } from './collaboration.js';
 import { sortedJsonAscii } from './serialization.js';
 import { createHash } from 'node:crypto';
@@ -100,7 +101,7 @@ export function canonicalAgentConfiguration(payload: Record<string, unknown>) {
     ...(workMode === 'global' ? {execution_mode: (execution ?? 'super') as 'native' | 'super'} : {}),
     worker_policy: workerPolicy,
     display_name: text(payload.display_name) ?? agentId, skills, skills_selection_mode: mode,
-    tool_allowlist: strings(payload.tool_allowlist), collaboration_scope: scope,
+    tool_allowlist: normalizeLegacyScheduleTools(strings(payload.tool_allowlist)), collaboration_scope: scope,
     default_model: text(payload.default_model), model_fallbacks: strings(payload.model_fallbacks), reasoning_effort: text(payload.reasoning_effort),
     workspace_root: text(payload.workspace_root), heartbeat_json: heartbeatJson,
     features: payload.features && typeof payload.features === 'object' && !Array.isArray(payload.features)

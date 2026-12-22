@@ -6,7 +6,7 @@ import { sortedJsonUtf8 } from '@nano/product-contracts/serialization';
 import {createHash, randomUUID} from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import {canonicalAgentConfiguration, normalizeAgentWorkerPolicy, normalizeSkillDenylist, parseAgentConfigurationFields, type AgentConfigurationFields, type AgentWorkerPolicy, type ConfigurationResult, type MainAgentRuntime} from '@nano/product-contracts';
-import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
+import {cliNativeSatisfiedTools, definitionsForRole, effectiveFeatures, filterToolsForMainRuntime, normalizeLegacyScheduleTools, pluginInspectTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import {chatId, fail, now, transaction} from './context.js';
 import {defaultSpace, accountEnabled, canAccessSpace, isPersonalAgent, ownerAccount} from './identity.js';
 import {activeTaskCount, withdrawsTask} from './task-graphs.js';
@@ -89,7 +89,7 @@ export function gatewayCandidate(c: AgentConfigurationFields): AgentConfiguratio
     agent_id: optionalText(c.agent_id) ?? "",
     main_runtime: mainRuntime,
     display_name: optionalText(c.display_name) ?? c.agent_id,
-    tool_allowlist: stringList(c.tool_allowlist),
+    tool_allowlist: normalizeLegacyScheduleTools(stringList(c.tool_allowlist)),
     collaboration_scope: c.collaboration_scope ?? "team",
     default_model: optionalText(c.default_model),
     model_fallbacks: stringList(c.model_fallbacks),
@@ -264,7 +264,7 @@ export function profileResponse(p: AgentProfileRecord, _mirror = false): AgentPr
     work_mode:p.work_mode, worker_policy:p.worker_policy_json ? normalizeAgentWorkerPolicy(JSON.parse(p.worker_policy_json)) : null, workspace_root:p.workspace_root, profile_version:p.profile_version,
     updated_at:p.updated_at, heartbeat_json:p.heartbeat_json,
     skills:skills ? normalizeSkillDenylist(skills) : null, skills_selection_mode:skillMode,
-    tool_allowlist:storedStrings(p.tool_allowlist_json), model_fallbacks:storedStrings(p.model_fallbacks_json),
+    tool_allowlist:normalizeLegacyScheduleTools(storedStrings(p.tool_allowlist_json)), model_fallbacks:storedStrings(p.model_fallbacks_json),
     features:storedFeatures(p.features_json),
     workspace_is_default:p.workspace_is_default == null ? null : !!p.workspace_is_default,
   };
