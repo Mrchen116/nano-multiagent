@@ -2,7 +2,7 @@
 
 ## Relations
 
-相关单元为 bugfix-1098。基线为 develop 的 a5a3a7d8e。评测限额语义见 [Memory 评测](../../../evals/memory/README.md)。
+相关单元为 bugfix-1098。基线为 develop 的 a5a3a7d8e。评测限额语义见 [Memory 评测](../../../../evals/memory/README.md)。
 
 ## 原始报告
 
