@@ -337,12 +337,61 @@ describe('orphan unknown work turn closure', () => {
     expect(getTurn(db, 's-node1', 't-old')?.status).toBe('interrupted');
     expect(getSessionPayload(db, 's-node1')?.latest_turn_status).toBe('completed');
 
-    // slimLegacyBatch also closes expired unknown turns even with <= 30 turns and no non-index events.
+    // Also confirm read-only work.activity() / work.view() close eligible orphans and push agent.work.updated.
+    const notified: Array<Record<string, unknown>> = [];
+    db.prepare(`UPDATE users SET password_hash='test-hash' WHERE id='u-owner'`).run();
+    const ownerEpoch = (db.prepare(`SELECT auth_epoch FROM users WHERE id='u-owner'`).get() as { auth_epoch: number }).auth_epoch;
+    db.prepare(`INSERT INTO auth_sessions(session_id,user_id,epoch,refresh_hash,expires_at,revoked) VALUES('sess-owner','u-owner',?,'hash',?,0)`)
+      .run(ownerEpoch, Math.floor(Date.now() / 1000) + 3600);
+    const browserUser = {
+      userId: 'u-owner',
+      sessionId: 'sess-owner',
+      ready: true,
+      cursor: 0,
+      socket: { readyState: 1, bufferedAmount: 0, send: (raw: string) => notified.push(JSON.parse(raw)), close() {} },
+    };
+    app.im.gateway.browsers.add(browserUser as any);
+    try {
+      db.prepare(`INSERT INTO agent_work_sessions VALUES('s-read-exp','agent-d','node-1','subagent',NULL,?)`)
+        .run(JSON.stringify({ scope: 'subagent', child_agent_id: 'd-read-exp', has_turns: true, latest_turn_id: 't-read-exp', latest_turn_status: 'unknown', latest_turn_seq: 4 }));
+      db.prepare(`INSERT INTO agent_work_turns VALUES('s-read-exp','t-read-exp',4,?)`)
+        .run(JSON.stringify({ session_id: 's-read-exp', turn_id: 't-read-exp', status: 'unknown', usage: null, source_refs: [], started_at: oldIso }));
+      app.im.gateway.work.activity('agent-d', 'node-1', '', 12, true);
+      expect(getTurn(db, 's-read-exp', 't-read-exp')?.status).toBe('interrupted');
+      expect(notified.some(frame => frame.event_type === 'agent.work.updated' && (frame.data as Record<string, unknown>)?.readiness_changed === true)).toBe(true);
+
+      notified.length = 0;
+      db.prepare(`INSERT INTO agent_work_sessions VALUES('s-view-exp','agent-d','node-1','subagent',NULL,?)`)
+        .run(JSON.stringify({ scope: 'subagent', child_agent_id: 'd-view-exp', has_turns: true, latest_turn_id: 't-view-exp', latest_turn_status: 'unknown', latest_turn_seq: 5 }));
+      db.prepare(`INSERT INTO agent_work_turns VALUES('s-view-exp','t-view-exp',5,?)`)
+        .run(JSON.stringify({ session_id: 's-view-exp', turn_id: 't-view-exp', status: 'unknown', usage: null, source_refs: [], started_at: 'not-a-date' }));
+      app.im.gateway.work.view('agent-d', undefined, 10, true, undefined, false, undefined, true);
+      // Invalid non-null timestamp is anchored on first pass instead of closing immediately.
+      expect(getTurn(db, 's-view-exp', 't-view-exp')?.status).toBe('unknown');
+      expect(typeof getTurn(db, 's-view-exp', 't-view-exp')?.last_progress_at).toBe('string');
+      expect(notified).toHaveLength(0);
+    } finally {
+      app.im.gateway.browsers.delete(browserUser as any);
+    }
+
+    // slimLegacyBatch must NOT starve expired unknown rows behind >= 50 unexpired unknown rows (nor <= 30 turns).
+    for (let i = 0; i < 60; i++) {
+      const sid = `s-fresh-${i}`;
+      const tid = `t-fresh-${i}`;
+      db.prepare(`INSERT INTO agent_work_sessions VALUES(?,'agent-d','node-1','subagent',NULL,?)`)
+        .run(sid, JSON.stringify({ scope: 'subagent', child_agent_id: `d-fresh-${i}`, has_turns: true, latest_turn_id: tid, latest_turn_status: 'unknown', latest_turn_seq: 100 + i }));
+      db.prepare(`INSERT INTO agent_work_turns VALUES(?,?,?,?)`)
+        .run(sid, tid, 100 + i, JSON.stringify({ session_id: sid, turn_id: tid, status: 'unknown', usage: null, source_refs: [], started_at: nowIso }));
+    }
     db.prepare(`INSERT INTO agent_work_sessions VALUES('s-slim','agent-d','node-1','subagent',NULL,?)`)
-      .run(JSON.stringify({ scope: 'subagent', child_agent_id: 'd-2', has_turns: true, latest_turn_id: 't-exp', latest_turn_status: 'unknown', latest_turn_seq: 3 }));
-    db.prepare(`INSERT INTO agent_work_turns VALUES('s-slim','t-exp',3,?)`)
+      .run(JSON.stringify({ scope: 'subagent', child_agent_id: 'd-2', has_turns: true, latest_turn_id: 't-exp', latest_turn_status: 'unknown', latest_turn_seq: 200 }));
+    db.prepare(`INSERT INTO agent_work_turns VALUES('s-slim','t-exp',200,?)`)
       .run(JSON.stringify({ session_id: 's-slim', turn_id: 't-exp', status: 'unknown', usage: null, source_refs: [], started_at: oldIso }));
     expect(app.im.gateway.work.slimLegacyBatch(10)).toBeGreaterThanOrEqual(1);
-    expect(getTurn(db, 's-slim', 't-exp')?.status).toBe('interrupted');
+    // s-slim was closed to 'interrupted' (updating session metadata & active_turns), then evicted under the 30-turn cap.
+    expect((db.prepare("SELECT COUNT(*) n FROM agent_work_active_turns WHERE session_id='s-slim'").get() as { n: number }).n).toBe(0);
+    expect(getTurn(db, 's-slim', 't-exp')).toBeUndefined();
+    expect(getSessionPayload(db, 's-slim')).toMatchObject({ latest_turn_status: 'interrupted', evicted_turns: true });
+    expect(getTurn(db, 's-fresh-0', 't-fresh-0')?.status).toBe('unknown');
   });
 });

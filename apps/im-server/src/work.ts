@@ -581,18 +581,21 @@ export class Work {
   }
   view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number, isOwner = false): WorkView {
     const agentRow = one(this.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root);
+    let precomputedNode: string | undefined;
+    let precomputedState: SyncState | undefined;
     if (agentRow?.node_id) {
-      const node = String(agentRow.node_id);
-      const state = this.recordSyncState(node, root);
-      const conn = this.ctx.gateway.nodes.get(node);
-      this.closeOrphanUnknownTurns({
+      precomputedNode = String(agentRow.node_id);
+      precomputedState = this.recordSyncState(precomputedNode, root);
+      const conn = this.ctx.gateway.nodes.get(precomputedNode);
+      const closed = this.closeOrphanUnknownTurns({
         root,
-        node,
-        currentEpoch: state === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
+        node: precomputedNode,
+        currentEpoch: precomputedState === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
       });
+      if (closed > 0) this.notifyUpdated(root, precomputedNode, true);
     }
     const {node_id, ...view} = this.records.view(root, before, limit, summary, messageId, separate, combinedBefore);
-    const connection = this.connection(node_id, root);
+    const connection = this.connection(node_id, root, node_id === precomputedNode ? precomputedState : undefined);
     const signals = readAgentStatusSignals(this.db, root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     return {...view, ...connection, progress:this.live.read(root,isOwner),
@@ -608,11 +611,12 @@ export class Work {
     const connection = this.connection(node, root, state);
     const online = connection.node_connection_state === 'online';
     const conn = this.ctx.gateway.nodes.get(node);
-    this.closeOrphanUnknownTurns({
+    const closed = this.closeOrphanUnknownTurns({
       root,
       node,
       currentEpoch: online && state === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
     });
+    if (closed > 0) this.notifyUpdated(root, node, true);
     const main = this.records.mainSessionId(root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     const signals = readAgentStatusSignals(this.db, root);

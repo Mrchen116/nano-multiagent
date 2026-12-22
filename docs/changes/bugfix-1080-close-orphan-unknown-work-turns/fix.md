@@ -38,19 +38,20 @@ Platform-Parity-Exempt: 本次修复仅收敛 IM 服务端内部孤儿 `'unknown
    - 新增常量 `ORPHAN_UNKNOWN_TURN_TTL_MS = 24 * 60 * 60 * 1000`。
    - `append()` 一次性查询当前节点 `node_binding_state.node_epoch` 并传给 `project()`；`project()` 仅在新建回合或收到 `turn_started` / `turn_start` 时写入 `turn.node_epoch`，非启动类积压事件（如 `tool_end`）不覆盖既有 `node_epoch`，避免新代次补传旧代次尾部事件时丢失代次证据；同时按 `max(last_progress_at, observedAt)` 维护 `turn.last_progress_at`。
    - `turnView()` 剥离内部字段 `node_epoch` 与 `last_progress_at`。
-   - 新增 `unknownTurnRootsForNode(node)`、`closeOrphanUnknownTurns(options)` 与事务内助手 `closeOrphanUnknownTurnsInTx(options)`：
-     - 仅扫描 `agent_work_active_turns` 中 `status='unknown'` 的候选行（无 `unknown` 行时短路返回）。
+   - 新增 `unknownTurnRootsForNode(node)`、`selectUnknownTurnCandidates(root?)`、`classifyUnknownTurnCandidate(...)`、`closeOrphanUnknownTurns(options)` 与事务内助手 `closeOrphanUnknownTurnsInTx(options)`：
+     - 仅扫描 `agent_work_active_turns` 中 `status='unknown'` 的候选行；无 `unknown` 行或只读预筛无可执行动作（`close` / `anchor`）时直接短路返回，不开启写事务锁。
+     - 不在 SQL 中对未过滤候选集施加 `LIMIT`，仅在 JS 侧对实际收口计数（`closedTurns`）应用 `options.limit` 上限（锚定无有效时间戳的裸行不消耗收口额度），避免 50+ 未过期 `unknown` 行队头阻塞后续已超时的孤儿回合。
      - 满足以下任一条件时将回合收口为既有终态 `'interrupted'`（补齐 `finished_at`）：
        - **代次 + 追平**：调用方已确认该节点在线、有效且 Work 同步达到 `current`，会话 `node_id === node`，回合存在安全整数 `node_epoch` 且 `turn.node_epoch < currentEpoch`。
-       - **TTL 兜底**：`COALESCE(last_progress_at, started_at, MAX(agent_work_events.observed_at))` 距 `nowMs` 已达 `>= 24h`。缺少任何时间戳或时间戳非法的裸存量行首次写入 `last_progress_at = closedAt` 作为锚点，满一个 TTL 后再兜底收口，不瞬时误杀。
+       - **TTL 兜底**：`COALESCE(last_progress_at, started_at, MAX(agent_work_events.observed_at))` 距 `nowMs` 已达 `>= 24h`。缺少任何有效时间戳（含 `null` 或不可解析字符串）的裸存量行首次写入 `last_progress_at = closedAt` 作为锚点，满一个 TTL 后再兜底收口，不瞬时误杀。
      - 收口时同步更新 `agent_work_sessions.payload`（仅当 `latest_turn_id` 或缺失时的 `latest_turn_seq` 命中该回合才更新 `latest_turn_status='interrupted'` 与 `latest_active_at`，绝不覆盖更新轮次的状态），并调用 `updateWorkLifetimeUsage()` 与既有终态路径保持一致（迟到真实 `turn_end` 到达时因 `wasEnded=true` 不重复计数 `ended_turns`）；既有 SQLite 触发器自动将该回合移出 `agent_work_active_turns`。
    - `pruneAgentRingBuffer()` 在事务内先调用 `closeOrphanUnknownTurnsInTx({ root, nowMs })`（不传 `currentEpoch`，避免 `catching_up` 期间按代次误杀），使超时孤儿立即释放出 `keepKeys` 与活跃保护集合。
-   - `slimLegacyBatch()` 顶部按批量上限调用 `closeOrphanUnknownTurns({ limit: Math.max(1, maxAgents * 5) })`，确保轮次不超过 30 的存量库也能兜底清理超时孤儿。
+   - `slimLegacyBatch()` 顶部按批量上限调用 `closeOrphanUnknownTurns({ limit: Math.max(1, maxAgents * 5) })`，作为启动后存量库清理入口（持续的 24h TTL 兜底由 `reportProgress()` / `activity()` / `view()` / `pruneAgentRingBuffer()` 承担）。
 3. **`apps/im-server/src/work.ts`**：
    - `reportProgress()` 在更新 `progress` 后，除既有 `this.waiting` 通知外，遍历 `this.records.unknownTurnRootsForNode(connection.node_id)`；仅在对应 `root` 的 `syncState === 'current'`（严禁 `catching_up` / `main_only` / `unknown`）时传入 `currentEpoch: connection.node_epoch` 收口旧代次孤儿；若实际收口且节点启用 `workEdgeRelay` / `edgeRingBuffer`，立即触发 `pruneAgentRingBuffer()` 回收存储，并通过 `notifyUpdated(root, node_id, true)` 通知前端刷新。
-   - `view()` 与 `activity()` 在读取前调用 `closeOrphanUnknownTurns()`（仅在节点在线、有效且 `state === 'current'` 时传 `currentEpoch`），确保长时间无新事件但已超 24h 或已完成新代次追平的孤儿回合在查询面立即一致收敛。
+   - `view()` 与 `activity()` 在读取前调用 `closeOrphanUnknownTurns()`（仅在节点在线、有效且 `state === 'current'` 时传 `currentEpoch`），实际收口时同样调用 `notifyUpdated(root, node, true)`（`view()` 复用预计算的 `recordSyncState` 避免重复查询），确保长时间无新事件但已超 24h 或已完成新代次追平的孤儿回合在查询面立即一致收敛。
 4. **`apps/im-server/tests/work-orphan-unknown-turns.test.ts`**：
-   - 新增 4 组测试，覆盖主回合与一次性子 Agent 在 IM 重启后经新 `node_epoch` 追平自动收口、`/activity` 恢复数值计数、`/work` 不泄露内部字段、ring-buffer 解除保护后正常淘汰、`catching_up` / `main_only` 不误杀与迟到真实 `turn_end` 胜出、同代次与缺 `node_epoch` 存量行仅按 24h TTL 兜底、裸存量无时间戳锚定后到期收口、迟到 `turn_end` 到达不双计 `ended_turns`、跨节点隔离、不覆盖同会话更新轮次状态及 `slimLegacyBatch` 清理。
+   - 新增 4 组测试，覆盖主回合与一次性子 Agent 在 IM 重启后经新 `node_epoch` 追平自动收口、`/activity` 恢复数值计数、`/work` 不泄露内部字段、ring-buffer 解除保护后正常淘汰、`catching_up` / `main_only` 不误杀与迟到真实 `turn_end` 胜出、同代次与缺 `node_epoch` 存量行仅按 24h TTL 兜底、裸存量无时间戳与非法时间戳（`'not-a-date'`）锚定后到期收口、迟到 `turn_end` 到达不双计 `ended_turns`、跨节点隔离、不覆盖同会话更新轮次状态、`work.activity()` / `work.view()` 直接触发收口与推送 `agent.work.updated`（`readiness_changed: true`）以及 `slimLegacyBatch` 在 60 条未过期 `unknown` 行后仍能收口超时孤儿并随后正常淘汰。
 
 ## 本次审查安排
 
@@ -66,5 +67,9 @@ Platform-Parity-Exempt: 本次修复仅收敛 IM 服务端内部孤儿 `'unknown
   - `apps/im-server/tests/work-progress.test.ts`、`work-sync.test.ts`（24/24）、`work-stop.test.ts`、`work-edge-relay.test.ts`（5/5）
   - `apps/im-server/tests/e2e/work-summaries.test.ts`（3/3）、`work-http-contract.test.ts`、`work-registration-recovery.test.ts`、`work-bounded-reads.test.ts`、`work-production-chain.test.ts`（2/2）
   - `apps/im-server/tests/agent-status-unification.test.ts`、`contract-inventory-routes.test.ts`、`contract-inventory-typescript.test.ts`（4/4）
+  - 审查修复后复验：
+    - `tsc -p apps/im-server/tsconfig.json` + 拷贝 `schema.sql`、`tsc -p apps/im-server/tsconfig.contracts.json` 通过。
+    - `work-orphan-unknown-turns.test.ts`（4/4，含 60 条未过期行后的 `slimLegacyBatch` 回归、`work.activity()` / `work.view()` 推送与非法时间戳锚定）、`work-ring-buffer.test.ts`（4/4）、`work-progress.test.ts`（1/1）、`work-stop.test.ts`（2/2）、`agent-status-unification.test.ts`（2/2）全部通过。
+    - E2E / 同步回归（沙盒外）：`work-orphan-unknown-turns.test.ts`、`work-sync.test.ts`（24/24）、`work-edge-relay.test.ts`（5/5）、`e2e/work-summaries.test.ts`（3/3）、`e2e/work-http-contract.test.ts`（1/1）、`e2e/work-registration-recovery.test.ts`（1/1）、`e2e/work-bounded-reads.test.ts`（1/1）、`e2e/work-production-chain.test.ts`（2/2）共 8 个文件 41/41 全部通过（10.85s）。
 - 契约测试：`.venv/bin/python -m pytest tests/contract/test_runtime_dependency_contract.py -q`（16/16 通过，0.60s）。
 - 说明：沙盒内 localhost 端口监听受限（`connect EPERM 127.0.0.1`），上述需本地端口的 Vitest E2E 用例已在沙盒外完整复跑通过。

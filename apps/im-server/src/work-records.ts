@@ -1327,6 +1327,59 @@ export class WorkRecords {
     ).map(row => String(row.root_agent_id));
   }
 
+  private selectUnknownTurnCandidates(root?: string) {
+    const bindings: string[] = [];
+    let sql = `SELECT a.root_agent_id, a.session_id, a.turn_id, s.node_id, t.seq, t.payload,
+        COALESCE(
+          json_extract(t.payload,'$.last_progress_at'),
+          json_extract(t.payload,'$.started_at'),
+          (SELECT MAX(e.observed_at) FROM agent_work_events e WHERE e.session_id=a.session_id AND e.turn_id=a.turn_id)
+        ) AS progress_at
+      FROM agent_work_active_turns a
+      JOIN agent_work_sessions s ON s.session_id=a.session_id
+      JOIN agent_work_turns t ON t.session_id=a.session_id AND t.turn_id=a.turn_id
+      WHERE a.status='unknown'`;
+    if (root !== undefined) {
+      sql += ' AND a.root_agent_id=?';
+      bindings.push(root);
+    }
+    return all(this.db, sql, ...bindings) as Array<{
+      root_agent_id: string;
+      session_id: string;
+      turn_id: string;
+      node_id: string;
+      seq: number;
+      payload: string;
+      progress_at: string | null;
+    }>;
+  }
+
+  private classifyUnknownTurnCandidate(
+    row: { node_id: string; payload: string; progress_at: string | null },
+    options: { node?: string; currentEpoch?: number },
+    nowMs: number,
+    ttlMs: number,
+  ): { turn: WorkTurnData; action: 'close' | 'anchor' | 'skip' } {
+    const turn = JSON.parse(row.payload) as WorkTurnData;
+    if (turn.status !== 'unknown') return { turn, action: 'skip' };
+    const turnEpoch = typeof turn.node_epoch === 'number' && Number.isSafeInteger(turn.node_epoch)
+      ? turn.node_epoch
+      : undefined;
+    // Only a strictly newer, fully caught-up epoch for the same node may close without waiting for TTL;
+    // legacy rows missing node_epoch fall through to the TTL safeguard.
+    const expiredByEpoch =
+      options.currentEpoch !== undefined
+      && options.node !== undefined
+      && row.node_id === options.node
+      && turnEpoch !== undefined
+      && turnEpoch < options.currentEpoch;
+    const progressMs = typeof row.progress_at === 'string' ? Date.parse(row.progress_at) : NaN;
+    const expiredByTtl = Number.isFinite(progressMs) && nowMs - progressMs >= ttlMs;
+    if (expiredByEpoch || expiredByTtl) return { turn, action: 'close' };
+    // Anchor bare legacy rows lacking any valid timestamp so they expire cleanly after one TTL window.
+    return { turn, action: Number.isFinite(progressMs) ? 'skip' : 'anchor' };
+  }
+
   /** Close orphaned `unknown` turns as `interrupted` when either a newer node epoch has caught up or TTL expires. */
   closeOrphanUnknownTurns(options: {
     root?: string;
@@ -1340,7 +1393,13 @@ export class WorkRecords {
       ? one(this.db, "SELECT 1 FROM agent_work_active_turns WHERE root_agent_id=? AND status='unknown' LIMIT 1", options.root)
       : one(this.db, "SELECT 1 FROM agent_work_active_turns WHERE status='unknown' LIMIT 1");
     if (!hasCandidates) return { closedTurns: 0, changedRoots: new Set() };
-    return transaction(this.db, () => this.closeOrphanUnknownTurnsInTx(options));
+    const nowMs = options.nowMs ?? Date.now();
+    const ttlMs = options.ttlMs ?? ORPHAN_UNKNOWN_TURN_TTL_MS;
+    const hasActionable = this.selectUnknownTurnCandidates(options.root).some(
+      row => this.classifyUnknownTurnCandidate(row, options, nowMs, ttlMs).action !== 'skip',
+    );
+    if (!hasActionable) return { closedTurns: 0, changedRoots: new Set() };
+    return transaction(this.db, () => this.closeOrphanUnknownTurnsInTx({ ...options, nowMs, ttlMs }));
   }
 
   private closeOrphanUnknownTurnsInTx(options: {
@@ -1354,34 +1413,8 @@ export class WorkRecords {
     const nowMs = options.nowMs ?? Date.now();
     const ttlMs = options.ttlMs ?? ORPHAN_UNKNOWN_TURN_TTL_MS;
     const closedAt = new Date(nowMs).toISOString();
-    const bindings: Array<string | number> = [];
-    let sql = `SELECT a.root_agent_id, a.session_id, a.turn_id, s.node_id, t.seq, t.payload,
-        COALESCE(
-          json_extract(t.payload,'$.last_progress_at'),
-          json_extract(t.payload,'$.started_at'),
-          (SELECT MAX(e.observed_at) FROM agent_work_events e WHERE e.session_id=a.session_id AND e.turn_id=a.turn_id)
-        ) AS progress_at
-      FROM agent_work_active_turns a
-      JOIN agent_work_sessions s ON s.session_id=a.session_id
-      JOIN agent_work_turns t ON t.session_id=a.session_id AND t.turn_id=a.turn_id
-      WHERE a.status='unknown'`;
-    if (options.root !== undefined) {
-      sql += ' AND a.root_agent_id=?';
-      bindings.push(options.root);
-    }
-    if (options.limit !== undefined) {
-      sql += ' LIMIT ?';
-      bindings.push(options.limit);
-    }
-    const candidates = all(this.db, sql, ...bindings) as Array<{
-      root_agent_id: string;
-      session_id: string;
-      turn_id: string;
-      node_id: string;
-      seq: number;
-      payload: string;
-      progress_at: string | null;
-    }>;
+    // Do not apply an unfiltered SQL LIMIT before eligibility checks, or unexpired rows can starve older expired rows.
+    const candidates = this.selectUnknownTurnCandidates(options.root);
     let closedTurns = 0;
     const changedRoots = new Set<string>();
     const updateTurn = this.db.prepare(
@@ -1397,29 +1430,14 @@ export class WorkRecords {
          )`,
     );
     for (const row of candidates) {
-      const turn = JSON.parse(row.payload) as WorkTurnData;
-      if (turn.status !== 'unknown') continue;
-      const turnEpoch = typeof turn.node_epoch === 'number' && Number.isSafeInteger(turn.node_epoch)
-        ? turn.node_epoch
-        : undefined;
-      // Only a strictly newer, fully caught-up epoch for the same node may close without waiting for TTL;
-      // legacy rows missing node_epoch fall through to the TTL safeguard.
-      const expiredByEpoch =
-        options.currentEpoch !== undefined
-        && options.node !== undefined
-        && row.node_id === options.node
-        && turnEpoch !== undefined
-        && turnEpoch < options.currentEpoch;
-      const progressMs = typeof row.progress_at === 'string' ? Date.parse(row.progress_at) : NaN;
-      const expiredByTtl = Number.isFinite(progressMs) && nowMs - progressMs >= ttlMs;
-      if (!expiredByEpoch && !expiredByTtl) {
-        if (!Number.isFinite(progressMs)) {
-          // Anchor bare legacy rows lacking any timestamp so they expire cleanly after one TTL window.
-          turn.last_progress_at = closedAt;
-          updateTurn.run(JSON.stringify(turn), row.session_id, row.turn_id);
-        }
+      const { turn, action } = this.classifyUnknownTurnCandidate(row, options, nowMs, ttlMs);
+      if (action === 'skip') continue;
+      if (action === 'anchor') {
+        turn.last_progress_at = closedAt;
+        updateTurn.run(JSON.stringify(turn), row.session_id, row.turn_id);
         continue;
       }
+      if (options.limit !== undefined && closedTurns >= options.limit) continue;
       const wasEnded = turn.finished_at != null;
       const previousTokens = turn.usage?.total_tokens;
       turn.status = 'interrupted';
