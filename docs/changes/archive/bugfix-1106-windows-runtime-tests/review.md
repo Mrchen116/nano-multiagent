@@ -12,7 +12,7 @@
 
 ## 审查结果
 
-| 问题 | 证据与边界 | 裁决 |
+| 审查项 | 证据与边界 | 判断 |
 |---|---|---|
 | 原始样本 | 组合 [51132986561](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561) 六文件合计 19 过、8 败。临时诊断 [51138564642](https://github.com/Mrchen116/nano-multiagent/actions/runs/51138564642) 因本机发现诊断钩子未正确声明依赖在构建时取消，未计入。修正诊断后 [51139005409](https://github.com/Mrchen116/nano-multiagent/actions/runs/51139005409/job/157929392273) 仅四文件 19 过、4 败，非完整基线。[单 worker 同输入](https://github.com/Mrchen116/nano-multiagent/actions/runs/51137476209) 20 过、7 败，其中 6 项重叠，Relay 失败转到恢复 A 且有心跳错误。原 provider 和阻塞插件通过，新增聊天超时。 | pass |
 | 常驻与 SWR | 诊断中拨快 31 秒前后探针调用均为 0。两项后续 SWR 均检测到假时钟。现在等待异步 mkdir 后真实探针信号，平台时限末毫秒前仍无回复，届满必须明确超时且不回退。afterEach 恢复，100 ms、单飞、落盘、代次与实时断言均保留。 | pass |
