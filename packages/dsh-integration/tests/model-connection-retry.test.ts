@@ -5,7 +5,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
@@ -452,47 +452,73 @@ export function apply(ctx) { ctx.on('session/event', (session, event) => {
   }
 }, 35000);
 
-it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s without repeating its action', async phase => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-quit-'));
+describe.each(['model', 'tool'])('', phase => {
+  let home: string;
   let client: RuntimeClient | undefined;
   const tool = process.platform === 'win32' ? 'pwsh' : 'bash';
   let restarting = false, parked = false, closed = false, recovery = '';
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const reply = beginAnthropicReply(res, 'quit');
-    if (restarting) {
-      recovery = JSON.stringify(JSON.parse(raw).messages);
-      reply.text('Checked the action.');
-      reply.finish('end_turn', 5);
-    } else if (!raw.includes('tool_result')) {
-      const command = tool === 'pwsh'
-        ? "[IO.File]::AppendAllText((Join-Path $PWD 'actions'), 'x')" + (phase === 'tool' ? '; Start-Sleep 60' : '')
-        : 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : '');
-      reply.blocks([{ type: 'tool_use', id: 'write-once', name: tool, input: {
-        description: 'Save progress', command,
-      } }]);
-      reply.finish('tool_use', 10);
-    } else {
-      parked = true;
-      res.on('close', () => { closed = true; });
-    }
-  });
+  let startedAt: number;
+  const mark = (stage: string) => console.log('shutdown recovery', phase, stage, Date.now() - startedAt);
   const launch = () => new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
-  try {
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
-    client = launch();
-    await ensureRoot(client, home, [tool]);
-    await submit(client, 'Save progress once');
+
+  // Keep both the first cold boot and fixture cleanup out of the 20s recovery deadline.
+  aroundEach(async run => {
+    startedAt = Date.now();
+    home = await mkdtemp(join(tmpdir(), 'nano-quit-'));
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const reply = beginAnthropicReply(res, 'quit');
+      if (restarting) {
+        recovery = JSON.stringify(JSON.parse(raw).messages);
+        reply.text('Checked the action.');
+        reply.finish('end_turn', 5);
+      } else if (!raw.includes('tool_result')) {
+        const command = tool === 'pwsh'
+          ? "[IO.File]::AppendAllText((Join-Path $PWD 'actions'), 'x')" + (phase === 'tool' ? '; Start-Sleep 60' : '')
+          : 'printf x >> actions' + (phase === 'tool' ? ' && sleep 60' : '');
+        reply.blocks([{ type: 'tool_use', id: 'write-once', name: tool, input: {
+          description: 'Save progress', command,
+        } }]);
+        reply.finish('tool_use', 10);
+      } else {
+        parked = true;
+        res.on('close', () => { closed = true; });
+      }
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
+      client = launch();
+      await ensureRoot(client, home, [tool]);
+      mark('ready');
+      await run();
+    } finally {
+      try {
+        await client?.shutdown();
+      } finally {
+        const closedServer = new Promise<void>(resolve => server.close(() => resolve()));
+        server.closeAllConnections();
+        await closedServer;
+        await rm(home, { recursive: true, force: true });
+        mark('cleaned');
+      }
+    }
+  }, 20000);
+
+  it(`recovers a Global after host shutdown during a ${phase} without repeating its action`, async () => {
+    await submit(client!, 'Save progress once');
     await expect.poll(async () => (phase === 'tool' || parked) && await readFile(join(home, 'actions'), 'utf8').catch(() => ''), {timeout:5000}).toBe('x');
+    mark('written');
     const started = Date.now();
-    await client.shutdown();
+    await client!.shutdown();
     expect(Date.now() - started).toBeLessThan(5000);
+    mark('stopped');
     if (phase === 'model') await expect.poll(() => closed).toBe(true);
     restarting = true;
     client = launch();
     await ensureRoot(client, home, [tool]);
+    mark('restarted');
     const {events} = await observeRoot(client);
     expect(events.find(e => e.type === 'turn/end')?.data.reason).toMatchObject({
       kind: 'aborted', reason: {kind: 'hook', reason: 'nano-node-shutdown'},
@@ -500,10 +526,6 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
     await expect.poll(() => recovery, {timeout:5000}).toContain('inspect its actual state before repeating any side effect');
     expect(recovery).toContain('write-once');
     expect(await readFile(join(home, 'actions'), 'utf8')).toBe('x');
-  } finally {
-    await client?.shutdown();
-    server.closeAllConnections();
-    server.close();
-    await rm(home, {recursive:true, force:true});
-  }
-}, 20000);
+    mark('recovered');
+  }, 20000);
+});
