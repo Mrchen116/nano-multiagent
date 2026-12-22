@@ -323,7 +323,8 @@ describe("bugfix-992 draft store, sidebar, date & jump pill fixes", () => {
     );
 
     const scroller = container.querySelector(".chat-pane-messages") as HTMLDivElement;
-    let scrollTop = 200;
+    // Distance from bottom is 600 <= 1.5 * 500 (750), exercising the short-distance smooth-scroll path.
+    let scrollTop = 900;
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => 2000 });
     Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 500 });
     Object.defineProperty(scroller, "scrollTop", {
@@ -357,8 +358,14 @@ describe("bugfix-992 draft store, sidebar, date & jump pill fixes", () => {
     expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
     expect(onReadMessage).not.toHaveBeenCalled();
 
-    // User interrupts smooth scroll by scrolling upward -> re-shows pill immediately.
-    scrollTop = 100;
+    // A bare scrollTop dip without a user gesture (e.g. DOM height jitter) must NOT cancel jumping.
+    scrollTop = 850;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+    // A real upward wheel gesture interrupts smooth scroll -> re-shows pill immediately.
+    fireEvent.wheel(scroller, { deltaY: -100 });
+    scrollTop = 800;
     fireEvent.scroll(scroller);
     expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
 

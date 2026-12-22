@@ -138,7 +138,7 @@ import {
   type IdentityCardAnchor,
 } from "./components/identity-card-popover";
 import { PendingConversationPane } from "./components/pending-conversation-pane";
-import { clearMessageTargetHighlight, flashMessageTarget, MessagePane } from "./components/message-pane";
+import { clearMessageTargetHighlight, flashMessageTarget, MessagePane, notifyMessageScrollerNavigation } from "./components/message-pane";
 import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
@@ -1507,6 +1507,7 @@ export function ChatWorkspacePage() {
       (node) => node.dataset.messageId === rootId
     );
     if (!element) return false;
+    notifyMessageScrollerNavigation(element);
     element.scrollIntoView?.({ block: "center", behavior: "smooth" });
     flashMessageTarget(element, chatRootRef.current);
     return true;
@@ -1631,6 +1632,7 @@ export function ChatWorkspacePage() {
     const frame = requestAnimationFrame(() => {
       const element = Array.from(chatRootRef.current?.querySelectorAll<HTMLElement>("[id^=chat-message-][data-message-id]") ?? []).find(node => node.dataset.messageId === locatorMessageId);
       if (!element) return;
+      notifyMessageScrollerNavigation(element);
       element.scrollIntoView?.({ block: "center", behavior: "instant" });
       locatedRef.current = `${conversationId}:${locatorMessageId}`;
       if (explicitLocator) {

@@ -587,6 +587,641 @@ describe("MessagePane", () => {
 
       expect(screen.queryByText(/No earlier messages/i)).not.toBeInTheDocument();
     });
+
+    it("does not trigger onLoadOlder or bounce back when clicking scroll-to-bottom near the top (short distance smooth scroll)", () => {
+      const onLoadOlder = vi.fn();
+      const { container } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      // scrollHeight=1100, clientHeight=500 -> max distance 600 <= 1.5*500 (750), top threshold = min(600, 600/3) = 200.
+      const metrics = { scrollTop: 100, scrollHeight: 1100, clientHeight: 500 };
+      setScrollMetrics(scroller, metrics);
+      const scrollToSpy = vi.fn();
+      Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollToSpy });
+
+      // User enters browsing at the top (wait until onLoadOlder spy resets after initial scroll).
+      fireEvent.scroll(scroller);
+      onLoadOlder.mockClear();
+
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 1100, behavior: "smooth" });
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+      // Early smooth frames remain inside the top preload threshold and even jitter down once.
+      metrics.scrollTop = 140;
+      fireEvent.scroll(scroller);
+      metrics.scrollTop = 120;
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+      // content-visibility expands scrollHeight mid-animation so scrollend stops >80px short -> final settle snaps to bottom.
+      metrics.scrollTop = 400;
+      metrics.scrollHeight = 1400;
+      fireEvent(scroller, new Event("scrollend"));
+      expect(scroller.scrollTop).toBe(1400);
+      expect(onLoadOlder).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+    });
+
+    it("invalidates an in-flight history anchor when clicking scroll-to-bottom while isLoadingHistory is true", () => {
+      const beforeAnchorOffset = 100;
+      const afterAnchorOffset = 500;
+      let anchorOffset = beforeAnchorOffset;
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      const metrics = { scrollTop: 100, scrollHeight: 900, clientHeight: 300 };
+      setScrollMetrics(scroller, metrics);
+      fireEvent.scroll(scroller);
+      const anchor = screen.getByTestId("message-bubble-hist-2").closest(".chat-bubble") as HTMLElement;
+      Object.defineProperty(anchor, "offsetTop", { configurable: true, get: () => anchorOffset });
+
+      // Start an in-flight history fetch at the top (captures anchor).
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
+
+      // Click scroll-to-bottom while history fetch is in flight (distance = 500 > 1.5*300 = 450 -> instant jump).
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      expect(scroller.scrollTop).toBe(900);
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+      // In-flight history page resolves and prepends older rows: must NOT yank back to afterAnchorOffset (500).
+      anchorOffset = afterAnchorOffset;
+      metrics.scrollHeight = 1300;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          {
+            ...MANY_MESSAGES[0]!,
+            id: "older-inflight-1",
+            content: "older inflight message",
+            created_at: "2025-12-31T23:59:00Z",
+          },
+          ...MANY_MESSAGES,
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
+
+      expect(scroller.scrollTop).toBe(1300);
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+    });
+
+    it("invalidates an in-flight history anchor even during a short-distance smooth jump and if interrupted back to browsing", () => {
+      const beforeAnchorOffset = 100;
+      let anchorOffset = beforeAnchorOffset;
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      // distance = 400 <= 1.5 * 500 (750) -> short-distance smooth scroll.
+      const metrics = { scrollTop: 100, scrollHeight: 1000, clientHeight: 500 };
+      setScrollMetrics(scroller, metrics);
+      const scrollToSpy = vi.fn();
+      Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollToSpy });
+      fireEvent.scroll(scroller);
+      const anchor = screen.getByTestId("message-bubble-hist-2").closest(".chat-bubble") as HTMLElement;
+      Object.defineProperty(anchor, "offsetTop", { configurable: true, get: () => anchorOffset });
+
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
+
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
+      metrics.scrollTop = 350;
+
+      // User interrupts mid-jump; stale pre-jump anchor must still remain invalidated.
+      fireEvent.wheel(scroller, { deltaY: -80 });
+      anchorOffset = 650;
+      metrics.scrollHeight = 1500;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          {
+            ...MANY_MESSAGES[0]!,
+            id: "older-inflight-smooth",
+            content: "older inflight smooth",
+            created_at: "2025-12-31T23:58:00Z",
+          },
+          ...MANY_MESSAGES,
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
+
+      expect(scroller.scrollTop).toBe(350);
+    });
+
+    it("uses instant jump for long distance and keeps following as content-visibility grows scrollHeight", () => {
+      const resizeCallbacks: ResizeObserverCallback[] = [];
+      const OriginalResizeObserver = globalThis.ResizeObserver;
+      globalThis.ResizeObserver = class MockResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      };
+      try {
+        const onLoadOlder = vi.fn();
+        const { container } = render(pane(DIRECT_CONV, {
+          messages: MANY_MESSAGES,
+          hasMoreHistory: true,
+          isLoadingHistory: false,
+          onLoadOlder,
+        }));
+        const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+        // distance = 4400 > 1.5 * 500 (750) -> long-distance instant jump.
+        const metrics = { scrollTop: 100, scrollHeight: 5000, clientHeight: 500 };
+        setScrollMetrics(scroller, metrics);
+        const scrollToSpy = vi.fn((opts?: ScrollToOptions | number) => {
+          if (typeof opts === "object" && typeof opts?.top === "number") {
+            metrics.scrollTop = opts.top;
+          }
+        });
+        Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollToSpy });
+
+        fireEvent.scroll(scroller);
+        onLoadOlder.mockClear();
+
+        fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 5000, behavior: "instant" });
+        expect(metrics.scrollTop).toBe(5000);
+        expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+        // Simulate content-visibility expanding real bubble heights after landing.
+        metrics.scrollHeight = 6200;
+        for (const cb of resizeCallbacks) {
+          cb([], {} as ResizeObserver);
+        }
+        expect(metrics.scrollTop).toBe(6200);
+
+        // Even if a scroll event fires before ResizeObserver with expanded scrollHeight, stay following.
+        metrics.scrollHeight = 6900;
+        fireEvent.scroll(scroller);
+        expect(metrics.scrollTop).toBe(6900);
+        expect(onLoadOlder).not.toHaveBeenCalled();
+        expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+      } finally {
+        globalThis.ResizeObserver = OriginalResizeObserver;
+      }
+    });
+
+    it("caps top preload threshold at 600px, ignores downward scroll, and lets real upward gestures interrupt jumping", () => {
+      const onLoadOlder = vi.fn();
+      const { container } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      // scrollable = 9000 - 500 = 8500 -> threshold = min(600, 8500/3) = 600.
+      const metrics = { scrollTop: 2000, scrollHeight: 9000, clientHeight: 500 };
+      setScrollMetrics(scroller, metrics);
+
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).not.toHaveBeenCalled();
+
+      // Upward scroll to 700 is inside scrollable/3 (2833) but outside the 600px cap -> must NOT load older.
+      fireEvent.wheel(scroller, { deltaY: -100 });
+      metrics.scrollTop = 700;
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).not.toHaveBeenCalled();
+
+      // Upward scroll entering 600px cap triggers onLoadOlder.
+      metrics.scrollTop = 580;
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+      onLoadOlder.mockClear();
+
+      // Downward scroll inside threshold must NOT trigger onLoadOlder.
+      metrics.scrollTop = 595;
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).not.toHaveBeenCalled();
+
+      // Slow incremental touchmove (>2px total across 1px steps) interrupts a short-distance jump,
+      // while multi-touch swaps and editable/ARIA-widget keydowns do not.
+      metrics.scrollTop = 8200;
+      metrics.scrollHeight = 9000;
+      const scrollToSpy = vi.fn();
+      Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollToSpy });
+      fireEvent.scroll(scroller);
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+      // Second finger touch should be ignored.
+      fireEvent.touchStart(scroller, { touches: [{ identifier: 1, clientY: 100 }] });
+      fireEvent.touchMove(scroller, { touches: [{ identifier: 1, clientY: 100 }, { identifier: 2, clientY: 200 }] });
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+      // Slow 1px-per-frame single-finger drag summing to 3px (> 2px slop) interrupts jumping.
+      fireEvent.touchStart(scroller, { touches: [{ identifier: 1, clientY: 100 }] });
+      fireEvent.touchMove(scroller, { touches: [{ identifier: 1, clientY: 101 }] });
+      fireEvent.touchMove(scroller, { touches: [{ identifier: 1, clientY: 102 }] });
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+      fireEvent.touchMove(scroller, { touches: [{ identifier: 1, clientY: 103 }] });
+      expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
+
+      // Editable targets / role="menu" must NOT interrupt jumping; PageUp on scroller does.
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+      const menuChild = document.createElement("div");
+      menuChild.setAttribute("role", "menu");
+      scroller.appendChild(menuChild);
+      fireEvent.keyDown(menuChild, { key: "ArrowUp" });
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+      fireEvent.keyDown(scroller, { key: "PageUp" });
+      expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
+      menuChild.remove();
+    });
+
+    it("keeps auto-loading older messages when content is shorter than the viewport and stays following", () => {
+      const onLoadOlder = vi.fn();
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: false,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      const metrics = { scrollTop: 0, scrollHeight: 200, clientHeight: 500 };
+      setScrollMetrics(scroller, metrics);
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+      // Simulate loading completing and expanding beyond one screen while anchored at bottom.
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder,
+      }));
+      metrics.scrollHeight = 1200;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          { ...MANY_MESSAGES[0]!, id: "short-older-1", content: "older fill", created_at: "2025-12-31T23:50:00Z" },
+          ...MANY_MESSAGES,
+        ],
+        hasMoreHistory: false,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      expect(metrics.scrollTop).toBe(1200);
+
+      // Subsequent live message keeps auto-scrolling because the pane remained in following mode.
+      metrics.scrollHeight = 1400;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          { ...MANY_MESSAGES[0]!, id: "short-older-1", content: "older fill", created_at: "2025-12-31T23:50:00Z" },
+          ...MANY_MESSAGES,
+          { ...MANY_MESSAGES[0]!, id: "short-live-1", content: "live tail", created_at: "2026-01-01T00:05:00Z" },
+        ],
+        hasMoreHistory: false,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      expect(metrics.scrollTop).toBe(1400);
+    });
+
+    it("scrolls to bottom and invalidates an in-flight history anchor when the user sends a message", async () => {
+      const user = userEvent.setup();
+      let anchorOffset = 100;
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        selfUserId: "u1",
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+        onSend: vi.fn().mockResolvedValue(undefined),
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      const metrics = { scrollTop: 100, scrollHeight: 900, clientHeight: 300 };
+      setScrollMetrics(scroller, metrics);
+      fireEvent.scroll(scroller);
+      const anchor = screen.getByTestId("message-bubble-hist-2").closest(".chat-bubble") as HTMLElement;
+      Object.defineProperty(anchor, "offsetTop", { configurable: true, get: () => anchorOffset });
+
+      // Start an in-flight history request capturing the top anchor.
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        selfUserId: "u1",
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+        onSend: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      // Send while isLoadingHistory is still true -> must jump straight to bottom immediately.
+      const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+      await user.type(composer, "jump on send");
+      await user.keyboard("{Enter}");
+      expect(metrics.scrollTop).toBe(900);
+
+      // In-flight history page resolves -> must NOT yank back to afterAnchorOffset (500).
+      anchorOffset = 500;
+      metrics.scrollHeight = 1300;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          { ...MANY_MESSAGES[0]!, id: "older-during-send", content: "older page", created_at: "2025-12-31T23:55:00Z" },
+          ...MANY_MESSAGES,
+        ],
+        selfUserId: "u1",
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+        onSend: vi.fn().mockResolvedValue(undefined),
+      }));
+      expect(metrics.scrollTop).toBe(1300);
+    });
+
+    it("settles short-distance jump via fallback timer and flushes mid-jump unseen count on interrupt", () => {
+      vi.useFakeTimers();
+      try {
+        const { container, rerender } = render(pane(DIRECT_CONV, {
+          messages: MANY_MESSAGES,
+          selfUserId: "u1",
+          hasMoreHistory: true,
+          isLoadingHistory: false,
+          onLoadOlder: () => {},
+        }));
+        const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+        const metrics = { scrollTop: 900, scrollHeight: 2000, clientHeight: 500 };
+        Object.defineProperty(scroller, "scrollTop", {
+          configurable: true,
+          get: () => metrics.scrollTop,
+          set: (v: number) => {
+            const max = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+            metrics.scrollTop = Math.max(0, Math.min(max, Number(v)));
+          },
+        });
+        Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => metrics.scrollHeight });
+        Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => metrics.clientHeight });
+        const scrollToSpy = vi.fn();
+        Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollToSpy });
+
+        // Enter browsing -> click pill (short distance 600 <= 750).
+        fireEvent.scroll(scroller);
+        fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 2000, behavior: "smooth" });
+
+        // Incoming message mid-jump keeps pill hidden while jumping, then flushes into badge on interrupt.
+        rerender(pane(DIRECT_CONV, {
+          messages: [
+            ...MANY_MESSAGES,
+            {
+              ...MANY_MESSAGES[1]!,
+              id: "mid-jump-incoming",
+              content: "arrived during jump",
+              created_at: "2026-01-01T00:05:00Z",
+            },
+          ],
+          selfUserId: "u1",
+          hasMoreHistory: true,
+          isLoadingHistory: false,
+          onLoadOlder: () => {},
+        }));
+        expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+        fireEvent.wheel(scroller, { deltaY: -80 });
+        expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toHaveTextContent(/1 new|1 条新消息/);
+
+        // Click pill again without firing scrollend; grow scrollHeight mid-animation -> 700ms fallback snaps to clamped bottom (1800).
+        fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+        metrics.scrollHeight = 2300;
+        act(() => {
+          vi.advanceTimersByTime(700);
+        });
+        expect(metrics.scrollTop).toBe(1800);
+        expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+        // Clamped shrink-above + expand-below shift while following must NOT enter browsing or pop pill.
+        metrics.scrollHeight = 2600;
+        metrics.scrollTop = 1750;
+        fireEvent.scroll(scroller);
+        expect(metrics.scrollTop).toBe(2100);
+        expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+
+        // Right-padding gutter click (16px from right) must NOT interrupt following, while overlay scrollbar hit (6px) interrupts jumping.
+        Object.defineProperty(scroller, "offsetWidth", { configurable: true, get: () => 500 });
+        Object.defineProperty(scroller, "clientWidth", { configurable: true, get: () => 500 });
+        Object.defineProperty(scroller, "clientLeft", { configurable: true, get: () => 0 });
+        scroller.getBoundingClientRect = () => ({ left: 0, right: 500, top: 0, bottom: 500, width: 500, height: 500, x: 0, y: 0, toJSON: () => ({}) });
+        fireEvent.pointerDown(scroller, { button: 0, pointerType: "mouse", clientX: 484 });
+        metrics.scrollHeight = 2900;
+        fireEvent.scroll(scroller);
+        expect(metrics.scrollTop).toBe(2400);
+
+        // Move back up within short distance, start jumping, hit overlay scrollbar at 494 -> interrupts to browsing.
+        metrics.scrollTop = 1900;
+        fireEvent.wheel(scroller, { deltaY: -100 });
+        fireEvent.scroll(scroller);
+        fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+        expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+        fireEvent.pointerDown(scroller, { button: 0, pointerType: "mouse", clientX: 494 });
+        expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("suppresses an immediate onLoadOlder cascade if content-visibility resizes right after restoreHistoryAnchor", () => {
+      const onLoadOlder = vi.fn();
+      let anchorOffset = 120;
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      const metrics = { scrollTop: 120, scrollHeight: 1500, clientHeight: 400 };
+      setScrollMetrics(scroller, metrics);
+      fireEvent.scroll(scroller);
+      onLoadOlder.mockClear();
+      const anchor = screen.getByTestId("message-bubble-hist-2").closest(".chat-bubble") as HTMLElement;
+      Object.defineProperty(anchor, "offsetTop", { configurable: true, get: () => anchorOffset });
+
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder,
+      }));
+      anchorOffset = 220;
+      metrics.scrollHeight = 2000;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          { ...MANY_MESSAGES[0]!, id: "older-cascade-1", content: "older cascade", created_at: "2025-12-31T23:54:00Z" },
+          ...MANY_MESSAGES,
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      expect(metrics.scrollTop).toBe(220);
+
+      // Async scroll event arrives after content-visibility expanded scrollHeight by 150px.
+      metrics.scrollHeight = 2150;
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).not.toHaveBeenCalled();
+    });
+
+    it("keeps following through an uninterrupted short-distance jump when in-flight history finishes prepending", () => {
+      let anchorOffset = 100;
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      // distance = 400 <= 1.5 * 500 (750) -> short-distance smooth jump.
+      const metrics = { scrollTop: 100, scrollHeight: 1000, clientHeight: 500 };
+      setScrollMetrics(scroller, metrics);
+      const scrollToSpy = vi.fn();
+      Object.defineProperty(scroller, "scrollTo", { configurable: true, value: scrollToSpy });
+      fireEvent.scroll(scroller);
+      const anchor = screen.getByTestId("message-bubble-hist-2").closest(".chat-bubble") as HTMLElement;
+      Object.defineProperty(anchor, "offsetTop", { configurable: true, get: () => anchorOffset });
+
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder: () => {},
+      }));
+      fireEvent.click(screen.getByTestId("chat-scroll-to-bottom-pill"));
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" });
+
+      anchorOffset = 600;
+      metrics.scrollHeight = 1500;
+      rerender(pane(DIRECT_CONV, {
+        messages: [
+          { ...MANY_MESSAGES[0]!, id: "older-mid-smooth-jump", content: "older mid jump", created_at: "2025-12-31T23:53:00Z" },
+          ...MANY_MESSAGES,
+        ],
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder: () => {},
+      }));
+      expect(metrics.scrollTop).toBe(100);
+      fireEvent(scroller, new Event("scrollend"));
+      expect(metrics.scrollTop).toBe(1500);
+      expect(screen.queryByTestId("chat-scroll-to-bottom-pill")).not.toBeInTheDocument();
+    });
+
+    it("does not arm pendingProgrammaticScroll on clamped no-op anchor writes", () => {
+      const onLoadOlder = vi.fn();
+      let anchorOffset = -50;
+      const { container, rerender } = render(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      const metrics = { scrollTop: 0, scrollHeight: 1500, clientHeight: 400 };
+      Object.defineProperty(scroller, "scrollTop", {
+        configurable: true,
+        get: () => metrics.scrollTop,
+        set: (v: number) => {
+          const max = Math.max(0, metrics.scrollHeight - metrics.clientHeight);
+          metrics.scrollTop = Math.max(0, Math.min(max, Number(v)));
+        },
+      });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => metrics.scrollHeight });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => metrics.clientHeight });
+
+      // Move into browsing at scrollTop=0 (clamped minimum).
+      fireEvent.scroll(scroller);
+      onLoadOlder.mockClear();
+      const anchor = screen.getByTestId("message-bubble-hist-1").closest(".chat-bubble") as HTMLElement;
+      Object.defineProperty(anchor, "offsetTop", { configurable: true, get: () => anchorOffset });
+
+      // History restore tries to write -50, which clamps back to 0 (no-op write).
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: true,
+        onLoadOlder,
+      }));
+      rerender(pane(DIRECT_CONV, {
+        messages: MANY_MESSAGES,
+        hasMoreHistory: true,
+        isLoadingHistory: false,
+        onLoadOlder,
+      }));
+      expect(metrics.scrollTop).toBe(0);
+
+      // Next scroll event at 0 must NOT be swallowed as a pending programmatic write.
+      fireEvent.scroll(scroller);
+      expect(onLoadOlder).toHaveBeenCalledTimes(1);
+    });
+
+    it("enters browsing on reply quote navigation so scrollHeight changes cannot snap back to bottom", () => {
+      const target = MANY_MESSAGES[0]!;
+      const reply: Message = {
+        ...MANY_MESSAGES[MANY_MESSAGES.length - 1]!,
+        id: "reply-to-first",
+        content: "Replying from bottom",
+        reply_to: {
+          message_id: target.id,
+          sender: target.sender,
+          content: target.content,
+          attachments: [],
+        },
+      };
+      const { container } = render(
+        <MemoryRouter>
+          {pane(DIRECT_CONV, { messages: [...MANY_MESSAGES, reply], hasMoreHistory: true })}
+        </MemoryRouter>
+      );
+      const scroller = container.querySelector(".chat-pane-messages") as HTMLElement;
+      const metrics = { scrollTop: 4500, scrollHeight: 5000, clientHeight: 500 };
+      setScrollMetrics(scroller, metrics);
+      const targetEl = document.getElementById(`chat-message-${target.id}`) as HTMLElement;
+      const scrollIntoViewSpy = vi.fn(() => {
+        metrics.scrollTop = 1200;
+      });
+      targetEl.scrollIntoView = scrollIntoViewSpy;
+
+      // Start in following at bottom, click reply quote jump to an earlier message.
+      fireEvent.scroll(scroller);
+      fireEvent.click(container.querySelector('[data-quote-reply-preview="true"]') as HTMLElement);
+      expect(scrollIntoViewSpy).toHaveBeenCalled();
+
+      // Simulate content-visibility / streaming changing scrollHeight during the jump.
+      metrics.scrollHeight = 5400;
+      fireEvent.scroll(scroller);
+      expect(metrics.scrollTop).toBe(1200);
+      expect(screen.getByTestId("chat-scroll-to-bottom-pill")).toBeInTheDocument();
+    });
   });
 
   describe("smart auto-scroll and composer input behavior (feat-451 R2)", () => {

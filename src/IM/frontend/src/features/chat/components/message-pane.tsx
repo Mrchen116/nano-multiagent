@@ -287,8 +287,38 @@ export interface MessagePaneProps {
   onExitContext?(): void;
 }
 
+type ScrollMode = "following" | "browsing" | "jumping";
+
+interface PendingProgrammaticScroll {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+interface HistoryScrollAnchor {
+  messageId: string;
+  scrollTop: number;
+  scrollHeight: number;
+  epoch: number;
+}
+
+const CHAT_NAVIGATE_MESSAGE_EVENT = "nano:chat-navigate-message";
+
+/**
+ * Notify the enclosing chat message scroller to enter browsing mode before a
+ * programmatic `scrollIntoView` jump so height expansion cannot snap it back to bottom.
+ */
+export function notifyMessageScrollerNavigation(target: HTMLElement | null) {
+  target?.dispatchEvent(new CustomEvent(CHAT_NAVIGATE_MESSAGE_EVENT, { bubbles: true }));
+}
+
 const NEAR_BOTTOM_PX = 80;
 const SCROLL_TO_BOTTOM_THRESHOLD_PX = 200;
+const SMOOTH_SCROLL_MAX_DISTANCE_RATIO = 1.5;
+const HISTORY_LOAD_THRESHOLD_MAX_PX = 600;
+const SCROLL_TO_BOTTOM_SETTLE_MS = 700;
+const TOUCH_UPWARD_SLOP_PX = 2;
+const OVERLAY_SCROLLBAR_HIT_PX = 12;
 
 /**
  * Right-hand message pane — header (avatar / title / participants / node chip /
@@ -515,16 +545,34 @@ export function MessagePane({
   useDesktopReadingAnchor(messagesContainerRef, conversation.id, null, !messages.length && rows.length > 0);
   const messageListRef = useRef<HTMLDivElement | null>(null);
   const historyWasLoadingRef = useRef(false);
-  const historyAnchorRef = useRef<{
-    messageId: string;
-    scrollTop: number;
-    scrollHeight: number;
-  } | null>(null);
-  const skipNextMessageAutoScrollRef = useRef(false);
+  const scrollStateRef = useRef<{
+    mode: ScrollMode;
+    lastScrollTop: number;
+    lastScrollHeight: number;
+    lastClientHeight: number;
+    pendingProgrammaticScroll: PendingProgrammaticScroll | null;
+    historyAnchor: HistoryScrollAnchor | null;
+    anchorEpoch: number;
+    skipNextAutoScroll: boolean;
+    unseenDuringJump: number;
+    jumpTimer: ReturnType<typeof setTimeout> | null;
+    cleanupScrollEnd: (() => void) | null;
+  }>({
+    mode: hasFocusedMessage ? "browsing" : "following",
+    lastScrollTop: 0,
+    lastScrollHeight: 0,
+    lastClientHeight: 0,
+    pendingProgrammaticScroll: null,
+    historyAnchor: null,
+    anchorEpoch: 0,
+    skipNextAutoScroll: false,
+    unseenDuringJump: 0,
+    jumpTimer: null,
+    cleanupScrollEnd: null,
+  });
   const returnPosition = useRef(readingPositions?.get(conversation.id));
   const oldestRequestedForReturn = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | null>(null);
-  const nearBottomRef = useRef(true);
   const lastReadRef = useRef<string | null>(null);
   const forceScrollToBottomRef = useRef(false);
   const [joinError, setJoinError] = useState<string | null>(null);
@@ -1137,9 +1185,109 @@ export function MessagePane({
     return Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]"));
   }
 
+  const [isScrolledUp, setIsScrolledUp] = useState(false);
+  const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+
+  function recordScrollGeometry(el: HTMLElement) {
+    const state = scrollStateRef.current;
+    state.lastScrollTop = el.scrollTop;
+    state.lastScrollHeight = el.scrollHeight;
+    state.lastClientHeight = el.clientHeight;
+  }
+
+  function recordProgrammaticScroll(el: HTMLElement) {
+    const state = scrollStateRef.current;
+    recordScrollGeometry(el);
+    state.pendingProgrammaticScroll =
+      el.scrollHeight > 0 || el.clientHeight > 0
+        ? {
+            scrollTop: el.scrollTop,
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+          }
+        : null;
+  }
+
+  function writeScrollTop(el: HTMLElement, nextTop: number) {
+    const beforeTop = el.scrollTop;
+    if (beforeTop !== nextTop) {
+      el.scrollTop = nextTop;
+      // Only arm pendingProgrammaticScroll if the clamped assignment actually moved scrollTop and will emit scroll.
+      if (el.scrollTop !== beforeTop) {
+        recordProgrammaticScroll(el);
+      } else {
+        recordScrollGeometry(el);
+      }
+    } else {
+      recordScrollGeometry(el);
+    }
+  }
+
+  function jumpInstantToBottom(el: HTMLElement) {
+    const beforeTop = el.scrollTop;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: "instant" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    // Guarantee bottom landing when a stubbed scrollTo ignores writes or content-visibility expands synchronously.
+    if (el.scrollHeight - el.clientHeight - el.scrollTop > NEAR_BOTTOM_PX) {
+      el.scrollTop = el.scrollHeight;
+    }
+    if (el.scrollTop !== beforeTop) {
+      recordProgrammaticScroll(el);
+    } else {
+      recordScrollGeometry(el);
+    }
+  }
+
+  function syncScrollUI(distanceFromBottom: number) {
+    setIsScrolledUp(distanceFromBottom > SCROLL_TO_BOTTOM_THRESHOLD_PX);
+    if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+      setUnseenWhileScrolledUp(0);
+    }
+  }
+
+  function syncModeFromDom(el: HTMLElement) {
+    cancelJumpTracking();
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    scrollStateRef.current.mode = distanceFromBottom <= NEAR_BOTTOM_PX ? "following" : "browsing";
+    if (scrollStateRef.current.mode === "following") {
+      scrollStateRef.current.unseenDuringJump = 0;
+    }
+    recordScrollGeometry(el);
+    syncScrollUI(distanceFromBottom);
+  }
+
+  const cancelJumpTracking = useCallback(() => {
+    const state = scrollStateRef.current;
+    if (state.jumpTimer !== null) {
+      clearTimeout(state.jumpTimer);
+      state.jumpTimer = null;
+    }
+    if (state.cleanupScrollEnd) {
+      state.cleanupScrollEnd();
+      state.cleanupScrollEnd = null;
+    }
+  }, []);
+
+  function invalidateHistoryAnchor() {
+    const state = scrollStateRef.current;
+    state.historyAnchor = null;
+    state.skipNextAutoScroll = false;
+    state.anchorEpoch += 1;
+    returnPosition.current = undefined;
+    oldestRequestedForReturn.current = undefined;
+  }
+
   function captureHistoryAnchor() {
     const el = messagesContainerRef.current;
-    if (!el) return;
+    const state = scrollStateRef.current;
+    if (
+      !el
+      || state.mode === "jumping"
+      || (state.mode === "following" && el.scrollHeight <= el.clientHeight)
+    ) return;
     const scrollTop = el.scrollTop;
     const scrollHeight = el.scrollHeight;
     const nodes = el.querySelectorAll<HTMLElement>("[data-message-id]");
@@ -1151,19 +1299,23 @@ export function MessagePane({
         break;
       }
     }
-    historyAnchorRef.current = anchor
+    state.historyAnchor = anchor
       ? {
         messageId: anchor.dataset.messageId ?? "",
         scrollTop,
-        scrollHeight
+        scrollHeight,
+        epoch: state.anchorEpoch,
       }
       : null;
   }
 
   function restoreHistoryAnchor() {
     const el = messagesContainerRef.current;
-    const anchor = historyAnchorRef.current;
+    const state = scrollStateRef.current;
+    const anchor = state.historyAnchor;
     if (!el || !anchor) return;
+    state.historyAnchor = null;
+    if (anchor.epoch !== state.anchorEpoch || state.mode === "jumping") return;
     const directRow = anchor.messageId ? document.getElementById(`chat-message-${anchor.messageId}`) : null;
     const row = directRow && el.contains(directRow)
       ? directRow
@@ -1171,76 +1323,199 @@ export function MessagePane({
     const targetScrollTop = row
       ? row.offsetTop
       : anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
-    if (el.scrollTop !== targetScrollTop) {
-      el.scrollTop = targetScrollTop;
+    writeScrollTop(el, targetScrollTop);
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+      state.mode = "following";
+      state.unseenDuringJump = 0;
+    } else {
+      state.mode = "browsing";
     }
-    updateNearBottom();
-    skipNextMessageAutoScrollRef.current = true;
-    historyAnchorRef.current = null;
+    // Always skip auto-scroll on the restore commit itself so the anchor position holds;
+    // subsequent arrivals still follow when distanceFromBottom stayed near bottom.
+    state.skipNextAutoScroll = true;
+    syncScrollUI(distanceFromBottom);
   }
 
-  function maybeLoadOlderFromScroll() {
+  function maybeLoadOlderFromScroll(isDownwardScroll: boolean) {
     const el = messagesContainerRef.current;
-    if (!el || hasMoreHistory !== true || isLoadingHistory || !onLoadOlder) return;
+    if (
+      !el
+      || scrollStateRef.current.mode !== "browsing"
+      || isDownwardScroll
+      || hasMoreHistory !== true
+      || isLoadingHistory
+      || !onLoadOlder
+    ) return;
     const scrollable = el.scrollHeight - el.clientHeight;
     if (scrollable <= 0) return;
-    if (el.scrollTop <= scrollable / 3) onLoadOlder();
+    const threshold = Math.min(HISTORY_LOAD_THRESHOLD_MAX_PX, scrollable / 3);
+    if (el.scrollTop <= threshold) onLoadOlder();
   }
 
-  const [isScrolledUp, setIsScrolledUp] = useState(false);
-  const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
-  const scrollingToBottomRef = useRef<{
-    active: boolean;
-    lastScrollTop: number;
-    timer: ReturnType<typeof setTimeout> | null;
-    cleanupScrollEnd: (() => void) | null;
-  }>({
-    active: false,
-    lastScrollTop: 0,
-    timer: null,
-    cleanupScrollEnd: null,
-  });
-
-  const cancelScrollToBottomTracking = useCallback(() => {
-    const tracker = scrollingToBottomRef.current;
-    tracker.active = false;
-    if (tracker.timer !== null) {
-      clearTimeout(tracker.timer);
-      tracker.timer = null;
-    }
-    if (tracker.cleanupScrollEnd) {
-      tracker.cleanupScrollEnd();
-      tracker.cleanupScrollEnd = null;
-    }
-  }, []);
-
   useEffect(() => {
-    return () => cancelScrollToBottomTracking();
-  }, [conversation.id, cancelScrollToBottomTracking]);
+    return () => cancelJumpTracking();
+  }, [conversation.id, cancelJumpTracking]);
 
-  const settleScrollToBottomRef = useRef<() => void>(() => {});
-  settleScrollToBottomRef.current = () => {
-    if (!scrollingToBottomRef.current.active) return;
-    cancelScrollToBottomTracking();
-    updateNearBottom();
+  const settleJumpToBottomRef = useRef<() => void>(() => {});
+  settleJumpToBottomRef.current = () => {
+    const state = scrollStateRef.current;
+    if (state.mode !== "jumping") return;
+    cancelJumpTracking();
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (distanceFromBottom > NEAR_BOTTOM_PX) {
+      jumpInstantToBottom(el);
+    } else {
+      recordScrollGeometry(el);
+    }
+    state.mode = "following";
+    state.unseenDuringJump = 0;
+    syncScrollUI(0);
     reportReadBoundary();
   };
 
-  function scheduleScrollToBottomSettle(el: HTMLDivElement) {
-    const tracker = scrollingToBottomRef.current;
-    if (tracker.timer !== null) {
-      clearTimeout(tracker.timer);
-      tracker.timer = null;
+  function scheduleJumpSettle(el: HTMLDivElement) {
+    const state = scrollStateRef.current;
+    if (state.jumpTimer !== null) {
+      clearTimeout(state.jumpTimer);
+      state.jumpTimer = null;
     }
-    if (!tracker.cleanupScrollEnd) {
-      const onScrollEnd = () => settleScrollToBottomRef.current();
+    if (!state.cleanupScrollEnd) {
+      const onScrollEnd = () => settleJumpToBottomRef.current();
       el.addEventListener("scrollend", onScrollEnd, { once: true });
-      tracker.cleanupScrollEnd = () => {
+      state.cleanupScrollEnd = () => {
         el.removeEventListener("scrollend", onScrollEnd);
       };
     }
-    tracker.timer = setTimeout(() => settleScrollToBottomRef.current(), 700);
+    state.jumpTimer = setTimeout(() => settleJumpToBottomRef.current(), SCROLL_TO_BOTTOM_SETTLE_MS);
   }
+
+  const interruptToBrowsingRef = useRef<() => void>(() => {});
+  interruptToBrowsingRef.current = () => {
+    const el = messagesContainerRef.current;
+    const state = scrollStateRef.current;
+    if (!el || el.scrollHeight <= el.clientHeight) return;
+    cancelJumpTracking();
+    state.pendingProgrammaticScroll = null;
+    if (state.mode === "browsing") return;
+    const pendingUnseen = state.unseenDuringJump;
+    state.unseenDuringJump = 0;
+    state.mode = "browsing";
+    if (pendingUnseen > 0) {
+      setUnseenWhileScrolledUp((prev) => prev + pendingUnseen);
+    }
+    recordScrollGeometry(el);
+    syncScrollUI(el.scrollHeight - el.clientHeight - el.scrollTop);
+  };
+
+  useEffect(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    let activeTouchId: number | null = null;
+    let minTouchY: number | null = null;
+
+    const resetTouch = () => {
+      activeTouchId = null;
+      minTouchY = null;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) interruptToBrowsingRef.current();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        resetTouch();
+        return;
+      }
+      const touch = event.touches[0]!;
+      activeTouchId = touch.identifier;
+      minTouchY = touch.clientY;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (activeTouchId === null || event.touches.length !== 1) {
+        resetTouch();
+        return;
+      }
+      const touch = event.touches[0]!;
+      if (touch.identifier !== activeTouchId) {
+        resetTouch();
+        return;
+      }
+      // Track the running minimum Y so slow 120Hz drags accumulating > slop still interrupt.
+      minTouchY = Math.min(minTouchY ?? touch.clientY, touch.clientY);
+      if (touch.clientY > minTouchY + TOUCH_UPWARD_SLOP_PX) {
+        interruptToBrowsingRef.current();
+      }
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      if (
+        event.touches.length === 0
+        || (activeTouchId !== null && !Array.from(event.touches).some((t) => t.identifier === activeTouchId))
+      ) {
+        resetTouch();
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (el.scrollHeight <= el.clientHeight) return;
+      if (event.button === 1) {
+        interruptToBrowsingRef.current();
+        return;
+      }
+      if (event.pointerType === "touch" || event.button !== 0) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || event.clientX > rect.right) return;
+      const hasClassicScrollbar = el.offsetWidth > el.clientWidth + el.clientLeft;
+      const hitClassicScrollbar = hasClassicScrollbar && event.clientX >= rect.left + el.clientLeft + el.clientWidth;
+      const hitOverlayScrollbar = !hasClassicScrollbar && event.target === el && event.clientX >= rect.right - OVERLAY_SCROLLBAR_HIT_PX;
+      if (hitClassicScrollbar || hitOverlayScrollbar) {
+        interruptToBrowsingRef.current();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target
+        && (target.tagName === "INPUT"
+          || target.tagName === "TEXTAREA"
+          || target.tagName === "SELECT"
+          || target.isContentEditable
+          || target.closest('[role="menu"], [role="listbox"], [role="combobox"], [role="textbox"], [role="tablist"], [role="tree"]'))
+      ) {
+        return;
+      }
+      if (
+        event.key === "ArrowUp"
+        || event.key === "PageUp"
+        || event.key === "Home"
+        || (event.key === " " && event.shiftKey)
+      ) {
+        interruptToBrowsingRef.current();
+      }
+    };
+
+    const onNavigateMessage = () => interruptToBrowsingRef.current();
+
+    el.addEventListener("wheel", onWheel, { passive: true });
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: true });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", resetTouch, { passive: true });
+    el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    el.addEventListener("keydown", onKeyDown);
+    el.addEventListener(CHAT_NAVIGATE_MESSAGE_EVENT, onNavigateMessage);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", resetTouch);
+      el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("keydown", onKeyDown);
+      el.removeEventListener(CHAT_NAVIGATE_MESSAGE_EVENT, onNavigateMessage);
+    };
+  }, [conversation.id]);
 
   const seenTailRef = useRef<{
     conversationId: string;
@@ -1254,46 +1529,37 @@ export function MessagePane({
     knownIds: new Set(),
   });
 
-  function updateNearBottom() {
-    const el = messagesContainerRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
-    if (scrollingToBottomRef.current.active) {
-      if (distanceFromBottom <= NEAR_BOTTOM_PX) {
-        cancelScrollToBottomTracking();
-      } else if (el.scrollTop < scrollingToBottomRef.current.lastScrollTop - 2) {
-        // User actively scrolled back upward; cancel smooth scroll-to-bottom tracking immediately.
-        cancelScrollToBottomTracking();
-      } else {
-        // Intermediate downward frame of smooth scroll-to-bottom: renew fallback timer and keep pill hidden.
-        scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
-        scheduleScrollToBottomSettle(el);
-        return;
-      }
-    }
-    nearBottomRef.current = distanceFromBottom <= NEAR_BOTTOM_PX;
-    const scrolledUp = distanceFromBottom > SCROLL_TO_BOTTOM_THRESHOLD_PX;
-    setIsScrolledUp(scrolledUp);
-    if (nearBottomRef.current) {
-      setUnseenWhileScrolledUp(0);
-    }
-  }
-
   function scrollToLatestBottom() {
-    cancelScrollToBottomTracking();
+    cancelJumpTracking();
+    invalidateHistoryAnchor();
+    const state = scrollStateRef.current;
+    state.pendingProgrammaticScroll = null;
+    state.unseenDuringJump = 0;
+    setUnseenWhileScrolledUp(0);
+    setIsScrolledUp(false);
     if (onExitContext) {
-      setUnseenWhileScrolledUp(0);
-      setIsScrolledUp(false);
-      nearBottomRef.current = true;
+      state.mode = "following";
       onExitContext();
       return;
     }
     const el = messagesContainerRef.current;
     if (!el) return;
-    setIsScrolledUp(false);
-    setUnseenWhileScrolledUp(0);
-    scrollingToBottomRef.current.active = true;
-    scrollingToBottomRef.current.lastScrollTop = el.scrollTop;
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+    if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+      state.mode = "following";
+      recordScrollGeometry(el);
+      reportReadBoundary();
+      return;
+    }
+    if (distanceFromBottom > SMOOTH_SCROLL_MAX_DISTANCE_RATIO * el.clientHeight) {
+      // Long jumps bypass smooth scrolling so content-visibility height expansion cannot strand the viewport.
+      state.mode = "following";
+      jumpInstantToBottom(el);
+      reportReadBoundary();
+      return;
+    }
+    state.mode = "jumping";
+    recordScrollGeometry(el);
     if (typeof el.scrollTo === "function") {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
@@ -1301,18 +1567,19 @@ export function MessagePane({
     }
     const distanceAfter = el.scrollHeight - el.clientHeight - el.scrollTop;
     if (distanceAfter <= NEAR_BOTTOM_PX) {
-      cancelScrollToBottomTracking();
-      nearBottomRef.current = true;
+      cancelJumpTracking();
+      state.mode = "following";
+      recordScrollGeometry(el);
       reportReadBoundary();
       return;
     }
-    scheduleScrollToBottomSettle(el);
+    scheduleJumpSettle(el);
   }
 
   const scrollReadRafRef = useRef<number | null>(null);
 
   function reportReadBoundary() {
-    if (!onReadMessage || document.visibilityState === "hidden" || !nearBottomRef.current || (isMobile && openThreadId)) return;
+    if (!onReadMessage || document.visibilityState === "hidden" || scrollStateRef.current.mode !== "following" || (isMobile && openThreadId)) return;
     const id = directReadThroughId ?? findLastReadableMessageId(messages);
     if (!id || id === lastReadRef.current) return;
     lastReadRef.current = id;
@@ -1330,9 +1597,7 @@ export function MessagePane({
 
   useEffect(() => () => cancelScheduledScrollReadBoundary(), [conversation.id, cancelScheduledScrollReadBoundary]);
 
-  function handleMessagesScroll() {
-    updateNearBottom();
-    maybeLoadOlderFromScroll();
+  function scheduleScrollReadBoundary() {
     if (scrollReadRafRef.current !== null) return;
     if (typeof requestAnimationFrame === "function") {
       scrollReadRafRef.current = requestAnimationFrame(() => {
@@ -1342,6 +1607,78 @@ export function MessagePane({
     } else {
       reportReadBoundaryRef.current();
     }
+  }
+
+  function handleMessagesScroll() {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const state = scrollStateRef.current;
+    const prevScrollTop = state.lastScrollTop;
+    const prevScrollHeight = state.lastScrollHeight;
+    const prevClientHeight = state.lastClientHeight;
+    const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+
+    if (state.mode === "jumping") {
+      if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+        cancelJumpTracking();
+        state.mode = "following";
+        state.unseenDuringJump = 0;
+        state.pendingProgrammaticScroll = null;
+        recordScrollGeometry(el);
+        syncScrollUI(distanceFromBottom);
+        reportReadBoundary();
+      } else {
+        // Keep jumping across smooth-scroll frames and DOM height jitter; only real gestures interrupt.
+        recordScrollGeometry(el);
+        scheduleJumpSettle(el);
+      }
+      return;
+    }
+
+    const pending = state.pendingProgrammaticScroll;
+    if (pending !== null && Math.abs(el.scrollTop - pending.scrollTop) <= 2) {
+      const geometryMatches =
+        el.scrollHeight === pending.scrollHeight && el.clientHeight === pending.clientHeight;
+      state.pendingProgrammaticScroll = null;
+      // Suppress an immediate reload cascade in browsing if content-visibility changed height right after anchor restore.
+      if (geometryMatches || state.mode === "browsing") {
+        recordScrollGeometry(el);
+        syncScrollUI(distanceFromBottom);
+        scheduleScrollReadBoundary();
+        return;
+      }
+    }
+    state.pendingProgrammaticScroll = null;
+
+    const isDownwardScroll = prevScrollHeight > 0 && el.scrollTop > prevScrollTop;
+
+    if (state.mode === "following") {
+      if (distanceFromBottom <= NEAR_BOTTOM_PX) {
+        recordScrollGeometry(el);
+        syncScrollUI(distanceFromBottom);
+      } else if (
+        prevScrollHeight > 0
+        && (el.scrollHeight !== prevScrollHeight || el.clientHeight < prevClientHeight)
+      ) {
+        // Layout, overflow-anchor, or content-visibility shifted heights while following without an upward gesture.
+        writeScrollTop(el, el.scrollHeight);
+        syncScrollUI(0);
+      } else {
+        state.mode = "browsing";
+        recordScrollGeometry(el);
+        syncScrollUI(distanceFromBottom);
+        maybeLoadOlderFromScroll(isDownwardScroll);
+      }
+    } else {
+      if (distanceFromBottom <= NEAR_BOTTOM_PX && (isDownwardScroll || prevScrollHeight === 0)) {
+        state.mode = "following";
+      }
+      recordScrollGeometry(el);
+      syncScrollUI(distanceFromBottom);
+      maybeLoadOlderFromScroll(isDownwardScroll);
+    }
+
+    scheduleScrollReadBoundary();
   }
 
   // The workspace keys the pane by conversation. Capture geometry before React removes its DOM.
@@ -1372,13 +1709,19 @@ export function MessagePane({
   useLayoutEffect(() => {
     lastMessageIdRef.current = null;
     lastReadRef.current = null;
-    nearBottomRef.current = !hasFocusedMessage;
     forceScrollToBottomRef.current = false;
     historyWasLoadingRef.current = false;
-    historyAnchorRef.current = null;
-    skipNextMessageAutoScrollRef.current = false;
-    cancelScrollToBottomTracking();
-    scrollingToBottomRef.current.lastScrollTop = 0;
+    cancelJumpTracking();
+    const state = scrollStateRef.current;
+    state.mode = hasFocusedMessage ? "browsing" : "following";
+    state.lastScrollTop = 0;
+    state.lastScrollHeight = 0;
+    state.lastClientHeight = 0;
+    state.pendingProgrammaticScroll = null;
+    state.historyAnchor = null;
+    state.anchorEpoch += 1;
+    state.skipNextAutoScroll = false;
+    state.unseenDuringJump = 0;
     setIsScrolledUp(false);
     setUnseenWhileScrolledUp(0);
     seenTailRef.current = {
@@ -1387,7 +1730,7 @@ export function MessagePane({
       tailId: null,
       knownIds: new Set(),
     };
-  }, [conversation.id, hasFocusedMessage]);
+  }, [conversation.id, hasFocusedMessage, cancelJumpTracking]);
 
   useEffect(() => {
     const tracker = seenTailRef.current;
@@ -1440,8 +1783,13 @@ export function MessagePane({
     if (messages.length > 0) {
       tracker.tailId = messages.at(-1)?.id ?? tracker.tailId;
     }
-    if (incomingCount > 0 && !nearBottomRef.current) {
-      setUnseenWhileScrolledUp((prev) => prev + incomingCount);
+    if (incomingCount > 0) {
+      const state = scrollStateRef.current;
+      if (state.mode === "browsing") {
+        setUnseenWhileScrolledUp((prev) => prev + incomingCount);
+      } else if (state.mode === "jumping") {
+        state.unseenDuringJump += incomingCount;
+      }
     }
   }, [conversation.id, hasFocusedMessage, isHistoryContext, messages, selfUserId]);
 
@@ -1464,11 +1812,36 @@ export function MessagePane({
   // must not steal the reading position.
   useLayoutEffect(() => {
     const el = messagesContainerRef.current;
+    const state = scrollStateRef.current;
     // An empty chat is an introduction to read from the top, not a message stream.
     if (!el || (messages.length === 0 && tailOptimistic.length === 0)) return;
+    const lastTailId = tailOptimistic.at(-1)?.key ?? null;
+    const lastMessage = messages[messages.length - 1] ?? null;
+    const lastMessageId = lastTailId ?? lastMessage?.id ?? null;
+    const lastMessageChanged = lastMessageIdRef.current !== lastMessageId;
+    const lastMessageIsSelfAuthored =
+      Boolean(lastTailId)
+      || (lastMessage?.sender.type === "user" &&
+      selfUserId !== null &&
+      (lastMessage.sender_user_id === selfUserId || lastMessage.sender.id === selfUserId));
+    const isInitialHydration = lastMessageIdRef.current === null;
+    const forceSendFollow = forceScrollToBottomRef.current && lastMessageChanged && lastMessageIsSelfAuthored;
+    if (forceSendFollow) {
+      // Sending a message always overrides in-flight history anchors, returnPosition, and skipNextAutoScroll.
+      cancelJumpTracking();
+      invalidateHistoryAnchor();
+      lastMessageIdRef.current = lastMessageId;
+      state.mode = "following";
+      state.unseenDuringJump = 0;
+      writeScrollTop(el, el.scrollHeight);
+      syncScrollUI(0);
+      reportReadBoundary();
+      forceScrollToBottomRef.current = false;
+      return;
+    }
     if (!hasFocusedMessage && !forceScrollToBottomRef.current && restoreDesktopReadingAnchor(desktopHistory,el,conversation.id,null,true)) {
       lastMessageIdRef.current = latest?.id ?? null;
-      updateNearBottom();
+      syncModeFromDom(el);
       returnPosition.current = undefined;
       return;
     }
@@ -1481,15 +1854,16 @@ export function MessagePane({
         if (!hasFocusedMessage && latest?.id === saved.latestId && latestAt <= saved.latestAt) {
           const row = messageRows().find(item => item.dataset.messageId === saved.anchorId);
           if (row) {
-            el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+            writeScrollTop(el, el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset);
             lastMessageIdRef.current = saved.latestId;
-            updateNearBottom();
+            syncModeFromDom(el);
             returnPosition.current = undefined;
             return;
           }
           if (hasMoreHistory !== false) {
             // The anchor can be on an older page. Fetch each cursor once during restoration.
-            nearBottomRef.current = false;
+            cancelJumpTracking();
+            state.mode = "browsing";
             const oldest = messages[0].id;
             if (hasMoreHistory && !isLoadingHistory && oldestRequestedForReturn.current !== oldest) {
               oldestRequestedForReturn.current = oldest;
@@ -1503,32 +1877,24 @@ export function MessagePane({
     }
     if (isHistoryContext && !forceScrollToBottomRef.current) {
       lastMessageIdRef.current = messages.at(-1)?.id ?? null;
-      nearBottomRef.current = false;
+      cancelJumpTracking();
+      state.mode = "browsing";
       return;
     }
-    if (skipNextMessageAutoScrollRef.current) {
-      skipNextMessageAutoScrollRef.current = false;
+    if (state.skipNextAutoScroll) {
+      state.skipNextAutoScroll = false;
       return;
     }
-    if (historyAnchorRef.current) return;
-    const lastTailId = tailOptimistic.at(-1)?.key ?? null;
-    const lastMessage = messages[messages.length - 1] ?? null;
-    const lastMessageId = lastTailId ?? lastMessage?.id ?? null;
-    const lastMessageChanged = lastMessageIdRef.current !== lastMessageId;
-    const lastMessageIsSelfAuthored =
-      Boolean(lastTailId)
-      || (lastMessage?.sender.type === "user" &&
-      selfUserId !== null &&
-      (lastMessage.sender_user_id === selfUserId || lastMessage.sender.id === selfUserId));
-    const isInitialHydration = lastMessageIdRef.current === null;
+    if (state.historyAnchor) return;
     const shouldFollowBottom =
       (isInitialHydration && !hasFocusedMessage)
-      || (forceScrollToBottomRef.current && lastMessageChanged && lastMessageIsSelfAuthored)
-      || nearBottomRef.current;
+      || state.mode === "following";
     lastMessageIdRef.current = lastMessageId;
     if (shouldFollowBottom) {
-      el.scrollTop = el.scrollHeight;
-      updateNearBottom();
+      state.mode = "following";
+      state.unseenDuringJump = 0;
+      writeScrollTop(el, el.scrollHeight);
+      syncScrollUI(0);
       reportReadBoundary();
     }
     forceScrollToBottomRef.current = false;
@@ -1539,10 +1905,11 @@ export function MessagePane({
     const list = messageListRef.current;
     if (!scroller || !list || (messages.length === 0 && tailOptimistic.length === 0) || isHistoryContext || typeof ResizeObserver === "undefined") return;
 
-    // Cards and media can grow after the message data has already rendered.
+    // Cards, media, and content-visibility bubbles can grow after message data has already rendered.
     const observer = new ResizeObserver(() => {
-      if (nearBottomRef.current && !historyAnchorRef.current) {
-        scroller.scrollTop = scroller.scrollHeight;
+      const state = scrollStateRef.current;
+      if (state.mode === "following" && !state.historyAnchor) {
+        writeScrollTop(scroller, scroller.scrollHeight);
       }
     });
     observer.observe(list);
@@ -1925,7 +2292,13 @@ export function MessagePane({
       const target = origin?.querySelector<HTMLElement>(".chat-thread-entry")
         ?? origin?.querySelector<HTMLElement>(".chat-bubble-card");
       target?.focus({ preventScroll: true });
-      if (isMobile) target?.scrollIntoView?.({block: "nearest"});
+      if (isMobile && target) {
+        const scroller = messagesContainerRef.current;
+        if (scroller && target.getBoundingClientRect().top < scroller.getBoundingClientRect().top) {
+          notifyMessageScrollerNavigation(target);
+        }
+        target.scrollIntoView?.({ block: "nearest" });
+      }
     });
   }
 
@@ -2310,7 +2683,10 @@ export function MessagePane({
                         message={projected}
                         onSend={async () => undefined}
                         onNavigateMessage={id => {
-                          document.getElementById(`chat-message-${id}`)?.scrollIntoView?.({ block: "center" });
+                          const target = document.getElementById(`chat-message-${id}`);
+                          if (!target) return;
+                          notifyMessageScrollerNavigation(target);
+                          target.scrollIntoView?.({ block: "center" });
                         }}
                         onCopyCode={codeEl => requestCopy({ conversationId: conversation.id, messageId: item.key, codeElement: codeEl })}
                         participants={conversation.participants}
@@ -3132,6 +3508,7 @@ const MessageBubble = React.memo(function MessageBubble({
               const original=document.getElementById(`chat-message-${message.reply_to!.message_id}`);
               if (!original) return;
               event.preventDefault();
+              notifyMessageScrollerNavigation(original);
               original.scrollIntoView?.({block:'center',behavior:'smooth'});
               flashMessageTarget(original);
             }}>
@@ -3144,7 +3521,12 @@ const MessageBubble = React.memo(function MessageBubble({
             onCredentialConverged={onCredentialConverged}
             historyProcess={historyProcess} availableMessageIds={availableMessageIds}
             onMentionClick={onMentionClick}
-            onNavigateMessage={id => document.getElementById(`chat-message-${id}`)?.scrollIntoView({block:"center",behavior:"smooth"})} />
+            onNavigateMessage={id => {
+              const target = document.getElementById(`chat-message-${id}`);
+              if (!target) return;
+              notifyMessageScrollerNavigation(target);
+              target.scrollIntoView({block:"center",behavior:"smooth"});
+            }} />
 
           {/* Desktop fine-pointer / keyboard toolbar. */}
           {hasMessageActions && (

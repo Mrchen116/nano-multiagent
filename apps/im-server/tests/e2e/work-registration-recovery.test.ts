@@ -133,3 +133,29 @@ it('restores the original binding and drains both agents through 3228 without sk
     .toEqual([{event_id:'fact-3231'},{event_id:'fact-3232'}]);
   await sync.stop();
 },30000);
+
+it('quarantines a chunked 403 ghost event on real IM and delivers a subsequent peer chunked event', async () => {
+  const center = await start(), node = await bind(center);
+  const path = join(center.dir, 'chunked-403.sqlite3');
+  const db = new DatabaseSync(center.dbPath, { timeout: 5000 });
+  cleanups.push(() => db.close());
+  db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,node_id,display_name,work_mode,created_at,updated_at) VALUES('peer','alice',?,'Peer','global','2026-01-01','2026-01-01')").run(node.node);
+  const inbox = new InboxStore(path, undefined, { boundPayloads: false });
+  const errors: unknown[] = [];
+  const sync = new WorkSync({ nodeId: node.node, inbox, url: center.base, credentials: () => node.runtime, onError: e => errors.push(e) });
+  cleanups.push(async () => { await sync.stop(); inbox.close(); });
+
+  const oldJournal = inbox.journalId;
+  inbox.append({ event_id: 'peer-main:registered', root_agent_id: 'peer', session_id: 'peer-main', type: 'session_registered', payload: { scope: 'global_main' } });
+  inbox.append({ event_id: 'ghost-chunked', root_agent_id: 'ghost', session_id: 'ghost-main', type: 'recording_degraded', payload: { text: 'g'.repeat(40 * 1024) } });
+  inbox.append({ event_id: 'peer-chunked', root_agent_id: 'peer', session_id: 'peer-main', type: 'recording_degraded', payload: { text: 'p'.repeat(40 * 1024) } });
+
+  sync.start();
+  await expect.poll(() => inbox.journalId !== oldJournal && inbox.throughSeq === inbox.journalSeq, { timeout: 20000 }).toBe(true);
+  expect(inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ event_id: 'ghost-chunked', reason: 'scope_not_allowed' }),
+  ]);
+  expect(db.prepare("SELECT event_id FROM agent_work_events WHERE event_id='peer-chunked'").get()).toEqual({ event_id: 'peer-chunked' });
+  expect(db.prepare('SELECT count(*) n FROM work_sync_uploads WHERE committed=0').get()).toMatchObject({ n: 0 });
+  expect(errors.some(err => String(err).includes('WARN work_sync_forbidden_quarantined'))).toBe(true);
+}, 30000);
