@@ -1,0 +1,42 @@
+# Windows 持续回归设计审查
+
+## Round 1
+
+### Metadata
+
+- reviewer: Codex /root/design（独立审查）
+- target: 2a5201d6706620d2805ceb9e84f09c4ac1f0c1c8，spec.md、design.md
+- review_mode: full
+- mode_reason: 首轮，覆盖 Step 1B、CI 入口和实际桌面旅程
+- started_at: 2026-12-22T23:50:00+09:00
+- completed_at: 2026-12-22T23:51:30+09:00
+- duration: 0:01:30
+
+### Verdict
+
+Issues Found，0 CRITICAL / 2 WARNING。两处判据需要补齐后复审。
+
+### Coverage
+
+- 现状与选路。核对 .github/workflows/ci.yml 的 changes 归档前置、backend-tests 六片与桌面子集，scripts/ci_change_scope.py 的非 PR 全跑及未知输入回退。gh run list 实查 develop 在 12 月 18–21 日连续四天约 19:17 UTC 派发 ci.yml（50369628185、50528717972、50668474629、50878625645）。复用该 dispatch 可避免仅 develop 上新设 schedule 无人触发。专属分支独立取证符合 active unit 在 PR 归档门禁前不能跑下游的事实。
+- 架构与用户约束。独立测试驱动和 reusable workflow 是 CI 职责，沿用桌面现有进程控制、打包、客户端 API，无新增产品依赖。原 Ubuntu、桌面和其他检查保留，不动代理、Mini 或运行中的任务。临时根、宿主进程归属、受控模型与脱敏产物符合隔离要求。
+- product-journey-review 设计核对。apps/desktop/src/config.rs、local_node.rs:1379、packaging/desktop/windows/smoke.ps1:61–118 和 CrewdenDesktop.iss:150–196 支持分别验证源码及真实原址覆盖。LAN 正反例、Solo 双就绪、PA 消息、强杀前后回合和旧身份/消息保留具备决定性观察。冷检查和夜间故障见下。真实 Windows 运行及安装包证据留 M1 实施后复核，本轮未验运行行为。
+- 契约与退出标准。无产品行为、模型输入、界面或部署迁移变更，no spec delta、五端豁免及无录屏适用。单一 M1 无并行职责冲突，终版须留原始 job、诊断及选路对照，必验项缺失保留 active。
+
+### 历史问题闭环
+
+首轮，无历史问题。
+
+### Issues
+
+- **R1-W1** — design.md:30 仅约定首次请求和实时能力返回，无法证明触发冷 Inspector。apps/im-server/src/gateway.ts:843–852 注册后即预取，catalog-reads.ts:158–159 可命中缓存，apps/node/src/capability-requests.ts:134–174 可复用常驻结果。即使冷启动路径失效，HTTP 成功与没有 startup_stalled 仍可同时成立。请把保存后这次 catalog 对应的冷启动和成功完成列为必验，例如匹配同一 refresh_id 的 inspection.start（prewarmed=false、resident=false）和成功 inspection.done，见 packages/dsh-integration/src/configuration-inspector.ts:483、611、675。夜间 40 秒也须实际延迟被测启动阶段并验证其结束，避免只等待后读取成功。
+- **R1-W2** — design.md:31–32 未指明永久 403/畸形记录打到哪条链路，任意拒绝后普通聊天成功仍可漏掉 Work 永久阻塞。packages/personal-assistant/src/work-sync.ts:175–199、241–306 对 scope_not_allowed 有合法宽限重试和单条隔离。请明确让异常记录进入实际 Work 同步路径并核对故障证据、有限处置及后续健康事件抵达 IM。明确注入场景内合法重试与相同记录无界重试的判别，保留其他场景的异常扫描。
+
+### Recommendations
+
+无额外建议。
+
+### Author Resolutions
+
+- R1-W1 accepted。预取和常驻会让单看 HTTP 产生假绿。M1 故障与观测细则增加冷启动日志配对与 IM 延时计时。
+- R1-W2 accepted。按 work-sync.ts 的有界重试和单条隔离，新增注入与后续真实事件确认判据。
