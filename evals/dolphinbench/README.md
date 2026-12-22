@@ -60,6 +60,8 @@
 
 ## 5. Nano 接线架构与产品差异
 
+平台入口和实例隔离见[本机评测控制通道](../README.md#本机评测控制通道)。
+
 每次改动评测接线必须同步更新下表：
 
 | 接线维度 | 真实产品逻辑 | 本评测当前接线 | 差异原因与边界 |
@@ -185,6 +187,8 @@ python3 evals/dolphinbench/run_suite.py \
 | 2026-11-29 | `morgan-v1-s1-753` | `92811469f` | `morgan 1:753`（93 题） | `gpt-6.2-sol (high)` / **无审批** / `gpt-6.2-sol@high` | **87.1%** (81/93) | 83.9% (78/93) | 未跑 | `feat-860` 前无审批基线（原表误记 `memory-only` 为 `78.5%`，已按归档 `report.json` 勘误）；Dreaming 185 次 / 2,724 calls，记忆仓 240 文件 / 608.6 KB（`timeline/daily/` 68.9%） |
 
 ## 9. 接线与口径变更记录
+
+- `bugfix-1098` 适配 Windows 控制管道与 Python Worker 启停，保留现有任务、工具可见范围与计分口径。
 
 - **2026-12-09（`bugfix-906` 评测底座沙盒工具可见面与审计对齐）**：[dolphinbench-runtime.ts](../../packages/dsh-integration/src/evaluation/dolphinbench-runtime.ts) 通过共享 `hideEvaluationSandboxTools` 在模型可见 `tools[]` 中隐藏沙盒禁用的 `external_credential` / `dynamic_mcp`（保持生产 `fixedTools` 不变），并在 `requests.jsonl` 中补齐完整 `tools` 字段以与 `halo-runtime.ts` / `evaluation/runtime.ts` 审计口径一致。
 - **2026-12-08（`refactor-893`）**：[service.ts](service.ts) 迁移至与生产 `apps/node` 共用的 [`assemblePersonalAssistantRuntime`](../../packages/personal-assistant/src/runtime-assembly.ts)（显式 `proactive: false`），并同步接入 `EvaluationChat.setLogicalNow` 与 `attachTaskRuntimeHooks`；评分口径与既有实验语义不变。

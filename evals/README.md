@@ -85,3 +85,11 @@
   - 由某次评测引出的 `docs/changes/<unit>/{spec,fix,incident}.md` 在 `## Relations` 或 `## 现象 / 复现` 中直接用相对链接指向对应 `runs/*.md`（可带小节锚点）；
   - 该 `runs/*.md` 的 `## 5. 衍生 Change Units` 回填对应 unit ID 与链接；下一份 `runs/*.md` 的 `## 3. 上轮问题核销` 逐条核验是否真正收口（`Closed` / `Partial` / `Regressed`）。
 - **提交流程**：仅新增或更新 `evals/<suite>/runs/*.md` 与 `evals/<suite>/README.md` §8 属于纯文档变更，按 [change-workflow.md](../docs/development/change-workflow.md#什么时候不建-unit) 免建 change unit，可直接提交文档 PR。
+
+## 本机评测控制通道
+
+Memory、HALO 和 DolphinBench 的控制器为每个运行实例创建独立的本机端点。macOS 和 Linux 使用私有临时目录下的 Unix socket，Windows 使用随机命名管道，控制器通过子进程环境交付独立凭据，插件消费后删除。评测 profile 只保留地址。白盒归档继续保留运行配置，不能包含接入凭据。关闭实例时一起释放控制连接。
+
+Python 入口需要已安装依赖的仓库、项目支持的 Node 和 Python 3.11 以上环境。在仓库根目录运行 `pnpm install --frozen-lockfile` 并构建相关包。Windows 通过 `node --import tsx` 直接加载本仓服务，macOS 和 Linux 保留 `pnpm exec tsx`。标准流用 UTF-8 逐行通信。读取超时后应关闭本实例再恢复，避免迟到的回复混入下一次请求。
+
+显式启用 E2E 时钟时，`NANO_E2E_LOGICAL_CLOCK_SOCKET` 指向本次独占的路径。Unix 端是 0600 socket，Windows 端是由 GatewayHost 创建的当前用户私有发现目录，需先编译本机 helper。使用 `scripts/proactivity_evidence.py` 的 ClockClient 读取同一路径。不要对外传输或归档发现目录。公开模式禁止启用。
