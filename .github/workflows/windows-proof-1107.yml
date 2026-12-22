@@ -1,0 +1,38 @@
+name: Windows WeChat and store proof 1107
+on:
+  push:
+    branches: [unit/bugfix-1107-windows-channel-state]
+permissions:
+  contents: read
+jobs:
+  state:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm -r --workspace-concurrency=1 --filter "@nano/personal-assistant..." --filter "@nano/cli-runtime..." build
+      - name: Prepare native Windows helpers as in PR 882
+        run: |
+          New-Item -ItemType Directory -Force apps/node/lib
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          
+          # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - run: pnpm test --maxWorkers=1 --reporter=verbose packages/channels/tests/wechat.test.ts packages/cli-runtime/tests/cli-main-contracts.test.ts packages/personal-assistant/tests/credential-wakeup.test.ts

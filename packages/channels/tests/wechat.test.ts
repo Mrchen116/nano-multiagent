@@ -1,10 +1,12 @@
 import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { allowOtherReaders, expectPrivateState } from './wechat-permissions.js';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   WeChatConnection,
+  isWeChatChannelRevokedOnDisk,
   WeChatLoginCoordinator,
   assertWeChatAllowedUrl,
   chunkWeChatText,
@@ -324,10 +326,14 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     onError: () => {},
   });
 
+  const dbPath = join(stateDir, 'ch_wx_1.sqlite3');
   const first = makeConn(1);
+  const second = makeConn(1);
   try {
+    expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1')).toBe(false);
+    await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
     await first.start();
-    await new Promise(r => setTimeout(r, 80));
+    await vi.waitFor(() => expect(releasePoll).toBeDefined());
 
     // Stranger got rate-limited once and never entered received
     expect(received).toHaveLength(1);
@@ -335,9 +341,7 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     expect(received[0]?.parts).toEqual([{ type: 'text', text: '你好助手' }]);
     expect(sentMessages.filter(m => m.to === 'stranger_wxid')).toHaveLength(1);
 
-    // File permissions on state SQLite are 0600
-    const dbStat = await stat(join(stateDir, 'ch_wx_1.sqlite3'));
-    expect(dbStat.mode & 0o777).toBe(0o600);
+    await expectPrivateState(dbPath, true);
 
     // Typing indicator lifecycle: start -> renew -> cancel
     await first.setTyping('owner_wxid', true);
@@ -355,15 +359,18 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     await first.stop();
     expect(activePolls).toBe(0);
 
-    const second = makeConn(1);
+    // Reopening a legacy file must remove explicit grants as well as inherited ones.
+    await allowOtherReaders(dbPath);
+    await expect(expectPrivateState(dbPath, false)).rejects.toThrow('unexpected access');
+    releasePoll = undefined;
     await second.start();
-    await new Promise(r => setTimeout(r, 40));
+    await vi.waitFor(() => expect(releasePoll).toBeDefined());
+    await expectPrivateState(dbPath, true);
     expect(maxConcurrentPolls).toBe(1);
 
     // Trigger -14 token revocation: stops immediately without looping
     releasePoll?.({ ret: -14, errcode: -14, errmsg: 'session timeout' });
-    await new Promise(r => setTimeout(r, 60));
-    expect(activePolls).toBe(0);
+    await vi.waitFor(() => expect(activePolls).toBe(0));
     expect(statuses).toContainEqual(expect.objectContaining({
       state: 'failed',
       code: 'wechat_token_revoked',
@@ -372,9 +379,12 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
 
     // purgeWeChatChannelState deletes sqlite3 + wal/shm
     await purgeWeChatChannelState(stateDir, 'ch_wx_1');
-    await expect(stat(join(stateDir, 'ch_wx_1.sqlite3'))).rejects.toThrow();
+    for (const suffix of ['', '-wal', '-shm']) {
+      await expect(stat(dbPath + suffix)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
   } finally {
     await first.stop();
+    await second.stop();
     await twin.close();
     await rm(stateDir, { recursive: true, force: true });
   }
