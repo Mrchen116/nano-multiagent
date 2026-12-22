@@ -125,7 +125,17 @@ export function createBrowserTabCoordinationProvider(
       };
     },
     locks: {
-      request: async (name, options, callback) => await locks.request(name, options, callback),
+      request: async (name, options, callback) => {
+        let invoked = false;
+        const result = await locks.request(name, options, (lock) => {
+          invoked = true;
+          return callback(lock);
+        });
+        if (!invoked) {
+          throw new Error("Unsupported Web Locks implementation");
+        }
+        return result;
+      },
     },
   };
 }
