@@ -9,19 +9,30 @@ import {registerNoopTaskHosts} from './helpers/noop-task-hosts.js';
 it.each(['timeout','cancel'])('stops native Dreaming Bash before finishing after %s',async mode=>{
   const {prepareProfile,RuntimeClient}=await import('../lib/client.js');
   const home=await mkdtemp(join(tmpdir(),'dreaming-bash-'));let client:InstanceType<typeof RuntimeClient>|undefined;
+  const rootShell = process.platform === 'win32' ? 'pwsh' : 'bash';
+  // The maintenance tool is always named bash but executes via the platform sandbox.
+  const command = process.platform === 'win32'
+    ? "Set-Content -NoNewline .git/started started; Start-Sleep -Seconds 3; Set-Content late.md late"
+    : "printf started > .git/started; sleep 3; printf late > late.md";
   await writeFile(join(home,'fixture.mjs'),`
-import {appendFileSync} from 'node:fs';
+import {appendFileSync,existsSync} from 'node:fs';
 export const inject=['llm','agents'];
 export function apply(ctx){
  ctx.on('tools/execute',async(exec,next)=>{
-  if(exec.name==='bash'&&${JSON.stringify(mode)}==='cancel')setTimeout(()=>exec.agent.cancel({kind:'hook',reason:'cancel command'}),100);
-  return next();
+  if(exec.name!=='bash'||${JSON.stringify(mode)}!=='cancel')return next();
+  const timer=setInterval(()=>{
+    if(existsSync(process.env.DSH_HOME+'/.nanoassistant/memory/.git/started')){
+      clearInterval(timer);
+      exec.agent.cancel({kind:'hook',reason:'cancel command'});
+    }
+  },20);
+  try{return await next();}finally{clearInterval(timer);}
  });
  ctx.on('llm/stream',async function*(r){
   appendFileSync(process.env.DSH_HOME+'/requests.jsonl',JSON.stringify(r)+'\\n');
   let call;
   if(r.sessionId.startsWith('dreaming-')){
-   if(!r.messages.some(m=>m.toolCallId==='slow'))call=['bash',{description:'Check foreground command lifecycle under timeout',command:'sleep 2; printf late > late.md',timeoutMs:100},'slow'];
+   if(!r.messages.some(m=>m.toolCallId==='slow'))call=['bash',{description:'Check foreground command lifecycle under timeout',command:${JSON.stringify(command)},timeoutMs:${mode==='timeout'?1500:6000}},'slow'];
   }else{
    const input=r.messages.findLast(m=>m.source?.actorId==='owner');
    if(input?.source.messageId==='maintain'&&!r.messages.some(m=>m.toolCallId==='maintain'))call=['memory_maintenance',{action:'run',request_ref:'maintain'},'maintain'];
@@ -34,7 +45,7 @@ export function apply(ctx){
     await prepareProfile(home,[{insert:[{id:'bash-lifecycle',name:join(home,'fixture.mjs')}]}]);
     client=new RuntimeClient({home,cwd:home});registerNoopTaskHosts(client);
     const binding={sessionId:'root',agentId:'a',ownerId:'owner',cwd:home,revision:'1'};
-    await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},toolAllowlist:['memory_maintenance','bash'],approval:{dangerouslySkipPermissions:true}}],bindings:[binding]});
+    await client.rpc.request('initialize',{protocol:1,agents:[{agentId:'a',workspace:home,revision:'1',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},toolAllowlist:['memory_maintenance',rootShell],approval:{dangerouslySkipPermissions:true}}],bindings:[binding]});
     await client.rpc.request('session.ensure',binding);
     for(const inputId of ['experience','maintain']){
       await submitOwnerText(client, 'root', inputId, inputId);
@@ -42,13 +53,18 @@ export function apply(ctx){
     }
     const allRequests=(await readFile(join(home,'requests.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
     const requests=allRequests.filter(r=>r.sessionId.startsWith('dreaming-'));
-    expect(allRequests.find(r=>r.sessionId==='root').tools.find((tool:any)=>tool.name==='bash').parameters.properties).toHaveProperty('run_in_background');
+    expect(allRequests.find(r=>r.sessionId==='root').tools.find((tool:any)=>tool.name===rootShell).parameters.properties).toHaveProperty('run_in_background');
     expect(requests[0].tools.find((tool:any)=>tool.name==='bash').parameters.properties).not.toHaveProperty('run_in_background');
     expect(requests[0].tools.find((tool:any)=>tool.name==='bash').parameters.properties.timeoutMs.description).toContain('kills the command');
     const reviews=(await client.rpc.request('knowledge.facts',{}) as any).reviews;
     expect(reviews).toHaveLength(1);
     expect(reviews[0].status).toBe(mode==='timeout'?'completed':'failed');
-    await delay(2200);
+    expect(await readFile(join(home,'.nanoassistant/memory/.git/started'),'utf8')).toBe('started');
+    if(mode==='timeout'){
+      const result=requests.at(-1).messages.find((message:any)=>message.toolCallId==='slow'&&message.role==='tool');
+      expect(JSON.stringify(result.content)).toContain('[timed out after 1500ms]');
+    }
+    await delay(3200);
     await expect(readFile(join(home,'.nanoassistant/memory/late.md'),'utf8')).rejects.toMatchObject({code:'ENOENT'});
   }finally{if(client)await client.shutdown();await rm(home,{recursive:true,force:true});}
 },20000);
