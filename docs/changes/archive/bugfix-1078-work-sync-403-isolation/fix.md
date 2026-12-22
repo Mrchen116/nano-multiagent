@@ -52,4 +52,28 @@ Platform-Parity-Exempt: 仅修复 Node/PA 运行时内部 `WorkSync` 对 HTTP 40
 
 ## 修复与验证
 
-（实施与审查完成后回填）
+### 实施摘要
+
+- `packages/personal-assistant/src/work-sync.ts`：
+  - 新增 `forbiddenQuarantinableServerCodes = {'scope_not_allowed'}` 与有界重试宽限（最多 3 次短退避：`500ms` / `1000ms` / `2000ms`，同时尊重更大的 `Retry-After`），使用 `preserveBackoff` 避免拉升全局 `backoff`。
+  - 以 `(journalId, from, first.event_id)` 跟踪重试次数并维护连续失败 403 批次中 `event_id` 的交集 `eventIds`；缩批定位后若可疑事件未出现在此前全部失败批次中，则为其开启独立的 3 次宽限重试。
+  - 批量路径实现 `isolateForbiddenBatch` 二分缩批并在必要时单独确认可疑事件（若已自愈返回 200 则直接放行不隔离），定位后复用 `quarantineCorruptJournal` 移入 `work_journal_quarantine` 并滚动 `journal_id`；分片上传路径（`uploadEvent`）同样支持 3 次宽限重试后单条隔离滚动。
+  - 全程静默自愈，通过 `onError` 输出包含 `status=403`、`code`、`journal_id`、`seq`、`event_id`、`root_agent_id`、`batch_size`（重试日志）与 `attempt(s)` 的 `WARN` 日志；单轮达 `quarantineRecoveries >= 2` 时仅抛出 `WARN work_sync_forbidden_deferred`，不重复打印误导性的 `quarantined` 日志。
+- `packages/personal-assistant/src/inbox.ts`：
+  - `rolloverJournalLocked()` 重播 `session_registered` 时跳过 `work_journal_quarantine` 中已因 `scope_not_allowed` 隔离的 `(root_agent_id, session_id)`，防止手动删除 Agent 的注册事件在滚动后循环重播。
+- `apps/im-server/src/work-sync.ts`：
+  - `uploadPart` 检测到同节点 `committed=0` 的残留分片上传属于旧 `journal_id`（`upload.journal_id !== journal`）时清理旧 `work_sync_parts`、`work_sync_uploads` 与暂存文件，避免 `403`/`400` 隔离或 `journalFloor` 滚动后的新分片上传触发 24h `409 event_identity_conflict` 导致整节点暂停；同 `journal_id` 内的身份冲突仍严格返回 `409`。
+- `apps/node/src/agent-deletion.ts`、`apps/node/src/main.ts`：
+  - 抽出 `startWorkWithPendingDeletions` 协调重连启动顺序：无待删 Agent 时保持立即 `enableWork()` 的快速路径；存在 `snapshot.agent_deletions` 时先按目标 `agentLifecycle.waitFor(intent.agent_id)` 等待对应生命周期收口并执行 `deletions.apply(intent)`（含 `agent.deletion.work` redaction 注册与本地 journal 替换），再开启 `workAvailable = true` 与 `workSync.signal()`。
+
+### 验证结果
+
+- 编译（`tsc -p`）：`product-contracts`、`channels`、`cli-runtime`、`dsh-integration`、`personal-assistant`（含 `tsconfig.contracts.json`）、`node`、`im-server` 全部通过（无报错）。
+- 测试（全部通过）：
+  - `packages/personal-assistant/tests/work-sync.test.ts`（21/21）：覆盖瞬态 403 恢复、混合批量永久 403 二分缩批隔离、`session_registered` 不重复重播、单条确认自愈、批头自愈后新入队瞬态 403 独立宽限重试、非事件级 `403 node_not_registered` 与 `GET /cursor 403` 不误隔离、分片上传永久 403 隔离。
+  - `apps/im-server/tests/work-sync.test.ts`（25/25）：覆盖跨 `journal_id` 分片上传清理旧 403 残留 `committed=0` 记录且保留同 `journal_id` `409` 校验。
+  - `apps/im-server/tests/e2e/work-registration-recovery.test.ts`（2/2）：覆盖真实 IM + `WorkSync` + `InboxStore` 下 ghost 分片事件 403 隔离滚动后同节点健康 Agent 分片事件正常送达。
+  - `apps/node/tests/agent-lifecycle.test.ts`（18/18）：覆盖重连存在待删 Agent 时先完成 redaction 再启用 `WorkSync`、无待删快速路径、断连围栏、删除异常不阻塞健康 Agent、`waitForAgent` 拒绝及配合真实 `NodeAgentLifecycle` 的并发删除。
+  - `packages/personal-assistant/tests/node-work-store.test.ts`（6/6）。
+  - `tests/contract/test_runtime_dependency_contract.py`（16/16）。
+  - `tests/contract/test_evaluation_worker_wire.py`（6/6）。
