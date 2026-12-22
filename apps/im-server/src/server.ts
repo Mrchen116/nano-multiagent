@@ -1,7 +1,7 @@
 import { Usage, registerUsage, type UsageOptions } from './usage.js';
 import { UsageFacts } from './usage-facts.js';
 import {eventRequests} from '@nano/product-contracts/event-sources';
-import {chatRequest} from '@nano/product-contracts/im-chat-http';
+import {chatRequest, USER_STREAM_CLOSE_CODES} from '@nano/product-contracts/im-chat-http';
 import {controlHttp} from '@nano/product-contracts/im-control-http';
 import {settingsHttp} from '@nano/product-contracts/im-settings-http';
 import {workReads} from '@nano/product-contracts/im-work-http';
@@ -37,7 +37,7 @@ import { createArcticOAuthClient, type OAuthClient } from "./oauth.js";
 import { openDatabase } from "./db.js";
 import { browserSessionCookieName, createIdentity, ownerAccount } from "./identity.js";
 import { registerIdentityRoutes } from "./identity-routes.js";
-import { Gateway, registerSockets } from "./gateway.js";
+import { closeUserStream, Gateway, registerSockets } from "./gateway.js";
 import { registerTrajectorySockets } from './trajectory.js';
 import { Messaging, registerMessagingRoutes } from "./messaging.js";
 import { registerConversationActions } from "./conversation-actions.js";
@@ -973,14 +973,14 @@ export async function createServer(options: ServerOptions = {}) {
     const nowMs = Date.now();
     for (const b of ctx.gateway.browsers) {
       if (!ctx.gateway.browserValid(b)) {
-        b.socket.close(1008);
+        closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
         continue;
       }
       const idleMs = nowMs - b.lastSeen;
       if (idleMs > 90_000) {
         ctx.gateway.browsers.delete(b);
         if (typeof b.socket.terminate === "function") b.socket.terminate();
-        else b.socket.close(1001);
+        else closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.goingAway);
       } else if (idleMs > 45_000 && typeof b.socket.ping === "function") {
         try {
           b.socket.ping();

@@ -3,7 +3,7 @@ import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import {captureDynamicGroupTitles} from './conversation-name.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
-import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync, userStreamReady, USER_STREAM_CLOSE_REPLACED, USER_STREAM_CLOSE_REPLACED_REASON } from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync, userStreamReady, USER_STREAM_CLOSE_CODES, type UserStreamCloseCode, USER_STREAM_CLOSE_REPLACED, USER_STREAM_CLOSE_REPLACED_REASON } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, publishCollaborationScopeTransitionEffects, reconcileMessageDeliveryStatus, type ScopeTransitionEffects } from './collaboration.js';
 import { convergeAgentProfileFromNode } from './control.js';
 import { readAgentProfile } from './configuration-records.js';
@@ -70,6 +70,11 @@ type Browser = {
   connectedAt: number;
   lastSeen: number;
 };
+/** Send a declared close frame without changing the socket's admission or ownership. */
+export function closeUserStream(socket: WebSocket, ...frame: [code: UserStreamCloseCode, reason?: string]) {
+  socket.close(...frame);
+}
+
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
   readonly nodes = new Map<string, Connection>();
@@ -114,7 +119,7 @@ export class Gateway {
     for (let i = 0; i < excess; i++) {
       const victim = active[i]!;
       this.browsers.delete(victim);
-      victim.socket.close(Gateway.USER_WS_CLOSE_REPLACED, Gateway.USER_WS_CLOSE_REPLACED_REASON);
+      closeUserStream(victim.socket, Gateway.USER_WS_CLOSE_REPLACED, Gateway.USER_WS_CLOSE_REPLACED_REASON);
     }
     return excess;
   }
@@ -219,7 +224,7 @@ export class Gateway {
   write(socket: WebSocket, frame: Row) {
     if (socket.readyState !== 1) return false;
     if (socket.bufferedAmount > 4 * 1024 * 1024) {
-      socket.close(1013, "outbound backlog");
+      closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater, "outbound backlog");
       return false;
     }
     if (frame.op === 'event') {
@@ -257,11 +262,11 @@ export class Gateway {
   }
   closeUser(id: string) {
     this.trajectory.closeUser(id);
-    for (const b of this.browsers) if (b.userId === id) b.socket.close(1008);
+    for (const b of this.browsers) if (b.userId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
   }
   closeSession(id: string) {
     this.trajectory.closeSession(id);
-    for (const b of this.browsers) if (b.sessionId === id) b.socket.close(1008);
+    for (const b of this.browsers) if (b.sessionId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
   }
   /** Persist loss of the current connection before closing its transport.
    *
@@ -311,7 +316,7 @@ export class Gateway {
       const valid = this.validBrowserSessionIds(browsers.map(b => b.sessionId));
       browsers = browsers.filter(b => {
         if (valid.has(b.sessionId)) return true;
-        b.socket.close(1008);
+        closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
         return false;
       });
       if (!browsers.length) return;
@@ -386,7 +391,7 @@ export class Gateway {
       : false;
     if (isWorkEvent && !workProfileAvailable) {
       for (const b of recipients) {
-        if (!validSessions.has(b.sessionId)) b.socket.close(1008);
+        if (!validSessions.has(b.sessionId)) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
       }
       return;
     }
@@ -399,7 +404,7 @@ export class Gateway {
       : undefined;
     if (!chat && frame.conversation_id && !targetConversation) {
       for (const b of recipients) {
-        if (!validSessions.has(b.sessionId)) b.socket.close(1008);
+        if (!validSessions.has(b.sessionId)) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
       }
       return;
     }
@@ -452,7 +457,7 @@ export class Gateway {
     const eligibleBrowsers: Browser[] = [];
     for (const b of recipients) {
       if (!validSessions.has(b.sessionId)) {
-        b.socket.close(1008);
+        closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
         continue;
       }
       const viewer = needUsers ? usersById.get(b.userId) : undefined;
@@ -1781,7 +1786,7 @@ export class Gateway {
       this.disconnect(c, "server_shutdown");
       c.socket.close(1001, "server_shutdown");
     }
-    for (const b of this.browsers) b.socket.close(1001);
+    for (const b of this.browsers) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.goingAway);
   }
 }
 export function registerSockets(app: FastifyInstance, ctx: ImContext) {
@@ -1910,20 +1915,20 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       rateLimitedUserRequests.delete(req.raw);
       const origin = req.headers.origin;
       if (!isTrustedBrowserOrigin(ctx, origin, req)) {
-        socket.close(1008);
+        closeUserStream(socket, USER_STREAM_CLOSE_CODES.policyViolation);
         return;
       }
       if (!checkedInPreHandler) {
         try {
           ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
         } catch {
-          socket.close(1013);
+          closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater);
           return;
         }
       }
       const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
       if (!session) {
-        socket.close(1008);
+        closeUserStream(socket, USER_STREAM_CLOSE_CODES.policyViolation);
         return;
       }
       const userId = String(session.user_id);
@@ -1947,7 +1952,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       });
       const timer = setTimeout(() => {
         if (g.browserValid(b)) g.replay(b, 0);
-        else socket.close(1008);
+        else closeUserStream(socket, USER_STREAM_CLOSE_CODES.policyViolation);
       }, 30000);
       socket.on("message", (raw) => {
         if (Date.now() - windowAt >= 60000) {
@@ -1955,17 +1960,17 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           framesInWindow = 0;
         }
         if (++framesInWindow > 120) {
-          socket.close(1013);
+          closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater);
           return;
         }
         if (
           (Array.isArray(raw) ? raw.reduce((n, b) => n + b.byteLength, 0) : raw.byteLength) > 65536
         ) {
-          socket.close(1009);
+          closeUserStream(socket, USER_STREAM_CLOSE_CODES.messageTooBig);
           return;
         }
         if (!g.browserValid(b)) {
-          socket.close(1008);
+          closeUserStream(socket, USER_STREAM_CLOSE_CODES.policyViolation);
           return;
         }
         b.lastSeen = Date.now();
@@ -1982,7 +1987,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           nodeProcess.stderr.write(
             `[im-gateway] user=${b.userId} control frame rejected: ${(err as Error)?.message ?? String(err)}\n`,
           );
-          socket.close(1003);
+          closeUserStream(socket, USER_STREAM_CLOSE_CODES.unsupportedData);
         }
       });
       socket.on("close", () => {

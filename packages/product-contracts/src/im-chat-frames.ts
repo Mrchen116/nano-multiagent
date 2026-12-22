@@ -12,7 +12,7 @@ import {settingsHttp} from './im-settings-http.js';
 import {nodeCommands} from './node-rpc.js';
 import type {TrajectoryScope} from './trajectory.js';
 import type {AgentDeletionIntent} from './agent-deletion.js';
-import { USER_NOTIFICATION_KINDS, type UserStreamNotificationHint } from './client-parity.js';
+import { USER_STREAM_CLOSE_CODES, USER_NOTIFICATION_KINDS, type UserStreamNotificationHint } from './client-parity.js';
 import { UserStreamRecoveryError,validateCanonicalUserStreamEvent } from './im-user-events.js';
 
 const text = z.string();
@@ -249,7 +249,7 @@ export const userPong = {op:'pong'} as const;
 /** Emitted by IM immediately after `/im/ws/user` admission succeeds so clients clear recovering state only once truly admitted. */
 export const userStreamReady = {op:'event',event_type:'stream.ready',data:{}} as const;
 /** WebSocket close code sent when a user's oldest/LRU realtime connection is evicted by a newer active window/device. */
-export const USER_STREAM_CLOSE_REPLACED = 4009 as const;
+export const USER_STREAM_CLOSE_REPLACED = USER_STREAM_CLOSE_CODES.replaced;
 /** WebSocket close reason paired with `USER_STREAM_CLOSE_REPLACED`. */
 export const USER_STREAM_CLOSE_REPLACED_REASON = 'replaced' as const;
 export const userResync = {
