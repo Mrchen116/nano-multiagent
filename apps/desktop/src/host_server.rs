@@ -27,7 +27,7 @@ use crate::read_history::{ReadRequest as HistoryRead, Scope as HistoryScope, Sto
 use crate::notifications::{
     clear_stale_notifications, spawn_notification_daemon, ActiveDaemonSession, DesktopUiBridge, NotificationCenterState,
 };
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
@@ -154,9 +154,167 @@ struct UiBundleCacheKey {
     reload_generation: u64,
 }
 
+const STATIC_ASSET_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const STATIC_ASSET_CACHE_MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
+const STATIC_ASSET_CACHE_MAX_ENTRIES: usize = 4096;
+const CACHE_CONTROL_NO_STORE: &str = "no-store";
+const CACHE_CONTROL_IMMUTABLE_ASSET: &str = "public, max-age=31536000, immutable";
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StaticAssetBundleKey {
+    ui_frontend: PathBuf,
+    ui_trajectory: PathBuf,
+    version: String,
+    sha256: Option<String>,
+}
+
+impl StaticAssetBundleKey {
+    fn from_bundle(bundle: &ActiveBundlePaths) -> Self {
+        Self {
+            ui_frontend: bundle.ui_frontend.clone(),
+            ui_trajectory: bundle.ui_trajectory.clone(),
+            version: bundle.version.clone(),
+            sha256: bundle.sha256.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct StaticAssetCacheKey {
+    bundle: StaticAssetBundleKey,
+    scope: &'static str,
+    rel_key: String,
+}
+
+struct CachedStaticAsset {
+    bytes: Bytes,
+    last_used: u64,
+    signature: Option<FileMetaSignature>,
+}
+
+struct StaticAssetByteCache {
+    entries: HashMap<StaticAssetCacheKey, CachedStaticAsset>,
+    total_bytes: usize,
+    max_bytes: usize,
+    max_entry_bytes: usize,
+    max_entries: usize,
+    clock: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+impl Default for StaticAssetByteCache {
+    fn default() -> Self {
+        Self::with_limits(
+            STATIC_ASSET_CACHE_MAX_BYTES,
+            STATIC_ASSET_CACHE_MAX_ENTRY_BYTES,
+            STATIC_ASSET_CACHE_MAX_ENTRIES,
+        )
+    }
+}
+
+impl StaticAssetByteCache {
+    fn with_limits(max_bytes: usize, max_entry_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            max_bytes,
+            max_entry_bytes,
+            max_entries,
+            clock: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &StaticAssetCacheKey, expected_sig: Option<&FileMetaSignature>) -> Option<Bytes> {
+        let tick = self.next_tick();
+        if let Some(entry) = self.entries.get_mut(key) {
+            if let Some(sig) = expected_sig {
+                if entry.signature.as_ref() != Some(sig) {
+                    self.misses = self.misses.saturating_add(1);
+                    return None;
+                }
+            }
+            entry.last_used = tick;
+            self.hits = self.hits.saturating_add(1);
+            return Some(entry.bytes.clone());
+        }
+        self.misses = self.misses.saturating_add(1);
+        None
+    }
+
+    fn insert(&mut self, key: StaticAssetCacheKey, bytes: Bytes, signature: Option<FileMetaSignature>) {
+        if key.rel_key.is_empty() || self.max_bytes == 0 || self.max_entries == 0 {
+            return;
+        }
+        let byte_len = bytes.len();
+        if byte_len > self.max_entry_bytes || byte_len > self.max_bytes {
+            self.remove(&key);
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.bytes.len());
+        }
+        while self.total_bytes.saturating_add(byte_len) > self.max_bytes
+            || self.entries.len() >= self.max_entries
+        {
+            let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&lru_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+                self.evictions = self.evictions.saturating_add(1);
+            }
+        }
+        let tick = self.next_tick();
+        self.total_bytes = self.total_bytes.saturating_add(byte_len);
+        self.entries.insert(
+            key,
+            CachedStaticAsset {
+                bytes,
+                last_used: tick,
+                signature,
+            },
+        );
+    }
+
+    fn remove(&mut self, key: &StaticAssetCacheKey) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+        }
+    }
+
+    fn remove_bundle(&mut self, bundle: &StaticAssetBundleKey) {
+        let mut freed = 0usize;
+        self.entries.retain(|k, v| {
+            if &k.bundle == bundle {
+                freed = freed.saturating_add(v.bytes.len());
+                false
+            } else {
+                true
+            }
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(freed);
+    }
+}
+
 struct CachedUiBundleEntry {
     key: UiBundleCacheKey,
     bundle: ActiveBundlePaths,
+    bundle_key: StaticAssetBundleKey,
 }
 
 fn file_meta_signature(path: &Path) -> Option<FileMetaSignature> {
@@ -220,6 +378,7 @@ pub struct HostSharedState {
     refresh_flight: Mutex<Weak<RefreshFlight>>,
     finishing_session: std::sync::atomic::AtomicBool,
     ui_bundle_cache: Mutex<HashMap<String, CachedUiBundleEntry>>,
+    static_asset_cache: Mutex<StaticAssetByteCache>,
     pub updater: crate::updater::DesktopUpdaterController,
 }
 
@@ -260,18 +419,51 @@ impl HostSharedState {
             return Ok(hit);
         }
         let bundle = resolve_active_ui_bundle(&self.paths, storage_key, self.dev_repo_root.as_deref())?;
-        self.ui_bundle_cache.lock().unwrap().insert(
-            storage_key.to_string(),
-            CachedUiBundleEntry {
-                key,
-                bundle: bundle.clone(),
-            },
-        );
+        let new_bundle_key = StaticAssetBundleKey::from_bundle(&bundle);
+        // Lock ordering invariant: always acquire `ui_bundle_cache` before `static_asset_cache`.
+        let mut cache = self.ui_bundle_cache.lock().unwrap();
+        let old_bundle_key = cache
+            .insert(
+                storage_key.to_string(),
+                CachedUiBundleEntry {
+                    key,
+                    bundle: bundle.clone(),
+                    bundle_key: new_bundle_key.clone(),
+                },
+            )
+            .map(|entry| entry.bundle_key);
+        if let Some(old_key) = old_bundle_key {
+            if old_key != new_bundle_key && !cache.values().any(|entry| entry.bundle_key == old_key) {
+                self.static_asset_cache.lock().unwrap().remove_bundle(&old_key);
+            }
+        }
         Ok(bundle)
     }
 
     fn invalidate_cached_ui_bundle(&self, storage_key: &str) {
-        self.ui_bundle_cache.lock().unwrap().remove(storage_key);
+        let mut cache = self.ui_bundle_cache.lock().unwrap();
+        if let Some(removed) = cache.remove(storage_key) {
+            if !cache.values().any(|entry| entry.bundle_key == removed.bundle_key) {
+                self.static_asset_cache.lock().unwrap().remove_bundle(&removed.bundle_key);
+            }
+        }
+    }
+
+    fn get_cached_static_bytes(
+        &self,
+        bundle_key: &StaticAssetBundleKey,
+        scope: &'static str,
+        rel_key: &str,
+    ) -> Option<Bytes> {
+        if rel_key.is_empty() {
+            return None;
+        }
+        let cache_key = StaticAssetCacheKey {
+            bundle: bundle_key.clone(),
+            scope,
+            rel_key: rel_key.to_string(),
+        };
+        self.static_asset_cache.lock().unwrap().get(&cache_key, None)
     }
 
     pub fn rebuild_http_client(&self) {
@@ -925,6 +1117,7 @@ pub async fn start_host_server_full(
         refresh_flight: Mutex::new(Weak::new()),
         finishing_session: std::sync::atomic::AtomicBool::new(false),
         ui_bundle_cache: Mutex::new(HashMap::new()),
+        static_asset_cache: Mutex::new(StaticAssetByteCache::default()),
         updater: crate::updater::DesktopUpdaterController::default(),
     });
 
@@ -7048,24 +7241,218 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     template.replace("__CREWDEN_SEED_INIT__", &escape_inline_script_json(&init))
 }
 
+fn is_dev_source_bundle(bundle: &ActiveBundlePaths) -> bool {
+    bundle.version == "source" && bundle.sha256.is_none()
+}
+
+fn normalize_rel_key(rel: &Path) -> String {
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        if let Component::Normal(seg) = comp {
+            parts.push(seg.to_string_lossy().into_owned());
+        }
+    }
+    parts.join("/")
+}
+
+fn is_immutable_asset_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "js" | "mjs"
+            | "css"
+            | "woff2"
+            | "woff"
+            | "ttf"
+            | "otf"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "avif"
+            | "ico"
+            | "wasm"
+    )
+}
+
+fn has_ascii_upper_or_digit(bytes: &[u8]) -> bool {
+    bytes.iter().any(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+fn is_vite_content_hashed_filename(file_name: &str) -> bool {
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || !is_immutable_asset_extension(ext) {
+        return false;
+    }
+    let stem_bytes = stem.as_bytes();
+    // Vite/Rollup and esbuild emit `<name>-<8 base64url chars>.<ext>`. The 8-char hash
+    // may contain `-` (e.g. `book-heart--pZXOps_.js`) and may have no digits, so require
+    // an exact 8-char suffix containing at least one ASCII uppercase letter or digit.
+    // Hand-named unhashed assets must stay outside `public/assets/`.
+    if stem_bytes.len() >= 10 && stem_bytes[stem_bytes.len() - 9] == b'-' {
+        let hash = &stem_bytes[stem_bytes.len() - 8..];
+        let all_hash_chars = hash
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
+        if all_hash_chars && has_ascii_upper_or_digit(hash) {
+            return true;
+        }
+    }
+    false
+}
+
+fn cache_control_for_frontend_asset(rel_key: &str, is_dev_source: bool) -> &'static str {
+    if is_dev_source {
+        return CACHE_CONTROL_NO_STORE;
+    }
+    if let Some(file_name) = rel_key.strip_prefix("assets/") {
+        if !file_name.contains('/') && is_vite_content_hashed_filename(file_name) {
+            return CACHE_CONTROL_IMMUTABLE_ASSET;
+        }
+    }
+    CACHE_CONTROL_NO_STORE
+}
+
+fn cache_control_for_trajectory_asset(rel_key: &str, is_dev_source: bool) -> &'static str {
+    if is_dev_source || rel_key.contains('/') {
+        return CACHE_CONTROL_NO_STORE;
+    }
+    if is_vite_content_hashed_filename(rel_key) {
+        return CACHE_CONTROL_IMMUTABLE_ASSET;
+    }
+    CACHE_CONTROL_NO_STORE
+}
+
+fn read_and_cache_static_file(
+    state: &HostSharedState,
+    bundle_key: &StaticAssetBundleKey,
+    scope: &'static str,
+    rel_key: &str,
+    full_path: &Path,
+) -> Option<Bytes> {
+    if rel_key.is_empty() {
+        return None;
+    }
+    let cache_key = StaticAssetCacheKey {
+        bundle: bundle_key.clone(),
+        scope,
+        rel_key: rel_key.to_string(),
+    };
+    let bytes = Bytes::from(fs::read(full_path).ok()?);
+    state
+        .static_asset_cache
+        .lock()
+        .unwrap()
+        .insert(cache_key, bytes.clone(), None);
+    Some(bytes)
+}
+
+fn read_static_file_cached(
+    state: &HostSharedState,
+    bundle_key: &StaticAssetBundleKey,
+    scope: &'static str,
+    rel_key: &str,
+    full_path: &Path,
+    is_dev_source: bool,
+) -> Option<Bytes> {
+    if rel_key.is_empty() {
+        return None;
+    }
+    let cache_key = StaticAssetCacheKey {
+        bundle: bundle_key.clone(),
+        scope,
+        rel_key: rel_key.to_string(),
+    };
+    if !is_dev_source {
+        if let Some(hit) = state.static_asset_cache.lock().unwrap().get(&cache_key, None) {
+            return Some(hit);
+        }
+        return read_and_cache_static_file(state, bundle_key, scope, rel_key, full_path);
+    }
+
+    // Dev/source bundles may rebuild in place; validate mtime/len/inode on every hit
+    // and skip caching when mtime is unavailable or changed mid-read.
+    let Some(sig_before) = file_meta_signature(full_path) else {
+        state.static_asset_cache.lock().unwrap().remove(&cache_key);
+        return None;
+    };
+    if sig_before.modified.is_some() {
+        if let Some(hit) = state
+            .static_asset_cache
+            .lock()
+            .unwrap()
+            .get(&cache_key, Some(&sig_before))
+        {
+            return Some(hit);
+        }
+    }
+    let Ok(raw) = fs::read(full_path) else {
+        state.static_asset_cache.lock().unwrap().remove(&cache_key);
+        return None;
+    };
+    let bytes = Bytes::from(raw);
+    let sig_after = file_meta_signature(full_path);
+    if sig_before.modified.is_some() && sig_after.as_ref() == Some(&sig_before) {
+        state
+            .static_asset_cache
+            .lock()
+            .unwrap()
+            .insert(cache_key, bytes.clone(), Some(sig_before));
+    } else {
+        state.static_asset_cache.lock().unwrap().remove(&cache_key);
+    }
+    Some(bytes)
+}
+
 enum StaticOrSpaOutcome {
     BundleUnavailable,
     BadRequest,
     NotFound(&'static str),
     TrajectoryFile {
-        bytes: Vec<u8>,
+        bytes: Bytes,
         mime: &'static str,
+        cache_control: &'static str,
     },
     StaticAsset {
-        bytes: Vec<u8>,
+        bytes: Bytes,
         mime: &'static str,
         is_artifact_sandbox: bool,
+        cache_control: &'static str,
     },
     SpaIndex {
         injected: String,
         sha256: Option<String>,
         needs_boot_timer: bool,
     },
+}
+
+fn read_spa_index_utf8_cached(
+    state: &HostSharedState,
+    bundle_key: &StaticAssetBundleKey,
+    index_path: &Path,
+    is_dev_source: bool,
+) -> Option<Bytes> {
+    let bytes = read_static_file_cached(
+        state,
+        bundle_key,
+        "frontend",
+        "index.html",
+        index_path,
+        is_dev_source,
+    )?;
+    if std::str::from_utf8(&bytes).is_err() {
+        let key = StaticAssetCacheKey {
+            bundle: bundle_key.clone(),
+            scope: "frontend",
+            rel_key: "index.html".to_string(),
+        };
+        state.static_asset_cache.lock().unwrap().remove(&key);
+        return None;
+    }
+    Some(bytes)
 }
 
 fn resolve_and_read_static_or_spa_blocking(
@@ -7077,6 +7464,8 @@ fn resolve_and_read_static_or_spa_blocking(
     let Ok(mut bundle) = state.resolve_cached_ui_bundle(storage_key) else {
         return StaticOrSpaOutcome::BundleUnavailable;
     };
+    let mut bundle_key = StaticAssetBundleKey::from_bundle(&bundle);
+    let mut is_dev_source = is_dev_source_bundle(&bundle);
 
     // Serve isolated `/trajectory/*` viewer bundle without injecting main-window globals
     if req_path == "/trajectory" || req_path.starts_with("/trajectory/") {
@@ -7089,16 +7478,48 @@ fn resolve_and_read_static_or_spa_blocking(
             };
             clean
         };
+        let rel_key = normalize_rel_key(&rel);
+        let can_fast_hit = !is_dev_source
+            && !rel_key.is_empty()
+            && !sub.ends_with('/')
+            && rel.extension().is_some();
+        if can_fast_hit {
+            if let Some(bytes) = state.get_cached_static_bytes(&bundle_key, "trajectory", &rel_key) {
+                return StaticOrSpaOutcome::TrajectoryFile {
+                    bytes,
+                    mime: mime_for_path(&rel),
+                    cache_control: cache_control_for_trajectory_asset(&rel_key, false),
+                };
+            }
+        }
         let target = bundle.ui_trajectory.join(&rel);
-        let file_to_read = if target.is_file() {
-            target
+        let (file_to_read, resolved_rel_key, resolved_rel_path, already_missed) = if target.is_file() {
+            (target, rel_key, rel, can_fast_hit)
         } else {
-            bundle.ui_trajectory.join("index.html")
+            (
+                bundle.ui_trajectory.join("index.html"),
+                "index.html".to_string(),
+                PathBuf::from("index.html"),
+                false,
+            )
         };
-        if let Ok(bytes) = fs::read(&file_to_read) {
+        let bytes = if already_missed {
+            read_and_cache_static_file(state, &bundle_key, "trajectory", &resolved_rel_key, &file_to_read)
+        } else {
+            read_static_file_cached(
+                state,
+                &bundle_key,
+                "trajectory",
+                &resolved_rel_key,
+                &file_to_read,
+                is_dev_source,
+            )
+        };
+        if let Some(bytes) = bytes {
             return StaticOrSpaOutcome::TrajectoryFile {
                 bytes,
-                mime: mime_for_path(&file_to_read),
+                mime: mime_for_path(&resolved_rel_path),
+                cache_control: cache_control_for_trajectory_asset(&resolved_rel_key, is_dev_source),
             };
         }
         return StaticOrSpaOutcome::NotFound("");
@@ -7106,16 +7527,47 @@ fn resolve_and_read_static_or_spa_blocking(
 
     if let Some(rel) = sanitize_rel_path(req_path) {
         if !rel.as_os_str().is_empty() {
-            let candidate = bundle.ui_frontend.join(&rel);
-            if candidate.is_file() {
-                if candidate.file_name().and_then(|n| n.to_str()) != Some("index.html") {
-                    if let Ok(bytes) = fs::read(&candidate) {
+            let is_index_html = rel.file_name().and_then(|n| n.to_str()) == Some("index.html");
+            if !is_index_html {
+                let rel_key = normalize_rel_key(&rel);
+                let can_fast_hit = !is_dev_source
+                    && !rel_key.is_empty()
+                    && !req_path.ends_with('/')
+                    && rel.extension().is_some();
+                if can_fast_hit {
+                    if let Some(bytes) = state.get_cached_static_bytes(&bundle_key, "frontend", &rel_key) {
                         let is_artifact_sandbox =
-                            candidate.file_name().and_then(|n| n.to_str()) == Some("artifact-sandbox.html");
+                            rel.file_name().and_then(|n| n.to_str()) == Some("artifact-sandbox.html");
                         return StaticOrSpaOutcome::StaticAsset {
                             bytes,
-                            mime: mime_for_path(&candidate),
+                            mime: mime_for_path(&rel),
                             is_artifact_sandbox,
+                            cache_control: cache_control_for_frontend_asset(&rel_key, false),
+                        };
+                    }
+                }
+                let candidate = bundle.ui_frontend.join(&rel);
+                if candidate.is_file() {
+                    let bytes = if can_fast_hit {
+                        read_and_cache_static_file(state, &bundle_key, "frontend", &rel_key, &candidate)
+                    } else {
+                        read_static_file_cached(
+                            state,
+                            &bundle_key,
+                            "frontend",
+                            &rel_key,
+                            &candidate,
+                            is_dev_source,
+                        )
+                    };
+                    if let Some(bytes) = bytes {
+                        let is_artifact_sandbox =
+                            rel.file_name().and_then(|n| n.to_str()) == Some("artifact-sandbox.html");
+                        return StaticOrSpaOutcome::StaticAsset {
+                            bytes,
+                            mime: mime_for_path(&rel),
+                            is_artifact_sandbox,
+                            cache_control: cache_control_for_frontend_asset(&rel_key, is_dev_source),
                         };
                     }
                 }
@@ -7123,26 +7575,31 @@ fn resolve_and_read_static_or_spa_blocking(
         }
     }
 
-    // SPA route fallback -> index.html with injected window.__CREWDEN_DESKTOP__
+    // SPA route fallback -> cache raw index.html template bytes, then inject window.__CREWDEN_DESKTOP__
     let mut index_path = bundle.ui_frontend.join("index.html");
-    let raw_html = match fs::read_to_string(&index_path) {
-        Ok(html) => html,
-        Err(_) => {
+    let raw_bytes = match read_spa_index_utf8_cached(state, &bundle_key, &index_path, is_dev_source) {
+        Some(bytes) => bytes,
+        None => {
             // Re-resolve once in case the cached bundle directory was replaced or removed.
             state.invalidate_cached_ui_bundle(storage_key);
             let Ok(fresh_bundle) = state.resolve_cached_ui_bundle(storage_key) else {
                 return StaticOrSpaOutcome::BundleUnavailable;
             };
             bundle = fresh_bundle;
+            bundle_key = StaticAssetBundleKey::from_bundle(&bundle);
+            is_dev_source = is_dev_source_bundle(&bundle);
             index_path = bundle.ui_frontend.join("index.html");
-            let Ok(html) = fs::read_to_string(&index_path) else {
+            let Some(bytes) = read_spa_index_utf8_cached(state, &bundle_key, &index_path, is_dev_source) else {
                 return StaticOrSpaOutcome::NotFound("Frontend index.html missing");
             };
-            html
+            bytes
         }
     };
+    let Ok(raw_html) = std::str::from_utf8(&raw_bytes) else {
+        return StaticOrSpaOutcome::NotFound("Frontend index.html missing");
+    };
     crate::updater::remember_served_ui(&state.paths, storage_key, &bundle);
-    let injected = inject_desktop_boot_script(&raw_html, state, cfg, bundle.sha256.as_deref(), Some(&bundle.version));
+    let injected = inject_desktop_boot_script(raw_html, state, cfg, bundle.sha256.as_deref(), Some(&bundle.version));
     let needs_boot_timer = crate::updater::read_ui_active_file(&state.paths)
         .previous_ui
         .contains_key(storage_key);
@@ -7167,7 +7624,7 @@ async fn handle_static_or_spa(
         return Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/html; charset=utf-8")
-            .header("cache-control", "no-store")
+            .header("cache-control", CACHE_CONTROL_NO_STORE)
             .body(Body::from(html))
             .unwrap();
     }
@@ -7188,10 +7645,14 @@ async fn handle_static_or_spa(
         StaticOrSpaOutcome::BadRequest => StatusCode::BAD_REQUEST.into_response(),
         StaticOrSpaOutcome::NotFound("") => StatusCode::NOT_FOUND.into_response(),
         StaticOrSpaOutcome::NotFound(msg) => (StatusCode::NOT_FOUND, msg).into_response(),
-        StaticOrSpaOutcome::TrajectoryFile { bytes, mime } => Response::builder()
+        StaticOrSpaOutcome::TrajectoryFile {
+            bytes,
+            mime,
+            cache_control,
+        } => Response::builder()
             .status(StatusCode::OK)
             .header("content-type", mime)
-            .header("cache-control", "no-store")
+            .header("cache-control", cache_control)
             .header("access-control-allow-origin", "*")
             .header("x-frame-options", "SAMEORIGIN")
             .header("x-content-type-options", "nosniff")
@@ -7201,11 +7662,12 @@ async fn handle_static_or_spa(
             bytes,
             mime,
             is_artifact_sandbox,
+            cache_control,
         } => {
             let mut builder = Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", mime)
-                .header("cache-control", "no-store")
+                .header("cache-control", cache_control)
                 .header("x-content-type-options", "nosniff");
             if is_artifact_sandbox {
                 builder = builder
@@ -7233,7 +7695,7 @@ async fn handle_static_or_spa(
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/html; charset=utf-8")
-                .header("cache-control", "no-store")
+                .header("cache-control", CACHE_CONTROL_NO_STORE)
                 .body(Body::from(injected))
                 .unwrap()
         }
@@ -13871,5 +14333,501 @@ function makeEnv(fetchImpl) {
         assert!(splash.contains("function isTerminalFailureState()"));
         assert!(splash.contains("stopPolling();"));
         assert!(splash.contains("window.addEventListener(\"focus\""));
+    }
+
+    #[test]
+    fn static_asset_byte_cache_hits_evicts_lru_and_skips_oversized_entries() {
+        let mut cache = StaticAssetByteCache::with_limits(10, 6, 8);
+        let b1 = StaticAssetBundleKey {
+            ui_frontend: PathBuf::from("/bundle-v1/ui/frontend"),
+            ui_trajectory: PathBuf::from("/bundle-v1/ui/trajectory"),
+            version: "1.0.0".to_string(),
+            sha256: Some("1".repeat(64)),
+        };
+        let b2 = StaticAssetBundleKey {
+            ui_frontend: PathBuf::from("/bundle-v2/ui/frontend"),
+            ui_trajectory: PathBuf::from("/bundle-v2/ui/trajectory"),
+            version: "2.0.0".to_string(),
+            sha256: Some("2".repeat(64)),
+        };
+        let key = |b: &StaticAssetBundleKey, rel: &str| StaticAssetCacheKey {
+            bundle: b.clone(),
+            scope: "frontend",
+            rel_key: rel.to_string(),
+        };
+        let ka = key(&b1, "assets/a-AbCd1234.js");
+        let kb = key(&b1, "assets/b-EfGh5678.js");
+        let kc = key(&b1, "assets/c-IjKl9012.js");
+        let kbig = key(&b1, "assets/big-MnOp3456.js");
+        let kother = key(&b2, "assets/a-AbCd1234.js");
+
+        assert_eq!(cache.get(&ka, None), None);
+        assert_eq!(cache.misses, 1);
+
+        cache.insert(ka.clone(), Bytes::from_static(b"aaaa"), None); // 4 bytes
+        cache.insert(kb.clone(), Bytes::from_static(b"bbbb"), None); // 8 bytes total
+        assert_eq!(cache.total_bytes, 8);
+
+        // Touch `ka` so `kb` becomes the least-recently-used entry.
+        assert_eq!(cache.get(&ka, None), Some(Bytes::from_static(b"aaaa")));
+        assert_eq!(cache.hits, 1);
+
+        // Inserting `kc` (4 bytes) exceeds 10 bytes -> evicts `kb`, retains `ka`.
+        cache.insert(kc.clone(), Bytes::from_static(b"cccc"), None);
+        assert_eq!(cache.evictions, 1);
+        assert_eq!(cache.total_bytes, 8);
+        assert_eq!(cache.get(&kb, None), None);
+        assert_eq!(cache.get(&ka, None), Some(Bytes::from_static(b"aaaa")));
+        assert_eq!(cache.get(&kc, None), Some(Bytes::from_static(b"cccc")));
+
+        // Oversized entry (> max_entry_bytes = 6) is skipped without evicting live entries.
+        cache.insert(kbig.clone(), Bytes::from_static(b"1234567"), None);
+        assert_eq!(cache.total_bytes, 8);
+        assert_eq!(cache.get(&kbig, None), None);
+        assert_eq!(cache.get(&ka, None), Some(Bytes::from_static(b"aaaa")));
+
+        // Removing `b1` clears only `b1` entries and keeps `b2`.
+        cache.remove_bundle(&b1);
+        assert_eq!(cache.total_bytes, 0);
+        cache.insert(kother.clone(), Bytes::from_static(b"22"), None);
+        cache.insert(ka.clone(), Bytes::from_static(b"11"), None);
+        cache.remove_bundle(&b1);
+        assert_eq!(cache.total_bytes, 2);
+        assert_eq!(cache.get(&kother, None), Some(Bytes::from_static(b"22")));
+        assert_eq!(cache.get(&ka, None), None);
+
+        // Replacing an existing key updates `total_bytes` accurately, and replacing with
+        // an oversized entry evicts the prior value.
+        cache.insert(kother.clone(), Bytes::from_static(b"22222"), None);
+        assert_eq!(cache.total_bytes, 5);
+        cache.insert(kother.clone(), Bytes::from_static(b"1234567"), None);
+        assert_eq!(cache.total_bytes, 0);
+        assert_eq!(cache.get(&kother, None), None);
+
+        // Entry-count cap evicts LRU even when byte budget is not exceeded.
+        let mut count_capped = StaticAssetByteCache::with_limits(1024, 64, 2);
+        count_capped.insert(ka.clone(), Bytes::from_static(b"a"), None);
+        count_capped.insert(kb.clone(), Bytes::from_static(b"b"), None);
+        assert_eq!(count_capped.get(&ka, None), Some(Bytes::from_static(b"a")));
+        count_capped.insert(kc.clone(), Bytes::from_static(b"c"), None);
+        assert_eq!(count_capped.entries.len(), 2);
+        assert_eq!(count_capped.total_bytes, 2);
+        assert_eq!(count_capped.get(&kb, None), None);
+        assert_eq!(count_capped.get(&ka, None), Some(Bytes::from_static(b"a")));
+        assert_eq!(count_capped.get(&kc, None), Some(Bytes::from_static(b"c")));
+    }
+
+    #[test]
+    fn static_vite_content_hashed_cache_control_distinguishes_hashed_and_entry_assets() {
+        for hashed in [
+            "assets/index-AnViYfjU.js",
+            "assets/maplibre-gl-worker-VaXr2Fck.mjs",
+            "assets/interactive-card-D-21ZBsw.css",
+            "assets/book-heart--pZXOps_.js",
+            "assets/KaTeX_Caligraphic-Regular-Di6jR-x-.woff2",
+            "assets/message-circle-question-mark-my6ewmec.js",
+            "assets/hero-poster-BJaHr_EL.webp",
+        ] {
+            assert_eq!(
+                cache_control_for_frontend_asset(hashed, false),
+                CACHE_CONTROL_IMMUTABLE_ASSET,
+                "expected immutable for packaged hashed asset {hashed}"
+            );
+            assert_eq!(
+                cache_control_for_frontend_asset(hashed, true),
+                CACHE_CONTROL_NO_STORE,
+                "dev/source bundle must stay no-store for {hashed}"
+            );
+        }
+
+        for unhashed in [
+            "index.html",
+            "artifact-sandbox.html",
+            "favicon.svg",
+            "manifest.webmanifest",
+            "assets/account-entry.js",
+            "assets/app.js",
+            "assets/account-settings.js",
+            "assets/app-v2.js",
+            "assets/Inter-ExtraBold.woff2",
+            "assets/vendor-20260401a.js",
+            "assets/icon-1024x1024.png",
+            "assets/app-MainBundle.js",
+            "assets/chunk-1234567890ab.js",
+            "assets/foo-AbCdEfGh.html",
+            "assets/foo-AbCdEfGh.json",
+            "assets/-AbCdEfGh.js",
+            "assets/nested/chunk-AbCd1234.js",
+            "index-AnViYfjU.js",
+        ] {
+            assert_eq!(
+                cache_control_for_frontend_asset(unhashed, false),
+                CACHE_CONTROL_NO_STORE,
+                "expected no-store for non-immutable frontend path {unhashed}"
+            );
+        }
+
+        for hashed_traj in ["KaTeX_AMS-Regular-CYEKBG2K.woff", "asciidoc-FSJKQ72U.js"] {
+            assert_eq!(
+                cache_control_for_trajectory_asset(hashed_traj, false),
+                CACHE_CONTROL_IMMUTABLE_ASSET
+            );
+            assert_eq!(
+                cache_control_for_trajectory_asset(hashed_traj, true),
+                CACHE_CONTROL_NO_STORE
+            );
+        }
+        for unhashed_traj in [
+            "index.html",
+            "boot.js",
+            "boot.css",
+            "manifest.json",
+            "plugins/@nano/viewer-AbCd1234.js",
+        ] {
+            assert_eq!(
+                cache_control_for_trajectory_asset(unhashed_traj, false),
+                CACHE_CONTROL_NO_STORE
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn static_handler_serves_from_byte_cache_sets_immutable_for_hashed_assets_and_invalidates_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let origin = "https://im.crewden.work";
+        let sha_v1 = "a".repeat(64);
+        let sha_v2 = "b".repeat(64);
+        let make_bundle = |sha: &str, tag: &str| {
+            let root = paths.desktop_home.join("versions").join(sha);
+            let node = root.join(crate::local_node::node_rel_path());
+            fs::create_dir_all(node.parent().unwrap()).unwrap();
+            fs::create_dir_all(root.join("ui/frontend/assets")).unwrap();
+            fs::create_dir_all(root.join("ui/trajectory")).unwrap();
+            fs::write(&node, b"node").unwrap();
+            fs::write(
+                root.join("ui/frontend/index.html"),
+                format!("<html><head></head><body>{tag}</body></html>"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("ui/frontend/artifact-sandbox.html"),
+                format!("<html><body>sandbox-{tag}</body></html>"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("ui/frontend/assets/app.js"),
+                format!("console.log('unhashed-{tag}');"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("ui/frontend/assets/chunk-AbCd1234.js"),
+                format!("console.log('hashed-{tag}');"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("ui/trajectory/index.html"),
+                format!("<html>traj-{tag}</html>"),
+            )
+            .unwrap();
+            fs::write(
+                root.join("ui/trajectory/KaTeX_AMS-Regular-CYEKBG2K.woff"),
+                format!("font-{tag}"),
+            )
+            .unwrap();
+            fs::write(root.join(".ready"), format!("{sha}\n")).unwrap();
+            root
+        };
+        let root_v1 = make_bundle(&sha_v1, "v1");
+        let root_v2 = make_bundle(&sha_v2, "v2");
+        write_private_json(
+            &paths.seed_marker_path(),
+            &json!({
+                "version": "1.0.0",
+                "sha256": sha_v1,
+                "runtime_sha256": "c".repeat(64),
+                "version_root": root_v1.to_string_lossy()
+            }),
+        )
+        .unwrap();
+
+        let host = start_host_server_full(
+            paths.clone(),
+            Some(origin),
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 1. Packaged hashed asset returns immutable long cache and hits byte cache without re-reading disk.
+        let h1 = client
+            .get(format!("http://127.0.0.1:{}/assets/chunk-AbCd1234.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(h1.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_IMMUTABLE_ASSET));
+        assert_eq!(h1.text().await.unwrap(), "console.log('hashed-v1');");
+
+        let misses_after_h1 = host.state.static_asset_cache.lock().unwrap().misses;
+        let hits_after_h1 = host.state.static_asset_cache.lock().unwrap().hits;
+        assert_eq!(misses_after_h1, 1);
+        assert_eq!(hits_after_h1, 0);
+        // Remove the file on disk to prove the second request serves purely from memory bytes.
+        fs::remove_file(root_v1.join("ui/frontend/assets/chunk-AbCd1234.js")).unwrap();
+        let h2 = client
+            .get(format!("http://127.0.0.1:{}/assets/chunk-AbCd1234.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(h2.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_IMMUTABLE_ASSET));
+        assert_eq!(h2.text().await.unwrap(), "console.log('hashed-v1');");
+        assert_eq!(host.state.static_asset_cache.lock().unwrap().misses, misses_after_h1);
+        assert_eq!(host.state.static_asset_cache.lock().unwrap().hits, hits_after_h1 + 1);
+
+        // 2. Unhashed asset, artifact-sandbox.html, trajectory index, and SPA index stay strictly no-store
+        //    while hashed trajectory font gets immutable; all reuse cached raw bytes.
+        let u1 = client
+            .get(format!("http://127.0.0.1:{}/assets/app.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(u1.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert_eq!(u1.text().await.unwrap(), "console.log('unhashed-v1');");
+
+        let sb = client
+            .get(format!("http://127.0.0.1:{}/artifact-sandbox.html", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sb.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert_eq!(sb.headers().get("referrer-policy").and_then(|v| v.to_str().ok()), Some("no-referrer"));
+        assert_eq!(sb.text().await.unwrap(), "<html><body>sandbox-v1</body></html>");
+
+        let traj_idx = client
+            .get(format!("http://127.0.0.1:{}/trajectory/index.html", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traj_idx.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert_eq!(traj_idx.text().await.unwrap(), "<html>traj-v1</html>");
+
+        let traj_font = client
+            .get(format!("http://127.0.0.1:{}/trajectory/KaTeX_AMS-Regular-CYEKBG2K.woff", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traj_font.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_IMMUTABLE_ASSET));
+        assert_eq!(traj_font.text().await.unwrap(), "font-v1");
+
+        // Missing trajectory route falls back to trajectory index.html with no-store without caching the missing key.
+        let traj_missing = client
+            .get(format!("http://127.0.0.1:{}/trajectory/session-missing-route", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(traj_missing.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert_eq!(traj_missing.text().await.unwrap(), "<html>traj-v1</html>");
+        assert!(host
+            .state
+            .static_asset_cache
+            .lock()
+            .unwrap()
+            .entries
+            .keys()
+            .all(|k| k.rel_key != "session-missing-route"));
+
+        // Trailing slash on a cached asset path must NOT bypass `is_file()` via the byte-cache fast path.
+        let trailing_slash = client
+            .get(format!("http://127.0.0.1:{}/assets/chunk-AbCd1234.js/", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(trailing_slash.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert!(trailing_slash.text().await.unwrap().contains("<body>v1</body>"));
+
+        let spa1 = client
+            .get(format!("http://127.0.0.1:{}/chat", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spa1.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        let spa1_html = spa1.text().await.unwrap();
+        assert!(spa1_html.contains("<body>v1</body>"));
+        assert!(spa1_html.contains(&sha_v1));
+
+        // Raw index.html template is cached; dynamic boot script still reflects updated context_epoch.
+        {
+            let mut cfg = host.state.host_config.write().unwrap();
+            cfg.context_epoch += 7;
+        }
+        let expected_epoch = host.state.host_config.read().unwrap().context_epoch;
+        let spa2_html = client
+            .get(format!("http://127.0.0.1:{}/chat", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(spa2_html.contains("<body>v1</body>"));
+        assert!(spa2_html.contains(&format!("\"contextEpoch\":{expected_epoch}")));
+
+        // 3. Switching active bundle pointer purges v1 cached bytes and serves v2 immediately.
+        let mut ui = crate::config::DesktopUiActiveFile::default();
+        ui.origins.insert(
+            origin.to_string(),
+            crate::config::DesktopUiOriginPointer {
+                version: "2.0.0".to_string(),
+                sha256: sha_v2.clone(),
+                version_root: root_v2.to_string_lossy().to_string(),
+                updated_at_epoch: 2,
+            },
+        );
+        crate::updater::write_ui_active_file(&paths, &ui).unwrap();
+
+        let v2_hashed = client
+            .get(format!("http://127.0.0.1:{}/assets/chunk-AbCd1234.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(v2_hashed.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_IMMUTABLE_ASSET));
+        assert_eq!(v2_hashed.text().await.unwrap(), "console.log('hashed-v2');");
+        assert!(host
+            .state
+            .static_asset_cache
+            .lock()
+            .unwrap()
+            .entries
+            .keys()
+            .all(|k| k.bundle.sha256.as_deref() == Some(sha_v2.as_str())));
+
+        let v2_spa = client
+            .get(format!("http://127.0.0.1:{}/chat", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(v2_spa.contains("<body>v2</body>"));
+        assert!(v2_spa.contains(&sha_v2));
+
+        // Multi-origin shared bundle_key: invalidating one origin retains bytes while another origin still references the bundle.
+        {
+            let mut ui_cache = host.state.ui_bundle_cache.lock().unwrap();
+            let existing = ui_cache.get(origin).unwrap();
+            let shared_entry = CachedUiBundleEntry {
+                key: existing.key.clone(),
+                bundle: existing.bundle.clone(),
+                bundle_key: existing.bundle_key.clone(),
+            };
+            ui_cache.insert("https://other.crewden.work".to_string(), shared_entry);
+        }
+        host.state.invalidate_cached_ui_bundle(origin);
+        assert!(host.state.static_asset_cache.lock().unwrap().total_bytes > 0);
+        // Invalidating the last referencing origin clears the bundle's cached bytes.
+        host.state.invalidate_cached_ui_bundle("https://other.crewden.work");
+        assert_eq!(host.state.static_asset_cache.lock().unwrap().total_bytes, 0);
+        assert!(host.state.static_asset_cache.lock().unwrap().entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn static_handler_dev_source_bundle_stays_no_store_and_refreshes_on_file_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_repo = tmp.path().join("repo");
+        fs::create_dir_all(fake_repo.join("src/IM/frontend/dist/assets")).unwrap();
+        fs::create_dir_all(fake_repo.join("packages/dsh-trajectory-viewer/dist")).unwrap();
+        let hashed_path = fake_repo.join("src/IM/frontend/dist/assets/index-AnViYfjU.js");
+        fs::write(fake_repo.join("src/IM/frontend/dist/index.html"), "<html><body>dev-v1</body></html>").unwrap();
+        fs::write(&hashed_path, "console.log('dev-v1');").unwrap();
+        fs::write(fake_repo.join("packages/dsh-trajectory-viewer/dist/index.html"), "<html>traj-dev</html>").unwrap();
+
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server(
+            paths,
+            Some("https://im.crewden.work"),
+            Some(fake_repo.clone()),
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let r1 = client
+            .get(format!("http://127.0.0.1:{}/assets/index-AnViYfjU.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert_eq!(r1.text().await.unwrap(), "console.log('dev-v1');");
+
+        // Second identical read hits cache via file metadata signature.
+        let hits_before = host.state.static_asset_cache.lock().unwrap().hits;
+        let r2 = client
+            .get(format!("http://127.0.0.1:{}/assets/index-AnViYfjU.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.text().await.unwrap(), "console.log('dev-v1');");
+        assert_eq!(host.state.static_asset_cache.lock().unwrap().hits, hits_before + 1);
+
+        // In-place rebuild (different length/mtime) immediately serves new bytes with no-store.
+        fs::write(&hashed_path, "console.log('dev-v2-updated');").unwrap();
+        let r3 = client
+            .get(format!("http://127.0.0.1:{}/assets/index-AnViYfjU.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r3.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some(CACHE_CONTROL_NO_STORE));
+        assert_eq!(r3.text().await.unwrap(), "console.log('dev-v2-updated');");
     }
 }
