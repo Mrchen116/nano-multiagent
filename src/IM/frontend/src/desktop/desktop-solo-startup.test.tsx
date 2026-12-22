@@ -361,7 +361,7 @@ describe("Desktop Solo returning-user instant offline-cache launch", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
 
     // Solo becomes ready while the initial 503 refresh attempt is still in-flight.
-    authSession.retryOfflineSessionNow();
+    authSession.retryOfflineSessionNow({ queueIfInFlight: true });
     resolveFirst(
       new Response(JSON.stringify({ detail: "Local Solo workspace is starting" }), {
         status: 503,

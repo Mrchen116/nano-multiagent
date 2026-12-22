@@ -17,6 +17,9 @@ actor Session {
     nonisolated var baseURL: URL { endpoint.withLock { $0.0 } }
     nonisolated var binding: LANBinding? { endpoint.withLock { $0.1 } }
     nonisolated var storageOrigin: URL { binding?.scope ?? baseURL }
+    nonisolated var canUpdateLANAddress: Bool {
+        endpoint.withLock { $0.1 != nil || ($0.0.scheme == "http" && ServerOrigin.isRFC1918IPv4($0.0.host ?? "")) }
+    }
     private let bindingFile: URL?
     private let probe: any HTTPTransport
     private var identityFlight: (id: UUID, task: Task<Void, Error>)?
@@ -45,20 +48,77 @@ actor Session {
     }
 
     func updateLANAddress(_ candidate: URL, userID: String) async throws {
-        guard var next = binding, next.userID == userID, LANBinding.parse(candidate.absoluteString) == candidate else {
+        guard LANBinding.parse(candidate.absoluteString) == candidate else { throw URLError(.badURL) }
+        if var next = binding {
+            guard next.userID == userID else { throw URLError(.badURL) }
+            let revision = generation, id = UUID()
+            try assertOwner(userID, revision: revision)
+            updateID = id
+            defer { if updateID == id { updateID = nil } }
+            try await next.verify(candidate, transport: probe)
+            try Task.checkCancellation()
+            try assertOwner(userID, revision: revision)
+            guard updateID == id, refreshFlight == nil else { throw CancellationError() }
+            if let bindingFile, LANBinding.load(from: bindingFile) != next { throw CancellationError() }
+            next.origin = candidate
+            if let bindingFile { try next.save(to: bindingFile) }
+            invalidateRequests()
+            endpoint.withLock { [next] in $0 = (candidate, next) }
+            return
+        }
+        // Pre-upgrade legacy standalone LAN session (`http://<RFC1918>:<port>` with no saved LANBinding):
+        // probe the candidate's LAN identity first (zero credentials), cancel any stale old-origin
+        // refresh flight before rotating the single-use refresh token, then persist credentials
+        // before writing the binding file so a late cancellation or write error never strands the
+        // user with a revoked token.
+        guard baseURL.scheme == "http", ServerOrigin.isRFC1918IPv4(baseURL.host ?? ""),
+              let current = stored, current.user.id == userID else {
             throw URLError(.badURL)
         }
         let revision = generation, id = UUID()
         try assertOwner(userID, revision: revision)
         updateID = id
         defer { if updateID == id { updateID = nil } }
-        try await next.verify(candidate, transport: probe)
+        let candidateID = try await LANBinding.fetchIdentity(from: candidate, transport: probe)
+        try Task.checkCancellation()
+        try assertOwner(userID, revision: revision)
+        guard updateID == id else { throw CancellationError() }
+        if let bindingFile, LANBinding.load(from: bindingFile) != nil { throw CancellationError() }
+        // Cancel any hung refresh against the unreachable old IP so it cannot race or block recovery.
+        refreshFlight?.task.cancel()
+        refreshFlight = nil
+        let refreshReq = try makeRequest(
+            base: candidate,
+            path: IMNativeOperation.identityRefresh.template,
+            method: IMNativeOperation.identityRefresh.method,
+            body: .json(JSONEncoder().encode(IMRefreshCredential(refresh_token: current.refresh_token))),
+            operations: IMRefreshCredential.imRequests.intersection([.identityRefresh]),
+            timeout: 5
+        )
+        let pair: TokenPair
+        do {
+            let (data, _) = try await Self.perform(refreshReq, transport: probe)
+            pair = try TokenPair.decode(data, for: .identityRefresh)
+        } catch let apiError as APIError where apiError.status == 401 || apiError.status == 403 {
+            throw LANIdentityMismatch()
+        }
+        guard pair.user.id == userID, pair.lan_im_id == candidateID else { throw LANIdentityMismatch() }
+        // The server has already rotated `current.refresh_token -> pair.refresh_token`.
+        // Persist the rotated session immediately whenever this session is still active so late
+        // cancellation or binding-file errors can never leave Keychain holding the revoked token.
+        let rotated = StoredSession(refresh_token: pair.refresh_token, user: pair.user)
+        if generation == revision, stored?.refresh_token == current.refresh_token {
+            try credentials.save(rotated)
+            stored = rotated
+            access = pair.access_token
+        }
         try Task.checkCancellation()
         try assertOwner(userID, revision: revision)
         guard updateID == id, refreshFlight == nil else { throw CancellationError() }
-        if let bindingFile, LANBinding.load(from: bindingFile) != next { throw CancellationError() }
-        next.origin = candidate
+        if let bindingFile, LANBinding.load(from: bindingFile) != nil { throw CancellationError() }
+        let next = LANBinding(id: candidateID, userID: userID, origin: candidate, legacyScope: baseURL)
         if let bindingFile { try next.save(to: bindingFile) }
+        if transport is LiveTransport { transport = LiveTransport(directLAN: true) }
         invalidateRequests()
         endpoint.withLock { [next] in $0 = (candidate, next) }
     }
@@ -607,13 +667,23 @@ actor Session {
         if stored == nil {
             if let existing = binding, existing.id != pair.lan_im_id { throw LANIdentityMismatch() }
             if let id = pair.lan_im_id, baseURL.scheme == "http", ServerOrigin.isRFC1918IPv4(baseURL.host ?? "") {
-                guard id.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"#, options: .regularExpression) != nil else { throw LANIdentityMismatch() }
+                guard LANBinding.isValidID(id) else { throw LANIdentityMismatch() }
                 let next = LANBinding(id: id, userID: pair.user.id, origin: baseURL)
                 if transport is LiveTransport { transport = LiveTransport(directLAN: true) }
                 if credentials is KeychainCredentials { credentials = KeychainCredentials(origin: next.scope) }
                 if let bindingFile { try next.save(to: bindingFile) }
                 endpoint.withLock { $0.1 = next }
             }
+        } else if let existing = binding {
+            if let id = pair.lan_im_id, existing.id != id { throw LANIdentityMismatch() }
+        } else if let id = pair.lan_im_id, baseURL.scheme == "http", ServerOrigin.isRFC1918IPv4(baseURL.host ?? ""),
+                  LANBinding.isValidID(id) {
+            // Opportunistically backfill a legacy `http://<RFC1918>:<port>` session while preserving
+            // its existing storageOrigin (`legacyScope: baseURL`) so Keychain and local chats stay intact.
+            let next = LANBinding(id: id, userID: pair.user.id, origin: baseURL, legacyScope: baseURL)
+            if transport is LiveTransport { transport = LiveTransport(directLAN: true) }
+            if let bindingFile { try next.save(to: bindingFile) }
+            endpoint.withLock { $0.1 = next }
         }
         // An unavailable account keeps its `user` (no extra nil publish): the observer reads
         // the reason from here and shows the access screen instead of a login form.
@@ -648,8 +718,12 @@ actor Session {
     }
 
     private func makeRequest(path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = [], operations: Set<IMNativeOperation>? = nil, timeout: TimeInterval? = nil) throws -> URLRequest {
+        try makeRequest(base: baseURL, path: path, method: method, body: body, query: query, operations: operations, timeout: timeout)
+    }
+
+    private func makeRequest(base: URL, path: String, method: String, body: IMHTTPPayload, query: [URLQueryItem] = [], operations: Set<IMNativeOperation>? = nil, timeout: TimeInterval? = nil) throws -> URLRequest {
         guard path.hasPrefix("/im/"), !path.hasPrefix("//"),
-              var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         // Feature paths are composed from server IDs; preserve explicit query strings for resource URLs.
         guard let relative = URLComponents(string: path), relative.scheme == nil, relative.host == nil else { throw URLError(.badURL) }
         components.percentEncodedPath = relative.percentEncodedPath
@@ -693,6 +767,20 @@ private struct CredentialErrorEnvelope: Decodable {
 }
 
 extension LANBinding {
+    static func fetchIdentity(from candidate: URL, transport: any HTTPTransport) async throws -> String {
+        let operation = IMNativeOperation.identityLanIdentity
+        var request = URLRequest(url: candidate.appending(path: operation.template),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpShouldHandleCookies = false
+        let (data, response) = try await transport.data(for: request)
+        guard response.statusCode == 200, response.url == request.url,
+              let body = try? JSONDecoder().decode([String: String].self, from: data),
+              body.count == 1, let actual = body["lan_im_id"],
+              LANBinding.isValidID(actual) else { throw URLError(.badServerResponse) }
+        try IMHTTPRoute.validateReply(data, path: operation.template, method: operation.method, operations: [operation])
+        return actual
+    }
+
     func verify(_ candidate: URL, transport: any HTTPTransport) async throws {
         let operation = IMNativeOperation.identityLanIdentity
         var request = URLRequest(url: candidate.appending(path: operation.template),

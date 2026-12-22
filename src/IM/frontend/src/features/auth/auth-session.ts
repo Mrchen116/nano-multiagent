@@ -335,20 +335,24 @@ function startOfflineRecovery(revision: number): void {
 }
 
 /** Immediately trigger an offline-cached session refresh attempt (e.g., from a Retry button). */
-export function retryOfflineSessionNow(): void {
+export function retryOfflineSessionNow(options?: { queueIfInFlight?: boolean }): void {
   const current = useAuthStore.getState();
   if (current.sessionMode !== "offline_cached") return;
   if (offlineRecovery && offlineRecovery.revision === current.revision) {
+    if (offlineRecovery.inFlight) {
+      if (options?.queueIfInFlight) {
+        offlineRecovery.attemptIndex = 0;
+        offlineRecovery.pendingRetry = true;
+        useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
+      }
+      return;
+    }
     if (offlineRecovery.retryTimer !== null) {
       clearTimeout(offlineRecovery.retryTimer);
       offlineRecovery.retryTimer = null;
     }
     offlineRecovery.attemptIndex = 0;
     useAuthStore.setState({ offlineRecovering: true, offlineRetryAt: null });
-    if (offlineRecovery.inFlight) {
-      offlineRecovery.pendingRetry = true;
-      return;
-    }
     void runOfflineRecoveryAttempt(current.revision);
     return;
   }

@@ -214,7 +214,7 @@ function applySoloContext(ctx: DesktopHostContextResponse, seq: number): void {
       syncedBootKey: nextBootKey,
     });
     if (becameReady) {
-      retryOfflineSessionNow();
+      retryOfflineSessionNow({ queueIfInFlight: true });
     }
     return;
   }
