@@ -159,9 +159,18 @@ def test_standalone_windows_installer_supports_clean_uninstall() -> None:
     assert "filesandordirs" not in iss_text.lower()
 
     assert 'args[0] == "uninstall"' in launcher_cs
+    assert 'args[0] == "prepare"' in launcher_cs
+    assert "args.Length == 3 && unattended" not in launcher_cs
     assert "static void Uninstall()" in launcher_cs
     assert ".desktop-active.json" in launcher_cs
     assert '"autostart-off"' in launcher_cs
     assert '"stop"' in launcher_cs
+    assert "CloseInstalledLaunchers();" in launcher_cs
+    assert "DeleteScheduledTask(folder, key);" in launcher_cs
+    assert 'DeleteScheduledTask(folder, key + "-Update");' in launcher_cs
     assert "Registry.CurrentUser.DeleteSubKeyTree(Scheme, false);" in launcher_cs
     assert "Package.RemoveTree(" in launcher_cs
+    # Mutex acquisition must precede stopping gateways and removing shortcuts/protocol keys.
+    uninstall_body = launcher_cs.split("static void Uninstall()")[1].split("internal static string ParseUri")[0]
+    assert uninstall_body.index("Package.PrepareMutexName()") < uninstall_body.index('"autostart-off"')
+    assert uninstall_body.index("Package.RemoveTree(") < uninstall_body.index("DeleteSubKeyTree(Scheme, false)")

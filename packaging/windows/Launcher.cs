@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -8,6 +9,7 @@ using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -112,43 +114,113 @@ internal static class Launcher {
         }
         Register(Path.Combine(directory, "Crewden.exe"), true);
     }
-    static void Uninstall() {
-        var installRoot = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
-        var configs = Path.Combine(installRoot, "connections");
-        if (Directory.Exists(configs)) {
-            foreach (var dir in Directory.GetDirectories(configs)) {
-                if (!File.Exists(Path.Combine(dir, ".windows-active.json"))) continue;
-                // Connections taken over by Crewden Desktop stay untouched.
-                if (File.Exists(Path.Combine(dir, ".desktop-active.json"))) continue;
-                var config = Path.Combine(dir, "config.yaml");
-                if (!File.Exists(config)) continue;
-                string versionRoot = null;
+    static string GatewayTaskKey(string config) {
+        var user = WindowsIdentity.GetCurrent().User;
+        using (var digest = SHA256.Create())
+            return "Crewden-Gateway-" + BitConverter.ToString(digest.ComputeHash(
+                new UTF8Encoding(false).GetBytes(user.Value + "|" + Path.GetFullPath(config).ToUpperInvariant())
+            )).Replace("-", "").Substring(0, 24);
+    }
+    static dynamic FindScheduledTask(dynamic folder, string name) {
+        try { return folder.GetTask(name); }
+        catch (Exception ex) {
+            if (ex.HResult == unchecked((int)0x80070002)) return null;
+            throw;
+        }
+    }
+    static void DeleteScheduledTask(dynamic folder, string name) {
+        dynamic task = FindScheduledTask(folder, name);
+        if (task == null) return;
+        task.Enabled = false;
+        if (task.GetInstances(0).Count != 0) {
+            task.Stop(0);
+            for (int i = 0; i < 100 && task.GetInstances(0).Count != 0; i++) Thread.Sleep(100);
+            if (task.GetInstances(0).Count != 0)
+                throw new IOException("未能停止 Crewden 后台任务，请稍后重试。");
+        }
+        folder.DeleteTask(name, 0);
+    }
+    static void CloseInstalledLaunchers() {
+        int currentPid = Process.GetCurrentProcess().Id;
+        string homePrefix = Path.GetFullPath(Package.Home).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var process in Process.GetProcessesByName("Crewden")) {
+            using (process) {
+                if (process.Id == currentPid) continue;
+                string exePath;
+                try { exePath = process.MainModule.FileName; }
+                catch (InvalidOperationException) { if (process.HasExited) continue; throw; }
+                catch (Win32Exception ex) { if (ex.NativeErrorCode == 5) continue; throw; }
+                if (!exePath.StartsWith(homePrefix, StringComparison.OrdinalIgnoreCase)) continue;
                 try {
-                    var data = Package.Json.Deserialize<Dictionary<string, string>>(
-                        File.ReadAllText(Path.Combine(dir, ".windows-active.json")));
-                    string sha;
-                    if (data != null && data.TryGetValue("sha256", out sha) && Package.Digest(sha))
-                        versionRoot = Path.Combine(Package.Home, "versions", sha);
-                } catch (Exception) {
-                    continue;
-                }
-                if (versionRoot != null &&
-                    File.Exists(Path.Combine(versionRoot, "runtime", "node.exe")) &&
-                    File.Exists(Path.Combine(versionRoot, "apps/node/lib/cli.js"))) {
-                    Cli(versionRoot, "autostart-off", "--config", config);
-                    Cli(versionRoot, "stop", "--config", config);
-                }
+                    if (process.CloseMainWindow() && process.WaitForExit(3000)) continue;
+                } catch (InvalidOperationException) { if (process.HasExited) continue; }
+                try {
+                    process.Kill();
+                    if (!process.WaitForExit(10000))
+                        throw new IOException("未能关闭正在运行的 Crewden 窗口。");
+                } catch (InvalidOperationException) { if (!process.HasExited) throw; }
             }
         }
-        if (File.Exists(Shortcut)) File.Delete(Shortcut);
-        Registry.CurrentUser.DeleteSubKeyTree(Scheme, false);
+    }
+    static void Uninstall() {
+        // Acquire the prepare mutex before any destructive action so a concurrent update aborts cleanly with zero side effects.
         using (var mutex = new Mutex(false, Package.PrepareMutexName())) {
             try {
                 if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
                     throw new IOException("其他安装或更新正在运行，请稍后重试。");
             } catch (AbandonedMutexException) { }
             try {
+                var installRoot = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
+                var configs = Path.Combine(installRoot, "connections");
+                var standaloneConnections = new List<KeyValuePair<string, string>>();
+                if (Directory.Exists(configs)) {
+                    foreach (var dir in Directory.GetDirectories(configs)) {
+                        if (!File.Exists(Path.Combine(dir, ".windows-active.json"))) continue;
+                        // Connections taken over by Crewden Desktop stay untouched.
+                        if (File.Exists(Path.Combine(dir, ".desktop-active.json"))) continue;
+                        var config = Path.Combine(dir, "config.yaml");
+                        if (!File.Exists(config)) continue;
+                        string versionRoot = null;
+                        try {
+                            var data = Package.Json.Deserialize<Dictionary<string, string>>(
+                                File.ReadAllText(Path.Combine(dir, ".windows-active.json")));
+                            string sha;
+                            if (data != null && data.TryGetValue("sha256", out sha) && Package.Digest(sha))
+                                versionRoot = Path.Combine(Package.Home, "versions", sha);
+                        } catch (Exception) {
+                            versionRoot = null;
+                        }
+                        standaloneConnections.Add(new KeyValuePair<string, string>(config, versionRoot));
+                    }
+                }
+
+                dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+                scheduler.Connect();
+                dynamic folder = scheduler.GetFolder("\\");
+                foreach (var entry in standaloneConnections) {
+                    var updateTask = FindScheduledTask(folder, GatewayTaskKey(entry.Key) + "-Update");
+                    if (updateTask != null && updateTask.GetInstances(0).Count != 0)
+                        throw new IOException("更新正在运行，请等待更新结束后重试。");
+                }
+
+                // Close any Manage/Connect windows launched from installers\<hash>\Crewden.exe before deleting files.
+                CloseInstalledLaunchers();
+
+                foreach (var entry in standaloneConnections) {
+                    string config = entry.Key;
+                    string versionRoot = entry.Value;
+                    if (versionRoot != null &&
+                        File.Exists(Path.Combine(versionRoot, "runtime", "node.exe")) &&
+                        File.Exists(Path.Combine(versionRoot, "apps/node/lib/cli.js"))) {
+                        Cli(versionRoot, "autostart-off", "--config", config);
+                        Cli(versionRoot, "stop", "--config", config);
+                    }
+                    string key = GatewayTaskKey(config);
+                    DeleteScheduledTask(folder, key);
+                    DeleteScheduledTask(folder, key + "-Update");
+                }
+
                 if (Directory.Exists(Package.Home)) {
                     foreach (var subdir in new[] { "versions", "cache", "installers" }) {
                         var target = Path.Combine(Package.Home, subdir);
@@ -161,6 +233,9 @@ internal static class Launcher {
                             Package.RemoveTree(left);
                     }
                 }
+
+                if (File.Exists(Shortcut)) File.Delete(Shortcut);
+                Registry.CurrentUser.DeleteSubKeyTree(Scheme, false);
             } finally { mutex.ReleaseMutex(); }
         }
     }
@@ -389,7 +464,7 @@ internal static class Launcher {
             else if (args.Length == 2 && args[0] == "install") Install(Path.GetFullPath(args[1]));
             else if (args.Length == 2 && args[0] == "uri") Connect(ParseUri(args[1]), false);
             else if (args.Length == 2 && args[0] == "connect") Connect(Package.Origin(args[1]), true);
-            else if (args.Length == 3 && unattended) {
+            else if (args.Length == 3 && args[0] == "prepare") {
                 var m = Package.Manifest(Package.Origin(args[1]));
                 Package.Check(Package.Digest(args[2]) && m.sha256 == args[2], "IM 已更换目标版本，请重试。");
                 Package.Prepare(m, Console.WriteLine);
