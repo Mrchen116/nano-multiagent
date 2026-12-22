@@ -114,21 +114,104 @@ async function currentWindowsBootFileTime(): Promise<bigint> {
   });
   return windowsBootFileTime;
 }
-async function ownedState(config: string, observed?: GatewayState) {
-  const state = observed ?? await gatewayState(config);
-  if (!state) return;
-  if (state.config_path !== config)
-    throw new Error(
-      "Gateway state belongs to another config; refusing to signal it",
-    );
-  // A previous boot cannot own a live PID, even if Windows has reassigned it.
-  if (process.platform === "win32" && /^[1-9]\d*$/.test(state.process_start)) {
-    const bootFileTime = await currentWindowsBootFileTime().catch((error) => {
-      process.stderr.write(`[lifecycle] windows boot-filetime probe failed, falling back to PID birth check: ${String(error)}\n`);
-      return null;
-    });
-    if (bootFileTime !== null && BigInt(state.process_start) < bootFileTime) return;
+export const GATEWAY_CONFIG_MISMATCH_CODE = "gateway_config_mismatch";
+export const GATEWAY_CONFIG_MISMATCH_MESSAGE =
+  "Gateway state belongs to another config; refusing to signal it";
+
+/** Structured error raised when `.gateway-state.json` tracks a live (or unverifiable) process from another config. */
+export class GatewayConfigMismatchError extends Error {
+  readonly code = GATEWAY_CONFIG_MISMATCH_CODE;
+  constructor(
+    readonly stateConfigPath: string,
+    message = GATEWAY_CONFIG_MISMATCH_MESSAGE,
+  ) {
+    super(message);
+    this.name = "GatewayConfigMismatchError";
   }
+}
+
+export type GatewayStateClassification =
+  | { kind: "none" }
+  | { kind: "same_config"; state: GatewayState }
+  | { kind: "dead_mismatch"; state: GatewayState }
+  | { kind: "live_mismatch"; state: GatewayState };
+
+async function isBeforeCurrentWindowsBoot(processStart: unknown): Promise<boolean> {
+  if (
+    process.platform !== "win32" ||
+    typeof processStart !== "string" ||
+    !/^[1-9]\d*$/.test(processStart)
+  ) {
+    return false;
+  }
+  const bootFileTime = await currentWindowsBootFileTime().catch((error) => {
+    process.stderr.write(
+      `[lifecycle] windows boot-filetime probe failed, falling back to PID birth check: ${String(error)}\n`,
+    );
+    return null;
+  });
+  return bootFileTime !== null && BigInt(processStart) < bootFileTime;
+}
+
+/** Classify `.gateway-state.json` ownership and liveness without sending signals or deleting files. */
+export async function inspectGatewayStateConflict(
+  configPath: string,
+  observed?: GatewayState,
+): Promise<GatewayStateClassification> {
+  const resolvedConfig = await realpath(configPath).catch(() => resolve(configPath));
+  const state = observed ?? (await gatewayState(resolvedConfig));
+  if (!state) return { kind: "none" };
+  const resolvedStateConfig =
+    typeof state.config_path === "string" && state.config_path.length > 0
+      ? await realpath(state.config_path).catch(() => resolve(state.config_path))
+      : "";
+  if (resolvedStateConfig === resolvedConfig) return { kind: "same_config", state };
+  if (await isBeforeCurrentWindowsBoot(state.process_start)) {
+    return { kind: "dead_mismatch", state };
+  }
+  if (
+    typeof state.pid !== "number" ||
+    !Number.isInteger(state.pid) ||
+    state.pid <= 0
+  ) {
+    return { kind: "dead_mismatch", state };
+  }
+  const birth = await processBirth(state.pid);
+  if (!birth) return { kind: "dead_mismatch", state };
+  // Missing/blank/non-string process_start on a live PID cannot prove the foreign process exited; fail closed.
+  if (
+    typeof state.process_start !== "string" ||
+    state.process_start.trim().length === 0 ||
+    birth === state.process_start
+  ) {
+    return { kind: "live_mismatch", state };
+  }
+  // Birth mismatch proves the recorded foreign process exited and the OS reused its PID.
+  return { kind: "dead_mismatch", state };
+}
+
+async function ownedState(
+  config: string,
+  observed?: GatewayState,
+  options?: { cleanupStaleMismatch?: boolean },
+) {
+  const classification = await inspectGatewayStateConflict(config, observed);
+  if (classification.kind === "none") return;
+  if (classification.kind === "dead_mismatch") {
+    if (options?.cleanupStaleMismatch) {
+      process.stderr.write(
+        `[lifecycle] removing stale .gateway-state.json for exited foreign config process (pid=${classification.state.pid}, state_config=${classification.state.config_path}, current_config=${config})\n`,
+      );
+      await rm(statePath(config), { force: true });
+    }
+    return;
+  }
+  if (classification.kind === "live_mismatch") {
+    throw new GatewayConfigMismatchError(classification.state.config_path ?? "");
+  }
+  const state = classification.state;
+  // A previous boot cannot own a live PID, even if Windows has reassigned it.
+  if (await isBeforeCurrentWindowsBoot(state.process_start)) return;
   const birth = await processBirth(state.pid);
   if (!birth) return;
   if (!state.process_start || birth !== state.process_start)
@@ -813,7 +896,7 @@ export async function manageGateway(
     }
     const stop = async () => {
       await unload(path);
-      const state = await ownedState(path);
+      const state = await ownedState(path, undefined, { cleanupStaleMismatch: true });
       if (process.platform === "win32") {
         await windowsHost("stop", {config:path, pid:String(state?.pid ?? 0), birth:state?.process_start ?? ""});
         await rm(statePath(path), { force: true });
@@ -846,7 +929,7 @@ export async function manageGateway(
     };
     if (action === "stop" || action === "restart") await stop();
     if (action === "stop") return { text: "STOPPED", success: true };
-    const existing = await ownedState(path);
+    const existing = await ownedState(path, undefined, { cleanupStaleMismatch: true });
     if (existing) {
       const expectedGen =
         process.env.CREWDEN_DESKTOP_MANAGED === "1"

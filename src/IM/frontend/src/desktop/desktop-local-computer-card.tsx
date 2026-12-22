@@ -23,13 +23,15 @@ import {
   controlDesktopLocalNode,
   deleteDesktopAcpWorker,
   DesktopApiError,
+  getDesktopContext,
   inspectDesktopLocalNode,
   probeDesktopWorkers,
   refreshDesktopWorkers,
   saveDesktopLocalNodeConfig,
   upsertDesktopAcpWorker,
+  type DesktopHostContextResponse,
 } from "./desktop-api";
-import { getDesktopBootContext, isDesktopClient } from "./desktop-context";
+import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient } from "./desktop-context";
 import { DesktopNetworkProxyEditor } from "./desktop-network-proxy-dialog";
 import {
   localizeProxyErrorCode,
@@ -79,6 +81,36 @@ function localizeConfigSaveError(err: unknown, zh: boolean): string {
   return safeRaw || (zh ? "保存设置失败，已保留原可用设置。" : "Failed to apply settings; previous configuration preserved.");
 }
 
+function formatLocalNodeError(
+  error: { code?: string; message?: string; config_path?: string },
+  zh: boolean,
+): { title: string; guidance: string; configPath?: string } {
+  const raw = error.message ?? "";
+  if (
+    error.code === "gateway_config_mismatch" ||
+    raw.includes("Gateway state belongs to another config")
+  ) {
+    return {
+      title: zh
+        ? "检测到另一份配置的本地节点仍在运行，无法启动当前配置节点"
+        : "Another configured local node is still running; cannot start this configuration",
+      guidance: zh
+        ? "为避免误停旧节点，已拒绝向其发送信号。请先停止正在运行的旧节点，或检查数据目录中的 .gateway-state.json 后再试。"
+        : "Refused to signal the running process to protect it. Stop the other node first or check .gateway-state.json in the data directory, then retry.",
+      configPath: error.config_path,
+    };
+  }
+  const firstLine = sanitizeUiErrorText(raw.split(/\r?\n/, 1)[0] ?? "");
+  return {
+    title: zh ? "本地节点启动失败" : "Local node failed to start",
+    guidance:
+      firstLine ||
+      (zh
+        ? "请展开下方运行日志排查原因，或稍后点击「启动」重试。"
+        : "Expand the logs below for details, or click Start to retry."),
+  };
+}
+
 const WORKER_LABELS: Record<string, { zh: string; en: string }> = {
   dsh: { zh: "内置默认引擎（开箱即用）", en: "Built-in default engine (Ready out of the box)" },
   codex: { zh: "Codex CLI", en: "Codex CLI" },
@@ -126,11 +158,40 @@ export function DesktopLocalComputerCard({
     refetchInterval: 10_000,
   });
 
+  const activeStorageKey = getDesktopStorageKey();
+  const [contextError, setContextError] = useState<NonNullable<DesktopHostContextResponse["local_node_error"]> | null>(null);
+
   useEffect(() => {
-    const refresh = () => { void client.invalidateQueries({ queryKey: ["desktop", "local-node", userId] }); };
+    setContextError(null);
+    if (!isDesktopClient() || !userId) {
+      return;
+    }
+    let cancelled = false;
+    let seq = 0;
+    const syncContextError = () => {
+      const currentSeq = ++seq;
+      void getDesktopContext()
+        .then((ctx) => {
+          if (cancelled || currentSeq !== seq) return;
+          const activeKey = getDesktopStorageKey();
+          if (activeKey && ctx.storage_key !== activeKey) return;
+          setContextError(ctx.local_node_error ?? null);
+        })
+        .catch(() => {});
+    };
+    const refresh = () => {
+      syncContextError();
+      void client.invalidateQueries({ queryKey: ["desktop", "local-node", userId] });
+    };
+    syncContextError();
     window.addEventListener(desktopWindowEvents.autostart, refresh);
-    return () => window.removeEventListener(desktopWindowEvents.autostart, refresh);
-  }, [client, userId]);
+    window.addEventListener(desktopWindowEvents.context, refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(desktopWindowEvents.autostart, refresh);
+      window.removeEventListener(desktopWindowEvents.context, refresh);
+    };
+  }, [client, userId, activeStorageKey]);
 
   const inspect = inspectQuery.data;
   const matchedNode = inspect?.node_id ? nodes.find((n) => n.node_id === inspect.node_id) : undefined;
@@ -212,9 +273,12 @@ export function DesktopLocalComputerCard({
   const lifecycleMutation = useMutation({
     mutationFn: controlDesktopLocalNode,
     onSuccess: async (next) => {
+      if (next.running) {
+        setContextError(null);
+      }
       client.setQueryData<DesktopLocalInspectResponse>(
         ["desktop", "local-node", userId],
-        (prev) => (prev ? { ...prev, ...next } : next),
+        (prev) => (prev ? { ...prev, ...next, state_conflict: next.state_conflict } : next),
       );
       await Promise.all([
         client.invalidateQueries({ queryKey: ["settings", "nodes"] }),
@@ -392,11 +456,32 @@ export function DesktopLocalComputerCard({
     return savedEnv.some((item, idx) => item.key !== draftEnv[idx]?.key || item.value !== draftEnv[idx]?.value);
   })();
   const requiresRestart = running && envChanged;
+  const activeNodeError = running
+    ? null
+    : (inspect.state_conflict ?? contextError ?? null);
+  const formattedNodeError = activeNodeError ? formatLocalNodeError(activeNodeError, zh) : null;
+  const mutationErrorObj = lifecycleMutation.isError
+    ? {
+        code: lifecycleMutation.error instanceof DesktopApiError ? lifecycleMutation.error.code : undefined,
+        message: lifecycleMutation.error instanceof Error ? lifecycleMutation.error.message : "",
+      }
+    : null;
+  const formattedMutationError =
+    mutationErrorObj && (!activeNodeError || activeNodeError.code !== mutationErrorObj.code)
+      ? formatLocalNodeError(mutationErrorObj, zh)
+      : null;
+  const isConfigMismatch = activeNodeError?.code === "gateway_config_mismatch";
   const online = running && inspect.ready && inspect.connected && matchedNode?.status === "online";
-  const localStatusLabel = !running ? text("已停止运行", "Stopped")
+  const localStatusLabel = !running
+    ? isConfigMismatch
+      ? text("配置冲突 · 无法启动", "Config conflict · Cannot start")
+      : activeNodeError
+        ? text("启动异常", "Startup error")
+        : text("已停止运行", "Stopped")
     : !inspect.ready ? text("正在启动运行环境", "Starting runtime")
     : !online ? text("尚未连接到 IM", "Not connected to IM")
     : text("在线 · 运行正常", "Online · Ready");
+  const statusChipClass = online ? "online" : !running && activeNodeError ? "warn" : "muted";
   const canManageRemote =
     Boolean(matchedNode) &&
     matchedNode!.status === "online" &&
@@ -479,7 +564,7 @@ export function DesktopLocalComputerCard({
             <div className="local-computer-title-row">
               <h2>{displayName}</h2>
               <span className="desktop-chip">{text("本机节点", "Local node")}</span>
-              <span className={`desktop-chip ${online ? "online" : "muted"}`}>
+              <span className={`desktop-chip ${statusChipClass}`}>
                 <span className={`desktop-status-dot${online ? " online" : ""}`} />
                 {localStatusLabel}
               </span>
@@ -549,10 +634,33 @@ export function DesktopLocalComputerCard({
         </div>
       </div>
 
-      {lifecycleMutation.isError && (
-        <p className="node-form-error" role="alert" style={{ padding: "0 22px 10px", margin: 0 }}>
-          {lifecycleMutation.error instanceof Error ? lifecycleMutation.error.message : text("操作失败", "Action failed")}
-        </p>
+      {formattedNodeError && (
+        <div
+          className="desktop-server-callout warn"
+          role="alert"
+          data-testid="desktop-local-node-error"
+          style={{ margin: "0 22px 12px" }}
+        >
+          <strong>{formattedNodeError.title}</strong>
+          <div style={{ fontSize: 12.5, color: "var(--im-text-muted)", marginTop: 4 }}>
+            {formattedNodeError.guidance}
+          </div>
+          {formattedNodeError.configPath && (
+            <div style={{ fontSize: 12, color: "var(--im-text-muted)", marginTop: 4, wordBreak: "break-all" }}>
+              {text("冲突配置路径：", "Conflicting config: ")}
+              <code>{formattedNodeError.configPath}</code>
+            </div>
+          )}
+        </div>
+      )}
+
+      {formattedMutationError && (
+        <div className="desktop-server-callout warn" role="alert" style={{ margin: "0 22px 12px" }}>
+          <strong>{formattedMutationError.title}</strong>
+          <div style={{ fontSize: 12.5, color: "var(--im-text-muted)", marginTop: 4 }}>
+            {formattedMutationError.guidance}
+          </div>
+        </div>
       )}
 
       <div className="local-quick-strip">

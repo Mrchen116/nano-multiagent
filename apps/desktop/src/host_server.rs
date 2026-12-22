@@ -121,6 +121,14 @@ pub enum SeedPreparationState {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LocalNodeSupervisionError {
+    pub code: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_path: Option<String>,
+}
+
 type RefreshError = (StatusCode, String);
 type RefreshResult = Result<(Value, String), RefreshError>;
 
@@ -386,6 +394,7 @@ pub struct HostSharedState {
     pub ui_bridge: Arc<dyn DesktopUiBridge>,
     pub shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     node_lifecycle_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    node_supervision_errors: RwLock<HashMap<String, LocalNodeSupervisionError>>,
     refresh_lock: tokio::sync::Mutex<()>,
     refresh_flight: Mutex<Weak<RefreshFlight>>,
     finishing_session: std::sync::atomic::AtomicBool,
@@ -521,6 +530,49 @@ impl HostSharedState {
 
     pub fn is_seed_ready(&self) -> bool {
         matches!(*self.seed_status.read().unwrap(), SeedPreparationState::Ready)
+    }
+
+    pub fn node_supervision_error(&self, storage_key: &str) -> Option<LocalNodeSupervisionError> {
+        self.node_supervision_errors
+            .read()
+            .unwrap()
+            .get(storage_key)
+            .cloned()
+    }
+
+    /// Persist a workspace supervision error and notify the active window only when it changes.
+    pub fn set_node_supervision_error(
+        &self,
+        storage_key: &str,
+        error: LocalNodeSupervisionError,
+    ) -> bool {
+        let changed = {
+            let mut errors = self.node_supervision_errors.write().unwrap();
+            if errors.get(storage_key) == Some(&error) {
+                false
+            } else {
+                errors.insert(storage_key.to_string(), error);
+                true
+            }
+        };
+        if changed && self.host_config.read().unwrap().storage_key() == storage_key {
+            self.ui_bridge.notify_host_context_updated();
+        }
+        changed
+    }
+
+    /// Clear a workspace supervision error and notify the active window only if an error existed.
+    pub fn clear_node_supervision_error(&self, storage_key: &str) -> bool {
+        let removed = self
+            .node_supervision_errors
+            .write()
+            .unwrap()
+            .remove(storage_key)
+            .is_some();
+        if removed && self.host_config.read().unwrap().storage_key() == storage_key {
+            self.ui_bridge.notify_host_context_updated();
+        }
+        removed
     }
 
     pub fn seed_error(&self) -> Option<String> {
@@ -1125,6 +1177,7 @@ pub async fn start_host_server_full(
         ui_bridge: ui_bridge.clone(),
         shutdown_tx: Mutex::new(Some(shutdown_tx)),
         node_lifecycle_locks: Mutex::new(HashMap::new()),
+        node_supervision_errors: RwLock::new(HashMap::new()),
         refresh_lock: tokio::sync::Mutex::new(()),
         refresh_flight: Mutex::new(Weak::new()),
         finishing_session: std::sync::atomic::AtomicBool::new(false),
@@ -1794,6 +1847,7 @@ fn build_context_payload(state: &HostSharedState) -> Value {
     };
     let (network_proxy_effective, network_proxy_auth_required) =
         state.network_proxy.context_fields();
+    let local_node_error = state.node_supervision_error(&cfg.storage_key());
     json!({
         "im_origin": cfg.im_origin,
         "context_epoch": cfg.context_epoch,
@@ -1818,6 +1872,7 @@ fn build_context_payload(state: &HostSharedState) -> Value {
         "last_remote_im_origin": cfg.last_remote_im_origin,
         "network_proxy_effective": network_proxy_effective,
         "network_proxy_auth_required": network_proxy_auth_required,
+        "local_node_error": local_node_error,
     })
 }
 
@@ -3747,6 +3802,7 @@ async fn handle_local_connect(
             Some(storage_key),
         )?;
         if connect_out.ok {
+            state.clear_node_supervision_error(storage_key);
             let desired_autostart = connect_out.body["autostart"].as_bool().unwrap_or(true);
             let registered = register_login(state, desired_autostart);
             state.ui_bridge.login_autostart_changed(get_desktop_login_autostart(&state.paths));
@@ -3803,7 +3859,25 @@ async fn handle_local_lifecycle(
                 Some(storage_key),
             )?
         };
-        if !out.ok { return Ok(out); }
+        if !out.ok {
+            if out.body["code"].as_str() == Some("gateway_config_mismatch") {
+                state.set_node_supervision_error(
+                    storage_key,
+                    LocalNodeSupervisionError {
+                        code: "gateway_config_mismatch".to_string(),
+                        message: out.body["detail"]
+                            .as_str()
+                            .unwrap_or("Gateway state belongs to another config; refusing to signal it")
+                            .to_string(),
+                        config_path: out.body["config_path"].as_str().map(str::to_string),
+                    },
+                );
+            }
+            return Ok(out);
+        }
+        if matches!(body.action.as_str(), "start" | "restart" | "stop") {
+            state.clear_node_supervision_error(storage_key);
+        }
         run_local_admin_sync(
             &state.paths,
             bundle,

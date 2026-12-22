@@ -970,3 +970,104 @@ it('Desktop broker overrides legacy config.yaml proxy keys, exposes desktop_prox
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it('exposes live foreign config conflict from inspect and lifecycle while hiding dead stale mismatch', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-inspect-mismatch-')));
+  const configPath = join(root, 'config.yaml');
+  const otherConfigPath = join(root, 'other', 'config.yaml');
+  const statePath = join(root, '.gateway-state.json');
+  let foreignProc: ReturnType<typeof spawn> | undefined;
+  try {
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        node: { node_id: 'node-mismatch', node_name: 'MacBook', user_id: 'owner-1' },
+        im_service: { url: 'https://im.example.com', token: 'tok' },
+        agents: [],
+        llm: { default_model: '', providers: [] },
+      }),
+    );
+    await writeFile(
+      join(root, '.desktop-active.json'),
+      JSON.stringify({ managed_by: 'crewden-desktop', version: '1.4.0' }),
+    );
+
+    // Dead PID with mismatched config_path must not report a conflict or leak foreign release metadata.
+    const deadChild = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise<void>(res => deadChild.once('exit', () => res()));
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        pid: deadChild.pid,
+        config_path: otherConfigPath,
+        process_start: 'Sat Jan  1 00:00:00 2022',
+        ready: true,
+        release: { version: '9.9.9' },
+      }),
+    );
+    const deadInspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      supervisionOnly: true,
+    });
+    expect(deadInspected.ownership).toBe('managed_stopped');
+    expect(deadInspected.state_conflict).toBeUndefined();
+    expect(deadInspected.version).toBe('1.4.0');
+
+    // Live foreign PID must surface structured `state_conflict` in both full and supervision inspect,
+    // and `controlLocalNodeLifecycle` must reject with HTTP 409 `gateway_config_mismatch` without signaling it.
+    foreignProc = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { stdio: 'ignore' });
+    await new Promise<void>(res => foreignProc!.once('spawn', () => res()));
+    const foreignBirth = await processBirth(foreignProc.pid!);
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        pid: foreignProc.pid,
+        config_path: otherConfigPath,
+        process_start: foreignBirth,
+        ready: true,
+      }),
+    );
+
+    const superviseInspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+      supervisionOnly: true,
+    });
+    expect(superviseInspected.ownership).toBe('managed_stopped');
+    expect(superviseInspected.state_conflict).toMatchObject({
+      code: 'gateway_config_mismatch',
+      config_path: otherConfigPath,
+    });
+
+    const fullInspected = await inspectLocalNode({
+      origin: 'https://im.example.com',
+      ownerId: 'owner-1',
+      configPath,
+    });
+    expect(fullInspected.running).toBe(false);
+    expect(fullInspected.state_conflict).toMatchObject({
+      code: 'gateway_config_mismatch',
+      config_path: otherConfigPath,
+    });
+
+    await expect(
+      controlLocalNodeLifecycle({
+        origin: 'https://im.example.com',
+        ownerId: 'owner-1',
+        action: 'start',
+        configPath,
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      errorCode: 'gateway_config_mismatch',
+      details: { config_path: otherConfigPath },
+    });
+    expect(() => process.kill(foreignProc!.pid!, 0)).not.toThrow();
+  } finally {
+    foreignProc?.kill();
+    await rm(root, { recursive: true, force: true });
+  }
+});

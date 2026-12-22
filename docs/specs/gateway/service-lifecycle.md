@@ -160,7 +160,7 @@ Gateway 的默认本机 config、持久状态与节点共享扩展（`~/.nanoass
 - **GIVEN** `.gateway-state.json` 记录 PID、resolved config 和 process birth
 - **WHEN** 运维者执行 `stop`
 - **THEN** 每次发信号前重新核对 PID 的 live birth，不向已复用该 PID 的无关进程发信号
-- **AND** 状态缺少 birth、config 不匹配或 live birth 改变时 fail closed，不发信号并保留证据；首次跨运行时迁移先正常停止旧版本，不借旧 PID 自动采纳新身份
+- **AND** 状态缺少 birth 或同 config 下 live birth 改变时 fail closed，不发信号并保留证据；config 不匹配时先核实记录 PID 的 live birth（缺 birth 视为不可证实并 fail closed）：仍存活则不发信号并保留证据、返回结构化 `gateway_config_mismatch` 并在桌面检查与节点管理界面中提示，已退出或 PID 已复用则仅在持锁变更操作中安全清理陈旧 `.gateway-state.json`（记日志）后继续启动/接管；首次跨运行时迁移先正常停止旧版本，不借旧 PID 自动采纳新身份
 
 #### Scenario: stop 收拢活动运行后终止 Gateway
 - **GIVEN** Gateway 有活动 Agent run 或权限等待

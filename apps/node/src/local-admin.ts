@@ -37,7 +37,18 @@ import {
 } from './browser-pairing.js';
 import { NodeConfiguration, type NodeConfigurationFile, type StoredAcpWorkerConfig } from './configuration.js';
 import { bindDevice } from './device-binding.js';
-import { applyGatewayEnvironment, atomicPrivate, browserPairingFile, gatewayState, manageGateway, processBirth, stopForDesktopExit } from './lifecycle.js';
+import {
+  applyGatewayEnvironment,
+  atomicPrivate,
+  browserPairingFile,
+  GATEWAY_CONFIG_MISMATCH_MESSAGE,
+  GatewayConfigMismatchError,
+  gatewayState,
+  inspectGatewayStateConflict,
+  manageGateway,
+  processBirth,
+  stopForDesktopExit,
+} from './lifecycle.js';
 import { isPathWithinRoot, localNodeBridgeEndpoint } from './platform-io.js';
 import { buildServicePath, buildWorkerProbeEnv, configuredWorkerPath, splitServicePath } from './service-path.js';
 import { windowsHost } from './windows-platform.js';
@@ -952,8 +963,16 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
 
   const desktopActivePath = desktopActiveFilePath(configPath);
   const desktopManaged = existsSync(desktopActivePath);
-  const rawState = await gatewayState(configPath);
+  const stateCheck = await inspectGatewayStateConflict(config.path);
+  const rawState = stateCheck.kind === 'same_config' ? stateCheck.state : undefined;
   const live = Boolean(rawState && (await processBirth(rawState.pid)) === rawState.process_start);
+  const stateConflict = stateCheck.kind === 'live_mismatch'
+    ? {
+        code: 'gateway_config_mismatch',
+        message: GATEWAY_CONFIG_MISMATCH_MESSAGE,
+        ...(stateCheck.state.config_path ? { config_path: stateCheck.state.config_path } : {}),
+      }
+    : undefined;
   const ownership = !desktopManaged
     ? 'takeover_available'
     : live
@@ -983,6 +1002,7 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
     ...(live && rawState?.desktop_proxy_generation
       ? { desktop_proxy_generation: rawState.desktop_proxy_generation }
       : {}),
+    ...(stateConflict ? { state_conflict: stateConflict } : {}),
   } satisfies DesktopLocalInspectResponse;
   const loginStatus = { ...status, scheduled_at_login: scheduledAtLogin };
   if (input.supervisionOnly) return loginStatus;
@@ -1166,7 +1186,19 @@ export async function controlLocalNodeLifecycle(input: {
     for (const agent of config.value.agents) config.runtime(agent);
   }
   applyGatewayEnvironment(config.value);
-  await manageGateway(config.path, config.value, input.action);
+  try {
+    await manageGateway(config.path, config.value, input.action);
+  } catch (error) {
+    if (error instanceof GatewayConfigMismatchError) {
+      throw new LocalAdminHttpError(
+        409,
+        error.code,
+        error.message,
+        error.stateConfigPath ? { config_path: error.stateConfigPath } : undefined,
+      );
+    }
+    throw error;
+  }
   const rawState = await gatewayState(config.path);
   const running = Boolean(rawState && (await processBirth(rawState.pid)) === rawState.process_start);
   const activeTasks = running ? await pingBridgeActiveTasks(config.path) : 0;

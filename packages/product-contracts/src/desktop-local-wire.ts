@@ -50,11 +50,17 @@ const browserInput = z.discriminatedUnion('action', [
 ]);
 const browserResult = z.object({browser, opened:z.enum(['store','token']).optional()});
 const environment = z.array(z.object({key:str, value:str}));
+const stateConflict = z.object({
+  code: str,
+  message: str,
+  config_path: str.optional(),
+});
 const inspect = z.object({
   ownership, node_name:str, node_id:str.optional(), owner_id:str.optional(), desktop_managed:bool.optional(),
   desktop_proxy_generation:str.optional(),
   running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
+  state_conflict:stateConflict.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
   proxy:proxyInspect.optional(), tool_approval_model:str.nullable().optional(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
@@ -168,6 +174,7 @@ export type DesktopBrowserProfileItem = z.output<typeof browserProfile>;
 export type DesktopBrowserStatus = z.output<typeof browser>;
 export type DesktopBrowserActionInput = z.output<typeof browserInput>;
 export type DesktopBrowserActionResponse = z.output<typeof browserResult>;
+export type DesktopLocalStateConflict = z.output<typeof stateConflict>;
 export type DesktopLocalInspectResponse = z.output<typeof inspect>;
 export type DesktopLocalConfigInput = z.output<typeof config>;
 export type DesktopSoloBridgeModelService = z.output<typeof soloBridgeModelService>;
