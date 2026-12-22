@@ -51,9 +51,9 @@ packages/product-contracts/src/desktop-http.ts 声明固定上游和宿主路由
 
 | 审查编组 | 必须回答的问题 | 能力与使用阶段 | 证据方法、范围与共享定位 |
 |---|---|---|---|
-| M1 | 生成是否穷尽，创建与补丁、短请求、LAN 和传输是否保持各自语义，护栏能否拒绝错误 | change-code-review 实施后 | 冻结 diff、实际构造的请求、隔离回环慢响应和克隆测试、inventory 正反例与 CI 接线，原始输出由 owner 交接 |
+| M1 | 生成是否穷尽，创建与补丁、短请求、LAN 和传输是否保持各自语义，护栏能否拒绝错误 | change-code-review + product-journey-review 实施后 | 冻结 diff、实际构造的请求、隔离回环慢响应和克隆测试、inventory 正反例与 CI 接线，受审桌面二进制和真实 IM、Node 的克隆入口、等待与结果，活栈及原始输出由 owner 交接 |
 
-无新跨进程旅程、安装载体、界面或系统交互变化。关键旅程不录屏，观察点在宿主出站请求及回执，未覆盖实机明确记录。
+关键旅程录屏按 docs/development/journey-recording.md，在 macOS 的桌面宿主 Web 面用 Chromium 1440×900 录制「从其他团队导入」选择、等待及目标团队结果。用同一慢回执条件做基线与受审版本对照，记录实际耗时及重录原因。无原生窗口交互变更，不外推至 Windows 实机。
 
 ## 契约层增量 (delta-spec)
 
@@ -69,10 +69,12 @@ IM Desktop 为 no spec delta。沿用 desktop-client.md 的接入、服务选择
 
 ## Runbook for Reviewer
 
-无常驻服务。用 Node、pnpm 和 Cargo，检查 pnpm check:client-contracts、pnpm inventory:contracts 及 cargo test --manifest-path apps/desktop/Cargo.toml --lib。测试使用临时目录、随机回环端口和真实 reqwest，进程退出回收。核对客户端构造、请求时限、慢回执与代理流、CI 选路。无外部账号。
+请求层用 Node、pnpm 和 Cargo，检查 pnpm check:client-contracts、pnpm inventory:contracts 及 cargo test --manifest-path apps/desktop/Cargo.toml --lib。测试使用临时目录、随机回环端口和真实 reqwest，进程退出回收。核对客户端构造、请求时限、慢回执与代理流、CI 选路。无外部账号。
+
+旅程层按 docs/development/worktree-runtime.md 隔离。使用 Node 24.22.1 构建本树 IM、Node 及前端，Cargo 构建 crewden-desktop。用 apps/desktop/tests/file-journey.mjs 同类临时 IM、临时用户与独立节点，来源团队预置合成普通助手配置，不调用付费模型。启动同版二进制 --isolated-root "$ROOT" --headless-host --dev-repo-root "$PWD" --im-origin "$ORIGIN"，经 host-state.json 当前 PID 和 bootstrap 进入桌面页面。用隔离网络延迟创建回执超过 150 秒，核对实际等待、页面反馈、目标团队可见的助手及节点记录。交接构建 SHA、进程、隔离路径、录屏与运行日志，独立观察完成前保持现场。必需观察缺失记 inconclusive。停止用同一二进制 --isolated-root "$ROOT" --stop，停止本轮 IM 和临时节点，核实端口与进程退出。
 
 ## Milestones
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | http | 无 | 单组 | desktop-http.ts、generator、inventory、桌面 Rust 与测试 | [reviewer] 导入等待覆盖合法创建回执、补丁有界、短调用与代理传输不退化。[worker] 漏参编译失败、越权长客户端与无界构造反例失败，生成同步、预算与回环测试、适用门禁通过。 |
+| M1 | http | 无 | 单组 | desktop-http.ts、generator、inventory、桌面 Rust 与测试 | [reviewer] 真实桌面宿主导入旅程核对目标助手，导入等待覆盖合法创建回执、补丁有界、短调用与代理传输不退化。[worker] 漏参编译失败、越权长客户端与无界构造反例失败，生成同步、预算与回环测试、适用门禁通过。 |
