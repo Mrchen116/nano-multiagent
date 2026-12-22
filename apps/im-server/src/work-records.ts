@@ -40,6 +40,8 @@ const launchRevisionEventTypes = new Set(['session_linked', 'turn_started', 'tur
 const permanentEventTypesSql = "'message_sent','session_linked','session_registered'";
 const retainedIndexEventTypesSql = "'message_sent','session_linked','session_registered','turn_started','turn_start','turn_end','run_completed','run_failed','run_cancelled','worker_state'";
 const activeTurnStatuses = new Set(['running', 'waiting_permission', 'unknown']);
+/** Maximum time an `unknown` turn may remain without progress before closing as `interrupted`. */
+export const ORPHAN_UNKNOWN_TURN_TTL_MS = 24 * 60 * 60 * 1000;
 
 const workItemPreviewBytes = 4 * 1024;
 const previewIdentityFields = ['id', 'call_id', 'tool_call_id', 'message_id', 'source_session_id', 'source_worker_id', 'target_worker_id', 'child_session_id', 'created_agent_id'] as const;
@@ -382,6 +384,10 @@ export class WorkRecords {
     const terminalRoots = new Set<string>();
     const changedChats = new Set<string>();
     const appliedEvents: WorkAppendBatch["events"][number][] = [];
+    const bindingEpochRow = one(this.db, 'SELECT node_epoch FROM node_binding_state WHERE node_id=?', node);
+    const nodeEpoch = typeof bindingEpochRow?.node_epoch === 'number' && Number.isSafeInteger(bindingEpochRow.node_epoch)
+      ? bindingEpochRow.node_epoch
+      : undefined;
     transaction(this.db, () => {
       for (const [i, e] of p.events.entries()) {
         if (e.seq !== p.from_seq + i) fail(400, "invalid_sequence");
@@ -534,7 +540,7 @@ export class WorkRecords {
         this.bumpRevisionWatermark(e.root_agent_id, revision, launchRevisionEventTypes.has(e.type), firstWorkerRecord);
         if (firstWorkerRecord)
           this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.worker_records_revision',?) WHERE session_id=?").run(revision, e.session_id);
-        this.project({event: e, fact}, revision, observedAt, useSkeleton);
+        this.project({event: e, fact}, revision, observedAt, useSkeleton, nodeEpoch);
         const linkDirectMessageTurn = (messageId: string, conversationId?: string) => {
           const linked = this.db.prepare(`
             INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id,replied)
@@ -628,7 +634,7 @@ export class WorkRecords {
     });
     return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, appliedCountsByRoot, terminalRoots, changedChats, appliedEvents };
   }
-  private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string, useSkeleton = false) {
+  private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string, useSkeleton = false, nodeEpoch?: number) {
     const p = e.payload,
       kind = e.type,
       session = e.session_id;
@@ -689,6 +695,16 @@ export class WorkRecords {
           usage: null,
           source_refs: [],
         };
+    if (nodeEpoch !== undefined && (!prior || fact?.type === "turn_started" || fact?.type === "turn_start")) {
+      // Preserve the original epoch on non-start backlog events so an older epoch's
+      // turn_end-less orphan still closes once the new epoch finishes catching up.
+      turn.node_epoch = nodeEpoch;
+    }
+    const prevProgressMs = typeof turn.last_progress_at === 'string' ? Date.parse(turn.last_progress_at) : NaN;
+    const obsProgressMs = Date.parse(observedAt);
+    if (Number.isFinite(obsProgressMs) && (!Number.isFinite(prevProgressMs) || obsProgressMs > prevProgressMs)) {
+      turn.last_progress_at = observedAt;
+    }
     if (fact?.type === "inbox_wake_admitted")
       turn.trigger = { kind: "inbox", submission_id: fact.payload.submission_id };
     if (fact?.type === "turn_started" || fact?.type === "turn_start") {
@@ -1186,7 +1202,8 @@ export class WorkRecords {
     };
   }
   private turnView(root: string, scope: string, row: WorkTurnRecord, summary: boolean, separate: boolean): WorkTurnView {
-    const turn = {...JSON.parse(row.payload) as WorkTurnData, scope, seq: row.seq};
+    const {node_epoch: _ne, last_progress_at: _lp, ...parsed} = JSON.parse(row.payload) as WorkTurnData;
+    const turn = {...parsed, scope, seq: row.seq};
     if ('control_payload' in row) {
       return {...turn, items: [{
         item_id: row.turn_id, seq: row.seq, revision: row.seq, kind: 'control_result',
@@ -1298,6 +1315,125 @@ export class WorkRecords {
     return {worker_records_revision:worker, execution_links_revision:Math.max(worker, launch)};
   }
 
+  /** Return product roots with at least one persisted `unknown` turn owned by `node`. */
+  unknownTurnRootsForNode(node: string): string[] {
+    return all(
+      this.db,
+      `SELECT DISTINCT a.root_agent_id
+       FROM agent_work_active_turns a
+       JOIN agent_work_sessions s ON s.session_id=a.session_id
+       WHERE a.status='unknown' AND s.node_id=?`,
+      node,
+    ).map(row => String(row.root_agent_id));
+  }
+
+  /** Close orphaned `unknown` turns as `interrupted` when either a newer node epoch has caught up or TTL expires. */
+  closeOrphanUnknownTurns(options: {
+    root?: string;
+    node?: string;
+    currentEpoch?: number;
+    nowMs?: number;
+    ttlMs?: number;
+    limit?: number;
+  } = {}): { closedTurns: number; changedRoots: Set<string> } {
+    const hasCandidates = options.root !== undefined
+      ? one(this.db, "SELECT 1 FROM agent_work_active_turns WHERE root_agent_id=? AND status='unknown' LIMIT 1", options.root)
+      : one(this.db, "SELECT 1 FROM agent_work_active_turns WHERE status='unknown' LIMIT 1");
+    if (!hasCandidates) return { closedTurns: 0, changedRoots: new Set() };
+    return transaction(this.db, () => this.closeOrphanUnknownTurnsInTx(options));
+  }
+
+  private closeOrphanUnknownTurnsInTx(options: {
+    root?: string;
+    node?: string;
+    currentEpoch?: number;
+    nowMs?: number;
+    ttlMs?: number;
+    limit?: number;
+  } = {}): { closedTurns: number; changedRoots: Set<string> } {
+    const nowMs = options.nowMs ?? Date.now();
+    const ttlMs = options.ttlMs ?? ORPHAN_UNKNOWN_TURN_TTL_MS;
+    const closedAt = new Date(nowMs).toISOString();
+    const bindings: Array<string | number> = [];
+    let sql = `SELECT a.root_agent_id, a.session_id, a.turn_id, s.node_id, t.seq, t.payload,
+        COALESCE(
+          json_extract(t.payload,'$.last_progress_at'),
+          json_extract(t.payload,'$.started_at'),
+          (SELECT MAX(e.observed_at) FROM agent_work_events e WHERE e.session_id=a.session_id AND e.turn_id=a.turn_id)
+        ) AS progress_at
+      FROM agent_work_active_turns a
+      JOIN agent_work_sessions s ON s.session_id=a.session_id
+      JOIN agent_work_turns t ON t.session_id=a.session_id AND t.turn_id=a.turn_id
+      WHERE a.status='unknown'`;
+    if (options.root !== undefined) {
+      sql += ' AND a.root_agent_id=?';
+      bindings.push(options.root);
+    }
+    if (options.limit !== undefined) {
+      sql += ' LIMIT ?';
+      bindings.push(options.limit);
+    }
+    const candidates = all(this.db, sql, ...bindings) as Array<{
+      root_agent_id: string;
+      session_id: string;
+      turn_id: string;
+      node_id: string;
+      seq: number;
+      payload: string;
+      progress_at: string | null;
+    }>;
+    let closedTurns = 0;
+    const changedRoots = new Set<string>();
+    const updateTurn = this.db.prepare(
+      "UPDATE agent_work_turns SET payload=? WHERE session_id=? AND turn_id=? AND json_extract(payload,'$.status')='unknown'",
+    );
+    const updateSession = this.db.prepare(
+      `UPDATE agent_work_sessions
+       SET payload=json_set(payload,'$.latest_turn_status','interrupted','$.latest_active_at',?)
+       WHERE session_id=?
+         AND (
+           json_extract(payload,'$.latest_turn_id')=?
+           OR (json_extract(payload,'$.latest_turn_id') IS NULL AND json_extract(payload,'$.latest_turn_seq')=?)
+         )`,
+    );
+    for (const row of candidates) {
+      const turn = JSON.parse(row.payload) as WorkTurnData;
+      if (turn.status !== 'unknown') continue;
+      const turnEpoch = typeof turn.node_epoch === 'number' && Number.isSafeInteger(turn.node_epoch)
+        ? turn.node_epoch
+        : undefined;
+      // Only a strictly newer, fully caught-up epoch for the same node may close without waiting for TTL;
+      // legacy rows missing node_epoch fall through to the TTL safeguard.
+      const expiredByEpoch =
+        options.currentEpoch !== undefined
+        && options.node !== undefined
+        && row.node_id === options.node
+        && turnEpoch !== undefined
+        && turnEpoch < options.currentEpoch;
+      const progressMs = typeof row.progress_at === 'string' ? Date.parse(row.progress_at) : NaN;
+      const expiredByTtl = Number.isFinite(progressMs) && nowMs - progressMs >= ttlMs;
+      if (!expiredByEpoch && !expiredByTtl) {
+        if (!Number.isFinite(progressMs)) {
+          // Anchor bare legacy rows lacking any timestamp so they expire cleanly after one TTL window.
+          turn.last_progress_at = closedAt;
+          updateTurn.run(JSON.stringify(turn), row.session_id, row.turn_id);
+        }
+        continue;
+      }
+      const wasEnded = turn.finished_at != null;
+      const previousTokens = turn.usage?.total_tokens;
+      turn.status = 'interrupted';
+      if (!wasEnded) turn.finished_at = closedAt;
+      const res = updateTurn.run(JSON.stringify(turn), row.session_id, row.turn_id);
+      if (Number(res.changes ?? 0) === 0) continue;
+      updateSession.run(turn.finished_at ?? closedAt, row.session_id, row.turn_id, row.seq);
+      updateWorkLifetimeUsage(this.db, row.session_id, wasEnded, previousTokens, turn.usage?.total_tokens);
+      changedRoots.add(row.root_agent_id);
+      closedTurns++;
+    }
+    return { closedTurns, changedRoots };
+  }
+
   /** Enforce IM Tier 2 offline skeleton ring buffer and non-index event pruning for one Agent.
    *
    * Must be called AFTER usageFacts.work() so token/cost accounting always observes raw events.
@@ -1325,6 +1461,9 @@ export class WorkRecords {
     let prunedEvents = 0;
 
     transaction(this.db, () => {
+      // Close TTL-expired orphan `unknown` turns before collecting protected/active keys so they cannot leak forever.
+      this.closeOrphanUnknownTurnsInTx({ root, nowMs });
+
       // Preserve monotonic watermarks before deleting any rows.
       const currentRev = this.revision(root);
       const { worker_records_revision, execution_links_revision } = this.linkRevisions(root);
@@ -1511,6 +1650,7 @@ export class WorkRecords {
 
   /** Incrementally slim legacy databases in small batches without blocking or touching deleting Agents. */
   slimLegacyBatch(maxAgents = 10, itemBatchLimit = 200): number {
+    let processed = this.closeOrphanUnknownTurns({ limit: Math.max(1, maxAgents * 5) }).closedTurns;
     const candidates = all(
       this.db,
       `SELECT DISTINCT s.root_agent_id FROM agent_work_sessions s
@@ -1530,7 +1670,6 @@ export class WorkRecords {
       WORK_STORAGE_BOUNDS.imSkeletonMaxTurnsPerAgent,
       maxAgents,
     );
-    let processed = 0;
     for (const row of candidates) {
       this.pruneAgentRingBuffer(String(row.root_agent_id));
       processed++;

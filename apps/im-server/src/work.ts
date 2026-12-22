@@ -84,15 +84,46 @@ export class Work {
     if (this.ctx.gateway.nodes.get(connection.node_id) !== connection || !this.ctx.gateway.valid(connection)) return;
     this.progress.set(connection, report);
     this.live.sync(connection);
+    const nowMs = Date.now();
+    const notifiedRoots = new Set<string>();
     const waiting = this.waiting.get(connection);
-    if (!waiting) return;
-    for (const [root, previous] of waiting) {
-      const state = syncState(report, through, root);
-      if (state === 'current') waiting.delete(root);
-      else waiting.set(root, state);
-      if (state !== previous && (state === 'current' || state === 'main_only'))
-        this.notifyUpdated(root, connection.node_id, true);
+    if (waiting) {
+      for (const [root, previous] of waiting) {
+        const state = syncState(report, through, root);
+        if (state === 'current') waiting.delete(root);
+        else waiting.set(root, state);
+        if (state !== previous && (state === 'current' || state === 'main_only')) {
+          notifiedRoots.add(root);
+          this.notifyUpdated(root, connection.node_id, true);
+        }
+      }
     }
+    for (const root of this.records.unknownTurnRootsForNode(connection.node_id)) {
+      const state = syncState(report, through, root);
+      const closed = this.closeOrphanUnknownTurns({
+        root,
+        node: connection.node_id,
+        currentEpoch: state === 'current' ? connection.node_epoch : undefined,
+        nowMs,
+      });
+      if (closed > 0) {
+        if (connection.workEdgeRelay === true || this.ringBufferPruneState.get(root)?.edgeRingBuffer) {
+          this.pruneAgentRingBuffer(root, { pruneCompletedNonIndexEvents: true, nowMs });
+        }
+        if (!notifiedRoots.has(root)) {
+          notifiedRoots.add(root);
+          this.notifyUpdated(root, connection.node_id, true);
+        }
+      }
+    }
+  }
+
+  private closeOrphanUnknownTurns(options: Parameters<WorkRecords['closeOrphanUnknownTurns']>[0]): number {
+    const { closedTurns, changedRoots } = this.records.closeOrphanUnknownTurns(options);
+    if (closedTurns > 0) {
+      for (const root of changedRoots) this.live.refresh(root);
+    }
+    return closedTurns;
   }
 
   private recordSyncState(node: string, root: string): SyncState {
@@ -549,6 +580,17 @@ export class Work {
     };
   }
   view(root: string, before?: string, limit = 20, summary = false, messageId?: string, separate = false, combinedBefore?: number, isOwner = false): WorkView {
+    const agentRow = one(this.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=?', root);
+    if (agentRow?.node_id) {
+      const node = String(agentRow.node_id);
+      const state = this.recordSyncState(node, root);
+      const conn = this.ctx.gateway.nodes.get(node);
+      this.closeOrphanUnknownTurns({
+        root,
+        node,
+        currentEpoch: state === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
+      });
+    }
     const {node_id, ...view} = this.records.view(root, before, limit, summary, messageId, separate, combinedBefore);
     const connection = this.connection(node_id, root);
     const signals = readAgentStatusSignals(this.db, root);
@@ -565,6 +607,12 @@ export class Work {
     const state = this.recordSyncState(node, root);
     const connection = this.connection(node, root, state);
     const online = connection.node_connection_state === 'online';
+    const conn = this.ctx.gateway.nodes.get(node);
+    this.closeOrphanUnknownTurns({
+      root,
+      node,
+      currentEpoch: online && state === 'current' && conn && this.ctx.gateway.valid(conn) ? conn.node_epoch : undefined,
+    });
     const main = this.records.mainSessionId(root);
     const health = projectAgentHealthForViewer(readAgentHealth(this.db, root), isOwner);
     const signals = readAgentStatusSignals(this.db, root);
