@@ -50,29 +50,46 @@ it('executes standard and .env workspace configuration.prepare in resident runti
 
 it('preserves native workspace and layered credentials when a user plugin is present',async () => {
   const {dir,root,inspector,events,candidate} = await fixture();
-  const manifest = join(dir,'plugins.json'), marker = join(dir,'plugin-observation');
-  await writeFile(manifest,JSON.stringify([{module:'./probe.mjs'}]));
-  await writeFile(join(dir,'probe.mjs'),`import {writeFileSync} from 'node:fs';
-    export const name='native-credential-probe';
-    export async function apply(ctx) {
-      const inherited=await ctx.credentials.resolve('NANO_TEST_PROVIDER_KEY');
-      const project=await ctx.credentials.resolve('NANO_TEST_WORKSPACE_KEY');
-      writeFileSync(${JSON.stringify(marker)},JSON.stringify([ctx.profileContext.cwd,inherited?.value,project?.value]));
-    }`);
+  const started=Date.now();
+  const trace=(stage:string)=>{if(process.env.NANO_SCALE_TRACE) console.info(Date.now()-started,stage);};
+  const probe=async (name:string) => {
+    const manifest=join(dir,name+'.json'), marker=join(dir,name+'-observation');
+    await writeFile(manifest,JSON.stringify([{module:'./'+name+'.mjs'}]));
+    await writeFile(join(dir,name+'.mjs'),`import {realpathSync, writeFileSync} from 'node:fs';
+      export const name='native-credential-probe';
+      export async function apply(ctx) {
+        const inherited=await ctx.credentials.resolve('NANO_TEST_PROVIDER_KEY');
+        const project=await ctx.credentials.resolve('NANO_TEST_WORKSPACE_KEY');
+        writeFileSync(${JSON.stringify(marker)},JSON.stringify([realpathSync.native(ctx.profileContext.cwd),inherited?.value,project?.value]));
+      }`);
+    return {manifest,marker};
+  };
   const input=await candidate('custom-env');
+  const workspace=await realpath(input.cwd);
+  const standard=await probe('plugins');
   // Even with an empty new workspace an owner can declare a sibling relative manifest.
+  trace('relative inspect');
   await inspector.inspect({...input,config:{...input.config,extensions:{global:'../plugins.json'}},freshDefaultWorkspace:true});
-  expect(JSON.parse(await readFile(marker,'utf8'))).toEqual([await realpath(input.cwd),'deferred-test-value',null]);
+  expect(JSON.parse(await readFile(standard.marker,'utf8'))).toEqual([workspace,'deferred-test-value',null]);
+  trace('relative credentials verified');
+  await rm(standard.marker);
   await writeFile(join(input.cwd,'.env'),'NANO_TEST_WORKSPACE_KEY=workspace-only\n');
-  for (const witness of [undefined,true] as const) {
-    await rm(marker,{force:true});
+  // A non-empty workspace invalidates the fresh hint. Distinct manifests keep the two
+  // catalog requests from coalescing and give each worker its own credential observation.
+  const hinted=await probe('hinted');
+  await Promise.all(([undefined,true] as const).map(async witness=>{
+    const {manifest,marker}=witness ? hinted : standard;
+    trace('env inspect '+witness);
     await inspector.inspect({...input,config:{...input.config,extensions:{global:manifest}},freshDefaultWorkspace:witness});
-    expect(JSON.parse(await readFile(marker,'utf8'))).toEqual([await realpath(input.cwd),'deferred-test-value','workspace-only']);
-  }
+    expect(JSON.parse(await readFile(marker,'utf8'))).toEqual([workspace,'deferred-test-value','workspace-only']);
+    trace('env credentials verified '+witness);
+  }));
   expect(events.filter(event => event.event === 'inspection.start')).toHaveLength(3);
   expect(events.some(event => event.event.startsWith('spare.'))).toBe(false);
+  trace('closing');
   await inspector.close();
   expect(await readdir(root)).toEqual([]);
+  trace('closed and cleaned');
 },25_000);
 
 it('runs concurrent isolated custom-plugin catalog and prompt preview inspections cleanly without spare workers',async () => {

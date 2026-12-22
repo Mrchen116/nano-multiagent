@@ -685,3 +685,25 @@ def test_release_source_and_test_only_paths():
     assert _run_scope(["src/IM/ios/NanoIM/Resources/Help.md"])["ios_archive"]
     test_only = _run_scope(["src/IM/ios/Tests/Unit.swift"])
     assert test_only["ios_test"] and not test_only["ios_archive"]
+
+
+def test_macos_wire_prepares_tauri_inputs_and_keeps_native_checks() -> None:
+    workflow = yaml.load(
+        (REPO_ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    job = workflow["jobs"]["desktop-contracts"]
+    assert "macos-15" in job["strategy"]["matrix"]["os"]
+    steps = job["steps"]
+    cargo = "cargo test --manifest-path apps/desktop/Cargo.toml"
+    runs = [step.get("run") for step in steps]
+    prepare = "mkdir -p apps/desktop/capabilities"
+    assert prepare in runs
+    assert steps[runs.index(prepare)]["if"] == "runner.os == 'macOS'"
+    assert runs.index(prepare) < runs.index(cargo)
+    for command in (
+        cargo,
+        f"{cargo} --test im_auth -- --ignored",
+        f"""CREWDEN_NODE_BIN="$(node -p 'process.execPath')" {cargo} --lib -- --ignored""",
+    ):
+        step = steps[runs.index(command)]
+        assert "if" not in step and "continue-on-error" not in step

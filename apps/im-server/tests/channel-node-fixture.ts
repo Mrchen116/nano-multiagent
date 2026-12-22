@@ -1,3 +1,4 @@
+import { seedDatabaseFile } from './helpers/database-file.js';
 import { generateKeyPairSync } from 'node:crypto';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -11,7 +12,7 @@ import { createServer } from '../src/server.js';
 /** A file-backed IM and its owner's Node store, with an explicit boundary for the test socket. */
 export async function openChannelNode(dir: string, jwtSecret: string) {
   const app = await createServer({
-    dbPath: join(dir, 'im.sqlite3'), uploadDir: join(dir, 'uploads'), publicUrl: 'http://127.0.0.1', jwtSecret,
+    dbPath: seedDatabaseFile(join(dir, 'im.sqlite3')), uploadDir: join(dir, 'uploads'), publicUrl: 'http://127.0.0.1', jwtSecret,
   }) as FastifyInstance & { im: ImContext };
   const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner');
 

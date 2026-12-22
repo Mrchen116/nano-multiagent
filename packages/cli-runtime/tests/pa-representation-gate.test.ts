@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -174,10 +175,10 @@ describe('Three-state route return_to_agent across classifyInputSource, HostTool
     const workspace = join(root, 'workspace');
     mkdirSync(workspace, { recursive: true });
     const dumpFile = join(root, 'captured-codex.jsonl');
-    const fakeCodex = join(root, 'fake-rep-codex.mjs');
+    const fakeCodexFile = join(root, 'fake-rep-codex.mjs');
 
-    writeFileSync(
-      fakeCodex,
+    const fakeCodex = writeCliFixture(
+      fakeCodexFile,
       `#!/usr/bin/env node
 import { appendFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -252,9 +253,7 @@ if (msg.method === 'turn/start') {
 }
 });
 `,
-      'utf8',
     );
-    chmodSync(fakeCodex, 0o755);
 
     const cfg: AgentConfiguration = {
       agentId: 'st_expert',

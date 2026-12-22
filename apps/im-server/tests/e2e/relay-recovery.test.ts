@@ -209,7 +209,7 @@ it.each([['turn_end','socket'],['message_sent','socket'],['message_sent','http']
     expect((await message()).agent_handling).toBeUndefined();
   }
   await append('turn_end', {completed:true});
-  const stats=new DatabaseSync(f.dbPath+'.usage.sqlite',{readOnly:true});
+  const stats=new DatabaseSync(f.dbPath+'.usage.sqlite',{readOnly:true,timeout:5000});
   try {
     const metrics=()=>stats.prepare('SELECT payload FROM outgoing').all().map(row=>JSON.parse(String(row.payload)).metrics);
     await expect.poll(()=>metrics().some(m=>m.runs_completed===1)).toBe(true);

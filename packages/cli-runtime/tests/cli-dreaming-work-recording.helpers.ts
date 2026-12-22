@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentConfiguration } from '@nano/product-contracts';
@@ -33,7 +34,7 @@ export function createTempDirTracker() {
  * - "fail_extract_after_tool": extract runs a tool, triggers a denied permission report, then fails with an error containing a secret.
  * - "nothing_to_retain": extract returns empty rollout_summary.
  */
-export function makeFakeTraceCodex(dir: string, stateFile: string, mode: string, secret: string): string {
+export function makeFakeTraceCodex(dir: string, stateFile: string, mode: string, secret: string, cwdMarker?: string): string {
   const scriptPath = join(dir, `fake-trace-codex-${mode}.mjs`);
   const script = `#!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,7 @@ const mode = ${JSON.stringify(mode)};
 const secret = ${JSON.stringify(secret)};
 const rl = createInterface({ input: process.stdin });
 let cwd = process.cwd();
+${cwdMarker ? `writeFileSync(${JSON.stringify(cwdMarker)}, cwd);` : ''}
 let turn = 0;
 let pendingApproval = null;
 
@@ -275,9 +277,7 @@ rl.on('line', line => {
   }
 });
 `;
-  writeFileSync(scriptPath, script, 'utf8');
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeCliFixture(scriptPath, script);
 }
 
 export async function seedAgentWithTranscript(

@@ -651,7 +651,7 @@ export class CliMainRuntime {
           if (this.options.dreamingRunner) {
             for (const id of activeAgentIds) {
               await this.options.dreamingRunner.tick(id, target).catch(() => {});
-              await this.options.dreamingRunner.whenIdle(id);
+              await this.options.dreamingRunner.whenSettled(id);
             }
           }
           if (params.settle) {
@@ -1902,7 +1902,7 @@ export class CliMainRuntime {
   }
 
   private async ensureLiveDriver(slot: LiveSessionSlot, resumeCliSessionId?: string): Promise<void> {
-    if (slot.driver && !slot.driver.ended) return;
+    if (slot.driver && !slot.driver.ended && !slot.process?.exited) return;
     if (slot.controller || slot.closing) await this.detachDriver(slot);
     if (slot.interrupting) throw new Error('CLI turn interrupted');
     const controller = new AbortController();

@@ -19,6 +19,7 @@ import {
   type RuntimeWorkerDetail,
   type WorkUsage,
 } from '@nano/product-contracts';
+import type { CliProcess } from '../drivers/cli-process.js';
 import { openCliWorker, type CliEndState } from '../drivers/drivers.js';
 import type { HostEventLedger } from '../ledger/event-ledger.js';
 import type { DreamingReferences, DreamingRequest } from '../ledger/dreaming-sources.js';
@@ -220,6 +221,7 @@ async function runStatelessCliTurn(options: {
   isTimedOut?: () => boolean;
   isFinalized?: () => boolean;
   timeoutMessage?: () => string;
+  stageProcesses: Set<CliProcess>;
   recorder: DreamingTurnRecorder;
 }): Promise<{ state: CliEndState; text: string; observedModel?: string; totalTokens: number | null }> {
   const redact = (value: string) => (options.redact ? options.redact(value) : value);
@@ -276,6 +278,7 @@ async function runStatelessCliTurn(options: {
   let outcome: { state: CliEndState; text: string; usage?: number | WorkUsage | null };
   let abortGraceTimer: ReturnType<typeof setTimeout> | undefined;
   let openTimedOut = false;
+  let spawned: CliProcess | undefined;
 
   const abortMessage = () => redact(
     options.isTimedOut?.()
@@ -310,6 +313,11 @@ async function runStatelessCliTurn(options: {
       };
     } else {
       const openPromise = openCliWorker({
+        // A handshake may still be pending when the watchdog releases the turn.
+        onSpawn: proc => {
+          spawned = proc;
+          options.stageProcesses.add(proc);
+        },
         runtime: options.runtime,
         acpLaunch: options.acpLaunch,
         redact: options.redact,
@@ -458,7 +466,9 @@ async function runStatelessCliTurn(options: {
       clearTimeout(abortGraceTimer);
       abortGraceTimer = undefined;
     }
-    if (worker) await awaitBounded(worker.close().catch(() => {}), abortGraceMs);
+    if (worker) await awaitBounded(worker.close().then(() => {
+      if (spawned) options.stageProcesses.delete(spawned);
+    }), abortGraceMs);
   }
   if (options.isTimedOut?.()) {
     outcome = {
@@ -549,6 +559,7 @@ async function runStatelessCliTurn(options: {
 export class CliDreamingRunner {
   private readonly docFs = createNodeDocumentFileSystem();
   private readonly inFlight = new Map<string, Promise<CliDreamingRunResult>>();
+  private readonly cleanups = new Map<string, Set<Promise<void>>>();
   private readonly lastRunCycle = new Map<string, string>();
   private nowFn: () => number;
 
@@ -561,10 +572,19 @@ export class CliDreamingRunner {
     this.nowFn = now;
   }
 
-  /** Wait until any active Dreaming run for `agentId` finishes. */
-  async whenIdle(agentId: string): Promise<void> {
+  /** Wait for the current receipt without holding up other agents on a slow process exit. */
+  async whenSettled(agentId: string): Promise<void> {
     const active = this.inFlight.get(agentId);
     if (active) await active.catch(() => {});
+  }
+
+  /** Wait for the current run and outstanding process and directory cleanup for this agent. */
+  async whenIdle(agentId: string): Promise<void> {
+    const pending = this.cleanups.get(agentId);
+    if (!pending) return;
+    const results = await Promise.allSettled(pending);
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   /** True if any Dreaming run is currently executing for `agentId` (or globally if omitted). */
@@ -604,6 +624,7 @@ export class CliDreamingRunner {
       timeoutError?: Error;
       finalized: boolean;
       cleanupStage?: () => void;
+      cleanup?: Promise<void>;
       recordTimeoutNotice?: (msg: string) => void;
       finalizeTimeout?: (err: Error) => CliDreamingRunResult;
     } = { timedOut: false, finalized: false };
@@ -625,6 +646,17 @@ export class CliDreamingRunner {
       rejectTask = reject;
     });
     this.inFlight.set(agentId, task);
+    // Subscribe once at admission. A close rejection can settle before an existing
+    // waiter gets another turn to look up the cleanup after the receipt.
+    const pending = this.cleanups.get(agentId) ?? new Set<Promise<void>>();
+    this.cleanups.set(agentId, pending);
+    const drained = task.then(() => runState.cleanup);
+    pending.add(drained);
+    void drained.catch(error => console.error('[CliDreamingRunner] run or stage cleanup failed', error))
+      .finally(() => {
+        pending.delete(drained);
+        if (!pending.size) this.cleanups.delete(agentId);
+      });
 
     let settled = false;
     let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
@@ -673,7 +705,7 @@ export class CliDreamingRunner {
           runState.finalized = true;
         } finally {
           runState.finalized = true;
-          try { runState.cleanupStage?.(); } catch { /* best-effort stage cleanup */ }
+          try { runState.cleanupStage?.(); } catch (error) { runState.cleanup = Promise.reject(error); }
         }
         finish({ ok: true, value: fallbackResult });
       }, forceDelayMs);
@@ -699,6 +731,7 @@ export class CliDreamingRunner {
       timeoutError?: Error;
       finalized: boolean;
       cleanupStage?: () => void;
+      cleanup?: Promise<void>;
       recordTimeoutNotice?: (msg: string) => void;
       finalizeTimeout?: (err: Error) => CliDreamingRunResult;
     },
@@ -911,6 +944,7 @@ export class CliDreamingRunner {
     });
     this.options.onDreamingProgress?.(agentId, runningReview);
 
+    const stageProcesses = new Set<CliProcess>();
     const runRecordedTurn = async (turnOpts: {
       stage: 'extract' | 'consolidate' | 'repair';
       channel: string;
@@ -921,6 +955,7 @@ export class CliDreamingRunner {
       currentTurn += 1;
       modelRequested = true;
       const outcome = await runStatelessCliTurn({
+        stageProcesses,
         runtime,
         acpLaunch,
         redact: this.options.redact,
@@ -971,8 +1006,13 @@ export class CliDreamingRunner {
     const stageMemoryDir = join(stageRoot, 'memory');
     const stageRolloutsDir = join(stageRoot, 'rollouts');
     const maxRepairTurns = this.options.maxRepairTurns ?? 2;
+    const removeStage = () => rmSync(stageRoot, { recursive: true, force: true });
     runState.cleanupStage = () => {
-      rmSync(stageRoot, { recursive: true, force: true });
+      delete runState.cleanupStage;
+      if (!stageProcesses.size) return removeStage();
+      // Forced settlement and normal completion share ownership. A slow close must not
+      // delay the receipt or release a working directory still held by the process tree.
+      runState.cleanup = Promise.all([...stageProcesses].map(proc => proc.close())).then(removeStage);
     };
 
     try {
@@ -1382,7 +1422,7 @@ export class CliDreamingRunner {
         facts,
       });
     } finally {
-      rmSync(stageRoot, { recursive: true, force: true });
+      runState.cleanupStage?.();
     }
   }
 }

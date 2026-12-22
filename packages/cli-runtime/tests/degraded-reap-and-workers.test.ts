@@ -1,4 +1,5 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,9 +32,9 @@ describe('CLI-7: CliMainRuntime reaps degraded CLI subprocesses on healthCategor
     const launchesFile = join(root, 'launches.jsonl');
     writeFileSync(authFile, 'expired', 'utf8');
 
-    const fakeCodex = join(root, 'fake-codex-auth.mjs');
-    writeFileSync(
-      fakeCodex,
+    const fakeCodexFile = join(root, 'fake-codex-auth.mjs');
+    const fakeCodex = writeCliFixture(
+      fakeCodexFile,
       `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -96,9 +97,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
 });
 `,
-      'utf8',
     );
-    chmodSync(fakeCodex, 0o755);
 
     const cfg: AgentConfiguration = {
       agentId: 'agent-auth',

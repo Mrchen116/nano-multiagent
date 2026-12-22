@@ -1,8 +1,8 @@
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
-import { expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { WebRelayConnection, type ProtocolFrame } from '@nano/channels';
 import { prepareProfile, RuntimeClient } from '@nano/dsh-integration/client';
@@ -11,6 +11,7 @@ import {decodeRelayInput} from '@nano/product-contracts/im-chat-http';
 import type { AgentConfiguration, AgentLifecycleSnapshot, RelayInput } from '@nano/product-contracts';
 
 function receipt(frame:ProtocolFrame) {
+  if(frame.type==='node.heartbeat')return {node_id:frame.payload.node_id};
   if(frame.type==='agent.session.ensure')return {session_id:frame.payload.session_id};
   if(frame.type==='node.delivery_receipt')return {relay_task_id:frame.payload.relay_task_id};
   if(frame.type==='agent.health.report')return {agent_id:frame.payload.agent_id,state:frame.payload.state??'healthy'};
@@ -18,23 +19,22 @@ function receipt(frame:ProtocolFrame) {
   return {};
 }
 
-it('keeps a second Global available through Relay while an old child blocks recovery of its own root', async () => {
+async function seedColdRuntime() {
   const home = await mkdtemp(join(tmpdir(), 'nano-global-relay-scale-'));
-  const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
-  const server = new WebSocketServer({host:'127.0.0.1',port:0});
+  const store = new NodeStore(':memory:', 'owner');
   const agents: AgentConfiguration[] = Array.from({length:50}, (_,i) => ({
-    agentId:'agent-'+i, revision:'1', mode:'global', workspace:join(home, 'workspace-'+i), provider:'deepseek-official', model:'deepseek-flash',
+    agentId:'agent-'+i, revision:'1', mode:'global', workspace:join(home, 'workspace-'+i), provider:'fixture', model:'local-model',
     toolAllowlist:['seed_legacy_child'], knowledge:{enabled:false},
   }));
   const bindings=agents.map(agent=>store.bind({
     sessionId:'root-'+agent.agentId,conversationId:'global:'+agent.agentId,agentId:agent.agentId,
     cwd:agent.workspace,revision:'1',ownerId:'owner',
   }));
-  const root=bindings[0]!, other=bindings[1]!;
-  let native:RuntimeClient|undefined, relay:WebRelayConnection|undefined, product:GlobalAgent|undefined;
-  let socket:WebSocket|undefined, logs='', stage='listen';
-  const errors:unknown[]=[], traffic:ProtocolFrame[]=[], rpcTrace:unknown[]=[];
-  const step=(name:string)=>{stage=name;if(process.env.NANO_SCALE_TRACE) console.info(name);};
+  const root=bindings[0]!, other=bindings.at(-1)!;
+  let native:RuntimeClient|undefined;
+  let logs='', stage='seed';
+  const started=Date.now();
+  const step=(name:string)=>{stage=name;if(process.env.NANO_SCALE_TRACE) console.info(Date.now()-started,name);};
   const deadline=async<T>(task:Promise<T>):Promise<T>=>{
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{return await Promise.race([task,new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error('stage timed out')),45_000);})]);}
@@ -44,30 +44,18 @@ it('keeps a second Global available through Relay while an old child blocks reco
     if (error.code!=='ENOENT') throw error;
     return '';
   })).trim().split('\n').filter(Boolean).map(line=>JSON.parse(line));
-  const send=(binding:typeof root,id:string)=>{
-    const input:RelayInput={agent_id:binding.agentId,conversation_id:'chat-'+binding.agentId,relay_task_id:id,idempotency_key:id,
-      metadata:{conversation_type:'direct'},message:{id,content:id,sender_type:'user',sender_user_id:'owner',attachments:[]}};
-    socket!.send(JSON.stringify({type:'relay.message',payload:input}));
-  };
   const stopRuntime=async()=>{
     if (!native) return;
     native.process.kill('SIGKILL');
     await native.exited;
     native=undefined;
   };
+  const dispose=async()=>{
+    await stopRuntime();
+    store.close();
+    await rm(home,{recursive:true,force:true});
+  };
   try {
-    await new Promise<void>(resolve=>server.once('listening',resolve));
-    server.on('connection',connection=>{
-      socket=connection;
-      connection.on('message',data=>{
-        const frame=JSON.parse(String(data)) as ProtocolFrame;
-        traffic.push(frame);
-        const targets=(frame.payload.targets ?? []) as string[];
-        const result={conversations:targets.map(target=>({target,name:target,kind:'direct',channel:'web',participants:[],conversation_type:'direct'}))};
-        connection.send(JSON.stringify({type:frame.type==='conversation.query'?'conversation.query.result':'ack',payload:{message_type:frame.type,request_id:frame.payload.request_id,
-          relay_request_ids:1,ok:true,...receipt(frame),result}}));
-      });
-    });
     const fixture=join(home,'fixture.mjs');
     await writeFile(fixture,`import {appendFile,readFile} from 'node:fs/promises';
       import {setTimeout} from 'node:timers/promises';
@@ -125,7 +113,9 @@ it('keeps a second Global available through Relay while an old child blocks reco
       native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;}});
       native.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
       native.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
-      await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
+      await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,
+        providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKey:'fixture',models:[{id:'local-model',contextWindow:128000}]}},
+        agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
     };
     step('seed DSH');await deadline(start());
     await native!.rpc.request('session.ensure',root);
@@ -144,58 +134,109 @@ it('keeps a second Global available through Relay while an old child blocks reco
     await stopRuntime();
     await writeFile(join(home,'hold-child'),child);
     step('cold initialize');await deadline(start(true));
-    expect(await lines('reads.jsonl')).toEqual([]);
-    expect(await lines('blocked.jsonl')).toEqual([]);
-
-    relay=new WebRelayConnection({url:`http://127.0.0.1:${(server.address() as {port:number}).port}`,
-      credentials:()=>({accessToken:'fixture',registration:{node_id:'scale-node',agents:agents.map(agent=>agent.agentId)}}),
-      onFrame:frame=>frame.type==='relay.message' ? product!.receive(decodeRelayInput(frame.payload)) : undefined,
-      onError:error=>errors.push(error)});
-    product=new GlobalAgent({nodeId:'scale-node',ownerId:'owner',agents,store,inbox,runtime:{
-        request: async (method, value) => {
-          const input=value as {sessionId?:string};
-          rpcTrace.push([method,input.sessionId,'start']);
-          const result=await native!.rpc.request(method,value);
-          rpcTrace.push([method,input.sessionId,'done',method==='session.submit'?result:undefined]);
-          return result;
-        },
-        onNotification: listener => native!.rpc.onNotification(listener),
-      },relay,
-      image:async()=>'',onError:error=>errors.push(error)});
-    native!.rpc.handle('product.call',value=>product!.call(value as ProductCall));
-    native!.rpc.handle('model.check',()=>({published:false}));
-    step('relay register');await deadline(relay.start());
-    step('held A recovery');send(root,'resume-a');
-    await expect.poll(async()=>(await lines('blocked.jsonl')).some(row=>row.id===child),{timeout:30000}).toBe(true);
-    step('B delivery while A is held');send(other,'accept-b');
-    await expect.poll(async()=>(await lines('model.jsonl')).some(row=>row.id===other.sessionId),{timeout:30000}).toBe(true);
-    expect(traffic.some(frame=>frame.type==='node.delivery_receipt' && frame.payload.relay_task_id==='accept-b')).toBe(true);
-    expect((await lines('reads.jsonl')).every(row=>row.id!==child)).toBe(true);
-    expect(traffic.find(frame=>frame.type==='node.register')?.payload.agents).toHaveLength(50);
-
-    step('resume A');await unlink(join(home,'hold-child'));
-    await expect.poll(async()=>(await lines('model.jsonl')).some(row=>row.id===child &&
-      row.messages.some((message:{source?:{channel?:string;rpcId?:string}})=>message.source?.channel==='runtime-recovery' || message.source?.rpcId?.startsWith('nano-runtime-recovery:'))),{timeout:30000}).toBe(true);
-    const reads = await lines('reads.jsonl');
-    expect(reads.filter(row => row.id === root.sessionId && row.events > 1)).toHaveLength(1);
-    expect(reads.filter(row => row.id === child).length).toBeGreaterThan(0);
-    expect(errors).toEqual([]);
+    return {home, store, agents, root, other, child, native:native!, lines, step, deadline, dispose,
+      get stage(){return stage;}, get logs(){return logs;}};
   } catch (error) {
-    const model=(await lines('model.jsonl')).map(row=>({id:row.id,sources:row.messages.map((message:{source?:{kind?:string;channel?:string}})=>[message.source?.kind,message.source?.channel]).filter((source:unknown[])=>source[0])}));
-    const notices=await readFile(join(home,'storages/nano_subagent_recovery/sessions',root.sessionId+'.json'),'utf8').catch(()=>undefined);
-    const evidence=stage==='B delivery while A is held' ? await native?.rpc.request('session.lookup',{sessionId:other.sessionId,inputId:'inbox-wake:'+other.agentId+':2'}).catch(String) : undefined;
-    throw new Error(`${stage}: ${String(error)}\n${logs}\nmodel=${JSON.stringify(model)}\nnotices=${notices}\nB evidence=${JSON.stringify(evidence)}\nrpc=${JSON.stringify(rpcTrace)}\nerrors=${errors.join('\n')}`,{cause:error});
+    await dispose();
+    throw new Error(`${stage}: ${String(error)}\n${logs}`,{cause:error});
   }
-  finally {
-    await unlink(join(home,'hold-child')).catch(()=>{});
-    await stopRuntime();
-    await relay?.stop();
-    await product?.stop().catch(()=>{});
-    for (const connection of server.clients) connection.terminate();
-    await new Promise<void>(resolve=>server.close(()=>resolve()));
-    inbox.close();store.close();await rm(home,{recursive:true,force:true});
+}
+
+describe('cold Relay across 50 configured workspaces', () => {
+  let cold: Awaited<ReturnType<typeof seedColdRuntime>>;
+
+  beforeEach(async () => { cold=await seedColdRuntime(); }, 150_000);
+  afterEach(async () => { await cold?.dispose(); });
+
+  // Cold initialization registers presets before their workspace plugin mounts settle.
+  // Check progress for both halves of the real fleet without opening any session.
+  for (const offset of [0,25]) {
+    beforeEach(async () => {
+      const {agents,native,step}=cold;
+      step('workspace profiles '+(offset+1)+'-'+(offset+25));
+      await Promise.all(agents.slice(offset,offset+25).map(async agent=>{
+        const view=await native.rpc.request('plugins.manage',{agentId:agent.agentId,action:'list_bundles'}) as {workspace:string};
+        expect(await realpath(view.workspace)).toBe(await realpath(agent.workspace));
+      }));
+    }, 150_000);
   }
-},150000);
+
+  it('keeps a second Global available through Relay while an old child blocks recovery of its own root', async () => {
+    const {home,store,agents,root,other,child,native,lines,step,deadline}=cold;
+    const server=new WebSocketServer({host:'127.0.0.1',port:0});
+    const inbox=new InboxStore(':memory:');
+    let relay:WebRelayConnection|undefined, product:GlobalAgent|undefined, socket:WebSocket|undefined;
+    const errors:unknown[]=[], traffic:ProtocolFrame[]=[], rpcTrace:unknown[]=[];
+    const send=(binding:typeof root,id:string)=>{
+      const input:RelayInput={agent_id:binding.agentId,conversation_id:'chat-'+binding.agentId,relay_task_id:id,idempotency_key:id,
+        metadata:{conversation_type:'direct'},message:{id,content:id,sender_type:'user',sender_user_id:'owner',attachments:[]}};
+      socket!.send(JSON.stringify({type:'relay.message',payload:input}));
+    };
+    try {
+      await new Promise<void>(resolve=>server.once('listening',resolve));
+      expect(await lines('reads.jsonl')).toEqual([]);
+      expect(await lines('blocked.jsonl')).toEqual([]);
+      server.on('connection',connection=>{
+        socket=connection;
+        connection.on('message',data=>{
+          const frame=JSON.parse(String(data)) as ProtocolFrame;
+          traffic.push(frame);
+          const targets=(frame.payload.targets ?? []) as string[];
+          const result={conversations:targets.map(target=>({target,name:target,kind:'direct',channel:'web',participants:[],conversation_type:'direct'}))};
+          connection.send(JSON.stringify({type:frame.type==='conversation.query'?'conversation.query.result':'ack',payload:{message_type:frame.type,request_id:frame.payload.request_id,
+            relay_request_ids:1,ok:true,...receipt(frame),result}}));
+        });
+      });
+      relay=new WebRelayConnection({url:`http://127.0.0.1:${(server.address() as {port:number}).port}`,
+        credentials:()=>({accessToken:'fixture',registration:{node_id:'scale-node',agents:agents.map(agent=>agent.agentId)}}),
+        onFrame:frame=>frame.type==='relay.message' ? product!.receive(decodeRelayInput(frame.payload)) : undefined,
+        onError:error=>errors.push(error)});
+      product=new GlobalAgent({nodeId:'scale-node',ownerId:'owner',agents,store,inbox,runtime:{
+          request: async (method, value) => {
+            const input=value as {sessionId?:string};
+            rpcTrace.push([method,input.sessionId,'start']);
+            const result=await native.rpc.request(method,value);
+            rpcTrace.push([method,input.sessionId,'done',method==='session.submit'?result:undefined]);
+            return result;
+          },
+          onNotification: listener => native.rpc.onNotification(listener),
+        },relay,
+        image:async()=>'',onError:error=>errors.push(error)});
+      native.rpc.handle('product.call',value=>product!.call(value as ProductCall));
+      native.rpc.handle('model.check',()=>({published:false}));
+      step('relay register');await deadline(relay.start());
+      step('held A recovery');send(root,'resume-a');
+      await expect.poll(async()=>(await lines('blocked.jsonl')).some(row=>row.id===child),{timeout:30000}).toBe(true);
+      step('B delivery while A is held');send(other,'accept-b');
+      await expect.poll(async()=>(await lines('model.jsonl')).some(row=>row.id===other.sessionId),{timeout:30000}).toBe(true);
+      expect(traffic.some(frame=>frame.type==='node.delivery_receipt' && frame.payload.relay_task_id==='accept-b')).toBe(true);
+      expect((await lines('reads.jsonl')).every(row=>row.id!==child)).toBe(true);
+      expect(traffic.find(frame=>frame.type==='node.register')?.payload.agents).toHaveLength(50);
+
+      step('resume A');await unlink(join(home,'hold-child'));
+      await expect.poll(async()=>(await lines('model.jsonl')).some(row=>row.id===child &&
+        row.messages.some((message:{source?:{channel?:string;rpcId?:string}})=>message.source?.channel==='runtime-recovery' || message.source?.rpcId?.startsWith('nano-runtime-recovery:'))),{timeout:30000}).toBe(true);
+      step('A recovered');
+      const reads = await lines('reads.jsonl');
+      expect(reads.filter(row => row.id === root.sessionId && row.events > 1)).toHaveLength(1);
+      expect(reads.filter(row => row.id === child).length).toBeGreaterThan(0);
+      expect(errors).toEqual([]);
+    } catch (error) {
+      const model=(await lines('model.jsonl')).map(row=>({id:row.id,sources:row.messages.map((message:{source?:{kind?:string;channel?:string}})=>[message.source?.kind,message.source?.channel]).filter((source:unknown[])=>source[0])}));
+      const notices=await readFile(join(home,'storages/nano_subagent_recovery/sessions',root.sessionId+'.json'),'utf8').catch(()=>undefined);
+      const evidence=cold.stage==='B delivery while A is held' ? await native.rpc.request('session.lookup',{sessionId:other.sessionId,inputId:'inbox-wake:'+other.agentId+':2'}).catch(String) : undefined;
+      throw new Error(`${cold.stage}: ${String(error)}\n${cold.logs}\nmodel=${JSON.stringify(model)}\nnotices=${notices}\nB evidence=${JSON.stringify(evidence)}\nrpc=${JSON.stringify(rpcTrace)}\nerrors=${errors.join('\n')}`,{cause:error});
+    }
+    finally {
+      await rm(join(home,'hold-child'),{force:true});
+      await relay?.stop();
+      await product?.stop();
+      for (const connection of server.clients) connection.terminate();
+      await new Promise<void>(resolve=>server.close(()=>resolve()));
+      inbox.close();
+    }
+  },150000);
+});
 
 it('delivers a Relay frame through the production Node assembly before another target completes registration', async () => {
   const home=await mkdtemp(join(tmpdir(),'nano-node-registration-cut-'));

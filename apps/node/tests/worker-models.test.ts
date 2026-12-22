@@ -1,4 +1,5 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeCliFixture } from '../../../tests/cli-fixture.js';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -26,10 +27,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 }
 
 async function makeStubScript(dir: string, name: string, scriptBody: string): Promise<string> {
-  const filePath = join(dir, name);
-  await writeFile(filePath, `#!/usr/bin/env node\n${scriptBody}\n`, 'utf8');
-  await chmod(filePath, 0o755);
-  return filePath;
+  return writeCliFixture(join(dir, name), scriptBody);
 }
 
 function baseNodeConfig(ownerRoot?: string): NodeConfigurationFile {
@@ -74,7 +72,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
     const dir = await makeTempDir('nano-worker-probers-');
     const codexBin = await makeStubScript(
       dir,
-      'stub-codex',
+      'stub-codex.mjs',
       `
       import { createInterface } from 'node:readline';
       const rl = createInterface({ input: process.stdin });
@@ -109,7 +107,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
     );
     const claudeBin = await makeStubScript(
       dir,
-      'stub-claude',
+      'stub-claude.mjs',
       `
       import { createInterface } from 'node:readline';
       const rl = createInterface({ input: process.stdin });
@@ -140,7 +138,7 @@ describe('zero-token worker model discovery, caching, and node configuration val
     );
     const agyBin = await makeStubScript(
       dir,
-      'stub-agy',
+      'stub-agy.mjs',
       `
       import { createInterface } from 'node:readline';
       const rl = createInterface({ input: process.stdin });
@@ -378,7 +376,8 @@ it.each(['auth', 'models'])('reaps a pending %s probe on Gateway shutdown', asyn
   );
   const pending = manager.refresh();
   try {
-    await expect.poll(() => readFile(marker, 'utf8').catch(() => '')).not.toBe('');
+    // The models case starts two real processes before the shutdown under test.
+    await expect.poll(() => readFile(marker, 'utf8').catch(() => ''), { timeout: 3000 }).not.toBe('');
   } finally {
     controller.abort();
   }
