@@ -1,5 +1,24 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+
+/** Resolve Windows inbox bsdtar so Git Bash GNU tar never misparses drive letters. */
+export function resolveTarBin(
+  platform = process.platform,
+  fileExists = existsSync,
+  systemRoot = process.env.SystemRoot || 'C:\\Windows',
+) {
+  if (platform === 'win32') {
+    const normalizedRoot = systemRoot.replace(/[\\/]+$/, '');
+    const systemTar = `${normalizedRoot}\\System32\\tar.exe`;
+    if (fileExists(systemTar)) return systemTar;
+    const fallbackTar = 'C:\\Windows\\System32\\tar.exe';
+    if (systemTar.toLowerCase() !== fallbackTar.toLowerCase() && fileExists(fallbackTar)) {
+      return fallbackTar;
+    }
+  }
+  return 'tar';
+}
 
 const repository = 'ghcr.io/mrchen116/crewden-im';
 const source = 'https://github.com/Mrchen116/nano-multiagent';
@@ -36,8 +55,8 @@ export function releaseCompose(template, image) {
 }
 
 /** Check the bytes consumed by the export command, independently of the outer manifest. */
-export function verifyDesktopImage(archive, version, revision, image) {
-  const meta = JSON.parse(execFileSync('tar', ['-xOf', archive, '.nano-release.json']));
+export function verifyDesktopImage(archive, version, revision, image, tarBin = resolveTarBin()) {
+  const meta = JSON.parse(execFileSync(tarBin, ['-xOf', archive, '.nano-release.json']));
   if (meta.version !== version || meta.source_commit !== revision || meta.im_image !== image)
     throw new Error(`Desktop archive does not match the release and IM image: ${archive}`);
 }

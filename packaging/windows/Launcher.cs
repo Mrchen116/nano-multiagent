@@ -112,6 +112,58 @@ internal static class Launcher {
         }
         Register(Path.Combine(directory, "Crewden.exe"), true);
     }
+    static void Uninstall() {
+        var installRoot = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
+        var configs = Path.Combine(installRoot, "connections");
+        if (Directory.Exists(configs)) {
+            foreach (var dir in Directory.GetDirectories(configs)) {
+                if (!File.Exists(Path.Combine(dir, ".windows-active.json"))) continue;
+                // Connections taken over by Crewden Desktop stay untouched.
+                if (File.Exists(Path.Combine(dir, ".desktop-active.json"))) continue;
+                var config = Path.Combine(dir, "config.yaml");
+                if (!File.Exists(config)) continue;
+                string versionRoot = null;
+                try {
+                    var data = Package.Json.Deserialize<Dictionary<string, string>>(
+                        File.ReadAllText(Path.Combine(dir, ".windows-active.json")));
+                    string sha;
+                    if (data != null && data.TryGetValue("sha256", out sha) && Package.Digest(sha))
+                        versionRoot = Path.Combine(Package.Home, "versions", sha);
+                } catch (Exception) {
+                    continue;
+                }
+                if (versionRoot != null &&
+                    File.Exists(Path.Combine(versionRoot, "runtime", "node.exe")) &&
+                    File.Exists(Path.Combine(versionRoot, "apps/node/lib/cli.js"))) {
+                    Cli(versionRoot, "autostart-off", "--config", config);
+                    Cli(versionRoot, "stop", "--config", config);
+                }
+            }
+        }
+        if (File.Exists(Shortcut)) File.Delete(Shortcut);
+        Registry.CurrentUser.DeleteSubKeyTree(Scheme, false);
+        using (var mutex = new Mutex(false, Package.PrepareMutexName())) {
+            try {
+                if (!mutex.WaitOne(TimeSpan.FromSeconds(30)))
+                    throw new IOException("其他安装或更新正在运行，请稍后重试。");
+            } catch (AbandonedMutexException) { }
+            try {
+                if (Directory.Exists(Package.Home)) {
+                    foreach (var subdir in new[] { "versions", "cache", "installers" }) {
+                        var target = Path.Combine(Package.Home, subdir);
+                        if (Directory.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) == 0)
+                            Package.RemoveTree(target);
+                    }
+                    foreach (var left in Directory.GetDirectories(Package.Home, "stage-*")) {
+                        if (Regex.IsMatch(Path.GetFileName(left), @"\Astage-[0-9a-f]{32}\z") &&
+                            (File.GetAttributes(left) & FileAttributes.ReparsePoint) == 0)
+                            Package.RemoveTree(left);
+                    }
+                }
+            } finally { mutex.ReleaseMutex(); }
+        }
+    }
     internal static string ParseUri(string raw) {
         const string invalid = "无法识别此 Crewden 连接。";
         Package.Check(raw != null && raw.Length <= 4096 &&
@@ -330,9 +382,10 @@ internal static class Launcher {
     static int Main(string[] args) {
         Application.EnableVisualStyles();
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-        bool unattended = args.Length > 0 && args[0] == "prepare";
+        bool unattended = args.Length > 0 && (args[0] == "prepare" || args[0] == "uninstall");
         try {
             if (args.Length == 0) Manage();
+            else if (args.Length == 1 && args[0] == "uninstall") Uninstall();
             else if (args.Length == 2 && args[0] == "install") Install(Path.GetFullPath(args[1]));
             else if (args.Length == 2 && args[0] == "uri") Connect(ParseUri(args[1]), false);
             else if (args.Length == 2 && args[0] == "connect") Connect(Package.Origin(args[1]), true);
