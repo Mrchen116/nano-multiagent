@@ -152,3 +152,12 @@ it("does not query desktopLan on HTTPS, loopback, or plain Web sessions",async()
   }
   expect(spy).not.toHaveBeenCalled();
 });
+
+it("clears plain Web localStorage composer drafts on sign-out even on a private RFC1918 LAN origin",()=>{
+  setDesktopBootContextForTest(null);
+  const draftKey = "crewden:composer-drafts::http://192.168.10.5:8011::web-user";
+  localStorage.setItem(draftKey, JSON.stringify({chat:{draft:"secret"}}));
+  useAuthStore.getState().setSession({access_token:"test",user:testAuthUser("web-user","web-user","Web User")});
+  act(()=>useAuthStore.getState().clear());
+  expect(localStorage.getItem(draftKey)).toBeNull();
+});

@@ -4821,6 +4821,12 @@ pub(crate) fn persist_auth_session_from_im(
 
     let mut config = state.host_config.write().unwrap();
     let mut sessions = state.sessions.write().unwrap();
+    if let Some(token) = refreshing_token {
+        let previous = sessions.by_origin.get(storage_key);
+        if previous.is_none_or(|s| s.refresh_token != token) {
+            return Err("Desktop session changed during refresh".into());
+        }
+    }
     let mut lan_hosts_changed = false;
     let bound;
     let storage_key = if refreshing_token.is_none() && storage_key != SOLO_STORAGE_KEY {
@@ -4884,9 +4890,6 @@ pub(crate) fn persist_auth_session_from_im(
         storage_key
     };
     let previous = sessions.by_origin.get(storage_key);
-    if refreshing_token.is_some_and(|token| previous.is_none_or(|s| s.refresh_token != token)) {
-        return Err("Desktop session changed during refresh".into());
-    }
     let mut retired_sidebar_uuids = Vec::new();
     let principal_changed = previous.is_none_or(|s| s.user_id != user_id);
     if principal_changed {

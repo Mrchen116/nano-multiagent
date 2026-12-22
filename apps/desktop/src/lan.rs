@@ -482,11 +482,23 @@ pub(super) struct Confirmation {
 
 const CHANGED: &str = "团队连接已改变，请重新验证";
 impl Ticket {
-    fn matches(&self, cfg: &PersistedHostConfig, sessions: &StoredSessionsFile) -> bool {
+    fn matches(
+        &self,
+        cfg: &PersistedHostConfig,
+        sessions: &StoredSessionsFile,
+        check_expiry: bool,
+    ) -> bool {
+        let lan_consistent = match self.expected_id.as_deref() {
+            Some(expected) => cfg.lan_id_for_key(&self.key) == Some(expected),
+            None => cfg
+                .lan_id_for_key(&self.key)
+                .is_none_or(|id| id == self.candidate_id),
+        };
         cfg.context_epoch == self.epoch
             && cfg.storage_key() == self.key
             && cfg.im_origin != self.origin
-            && self.expires > Instant::now()
+            && (!check_expiry || self.expires > Instant::now())
+            && lan_consistent
             && sessions
                 .by_origin
                 .get(&self.key)
@@ -564,7 +576,7 @@ pub(super) async fn verify(
         value: random_hex_token(24),
         expires: Instant::now() + Duration::from_secs(20),
     };
-    if !ticket.matches(&latest_cfg, &latest_sessions) {
+    if !ticket.matches(&latest_cfg, &latest_sessions, true) {
         return json_error(StatusCode::CONFLICT, CHANGED);
     }
     let value = ticket.value.clone();
@@ -598,7 +610,7 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
     let (old, owner, refresh_token) = {
         let cfg = state.host_config.read().unwrap();
         let sessions = state.sessions.read().unwrap();
-        if !t.matches(&cfg, &sessions) {
+        if !t.matches(&cfg, &sessions, true) {
             return Err(CHANGED.into());
         }
         let session = &sessions.by_origin[&t.key];
@@ -664,24 +676,35 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
     // For a pre-upgrade legacy `http://<LAN-IP>:<port>` workspace that had never learned a
     // `lan_im_id` before going offline, verify the existing session against the candidate BEFORE
     // stopping the node or mutating config so a wrong server can never wipe the local session.
-    let legacy_session = if t.expected_id.is_none() {
-        Some(tokio::runtime::Handle::current().block_on(verify_legacy_session(
+    // Once the candidate rotates the single-use refresh token, persist `rotated` immediately so
+    // any subsequent stop/write error cannot strand the user with a revoked token.
+    if t.expected_id.is_none() {
+        let rotated = tokio::runtime::Handle::current().block_on(verify_legacy_session(
             &t.origin,
             &refresh_token,
             &t.user,
             &t.candidate_id,
-        ))?)
-    } else {
-        None
-    };
+        ))?;
+        let mut sessions = state.sessions.write().unwrap();
+        if sessions
+            .by_origin
+            .get(&t.key)
+            .is_some_and(|s| s.refresh_token == refresh_token && s.user_id == t.user)
+        {
+            let mut next_sessions = sessions.clone();
+            next_sessions.by_origin.insert(t.key.clone(), rotated);
+            write_private_json(&state.paths.sessions_path(), &next_sessions)?;
+            *sessions = next_sessions;
+        }
+    }
     if restart {
         run(&old, Some("stop"))?;
     }
     drop(_idle_hold);
     let apply = || -> Result<(), String> {
         let mut cfg = state.host_config.write().unwrap();
-        let mut sessions = state.sessions.write().unwrap();
-        if !t.matches(&cfg, &sessions) {
+        let sessions = state.sessions.read().unwrap();
+        if !t.matches(&cfg, &sessions, false) {
             return Err(CHANGED.into());
         }
         let mut next = cfg.clone();
@@ -694,15 +717,7 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
                 ws.lan_im_id = Some(t.candidate_id.clone());
             }
         }
-        let active_session = if let Some(rotated) = legacy_session.clone() {
-            let mut next_sessions = sessions.clone();
-            next_sessions.by_origin.insert(t.key.clone(), rotated.clone());
-            write_private_json(&state.paths.sessions_path(), &next_sessions)?;
-            *sessions = next_sessions;
-            rotated
-        } else {
-            sessions.by_origin[&t.key].clone()
-        };
+        let active_session = sessions.by_origin[&t.key].clone();
         write_private_json(&state.paths.host_config_path(), &next)?;
         *cfg = next;
         state.network_proxy.sync_verified_lan_direct_hosts(&cfg);
@@ -1102,5 +1117,50 @@ mod tests {
             "rt-new"
         );
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn stale_refresh_token_cannot_backfill_or_resurrect_removed_workspace() {
+        use crate::config::DesktopCliOptions;
+        use crate::notifications::NoopUiBridge;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server(paths, None, None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let state = host.state.clone();
+        let removed_key = "http://192.168.10.5:8011";
+        let id = "4fe46f56-5215-4bd1-93a8-f24cbfd985d1";
+        let refresh_reply = json!({
+            "lan_im_id": id,
+            "access_token": "at-stale",
+            "refresh_token": "rt-stale-next",
+            "user": {
+                "id": "u1",
+                "username": "alice",
+                "display_name": "Alice",
+                "owner_id": "u1",
+                "locale": "zh",
+                "default_entry_node_id": null,
+                "owned_node_ids": [],
+                "created_at": "2026-01-01T00:00:00Z",
+                "membership_status": "active",
+                "team_role": "member",
+                "is_company_admin": false
+            }
+        });
+        let err = persist_auth_session_from_im(&state, removed_key, &refresh_reply, Some("rt-old"))
+            .unwrap_err();
+        assert!(err.contains("changed during refresh"), "{err}");
+        let cfg = state.host_config.read().unwrap();
+        assert!(!cfg
+            .saved_workspaces
+            .iter()
+            .any(|w| w.storage_key == removed_key));
+        assert!(cfg.lan_id_for_key(removed_key).is_none());
     }
 }

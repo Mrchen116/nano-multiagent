@@ -589,6 +589,25 @@ extension SessionTests {
         XCTAssertEqual(saved.id, id)
         XCTAssertEqual(saved.origin, new)
         XCTAssertEqual(saved.scope, old)
+
+        // Start a hung background refresh against the unreachable old IP and verify that
+        // legacy unbound recovery cancels it rather than discarding the rotated token.
+        let hungOld = SessionTestTransport(refreshData: refreshReply, held: ["/im/v1/auth/refresh"])
+        let hungFile = attemptDirectory.appending(path: "legacy-unbound-hung.json")
+        let hungVault = LockedMemoryCredentials()
+        try hungVault.save(StoredSession(refresh_token: "rt-orig", user: user()))
+        let hungSession = Session(baseURL: old, transport: hungOld, credentials: hungVault, sendAttempts: attemptStore,
+                                  binding: nil, bindingFile: hungFile, probe: probe)
+        let bgRefresh = Task { try? await hungSession.restore() }
+        await hungOld.waitFor("/im/v1/auth/refresh")
+        await probe.setAcceptRefresh(true)
+        try await hungSession.updateLANAddress(new, userID: user().id)
+        await hungOld.release("/im/v1/auth/refresh")
+        _ = await bgRefresh.value
+        XCTAssertEqual(hungSession.baseURL, new)
+        XCTAssertEqual(hungSession.storageOrigin, old)
+        XCTAssertEqual(try hungVault.load()?.refresh_token, "rt-new")
+        XCTAssertEqual(LANBinding.load(from: hungFile)?.origin, new)
     }
 }
 

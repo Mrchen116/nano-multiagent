@@ -67,8 +67,10 @@ actor Session {
             return
         }
         // Pre-upgrade legacy standalone LAN session (`http://<RFC1918>:<port>` with no saved LANBinding):
-        // probe the candidate's LAN identity first (zero credentials), then confirm the existing
-        // session against the candidate without clearing local credentials on 401.
+        // probe the candidate's LAN identity first (zero credentials), cancel any stale old-origin
+        // refresh flight before rotating the single-use refresh token, then persist credentials
+        // before writing the binding file so a late cancellation or write error never strands the
+        // user with a revoked token.
         guard baseURL.scheme == "http", ServerOrigin.isRFC1918IPv4(baseURL.host ?? ""),
               let current = stored, current.user.id == userID else {
             throw URLError(.badURL)
@@ -78,6 +80,13 @@ actor Session {
         updateID = id
         defer { if updateID == id { updateID = nil } }
         let candidateID = try await LANBinding.fetchIdentity(from: candidate, transport: probe)
+        try Task.checkCancellation()
+        try assertOwner(userID, revision: revision)
+        guard updateID == id else { throw CancellationError() }
+        if let bindingFile, LANBinding.load(from: bindingFile) != nil { throw CancellationError() }
+        // Cancel any hung refresh against the unreachable old IP so it cannot race or block recovery.
+        refreshFlight?.task.cancel()
+        refreshFlight = nil
         let refreshReq = try makeRequest(
             base: candidate,
             path: IMNativeOperation.identityRefresh.template,
@@ -94,18 +103,23 @@ actor Session {
             throw LANIdentityMismatch()
         }
         guard pair.user.id == userID, pair.lan_im_id == candidateID else { throw LANIdentityMismatch() }
+        // The server has already rotated `current.refresh_token -> pair.refresh_token`.
+        // Persist the rotated session immediately whenever this session is still active so late
+        // cancellation or binding-file errors can never leave Keychain holding the revoked token.
+        let rotated = StoredSession(refresh_token: pair.refresh_token, user: pair.user)
+        if generation == revision, stored?.refresh_token == current.refresh_token {
+            try credentials.save(rotated)
+            stored = rotated
+            access = pair.access_token
+        }
         try Task.checkCancellation()
         try assertOwner(userID, revision: revision)
         guard updateID == id, refreshFlight == nil else { throw CancellationError() }
         if let bindingFile, LANBinding.load(from: bindingFile) != nil { throw CancellationError() }
         let next = LANBinding(id: candidateID, userID: userID, origin: candidate, legacyScope: baseURL)
-        let rotated = StoredSession(refresh_token: pair.refresh_token, user: pair.user)
         if let bindingFile { try next.save(to: bindingFile) }
-        try credentials.save(rotated)
         if transport is LiveTransport { transport = LiveTransport(directLAN: true) }
         invalidateRequests()
-        stored = rotated
-        access = pair.access_token
         endpoint.withLock { [next] in $0 = (candidate, next) }
     }
 

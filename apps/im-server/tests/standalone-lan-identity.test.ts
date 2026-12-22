@@ -135,12 +135,19 @@ describe('Standalone LAN IM persistent identity and session binding', () => {
       publicUrl: 'http://192.168.10.20:8011',
     });
     try {
-      const forwardedHttps = await httpApp.inject({
-        method: 'GET',
-        url: '/im/v1/lan/identity',
-        headers: { host: '192.168.10.20:8011', 'x-forwarded-proto': 'https' },
-      });
-      expect(forwardedHttps.statusCode).toBe(404);
+      for (const headers of [
+        { host: '192.168.10.20:8011', 'x-forwarded-proto': 'https' },
+        { host: '192.168.10.20:8011', 'x-forwarded-proto': 'https, http' },
+        { host: '192.168.10.20:8011', forwarded: 'for=10.0.0.1;proto=https' },
+        { host: '192.168.10.20:8011', forwarded: 'for=10.0.0.1;proto="HTTPS", for=10.0.0.2;proto=http' },
+      ]) {
+        const forwardedHttps = await httpApp.inject({
+          method: 'GET',
+          url: '/im/v1/lan/identity',
+          headers,
+        });
+        expect(forwardedHttps.statusCode, JSON.stringify(headers)).toBe(404);
+      }
     } finally {
       await httpApp.close();
     }

@@ -123,7 +123,10 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       if (!allowed) return;
     } else {
       if (process.env.IM_PUBLIC_MODE === "1" || isHttps) return;
-      if (String(request.headers["x-forwarded-proto"] ?? "").toLowerCase() === "https") return;
+      const forwardedProto = String(request.headers["x-forwarded-proto"] ?? "");
+      if (forwardedProto.split(",").some((part) => part.trim().toLowerCase() === "https")) return;
+      const forwarded = String(request.headers["forwarded"] ?? "");
+      if (/(?:^|[;,\s])proto\s*=\s*"?https"?(?=$|[;,\s])/i.test(forwarded)) return;
     }
     const read = () => ctx.db.prepare('SELECT lan_im_id FROM solo_lan_identity WHERE singleton=1').get();
     return identityHttp.lanIdentity.response.parse(read() ?? identity.transaction(() => {

@@ -791,7 +791,8 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                     Some(solo_origin),
                 )
             } else if let Some(ws) = host_cfg.as_ref().and_then(|cfg| cfg.saved_workspaces.iter().find(|ws| {
-                (crate::config::lan_id(&ws.storage_key).is_some() || ws.lan_im_id.is_some())
+                (crate::config::lan_id(&ws.storage_key).is_some()
+                    || ws.lan_im_id.as_deref().is_some_and(crate::config::is_lan_uuid))
                     && sha256_hex(ws.storage_key.as_bytes())[..16] == slug
             })) {
                 (Some(ws.storage_key.clone()), Some(ws.im_origin.clone()))

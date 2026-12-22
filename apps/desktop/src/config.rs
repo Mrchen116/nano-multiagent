@@ -907,7 +907,8 @@ impl PersistedHostConfig {
                 .find(|w| {
                     w.mode == WorkspaceMode::Remote
                         && w.im_origin == self.im_origin
-                        && (lan_id(&w.storage_key).is_some() || w.lan_im_id.is_some())
+                        && (lan_id(&w.storage_key).is_some()
+                            || w.lan_im_id.as_deref().is_some_and(is_lan_uuid))
                 })
                 .map(|w| w.storage_key.clone())
                 .unwrap_or_else(|| self.im_origin.clone())

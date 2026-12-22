@@ -26,7 +26,7 @@ function clearPersistedComposerDraftKeys(userId?: string): void {
         if (key.startsWith(COMPOSER_DRAFT_STORAGE_PREFIX)) {
           // A failed login in another workspace shares this Desktop origin.
           const scopedOwnerKey = key.slice(COMPOSER_DRAFT_STORAGE_PREFIX.length).split("::")[0];
-          if (isLanStorageKey(scopedOwnerKey) &&
+          if (desktopPrefix && isLanStorageKey(scopedOwnerKey) &&
               !key.startsWith(`${COMPOSER_DRAFT_STORAGE_PREFIX}${desktopPrefix}::`)) continue;
           if (!userId || key.endsWith(`::${userId}`)) {
             toRemove.push(key);

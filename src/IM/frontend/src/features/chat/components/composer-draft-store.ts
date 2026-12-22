@@ -310,12 +310,13 @@ function pruneStaleDesktopDraftKeys(activeOrigin: string, activeEpoch: number): 
 export function clearDesktopComposerDraftStorage(userId?: string): void {
   if (typeof window === "undefined") return;
   try {
+    const desktopKey = getDesktopStorageKey();
     const toRemove: string[] = [];
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
       if (!k || !k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) continue;
-      if (isLanDraftStorageKey(k) &&
-          !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}${getDesktopStorageKey()}::`)) continue;
+      if (desktopKey && isLanDraftStorageKey(k) &&
+          !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}${desktopKey}::`)) continue;
       if (!userId || k.endsWith(`::${userId}`)) {
         toRemove.push(k);
       }
