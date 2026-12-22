@@ -24,6 +24,11 @@ export async function nightly(desktop,root,stub) {
   assert.equal(ps("Test-Path 'HKCU:\\Software\\Crewden\\Desktop'"),'False');
   const base = 'D:\\Crewden CI ' + crypto.randomUUID().slice(0,8);
   const dir = join(base,'data');
+  for (const key of ['NANO_INSTALL_ROOT','CREWDEN_DESKTOP_HOME','CREWDEN_WEBVIEW_DATA_DIR']) {
+    assert(!process.env[key],'unexpected installed data override ' + key);
+  }
+  const verifyRoot = () => assert.equal(
+    ps("Get-ItemPropertyValue 'HKCU:\\Software\\Crewden\\Desktop' DataRoot").toLowerCase(),dir.toLowerCase());
   const exe = join(base,'CrewdenDesktop.exe');
   const candidate = resolve('dist/desktop-windows-release');
   const hash = read(join(candidate,'manifest.desktop-win32-x64.json')).sha256;
@@ -43,6 +48,7 @@ export async function nightly(desktop,root,stub) {
   assert(!existsSync(base));
   install(join(process.env.RUNNER_TEMP,setup),['/DIR=' + base]);
   try {
+    verifyRoot();
     await app.start();
     const prior = await app.create();
     await app.chat(1);
@@ -53,6 +59,7 @@ export async function nightly(desktop,root,stub) {
     assert(existsSync(join(dir,'nano','solo-im','im_service.sqlite3')));
     console.log('old version',old);
     install(join(candidate,setup));
+    verifyRoot();
     signal('slow');
     await app.start(env);
     const delay = records('delay')[0];

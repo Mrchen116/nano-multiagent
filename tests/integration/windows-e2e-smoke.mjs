@@ -14,8 +14,8 @@ const load = path => existsSync(path) && JSON.parse(readFileSync(path,'utf8'));
 const text = path => existsSync(path) ? readFileSync(path,'utf8') : '';
 
 async function desktop(dir, exe, installed = false) {
-  const args = ['--isolated-root',dir];
-  if (!installed) args.push('--dev-repo-root',process.cwd());
+  // Installed runs must discover the previous data through the installer's DataRoot.
+  const args = installed ? [] : ['--isolated-root',dir,'--dev-repo-root',process.cwd()];
   const conn = join(dir,'nano','connections','solo-local');
   const gateway = () => load(join(conn,'.gateway-state.json'));
   const log = () => text(join(conn,'gateway.log'));
