@@ -34,7 +34,7 @@
    - 将 `scripts/render-windows-host-contract.ts` 与 `packaging/windows/Package.cs` 中的 `.Split(' ')` / `.Split('/')` 替换为 `.Split(new[] { ' ' })` / `.Split(new[] { '/' })`，并重新运行 `scripts/generate-client-contracts.ts` 同步生成 `packaging/windows-host/WindowsHostContract.generated.cs`。
 5. **Q6 Windows 独立安装器干净卸载**：
    - `packaging/windows/Crewden.iss` 改为 `Uninstallable=yes`、`CreateAppDir=yes`、`AppPublisher=Crewden`、`CloseApplications=yes`，补充 `UninstallDisplayName`、`UninstallDisplayIcon={app}\Crewden.exe`，将 `Crewden.exe` / `Crewden.exe.config` 安装到 `{app}`，并在 `CurUninstallStepChanged(usUninstall)` 调用 `{app}\Crewden.exe uninstall`（主程序缺失时回退清理注册表与快捷方式）。
-   - `packaging/windows/Launcher.cs` 新增无人值守 `uninstall` 命令：停止并关闭独立节点连接（跳过已被 Crewden Desktop 接管含 `.desktop-active.json` 的连接，绝不删除 `%USERPROFILE%\.nanoassistant` 用户数据）、移除开始菜单快捷方式 `Crewden.lnk` 与 `HKCU\Software\Classes\crewden` 协议注册表项，并在 `CrewdenPrepare` 互斥锁下用 `Package.RemoveTree`（不穿透 junction）清理 `versions/`、`cache/`、`installers/`、`stage-*`。同时强化 `Package.PrivateRoot()` 在目录已存在时仍校验并收紧每用户私有 ACL。
+   - `packaging/windows/Launcher.cs` 新增无人值守 `uninstall` 命令：先获取 `CrewdenPrepare` 互斥锁并确认无进行中的 `-Update` 计划任务，随后关闭位于 `%LocalAppData%\Crewden` 下的 `Crewden.exe` 窗口、停止并关闭独立节点连接（跳过已被 Crewden Desktop 接管含 `.desktop-active.json` 的连接，绝不删除 `%USERPROFILE%\.nanoassistant` 用户数据）、删除对应的 `Crewden-Gateway-<hash>` 及 `-Update` Windows 计划任务，使用 `Package.RemoveTree`（不穿透 junction）清理 `versions/`、`cache/`、`installers/`、`stage-*`，最后移除开始菜单快捷方式 `Crewden.lnk` 与 `HKCU\Software\Classes\crewden` 协议注册表项。同时强化 `Package.PrivateRoot()` 在目录已存在时仍校验并收紧每用户私有 ACL。
 
 ## 边界与非目标
 
