@@ -3,7 +3,7 @@ import { directoryAccess, directoryAgents } from './agent-directory.js';
 import {captureContactChanges, contactsRevision} from './contact-changes.js';
 import {captureDynamicGroupTitles} from './conversation-name.js';
 import type {ToNodeRequest} from '@nano/product-contracts/im-chat-http';
-import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync } from '@nano/product-contracts/im-chat-http';
+import { chatRelayHttp, GatewayReplyError, decodeRelayInput, checkNodeChatOperation, checkNodeNotice, checkGatewayReply, receiptStatus, imToNodeFrame, nodeToImFrame, nodeRegistration, nodeRegistrationAck, userControl, userEventFrame, userPong, userResync, userStreamReady, USER_STREAM_CLOSE_REPLACED, USER_STREAM_CLOSE_REPLACED_REASON } from '@nano/product-contracts/im-chat-http';
 import { cancelChatRelay, canAgentAccessConversation, canDeliverRelayToNode, chatAllowed, publishCollaborationScopeTransitionEffects, reconcileMessageDeliveryStatus, type ScopeTransitionEffects } from './collaboration.js';
 import { convergeAgentProfileFromNode } from './control.js';
 import { readAgentProfile } from './configuration-records.js';
@@ -67,12 +67,57 @@ type Browser = {
   sessionId: string;
   ready: boolean;
   cursor: number;
+  connectedAt: number;
   lastSeen: number;
 };
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
   readonly nodes = new Map<string, Connection>();
   readonly browsers = new Set<Browser>();
+  static readonly USER_WS_MAX_CONNECTIONS = 5;
+  static readonly USER_WS_BUSY_RETRY_AFTER_SECONDS = 30;
+  static readonly USER_WS_CLOSE_REPLACED = USER_STREAM_CLOSE_REPLACED;
+  static readonly USER_WS_CLOSE_REPLACED_REASON = USER_STREAM_CLOSE_REPLACED_REASON;
+  activeUserBrowserCount(userId: string): number {
+    let active = 0;
+    for (const browser of this.browsers) {
+      if (browser.socket.readyState === 3) {
+        this.browsers.delete(browser);
+        continue;
+      }
+      if (browser.userId === userId && browser.socket.readyState === 1) active += 1;
+    }
+    return active;
+  }
+  /** Evict the least-recently-active open user sockets so a newly admitted window/device never hits a 503 wall.
+   *
+   * Args:
+   *   userId: Authenticated human user ID whose live sockets are bounded.
+   *   maxRemaining: Maximum number of existing OPEN sockets allowed to remain after eviction.
+   * Returns:
+   *   Number of existing sockets evicted with Close(4009, "replaced").
+   */
+  evictOldestUserBrowsers(userId: string, maxRemaining: number): number {
+    const active: Browser[] = [];
+    for (const browser of this.browsers) {
+      if (browser.socket.readyState === 3) {
+        this.browsers.delete(browser);
+        continue;
+      }
+      if (browser.userId === userId && browser.socket.readyState === 1) {
+        active.push(browser);
+      }
+    }
+    const excess = active.length - Math.max(0, maxRemaining);
+    if (excess <= 0) return 0;
+    active.sort((a, b) => (a.lastSeen - b.lastSeen) || (a.connectedAt - b.connectedAt));
+    for (let i = 0; i < excess; i++) {
+      const victim = active[i]!;
+      this.browsers.delete(victim);
+      victim.socket.close(Gateway.USER_WS_CLOSE_REPLACED, Gateway.USER_WS_CLOSE_REPLACED_REASON);
+    }
+    return excess;
+  }
   private readonly rpc = new NodeRpc<Connection>({
     current: nodeId => this.nodes.get(nodeId),
     windows: nodeId => this.nodes.get(nodeId)?.managedWindows === true,
@@ -1828,84 +1873,115 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
     });
     socket.on("close", () => g.disconnect(c));
   });
-  app.get(chatRelayHttp.userSocket.route.url, { websocket: true }, (socket, req) => {
-    const origin = req.headers.origin;
-    if (!isTrustedBrowserOrigin(ctx, origin)) {
-      socket.close(1008);
-      return;
-    }
-    try {
-      ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
-    } catch {
-      socket.close(1013);
-      return;
-    }
-    const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
-    if (!session) {
-      socket.close(1008);
-      return;
-    }
-    if ([...g.browsers].filter((b) => b.userId === session.user_id).length >= 5) {
-      socket.close(1013);
-      return;
-    }
-    let windowAt = Date.now(),
-      framesInWindow = 0;
-    const b: Browser = {
-      socket,
-      userId: session.user_id,
-      sessionId: session.session_id,
-      ready: false,
-      cursor: 0,
-      lastSeen: Date.now(),
-    };
-    g.browsers.add(b);
-    socket.on("pong", () => {
-      b.lastSeen = Date.now();
-    });
-    const timer = setTimeout(() => {
-      if (g.browserValid(b)) g.replay(b, 0);
-      else socket.close(1008);
-    }, 30000);
-    socket.on("message", (raw) => {
-      if (Date.now() - windowAt >= 60000) {
-        windowAt = Date.now();
-        framesInWindow = 0;
-      }
-      if (++framesInWindow > 120) {
-        socket.close(1013);
-        return;
-      }
-      if (
-        (Array.isArray(raw) ? raw.reduce((n, b) => n + b.byteLength, 0) : raw.byteLength) > 65536
-      ) {
-        socket.close(1009);
-        return;
-      }
-      if (!g.browserValid(b)) {
+  const rateLimitedUserRequests = new WeakSet<object>();
+  app.get(
+    chatRelayHttp.userSocket.route.url,
+    {
+      websocket: true,
+      // Enforce source IP rate limits BEFORE HTTP 101 upgrade so abusive/storm reconnects
+      // receive HTTP 429 + Retry-After instead of a misleading `onopen` + immediate close.
+      preHandler: async (req, reply) => {
+        if (!(req as { ws?: boolean }).ws) return;
+        if (!isTrustedBrowserOrigin(ctx, req.headers.origin)) return;
+        try {
+          ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
+        } catch (err) {
+          const retryAfter = Math.max(
+            1,
+            Number((err as { retry_after?: number }).retry_after ?? Gateway.USER_WS_BUSY_RETRY_AFTER_SECONDS),
+          );
+          return reply
+            .code(429)
+            .header("Retry-After", String(retryAfter))
+            .send({ detail: "temporarily rate limited", retry_after: retryAfter });
+        }
+        rateLimitedUserRequests.add(req.raw);
+      },
+    },
+    (socket, req) => {
+      const checkedInPreHandler = rateLimitedUserRequests.has(req.raw);
+      rateLimitedUserRequests.delete(req.raw);
+      const origin = req.headers.origin;
+      if (!isTrustedBrowserOrigin(ctx, origin)) {
         socket.close(1008);
         return;
       }
-      b.lastSeen = Date.now();
-      try {
-        const p = userControl(JSON.parse(raw.toString()));
-        if (p?.op === "resume") {
-          clearTimeout(timer);
-          g.replay(
-            b,
-            p.after_event_id, p.contacts_revision,
-          );
-        } else if (p?.op === "ping") g.write(socket,userPong);
-      } catch (err) {
-        nodeProcess.stderr.write(
-          `[im-gateway] user=${b.userId} control frame rejected: ${(err as Error)?.message ?? String(err)}\n`,
-        );
-        socket.close(1003);
+      if (!checkedInPreHandler) {
+        try {
+          ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
+        } catch {
+          socket.close(1013);
+          return;
+        }
       }
-    });
-    socket.on("close", () => {
-      clearTimeout(timer);
-      g.browsers.delete(b);
-    });
-  });
+      const session = ctx.identity.consumeTicket(query(req, chatRelayHttp.userSocket.route).ticket ?? "");
+      if (!session) {
+        socket.close(1008);
+        return;
+      }
+      const userId = String(session.user_id);
+      g.evictOldestUserBrowsers(userId, Gateway.USER_WS_MAX_CONNECTIONS - 1);
+      const connectedAt = Date.now();
+      let windowAt = connectedAt,
+        framesInWindow = 0;
+      const b: Browser = {
+        socket,
+        userId,
+        sessionId: session.session_id,
+        ready: false,
+        cursor: 0,
+        connectedAt,
+        lastSeen: connectedAt,
+      };
+      g.browsers.add(b);
+      g.write(socket, userStreamReady);
+      socket.on("pong", () => {
+        b.lastSeen = Date.now();
+      });
+      const timer = setTimeout(() => {
+        if (g.browserValid(b)) g.replay(b, 0);
+        else socket.close(1008);
+      }, 30000);
+      socket.on("message", (raw) => {
+        if (Date.now() - windowAt >= 60000) {
+          windowAt = Date.now();
+          framesInWindow = 0;
+        }
+        if (++framesInWindow > 120) {
+          socket.close(1013);
+          return;
+        }
+        if (
+          (Array.isArray(raw) ? raw.reduce((n, b) => n + b.byteLength, 0) : raw.byteLength) > 65536
+        ) {
+          socket.close(1009);
+          return;
+        }
+        if (!g.browserValid(b)) {
+          socket.close(1008);
+          return;
+        }
+        b.lastSeen = Date.now();
+        try {
+          const p = userControl(JSON.parse(raw.toString()));
+          if (p?.op === "resume") {
+            clearTimeout(timer);
+            g.replay(
+              b,
+              p.after_event_id, p.contacts_revision,
+            );
+          } else if (p?.op === "ping") g.write(socket,userPong);
+        } catch (err) {
+          nodeProcess.stderr.write(
+            `[im-gateway] user=${b.userId} control frame rejected: ${(err as Error)?.message ?? String(err)}\n`,
+          );
+          socket.close(1003);
+        }
+      });
+      socket.on("close", () => {
+        clearTimeout(timer);
+        g.browsers.delete(b);
+      });
+    },
+  );
 }

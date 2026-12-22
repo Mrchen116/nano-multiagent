@@ -913,6 +913,9 @@ export function registerIdentityRoutes(app: FastifyInstance, ctx: ImContext) {
       identity.authenticateRequest(request);
       const session = identity.accessSession(bearer(request));
       identity.rateLimit("ws-ticket:" + session.sid, 10, 60);
+      // Peek the WS source rate limit (without consuming) so throttled browser/WebView clients
+      // enter steady cooldown via HTTP 429 instead of seeing an opaque WS 1006 close.
+      identity.rateLimit(`ws:source:${source(request)}`, 30, 60, false);
       return chatRelayHttp.wsTicket.response.parse({ ticket: identity.issueTicket(session.sid), expires_in: 30 });
     },
   });

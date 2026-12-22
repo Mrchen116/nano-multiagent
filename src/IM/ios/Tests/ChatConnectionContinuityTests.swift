@@ -229,6 +229,93 @@ extension ChatLocalFirstTests {
         try await fixture.repository?.close()
     }
 
+    func testBusyAdmissionErrorStaysUnavailableAndHonorsRetryAfterUntilStreamReady() async throws {
+        let (fixture, _) = try await makeStore()
+        let gate = ContinuityGate()
+        let now = Date(timeIntervalSince1970: 1_000)
+        let timing = ChatContinuityTiming(now: { now }, sleep: { try await gate.sleep($0) })
+        let attempts = AttemptCounter()
+        let stream = UserStream(client: fixture.client, makeSocket: { _ in
+            if attempts.next() == 1 {
+                return ControlledUserSocket(handshake: {
+                    throw APIError(status: 503, detail: "Real-time stream temporarily busy", retryAfter: 30)
+                })
+            }
+            return ControlledUserSocket(handshake: {})
+        })
+        let store = ChatStore(client: fixture.client, user: fixture.user, continuityTiming: timing, stream: stream,
+                              reconnectSleep: { try await gate.sleep($0) })
+        let run = Task { await store.run() }
+        await gate.waitFor(30)
+        XCTAssertEqual(store.connection, .unavailable(status: 503))
+        XCTAssertEqual(store.continuity.transportSince, now)
+        await gate.release(30)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.connection != .online && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.connection, .online)
+        XCTAssertNil(store.continuity.transportSince)
+        run.cancel(); store.stop()
+        await gate.releaseAll()
+        await run.value
+        await stream.stop()
+        fixture.resetProjection()
+        try await fixture.repository?.close()
+    }
+
+    func testReplacedClosePausesWhenBackgroundedAndUsesCalmBackoffWhenForegrounded() async throws {
+        let (fixture, _) = try await makeStore()
+        let replacedError = APIError(
+            status: 409,
+            detail: "Real-time stream replaced by another active connection",
+            retryAfter: 30,
+            code: "stream_replaced"
+        )
+
+        // 1. Backgrounded app evicted with 4009 pauses cleanly without scheduling reconnect loops.
+        let bgGate = ContinuityGate()
+        let bgStream = UserStream(client: fixture.client, makeSocket: { _ in
+            ControlledUserSocket(handshake: { throw replacedError })
+        })
+        let bgStore = ChatStore(client: fixture.client, user: fixture.user, stream: bgStream,
+                                reconnectSleep: { try await bgGate.sleep($0) },
+                                isForeground: { false })
+        await bgStore.run()
+        XCTAssertEqual(bgStore.connection, .unavailable(status: 409))
+        let bgDelays = await bgGate.delays
+        XCTAssertTrue(bgDelays.isEmpty, "Backgrounded stream replaced with 4009 must pause without reconnecting")
+        await bgStream.stop()
+
+        // 2. Foregrounded app evicted with 4009 waits calmly (30s) before reconnecting cleanly.
+        let fgGate = ContinuityGate()
+        let attempts = AttemptCounter()
+        let fgStream = UserStream(client: fixture.client, makeSocket: { _ in
+            if attempts.next() == 1 {
+                return ControlledUserSocket(handshake: { throw replacedError })
+            }
+            return ControlledUserSocket(handshake: {})
+        })
+        let fgStore = ChatStore(client: fixture.client, user: fixture.user, stream: fgStream,
+                                reconnectSleep: { try await fgGate.sleep($0) },
+                                isForeground: { true })
+        let fgRun = Task { await fgStore.run() }
+        await fgGate.waitFor(30)
+        XCTAssertEqual(fgStore.connection, .unavailable(status: 409))
+        await fgGate.release(30)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while fgStore.connection != .online && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(fgStore.connection, .online)
+        fgRun.cancel(); fgStore.stop()
+        await fgGate.releaseAll()
+        await fgRun.value
+        await fgStream.stop()
+        fixture.resetProjection()
+        try await fixture.repository?.close()
+    }
+
     func testSelectedReadAndSocketReadinessDoNotWaitForEachOther() async throws {
         let (fixture, stub) = try await makeStore()
         let chat = try conversation("a")
@@ -427,6 +514,17 @@ private final class ContinuityClock: @unchecked Sendable {
     private var date = Date(timeIntervalSince1970: 1_000)
     var now: Date { lock.withLock { date } }
     func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
+}
+
+private final class AttemptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
+    }
 }
 
 private actor ContinuityGate {

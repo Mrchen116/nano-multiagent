@@ -11,6 +11,7 @@ import {
   type UserStreamSocket,
   type UserStreamSubscriber
 } from "./user-stream-runtime";
+import { createBrowserTabCoordinationProvider } from "./tab-coordinator";
 
 export type { UserStreamEvent, UserStreamSubscriber };
 export type { UserStreamConnectionStatus, UserStreamSync } from "./user-stream-runtime";
@@ -23,6 +24,12 @@ async function resolveUserStreamUrl(_accessToken: string): Promise<string> {
   if (response.status === 429) {
     const seconds = Number(response.headers.get("Retry-After"));
     throw new UserStreamCooldownError(Number.isFinite(seconds) && seconds > 0 ? seconds : 30);
+  }
+  if (response.status === 503) {
+    const seconds = Number(response.headers.get("Retry-After"));
+    if (Number.isFinite(seconds) && seconds > 0) {
+      throw new UserStreamCooldownError(seconds);
+    }
   }
   if (!response.ok) throw new Error("Real-time session unavailable");
   const {ticket} = op.decode(await response.json());
@@ -62,7 +69,8 @@ const runtime = createUserStreamRuntime({
     // Company suspension revokes this session even when the personal account remains usable.
     useAuthStore.getState().clear();
   },
-  resolveUrl: resolveUserStreamUrl
+  resolveUrl: resolveUserStreamUrl,
+  tabCoordination: createBrowserTabCoordinationProvider((userId) => desktopScopedKey(`im:user_stream:${userId}`)),
 });
 
 export function subscribeUserStream(subscriber: UserStreamSubscriber): () => void {

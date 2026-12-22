@@ -246,6 +246,12 @@ export function userResume(after_event_id:number, contacts_revision?: string) {
 }
 export const userPing = {op:'ping'} as const;
 export const userPong = {op:'pong'} as const;
+/** Emitted by IM immediately after `/im/ws/user` admission succeeds so clients clear recovering state only once truly admitted. */
+export const userStreamReady = {op:'event',event_type:'stream.ready',data:{}} as const;
+/** WebSocket close code sent when a user's oldest/LRU realtime connection is evicted by a newer active window/device. */
+export const USER_STREAM_CLOSE_REPLACED = 4009 as const;
+/** WebSocket close reason paired with `USER_STREAM_CLOSE_REPLACED`. */
+export const USER_STREAM_CLOSE_REPLACED_REASON = 'replaced' as const;
 export const userResync = {
   schema:z.object({op:z.literal('resync_required'),reason:text.optional()}),
   frame(reason:'gap_too_large'|'replay_window_expired'|'invalid_event'|'cursor_ahead_of_event_store') { return {op:'resync_required' as const,reason}; },

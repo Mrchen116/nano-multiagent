@@ -1442,6 +1442,7 @@ const STREAM_RETRY_MAX_SECS: u64 = 30;
 const TICKET_COOLDOWN_POLL: Duration = Duration::from_secs(10);
 const DEFAULT_429_COOLDOWN: Duration = Duration::from_secs(10);
 const WS_1013_COOLDOWN: Duration = Duration::from_secs(30);
+const WS_4009_REPLACED_COOLDOWN: Duration = Duration::from_secs(60);
 const HEALTHY_STREAM_UPTIME: Duration = Duration::from_secs(5);
 
 fn backoff_base_delay(consecutive_failures: u32) -> Duration {
@@ -1583,12 +1584,16 @@ async fn run_single_session_stream(
         retry.record_failure();
         return;
     };
-    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let cooldown = ticket_res
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .filter(|s| *s > 0)
+    let ticket_retry_after = ticket_res
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0);
+    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (ticket_res.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && ticket_retry_after.is_some())
+    {
+        let cooldown = ticket_retry_after
             .map(|s| Duration::from_secs(s.min(60)))
             .unwrap_or(DEFAULT_429_COOLDOWN);
         retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
@@ -1631,9 +1636,26 @@ async fn run_single_session_stream(
     }
 
     let bypass_direct = host_state.lan_id_for_key(&active.storage_key).is_some();
-    let Ok(mut ws_stream) = host_state.network_proxy.connect_ws(req, bypass_direct).await else {
-        retry.record_failure();
-        return;
+    let mut ws_stream = match host_state.network_proxy.connect_ws(req, bypass_direct).await {
+        Ok(ws) => ws,
+        Err(crate::network_proxy::WsConnectError::HttpRejected {
+            status: 429 | 503,
+            retry_after,
+            ..
+        }) => {
+            let cooldown = retry_after
+                .map(|s| Duration::from_secs(s.min(60)))
+                .unwrap_or(WS_1013_COOLDOWN);
+            retry.token = Some(access_token);
+            retry.verified_user = Some(user);
+            retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
+            retry.reset_failures();
+            return;
+        }
+        Err(_) => {
+            retry.record_failure();
+            return;
+        }
     };
 
     // 4. Complete `/im/ws/user` handshake immediately with `{ op: "resume", after_event_id }`
@@ -1656,9 +1678,9 @@ async fn run_single_session_stream(
     let connected_at = tokio::time::Instant::now();
     let mut saw_healthy_frame = false;
     let mut ws_cooldown = false;
+    let mut ws_replaced = false;
     let mut policy_close = false;
     let mut membership_changed = false;
-    host_state.with_notification_session(active, || center.set_ws_connected(true));
     if can_review_join_requests {
         // Cover requests arriving between the baseline read and the WS handshake.
         sync_join_requests(host_state, active, tracker, &mut access_token).await;
@@ -1668,9 +1690,22 @@ async fn run_single_session_stream(
     let mut pending_agent_cards: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
     ping_interval.tick().await;
+    let legacy_ready_probe = tokio::time::sleep(Duration::from_millis(1500));
+    tokio::pin!(legacy_ready_probe);
+    let mut legacy_probe_sent = false;
 
     loop {
         tokio::select! {
+            _ = &mut legacy_ready_probe, if !saw_healthy_frame && !legacy_probe_sent => {
+                legacy_probe_sent = true;
+                if ws_stream
+                    .send(TungsteniteMsg::Text("{\"op\":\"ping\"}".to_string()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
             _ = ping_interval.tick() => {
                 if ws_stream
                     .send(TungsteniteMsg::Text("{\"op\":\"ping\"}".to_string()))
@@ -1688,6 +1723,8 @@ async fn run_single_session_stream(
                     if let Some(code) = frame.as_ref().map(|f| u16::from(f.code)) {
                         if code == 1013 {
                             ws_cooldown = true;
+                        } else if code == 4009 {
+                            ws_replaced = true;
                         } else if code == 1008 {
                             policy_close = true;
                         }
@@ -1700,10 +1737,14 @@ async fn run_single_session_stream(
                 let Ok(frame) = serde_json::from_str::<Value>(&text) else {
                     continue;
                 };
-                saw_healthy_frame = true;
+                if !saw_healthy_frame {
+                    saw_healthy_frame = true;
+                    host_state.with_notification_session(active, || center.set_ws_connected(true));
+                }
 
                 match frame["op"].as_str() {
                     Some("pong") => continue,
+                    Some("event") if frame["event_type"].as_str() == Some("stream.ready") => continue,
                     Some("membership_changed") => {
                         membership_changed = true;
                         break;
@@ -1919,10 +1960,15 @@ async fn run_single_session_stream(
             }
         }
     }
-    if ws_cooldown {
+    if ws_cooldown || ws_replaced {
+        let cooldown = if ws_replaced {
+            WS_4009_REPLACED_COOLDOWN
+        } else {
+            WS_1013_COOLDOWN
+        };
         retry.token = Some(access_token);
         retry.verified_user = Some(user);
-        retry.ticket_after = Some(tokio::time::Instant::now() + WS_1013_COOLDOWN);
+        retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);
         retry.reset_failures();
         return;
     }
@@ -2834,6 +2880,16 @@ mod tests {
                                 code: 1013,
                                 reason: "busy".into(),
                             }))).await;
+                        } else if code == 4009 {
+                            let _ = socket
+                                .send(AxumMsg::Text(
+                                    "{\"op\":\"event\",\"event_type\":\"stream.ready\",\"data\":{}}".into(),
+                                ))
+                                .await;
+                            let _ = socket.send(AxumMsg::Close(Some(AxumCloseFrame {
+                                code: 4009,
+                                reason: "replaced".into(),
+                            }))).await;
                         } else {
                             let _ = socket.send(AxumMsg::Text("{\"op\":\"pong\"}".into())).await;
                             let _ = socket.send(AxumMsg::Close(Some(AxumCloseFrame {
@@ -2846,6 +2902,10 @@ mod tests {
             }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (_tmp, host, active) = isolated_session(origin).await;
+        host.state.session_tx.send_if_modified(|cur| {
+            *cur = Some(active.clone());
+            false
+        });
         let mut tracker = SessionCursorTracker {
             storage_key: active.storage_key.clone(),
             user_id: "owner".into(),
@@ -2860,8 +2920,9 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Server closes WS with 1013 -> enters ~30s cooldown, preserves token & verified_user, no failure backoff.
+        // 1. Server closes WS with 1013 -> enters ~30s cooldown, keeps ws_connected false, preserves token & verified_user, no failure backoff.
         run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert!(!host.state.notification_center.is_ws_connected());
         assert_eq!(retry.consecutive_failures, 0);
         assert_eq!(retry.token.as_deref(), Some("tok-live"));
         assert!(retry.verified_user.is_some());
@@ -2877,6 +2938,116 @@ mod tests {
         run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
         assert_eq!(retry.consecutive_failures, 0);
         assert_eq!(retry.token.as_deref(), Some("tok-live"));
+
+        // 3. Server closes WS with 4009 ("replaced") -> enters calm ~60s cooldown, preserves token & verified_user, skips /ws-ticket.
+        retry.ticket_after = None;
+        close_mode.store(4009, Ordering::SeqCst);
+        let tickets_before_4009 = ticket_calls.load(Ordering::SeqCst);
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert_eq!(retry.consecutive_failures, 0);
+        assert_eq!(retry.token.as_deref(), Some("tok-live"));
+        assert!(retry.verified_user.is_some());
+        assert!(retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now() + Duration::from_secs(50)));
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert_eq!(ticket_calls.load(Ordering::SeqCst), tickets_before_4009 + 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_pre_upgrade_503_enters_cooldown_and_stream_ready_marks_connected() {
+        use axum::extract::ws::{CloseFrame as AxumCloseFrame, Message as AxumMsg, WebSocketUpgrade};
+        use axum::response::IntoResponse;
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+        use std::sync::atomic::AtomicUsize;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let ticket_calls = Arc::new(AtomicUsize::new(0));
+        let ws_mode = Arc::new(AtomicUsize::new(0)); // 0 = HTTP 503, 1 = stream.ready then close 1012
+
+        let ticket_cnt = ticket_calls.clone();
+        let mode_ws = ws_mode.clone();
+
+        let app = Router::new()
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer tok-ready");
+                (axum::http::StatusCode::OK, Json(json!({"id": "owner", "team_role": "member"})))
+            }))
+            .route("/im/v1/sync", get(|| async {
+                (axum::http::StatusCode::OK, Json(json!({"items": [], "max_event_id": 1})))
+            }))
+            .route("/im/v1/auth/ws-ticket", post(move || {
+                let ticket_cnt = ticket_cnt.clone();
+                async move {
+                    ticket_cnt.fetch_add(1, Ordering::SeqCst);
+                    (axum::http::StatusCode::OK, Json(json!({"ticket": "t-ready"})))
+                }
+            }))
+            .route("/im/ws/user", get(move |ws: WebSocketUpgrade| {
+                let mode_ws = mode_ws.clone();
+                async move {
+                    if mode_ws.load(Ordering::SeqCst) == 0 {
+                        return (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [("retry-after", "25")],
+                            Json(json!({"detail": "too many active realtime connections", "retry_after": 25})),
+                        )
+                            .into_response();
+                    }
+                    ws.on_upgrade(|mut socket| async move {
+                        let _ = socket
+                            .send(AxumMsg::Text(
+                                "{\"op\":\"event\",\"event_type\":\"stream.ready\",\"data\":{}}".into(),
+                            ))
+                            .await;
+                        let _ = socket
+                            .send(AxumMsg::Close(Some(AxumCloseFrame {
+                                code: 1012,
+                                reason: "restart".into(),
+                            })))
+                            .await;
+                    })
+                    .into_response()
+                }
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        host.state.session_tx.send_if_modified(|cur| {
+            *cur = Some(active.clone());
+            false
+        });
+        let mut tracker = SessionCursorTracker {
+            storage_key: active.storage_key.clone(),
+            user_id: "owner".into(),
+            locale: "zh".into(),
+            cursor: None,
+            notified_completed_messages: VecDeque::new(),
+            notified_dedupe_keys: VecDeque::new(),
+            join_requests: JoinRequestTracker::default(),
+        };
+        let mut retry = StreamRetry {
+            token: Some("tok-ready".to_string()),
+            ..Default::default()
+        };
+
+        // 1. Pre-upgrade HTTP 503 + Retry-After: 25 enters cooldown, keeps ws_connected false, and skips next /ws-ticket.
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert!(!host.state.notification_center.is_ws_connected());
+        assert_eq!(retry.consecutive_failures, 0);
+        assert_eq!(retry.token.as_deref(), Some("tok-ready"));
+        assert!(retry.verified_user.is_some());
+        assert!(retry.ticket_after.is_some_and(|at| at > tokio::time::Instant::now() + Duration::from_secs(18)));
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert_eq!(ticket_calls.load(Ordering::SeqCst), 1);
+
+        // 2. Once admitted with `stream.ready`, ws_connected flips true cleanly and failure counter stays 0.
+        retry.ticket_after = None;
+        ws_mode.store(1, Ordering::SeqCst);
+        run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+        assert!(host.state.notification_center.is_ws_connected());
+        assert_eq!(retry.consecutive_failures, 0);
+        assert_eq!(retry.token.as_deref(), Some("tok-ready"));
 
         server.abort();
     }

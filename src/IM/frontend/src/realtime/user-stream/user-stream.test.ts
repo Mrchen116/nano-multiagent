@@ -4,6 +4,8 @@ import {
   createUserStreamRuntime,
   FOREGROUND_LIVENESS_TIMEOUT_MS,
   HEALTHY_CONNECTION_UPTIME_MS,
+  LEGACY_READY_PROBE_MS,
+  REPLACED_VISIBLE_BACKOFF_MS,
   UserStreamRecoveryError,
   UserStreamCooldownError,
   type UserStreamRuntimeDependencies
@@ -31,6 +33,11 @@ class FakeSocket {
   open(): void {
     this.readyState = FakeSocket.OPEN;
     this.onopen?.();
+  }
+
+  admit(): void {
+    this.open();
+    this.message({ op: "event", event_type: "stream.ready", data: {} });
   }
 
   message(value: unknown): void {
@@ -159,6 +166,9 @@ describe("user stream runtime", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(FakeSocket.instances).toHaveLength(1);
     FakeSocket.instances[0]!.open();
+    // Raw open alone must not clear cooldown until server confirms admission.
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "cooldown" }));
+    FakeSocket.instances[0]!.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
   });
 
@@ -170,6 +180,8 @@ describe("user stream runtime", () => {
     const socket = FakeSocket.instances[0]!;
     expect(onReadContinuity).toHaveBeenLastCalledWith(null);
     socket.open();
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+    socket.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onReadContinuity).toHaveBeenLastCalledWith("user-a");
     let finish!: (snapshot: {maxEventId: number}) => void;
     sync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -543,9 +555,9 @@ describe("user stream runtime", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await settle();
     expect(FakeSocket.instances).toHaveLength(2);
-    FakeSocket.instances[1]!.open();
+    FakeSocket.instances[1]!.admit();
 
-    // Advance well past 5s to confirm the grace timer was cleared on open.
+    // Advance well past 5s to confirm the grace timer was cleared on stream.ready.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(onConnectionStatus.mock.calls.every(([status]) => status === null)).toBe(true);
     dispose();
@@ -566,7 +578,7 @@ describe("user stream runtime", () => {
     const { runtime } = setup({ sync });
     const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
     await settle();
-    FakeSocket.instances[0]!.open();
+    FakeSocket.instances[0]!.admit();
     onConnectionStatus.mockClear();
 
     // Disconnect starts 1s retryTimer + 5s graceTimer.
@@ -585,6 +597,10 @@ describe("user stream runtime", () => {
     releaseSync();
     await settle();
     FakeSocket.instances[1]!.open();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "reconnecting", retryAt: expect.any(Number) }),
+    );
+    FakeSocket.instances[1]!.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
     dispose();
   });
@@ -653,7 +669,7 @@ describe("user stream runtime", () => {
     const dispose = runtime.subscribe({ onEvent: vi.fn() });
     await settle();
     const first = FakeSocket.instances[0]!;
-    first.open();
+    first.admit();
 
     // Returning to foreground while open sends a ping; receiving pong keeps the socket alive.
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -716,8 +732,10 @@ describe("user stream runtime", () => {
     await settle();
     expect(FakeSocket.instances).toHaveLength(5);
 
-    // Staying open for >= HEALTHY_CONNECTION_UPTIME_MS without frames also resets backoff to 1s.
+    // Staying open and admitted for >= HEALTHY_CONNECTION_UPTIME_MS resets backoff to 1s.
     FakeSocket.instances[4]!.open();
+    await vi.advanceTimersByTimeAsync(LEGACY_READY_PROBE_MS);
+    FakeSocket.instances[4]!.message({ op: "pong" });
     await vi.advanceTimersByTimeAsync(HEALTHY_CONNECTION_UPTIME_MS);
     FakeSocket.instances[4]!.onclose?.({ code: 1006 });
     await vi.advanceTimersByTimeAsync(1_000);
@@ -760,6 +778,171 @@ describe("user stream runtime", () => {
     expect(statuses.at(-1)).toBeNull();
     expect(FakeSocket.instances).toHaveLength(2);
     expect(FakeSocket.instances[1]!.url).toContain("token-b");
+
+    dispose();
+  });
+
+  it("keeps cooldown steady across raw open + immediate Close(1013), clears on stream.ready without fan-out, and probes legacy servers", async () => {
+    const events = vi.fn();
+    const statuses: Array<string | null> = [];
+    const continuities: Array<string | null> = [];
+    const { runtime } = setup();
+    const dispose = runtime.subscribe({
+      onEvent: events,
+      onConnectionStatus: (status) => statuses.push(status?.kind ?? null),
+      onReadContinuity: (account) => continuities.push(account),
+    });
+    await settle();
+
+    // Initial connection rejected immediately after open with Close(1013) -> enters cooldown without ever claiming ready.
+    const first = FakeSocket.instances[0]!;
+    first.open();
+    first.onclose?.({ code: 1013 });
+    expect(statuses).toEqual([null, "cooldown"]);
+    expect(continuities).toEqual([null]);
+
+    // After 30s cooldown, reconnect opens raw socket and is kicked again with Close(1013) -> banner NEVER flashes null.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const second = FakeSocket.instances[1]!;
+    second.open();
+    second.onclose?.({ code: 1013 });
+    expect(statuses).toEqual([null, "cooldown", "cooldown"]);
+    expect(continuities).toEqual([null]);
+
+    // Next attempt receives `stream.ready` -> clears cooldown cleanly, establishes read continuity, and does not fan out stream.ready.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const third = FakeSocket.instances[2]!;
+    third.open();
+    expect(statuses.at(-1)).toBe("cooldown");
+    third.message({ op: "event", event_type: "stream.ready", data: {} });
+    expect(statuses.at(-1)).toBeNull();
+    expect(continuities.at(-1)).toBe("user-a");
+    expect(events).not.toHaveBeenCalled();
+
+    // Disconnect and reconnect against a legacy server (no stream.ready): after LEGACY_READY_PROBE_MS, client probes with ping and confirms on pong.
+    third.onclose?.({ code: 1013 });
+    expect(statuses.at(-1)).toBe("cooldown");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const fourth = FakeSocket.instances[3]!;
+    fourth.open();
+    expect(fourth.sent).toEqual([JSON.stringify({ op: "resume", after_event_id: 0 })]);
+    expect(statuses.at(-1)).toBe("cooldown");
+    await vi.advanceTimersByTimeAsync(LEGACY_READY_PROBE_MS);
+    expect(fourth.sent).toContain(JSON.stringify({ op: "ping" }));
+    fourth.message({ op: "pong" });
+    expect(statuses.at(-1)).toBeNull();
+    expect(continuities.at(-1)).toBe("user-a");
+
+    dispose();
+  });
+
+  it("self-heals a stalled unadmitted socket via ready-probe liveness timeout and allows manual retryNow escape", async () => {
+    const statuses: Array<string | null> = [];
+    const { runtime } = setup();
+    const dispose = runtime.subscribe({
+      onEvent: vi.fn(),
+      onConnectionStatus: (status) => statuses.push(status?.kind ?? null),
+    });
+    await settle();
+
+    // 1. Socket opens but stalls before sending stream.ready or pong: 1.5s ready probe arms 5s liveness timeout -> closes & reconnects.
+    const stalled = FakeSocket.instances[0]!;
+    stalled.open();
+    await vi.advanceTimersByTimeAsync(LEGACY_READY_PROBE_MS);
+    expect(stalled.sent).toContain(JSON.stringify({ op: "ping" }));
+    await vi.advanceTimersByTimeAsync(FOREGROUND_LIVENESS_TIMEOUT_MS);
+    expect(stalled.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+
+    // 2. While reconnecting banner is visible (after 5s grace), a second stalled post-open socket can be escaped via retryNow().
+    const secondStalled = FakeSocket.instances[1]!;
+    secondStalled.open();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statuses.at(-1)).toBe("reconnecting");
+    // Open a fresh stalled socket on attempt 3 and escape immediately with manual retryNow().
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settle();
+    const thirdStalled = FakeSocket.instances.at(-1)!;
+    thirdStalled.open();
+    const countBeforeRetry = FakeSocket.instances.length;
+    runtime.retryNow();
+    await settle();
+    expect(thirdStalled.closed).toBe(true);
+    expect(FakeSocket.instances.length).toBe(countBeforeRetry + 1);
+    FakeSocket.instances.at(-1)!.admit();
+    expect(statuses.at(-1)).toBeNull();
+
+    dispose();
+  });
+
+  it("pauses silently without reconnecting when hidden on Close(4009) and resumes cleanly on foreground", async () => {
+    let hidden = true;
+    const onConnectionStatus = vi.fn();
+    const { runtime, updateSession } = setup({ isDocumentHidden: () => hidden });
+    const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
+    await settle();
+
+    const first = FakeSocket.instances[0]!;
+    first.admit();
+    first.onclose?.({ code: 4009 });
+
+    expect(onConnectionStatus).toHaveBeenLastCalledWith({ kind: "replaced", retryAt: null });
+    // Even after 5 minutes in background + token refresh, hidden tab never reconnects or ping-pongs.
+    await vi.advanceTimersByTimeAsync(300_000);
+    updateSession({ userId: "user-a", accessToken: "token-refreshed" });
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // Bringing the tab back to foreground reclaims a live slot immediately.
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.admit();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
+
+    dispose();
+  });
+
+  it("applies calm backoff on Close(4009) while visible, allows manual retry, and stays dormant if hidden before timer fires", async () => {
+    let hidden = false;
+    const onConnectionStatus = vi.fn();
+    const { runtime } = setup({ isDocumentHidden: () => hidden });
+    const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
+    await settle();
+
+    const first = FakeSocket.instances[0]!;
+    first.admit();
+    const evictedAt = Date.now();
+    first.onclose?.({ code: 4009 });
+    expect(onConnectionStatus).toHaveBeenLastCalledWith({
+      kind: "replaced",
+      retryAt: evictedAt + REPLACED_VISIBLE_BACKOFF_MS,
+    });
+
+    // Does not reconnect in a tight loop before the calm backoff elapses.
+    await vi.advanceTimersByTimeAsync(REPLACED_VISIBLE_BACKOFF_MS - 1);
+    expect(FakeSocket.instances).toHaveLength(1);
+
+    // If user switches away before calm timer fires, tab transitions to dormant instead of reconnecting in background.
+    hidden = true;
+    await vi.advanceTimersByTimeAsync(1);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(onConnectionStatus).toHaveBeenLastCalledWith({ kind: "replaced", retryAt: null });
+
+    // Manual retryNow() from replaced state reconnects immediately.
+    hidden = false;
+    runtime.retryNow();
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+    FakeSocket.instances[1]!.admit();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
 
     dispose();
   });

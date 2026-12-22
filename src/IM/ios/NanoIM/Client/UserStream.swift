@@ -18,6 +18,45 @@ protocol UserStreamSocket: Sendable {
     func receive() async throws -> URLSessionWebSocketTask.Message
     func confirmHandshake() async throws
     func cancel()
+    func classifyFailure(_ error: Error) -> Error
+}
+
+extension UserStreamSocket {
+    func classifyFailure(_ error: Error) -> Error { error }
+}
+
+/// Maps pre-upgrade HTTP 429/503, WebSocket Close(1013), and Close(4009) (`replaced`) into cooldown-aware `APIError`.
+func classifyUserStreamFailure(
+    _ error: Error,
+    response: URLResponse?,
+    closeCodeRawValue: Int
+) -> Error {
+    if error is CancellationError || error is APIError { return error }
+    if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode == 503 {
+        let parsed = Double(http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        let retryAfter = parsed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 30
+        return APIError(
+            status: http.statusCode,
+            detail: "Real-time stream temporarily busy",
+            retryAfter: retryAfter
+        )
+    }
+    if closeCodeRawValue == 4009 {
+        return APIError(
+            status: 409,
+            detail: "Real-time stream replaced by another active connection",
+            retryAfter: 30,
+            code: "stream_replaced"
+        )
+    }
+    if closeCodeRawValue == 1013 {
+        return APIError(
+            status: 503,
+            detail: "Real-time stream temporarily busy",
+            retryAfter: 30
+        )
+    }
+    return error
 }
 
 private struct LiveUserStreamSocket: UserStreamSocket {
@@ -26,10 +65,15 @@ private struct LiveUserStreamSocket: UserStreamSocket {
     func send(_ message: URLSessionWebSocketTask.Message) async throws { try await task.send(message) }
     func receive() async throws -> URLSessionWebSocketTask.Message { try await task.receive() }
     func confirmHandshake() async throws {
+        // Only stop waiting for pong when cancelled; socket cancellation is owned by UserStream.connect
+        // so an admitted `stream.ready` winning the readiness race never tears down the live socket.
         try await awaitWebSocketPong(sendPing: { completion in task.sendPing(pongReceiveHandler: completion) },
-                                     cancel: { task.cancel(with: .goingAway, reason: nil) })
+                                     cancel: {})
     }
     func cancel() { task.cancel(with: .goingAway, reason: nil) }
+    func classifyFailure(_ error: Error) -> Error {
+        classifyUserStreamFailure(error, response: task.response, closeCodeRawValue: task.closeCode.rawValue)
+    }
 }
 
 /// Waits for pong without depending on Foundation invoking its callback after cancellation.
@@ -71,6 +115,61 @@ private final class PongWaiter: @unchecked Sendable {
         let pending: CheckedContinuation<Void, Error>? = lock.withLock {
             guard self.result == nil else { return nil }
             self.result = result
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        pending?.resume(with: result)
+    }
+}
+
+/// One-shot readiness signal shared between the receive pump and handshake confirmation.
+private final class HandshakeReadiness: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var outcome: Result<Void, Error>?
+    private var failure: Error?
+
+    func wait() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let immediate: Result<Void, Error>? = lock.withLock {
+                    if let outcome { return outcome }
+                    self.continuation = continuation
+                    return nil
+                }
+                if let immediate { continuation.resume(with: immediate) }
+            }
+            try Task.checkCancellation()
+        } onCancel: {
+            resolve(.failure(CancellationError()))
+        }
+    }
+
+    func markReady() {
+        resolve(.success(()))
+    }
+
+    func markFailed(_ error: Error) {
+        let pending: CheckedContinuation<Void, Error>? = lock.withLock {
+            if failure == nil { failure = error }
+            guard outcome == nil else { return nil }
+            outcome = .failure(error)
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        pending?.resume(throwing: error)
+    }
+
+    var recordedFailure: Error? {
+        lock.withLock { failure }
+    }
+
+    private func resolve(_ result: Result<Void, Error>) {
+        let pending: CheckedContinuation<Void, Error>? = lock.withLock {
+            guard outcome == nil else { return nil }
+            outcome = result
             let pending = continuation
             continuation = nil
             return pending
@@ -134,11 +233,16 @@ actor UserStream {
                 }
                 let resume = Resume(after_event_id: cursor, contacts_revision: contactsRevision)
                 let json = String(decoding: try JSONEncoder().encode(resume), as: UTF8.self)
-                try await connection.send(.string(try IMNativeValidator.shared.userFrame(json, outgoing: true)))
+                do {
+                    try await connection.send(.string(try IMNativeValidator.shared.userFrame(json, outgoing: true)))
+                } catch {
+                    throw connection.classifyFailure(error)
+                }
                 try Task.checkCancellation()
                 guard owner == generation else { throw CancellationError() }
-                // Keep one receive pump active while confirming pong. Early events are buffered,
-                // but the caller cannot mark the transport online until confirmation succeeds.
+                let readySignal = HandshakeReadiness()
+                // Keep one receive pump active while confirming readiness (`stream.ready` or pong).
+                // Early business events are buffered, and any immediate close/rejection aborts handshake at once.
                 let task = Task {
                     do {
                         while !Task.isCancelled {
@@ -152,6 +256,10 @@ actor UserStream {
                             guard let json = String(data: data, encoding: .utf8) else { throw URLError(.cannotDecodeContentData) }
                             _ = try IMNativeValidator.shared.userFrame(json, outgoing: false)
                             var event = try JSONDecoder().decode(UserEvent.self, from: data)
+                            if event.op == "event", event.event_type == "stream.ready" {
+                                readySignal.markReady()
+                                continue
+                            }
                             if event.event_id == nil, let inner = event.data?["event_id"].doubleValue, inner > 0 {
                                 event.event_id = Int(exactly: inner)
                             }
@@ -159,7 +267,9 @@ actor UserStream {
                         }
                         continuation.finish()
                     } catch {
-                        continuation.finish(throwing: error)
+                        let classified = connection.classifyFailure(error)
+                        readySignal.markFailed(classified)
+                        continuation.finish(throwing: classified)
                     }
                 }
                 receiveTask = task; reader = task
@@ -168,7 +278,18 @@ actor UserStream {
                 let confirmation = Task {
                     try await withThrowingTaskGroup(of: Void.self) { group in
                         defer { group.cancelAll() }
-                        group.addTask { try await connection.confirmHandshake(); try Task.checkCancellation() }
+                        group.addTask {
+                            try await readySignal.wait()
+                            try Task.checkCancellation()
+                        }
+                        group.addTask {
+                            do {
+                                try await connection.confirmHandshake()
+                            } catch {
+                                throw connection.classifyFailure(error)
+                            }
+                            try Task.checkCancellation()
+                        }
                         group.addTask {
                             try await timing.sleep(timing.timeout)
                             try Task.checkCancellation()
@@ -181,16 +302,18 @@ actor UserStream {
                 try await withTaskCancellationHandler {
                     try await confirmation.value
                 } onCancel: { confirmation.cancel(); connection.cancel() }
+                if let failure = readySignal.recordedFailure { throw failure }
                 try Task.checkCancellation()
                 guard owner == generation else { throw CancellationError() }
                 readiness = nil
             } onCancel: { connection.cancel() }
         } catch {
+            let classified = connection.classifyFailure(error)
             receiveTask?.cancel()
-            continuation.finish(throwing: error)
+            continuation.finish(throwing: classified)
             connection.cancel()
             if owner == generation { socket = nil; reader = nil; readiness = nil }
-            throw error
+            throw classified
         }
         ping = Task {
             while !Task.isCancelled {
