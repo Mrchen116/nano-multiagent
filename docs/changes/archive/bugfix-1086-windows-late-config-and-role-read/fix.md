@@ -44,7 +44,7 @@ Platform-Parity-Exempt: 本次修复仅收敛 IM 服务端 `NodeRpc`/`Gateway` �
    - 新增 `handleNodeAgentRoleRequest()`，复用 `@nano/cli-runtime` 已导出的 `createNodeDocumentFileSystem()` 与 `roleDocument()` 直接在 Node 本地读写 `configuration.roleHome(input.agent_id)` 对应的 `ROLE.md`（不绕道 DSH `configuration.role`，也不新增 DSH 依赖或 private import）。
    - 读写两侧统一使用同一 `createNodeDocumentFileSystem()` 实例，保持 `GET`/`PUT` 乐观并发版本令牌完全一致，完整保留 `legacy` 模式 / 未知 Agent 拒绝对外暴露、符号链接校验、2,000 UTF-16 码元上限、`role_conflict` 冲突检测和清空回写占位符语义。
 4. **测试**：
-   - 更新并扩展 `apps/im-server/tests/node-rpc.test.ts`（15 项测试），覆盖 Windows `agent.config.get` 与 `node.agent.role.request` 60s `deadline_at`、4 类配置 RPC 超时后同连接幂等吞掉迟到回包及诊断回调、错连接/错回复类型/未匹配 `request_id`/已完成重复回包拒绝、TTL 过期、断开清理与 FIFO 上限。
+   - 更新并扩展 `apps/im-server/tests/node-rpc.test.ts`（15 项测试，303 行），覆盖 Windows `agent.config.get` 与 `node.agent.role.request` 60s `deadline_at`、4 类配置 RPC 超时后同连接幂等吞掉迟到回包及诊断回调、错连接/错回复类型/未匹配 `request_id`/已完成重复回包拒绝、`disconnect` 先于 durable 超时不保留已关闭连接、TTL 过期、断开清理与 FIFO 上限。
    - 新增 `apps/node/tests/agent-role.test.ts`（3 项测试，92 行），覆盖缺失 `ROLE.md`、本地创建/读取/乐观更新/冲突检测/长度限制/清空、`roleHome` 不可用/异常及符号链接拒绝。
 
 ## 验证
@@ -58,4 +58,5 @@ Platform-Parity-Exempt: 本次修复仅收敛 IM 服务端 `NodeRpc`/`Gateway` �
 - **契约测试**：
   - `GITHUB_BASE_REF=develop .venv/bin/python -m pytest tests/contract/test_runtime_dependency_contract.py tests/contract/test_test_naming_and_size_contract.py -q`（18/18 通过，1.38s）。
   - `.venv/bin/python -m pytest tests/contract/test_evaluation_worker_wire.py -q`（6/6 通过，0.19s）。
+  - 第 2 轮 P2 修正（`disconnect` 先于 durable 超时）后重跑 `tsc -p apps/im-server/tsconfig.json` 与 `apps/im-server/tests/node-rpc.test.ts`（15/15 通过，644ms）。
 - **差异检查**：`git diff --check` 通过。
