@@ -11,6 +11,7 @@ import {decodeRelayInput} from '@nano/product-contracts/im-chat-http';
 import type { AgentConfiguration, AgentLifecycleSnapshot, RelayInput } from '@nano/product-contracts';
 
 function receipt(frame:ProtocolFrame) {
+  if(frame.type==='node.heartbeat')return {node_id:frame.payload.node_id};
   if(frame.type==='agent.session.ensure')return {session_id:frame.payload.session_id};
   if(frame.type==='node.delivery_receipt')return {relay_task_id:frame.payload.relay_task_id};
   if(frame.type==='agent.health.report')return {agent_id:frame.payload.agent_id,state:frame.payload.state??'healthy'};
@@ -23,7 +24,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
   const store = new NodeStore(':memory:', 'owner'), inbox = new InboxStore(':memory:');
   const server = new WebSocketServer({host:'127.0.0.1',port:0});
   const agents: AgentConfiguration[] = Array.from({length:50}, (_,i) => ({
-    agentId:'agent-'+i, revision:'1', mode:'global', workspace:join(home, 'workspace-'+i), provider:'deepseek-official', model:'deepseek-flash',
+    agentId:'agent-'+i, revision:'1', mode:'global', workspace:join(home, 'workspace-'+i), provider:'fixture', model:'local-model',
     toolAllowlist:['seed_legacy_child'], knowledge:{enabled:false},
   }));
   const bindings=agents.map(agent=>store.bind({
@@ -81,10 +82,6 @@ it('keeps a second Global available through Relay while an old child blocks reco
         const file=process.env.DSH_HOME;
         if(process.env.NANO_TEST_COLD){
           const log=(...args)=>process.stderr.write('[scale] '+JSON.stringify([Date.now(),...args])+'\\n');
-          for(const [obj,key] of [[ctx.agents,'create'],[ctx.agents,'resume'],[ctx.agentPresets,'mount']]){
-            const call=obj[key].bind(obj);
-            obj[key]=async(...args)=>{const id=key==='mount'?args[1]:args[0].sessionId||args[0].resumeSessionId; log(key,id,'start');try{return await call(...args)}finally{log(key,id,'done')}};
-          }
           const observe=ctx.sessionQuery.observeSession.bind(ctx.sessionQuery);
           ctx.sessionQuery.observeSession=async(id,opts)=>{
             const blocked=await readFile(file+'/hold-child','utf8').catch(()=>null);
@@ -132,7 +129,8 @@ it('keeps a second Global available through Relay while an old child blocks reco
       native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;if(text.includes('[scale]'))trace(text);}});
       native.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
       native.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
-      await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
+      await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,
+        providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKey:'fixture',models:[{id:'local-model',contextWindow:128000}]}},agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
     };
     step('seed DSH');await deadline(start());
     await native!.rpc.request('session.ensure',root);
