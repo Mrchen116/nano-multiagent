@@ -18,6 +18,7 @@ import {
   processBirth,
 } from "../src/lifecycle.js";
 import type { NodeConfigurationFile } from "../src/configuration.js";
+import {lockSentinels} from "./gateway-lock-fixture.js";
 import {backgroundCli, verifyGatewayIdentity, verifyReleaseGuard} from "./gateway-release-fixture.js";
 const exec = promisify(execFile);
 
@@ -373,26 +374,10 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       }),
     );
 
-    // 1. Start a dummy process that ignores SIGTERM so `cli stop` holds `.gateway-lifecycle.lock`.
-    ignorer = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"],
-      { stdio: "ignore" },
-    );
-    await new Promise((r) => ignorer!.once("spawn", r));
-    const { processBirth } = await import("../src/lifecycle.js");
-    const birth = await processBirth(ignorer.pid!);
-    expect(birth).toBeTruthy();
-    await writeFile(
-      join(home, ".gateway-state.json"),
-      JSON.stringify({
-        pid: ignorer.pid,
-        config_path: await (await import("node:fs/promises")).realpath(config),
-        process_start: birth,
-        ready: true,
-      }),
-    );
-
+    const startSentinel = await lockSentinels(config);
+    // Ignore the first stop until we force-kill the holder and its controlled Gateway.
+    const stalled = await startSentinel(0);
+    ignorer = stalled.child;
     killerCli = spawn(
       process.execPath,
       [resolve("apps/node/lib/cli.js"), "stop", "--config", config],
@@ -404,13 +389,13 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       { interval: 25, timeout: 5000 },
     ).toBe(true);
 
-    // 2. Force-kill both the lock-holding CLI and the dummy gateway, leaving `.gateway-lifecycle.lock` & `.gateway-state.json` behind.
+    await expect.poll(() => readFile(join(home, "sentinel-0.stop"), "utf8").catch(() => ""), {timeout:5000})
+      .toBe(String(stalled.pid));
+    // Leave the CLI lock and state file behind. On Windows killing the host closes the Job Object.
+    const killed = new Promise((r) => killerCli!.once("exit", r));
     killerCli.kill("SIGKILL");
     ignorer.kill("SIGKILL");
-    await Promise.all([
-      new Promise((r) => killerCli!.once("exit", r)),
-      new Promise((r) => ignorer!.once("exit", r)),
-    ]);
+    await Promise.all([killed, stalled.exited]);
 
     const t0 = Date.now();
     const statusAfterKill = await cli(5000, "status");
@@ -418,27 +403,17 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
     expect(statusAfterKill.stdout).toContain("NOT RUNNING");
 
     // 3. Verify a live lock holder is NOT prematurely stolen, and waits cleanly until released.
-    ignorer = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 600)); setInterval(() => {}, 1000);"],
-      { stdio: "ignore" },
-    );
-    await new Promise((r) => ignorer!.once("spawn", r));
-    const liveBirth = await processBirth(ignorer.pid!);
-    await writeFile(
-      join(home, ".gateway-state.json"),
-      JSON.stringify({
-        pid: ignorer.pid,
-        config_path: await (await import("node:fs/promises")).realpath(config),
-        process_start: liveBirth,
-        ready: true,
-      }),
-    );
+    const live = await startSentinel(600);
+    ignorer = live.child;
     liveHolder = spawn(
       process.execPath,
       [resolve("apps/node/lib/cli.js"), "stop", "--config", config],
-      { env, stdio: "ignore" },
+      { env, stdio: ["ignore", "pipe", "pipe"] },
     );
+    let stdout = "", stderr = "";
+    liveHolder.stdout!.on("data", chunk => { stdout += chunk; });
+    liveHolder.stderr!.on("data", chunk => { stderr += chunk; });
+    const stopped = new Promise(resolve => liveHolder!.once("close", resolve));
     await expect.poll(
       async () =>
         (await import("node:fs")).existsSync(join(home, ".gateway-lifecycle.lock")),
@@ -447,7 +422,10 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
     const tLive = Date.now();
     const serializedStatus = await cli(10000, "status");
     expect(Date.now() - tLive).toBeGreaterThanOrEqual(350);
+    expect(await stopped, stderr).toBe(0);
+    expect(stdout).toContain("STOPPED");
     expect(serializedStatus.stdout).toContain("NOT RUNNING");
+    await live.assertStopped();
 
     // 4. Signal-exit leftover `.gateway-owner/*.json` (without lockDir) AND concurrent dead-lock reapers
     // must NEVER steal a newly acquired live lock or trigger proper-lockfile ECOMPROMISED across >1s heartbeat!
@@ -458,22 +436,8 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       join(ownerDir, ".gateway-lifecycle.lock.json"),
       JSON.stringify({ pid: 999999991, process_start: "signal-exit-residue", acquired_at: 1 }),
     );
-    ignorer = spawn(
-      process.execPath,
-      ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 1400)); setInterval(() => {}, 1000);"],
-      { stdio: "ignore" },
-    );
-    await new Promise((r) => ignorer!.once("spawn", r));
-    const raceBirth = await processBirth(ignorer.pid!);
-    await writeFile(
-      join(home, ".gateway-state.json"),
-      JSON.stringify({
-        pid: ignorer.pid,
-        config_path: await (await import("node:fs/promises")).realpath(config),
-        process_start: raceBirth,
-        ready: true,
-      }),
-    );
+    const race = await startSentinel(1400);
+    ignorer = race.child;
     // Also plant a dead `.gateway-lifecycle.lock` so 4 concurrent callers race to reap + hold >1s + serialize!
     await mkdir(join(home, ".gateway-lifecycle.lock"), { recursive: true });
     const concurrentResults = await Promise.all([
@@ -483,6 +447,7 @@ it("recovers immediately when a .gateway-lifecycle.lock holder is force-killed w
       cli(15000, "status"),
     ]);
     expect(concurrentResults[0]!.stdout).toContain("STOPPED");
+    await race.assertStopped();
     for (const r of concurrentResults.slice(1)) {
       expect(r.stdout).toMatch(/RUNNING|NOT RUNNING/);
     }

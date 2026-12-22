@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -289,9 +289,7 @@ describe('Node one-time pairing code X25519 binding, CLI pair auto-bootstrap/sta
   it('forwards --pairing-code from assets/install.sh to cli.js pair instead of interactive setup', async () => {
     const home = await makeDir();
     const root = join(home, 'nano');
-    const bin = join(home, 'bin');
     const payload = join(home, 'payload');
-    await mkdir(bin, { recursive: true });
     await mkdir(join(payload, 'apps/node/lib'), { recursive: true });
     await writeFile(
       join(payload, 'apps/node/lib/cli.js'),
@@ -315,9 +313,8 @@ describe('Node one-time pairing code X25519 binding, CLI pair auto-bootstrap/sta
     };
     await writeFile(join(home, 'manifest.json'), JSON.stringify(manifest));
     await writeFile(
-      join(bin, 'curl'),
-      `#!${process.execPath}
-const fs = require('node:fs');
+      join(home, 'curl.cjs'),
+      `const fs = require('node:fs');
 const args = process.argv.slice(2);
 const url = args.find(x => x.startsWith('http://') || x.startsWith('https://'));
 const output = args[args.indexOf('-o') + 1];
@@ -326,7 +323,6 @@ else if (url === ${JSON.stringify(downloadUrl)}) fs.copyFileSync(${JSON.stringif
 else process.exit(99);
 `,
     );
-    await chmod(join(bin, 'curl'), 0o700);
 
     const scriptPath = join(home, 'install.sh');
     const template = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8')).replace(
@@ -335,10 +331,21 @@ else process.exit(99);
     );
     await writeFile(scriptPath, template);
 
-    const res = spawnSync('/bin/bash', [scriptPath, '--pairing-code', 'CRWD-ABCD-EFGH-JKLM'], {
-      encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NANO_INSTALL_ROOT: root },
+    // Resolve Git Bash, not WSL. Let Bash provide paths in its own namespace.
+    const bash = process.platform === 'win32'
+      ? resolve((await execFileAsync('git', ['--exec-path'])).stdout.trim(), '../../../bin/bash.exe')
+      : '/bin/bash';
+    // Shell functions take precedence even after the installer prepends Node's directory to PATH.
+    const res = spawnSync(bash, ['--noprofile', '--norc', '-c', `
+      export NANO_INSTALL_ROOT="$PWD/nano"
+      fixture="$PWD"
+      curl() { node "$fixture/curl.cjs" "$@"; }
+      npm() { return 99; }
+      source ./install.sh
+    `, 'install.sh', '--pairing-code', 'CRWD-ABCD-EFGH-JKLM'], {
+      encoding: 'utf8', cwd: home, env: {...process.env, BASH_ENV: ''},
     });
+    if (res.error) throw res.error;
     expect(res.status, res.stderr).toBe(0);
     const cliCalls = await readFile(join(root, 'cli-calls'), 'utf8');
     expect(cliCalls.trim()).toBe(
