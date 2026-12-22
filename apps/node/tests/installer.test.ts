@@ -80,7 +80,10 @@ chmod +x "$driver"
     await writeFile(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o700 });
   }
   const archive = join(home, 'package.tgz');
-  expect(spawnSync('tar', ['-czf', archive, '-C', payload, '.']).status).toBe(0);
+  // GNU tar from Git Bash interprets a drive colon as a remote archive.
+  const packed = spawnSync('tar', ['-czf', 'package.tgz', '-C', 'payload', '.'], {cwd: home, encoding: 'utf8'});
+  if (packed.error) throw packed.error;
+  expect(packed.status, packed.stderr).toBe(0);
   const sha256 = createHash('sha256').update(await readFile(archive)).digest('hex');
   const url = `https://github.com/Mrchen116/nano-multiagent/releases/download/${version.length === 40 ? `node-${version}` : `v${version}`}/nano-node.tgz`;
   const manifest = { version, source_commit: 'a'.repeat(40), sha256, download_url: url, package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0' };

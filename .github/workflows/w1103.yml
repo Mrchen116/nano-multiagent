@@ -22,13 +22,16 @@ jobs:
       - shell: bash
         run: |
           git show 5826d2ae5688063a9431d2b1a63aa11e305c584e:tests/integration/windows/build-helpers.ps1 > build-helpers.ps1
-          git -c user.email=test@localhost -c user.name=ci merge --no-commit --no-ff bb8ca502555803cd4f675caa65d64077594ab442
-          git write-tree
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: pnpm --filter '@nano/node...' -r --if-present build
       - run: ./build-helpers.ps1
-      - shell: bash
+      - name: Standalone proxy rollback
+        run: pnpm exec vitest run --reporter=verbose apps/node/tests/desktop-local-admin.test.ts -t 'clears removed proxy'
+      - name: Nine files with only the two 889 test fixture files applied
+        shell: bash
         run: |
+          git diff c8498c97bbd232bb15beb999bc81c227f8f8c54b bb8ca502555803cd4f675caa65d64077594ab442 -- apps/node/tests/desktop-local-admin.test.ts tests/cli-fixture.ts | git apply --index --3way
+          git write-tree
           pnpm exec vitest run --reporter=verbose apps/node/tests/{installer,agent-home-migration,bootstrap,device-binding,file-transfer,service-path,solo-bridge-models,windows-directory-recovery,desktop-local-admin}.test.ts
       - if: success() || failure()
         run: pnpm exec vitest run --reporter=verbose apps/node/tests/desktop-update-publication.test.ts -t 'preserves a native publisher'
