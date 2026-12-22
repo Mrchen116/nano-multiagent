@@ -15,10 +15,14 @@ function install(path,args=[]) {
 }
 const setup = 'Crewden-Desktop-Setup-x64.exe';
 
-function kill(pid,match) {
+function kill(pid,parent,match) {
   assert(Number.isSafeInteger(pid) && pid > 1);
-  const cmd = ps('(Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '").CommandLine');
-  assert(cmd.toLowerCase().includes(match.toLowerCase()),'unexpected process identity');
+  const info = JSON.parse(ps('(Get-CimInstance Win32_Process -Filter "ProcessId=' + pid +
+    '") | Select-Object ParentProcessId,CommandLine | ConvertTo-Json -Compress'));
+  assert.equal(info.ParentProcessId,parent,'unexpected process parent');
+  // The Desktop emits mixed separators in the IM argument on Windows.
+  const normalize = value => value.toLowerCase().replaceAll('/','\\').replaceAll('"','');
+  assert(normalize(info.CommandLine).includes(normalize(match)),'unexpected process command');
   execFileSync('taskkill',['/F','/PID',String(pid)]);
 }
 
@@ -40,7 +44,7 @@ export async function nightly(desktop,root,stub) {
   const signal = name => writeFileSync(marker(name),'1');
   const clear = name => unlinkSync(marker(name));
   const records = name => existsSync(marker(name)) ? readFileSync(marker(name),'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
-  const im = () => read(join(dir,'nano','solo-im','.solo-im.pid')).pid;
+  const im = () => read(join(dir,'nano','solo-im','.solo-im.pid'));
   const version = () => read(join(dir,'nano','connections','solo-local','.desktop-active.json')).version_root;
   const env = {
     NODE_OPTIONS:'--require=' + JSON.stringify(resolve('tests/integration/windows/faults.cjs')),
@@ -67,19 +71,20 @@ export async function nightly(desktop,root,stub) {
     signal('slow');
     await app.start(env);
     const delay = records('delay')[0];
-    assert(delay?.elapsed >= 40000 && delay.pid === im(),'slow IM did not recover');
+    assert(delay?.elapsed >= 40000 && delay.pid === im().pid,'slow IM did not recover');
     assert.equal(version().toLowerCase(),join(dir,'desktop','versions',hash).toLowerCase());
     assert.notEqual(version(),old);
     console.log('upgraded',hash,'after delay',delay.elapsed);
     await app.history(prior);
     await app.crash();
 
-    const imPid = im();
-    const entry = join(version(),'apps','im-server','lib','main.js');
-    kill(imPid,entry);
+    const {pid:imPid,entry_path} = im();
+    const owner = read(join(dir,'desktop','host-state.json')).pid;
+    assert.equal(resolve(entry_path).toLowerCase(),join(version(),'apps','im-server','lib','main.js').toLowerCase());
+    kill(imPid,owner,entry_path);
     app.stop();
     await app.start(env);
-    assert.notEqual(im(),imPid);
+    assert.notEqual(im().pid,imPid);
     await app.history(prior);
     await app.chat(4);
     console.log('IM recovered after desktop restart');
@@ -87,8 +92,7 @@ export async function nightly(desktop,root,stub) {
     const row = await app.chat(5,true);
     const port = Number(stub.state.port);
     const child = Number(ps('(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort ' + port + ' -State Established).OwningProcess'));
-    assert.equal(Number(ps('(Get-CimInstance Win32_Process -Filter "ProcessId=' + child + '").ParentProcessId')),app.gateway().pid);
-    kill(child,'--profile nano');
+    kill(child,app.gateway().pid,'--profile nano');
     stub.state.pending = null;
     await app.settled(row);
     await app.chat(6);
