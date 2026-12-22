@@ -20,6 +20,7 @@ import {registerMessageAttemptRoutes} from './message-attempts.js';
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { closeSync, existsSync, createReadStream, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve, dirname, join, extname, posix, win32 } from "node:path";
 import { PersonalAgents, registerPersonalAgentRoutes } from "./personal-agent.js";
@@ -154,11 +155,100 @@ export function allowedBrowserOrigins(
   }
   return [...origins];
 }
-/** Evaluate dynamic browser Origin trust, combining static origins with exact Solo policy sync and controlled LAN access. */
-export function isTrustedBrowserOrigin(ctx: ImContext, origin: string | undefined): boolean {
+/** Minimal HTTP/upgrade request shape inspected for strict same-Host IP Origin matching. */
+export interface BrowserOriginRequest {
+  headers: {
+    host?: string | string[];
+    "x-forwarded-proto"?: string | string[];
+  };
+  raw?: {
+    socket?: {
+      encrypted?: boolean;
+      remoteAddress?: string;
+    };
+  };
+}
+
+function isIpLiteralHostname(hostname: string): boolean {
+  const bare = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  return isIP(bare) !== 0;
+}
+
+function requestOriginForHost(request: BrowserOriginRequest): string | null {
+  const rawHost = request.headers.host;
+  if (
+    typeof rawHost !== "string" ||
+    !rawHost ||
+    rawHost !== rawHost.trim() ||
+    /[\x00-\x1f\x7f@/\\?#\s]/.test(rawHost)
+  ) {
+    return null;
+  }
+  const peer = request.raw?.socket?.remoteAddress;
+  const trustedProxy = process.env.IM_TRUSTED_PROXY;
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  const forwardedScheme =
+    trustedProxy && peer === trustedProxy && typeof forwardedProto === "string"
+      ? forwardedProto.split(",", 1)[0]?.trim().toLowerCase()
+      : undefined;
+  // Derive scheme strictly from TLS socket state or IM_TRUSTED_PROXY-validated X-Forwarded-Proto
+  // so enabling Fastify trustProxy in the future cannot bypass this origin boundary.
+  const scheme = Boolean(request.raw?.socket?.encrypted) || forwardedScheme === "https" ? "https:" : "http:";
+  let parsedHost: URL;
+  try {
+    parsedHost = new URL(`${scheme}//${rawHost}`);
+  } catch {
+    return null;
+  }
+  if (
+    parsedHost.username ||
+    parsedHost.password ||
+    parsedHost.pathname !== "/" ||
+    parsedHost.search ||
+    parsedHost.hash
+  ) {
+    return null;
+  }
+  return parsedHost.origin;
+}
+
+function isSameOriginIpRequest(ctx: ImContext, origin: string, request: BrowserOriginRequest): boolean {
+  if (process.env.IM_PUBLIC_MODE === "1" || origin !== origin.trim()) return false;
+  let publicOrigin: URL;
+  let candidate: URL;
+  try {
+    publicOrigin = new URL(ctx.publicUrl);
+    candidate = new URL(origin);
+  } catch {
+    return false;
+  }
+  // Only relax for HTTP local/LAN deployments; never weaken an explicit HTTPS publicUrl.
+  if (publicOrigin.protocol !== "http:") return false;
+  if (
+    candidate.origin !== origin ||
+    (candidate.protocol !== "http:" && candidate.protocol !== "https:") ||
+    candidate.username ||
+    candidate.password
+  ) {
+    return false;
+  }
+  // Restrict same-Host fallback to IP literals to block DNS rebinding attacks.
+  if (!isIpLiteralHostname(candidate.hostname)) return false;
+  const hostOrigin = requestOriginForHost(request);
+  return hostOrigin !== null && candidate.origin === hostOrigin;
+}
+
+/** Evaluate dynamic browser Origin trust, combining static origins, exact Solo policy, and same-Host IP WS access. */
+export function isTrustedBrowserOrigin(
+  ctx: ImContext,
+  origin: string | undefined,
+  request?: BrowserOriginRequest,
+): boolean {
   if (typeof origin !== "string" || !origin.trim()) return false;
   if (allowedBrowserOrigins(ctx.publicUrl).includes(origin)) return true;
-  if (!ctx.soloMode) return false;
+  if (!ctx.soloMode) {
+    return request ? isSameOriginIpRequest(ctx, origin, request) : false;
+  }
   const policyRow = one(ctx.db, "SELECT allowed_origins_json FROM solo_team_hosting WHERE singleton=1");
   if (typeof policyRow?.allowed_origins_json === "string") {
     try {

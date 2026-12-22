@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {afterEach, expect, it} from 'vitest';
 import {definitionsForRole} from '@nano/product-contracts/capabilities';
 import {ConfigurationInspector, prepareProfile, RuntimeClient} from '../lib/client.js';
+import {defaultStartupIdleMs} from '../lib/configuration-inspector.js';
 
 const cleanups: (()=>Promise<unknown>)[] = [];
 afterEach(async()=>{for(const cleanup of cleanups.splice(0).reverse()) await cleanup();});
@@ -117,3 +118,47 @@ it.each(['ready','hard cap','node catalog'])('counts real file loads through a s
     expect(failure?.modules).toBeGreaterThan(0);
   }
 },25_000);
+
+function initializeDelayPreload(delayMs: number): string {
+  return `const lock = new Int32Array(new SharedArrayBuffer(4));
+    const origEmit = process.stdin.emit.bind(process.stdin);
+    let buf = '', delayed = false;
+    process.stdin.emit = function(event, ...args) {
+      if (!delayed && event === 'data') {
+        buf += String(args[0]);
+        if (buf.includes('"method":"initialize"')) {
+          delayed = true;
+          Atomics.wait(lock, 0, 0, ${delayMs});
+        }
+      }
+      return origEmit(event, ...args);
+    };`;
+}
+
+it('uses 60s startup silence budget on Windows while keeping POSIX at workerMs', () => {
+  expect(defaultStartupIdleMs(true, 30_000)).toBe(60_000);
+  expect(defaultStartupIdleMs(false, 7_000)).toBe(7_000);
+});
+
+it('lets slow initialize exceed startupIdleMs within startupMs without false startup_stalled', async () => {
+  const {inspector, input, events, elapsed} = await fixture({
+    preload: initializeDelayPreload(3200),
+    idleMs: 2500,
+    startupMs: 12_000,
+  });
+  await expect(inspector.inspect(input)).resolves.toMatchObject({tools: expect.any(Array)});
+  expect(elapsed['inspection.ready']! - elapsed['inspection.loaded']!).toBeGreaterThanOrEqual(3000);
+  expect(events.some(e => e.event === 'inspection.operation_failed')).toBe(false);
+}, 25_000);
+
+it('bounds initialize by startup_limit instead of startup_stalled when initialize hangs', async () => {
+  const {inspector, input, events, elapsed} = await fixture({
+    preload: initializeDelayPreload(10_000),
+    idleMs: 2500,
+    startupMs: 9_000,
+  });
+  await expect(inspector.inspect(input)).rejects.toMatchObject({code: 'catalog_timeout'});
+  const failure = events.find(e => e.event === 'inspection.operation_failed');
+  expect(failure).toMatchObject({stage: 'initialize', timeout_reason: 'startup_limit'});
+  expect(elapsed['inspection.operation_failed']! - elapsed['inspection.loaded']!).toBeGreaterThan(2500);
+}, 25_000);

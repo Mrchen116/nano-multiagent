@@ -37,11 +37,13 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
     queryKey:['node-setup', userId, target],
     queryFn:()=>setupNode(target,{action:'status'}),
     enabled:!!target && !pendingRuntime && (!state.binding || !!state.creation),
+    refetchInterval:query=>query.state.data && !query.state.data.main_runtimes && !query.state.data.models.length ? 2000 : false,
     retry:false,
   });
   const api = useAssistantModel(target, setup.isError ? undefined : setup.data);
   const runtime = pendingRuntime ?? api.runtime;
   const online = nodes.some(node => node.node_id === nodeId && node.status === 'online');
+  const probingEngines = online && setup.isSuccess && !setup.data.main_runtimes && !runtime;
   const ready = online && setup.isSuccess && !!runtime;
   const createKey = useRef(randomUuid());
   const [avatar,setAvatar] = useState(() => avatarVariantFor(createKey.current));
@@ -84,13 +86,13 @@ export function PersonalAgentDialog({state, nodes, onClose, onCreated}: {
       <p id="pa-create-access-notice">{text('助手可按需查询你有权查看的已参与聊天。相关资料会由你配置的模型处理。你随时可以排除某个聊天；PA 看过不代表你已读。','Your assistant can look up conversations you participated in and can still access. Your configured model processes relevant information. You can exclude a chat anytime. Assistant activity does not mark messages read for you.')}</p>
       {!nodes.length && <p><Link to="/onboarding">{text('先连接工作节点和模型','Connect a node and model first')}</Link></p>}
       {nodeId && !online && <p role="status">{text('电脑离线，请先连接或改选其他电脑。','This computer is offline. Reconnect it or choose another computer.')}</p>}
-      {online && setup.isPending && <p role="status">{text('正在读取可用引擎…','Checking available engines…')}</p>}
+      {online && (setup.isPending || probingEngines) && <p role="status">{text('正在读取可用引擎…','Checking available engines…')}</p>}
       {online && setup.isError && <p className="pa-error" role="alert">{text('无法读取可用引擎。','Could not load available engines. ')}
         <button type="button" onClick={()=>void setup.refetch()}>{text('重试','Retry')}</button>
       </p>}
       {ready && !create.isError && <RuntimeFeedback check={check} intent="create" target={runtimeLabel(candidate,setup.data?.main_runtimes)}/>}
       {recover.isError && !engineUnavailable && <p className="pa-error" role="alert">{text('助手未能完成设置。请确认工作节点在线，再重新创建。','Setup failed. Check that your node is online, then create your assistant again.')}</p>}
-      {engineUnavailable || (online && setup.isSuccess && !runtime) ? engineHelp : create.isError && <p className="pa-error" role="alert">{text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
+      {engineUnavailable || (online && setup.isSuccess && !probingEngines && !runtime) ? engineHelp : create.isError && <p className="pa-error" role="alert">{text('尚未确认创建成功。内容已保留，请重试。','Creation has not been confirmed. Your input is preserved; retry.')}</p>}
       <footer><Dialog.Close className="pa-secondary" type="button">{text('稍后','Later')}</Dialog.Close><button className="im-btn im-btn-primary" disabled={!name.trim()||!ready||check.busy||create.isPending}>{create.isPending?text('正在创建…','Creating…'):text('创建个人助手','Create personal assistant')}</button></footer>
     </form> : <>
       {state.binding.status!=='active'&&<p role="status">{text('助手尚未准备完成，创建信息已保留。','Your assistant is not ready; its setup is saved.')}</p>}
