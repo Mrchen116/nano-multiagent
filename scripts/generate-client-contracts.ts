@@ -8,6 +8,7 @@ import { getImQueryFields, imHttpQueries, imHttpRoutes, imHttpRequestBody, imHtt
 import ts from 'typescript';
 import {
   CLIENT_CONTRACT_ENUM_SPECS,
+  USER_STREAM_CLOSE_CODES,
   type ClientContractEnumSpec,
 } from '../packages/product-contracts/src/client-parity.ts';
 
@@ -202,6 +203,10 @@ enum WireEnum<Known: RawRepresentable & CaseIterable & Sendable & Hashable>: Cod
 }
 
 ${enums}
+
+enum UserStreamCloseCode: Int, CaseIterable {
+${Object.entries(USER_STREAM_CLOSE_CODES).map(([name, code]) => `    case ${name} = ${code}`).join('\n')}
+}
 
 ${renderSwiftHttpRoutes()}
 

@@ -41,22 +41,23 @@ func classifyUserStreamFailure(
             retryAfter: retryAfter
         )
     }
-    if closeCodeRawValue == 4009 {
+    switch UserStreamCloseCode(rawValue: closeCodeRawValue) {
+    case .replaced:
         return APIError(
             status: 409,
             detail: "Real-time stream replaced by another active connection",
             retryAfter: 30,
             code: "stream_replaced"
         )
-    }
-    if closeCodeRawValue == 1013 {
+    case .tryAgainLater:
         return APIError(
             status: 503,
             detail: "Real-time stream temporarily busy",
             retryAfter: 30
         )
+    case .goingAway, .unsupportedData, .policyViolation, .messageTooBig, nil:
+        return error
     }
-    return error
 }
 
 private struct LiveUserStreamSocket: UserStreamSocket {
