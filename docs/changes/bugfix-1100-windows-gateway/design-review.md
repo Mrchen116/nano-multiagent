@@ -41,3 +41,46 @@ R1-R1 在 Windows 证据中分别记录错误 SHA 和错误 .ready 对应的宿�
 ### Author Resolutions
 
 R1-R1 accepted。分别断言两个错误的原文并在证据中记录，确保共同的宿主执行失败不能误判。设计无变化。
+
+## Round 2
+
+### Metadata
+
+- reviewer: gateway_design（独立 Gate 2）
+- target: unit/bugfix-1100-windows-gateway@8d919b457，核对 45da0b32d 归档后重新打开的 incident.md、design.md 与 M1 实施边界
+- review_mode: full
+- mode_reason: 用户追加安装转发和锁恢复两项要求，新增 M2，Windows 验收范围扩至两个完整文件
+- started_at: 2026-12-23T03:34:41+09:00
+- completed_at: 2026-12-23T03:35:33+09:00
+- duration: 52s
+
+### Verdict
+
+Approved
+
+0 CRITICAL / 0 WARNING。此轮批准扩大范围后的设计。两项新增故障的原生诊断、修复实跑和独立验收仍属 M2。
+
+### Coverage 与证据
+
+- **范围与现状**。核对 51132986561 的 report.md 行 28–29 及对应原件。2.txt 行 1044–1059 是 status 为 null，4.txt 行 1179–1200 是活锁等待后仍见 RUNNING pid=8740 ready=true。两个报错都不足以单独证明具体原因。设计补取 Bash 启动错误、旧 stop 退出结果及哨兵存活证据，能验证归因，避免把真实产品异常当成夹具问题。
+- **M1 保证**。45da0b32d 到本轮冻结版本仅重开文档。复核 gateway-release-fixture.ts、lifecycle.test.ts 行 133–250、314–346、607–629、637–762 及 device-pairing.test.ts 行 144–287。独立宿主按版本目录选包，继续核验 SHA、.ready、进程路径、配置、birth 和真实 DSH 环境，验证重复启动、运行时切换、崩溃原因与脱敏、拒绝错误身份和本地 IM 前后台上线。M2 的哨兵仅在专属隔离副本使用，不能替代 M1 的真实节点或污染共享依赖。两文件重跑能核对交叉影响。
+- **M2 安装转发**。device-pairing.test.ts 行 289–348 直接执行 /bin/bash，PATH 与转发桩均带 POSIX 假设。apps/im-server/assets/install.sh 行 10–25、68–110、131–138 的网络入口为 curl 及缺少 pnpm 时的 npm。用同一 Bash 环境中的本地函数拒绝未知请求，沿用测试私有 pnpm 文件和实际 Node，能在真实摘要、归档解包和参数分支上验证一次精确 pair 调用。Git Bash 仅提供运行测试的 shell，不引出新的 Windows 正式安装支持。原生失败诊断可用无网络动作的 Bash 启动探针。
+- **M2 死锁、活锁和并发回收**。apps/node/src/lifecycle.ts 行 450–520、846–851、897–932 负责进程身份、加锁和停止。Windows 将 PID 与 birth 交给 GatewayHost.cs 行 90–100、242–249、258–313、370–389，宿主通过控制管道校验后才向子进程写入 stop。旧普通 Node 哨兵没有该管道。独立 serve 和真实子进程可复用此边界，不需修改宿主、锁代码或生产停机时限。lifecycle.test.ts 行 348–496 的持锁强杀后小于 4 秒恢复、600 ms 延迟下至少 350 ms 串行等待和 NOT RUNNING、1400 ms 延迟下四路回收均能保留，另核对 stop 成功。原 40 秒整例上限不变，清理发生在断言后或失败路径。
+- **架构与契约**。锁语义仍遵循 docs/specs/gateway/service-lifecycle.md 行 145–163。安装转发不改变既有用户命令、交付物、配置或模型可见行为。实现仅涉及两个测试及必要 helper，无 spec delta、生成契约、迁移或随包 Skill 变化。五端矩阵继续按 Node 三平台复核，其他端豁免成立，无原型或录屏需求。实际原脚本与编译宿主的隔离测试配合独立代码审查足以判断本次测试修复。
+- **验收与边界**。M2 依赖 M1，覆盖同一文件的实施顺序明确。以 windows-2025 两文件默认并发、不按标题过滤、无跳过的完整日志核对全部原例，另核对本地对照、网络入口拒绝反例、进程与任务清场以及对应受审版本。旧五例日志不可替代全文件实跑。临时工作流仅服务本单，交付移除。无须运行全部六片或访问外部服务。
+
+### 历史问题闭环
+
+R1-R1，Author Resolution 为 accepted。verifyReleaseGuard 分别核对两条不同的错误消息，M1 的 review.md 已对应记录。closed。
+
+### Issues
+
+无。
+
+### Recommendations
+
+R2-R1 复用 windows-host.test.mjs 的 serve 时沿用本例配置的 30 秒停机宽限，避免照搬示例中的 250 ms 造成强杀早于哨兵的 600/1400 ms 延迟退出。直接启动的宿主可在各阶段分别记录退出结果，避免仅凭计划任务清场判断退出。
+
+### Author Resolutions
+
+R2-R1 accepted。沿用原 30 秒宽限，直接启动的宿主与停止命令分别等待退出，记录失败信息。设计无额外变更。
