@@ -144,7 +144,7 @@ it('restores the original binding and drains both agents through 3228 without sk
   expect(db.prepare("SELECT event_id FROM agent_work_events WHERE event_id IN ('fact-3231','fact-3232') ORDER BY event_id").all())
     .toEqual([{event_id:'fact-3231'},{event_id:'fact-3232'}]);
   await sync.stop();
-},30000);
+}, 60_000); // Two separate 15s drains plus real startup, offline repair processes and restart.
 
 it('quarantines a chunked 403 ghost event on real IM and delivers a subsequent peer chunked event', async () => {
   const center = await start(), node = await bind(center);

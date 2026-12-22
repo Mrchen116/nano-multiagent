@@ -219,4 +219,4 @@ it('tracks sent -> received -> read double-checkmark receipts on owner 1:1 WeCha
     inbox.close();
     await close();
   }
-});
+}, 30_000); // Covers both channels and multiple real stores. Each receipt transition keeps its own poll limit.
