@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { cliFixturePath, writeCliFixture } from '../../../tests/cli-fixture.js';
 import { expectPrivateWindowsFile } from './helpers/windows-file-acl.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -244,6 +245,8 @@ export function apply(ctx) {
         expect(store.record.state).toBe('completed');
         expect(store.record.delegatedThreadTarget).toBeUndefined();
       }, { timeout:5000 });
+      // The handback also has --resume and the same session id. Don't accept its stale capture.
+      await rm(capturePath);
       const text = 'rebind:' + boundWorkerId;
       await client.rpc.request('session.submit', {
         sessionId:binding.sessionId, inputId:'in-cli-2', mode:'followup', content:[{type:'text',text}],
@@ -252,6 +255,7 @@ export function apply(ctx) {
       await vi.waitFor(async () => {
         expect(rebound).toBe(boundWorkerId);
         const next = JSON.parse(await readFile(capturePath, 'utf8'));
+        expect(next.mcpResult.back).toBe(false);
         expect(next.argv).toContain('--resume');
         expect(next.cliSessionId).toBe(cap.cliSessionId);
         expect(next.mcpServers).toEqual(['nano-thread']);
@@ -262,6 +266,7 @@ export function apply(ctx) {
       await vi.waitFor(async () => {
         expect(JSON.parse(await readFile(workerFile, 'utf8')).record.state).toBe('completed');
         expect(() => process.kill(last.pid, 0)).toThrow();
+        expect(existsSync(last.argv[last.argv.indexOf('--mcp-config') + 1])).toBe(false);
       }, { timeout: 5000 });
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-cli-thread' }).catch(e => String(e)) as any;

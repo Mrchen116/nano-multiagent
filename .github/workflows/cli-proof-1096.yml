@@ -69,3 +69,10 @@ jobs:
           packages/dsh-integration/tests/local-worker-permissions.test.ts
           packages/dsh-integration/tests/social-tools.test.ts
           packages/dsh-integration/tests/thread-delegated-workers-cli.test.ts
+      - name: Repeat delegated worker cleanup independently
+        if: always() && steps.native.outcome == 'success' && !cancelled()
+        run: |
+          foreach ($round in 1..3) {
+            pnpm exec vitest run packages/dsh-integration/tests/thread-delegated-workers-cli.test.ts
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }

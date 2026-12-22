@@ -371,7 +371,11 @@ describe('Global ACP recovery', () => {
     await f.submit('first');
     await f.rt.drainAgent('a');
     const pid = f.wire()[0].pid;
-    if (mode === 'disconnect') expect(f.wire()).toContainEqual({ disconnected: pid });
+    if (mode === 'disconnect') {
+      expect(f.wire()).toContainEqual({ disconnected: pid });
+      const firstEnd = (await f.observe()).find(e => e.type === 'turn/end');
+      expect(firstEnd?.data.reason).toMatchObject({ kind: 'error', message: expect.stringMatching(/disconnected/) });
+    }
     await waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
     f.mode('ok');
     await f.submit('second');
