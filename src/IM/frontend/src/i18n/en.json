@@ -1230,6 +1230,8 @@
       "这个时间范围内没有派工记录。": "No delegation records in this time range.",
       "未发起模型请求": "No model request",
       "查看 Dreaming 轨迹": "View Dreaming trace",
+      "校验修复反馈": "Validation repair feedback",
+      "结果回执": "Result receipt",
       "轮次耗时": "Turn duration",
       "无 token 消耗": "No token usage",
       "部分完成": "Partially completed",

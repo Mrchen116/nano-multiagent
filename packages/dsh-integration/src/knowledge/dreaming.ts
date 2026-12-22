@@ -1151,6 +1151,33 @@ export class Dreaming {
       ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
     }));
   }
+  /** Resolve trusted maintenance lineage for a Dreaming child without exposing it in subagent catalogs.
+   *
+   * Args:
+   *   rootSessionId: Authorized root session claiming ownership.
+   *   childSessionId: Candidate `dreaming-<runId>` child session identity.
+   * Returns:
+   *   Metadata for the matching persisted run, or `undefined` when unowned or absent.
+   */
+  async maintenanceChild(rootSessionId: string, childSessionId: string): Promise<{
+    id: SessionId;
+    parentId: SessionId;
+    label: string;
+    activity: 'running' | 'inactive';
+  } | undefined> {
+    if (!childSessionId.startsWith('dreaming-')) return undefined;
+    const runId = childSessionId.slice('dreaming-'.length);
+    if (!runId) return undefined;
+    const run = (await this.domain).table('runs').get(runId);
+    if (!run || run.childSessionId !== childSessionId || run.rootSessionId !== rootSessionId) return undefined;
+    const live = this.ctx.sessions.get(SessionId(childSessionId));
+    return {
+      id: SessionId(childSessionId),
+      parentId: SessionId(rootSessionId),
+      label: dreamingStageTitles[run.stage] ?? 'Dreaming · 自动整理记忆',
+      activity: live ? 'running' : 'inactive',
+    };
+  }
   /** Report both source streams without making a model call or consuming any progress. */
   async status(agentId:string){
     const config=this.configuration(agentId);if(!config)return undefined;const owner=await this.owner(config);
