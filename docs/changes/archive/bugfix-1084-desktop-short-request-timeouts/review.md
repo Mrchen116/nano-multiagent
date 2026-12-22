@@ -27,6 +27,13 @@
   - **Low #1（已关闭）**：`fix.md` 原文将 `im_proxy_request` 的 `POST /im/v1/nodes/:node_id/agents`（410s）与 `handle_local_clone_solo_agent` 直接调用的 `CREATE_NODE_AGENT`（150s client 默认）混写，且未标明基线行号与“本次新增/补齐”范围。已在归档时修正 `fix.md` 表述。
   - **Low #2（非阻塞记录）**：`updater.rs` 单测中 `begin`/`cancel` 未额外断言错误文本含超时字样（已有耗时下界与 `hit_count == 1` 防止空转误过），`mock /im/v1/auth/refresh` 路由当前未被触发；`notifications.rs` 未单独构造 401 刷新重试超时用例（已静态核实 `.timeout(IM_SYNC_TIMEOUT)` 位于 `stream_read` 闭包内同时覆盖首请求与重试）。
 
+## 桌面原生验收表
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+|---|---|---|---|---|---|---|
+| 通知 | macOS WKWebView | 不涉及 | — | — | — | 误命中：`apps/desktop/src/notifications.rs` 仅给后台 HTTP 同步/拉取接口（`SYNC`/`CONVERSATIONS`/`WS_TICKET`）补充 `.timeout(...)`，未改动系统通知权限、原生弹窗展示或点击跳转逻辑。 |
+| 通知 | Windows WebView2 | 不涉及 | — | — | — | 误命中：`apps/desktop/src/notifications.rs` 仅给后台 HTTP 同步/拉取接口（`SYNC`/`CONVERSATIONS`/`WS_TICKET`）补充 `.timeout(...)`，未改动系统通知权限、原生弹窗展示或点击跳转逻辑。 |
+
 ## 流程收口
 
 - 重要目标和关键设计覆盖：桌面端 12 处短接口/鉴权/轮询调用均已补齐命名常量 per-request 短超时，长超时路径与客户端默认配置保持不变，3 组挂起服务端测试及全量桌面端 lib 单测通过。
