@@ -25,6 +25,32 @@ extension UserStreamSocket {
     func classifyFailure(_ error: Error) -> Error { error }
 }
 
+/// Maps pre-upgrade HTTP 429/503 and WebSocket Close(1013) into cooldown-aware `APIError`.
+func classifyUserStreamFailure(
+    _ error: Error,
+    response: URLResponse?,
+    closeCodeRawValue: Int
+) -> Error {
+    if error is CancellationError || error is APIError { return error }
+    if let http = response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode == 503 {
+        let parsed = Double(http.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        let retryAfter = parsed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 30
+        return APIError(
+            status: http.statusCode,
+            detail: "Real-time stream temporarily busy",
+            retryAfter: retryAfter
+        )
+    }
+    if closeCodeRawValue == 1013 {
+        return APIError(
+            status: 503,
+            detail: "Real-time stream temporarily busy",
+            retryAfter: 30
+        )
+    }
+    return error
+}
+
 private struct LiveUserStreamSocket: UserStreamSocket {
     let task: URLSessionWebSocketTask
     func resume() { task.resume() }
@@ -38,23 +64,7 @@ private struct LiveUserStreamSocket: UserStreamSocket {
     }
     func cancel() { task.cancel(with: .goingAway, reason: nil) }
     func classifyFailure(_ error: Error) -> Error {
-        if error is CancellationError || error is APIError { return error }
-        if let http = task.response as? HTTPURLResponse, http.statusCode == 429 || http.statusCode == 503 {
-            let parsed = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 30
-            return APIError(
-                status: http.statusCode,
-                detail: "Real-time stream temporarily busy",
-                retryAfter: parsed > 0 ? parsed : 30
-            )
-        }
-        if task.closeCode.rawValue == 1013 {
-            return APIError(
-                status: 503,
-                detail: "Real-time stream temporarily busy",
-                retryAfter: 30
-            )
-        }
-        return error
+        classifyUserStreamFailure(error, response: task.response, closeCodeRawValue: task.closeCode.rawValue)
     }
 }
 

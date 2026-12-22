@@ -157,6 +157,26 @@ extension ChatLocalFirstTests {
         await stream.stop()
         fixture.resetProjection(); try await fixture.repository?.close()
     }
+
+    func testClassifyUserStreamFailureMapsHttp429And503AndClose1013() throws {
+        let url = URL(string: "https://im.example/im/ws/user")!
+        let resp429 = HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "18"])!
+        let err429 = classifyUserStreamFailure(URLError(.badServerResponse), response: resp429, closeCodeRawValue: 0) as? APIError
+        XCTAssertEqual(err429?.status, 429)
+        XCTAssertEqual(err429?.retryAfter, 18)
+
+        let resp503 = HTTPURLResponse(url: url, statusCode: 503, httpVersion: nil, headerFields: nil)!
+        let err503 = classifyUserStreamFailure(URLError(.badServerResponse), response: resp503, closeCodeRawValue: 0) as? APIError
+        XCTAssertEqual(err503?.status, 503)
+        XCTAssertEqual(err503?.retryAfter, 30)
+
+        let err1013 = classifyUserStreamFailure(URLError(.networkConnectionLost), response: nil, closeCodeRawValue: 1013) as? APIError
+        XCTAssertEqual(err1013?.status, 503)
+        XCTAssertEqual(err1013?.retryAfter, 30)
+
+        let passthrough = classifyUserStreamFailure(URLError(.timedOut), response: nil, closeCodeRawValue: 1000)
+        XCTAssertEqual((passthrough as? URLError)?.code, .timedOut)
+    }
 }
 
 /// Models a transport whose pong cannot be delivered before receive registration.

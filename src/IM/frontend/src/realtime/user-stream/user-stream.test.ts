@@ -731,8 +731,10 @@ describe("user stream runtime", () => {
     await settle();
     expect(FakeSocket.instances).toHaveLength(5);
 
-    // Staying open for >= HEALTHY_CONNECTION_UPTIME_MS without frames also resets backoff to 1s.
+    // Staying open and admitted for >= HEALTHY_CONNECTION_UPTIME_MS resets backoff to 1s.
     FakeSocket.instances[4]!.open();
+    await vi.advanceTimersByTimeAsync(LEGACY_READY_PROBE_MS);
+    FakeSocket.instances[4]!.message({ op: "pong" });
     await vi.advanceTimersByTimeAsync(HEALTHY_CONNECTION_UPTIME_MS);
     FakeSocket.instances[4]!.onclose?.({ code: 1006 });
     await vi.advanceTimersByTimeAsync(1_000);
@@ -832,6 +834,47 @@ describe("user stream runtime", () => {
     fourth.message({ op: "pong" });
     expect(statuses.at(-1)).toBeNull();
     expect(continuities.at(-1)).toBe("user-a");
+
+    dispose();
+  });
+
+  it("self-heals a stalled unadmitted socket via ready-probe liveness timeout and allows manual retryNow escape", async () => {
+    const statuses: Array<string | null> = [];
+    const { runtime } = setup();
+    const dispose = runtime.subscribe({
+      onEvent: vi.fn(),
+      onConnectionStatus: (status) => statuses.push(status?.kind ?? null),
+    });
+    await settle();
+
+    // 1. Socket opens but stalls before sending stream.ready or pong: 1.5s ready probe arms 5s liveness timeout -> closes & reconnects.
+    const stalled = FakeSocket.instances[0]!;
+    stalled.open();
+    await vi.advanceTimersByTimeAsync(LEGACY_READY_PROBE_MS);
+    expect(stalled.sent).toContain(JSON.stringify({ op: "ping" }));
+    await vi.advanceTimersByTimeAsync(FOREGROUND_LIVENESS_TIMEOUT_MS);
+    expect(stalled.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle();
+    expect(FakeSocket.instances).toHaveLength(2);
+
+    // 2. While reconnecting banner is visible (after 5s grace), a second stalled post-open socket can be escaped via retryNow().
+    const secondStalled = FakeSocket.instances[1]!;
+    secondStalled.open();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(statuses.at(-1)).toBe("reconnecting");
+    // Open a fresh stalled socket on attempt 3 and escape immediately with manual retryNow().
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settle();
+    const thirdStalled = FakeSocket.instances.at(-1)!;
+    thirdStalled.open();
+    const countBeforeRetry = FakeSocket.instances.length;
+    runtime.retryNow();
+    await settle();
+    expect(thirdStalled.closed).toBe(true);
+    expect(FakeSocket.instances.length).toBe(countBeforeRetry + 1);
+    FakeSocket.instances.at(-1)!.admit();
+    expect(statuses.at(-1)).toBeNull();
 
     dispose();
   });

@@ -1549,12 +1549,16 @@ async fn run_single_session_stream(
         retry.record_failure();
         return;
     };
-    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-        let cooldown = ticket_res
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-            .filter(|s| *s > 0)
+    let ticket_retry_after = ticket_res
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.trim().parse::<u64>().ok())
+        .filter(|s| *s > 0);
+    if ticket_res.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (ticket_res.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && ticket_retry_after.is_some())
+    {
+        let cooldown = ticket_retry_after
             .map(|s| Duration::from_secs(s.min(60)))
             .unwrap_or(DEFAULT_429_COOLDOWN);
         retry.ticket_after = Some(tokio::time::Instant::now() + cooldown);

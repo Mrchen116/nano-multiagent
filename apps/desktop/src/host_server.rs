@@ -5672,7 +5672,10 @@ async fn handle_im_ws_proxy(
             retry_after,
             detail,
         }) => {
-            let http_status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let http_status = StatusCode::from_u16(status)
+                .ok()
+                .filter(|code| code.is_client_error() || code.is_server_error())
+                .unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp = json_error(http_status, detail);
             if let Some(secs) = retry_after {
                 if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {

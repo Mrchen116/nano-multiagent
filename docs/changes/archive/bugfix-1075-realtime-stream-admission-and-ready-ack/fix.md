@@ -38,21 +38,23 @@
 1. **共享协议契约（向后兼容旧版 Web / Desktop / iOS 客户端）**：
    - `packages/product-contracts/src/im-chat-frames.ts` 与 `im-chat-http.ts`：新增并导出 `userStreamReady = { op: 'event', event_type: 'stream.ready', data: {} }`。采用标准 `op: 'event'` 帧形态，确保已发布的旧版 iOS（`NativeHTTPValidation.js`）、旧版 Web 与旧版 Desktop 均天然兼容且无解析报错；同步重新生成 `src/IM/ios/NanoIM/Resources/NativeHTTPValidation.js`。
 2. **IM 服务端升级前准入与显式 ready 确认**：
-   - `apps/im-server/src/gateway.ts`：在 `/im/ws/user` 的 `preHandler`（HTTP 101 升级之前）执行来源限流（超限返回 HTTP `429` + `Retry-After`）与单用户 5 连接准入检查（超限返回 HTTP `503` + `Retry-After: 30`）；引入 `pendingUserAdmissions` 并发预占计数（带 `req.raw.once("close")` 防泄漏回收），并只统计 `readyState === 1` 的活跃连接（清理已 `CLOSED` 连接），防止刷新/重连瞬间误撞配额；升级后保留原子 5 连接 `Close(1013)` 兜底，并在 `g.browsers.add(b)` 后立即发送 `userStreamReady`。
-3. **Web 实时流准入就绪状态机**：
-   - `src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts`：取消原始 `onopen` 对横幅、静默宽限与 `readContinuity` 的提前清除；改为仅在收到 `stream.ready`（不向业务订阅者广播）或其他有效服务端帧时通过 `confirmStreamReady()` 清除恢复/冷却状态并恢复读连续性；对未发送 `stream.ready` 的旧版 IM 服务端，在 `LEGACY_READY_PROBE_MS`（1.5s）后发一次 `ping` 通过 `pong` 完成确认；`graceTimer` 与前台活跃探测均以 `streamAdmitted` 为前提。
+   - `apps/im-server/src/gateway.ts`：在 `Gateway` 暴露 `activeUserBrowserCount`（仅统计 `readyState === 1` 的活跃连接并清理已 `CLOSED` 连接）与 `userStreamCapacityBusy`（含 `pendingUserAdmissions` 并发预占计数）；在 `/im/ws/user` 的 `preHandler`（HTTP 101 升级之前）执行来源限流（超限返回 HTTP `429` + `Retry-After`）与单用户 5 连接准入检查（超限返回 HTTP `503` + `Retry-After: 30`）；并发预占同时监听 `req.raw` 与 `req.socket` 的 `close` 事件（并检查 `req.socket?.destroyed`），防止异常/400 升级中止造成配额泄漏；升级后保留原子 5 连接 `Close(1013)` 兜底，并在 `g.browsers.add(b)` 后立即发送 `userStreamReady`。
+   - `apps/im-server/src/identity-routes.ts`：在 `POST /im/v1/auth/ws-ticket` 签发前窥探 `ws:source` 限流（不额外扣减配额）并检查 `ctx.gateway.userStreamCapacityBusy(user.id)`（超限直接返回 HTTP `503` + `Retry-After: 30`），让受限于 WHATWG WebSocket API 的浏览器与 Desktop WebView 也能直接获知繁忙冷却而非只看到模糊的 `1006`。
+3. **Web 实时流准入就绪状态机与防卡死自愈**：
+   - `src/IM/frontend/src/realtime/user-stream/index.ts`：对 `/im/v1/auth/ws-ticket` 返回的 `429` 或携带正数 `Retry-After` 的 `503` 抛出 `UserStreamCooldownError`（无 `Retry-After` 的普通反代 `503` 仍走可手动重试的指数退避）。
+   - `src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts`：取消原始 `onopen` 对横幅、静默宽限与 `readContinuity` 的提前清除；改为仅在收到 `stream.ready`（不向业务订阅者广播）或其他有效服务端帧时通过 `confirmStreamReady()` 清除恢复/冷却状态并恢复读连续性；对未发送 `stream.ready` 的旧版 IM 服务端或建连后黑洞卡死连接，在 `LEGACY_READY_PROBE_MS`（1.5s）后调用 `probeSocketLiveness()`（发送 `ping` 并挂载 5s 超时自愈），且允许在 `reconnecting` 状态下通过 `retryNow()` 手动切断卡死的未准入 socket 立即重连。
 4. **Desktop Rust 代理透传与通知守护进程冷却**：
    - `apps/desktop/src/network_proxy/mod.rs`：引入 `WsConnectError::{HttpRejected { status, retry_after, detail }, Transport(String)}`，在直连与代理隧道两条路径均保留上游升级拒绝的 HTTP 状态码与 `Retry-After`。
-   - `apps/desktop/src/host_server.rs`：`handle_im_ws_proxy` 遇到 `WsConnectError::HttpRejected` 时原样透传状态码（如 429/503）与 `Retry-After`，不再降级为 502 或先升 101。
-   - `apps/desktop/src/notifications.rs`：遇到升级前 HTTP 429/503 时按 `Retry-After`（默认 30s）进入冷却并保留 `token`/`verified_user`；延迟到收到 `stream.ready` 或首个有效服务端帧时才设置 `ws_connected = true`（附 1.5s 旧服务端 `ping` 探测），并静默消费 `stream.ready`。
+   - `apps/desktop/src/host_server.rs`：`handle_im_ws_proxy` 遇到 `WsConnectError::HttpRejected` 时原样透传 4xx/5xx 状态码（如 429/503，非 4xx/5xx 兜底为 502）与 `Retry-After`，不再降级为 502 或先升 101。
+   - `apps/desktop/src/notifications.rs`：对 `/im/v1/auth/ws-ticket` 的 `429` / 带 `Retry-After` 的 `503` 以及 `/im/ws/user` 升级前 HTTP `429`/`503` 均按 `Retry-After`（默认 30s）进入冷却并保留 `token`/`verified_user`；延迟到收到 `stream.ready` 或首个有效服务端帧时才设置 `ws_connected = true`（附 1.5s 旧服务端 `ping` 探测），并静默消费 `stream.ready`。
 5. **iOS 实时流准入确认与繁忙错误分类**：
-   - `src/IM/ios/NanoIM/Client/UserStream.swift`：为 `UserStreamSocket` 增加 `classifyFailure(_:)`，在 `LiveUserStreamSocket` 中把升级前 HTTP 429/503（解析 `Retry-After`）与 `Close(1013)` 统一映射为带 `retryAfter` 的 `APIError`；通过 `HandshakeReadiness` 让 `stream.ready` 直接确认就绪（不透传到业务事件流且不误取消活跃 socket），并让 `receive` 泵的任何拒绝/断流错误立即中止握手，防止先闪 `.online` 或白等 10s 超时。
+   - `src/IM/ios/NanoIM/Client/UserStream.swift`：抽出纯函数 `classifyUserStreamFailure(_:response:closeCodeRawValue:)` 供 `LiveUserStreamSocket` 调用与单测直测，把升级前 HTTP `429`/`503`（解析有限正数 `Retry-After`）与 `Close(1013)` 统一映射为带 `retryAfter` 的 `APIError`；通过 `HandshakeReadiness` 让 `stream.ready` 直接确认就绪（不透传到业务事件流且不误取消活跃 socket），并让 `receive` 泵的任何拒绝/断流错误立即中止握手，防止先闪 `.online` 或白等 10s 超时。
    - `src/IM/ios/NanoIM/Features/Chat/ChatStore.swift`：当实时流在非 `resync_required` 情况下意外干净结束时抛出断连错误进入退避重试，避免 0ms 紧循环。
 
 ## 验证
 
 - `pnpm --filter @nano/im-server... build && pnpm exec tsx scripts/generate-client-contracts.ts --check`：工作区包编译与客户端契约一致性检查通过。
-- `pnpm exec vitest run apps/im-server/tests/gateway-ws-ratelimit-and-eviction.test.ts apps/im-server/tests/selfhost-bootstrap.test.ts apps/im-server/tests/node-connection.test.ts apps/im-server/tests/team-admission-events.test.ts apps/im-server/tests/user-avatar.test.ts apps/im-server/tests/e2e/chat-relay-http-contract.test.ts`：6 个测试文件、20/20 用例通过。
-- `cd src/IM/frontend && npx tsc -b && npx vitest run src/realtime/user-stream/user-stream.test.ts src/realtime/user-stream/connection-notice.test.tsx src/app/App.test.tsx`：类型检查通过，3 个测试文件、34/34 用例通过。
-- `cargo test --manifest-path apps/desktop/Cargo.toml --lib -- notifications::tests ws_proxy_rejects_unreachable_upstream_before_101_and_preserves_upstream_1013_close_code`（13/13 通过）与 `network_proxy::tests`（10/10 通过），零编译警告。
-- `xcodebuild test -project src/IM/ios/NanoIM.xcodeproj -scheme NanoIM -destination 'platform=iOS Simulator,id=1CE31893-672F-495A-B2B5-3ACF39A7A257'`（覆盖 `ChatConnectionContinuityTests` 及 `UserStreamHandshakeTests` / `ChatLocalFirstTests` 实时流与繁忙准入回归用例）：11/11 通过。
+- `pnpm exec vitest run apps/im-server/tests/gateway-ws-ratelimit-and-eviction.test.ts apps/im-server/tests/selfhost-bootstrap.test.ts apps/im-server/tests/node-connection.test.ts apps/im-server/tests/team-admission-events.test.ts apps/im-server/tests/user-avatar.test.ts apps/im-server/tests/e2e/chat-relay-http-contract.test.ts apps/im-server/tests/e2e/trajectory.test.ts`：7 个测试文件、30/30 用例全部通过。
+- `cd src/IM/frontend && npx tsc -b && npx vitest run src/realtime/user-stream/user-stream.test.ts src/realtime/user-stream/connection-notice.test.tsx src/app/App.test.tsx`：类型检查通过，3 个测试文件、35/35 用例通过。
+- `cargo test --manifest-path apps/desktop/Cargo.toml --lib -- notifications::tests ws_proxy_rejects_unreachable_upstream_before_101_and_preserves_upstream_1013_close_code network_proxy::tests`：23/23 通过，零编译警告。
+- `xcodebuild test -project src/IM/ios/NanoIM.xcodeproj -scheme NanoIM -destination 'platform=iOS Simulator,id=1CE31893-672F-495A-B2B5-3ACF39A7A257'`（覆盖 `ChatConnectionContinuityTests` 及 `UserStreamHandshakeTests` / `ChatLocalFirstTests` 实时流与繁忙准入回归用例）：12/12 通过。

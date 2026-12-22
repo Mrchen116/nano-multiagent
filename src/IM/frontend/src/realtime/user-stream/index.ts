@@ -24,6 +24,12 @@ async function resolveUserStreamUrl(_accessToken: string): Promise<string> {
     const seconds = Number(response.headers.get("Retry-After"));
     throw new UserStreamCooldownError(Number.isFinite(seconds) && seconds > 0 ? seconds : 30);
   }
+  if (response.status === 503) {
+    const seconds = Number(response.headers.get("Retry-After"));
+    if (Number.isFinite(seconds) && seconds > 0) {
+      throw new UserStreamCooldownError(seconds);
+    }
+  }
   if (!response.ok) throw new Error("Real-time session unavailable");
   const {ticket} = op.decode(await response.json());
   const configuredBase = (import.meta.env.VITE_IM_API_BASE_URL ?? "").replace(/\/$/, "");

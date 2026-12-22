@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import net from 'node:net';
 import WebSocket from 'ws';
 import { createServerFixture } from './server-fixture.js';
 
@@ -139,8 +140,8 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       }
       expect(fixture.app.im.gateway.browsers.size).toBe(4);
 
-      // Two concurrent upgrades racing for the 5th slot: exactly 1 succeeds with stream.ready and 1 fails pre-upgrade with 503.
-      const [t5, t6] = await Promise.all([mintTicket(), mintTicket()]);
+      // Two concurrent upgrades racing for the 5th slot + one pre-minted ticket for the 6th slot check.
+      const [t5, t6, tOver] = await Promise.all([mintTicket(), mintTicket(), mintTicket()]);
       const outcomes = await Promise.allSettled([
         connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(t5)}`, { origin }),
         connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(t6)}`, { origin }),
@@ -155,8 +156,13 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       expect((rejected[0]!.reason as { retryAfter?: string }).retryAfter).toBe('30');
       expect(fixture.app.im.gateway.browsers.size).toBe(5);
 
-      // A steady-state 6th connection is cleanly rejected before HTTP 101 with 503 + Retry-After: 30.
-      const tOver = await mintTicket();
+      // Minting another ticket while at capacity returns HTTP 503 + Retry-After: 30 so browsers enter cooldown directly.
+      const ticketOverCap = await fixture.request(alice.access_token, 'POST', '/im/v1/auth/ws-ticket', {});
+      expect(ticketOverCap.statusCode).toBe(503);
+      expect(ticketOverCap.headers['retry-after']).toBe('30');
+      expect(ticketOverCap.json()).toMatchObject({ detail: 'too many active realtime connections', retry_after: 30 });
+
+      // Even with a pre-minted ticket, GET /im/ws/user rejects before HTTP 101 with 503 + Retry-After: 30.
       const busy = await connectExpectHttpRejection(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(tOver)}`, { origin });
       expect(busy.statusCode).toBe(503);
       expect(busy.retryAfter).toBe('30');
@@ -169,6 +175,62 @@ describe('IM Gateway /im/ws/user rate-limit source, pre-upgrade admission, ready
       const replacement = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(tReplacement)}`, { origin });
       sockets.push(replacement.ws);
       expect(await replacement.firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+      expect(fixture.app.im.gateway.browsers.size).toBe(5);
+    } finally {
+      for (const ws of sockets) ws.terminate();
+    }
+  });
+
+  it('releases pendingUserAdmissions when WS upgrades abort with HTTP 400 after preHandler', async () => {
+    const fixture = await createServerFixture('http://127.0.0.1');
+    const alice = await fixture.register('alice', 'Alice');
+    const addr = await fixture.app.listen({ host: '127.0.0.1', port: 0 });
+    const parsed = new URL(addr);
+    const origin = 'http://127.0.0.1';
+    const wsBase = addr.replace(/^http/, 'ws');
+
+    const mintTicket = async () => {
+      const res = await fixture.request(alice.access_token, 'POST', '/im/v1/auth/ws-ticket', {});
+      expect(res.statusCode).toBe(200);
+      return (res.json() as { ticket: string }).ticket;
+    };
+
+    // Send 5 upgrades with valid tickets but invalid Sec-WebSocket-Key so wss.handleUpgrade rejects with HTTP 400.
+    // (5 aborted + 5 live = 10 tickets within the single-session 10/60s ws-ticket quota; any leak blocks the 5th live socket.)
+    for (let i = 0; i < 5; i++) {
+      const ticket = await mintTicket();
+      const statusLine = await new Promise<string>((resolve, reject) => {
+        const sock = net.connect(Number(parsed.port), '127.0.0.1');
+        let response = '';
+        sock.once('connect', () => {
+          sock.write(
+            `GET /im/ws/user?ticket=${encodeURIComponent(ticket)} HTTP/1.1\r\n` +
+            `Host: ${parsed.host}\r\n` +
+            `Origin: ${origin}\r\n` +
+            `Upgrade: websocket\r\n` +
+            `Connection: Upgrade\r\n` +
+            `Sec-WebSocket-Version: 13\r\n` +
+            `Sec-WebSocket-Key: not-valid-base64\r\n\r\n`,
+          );
+        });
+        sock.on('data', chunk => { response += chunk.toString('utf8'); });
+        sock.once('close', () => resolve(response.split('\r\n')[0] ?? ''));
+        sock.once('error', reject);
+      });
+      expect(statusLine).toContain('400');
+    }
+
+    await expect.poll(() => fixture.app.im.gateway.pendingUserAdmissions.size).toBe(0);
+
+    // User's full 5-connection quota must remain intact.
+    const sockets: WebSocket[] = [];
+    try {
+      for (let i = 0; i < 5; i++) {
+        const ticket = await mintTicket();
+        const { ws, firstFrame } = await connectRawUserWs(`${wsBase}/im/ws/user?ticket=${encodeURIComponent(ticket)}`, { origin });
+        sockets.push(ws);
+        expect(await firstFrame).toEqual({ op: 'event', event_type: 'stream.ready', data: {} });
+      }
       expect(fixture.app.im.gateway.browsers.size).toBe(5);
     } finally {
       for (const ws of sockets) ws.terminate();

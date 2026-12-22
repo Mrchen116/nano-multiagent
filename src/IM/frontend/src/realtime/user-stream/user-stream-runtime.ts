@@ -419,8 +419,23 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
   function retryNow(): void {
     if (subscribers.size === 0) return;
-    if (socket?.readyState === SOCKET_OPEN) return;
     if (pendingStatusKind === "cooldown" || connectionStatus?.kind === "cooldown") return;
+    if (socket?.readyState === SOCKET_OPEN) {
+      // Allow manual recovery when an unadmitted post-open socket has stalled past the grace window.
+      if (streamAdmitted || connectionStatus?.kind !== "reconnecting") return;
+      clearTimers();
+      const stalled = socket;
+      socket = null;
+      connectedAt = null;
+      sawHealthyFrame = false;
+      streamAdmitted = false;
+      stalled.close();
+      reconnectAttempt = 0;
+      pendingRetryAt = Date.now();
+      setConnectionStatus({ kind: "reconnecting", retryAt: pendingRetryAt });
+      void beginConnection();
+      return;
+    }
     if (retryTimer === null) return;
     clearTimers();
     reconnectAttempt = 0;
@@ -432,7 +447,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
   }
 
   function probeSocketLiveness(): void {
-    if (subscribers.size === 0 || socket?.readyState !== SOCKET_OPEN || !streamAdmitted || livenessTimer !== null) return;
+    if (subscribers.size === 0 || socket?.readyState !== SOCKET_OPEN || livenessTimer !== null) return;
     const probedSocket = socket;
     const probedGeneration = generation;
     try {
@@ -441,6 +456,9 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       if (probedGeneration === generation && socket === probedSocket) {
         clearTimers();
         socket = null;
+        connectedAt = null;
+        sawHealthyFrame = false;
+        streamAdmitted = false;
         probedSocket.close();
         scheduleReconnect();
       }
@@ -451,13 +469,16 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       if (probedGeneration !== generation || socket !== probedSocket) return;
       clearTimers();
       socket = null;
+      connectedAt = null;
+      sawHealthyFrame = false;
+      streamAdmitted = false;
       probedSocket.close();
       scheduleReconnect();
     }, FOREGROUND_LIVENESS_TIMEOUT_MS);
   }
 
   const handleOnline = () => {
-    if (socket?.readyState === SOCKET_OPEN && streamAdmitted) {
+    if (socket?.readyState === SOCKET_OPEN) {
       probeSocketLiveness();
     } else {
       retryNow();
@@ -466,7 +487,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
 
   const handleVisibilityChange = () => {
     if (typeof document !== "undefined" && document.visibilityState === "visible") {
-      if (socket?.readyState === SOCKET_OPEN && streamAdmitted) {
+      if (socket?.readyState === SOCKET_OPEN) {
         probeSocketLiveness();
       } else {
         retryNow();
@@ -558,7 +579,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       readyProbeTimer = window.setTimeout(() => {
         readyProbeTimer = null;
         if (currentGeneration === generation && socket === nextSocket && nextSocket.readyState === SOCKET_OPEN && !streamAdmitted) {
-          nextSocket.send(JSON.stringify(userPing));
+          probeSocketLiveness();
         }
       }, LEGACY_READY_PROBE_MS);
       pingTimer = window.setInterval(() => {

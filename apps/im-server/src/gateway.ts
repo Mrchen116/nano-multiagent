@@ -72,6 +72,24 @@ export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
   readonly nodes = new Map<string, Connection>();
   readonly browsers = new Set<Browser>();
+  readonly pendingUserAdmissions = new Map<string, number>();
+  static readonly USER_WS_MAX_CONNECTIONS = 5;
+  static readonly USER_WS_BUSY_RETRY_AFTER_SECONDS = 30;
+  activeUserBrowserCount(userId: string): number {
+    let active = 0;
+    for (const browser of this.browsers) {
+      if (browser.socket.readyState === 3) {
+        this.browsers.delete(browser);
+        continue;
+      }
+      if (browser.userId === userId && browser.socket.readyState === 1) active += 1;
+    }
+    return active;
+  }
+  userStreamCapacityBusy(userId: string): boolean {
+    const pending = this.pendingUserAdmissions.get(userId) ?? 0;
+    return this.activeUserBrowserCount(userId) + pending >= Gateway.USER_WS_MAX_CONNECTIONS;
+  }
   private readonly rpc = new NodeRpc<Connection>({
     current: nodeId => this.nodes.get(nodeId),
     windows: nodeId => this.nodes.get(nodeId)?.managedWindows === true,
@@ -1825,21 +1843,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
     });
     socket.on("close", () => g.disconnect(c));
   });
-  const USER_WS_MAX_CONNECTIONS = 5;
-  const USER_WS_BUSY_RETRY_AFTER_SECONDS = 30;
-  const pendingUserAdmissions = new Map<string, number>();
   const admittedUserRequests = new WeakMap<object, { session: Row | null; release?: () => void }>();
-  const activeUserBrowserCount = (userId: string): number => {
-    let active = 0;
-    for (const browser of g.browsers) {
-      if (browser.socket.readyState === 3) {
-        g.browsers.delete(browser);
-        continue;
-      }
-      if (browser.userId === userId && browser.socket.readyState === 1) active += 1;
-    }
-    return active;
-  };
   app.get(
     chatRelayHttp.userSocket.route.url,
     {
@@ -1854,7 +1858,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         } catch (err) {
           const retryAfter = Math.max(
             1,
-            Number((err as { retry_after?: number }).retry_after ?? USER_WS_BUSY_RETRY_AFTER_SECONDS),
+            Number((err as { retry_after?: number }).retry_after ?? Gateway.USER_WS_BUSY_RETRY_AFTER_SECONDS),
           );
           return reply
             .code(429)
@@ -1867,37 +1871,39 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
           admittedUserRequests.set(req.raw, { session: null });
           return;
         }
+        if (req.socket?.destroyed) return;
         const userId = String(session.user_id);
-        const pendingCount = pendingUserAdmissions.get(userId) ?? 0;
-        if (activeUserBrowserCount(userId) + pendingCount >= USER_WS_MAX_CONNECTIONS) {
+        if (g.userStreamCapacityBusy(userId)) {
           return reply
             .code(503)
-            .header("Retry-After", String(USER_WS_BUSY_RETRY_AFTER_SECONDS))
+            .header("Retry-After", String(Gateway.USER_WS_BUSY_RETRY_AFTER_SECONDS))
             .send({
               detail: "too many active realtime connections",
-              retry_after: USER_WS_BUSY_RETRY_AFTER_SECONDS,
+              retry_after: Gateway.USER_WS_BUSY_RETRY_AFTER_SECONDS,
             });
         }
-        pendingUserAdmissions.set(userId, pendingCount + 1);
+        g.pendingUserAdmissions.set(userId, (g.pendingUserAdmissions.get(userId) ?? 0) + 1);
         let released = false;
         const release = () => {
           if (released) return;
           released = true;
-          const current = pendingUserAdmissions.get(userId) ?? 0;
-          if (current <= 1) pendingUserAdmissions.delete(userId);
-          else pendingUserAdmissions.set(userId, current - 1);
+          req.raw.off("close", release);
+          req.socket?.off("close", release);
+          const current = g.pendingUserAdmissions.get(userId) ?? 0;
+          if (current <= 1) g.pendingUserAdmissions.delete(userId);
+          else g.pendingUserAdmissions.set(userId, current - 1);
         };
+        // On Node HTTP upgrade requests, aborted/400 handshakes close `req.socket` without
+        // emitting `close` on `req.raw`; listen to both so pending slots can never leak.
         req.raw.once("close", release);
+        req.socket?.once("close", release);
         admittedUserRequests.set(req.raw, { session, release });
       },
     },
     (socket, req) => {
       const admitted = admittedUserRequests.get(req.raw);
       admittedUserRequests.delete(req.raw);
-      if (admitted?.release) {
-        req.raw.off("close", admitted.release);
-        admitted.release();
-      }
+      admitted?.release?.();
       const origin = req.headers.origin;
       if (!isTrustedBrowserOrigin(ctx, origin)) {
         socket.close(1008);
@@ -1919,7 +1925,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
         socket.close(1008);
         return;
       }
-      if (activeUserBrowserCount(String(session.user_id)) >= USER_WS_MAX_CONNECTIONS) {
+      if (g.activeUserBrowserCount(String(session.user_id)) >= Gateway.USER_WS_MAX_CONNECTIONS) {
         socket.close(1013);
         return;
       }
