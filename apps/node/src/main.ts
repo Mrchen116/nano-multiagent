@@ -8,7 +8,7 @@ import { parseEnv } from 'node:util';
 import { windowsHost } from './windows-platform.js';
 import { createInterface } from 'node:readline';
 import { execFileSync } from 'node:child_process';
-import { AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
+import { AgentDeletionLedger, NodeAgentDeletions, startWorkWithPendingDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
 import { requestIm, type ImRequestOptions } from './im-http.js';
 import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedImageBase64 } from './file-transfer.js';
@@ -965,11 +965,17 @@ const relay = new WebRelayConnection({
           }
           await runtime.start();
           if (!current()) return;
-          workAvailable=true;workSync.signal();progressPublisher.reconnect();
-          await transitions;
-          if (!current()) return;
-          for (const intent of snapshot.agent_deletions ?? [])
-            void deletions.apply(intent).catch(reportError);
+          const pendingDeletions = snapshot.agent_deletions ?? [];
+          const readyForInit = await startWorkWithPendingDeletions({
+            intents: pendingDeletions,
+            transitions,
+            waitForAgent: agentId => agentLifecycle.waitFor(agentId),
+            current,
+            applyDeletion: intent => deletions.apply(intent),
+            enableWork: () => { workAvailable = true; workSync.signal(); progressPublisher.reconnect(); },
+            onError: reportError,
+          });
+          if (!readyForInit) return;
           if (typeof snapshot.owner_timezone === 'string') {
             store.setOwnerTimezone(snapshot.owner_timezone);
             await syncRuntimeTimeZone();
