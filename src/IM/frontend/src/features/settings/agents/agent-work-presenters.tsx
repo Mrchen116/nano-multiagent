@@ -13,6 +13,22 @@ const text = (v: unknown) => typeof v === "string" ? v : "";
 const record = (v: unknown): Record<string, unknown> => v && typeof v === "object" ? v as Record<string, unknown> : {};
 const icons: Record<string, string> = { inbox: "↓", conversations: "☰", read_messages: "▤", search_messages: "⌕", threads: "↳", send_message: "↗", agent: "◇", bash: "⌘", read: "▤", edit: "✎", write: "✎" };
 
+/** Identify Dreaming maintenance turns consistently across Work surfaces. */
+export function isDreamingTurn(turn: { origin?: unknown; maintenance_stage?: unknown }): boolean {
+  return Boolean(turn.origin === "dreaming" || (typeof turn.maintenance_stage === "string" && turn.maintenance_stage));
+}
+
+/** Resolve the localized Dreaming stage title shared by settings Work and chat sidebar Work. */
+export function dreamingTurnTitle(turn: {
+  maintenance_stage?: string | null;
+  maintenance_title?: string | null;
+  trigger?: Record<string, unknown> | null;
+}): string {
+  const stage = turn.maintenance_stage || (typeof turn.trigger?.stage === "string" ? turn.trigger.stage : "");
+  const maintenanceLabel = stage === "extract" ? "提取任务摘要" : stage === "consolidate" ? "整合长期记忆" : "自动整理记忆";
+  return (!stage && turn.maintenance_title) || `Dreaming · ${tr(maintenanceLabel)}`;
+}
+
 /** Match chat delivery: repeated reasoning snapshots belong to a run/output group. */
 export function withVisibleReasoning(items: WorkItem[]): WorkItem[] {
   const seen = new Map<string, string>();

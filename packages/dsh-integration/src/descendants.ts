@@ -44,16 +44,34 @@ const sameWitness = (prior: Witness | undefined, snapshot?: SessionPersistenceSn
     : prior.sizeBytes !== undefined && next.sizeBytes !== undefined && prior.sizeBytes === next.sizeBytes;
 };
 
+export interface MaintenanceChildInfo {
+  id: SessionId;
+  parentId: SessionId;
+  label: string;
+  activity: 'running' | 'inactive';
+}
+interface MaintenanceCut {
+  root: SessionId;
+  cursor: number;
+  identity: symbol;
+  revision: SessionPersistenceRevision;
+  witness?: Witness;
+}
+
 /** Persist only metadata; native observations remain the sole body owner. */
 export class DescendantReader {
   private readonly catalogs = new Map<SessionId, Catalog>();
   private readonly revisions = new Map<SessionId, {identity:symbol;revision:SessionPersistenceRevision}>();
+  private readonly maintenanceCuts = new Map<SessionId, MaintenanceCut>();
   private readonly owners = new Map<string, string>();
   private readonly edges = new Map<SessionId, Edge>();
   private readonly storage;
   readonly ready: Promise<void>;
 
-  constructor(private readonly ctx: Context) {
+  constructor(
+    private readonly ctx: Context,
+    private readonly resolveMaintenance?: (root: SessionId, child: SessionId) => Promise<MaintenanceChildInfo | undefined>,
+  ) {
     this.storage = ctx.storageDomain.open(descendantDomain);
     this.ready = this.storage.then(storage => {
       for (const [encoded, catalog] of storage.table('sessions').entries()) {
@@ -74,6 +92,7 @@ export class DescendantReader {
       this.owners.delete(id);
       this.catalogs.delete(SessionId(id));
       this.revisions.delete(SessionId(id));
+      this.maintenanceCuts.delete(SessionId(id));
       this.edges.delete(SessionId(id));
     }
   }
@@ -132,8 +151,49 @@ export class DescendantReader {
     return ancestry.reverse();
   }
 
+  private async maintenanceEdge(root: SessionId, child: SessionId): Promise<MaintenanceChildInfo | undefined> {
+    await this.ready;
+    if (!this.resolveMaintenance) return undefined;
+    const info = await this.resolveMaintenance(root, child);
+    if (!info || info.parentId !== root || info.id !== child) return undefined;
+    return info;
+  }
+
+  private assertMaintenanceHeader(
+    header: { parentSession?: string; origin?: string } | undefined,
+    inheritedEventCount: number | undefined,
+    root: SessionId,
+  ): void {
+    if (!header || header.parentSession !== root || header.origin !== 'subagent' ||
+      (inheritedEventCount !== undefined && inheritedEventCount !== 0)) {
+      throw new RpcError(-32004, 'Child has no trusted Work lineage');
+    }
+  }
+
   /** Fetch one trusted lineage, without reading unrelated sibling catalogs. */
   async targets(root: SessionId, child: SessionId): Promise<Descendant[]> {
+    await this.ready;
+    if (!this.edges.has(child)) {
+      const maintenance = await this.maintenanceEdge(root, child);
+      if (maintenance) {
+        const live = this.ctx.sessions.get(child);
+        if (live) {
+          this.assertMaintenanceHeader(live.header, live.inheritedEventCount, root);
+          return [{kind:'child',id:maintenance.id,parentId:root,mode:'one-shot',label:maintenance.label,
+            depth:1,activity:'running',hasChildren:false,throughSeq:live.seq - 1}];
+        }
+        const persistence = this.ctx.sessionPersistence;
+        const snapshot = await persistence.stat(child);
+        // Cold snapshots missing header metadata still fail closed when eventPage() observes the session.
+        if (snapshot?.header) this.assertMaintenanceHeader(snapshot.header, undefined, root);
+        const cached = this.maintenanceCuts.get(child);
+        const unchanged = cached && cached.root === root && snapshot &&
+          (cached.identity === persistence.identity && cached.revision === snapshot.revision || sameWitness(cached.witness, snapshot));
+        const throughSeq = unchanged ? cached.cursor : undefined;
+        return [{kind:'child',id:maintenance.id,parentId:root,mode:'one-shot',label:maintenance.label,
+          depth:1,activity:'inactive',hasChildren:false,throughSeq}];
+      }
+    }
     const rows: Descendant[] = [];
     for (const edge of await this.workLineage(root, child)) {
       await this.confirm(edge);
@@ -214,14 +274,48 @@ export class DescendantReader {
   async eventPage(root: SessionId, id: SessionId, afterSeq: number, modelChanged: boolean,
     livePage: (session: Session, head: number) => Promise<RuntimeWorkPage>,
     coldPage: (cut: SessionObservation) => Promise<RuntimeWorkPage>): Promise<RuntimeWorkPage | undefined> {
-    const edge = (await this.workLineage(root, id)).at(-1);
-    if (!edge) throw new RpcError(-32004,'Child has no readable Work trajectory');
-    await this.confirm(edge);
+    await this.ready;
     const readLive = async (session: Session) => {
       const head = session.seq - 1;
       if (!await this.ctx.sessions.flush(session)) throw new RpcError(-32005,'Child Session has no persistence barrier');
       return livePage(session,head);
     };
+    if (!this.edges.has(id)) {
+      const maintenance = await this.maintenanceEdge(root, id);
+      if (maintenance) {
+        const live = this.ctx.sessions.get(id);
+        if (live) {
+          this.assertMaintenanceHeader(live.header, live.inheritedEventCount, root);
+          return readLive(live);
+        }
+        const persistence = this.ctx.sessionPersistence;
+        const snapshot = await persistence.stat(id);
+        if (snapshot?.header) this.assertMaintenanceHeader(snapshot.header, undefined, root);
+        const cached = this.maintenanceCuts.get(id);
+        const covered = cached && cached.root === root && snapshot &&
+          (cached.identity === persistence.identity && cached.revision === snapshot.revision || sameWitness(cached.witness, snapshot));
+        if (!modelChanged && covered && cached.cursor === afterSeq) return;
+        using cut = await this.ctx.sessionQuery.observeSession(id,{projectionMode:'none'});
+        if (cut.source === 'live') {
+          const activated = this.ctx.sessions.get(id);
+          if (!activated) throw new RpcError(-32005,'Child Session changed during Work observation');
+          this.assertMaintenanceHeader(activated.header, activated.inheritedEventCount, root);
+          return readLive(activated);
+        }
+        this.assertMaintenanceHeader(cut.header, cut.inheritedEventCount, root);
+        const page = await coldPage(cut);
+        const after = await persistence.stat(id);
+        if (cut.revision !== undefined && after && after.revision === cut.revision && !this.ctx.sessions.get(id)) {
+          this.maintenanceCuts.set(id, {root,cursor:cut.cursor,identity:persistence.identity,revision:after.revision,witness:witness(after)});
+        } else {
+          this.maintenanceCuts.delete(id);
+        }
+        return page;
+      }
+    }
+    const edge = (await this.workLineage(root, id)).at(-1);
+    if (!edge) throw new RpcError(-32004,'Child has no readable Work trajectory');
+    await this.confirm(edge);
     const live = this.ctx.sessions.get(id);
     if (live) return readLive(live);
     const cached = this.catalogs.get(id);

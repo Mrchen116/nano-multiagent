@@ -17,7 +17,7 @@ import { isDesktopClient } from "../../../desktop/desktop-context";
 import { subscribeUserStream } from "../../../realtime/user-stream";
 import type { BackgroundReturn, PermissionRequest, TokenUsage, ToolCall } from "../../chat/chat-types";
 import { formatDuration } from "../../chat/components/tool-calls-panel";
-import { WorkTool, WorkBackground, WorkItemOmissionHint, WorkUsage, withVisibleReasoning } from "./agent-work-presenters";
+import { WorkTool, WorkBackground, WorkItemOmissionHint, WorkUsage, dreamingTurnTitle, isDreamingTurn, withVisibleReasoning } from "./agent-work-presenters";
 import { formatWorkDuration, tr, WorkEventTime } from "./agent-work-text";
 import { agentStatusLabel, resolveAgentStatus, type AgentDisplayStatus } from "../../chat/agent-presence";
 import { i18n, useTranslation } from "../../../i18n";
@@ -533,6 +533,7 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
       && view.progress?.session_id === turn.session_id && view.progress.turn_id === turn.turn_id ? view.progress : undefined;
     return <Turn progress={progress} agentName={agentName} key={`${turn.session_id}:${turn.turn_id}`} turn={turn} agentId={agentId} online={online} separate={separate}
       sessions={sessions} expanded={saved.expanded} expand={expand} onChild={selectChild} refresh={refresh} onNative={showNative}
+      nativeTrajectorySupported={view?.native_trajectory_supported === true}
       activity={active} executionLinksRevision={view?.execution_links_revision} workerRecordsRevision={view?.worker_records_revision} preview={continuous ? loadPreview : undefined} visible={!nativeMode && !graphMode} headUpdate={nativeMode || graphMode ? 0 : main ? viewQuery.dataUpdatedAt : childQuery.dataUpdatedAt}
       focusToken={!nativeMode && saved.selected === turn.session_id && focusedTurnId === turn.turn_id ? JSON.stringify(executionFocus) : !nativeMode && focus?.session_id === turn.session_id && focus?.turn_id === turn.turn_id ? replyFocusToken : undefined} />;
   };
@@ -652,10 +653,11 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
   </WorkNavigationContext.Provider></WorkspaceAgentContext.Provider>;
 }
 
-function Turn({turn, agentId, progress, agentName, online, sessions, expanded, expand, onChild, refresh, focusToken, separate, activity, headUpdate, executionLinksRevision = 0, workerRecordsRevision = 0, preview, visible, onNative}: {
+function Turn({turn, agentId, progress, agentName, online, sessions, expanded, expand, onChild, refresh, focusToken, separate, activity, headUpdate, executionLinksRevision = 0, workerRecordsRevision = 0, preview, visible, onNative, nativeTrajectorySupported}: {
   turn: WorkTurn; agentId: string; progress?: WorkProgress; agentName?: string; online?: boolean; sessions: WorkSession[]; expanded: Record<string, boolean>;
   expand(key: string, open: boolean): void; onChild(id: string, turnId?: string): void; onNative(id: string): void; refresh(): void; focusToken?: string;
   separate: boolean; activity?: boolean; headUpdate: number; executionLinksRevision?: number; workerRecordsRevision?: number; preview?: PreviewLoader; visible: boolean;
+  nativeTrajectorySupported?: boolean;
 }) {
   const key = `${turn.session_id}:${turn.turn_id}`;
   const failure = obj(turn.error);
@@ -853,8 +855,11 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
         if (item.kind === "permission") return <li ref={detailRef} key={item.item_id}>{eventTime}<PermissionCard request={p as unknown as PermissionRequest} workAgentId={agentId} disabled onResolved={refresh} /></li>;
         if (["message", "message_delta", "text_delta", "assistant_message"].includes(item.kind)) {
           const originLabel = ["worker-report", "subagent-settled"].includes(str(p.source_kind)) ? "子执行返回"
-            : p.source_kind === "agent-message" ? "Agent 消息" : turn.scope === "worker" && p.role === "user" ? "任务输入"
-            : turn.scope === "worker" && p.role === "system" ? "系统消息" : "Agent 正文";
+            : p.source_kind === "agent-message" ? "Agent 消息"
+            : p.source_kind === "dreaming-git-status" ? "校验修复反馈"
+            : p.source_kind === "host_receipt" ? "结果回执"
+            : (turn.scope === "worker" || isDreamingTurn(turn)) && p.role === "user" ? "任务输入"
+            : (turn.scope === "worker" || isDreamingTurn(turn)) && p.role === "system" ? "系统消息" : "Agent 正文";
           const bodyText = str(p.text) || str(p.content) || str(p.delta);
           const source = str(linkUpdate?.payload.source_session_id || p.source_session_id);
           return <li ref={detailRef} className="im-work-body" key={item.item_id}>{eventTime}
@@ -890,10 +895,8 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
         // Lifecycle/configuration events remain in the journal, not the user-facing trace.
         return null;
   };
-  const dreaming = Boolean(preview && (turn.origin === "dreaming" || turn.maintenance_stage));
-  const stage = turn.maintenance_stage || str(turn.trigger?.stage);
-  const maintenanceLabel = stage === "extract" ? "提取任务摘要" : stage === "consolidate" ? "整合长期记忆" : "自动整理记忆";
-  const title = dreaming ? (!stage && turn.maintenance_title) || `Dreaming · ${tr(maintenanceLabel)}`
+  const dreaming = Boolean(preview && isDreamingTurn(turn));
+  const title = dreaming ? dreamingTurnTitle(turn)
     : tr(turnTitle(separate ? {...turn, items} : turn));
   const usageOnly = turn.scope === "worker" && turn.status === "ended";
   const label = <span className={`im-work-status-label ${status}`}>{usageOnly ? tr("仅有轮次统计") : statusLabel(status)}</span>;
@@ -904,7 +907,7 @@ function Turn({turn, agentId, progress, agentName, online, sessions, expanded, e
   </>;
   const model = dreaming && turn.model_request_state === "none" ? tr("未发起模型请求") : turn.model_id || tr("模型未报告");
   const header = preview ? <>
-    <div className="im-work-turn-title"><h3>{title}</h3>{label}{dreaming &&
+    <div className="im-work-turn-title"><h3>{title}</h3>{label}{dreaming && nativeTrajectorySupported &&
       <button type="button" className="im-work-dreaming-link" onClick={() => onNative(turn.session_id)}>{tr("查看 Dreaming 轨迹")} <span aria-hidden="true">↗</span></button>}</div>
     <div className="im-work-turn-summary-meta">{timing}
       <details className="im-work-execution-id"><summary>{model}</summary><code>{turn.turn_id}</code></details>

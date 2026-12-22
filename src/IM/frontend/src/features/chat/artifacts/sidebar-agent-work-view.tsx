@@ -34,7 +34,7 @@ import remarkGfm from "remark-gfm";
 import { isDesktopClient } from "../../../desktop/desktop-context";
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { DesktopWorkspaceFileLink, WorkspacePathLink } from "../../../desktop/workspace-path-actions";
-import { useTranslation } from "../../../i18n";
+import { i18n, useTranslation } from "../../../i18n";
 import { randomUuid } from "../../../random-uuid";
 import { useAuthStore } from "../../auth/auth-store";
 import { remarkStripBareUrlTrailingPunctuation } from "../../navigation/in-app-im-link";
@@ -46,7 +46,8 @@ import {
   type WorkTurn,
 } from "../../settings/agents/agent-work-api";
 import { WorkNavigationContext } from "../components/work-thread-link";
-import { WorkItemOmissionHint, withVisibleReasoning } from "../../settings/agents/agent-work-presenters";
+import { WorkItemOmissionHint, dreamingTurnTitle, isDreamingTurn, withVisibleReasoning } from "../../settings/agents/agent-work-presenters";
+import { tr } from "../../settings/agents/agent-work-text";
 import { TaskGraphLink } from "../../tasks/task-graph-link";
 import type { Conversation, ToolCall } from "../chat-types";
 import { ConversationToolCard } from "../components/conversation-tool-card";
@@ -304,7 +305,23 @@ type TurnSegment =
   | { kind: "activity_group"; key: string; units: Exclude<RenderUnit, { kind: "prose" }>[] }
   | { kind: "prose"; key: string; unit: Extract<RenderUnit, { kind: "prose" }> };
 
-function buildTurnSegments(items: WorkItem[]): {
+function dreamingStatusLabel(status: string): string {
+  return tr(
+    {
+      running: "运行中",
+      waiting_permission: "等待授权",
+      completed: "已完成",
+      failed: "失败",
+      partial: "部分完成",
+      cancelled: "已取消",
+      interrupted: "已中断",
+      unknown: "状态未知",
+      idle: "空闲",
+    }[status] ?? status,
+  );
+}
+
+function buildTurnSegments(items: WorkItem[], dreaming = false): {
   workSegments: TurnSegment[];
   finalProse: Extract<RenderUnit, { kind: "prose" }> | null;
   allActivityUnits: Exclude<RenderUnit, { kind: "prose" }>[];
@@ -327,8 +344,17 @@ function buildTurnSegments(items: WorkItem[]): {
       const reasoning = str(p.reasoning_content).trim();
       const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
       const sourceSession = str(p.source_session_id);
+      const sourceKind = str(p.source_kind);
+      const isFeedbackNotice =
+        sourceKind === "dreaming-git-status" || (dreaming && p.role === "system" && sourceKind !== "host_receipt");
       if (reasoning) {
         units.push({ kind: "reasoning", key: `${item.item_id}::reasoning`, item, text: reasoning });
+      }
+      if (isFeedbackNotice) {
+        if (body || item.detail_deferred || item.offline_detail_omitted || p.truncated === true) {
+          units.push({ kind: "notice", key: item.item_id, item });
+        }
+        continue;
       }
       if (body || sourceSession || item.detail_deferred || item.offline_detail_omitted || p.truncated === true) {
         units.push({
@@ -380,6 +406,7 @@ function summarizeActivityUnits(units: Exclude<RenderUnit, { kind: "prose" }>[],
   let edits = 0;
   let messages = 0;
   let delegations = 0;
+  let feedbacks = 0;
   let otherTools = 0;
   let thoughts = 0;
 
@@ -394,6 +421,8 @@ function summarizeActivityUnits(units: Exclude<RenderUnit, { kind: "prose" }>[],
       else if (isDelegateTool(name)) delegations += 1;
       else if (isReadTool(name)) reads += 1;
       else otherTools += 1;
+    } else if (u.kind === "notice" && (str(u.item.payload.source_kind) === "dreaming-git-status" || u.item.payload.role === "system")) {
+      feedbacks += 1;
     } else {
       otherTools += 1;
     }
@@ -405,6 +434,7 @@ function summarizeActivityUnits(units: Exclude<RenderUnit, { kind: "prose" }>[],
   if (edits > 0) parts.push(zh ? `修改 ${edits} 处` : `edited ${edits} ${edits === 1 ? "file" : "files"}`);
   if (messages > 0) parts.push(zh ? `发送 ${messages} 条消息` : `sent ${messages} ${messages === 1 ? "message" : "messages"}`);
   if (delegations > 0) parts.push(zh ? `派工 ${delegations} 次` : `delegated ${delegations} ${delegations === 1 ? "task" : "tasks"}`);
+  if (feedbacks > 0) parts.push(zh ? `校验反馈 ${feedbacks} 次` : `${feedbacks} validation ${feedbacks === 1 ? "feedback" : "feedbacks"}`);
   if (otherTools > 0) parts.push(zh ? `其他 ${otherTools} 项` : `${otherTools} other ${otherTools === 1 ? "step" : "steps"}`);
   if (thoughts > 0 && parts.length === 0) {
     parts.push(zh ? `思考 ${thoughts} 次` : `${thoughts} ${thoughts === 1 ? "thought" : "thoughts"}`);
@@ -830,9 +860,15 @@ function SidebarDeferredUnit({
   const reasoning = str(p.reasoning_content).trim();
   const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
   const sourceSession = str(p.source_session_id);
+  const isHostReceipt = p.source_kind === "host_receipt";
   if (!reasoning && !body && !sourceSession && !item.detail_deferred && !offlineOmitted && !truncated) return null;
   return (
     <div className="saw-message-block">
+      {isHostReceipt && (
+        <div className="saw-message-label" data-testid="sidebar-work-host-receipt-label">
+          {tr("结果回执")}
+        </div>
+      )}
       {reasoning && <SidebarReasoningRow text={reasoning} zh={zh} />}
       {sourceSession && (
         <button type="button" className="saw-sub-exec-pill" onClick={() => onOpenSubExecution(sourceSession)}>
@@ -841,6 +877,80 @@ function SidebarDeferredUnit({
         </button>
       )}
       {body && <SidebarMarkdown text={body} />}
+      <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
+    </div>
+  );
+}
+
+function SidebarFeedbackNotice({
+  agentId,
+  sessionId,
+  turnId,
+  item,
+  zh,
+  recoveryNonce,
+  loadItemDetail,
+}: {
+  agentId: string;
+  sessionId: string;
+  turnId: string;
+  item: WorkItem;
+  zh: boolean;
+  recoveryNonce: number;
+  loadItemDetail(
+    target: { agent_id: string; session_id: string; turn_id: string },
+    itemId: string,
+    revision?: number,
+  ): Promise<WorkItem | null>;
+}) {
+  const [fullState, setFullState] = useState<{ revision: number | undefined; recoveryNonce: number; item: WorkItem } | null>(null);
+  const validFull =
+    item.detail_deferred &&
+    !item.offline_detail_omitted &&
+    fullState &&
+    fullState.revision === item.revision &&
+    fullState.recoveryNonce === recoveryNonce
+      ? fullState.item
+      : null;
+
+  useEffect(() => {
+    if (!item.detail_deferred || item.offline_detail_omitted || validFull) return;
+    let cancelled = false;
+    void loadItemDetail({ agent_id: agentId, session_id: sessionId, turn_id: turnId }, item.item_id, item.revision).then(
+      loaded => {
+        if (!cancelled && loaded) {
+          setFullState({ revision: item.revision, recoveryNonce, item: loaded });
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, sessionId, turnId, item.item_id, item.detail_deferred, item.offline_detail_omitted, item.revision, validFull, recoveryNonce, loadItemDetail]);
+
+  const effective = validFull ?? item;
+  const p = effective.payload;
+  const isRepairFeedback = str(p.source_kind) === "dreaming-git-status";
+  const body = (str(p.text) || str(p.content) || str(p.delta)).trim();
+  const offlineOmitted = effective.offline_detail_omitted === true;
+  const truncated = p.truncated === true;
+  const originalBytes = typeof p.original_bytes === "number" ? p.original_bytes : undefined;
+  return (
+    <div
+      className={`saw-feedback-card${isRepairFeedback ? " saw-feedback-card--repair" : ""}`}
+      data-testid={isRepairFeedback ? "sidebar-work-dreaming-feedback" : "sidebar-work-system-notice"}
+    >
+      <div className="saw-feedback-head">
+        <AlertCircle size={12.5} aria-hidden="true" />
+        <span>{tr(isRepairFeedback ? "校验修复反馈" : "系统消息")}</span>
+      </div>
+      {body ? (
+        <pre className="saw-feedback-text">{body}</pre>
+      ) : (
+        !offlineOmitted && item.detail_deferred && (
+          <p className="saw-feedback-loading">{zh ? "正在加载反馈内容…" : "Loading feedback…"}</p>
+        )
+      )}
       <WorkItemOmissionHint offlineOmitted={offlineOmitted} truncated={truncated} originalBytes={originalBytes} />
     </div>
   );
@@ -969,6 +1079,20 @@ function SidebarActivityGroup({
         </div>
       );
     }
+    if (["message", "message_delta", "text_delta", "assistant_message"].includes(unit.item.kind)) {
+      return (
+        <SidebarFeedbackNotice
+          key={unit.key}
+          agentId={agentId}
+          sessionId={sessionId}
+          turnId={turnId}
+          item={unit.item}
+          zh={zh}
+          recoveryNonce={recoveryNonce}
+          loadItemDetail={loadItemDetail}
+        />
+      );
+    }
     return (
       <div key={unit.key} className="saw-readonly-notice">
         <span>{zh ? "已完成上下文压缩" : "Context compacted"}</span>
@@ -1004,6 +1128,8 @@ function SidebarTurnSection({
   agentId,
   turn,
   isLatestTurn,
+  nativeTrajectorySupported,
+  inRouter,
   names,
   people,
   isDrawer,
@@ -1012,11 +1138,14 @@ function SidebarTurnSection({
   scrollRootRef,
   onHydrateTurn,
   onOpenSubExecution,
+  onNavigateFullWork,
   loadItemDetail,
 }: {
   agentId: string;
   turn: WorkTurn;
   isLatestTurn: boolean;
+  nativeTrajectorySupported: boolean;
+  inRouter: boolean;
   names: Record<string, string>;
   people: Record<string, string>;
   isDrawer: boolean;
@@ -1025,6 +1154,7 @@ function SidebarTurnSection({
   scrollRootRef: React.RefObject<HTMLDivElement | null>;
   onHydrateTurn(turn: WorkTurn): void;
   onOpenSubExecution(sessionId: string): void;
+  onNavigateFullWork?(): void;
   loadItemDetail(
     target: { agent_id: string; session_id: string; turn_id: string },
     itemId: string,
@@ -1032,13 +1162,14 @@ function SidebarTurnSection({
   ): Promise<WorkItem | null>;
 }) {
   const sectionRef = useRef<HTMLElement | null>(null);
+  const dreaming = isDreamingTurn(turn);
   const turnIsRunning = turn.status === "running" || turn.status === "waiting_permission";
-  const [workOpen, setWorkOpen] = useState<boolean>(isLatestTurn || turnIsRunning);
+  const [workOpen, setWorkOpen] = useState<boolean>(isLatestTurn || turnIsRunning || dreaming);
 
   // Auto-open if a turn becomes active/latest while streaming.
   useEffect(() => {
-    if (turnIsRunning) setWorkOpen(true);
-  }, [turnIsRunning]);
+    if (turnIsRunning || dreaming) setWorkOpen(true);
+  }, [turnIsRunning, dreaming]);
 
   // Lazily hydrate older off-screen turns only when they approach the scroll viewport.
   useEffect(() => {
@@ -1064,8 +1195,8 @@ function SidebarTurnSection({
 
   const visibleItems = useMemo(() => withVisibleReasoning(turn.items), [turn.items]);
   const { workSegments, finalProse, allActivityUnits } = useMemo(
-    () => buildTurnSegments(visibleItems),
-    [visibleItems],
+    () => buildTurnSegments(visibleItems, dreaming),
+    [visibleItems, dreaming],
   );
 
   const workedText = formatWorkedDuration(turn.elapsed_ms, zh);
@@ -1076,11 +1207,24 @@ function SidebarTurnSection({
   );
 
   const hasWorkCollapsible = allActivityUnits.length > 0;
-  const turnHeadingLabel = turnIsRunning
-    ? zh ? "正在工作…" : "Working…"
-    : workedText
-      ? zh ? `工作了 ${workedText}` : `Worked for ${workedText}`
-      : zh ? "本轮工作过程" : "Work steps";
+  const turnHeadingLabel = dreaming
+    ? dreamingTurnTitle(turn)
+    : turnIsRunning
+      ? zh ? "正在工作…" : "Working…"
+      : workedText
+        ? zh ? `工作了 ${workedText}` : `Worked for ${workedText}`
+        : zh ? "本轮工作过程" : "Work steps";
+  const dreamingTraceHref = `/settings/agents/${encodeURIComponent(agentId)}?view=work&work_view=trajectory&execution=${encodeURIComponent(turn.session_id)}`;
+  const dreamingModelLabel =
+    turn.model_request_state === "none" ? tr("未发起模型请求") : turn.model_id || tr("模型未报告");
+  const dreamingToolLabel =
+    turn.tool_count === undefined
+      ? tr("工具次数未报告")
+      : `${turn.tool_count} ${tr("次工具")}`;
+  const dreamingTokenLabel =
+    typeof turn.usage?.total_tokens === "number"
+      ? `${turn.usage.total_tokens.toLocaleString(i18n.language)} tok`
+      : tr(turn.model_request_state === "none" ? "无 token 消耗" : "Token 未报告");
 
   const renderProseUnit = (unit: Extract<RenderUnit, { kind: "prose" }>) => {
     if (unit.deferred && unit.item) {
@@ -1100,8 +1244,18 @@ function SidebarTurnSection({
       );
     }
     const p = unit.item?.payload;
+    const isHostReceipt = p?.source_kind === "host_receipt";
+    const isDreamingUserInput = dreaming && p?.role === "user";
     return (
       <div key={unit.key} className="saw-message-block">
+        {isHostReceipt && (
+          <div className="saw-message-label" data-testid="sidebar-work-host-receipt-label">
+            {tr("结果回执")}
+          </div>
+        )}
+        {isDreamingUserInput && (
+          <div className="saw-message-label">{tr("任务输入")}</div>
+        )}
         {unit.sourceSession && (
           <button type="button" className="saw-sub-exec-pill" onClick={() => onOpenSubExecution(unit.sourceSession!)}>
             <GitBranch size={11} aria-hidden="true" />
@@ -1121,9 +1275,39 @@ function SidebarTurnSection({
   return (
     <section
       ref={sectionRef}
-      className={`saw-turn${turnIsRunning ? " is-running" : ""}`}
+      className={`saw-turn${turnIsRunning ? " is-running" : ""}${dreaming ? " is-dreaming" : ""}`}
       data-testid="sidebar-work-turn"
     >
+      {dreaming && (
+        <header className="saw-dreaming-head" data-testid="sidebar-work-dreaming-header">
+          <div className="saw-dreaming-title-row">
+            <span className="saw-dreaming-title">{turnHeadingLabel}</span>
+            <span className={`saw-dreaming-status saw-dreaming-status--${turn.status}`}>
+              {dreamingStatusLabel(turn.status)}
+            </span>
+            {nativeTrajectorySupported && (
+              inRouter ? (
+                <Link
+                  to={dreamingTraceHref}
+                  className="saw-dreaming-link"
+                  onClick={() => onNavigateFullWork?.()}
+                >
+                  {tr("查看 Dreaming 轨迹")} <span aria-hidden="true">↗</span>
+                </Link>
+              ) : (
+                <a href={dreamingTraceHref} className="saw-dreaming-link">
+                  {tr("查看 Dreaming 轨迹")} <span aria-hidden="true">↗</span>
+                </a>
+              )
+            )}
+          </div>
+          <div className="saw-dreaming-meta">
+            <span>{dreamingToolLabel}</span>
+            <span>{dreamingModelLabel}</span>
+            <span>{dreamingTokenLabel}</span>
+          </div>
+        </header>
+      )}
       {hasWorkCollapsible && (
         <div className="saw-turn-work">
           <button
@@ -1137,8 +1321,8 @@ function SidebarTurnSection({
             }}
           >
             {turnIsRunning && <LoaderCircle size={12} className="saw-spin saw-turn-fold-spin" aria-hidden="true" />}
-            <span className="saw-turn-fold-label">{turnHeadingLabel}</span>
-            {statusSuffix && (
+            <span className="saw-turn-fold-label">{dreaming ? (zh ? "执行明细" : "Execution details") : turnHeadingLabel}</span>
+            {!dreaming && statusSuffix && (
               <span className={`saw-turn-fold-status saw-turn-fold-status--${turn.status}`}>
                 · {statusSuffix}
               </span>
@@ -1180,7 +1364,10 @@ function SidebarTurnSection({
         </div>
       )}
 
-      {!hasWorkCollapsible && (turnIsRunning || statusSuffix || (!finalProse && workSegments.length === 0)) && (
+      {dreaming && !hasWorkCollapsible && turn.items_deferred && turn.items.length === 0 && (
+        <p className="saw-feedback-loading" role="status">{tr("正在加载工作记录…")}</p>
+      )}
+      {!dreaming && !hasWorkCollapsible && (turnIsRunning || statusSuffix || (!finalProse && workSegments.length === 0)) && (
         <div className="saw-turn-status-row" data-testid="sidebar-work-turn-status">
           {turnIsRunning && <LoaderCircle size={12} className="saw-spin saw-turn-fold-spin" aria-hidden="true" />}
           <span className="saw-turn-fold-label">{turnHeadingLabel}</span>
@@ -1708,6 +1895,8 @@ export function SidebarAgentWorkView({
                     agentId={source.agentId}
                     turn={turn}
                     isLatestTurn={index === turns.length - 1}
+                    nativeTrajectorySupported={view?.native_trajectory_supported === true}
+                    inRouter={inRouter}
                     names={names}
                     people={people}
                     isDrawer={isDrawer}
@@ -1716,6 +1905,7 @@ export function SidebarAgentWorkView({
                     scrollRootRef={scrollRef}
                     onHydrateTurn={hydrateTurn}
                     onOpenSubExecution={openSubExecution}
+                    onNavigateFullWork={onNavigateFullWork}
                     loadItemDetail={loadItemDetail}
                   />
                 </div>
