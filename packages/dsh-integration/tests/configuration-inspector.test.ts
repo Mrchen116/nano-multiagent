@@ -6,7 +6,7 @@ import {randomUUID} from 'node:crypto';
 import {mkdtemp, mkdir, stat, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {afterEach, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {ConfigurationInspector, prepareProfile, RuntimeClient} from '../lib/client.js';
 
 const cleanups: (()=>Promise<unknown>)[] = [];
@@ -55,26 +55,37 @@ it('coalesces 30 native checks, lets one waiter cancel, and reclaims every tempo
   await expect.poll(()=>readdir(root)).toEqual([]);
 },15000);
 
-it('kills an event-loop-blocked plugin at the deadline, then reads again without restarting the execution runtime',async()=>{
-  const {home,root,inspector,input}=await fixture(5000);
-  await prepareProfile(join(home,'execution'));
-  const runtime=new RuntimeClient({home:join(home,'execution'),cwd:home});
-  cleanups.push(async()=>{runtime.process.kill('SIGKILL');await runtime.exited;});
-  await runtime.rpc.request('initialize',{protocol:1,agents:[input.config],bindings:[]});
-  const pid=runtime.process.pid;
-  const plugin=join(home,'hang.mjs'),marker=join(home,'entered');
-  await writeFile(plugin,`import {writeFileSync} from 'node:fs'; export const name='blocking-fixture'; export function apply(){writeFileSync(${JSON.stringify(marker)},'entered');while(true){}}`);
-  const started=Date.now();
-  const hung=inspector.inspect({...input,profilePatch:[{insert:[{id:'blocking-fixture',name:plugin}]}]});
-  const rejected=expect(hung).rejects.toMatchObject({code:'catalog_timeout'});
-  await waitForFile(marker);await rejected;
-  expect(Date.now()-started).toBeLessThan(6500);
-  expect(await readdir(root)).toEqual([]);
-  expect(inspector.metrics().preview_active).toBe(0);
-  await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
-  await expect(runtime.rpc.request('configuration.catalog',{agentId:'a',cwd:home})).resolves.toMatchObject({tools:expect.any(Array)});
-  expect(runtime.process.pid).toBe(pid);expect(runtime.process.exitCode).toBeNull();
-},15000);
+describe('live execution runtime', () => {
+  let context: Awaited<ReturnType<typeof fixture>>;
+  let runtime: RuntimeClient;
+
+  // Cold boot is a precondition. The plugin deadline and both subsequent reads share the test budget.
+  beforeEach(async () => {
+    context = await fixture(5000);
+    const execution = join(context.home, 'execution');
+    await prepareProfile(execution);
+    runtime = new RuntimeClient({home: execution, cwd: context.home});
+    cleanups.push(async () => {runtime.process.kill('SIGKILL'); await runtime.exited;});
+    await runtime.rpc.request('initialize', {protocol: 1, agents: [context.input.config], bindings: []});
+  }, 15_000);
+
+  it('kills an event-loop-blocked plugin at the deadline, then reads again without restarting the execution runtime',async()=>{
+    const {home, root, inspector, input} = context;
+    const pid=runtime.process.pid;
+    const plugin=join(home,'hang.mjs'),marker=join(home,'entered');
+    await writeFile(plugin,`import {writeFileSync} from 'node:fs'; export const name='blocking-fixture'; export function apply(){writeFileSync(${JSON.stringify(marker)},'entered');while(true){}}`);
+    const started=Date.now();
+    const hung=inspector.inspect({...input,profilePatch:[{insert:[{id:'blocking-fixture',name:plugin}]}]});
+    const rejected=expect(hung).rejects.toMatchObject({code:'catalog_timeout'});
+    await waitForFile(marker);await rejected;
+    expect(Date.now()-started).toBeLessThan(6500);
+    expect(await readdir(root)).toEqual([]);
+    expect(inspector.metrics().preview_active).toBe(0);
+    await expect(inspector.inspect(input)).resolves.toMatchObject({tools:expect.any(Array)});
+    await expect(runtime.rpc.request('configuration.catalog',{agentId:'a',cwd:home})).resolves.toMatchObject({tools:expect.any(Array)});
+    expect(runtime.process.pid).toBe(pid);expect(runtime.process.exitCode).toBeNull();
+  }, 15_000);
+});
 
 it('fences an in-flight generation and releases capacity after last-waiter cancellation',async()=>{
   const {home,root,inspector,input}=await fixture();
@@ -309,35 +320,46 @@ it('recovers a legacy Windows lease after PID reuse without stopping the new pro
   expect(processAlive(unrelated.pid!)).toBe(true);
 },15000);
 
-it('executes a configured chat turn while the shared inspector refuses catalog recovery',async()=>{
-  const {root,inspector,input}=await fixture();
-  const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
-  await mkdir(dir,{recursive:true});
-  await writeFile(join(dir,'inspection.json'),JSON.stringify({id,pid:process.pid}));
-  const runtime=await nativeRuntimeHome('nano-inspection-chat-');
-  let client:RuntimeClient|undefined;
-  cleanups.push(()=>runtime.removeHome(client,'SIGKILL'));
-  await runtime.installTestPlugin('chat-fixture','chat.mjs',`
-    export const name='chat-fixture';
-    export const inject=['llm'];
-    export function apply(ctx) {
-      ctx.on('llm/stream',async function*(){
-        yield {type:'block-end',index:0,block:{type:'text',text:'chat-ok'}};
-        yield {type:'finish',reason:{kind:'stop'}};
-      });
-    }`);
-  client=runtime.startClient({inspector});
-  registerNoopTaskHosts(client);
-  await client.rpc.request('initialize',{protocol:1,agents:[{...input.config,mode:'single_thread'}],bindings:[]});
-  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
-  const sessionId='chat',inputId='question';
-  await client.rpc.request('session.ensure',{sessionId,agentId:'a',revision:'1',ownerId:'owner',cwd:runtime.home});
-  await client.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'hello'}],
-    source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
-  await expect.poll(()=>client!.rpc.request('session.lookup',{sessionId,inputId}),{timeout:5000})
-    .toMatchObject({accepted:true,terminal:{kind:'completed'}});
-  await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
-},15000);
+describe('configured chat runtime', () => {
+  let context: Awaited<ReturnType<typeof fixture>>;
+  let client: RuntimeClient;
+  let home: string;
+
+  beforeEach(async () => {
+    context=await fixture();
+    const {root,inspector,input}=context;
+    const id=randomUUID(),dir=join(root,`inspection-${id}-fixture`);
+    await mkdir(dir,{recursive:true});
+    await writeFile(join(dir,'inspection.json'),JSON.stringify({id,pid:process.pid}));
+    const runtime=await nativeRuntimeHome('nano-inspection-chat-');
+    home=runtime.home;
+    cleanups.push(()=>runtime.removeHome(client,'SIGKILL'));
+    await runtime.installTestPlugin('chat-fixture','chat.mjs',`
+      export const name='chat-fixture';
+      export const inject=['llm'];
+      export function apply(ctx) {
+        ctx.on('llm/stream',async function*(){
+          yield {type:'block-end',index:0,block:{type:'text',text:'chat-ok'}};
+          yield {type:'finish',reason:{kind:'stop'}};
+        });
+      }`);
+    client=runtime.startClient({inspector});
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize',{protocol:1,agents:[{...input.config,mode:'single_thread'}],bindings:[]});
+  }, 15_000);
+
+  it('executes a configured chat turn while the shared inspector refuses catalog recovery',async()=>{
+    const {inspector,input}=context;
+    await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+    const sessionId='chat',inputId='question';
+    await client.rpc.request('session.ensure',{sessionId,agentId:'a',revision:'1',ownerId:'owner',cwd:home});
+    await client.rpc.request('session.submit',{sessionId,inputId,mode:'followup',content:[{type:'text',text:'hello'}],
+      source:{kind:'human',actorId:'owner',channel:'test',messageId:inputId}});
+    await expect.poll(()=>client.rpc.request('session.lookup',{sessionId,inputId}),{timeout:5000})
+      .toMatchObject({accepted:true,terminal:{kind:'completed'}});
+    await expect(inspector.inspect(input)).rejects.toMatchObject({code:'catalog_cleanup_failed'});
+  },15000);
+});
 
 it('waits cleanly for background success release on maxWorkers=1 without catalog_busy or leaks',async()=>{
   const {root,input}=await fixture();

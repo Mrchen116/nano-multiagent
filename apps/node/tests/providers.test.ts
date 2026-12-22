@@ -2,7 +2,8 @@ import { createServer } from "node:http";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { AgentConfiguration } from "@nano/product-contracts";
 import { prepareProfile, RuntimeClient } from "@nano/dsh-integration/client";
 import { NodeConfiguration } from "../src/configuration.js";
 import { providerProfiles } from "../src/providers.js";
@@ -110,7 +111,7 @@ it("keeps the remaining legacy service credential in the same live session after
   }
 }, 20_000);
 
-it("sends adaptive thinking and selectable proxy effort through the actual native Anthropic HTTP adapter", async () => {
+describe("native Anthropic adapter", () => {
   const bodies: Record<string, any>[] = [];
   const server = createServer(async (req, res) => {
     let body = "";
@@ -150,11 +151,18 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
       res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
     res.end();
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const home = await mkdtemp(join(tmpdir(), "nano-provider-"));
-  let client: RuntimeClient | undefined;
+  let home: string;
+  let client: RuntimeClient;
   let logs = "";
-  try {
+  const sessions = ["adaptive", "high", "max", "none"];
+  let agents: AgentConfiguration[];
+  const trace = (stage: string) => { if (process.env.NANO_SCALE_TRACE) console.info(Date.now(), stage); };
+
+  // Bound native boot separately from the four real HTTP requests and their terminal receipts.
+  beforeAll(async () => {
+    trace("provider boot");
+    home = await mkdtemp(join(tmpdir(), "nano-provider-"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const path = join(home, "node.json");
     await writeFile(
       path,
@@ -201,13 +209,13 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
       },
     });
     registerEmptyTaskContext(client);
-    const agents = [
+    agents = [
       config.runtime({
         agent_id: "adaptive",
         workspace_root: join(home,"adaptive"),
         tool_allowlist: [],
       }),
-      ...["high", "max", "none"].map((effort) =>
+      ...sessions.slice(1).map((effort) =>
         config.runtime({
           agent_id: effort,
           workspace_root: join(home,effort),
@@ -223,7 +231,12 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
       agents,
       bindings: [],
     });
-    for (const agent of agents) {
+    trace("provider initialized");
+  }, 20_000);
+
+  // Session preparation mounts four different workspaces. No model calls occur in this step.
+  beforeAll(async () => {
+    await Promise.all(agents.map(async agent => {
       const sessionId = agent.agentId;
       await client.rpc.request("session.ensure", {
         sessionId,
@@ -232,47 +245,57 @@ it("sends adaptive thinking and selectable proxy effort through the actual nativ
         ownerId: "owner",
         cwd: agent.workspace,
       });
-      await client.rpc.request("session.submit", {
-        sessionId,
-        inputId: sessionId,
-        mode: "followup",
-        content: [{ type: "text", text: "hello" }],
-        source: {
-          kind: "human",
-          actorId: "owner",
-          channel: "test",
-          messageId: sessionId,
-        },
-      });
-      await expect
-        .poll(
-          async () =>
-            (
-              (await client!.rpc.request("session.lookup", {
-                sessionId,
-                inputId: sessionId,
-              })) as { terminal?: { kind: string } }
-            ).terminal?.kind,
-        )
-        .toBe("completed");
-    }
-    expect(bodies).toHaveLength(4);
-    expect(bodies[0]!.thinking).toMatchObject({ type: "adaptive" });
-    expect(bodies[1]!.output_config).toMatchObject({ effort: "high" });
-    expect(bodies[2]!.output_config).toMatchObject({ effort: "max" });
-    expect(bodies[2]!.thinking.type).toBe("adaptive");
-    expect(bodies[3]!.thinking?.type).not.toBe("adaptive");
-    await client.shutdown();
-    client = undefined;
-  } catch (error) {
-    throw new Error(`${String(error)}\n${logs}`, { cause: error });
-  } finally {
-    if (client) {
+      trace("provider ready " + sessionId);
+    }));
+  }, 20_000);
+
+  afterAll(async () => {
+    if (client && client.process.exitCode === null && client.process.signalCode === null) {
       client.process.kill("SIGKILL");
       await client.exited;
     }
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(home, { recursive: true, force: true });
-  }
-}, 20_000);
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (home) await rm(home, {recursive: true, force: true});
+  });
+
+  it("sends adaptive thinking and selectable proxy effort through the actual native Anthropic HTTP adapter", async () => {
+    try {
+      for (const sessionId of sessions) {
+        await client.rpc.request("session.submit", {
+          sessionId,
+          inputId: sessionId,
+          mode: "followup",
+          content: [{ type: "text", text: "hello" }],
+          source: {
+            kind: "human",
+            actorId: "owner",
+            channel: "test",
+            messageId: sessionId,
+          },
+        });
+        await expect
+          .poll(
+            async () =>
+              (
+                (await client.rpc.request("session.lookup", {
+                  sessionId,
+                  inputId: sessionId,
+                })) as { terminal?: { kind: string } }
+              ).terminal?.kind,
+          )
+          .toBe("completed");
+      }
+      trace("provider requests completed");
+      expect(bodies).toHaveLength(4);
+      expect(bodies[0]!.thinking).toMatchObject({ type: "adaptive" });
+      expect(bodies[1]!.output_config).toMatchObject({ effort: "high" });
+      expect(bodies[2]!.output_config).toMatchObject({ effort: "max" });
+      expect(bodies[2]!.thinking.type).toBe("adaptive");
+      expect(bodies[3]!.thinking?.type).not.toBe("adaptive");
+      await client.shutdown();
+    } catch (error) {
+      throw new Error(`${String(error)}\n${logs}`, { cause: error });
+    }
+  }, 20_000);
+});
