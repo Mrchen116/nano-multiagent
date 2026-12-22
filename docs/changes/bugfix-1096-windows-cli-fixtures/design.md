@@ -90,3 +90,12 @@ no spec delta。Gateway agent-capabilities、tool-approval 的引擎、凭据和
 |---|---|---|---|---|---|
 | M1-cli | CLI 测试入口 | 无 | 单组 | 上述三处 tests 和公共测试辅助函数 | [reviewer] 直接命令与按名发现均由受控子进程履约，反例仍失败，秘密权限、身份、审批、停止与清理无削弱。[worker] 定向 Windows 与本机窄测、契约生成检查、inventory 和归档门禁留证，移除取证工作流。 |
 | M2-lifetime | CLI 生命周期 | M1 | 串行 | packages/cli-runtime 的 cli-process、cli-main-runtime、cli-dreaming-runner 及对应测试 | [reviewer] 已退出进程不误复用，未关闭的工作目录不提前删，原始握手、审批、停止与超时语义不变。[worker] 保留反例前后对照，Windows 原 117 项全过和新增保护、macOS 窄测、独立审查与归档门禁。 |
+
+## M2 补验设计：明确区分回执与资源空闲
+
+同一 PR 内恢复 M2 验收。原 119 项定向证据继续保留，组合实跑暴露了显式空闲等待与异步关闭脱节的问题。范围仍限 CliDreamingRunner 与原 watchdog 测试，既有模型信息、审批、回执和忙状态保证不变。
+
+- 使用每个 runner 按 agentId 持有的待完成清理集合。当前批次需延迟清理时，在 run 返回前把已有的“所有进程 close 后删除目录”Promise 登记到集合，成功或失败均移除自身，空集合回收。失败保留明确报告，等待中的调用方应收到失败。多个已结算批次可能同时关闭，不允许覆盖前一批。同步完成的目录删除沿用原有抛错语义。
+- whenIdle 先等已有运行结算，再等当时已登记的该助手清理任务。保留原有 close 内部时限，不以新增计时器或延时替代完成事件。run、busy、启动下一批、强制结算均不依赖显式等待。调用方核对 runtime.clock.advance 的实际 tick、whenIdle 链路，其他 agent 不阻塞。
+- 先用真实子进程和受控 close 屏障证明旧 whenIdle 过早完成。增强现有屏障断言，放行前回执已交付而空闲等待尚未完成，放行后立即检查父子 PID 和目录。原超时 PID 反例仍在 whenIdle 后直接检查，握手及手动取消在测试夹具回收前明确等待空闲。不缩小测试范围，不改产品或测试时限，不改待测终止路径。
+- 按原 M2 编组独立复审。windows-2025 走 119 项和延迟 taskkill 对照，分别记录结算、空闲、实际 PID 与清理结果。macOS 补窄测和既有逻辑时钟场景，组合六片留给其负责人。保留原失败证据，重新验证和归档后更新 PR。
