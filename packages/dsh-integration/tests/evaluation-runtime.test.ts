@@ -1,7 +1,9 @@
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { expect, it, vi } from 'vitest';
+import { RpcPeer } from '../lib/rpc.js';
 import { Session } from '@deepseek-ai/dsh-session';
 import { createHistoryView } from 'dsh-agent-context';
 import { NanoMemoryCandidate } from '../lib/evaluation.js';
@@ -202,7 +204,33 @@ it('returns incomplete at a model-call limit and closes the runtime before accep
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }, 60000);
 
-it('terminates a stalled provider at the preparation deadline and retains its usage evidence', async () => {
+it('terminates a stalled provider at the preparation deadline and retains its usage evidence', () =>
+  verifyStalledPreparation(), 25000);
+
+it('settles cancelled preparation even when the evaluation pipe reports EOF late', async () => {
+  // Relay all real frames, but withhold the control pipe's EOF after the child exits.
+  const incoming = new PassThrough(), outgoing = new PassThrough();
+  const open = RpcPeer.open;
+  let release: ReturnType<typeof setTimeout> | undefined;
+  const wire = vi.spyOn(RpcPeer, 'open').mockImplementation((carrier, input, output, onFailure) => {
+    if (carrier !== 'evaluation') return open(carrier, input, output, onFailure);
+    input.pipe(incoming, { end: false });
+    outgoing.pipe(output);
+    input.once('close', () => { release = setTimeout(() => incoming.end(), 3600); });
+    return open(carrier, incoming, outgoing, onFailure);
+  });
+  try {
+    await verifyStalledPreparation();
+    expect(incoming.readableEnded).toBe(false);
+  } finally {
+    wire.mockRestore();
+    clearTimeout(release);
+    incoming.destroy();
+    outgoing.destroy();
+  }
+}, 25000);
+
+async function verifyStalledPreparation() {
   const root = await mkdtemp(join(tmpdir(), 'nano-eval-timeout-'));
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate({ ...options, environment: { ...options.environment, EVALUATION_HANG: '1' } });
@@ -220,11 +248,12 @@ it('terminates a stalled provider at the preparation deadline and retains its us
     expect(result.receipt.usage.modelCalls).toBe(1);
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
     expect(audit.processId).toBeGreaterThan(0);
+    expect(await readFile(join(root, 'provider-entered'), 'utf8')).toBe(String(audit.processId));
     const usage = await stat(audit.requests.replace('requests.jsonl', 'usage.json'));
     console.info('Preparation timing (ms)', { firstCall: Math.round(usage.mtimeMs - started), elapsedMs, timeoutMs });
     expect(() => process.kill(audit.processId, 0)).toThrow();
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
-}, 25000);
+}
 
 
 it('isolates parallel case runtimes and keeps a sealed chat reusable after another case is cancelled', async () => {
