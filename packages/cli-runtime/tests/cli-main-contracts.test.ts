@@ -284,23 +284,27 @@ describe('Gate 4 regression contracts for CliMainRuntime & Host Services', () =>
         return { accepted: true, targetSessionId: 'dsh-root' };
       },
     });
-    scheduler.useClock(() => nowMs);
-    const created = await scheduler.create('dsh_eng', 'dsh-root', {
-      title: 'Logical clock DSH ping',
-      prompt: 'check status',
-      rrule: 'DTSTART:20260601T000500Z\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=1',
-    });
-    expect(created.id).toBeTruthy();
+    try {
+      scheduler.useClock(() => nowMs);
+      const created = await scheduler.create('dsh_eng', 'dsh-root', {
+        title: 'Logical clock DSH ping',
+        prompt: 'check status',
+        rrule: 'DTSTART:20260601T000500Z\nRRULE:FREQ=MINUTELY;INTERVAL=5;COUNT=1',
+      });
+      expect(created.id).toBeTruthy();
 
-    // Advance 4m: not due yet.
-    nowMs = Date.parse('2026-06-01T00:04:00.000Z');
-    await scheduler.advanceTo(nowMs, ['dsh_eng']);
-    expect(delivered).toHaveLength(0);
+      // Advance 4m: not due yet.
+      nowMs = Date.parse('2026-06-01T00:04:00.000Z');
+      await scheduler.advanceTo(nowMs, ['dsh_eng']);
+      expect(delivered).toHaveLength(0);
 
-    // Advance past 5m: fires cleanly for DSH agent.
-    nowMs = Date.parse('2026-06-01T00:06:00.000Z');
-    await scheduler.advanceTo(nowMs, ['dsh_eng']);
-    expect(delivered).toEqual([{ agentId: 'dsh_eng', title: 'Logical clock DSH ping' }]);
+      // Advance past 5m: fires cleanly for DSH agent.
+      nowMs = Date.parse('2026-06-01T00:06:00.000Z');
+      await scheduler.advanceTo(nowMs, ['dsh_eng']);
+      expect(delivered).toEqual([{ agentId: 'dsh_eng', title: 'Logical clock DSH ping' }]);
+    } finally {
+      scheduler.stop();
+    }
   });
 
   it('resolves authoritative SingleThread conversationId via callback so per-conversation handoff snapshot is consumed', async () => {

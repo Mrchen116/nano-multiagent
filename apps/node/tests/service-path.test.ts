@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,19 +24,21 @@ describe('service-path unification', () => {
     await mkdir(localBin, { recursive: true });
     await mkdir(cargoBin, { recursive: true });
 
+    // Keep the real directory probe, but never put a Windows drive colon into a POSIX PATH.
     const resolved = buildServicePath({
       configuredPath: `/custom/bin:/usr/local/bin`,
       basePath: `/ambient/bin:/usr/bin`,
-      homeDir: home,
+      homeDir: '/home/test',
+      exists: dir => existsSync(join(home, dir.slice('/home/test/'.length))),
       platform: 'darwin',
     });
     const parts = resolved.split(':');
     expect(parts.indexOf('/custom/bin')).toBe(0);
     expect(parts.indexOf('/ambient/bin')).toBeGreaterThan(parts.indexOf('/custom/bin'));
     expect(parts).toContain('/opt/homebrew/bin');
-    expect(parts).toContain(localBin);
-    expect(parts).toContain(cargoBin);
-    expect(parts).not.toContain(join(home, '.npm-global/bin'));
+    expect(parts).toContain('/home/test/.local/bin');
+    expect(parts).toContain('/home/test/.cargo/bin');
+    expect(parts).not.toContain('/home/test/.npm-global/bin');
     expect(new Set(parts).size).toBe(parts.length);
   });
 

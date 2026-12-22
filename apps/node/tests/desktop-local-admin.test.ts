@@ -5,7 +5,9 @@ import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import * as platform from '../src/windows-platform.js';
 import {
   LocalAdminHttpError,
   controlLocalNodeLifecycle,
@@ -82,7 +84,8 @@ registerHooks({load(url, context, next) {
   }
 });
 
-it('enforces owner_id isolation, probes workers with candidate PATH, validates empty-node approval models, toggles autostart in isolation, and blocks workspace escapes & executables', async () => {
+// Windows crosses the native process boundary repeatedly for birth, task and ownership checks.
+it('enforces owner_id isolation, probes workers with candidate PATH, validates empty-node approval models, toggles autostart in isolation, and blocks workspace escapes & executables', { timeout: process.platform === 'win32' ? 30_000 : 15_000 }, async () => {
   // The gateway names its LaunchAgent using the canonical config path (macOS /var is a symlink).
   const root = await realpath(await mkdtemp(join(tmpdir(), 'nano-desktop-admin-')));
   const installRoot = join(root, 'nano-home');
@@ -709,6 +712,7 @@ it('clears removed proxy/user keys from process.env on disable and restores proc
   const configPath = join(configDir, 'config.yaml');
   const envLogPath = join(root, 'spawned-envs.jsonl');
   const probeScript = join(root, 'env-probe.cjs');
+  const probeOptions = `--require "${probeScript.replaceAll('\\', '/')}"`;
   await mkdir(configDir, { recursive: true });
   await writeFile(
     probeScript,
@@ -728,6 +732,29 @@ process.exit(1);
 
   const savedEnv = { ...process.env };
   let dummyChild: ReturnType<typeof spawn> | undefined;
+  // The sentinel has no Task Scheduler control pipe. Exercise the real restart
+  // and environment rollback, replacing only the two native task commands.
+  const nativeHost = platform.windowsHost;
+  const host = process.platform === 'win32' ? vi.spyOn(platform, 'windowsHost').mockImplementation(async (name, input) => {
+    if (name === 'stop') {
+      expect(input.config).toBe(configPath);
+      if (input.pid !== '0') {
+        expect(input.pid).toBe(String(dummyChild!.pid));
+        expect(input.birth).toBe(await processBirth(dummyChild!.pid!));
+        const exited = once(dummyChild!, 'exit');
+        dummyChild!.kill();
+        await exited;
+      }
+      return '';
+    }
+    if (name === 'start') {
+      expect(input.config).toBe(configPath);
+      // NODE_OPTIONS preloads the same crashing probe as on POSIX.
+      await promisify(execFile)(process.execPath, ['-e', 'process.exit(2)'], { windowsHide: true });
+      throw new Error('Expected the environment probe to crash');
+    }
+    return nativeHost(name, input);
+  }) : undefined;
   const startDummyRunningState = async () => {
     // Strip NODE_OPTIONS so the dummy sentinel process never executes probeScript or exits early on Linux/macOS.
     const cleanEnv = { ...process.env };
@@ -762,7 +789,7 @@ process.exit(1);
           worker_runtimes: ['dsh'],
           environment: {
             NANO_OWNER_CONFIG_ROOT: root,
-            NODE_OPTIONS: `--require ${probeScript}`,
+            NODE_OPTIONS: probeOptions,
           },
         },
         llm: { default_model: '', providers: [] },
@@ -784,7 +811,7 @@ process.exit(1);
           password: 'RollbackSecret@99',
         },
         tool_approval_model: null,
-        environment: [{ key: 'NODE_OPTIONS', value: `--require ${probeScript}` }],
+        environment: [{ key: 'NODE_OPTIONS', value: probeOptions }],
         confirm_restart: true,
       },
     }).catch(e => e);
@@ -829,7 +856,7 @@ process.exit(1);
           worker_runtimes: ['dsh'],
           environment: {
             NANO_OWNER_CONFIG_ROOT: root,
-            NODE_OPTIONS: `--require ${probeScript}`,
+            NODE_OPTIONS: probeOptions,
             REMOVED_USER_VAR: 'should-be-cleared',
             NODE_USE_ENV_PROXY: '1',
             HTTP_PROXY: 'http://w00123:StaleSecret@proxyhk.huawei.com:8080',
@@ -847,7 +874,7 @@ process.exit(1);
     );
     await startDummyRunningState();
 
-    await updateLocalNodeConfig({
+    await expect(updateLocalNodeConfig({
       origin: 'http://127.0.0.1:9',
       ownerId: 'owner-alice',
       configPath,
@@ -855,10 +882,10 @@ process.exit(1);
         worker_runtimes: ['dsh'],
         proxy: { enabled: false, url: '', no_proxy: '' },
         tool_approval_model: null,
-        environment: [{ key: 'NODE_OPTIONS', value: `--require ${probeScript}` }],
+        environment: [{ key: 'NODE_OPTIONS', value: probeOptions }],
         confirm_restart: true,
       },
-    }).catch(() => {});
+    })).rejects.toMatchObject({ status: 422, errorCode: 'restart_rolled_back' });
 
     const disableSpawns = (await readFile(envLogPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(disableSpawns.length).toBeGreaterThanOrEqual(1);
@@ -871,6 +898,7 @@ process.exit(1);
       REMOVED_USER_VAR: null,
     });
   } finally {
+    host?.mockRestore();
     dummyChild?.kill('SIGKILL');
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key];

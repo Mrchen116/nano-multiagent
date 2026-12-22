@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -10,7 +10,7 @@ import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 it('exposes unified nano-ecosystem to Global and PA roots, isolates agentHome/skills per agent + worker, hides distiller in Global, and keeps Git workspace clean', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'nano-feat1020-'));
+  const home = await mkdtemp(join(await realpath(tmpdir()), 'nano-feat1020-'));
   const ordinaryRuntimeHome = join(home, 'rt-ordinary');
   const paRuntimeHome = join(home, 'rt-pa');
   const builtinRoot = join(home, 'builtin-skills');
@@ -237,8 +237,8 @@ it('exposes unified nano-ecosystem to Global and PA roots, isolates agentHome/sk
     expect(reqA).toContain('offer to search options');
     expect(reqA).toContain('Skip for daily chat');
     expect(reqA).toContain('`lark-doc`');
-    expect(reqA).toContain(`Agent private skills directory: ${agentASkills}`);
-    expect(reqA).toContain(`Shared ecosystem tools directory: ${sharedToolsRoot}`);
+    expect(reqA).toContain(JSON.stringify(`Agent private skills directory: ${agentASkills}`).slice(1, -1));
+    expect(reqA).toContain(JSON.stringify(`Shared ecosystem tools directory: ${sharedToolsRoot}`).slice(1, -1));
     expect(reqA).not.toContain('`nano-agent-creation`');
     expect(reqA).not.toContain('`conversation-skill-distiller`');
     expect(reqA).not.toContain('`lark-calendar`');

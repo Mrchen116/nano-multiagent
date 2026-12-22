@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -15,6 +15,7 @@ import {
 } from './ilink.js';
 import { transformWeChatInboundMessage } from './inbound.js';
 import { chunkWeChatText, filterWeChatMarkdown, uploadWeChatOutboundImage } from './outbound.js';
+import { prepareWeChatState } from './state-permissions.js';
 import { WeChatQuoteStore } from './quote-store.js';
 
 export type WeChatInboundPart =
@@ -105,7 +106,7 @@ export function isWeChatChannelRevokedOnDisk(
   const path = join(stateRoot, `${safeStateStem(channelId)}.sqlite3`);
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(path, { open: true });
+    db = new DatabaseSync(path, { readOnly: true });
     const revRow = db.prepare("SELECT value FROM kv WHERE key='credential_revision'").get() as { value: string } | undefined;
     if (credentialRevision !== undefined && revRow && Number(revRow.value) !== credentialRevision) {
       return false;
@@ -163,23 +164,31 @@ export class WeChatConnection {
   async start(): Promise<void> {
     if (this.loopPromise) return;
     this.stopping = false;
-    await mkdir(this.wechatConfig.stateRoot, { recursive: true, mode: 0o700 });
     const dbPath = join(this.wechatConfig.stateRoot, `${safeStateStem(this.wechatConfig.channelId)}.sqlite3`);
-    this.db = new DatabaseSync(dbPath);
-    await chmod(dbPath, 0o600).catch(() => {});
-    this.db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=NORMAL;
-      CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS seen_msgs(msg_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS quotes(
-        svr_id TEXT PRIMARY KEY,
-        direction TEXT NOT NULL,
-        text TEXT NOT NULL,
-        media_json TEXT,
-        created_at INTEGER NOT NULL
-      );
-    `);
+    await prepareWeChatState(dbPath);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS seen_msgs(msg_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS quotes(
+          svr_id TEXT PRIMARY KEY,
+          direction TEXT NOT NULL,
+          text TEXT NOT NULL,
+          media_json TEXT,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      // Elevated Windows tokens can assign newly created SQLite files to Administrators
+      // even when their inherited DACL grants only the current user access.
+      if (process.platform === 'win32') await prepareWeChatState(dbPath);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    this.db = db;
 
     const desiredRevision = String(this.wechatConfig.credentialRevision ?? 1);
     const savedRevision = this.getKv('credential_revision');

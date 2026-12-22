@@ -1,3 +1,4 @@
+import { expectPrivateFile } from './private-file.js';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -219,7 +220,7 @@ it('streams authorized attachments to managed workspace dir, sanitizes traversal
     expect(extSaved.content_type).toBe('application/pdf');
     expect(extSaved.sha256).toBe(createHash('sha256').update('%PDF-1.4 offline wechat doc\n').digest('hex'));
     expect((await readFile(extSaved.local_path, 'utf8'))).toBe('%PDF-1.4 offline wechat doc\n');
-    expect(((await stat(extSaved.local_path)).mode & 0o777)).toBe(0o600);
+    await expectPrivateFile(extSaved.local_path);
 
     await expect(downloadAttachment(offlineConfig, {
       agentId: 'agent-b',
