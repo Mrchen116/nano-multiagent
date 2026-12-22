@@ -18,7 +18,7 @@ function rawWsUpgrade(options: {
   port: number;
   path: string;
   headers: Record<string, string>;
-}): Promise<{ statusCode: number; firstFrame?: Record<string, unknown> }> {
+}): Promise<{ statusCode: number; body?: Record<string, unknown>; firstFrame?: Record<string, unknown> }> {
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
@@ -40,7 +40,13 @@ function rawWsUpgrade(options: {
       res.on('end', () => {
         if (!settled) {
           settled = true;
-          resolve({ statusCode: res.statusCode ?? 0 });
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+          } catch {
+            body = undefined;
+          }
+          resolve({ statusCode: res.statusCode ?? 0, body });
         }
       });
     });
@@ -165,6 +171,7 @@ describe('IM Gateway /im/ws/user same-origin IP Origin validation and pre-upgrad
         },
       });
       expect(rebind.statusCode).toBe(403);
+      expect(rebind.body).toEqual({ detail: 'browser origin not allowed' });
 
       const crossSiteSameIp = await rawWsUpgrade({
         port,

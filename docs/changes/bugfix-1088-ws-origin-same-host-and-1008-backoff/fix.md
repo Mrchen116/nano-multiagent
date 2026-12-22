@@ -25,7 +25,7 @@ Windows 复测新-5：节点在线时，顶部「正在恢复实时更新。」�
 
 1. `apps/im-server/src/server.ts` 的 `isTrustedBrowserOrigin` 仅比对静态 `allowedBrowserOrigins(ctx.publicUrl)` 与 `soloMode` 策略，未在非 `IM_PUBLIC_MODE`、非 `soloMode`、HTTP 本地/局域网部署下接受与请求 `Host` 严格同源（同 scheme + 同 IP 字面量主机 + 同有效端口）的浏览器 `Origin`。
 2. `apps/im-server/src/gateway.ts` 在 `/im/ws/user` 的 `preHandler` 中遇到不受信任的 `Origin` 时直接 `return` 放行至 HTTP 101 升级，直到 WS handler 内才 `socket.close(1008)`。
-3. `src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts` 在收到 `Close(1008)` 时未记录明确诊断日志，也未对连续未准入 `1008` 策略拒连做指数冷却收口（`retryNow`/`online`/`visibilitychange` 可重置退避继续重试）；此外需核查 `SILENT_RECONNECT_GRACE_MS`（5s）和 `FOREGROUND_LIVENESS_TIMEOUT_MS`（5s）是否与 `bugfix-1075` 契约一致且无误断/闪条。
+3. `src/IM/frontend/src/realtime/user-stream/user-stream-runtime.ts` 在收到 `Close(1008)` 时未记录明确诊断日志，也未对连续未准入 `1008` 策略拒连做指数冷却收口（修复前无限停留在 `reconnecting` 态，`retryNow`/`online`/`visibilitychange` 可不断提前重试且永不收敛）；此外需核查 `SILENT_RECONNECT_GRACE_MS`（5s）和 `FOREGROUND_LIVENESS_TIMEOUT_MS`（5s）是否与 `bugfix-1075` 契约一致且无误断/闪条。
 
 ## 本次审查安排
 

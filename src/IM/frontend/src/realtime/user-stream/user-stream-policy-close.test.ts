@@ -84,12 +84,16 @@ function setup() {
 }
 
 describe("user-stream Close(1008) policy rejection backoff and diagnostics", () => {
+  const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+
   beforeEach(() => {
     vi.useFakeTimers();
     PolicyFakeSocket.instances = [];
   });
 
   afterEach(() => {
+    if (originalVisibility) Object.defineProperty(document, "visibilityState", originalVisibility);
+    else delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
     vi.useRealTimers();
   });
 
@@ -137,12 +141,13 @@ describe("user-stream Close(1008) policy rejection backoff and diagnostics", () 
     // 5th consecutive Close(1008) doubles cooldown to 60s.
     const fifth = PolicyFakeSocket.instances[4]!;
     fifth.open();
+    const fifthClosedAt = Date.now();
     fifth.onclose?.({ code: 1008 });
     const nextCooldown = statuses.at(-1);
-    expect(nextCooldown?.kind).toBe("cooldown");
-    expect(
-      Math.min(MAX_POLICY_CLOSE_COOLDOWN_MS, POLICY_CLOSE_COOLDOWN_BASE_MS * 2),
-    ).toBe(60_000);
+    expect(nextCooldown).toEqual({
+      kind: "cooldown",
+      retryAt: fifthClosedAt + Math.min(MAX_POLICY_CLOSE_COOLDOWN_MS, POLICY_CLOSE_COOLDOWN_BASE_MS * 2),
+    });
     await vi.advanceTimersByTimeAsync(59_999);
     expect(PolicyFakeSocket.instances).toHaveLength(5);
     await vi.advanceTimersByTimeAsync(1);

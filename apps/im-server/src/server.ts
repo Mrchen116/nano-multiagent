@@ -155,12 +155,12 @@ export function allowedBrowserOrigins(
   }
   return [...origins];
 }
+/** Minimal HTTP/upgrade request shape inspected for strict same-Host IP Origin matching. */
 export interface BrowserOriginRequest {
   headers: {
     host?: string | string[];
     "x-forwarded-proto"?: string | string[];
   };
-  protocol?: string;
   raw?: {
     socket?: {
       encrypted?: boolean;
@@ -176,7 +176,12 @@ function isIpLiteralHostname(hostname: string): boolean {
 
 function requestOriginForHost(request: BrowserOriginRequest): string | null {
   const rawHost = request.headers.host;
-  if (typeof rawHost !== "string" || !rawHost || rawHost !== rawHost.trim() || /[@/\\?#\s]/.test(rawHost)) {
+  if (
+    typeof rawHost !== "string" ||
+    !rawHost ||
+    rawHost !== rawHost.trim() ||
+    /[\x00-\x1f\x7f@/\\?#\s]/.test(rawHost)
+  ) {
     return null;
   }
   const peer = request.raw?.socket?.remoteAddress;
@@ -186,8 +191,9 @@ function requestOriginForHost(request: BrowserOriginRequest): string | null {
     trustedProxy && peer === trustedProxy && typeof forwardedProto === "string"
       ? forwardedProto.split(",", 1)[0]?.trim().toLowerCase()
       : undefined;
-  const encrypted = Boolean(request.raw?.socket?.encrypted);
-  const scheme = encrypted || forwardedScheme === "https" || request.protocol === "https" ? "https:" : "http:";
+  // Derive scheme strictly from TLS socket state or IM_TRUSTED_PROXY-validated X-Forwarded-Proto
+  // so enabling Fastify trustProxy in the future cannot bypass this origin boundary.
+  const scheme = Boolean(request.raw?.socket?.encrypted) || forwardedScheme === "https" ? "https:" : "http:";
   let parsedHost: URL;
   try {
     parsedHost = new URL(`${scheme}//${rawHost}`);
