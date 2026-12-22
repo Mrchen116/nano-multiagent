@@ -3,7 +3,8 @@
 ## 范围与版本
 
 - 审查覆盖 [incident](incident.md) 两个 Requirement 及 [design](design.md) 的 M1。
-- executed_base / effective_base 为 2e93250814f7647ff0500e0afd9cf27f99cd66ff。独立代码审查首轮 7ebfb7b8b，补丁 validated_at / effective_through 为 f9565834f4b94bc2761f348acea253338c5745fa。
+- executed_base / effective_base 为 2e93250814f7647ff0500e0afd9cf27f99cd66ff。独立代码审查首轮 7ebfb7b8b，补丁如下。
+- validated_at: f9565834f4b94bc2761f348acea253338c5745fa
 - 整体结论为 Approved。最终变动限四个 DSH integration 测试、一个内部 helper 和本单文档。
 
 ## 审查结果
