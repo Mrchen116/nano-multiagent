@@ -179,3 +179,80 @@ it('keeps a failed target fenced until the authoritative revision is retried',as
   await retry;
   expect(attempts).toBe(2);
 });
+
+it('waits for pending agent deletion redaction before enabling WorkSync on reconnect',async()=>{
+  const {startWorkWithPendingDeletions}=await import('../src/agent-deletion.js');
+  const order:string[]=[];
+  const slowPeer=Promise.withResolvers<void>();
+  const deleteGate=Promise.withResolvers<void>();
+  const intent={agent_id:'deleted-a',operation_id:'op-1',revision:2};
+  const task=startWorkWithPendingDeletions({
+    intents:[intent],
+    transitions:slowPeer.promise,
+    waitForAgent:async id=>{order.push(`wait:${id}`);},
+    current:()=>true,
+    applyDeletion:async value=>{
+      order.push(`delete:start:${value.agent_id}`);
+      await deleteGate.promise;
+      order.push(`delete:redacted:${value.agent_id}`);
+    },
+    enableWork:()=>{order.push('work:enable');},
+    onError:error=>{order.push(`error:${String(error)}`);},
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  expect(order).toEqual(['wait:deleted-a','delete:start:deleted-a']);
+  deleteGate.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  // WorkSync starts right after deletion/redaction finishes without waiting on unrelated peers.
+  expect(order).toEqual(['wait:deleted-a','delete:start:deleted-a','delete:redacted:deleted-a','work:enable']);
+  slowPeer.resolve();
+  expect(await task).toBe(true);
+});
+
+it('keeps the immediate WorkSync fast path when no deletions are pending and fences dropped connections',async()=>{
+  const {startWorkWithPendingDeletions}=await import('../src/agent-deletion.js');
+  const order:string[]=[];
+  const transitions=Promise.withResolvers<void>();
+  const fastPath=startWorkWithPendingDeletions({
+    intents:[],
+    transitions:transitions.promise,
+    waitForAgent:async()=>{order.push('unexpected-wait');},
+    current:()=>true,
+    applyDeletion:async()=>{order.push('unexpected-delete');},
+    enableWork:()=>{order.push('work:enable');},
+    onError:error=>{order.push(`error:${String(error)}`);},
+  });
+  expect(order).toEqual(['work:enable']);
+  transitions.resolve();
+  expect(await fastPath).toBe(true);
+
+  let alive=true;
+  const droppedOrder:string[]=[];
+  const dropped=await startWorkWithPendingDeletions({
+    intents:[{agent_id:'deleted-b',operation_id:'op-2',revision:3}],
+    transitions:Promise.resolve(),
+    waitForAgent:async()=>{droppedOrder.push('wait');},
+    current:()=>alive,
+    applyDeletion:async()=>{droppedOrder.push('delete');alive=false;},
+    enableWork:()=>{droppedOrder.push('work:enable');},
+    onError:error=>{droppedOrder.push(`error:${String(error)}`);},
+  });
+  expect(dropped).toBe(false);
+  expect(droppedOrder).toEqual(['wait','delete']);
+});
+
+it('still enables WorkSync for healthy agents when a pending deletion rejects',async()=>{
+  const {startWorkWithPendingDeletions}=await import('../src/agent-deletion.js');
+  const order:string[]=[];
+  const ready=await startWorkWithPendingDeletions({
+    intents:[{agent_id:'deleted-c',operation_id:'op-3',revision:4}],
+    transitions:Promise.resolve(),
+    waitForAgent:async()=>{order.push('wait');},
+    current:()=>true,
+    applyDeletion:async()=>{throw new Error('deletion scope changed');},
+    enableWork:()=>{order.push('work:enable');},
+    onError:error=>{order.push(`error:${(error as Error).message}`);},
+  });
+  expect(ready).toBe(true);
+  expect(order).toEqual(['wait','error:deletion scope changed','work:enable']);
+});
