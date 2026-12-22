@@ -43,20 +43,19 @@ function submit(client: RuntimeClient, inputId: string) {
 // Submission acknowledges admission. Read the durable result only after this input's turn ends.
 async function submitAndWaitForEnd(client: RuntimeClient, inputId: string) {
   const ended = Promise.withResolvers<void>();
-  let consumed = false;
+  let consumedSeq: number | undefined;
   const unsubscribe = client.rpc.onNotification((method, data) => {
     if (method !== 'session.event' || data.sessionId !== 'root') return;
-    if (data.event.type === 'user/message' && data.event.data.id === inputId) consumed = true;
-    if (consumed && data.event.type === 'turn/end') ended.resolve();
+    if (data.event.type === 'user/message' && data.event.data.id === inputId) consumedSeq = data.event.seq;
+    if (consumedSeq !== undefined && data.event.type === 'turn/end' && data.event.seq > consumedSeq) ended.resolve();
   });
   try {
-    expect(await submit(client, inputId)).toMatchObject({accepted:true});
-    const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId}`)), 5000);
-    try { await ended.promise; } catch(error) {
-      console.log(inputId,consumed,await client.rpc.request('session.lookup',{sessionId:'root',inputId}),JSON.stringify((await observeRoot(client)).events.slice(-14).map(e=>[e.type,e.type==='llm/retry'?e.data:e.data.id])));
-      throw error;
-    } finally { clearTimeout(timer); }
-    return await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
+    expect(await submit(client, inputId), inputId).toMatchObject({ accepted: true });
+    const timer = setTimeout(() => ended.reject(new Error(`No turn/end for ${inputId} (consumedSeq=${consumedSeq})`)), 5000);
+    try { await ended.promise; } finally { clearTimeout(timer); }
+    const receipt = await client.rpc.request('session.lookup', { sessionId: 'root', inputId });
+    expect(receipt, inputId).toMatchObject({ accepted: true, pending: false, consumedSeq, terminal: expect.any(Object) });
+    return receipt;
   } finally {
     unsubscribe();
   }
@@ -66,7 +65,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
   const home = await mkdtemp(join(tmpdir(), 'nano-model-connection-'));
   let client: RuntimeClient | undefined;
   let logs = '';
-  let phase: 'delegate' | 'proxy-offline' | 'recovered' | 'incomplete' | 'server-error' = 'delegate';
+  let phase: 'delegate' | 'proxy-offline' | 'recovered' | 'cancel' | 'incomplete' | 'server-error' = 'delegate';
   let child: string | undefined;
   let rootDelegated = false;
   const ordinaryRequests: string[] = [];
@@ -77,6 +76,7 @@ it.each(['closed', 'stalled'] as const)('keeps parent and nested turns through %
     for await (const chunk of req) raw += chunk;
     const { messages } = JSON.parse(raw);
     const session = String(req.headers['x-agent-session-id']);
+    if (phase === 'cancel') { res.destroy(); return; }
     if (phase === 'incomplete' || phase === 'server-error') ordinaryRequests.push(session);
     const firstChild = session !== 'root' && child === undefined;
     if (firstChild) child = session;
@@ -206,16 +206,20 @@ export function apply() {
     }
 
     await expect.poll(async () => (await observeRoot(client!)).status).toBe('idle');
-    await close();
+    // Drop the actual request without leaving an OS connect attempt in flight at cancellation.
+    phase = 'cancel';
     const previousRetries = retryEvents((await observeRoot(client!)).events).length;
-    await submit(client, 'Cancel during connection wait');
+    const cancelledInput = 'Cancel during connection wait';
+    expect(await submit(client, cancelledInput)).toMatchObject({ accepted: true });
     await expect.poll(async () => retryEvents((await observeRoot(client!)).events).slice(previousRetries)
       .map(event => event.data.mode)).toEqual(['always']);
     await client.rpc.request('session.cancel', { sessionId: 'root' });
     const cancelled = (await observeRoot(client!)).events.filter(event => event.type === 'turn/end').at(-1);
     expect(cancelled?.data.reason.kind).toBe('aborted');
 
-    await listen(port);
+    expect(await client.rpc.request('session.lookup', { sessionId: 'root', inputId: cancelledInput }))
+      .toMatchObject({ pending: false, turn: cancelled?.data.turn, terminal: { kind: 'aborted' } });
+    await expect.poll(async () => (await observeRoot(client!)).status).toBe('idle');
     for (const failure of ['incomplete', 'server-error'] as const) {
       phase = failure;
       const previousRetries = retryEvents((await observeRoot(client!)).events).length;
@@ -359,7 +363,6 @@ it('keeps Dreaming on its original step through connection loss and permits canc
     const session = String(req.headers['x-agent-session-id']);
     const blocks = messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : []);
     const hasResult = (id: string) => blocks.some((block: any) => block.type === 'tool_result' && block.tool_use_id === id);
-    if(hasResult('save-once')) console.log('save',JSON.stringify(blocks.find((b:any)=>b.tool_use_id==='save-once')).slice(0,650));
     let call: { name: string; input: object; id: string } | undefined;
     if (session === 'root') {
       if (inputId !== 'experience' && !hasResult(inputId)) {
@@ -465,7 +468,7 @@ it.each(['model', 'tool'])('recovers a Global after host shutdown during a %s wi
       } }]);
       reply.finish('tool_use', 10);
     } else {
-      console.log('parked',raw.slice(-600)); parked = true;
+      parked = true;
       res.on('close', () => { closed = true; });
     }
   });

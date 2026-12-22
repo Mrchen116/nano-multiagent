@@ -66,12 +66,15 @@ export function apply(ctx) {
     const shell=ctx.subprocess.spawn({argv:[${JSON.stringify(bashPath)},'-c',"trap '' TERM; (trap '' TERM; while true; do echo tick >> "+id+"-bash; sleep .03; done) & wait"],cwd:home,stdio:{stdin:'ignore',stdout:'ignore',stderr:'ignore'},graceMs:150});
     const job=ctx.jobs.start({kind:'bash',label:'managed tree',owner:grandchild.childId,run:()=>({cancel:()=>shell.terminate(),done:shell.done.then(()=>({status:'killed'}))})});
     const pty=await ctx.terminals.spawn(agent,{type:'shell',cwd:home});
-    ctx.jobs.start({kind:'pty-send',label:'managed terminal',owner:agent.id,run:()=>{const send=ctx.terminals.startSend(agent,pty.sessionId,{text:'while true; do echo tick >> '+id+'-pty; sleep .03; done',submit:true});return {cancel:()=>send.cancel(),done:send.done.then(()=>({status:'killed'}))};}});
+    const text=process.platform==='win32'
+      ? 'while ($true) { Add-Content -Path '+id+'-pty -Value tick; Start-Sleep -Milliseconds 30 }'
+      : 'while true; do echo tick >> '+id+'-pty; sleep .03; done';
+    ctx.jobs.start({kind:'pty-send',label:'managed terminal',owner:agent.id,run:()=>{const send=ctx.terminals.startSend(agent,pty.sessionId,{text,submit:true});return {cancel:()=>send.cancel(),done:send.done.then(()=>({status:'killed'}))};}});
     await writeFile(home+'/'+id+'-ready',JSON.stringify({child:child.childId,grandchild:grandchild.childId,continued:continued.childId,job}));
   }catch(error){await writeFile(process.env.DSH_HOME+'/error',String(error));}},0);});
 }`);
     const native = createRequire(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json'));
-    await prepareProfile(home,[{insert:[{id:'terminals',name:native.resolve('@deepseek-ai/dsh-terminal')},{id:'terminal-bash',name:native.resolve('@deepseek-ai/dsh-terminal-bash'),config:{shellPath:bashPath}},{id:'disable-fixture',name:join(home,'fixture.mjs')}]}]);
+    await prepareProfile(home,[{insert:[{id:'terminals',name:native.resolve('@deepseek-ai/dsh-terminal')},{id:'terminal-bash',name:native.resolve('@deepseek-ai/dsh-terminal-bash'),config:{shellDialect:process.platform==='win32'?'pwsh':'bash'}},{id:'disable-fixture',name:join(home,'fixture.mjs')}]}]);
     await supervisor.start();
     const pid=supervisor.process!.pid,instance=supervisor.processInstanceId;
     for(const id of ['root','root-b']) {
@@ -99,7 +102,7 @@ export function apply(ctx) {
     expect(await supervisor.request('session.lookup',{sessionId:'root',inputId:'fresh'})).toMatchObject({accepted:true,pending:true});
     expect(supervisor.process!.pid).toBe(pid);
     expect(await supervisor.disableAgent('b',2),logs).toMatchObject({confirmed:true});
-  } catch(error) {throw new Error(String(error)+'\n'+logs,{cause:error});} finally {await supervisor.shutdown();await rm(home,{recursive:true,force:true});}
+  } catch(error) {throw new Error(String(error)+'\n'+await content('error')+'\n'+logs,{cause:error});} finally {await supervisor.shutdown();await rm(home,{recursive:true,force:true});}
 },30_000);
 
 it('returns durable stop history for cold disabled roots after a Node restart without activating them', async () => {

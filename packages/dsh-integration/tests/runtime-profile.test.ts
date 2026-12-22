@@ -32,8 +32,10 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
       const windows = process.platform === 'win32';
       await symlink(target, path, windows ? 'junction' : 'dir');
       if (windows) {
-        await expect(prepareProfile(home)).rejects.toThrow('Unrecognized DSH profile junction');
-        expect(await readlink(path)).toBe(target);
+        if (i === 0) {
+          await expect(prepareProfile(home)).rejects.toThrow('Unrecognized DSH profile junction');
+          expect(await readlink(path)).toBe(target);
+        }
         await writeFile(path + '.crewden-target', toNamespacedPath(target).toLowerCase());
       }
     }
@@ -64,11 +66,23 @@ it('refreshes retained profile links and cold-recovers a durably accepted input'
     const result = await client.rpc.request('session.observe', { sessionId: binding.sessionId }) as { events: { type: string; data: { inserted?: { id: string }[] } }[] };
     expect(result.events.flatMap(event => event.data.inserted ?? []).filter(message => message.id === input.inputId)).toHaveLength(1);
     await client.shutdown();
-    // Native owner disposal cancels pending work; that cancellation must survive.
+    // POSIX SIGTERM disposes native owners. Windows terminates after the keepInbox shutdown RPC.
     client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
     registerNoopTaskHosts(client);
     await client.rpc.request('initialize', config);
     await client.rpc.request('session.ensure', binding);
+    if (process.platform === 'win32') {
+      const pending = await client.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: input.inputId });
+      expect(pending).toMatchObject({ accepted: true, pending: true });
+      expect(pending).not.toHaveProperty('terminal');
+      // Force real owner disposal, then cold-read its cancellation independently of the host exit.
+      expect(await client.rpc.request('agent.disable', { agentId: 'test', revision: 2 })).toMatchObject({ confirmed: true });
+      await client.shutdown();
+      client = new RuntimeClient({ home, cwd: home, onLog: text => { logs += text; } });
+      registerNoopTaskHosts(client);
+      await client.rpc.request('initialize', config);
+      await client.rpc.request('session.ensure', binding);
+    }
     expect(await client.rpc.request('session.lookup', { sessionId: binding.sessionId, inputId: input.inputId })).toMatchObject({
       accepted: true, pending: false, terminal: { kind: 'cancelled-before-consumption' },
     });
@@ -134,8 +148,11 @@ it('records the runtime decision to stop when its control input closes', async (
     await prepareProfile(home);
     client = startClient({ onLog: text => { log += text; } });
     await client.rpc.request('initialize', {protocol: 1, agents: [], bindings: []});
+    // Retire the host's disconnect handler first so only the runtime can initiate termination.
+    client.rpc.close();
     client.process.stdin.end();
-    console.log('control exit',await client.exited,client.rpcDisconnect);
+    await client.exited;
+    expect(client.process.killed).toBe(false);
     await expect.poll(() => log).toContain('"event":"dsh.rpc_self_stop"');
     const line = log.split('\n').find(value => value.startsWith('{"event":"dsh.rpc_self_stop"'))!;
     expect(JSON.parse(line)).toMatchObject({pid: client.process.pid, source: 'input_closed'});

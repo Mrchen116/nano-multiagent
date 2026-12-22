@@ -5,7 +5,7 @@ import {createServer,type ServerResponse} from 'node:http';
 import {expect,it} from 'vitest';
 import {prepareProfile,RuntimeSupervisor} from '../../../packages/dsh-integration/src/client.js';
 import {GlobalAgent,InboxStore,NodeStore,type ProductCall} from '@nano/personal-assistant';
-import type {RelayInput,AgentConfiguration} from '@nano/product-contracts';
+import {inspectionTimeouts,type RelayInput,type AgentConfiguration} from '@nano/product-contracts';
 
 it.each(['resume','stopped','background'])('recovers FS progress and new Inbox input with %s original task',async mode=>{
  const home=await mkdtemp(join(tmpdir(),'nano-fs-product-'));
@@ -15,7 +15,8 @@ it.each(['resume','stopped','background'])('recovers FS progress and new Inbox i
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));const port=(server.address() as {port:number}).port;
  const config:AgentConfiguration={agentId:'a',revision:'1',workspace:home,mode:'global',provider:'deepseek-official',model:'deepseek-flash',features:{dreaming:false},approval:{dangerouslySkipPermissions:true}};
  let product!:GlobalAgent;const errors:unknown[]=[];
- const supervisor=new RuntimeSupervisor({home,cwd:home,onLog:t=>console.log(t.slice(0,500)),health:{tickMs:25,timeoutMs:1500,intervalMs:50},
+ const supervisor=new RuntimeSupervisor({home,cwd:home,onLog:t=>console.log(t.slice(0,500)),health:{tickMs:25,timeoutMs:1500,intervalMs:50,
+    dispatchTimeoutMs:process.platform==='win32'?inspectionTimeouts(true).startupMs:undefined},
   initialize:async rpc=>{await rpc.request('initialize',{protocol:1,agents:[config],bindings:store.bindings(),taskStopFences:stoppedAt?store.bindings().map(binding=>({sessionId:binding.sessionId,stoppedAt})):[]});},
   onReady:async()=>{generations++;await product.recover();recoveries++;},onUnavailable:async()=>product.runtimeUnavailable([config.agentId]),onError:error=>{console.log("event",String(error));errors.push(error)}});
  product=new GlobalAgent({nodeId:'node',ownerId:'owner',agents:[config],store,inbox,runtime:supervisor,image:async()=>'',onError:error=>{console.log("event",String(error));errors.push(error)},relay:{request:async(type,p:any)=>{
@@ -30,6 +31,8 @@ it.each(['resume','stopped','background'])('recovers FS progress and new Inbox i
  try {
   await writeFile(join(home,'fixture.mjs'),`import fs from 'node:fs';import fsp from 'node:fs/promises';import {syncBuiltinESMExports} from 'node:module';const marker=${JSON.stringify(join(home,'stall'))};const recovered=fs.existsSync(marker);if(recovered)fs.unlinkSync(marker);const stat=fsp.stat;fsp.stat=(...args)=>!recovered&&fs.existsSync(marker)?new Promise(()=>{}):stat(...args);syncBuiltinESMExports();export const inject=['llm'];export function apply(ctx){ctx.on('llm/stream',async function*(o){const r=await fetch('http://127.0.0.1:${port}',{method:'POST',body:JSON.stringify({sessionId:o.sessionId,messages:o.messages}),signal:o.signal});for(const chunk of await r.json())yield chunk;});}`);
   await prepareProfile(home,[{insert:[{id:'fs-product-fixture',name:join(home,'fixture.mjs')}]}]);await supervisor.start();
+  expect(supervisor.available,errors.map(String).join('\n')).toBe(true);
+  const pid=supervisor.process!.pid;
   await product.receive(input('original'));await expect.poll(()=>requests.length).toBe(1);respond(0,true);
   await expect.poll(()=>requests.length).toBe(2);expect(JSON.stringify(requests[1]!.messages)).toContain('BODY_original');
   await expect.poll(()=>inbox.check('a').sources.length).toBe(0);
@@ -51,6 +54,8 @@ it.each(['resume','stopped','background'])('recovers FS progress and new Inbox i
   if(mode==='stopped')stoppedAt=new Date().toISOString();
   await writeFile(join(home,'stall'),'1');await expect.poll(()=>generations,{timeout:15000}).toBe(2);
   await expect.poll(()=>recoveries,{timeout:6000}).toBe(2);
+  expect(supervisor.process!.pid).not.toBe(pid);
+  expect(errors.map(String)).toContainEqual(expect.stringContaining('filesystem health deadline exceeded'));
   let next=before;
   if(mode!=='stopped'){
     await expect.poll(()=>requests.length,{timeout:6000}).toBe(before+1);

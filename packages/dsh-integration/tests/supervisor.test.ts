@@ -73,13 +73,22 @@ it('recycles a live process with stalled asynchronous FS and retains old and new
   });
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   const port=(server.address() as {port:number}).port;
+  const input=(id:string,mode:string)=>({sessionId:binding.sessionId,inputId:id,mode,content:[{type:'text',text:id}],source:{kind:'system',actorId:'owner',channel:'inbox',messageId:id}});
   const supervisor=new RuntimeSupervisor({home,cwd:home,env:{NANO_FS_TEST_KEY:'fixture'},health:{tickMs:25,intervalMs:50,timeoutMs:500,dispatchTimeoutMs:3000},
     terminateTree:async(pid,timeout)=>{
       attempts.push(pid);expect(timeout).toBe(inspectionTimeouts(true).cleanupMs);
       if(attempts.length===1)throw Object.assign(new Error('controlled tree termination timeout'),{killed:true,signal:'SIGTERM'});
       await terminateRuntimeTree(pid,timeout);
     },
-    initialize:async rpc=>{await rpc.request('initialize',{protocol:1,agents:[{agentId:'test',revision:'1',provider:'fixture',model:'fixture',toolAllowlist:[],features:{dreaming:false}}],bindings:[binding]});await rpc.request('session.ensure',binding);},
+    initialize:async rpc=>{await rpc.request('initialize',{protocol:1,agents:[{agentId:'test',revision:'1',provider:'fixture',model:'fixture',toolAllowlist:[],features:{dreaming:false}}],bindings:[binding]});
+      await rpc.request('session.ensure',binding);
+      if(generations===0){
+        await rpc.request('session.submit',input('original-task','inject'));
+        // Arm before health monitoring starts. A stat already admitted would legitimately time out.
+        await writeFile(join(home,'busy'),'1');
+        await expect.poll(()=>readFile(join(home,'busy.started'),'utf8'),{timeout:3000}).toBe('ok');
+      }
+    },
     onReady:async()=>{generations++;},onError:error=>errors.push(String(error))});
   supervisor.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
   supervisor.handle('product.task_context.commit',()=>({confirmed:[]}));
@@ -90,13 +99,10 @@ it('recycles a live process with stalled asynchronous FS and retains old and new
     await writeFile(join(home,'fs-fixture.mjs'), `import fs from 'node:fs';import fsp from 'node:fs/promises';import {syncBuiltinESMExports} from 'node:module';
       const marker=${JSON.stringify(join(home,'stall'))}; const recovered=fs.existsSync(marker); if(recovered)fs.unlinkSync(marker);
       const busy=${JSON.stringify(join(home,'busy'))};let blocked=false;
-      setInterval(()=>{if(!blocked&&fs.existsSync(busy)){blocked=true;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,850);fs.writeFileSync(busy+'.done','ok')}},10).unref();
+      setInterval(()=>{if(!recovered&&!blocked&&fs.existsSync(busy)){blocked=true;fs.writeFileSync(busy+'.started','ok');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,850);fs.writeFileSync(busy+'.done','ok')}},10).unref();
       const stat=fsp.stat; fsp.stat=function(...args){if(!recovered&&fs.existsSync(marker))return new Promise(()=>{});return stat(...args)};syncBuiltinESMExports();export function apply(){}`);
     await prepareProfile(home,[{id:'llm-pi-ai',config:{providers:{fixture:{api:'openai-completions',baseURL:`http://127.0.0.1:${port}/v1`,apiKeyEnv:'NANO_FS_TEST_KEY',models:[{id:'fixture',contextWindow:100000}]}}}},{insert:[{id:'fs-fixture',name:join(home,'fs-fixture.mjs')}]}]);
     await supervisor.start();const pid=supervisor.process!.pid;
-    const submit=(id:string,mode='inject')=>supervisor.request('session.submit',{sessionId:binding.sessionId,inputId:id,mode,content:[{type:'text',text:id}],source:{kind:'system',actorId:'owner',channel:'inbox',messageId:id}});
-    await submit('original-task');
-    await writeFile(join(home,'busy'),'1');
     await expect.poll(()=>readFile(join(home,'busy.done'),'utf8').catch(()=>''),{timeout:3000}).toBe('ok');
     expect(attempts).toEqual([]);expect(supervisor.available).toBe(true);
     await writeFile(join(home,'stall'),'1');
@@ -108,7 +114,7 @@ it('recycles a live process with stalled asynchronous FS and retains old and new
     expect(supervisor.process!.pid).not.toBe(pid);
     expect(errors.some(error=>error.includes('filesystem health'))).toBe(true);
     expect(await supervisor.request('session.lookup',{sessionId:binding.sessionId,inputId:'original-task'})).toMatchObject({accepted:true,pending:true});
-    await submit('new-inbox','followup');
+    await supervisor.request('session.submit',input('new-inbox','followup'));
     await expect.poll(async()=>{const result:any=await supervisor.request('session.lookup',{sessionId:binding.sessionId,inputId:'new-inbox'});if(result.terminal?.kind==='error')throw new Error(JSON.stringify(result.terminal));return result;},{timeout:10000}).toMatchObject({accepted:true,terminal:{kind:'completed'}});
     expect(requests.some(body=>body.includes('original-task')&&body.includes('new-inbox'))).toBe(true);
   } finally {await supervisor.shutdown();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(home,{recursive:true,force:true});}

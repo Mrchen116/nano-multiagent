@@ -112,9 +112,9 @@ it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SI
         .catch(() => client!.exited);
     }
     const exit = await client!.exited;
-    console.log('kill',exit);
+    // A self-issued SIGKILL on Windows reports TerminateProcess's status, without a signal.
     expect(await readFile(join(home, 'kill-pid'), 'utf8')).toBe(String(client!.process.pid));
-    expect(exit).toEqual(process.platform === 'win32' ? {code: 1, signal: null} : {code: null, signal: 'SIGKILL'});
+    expect(exit).toEqual(process.platform === 'win32' ? { code: 1, signal: null } : { code: null, signal: 'SIGKILL' });
     client = undefined;
     expect(await readFile(join(home, 'root-reads'), 'utf8')).toBe('read\n');
     taskActive = false;
@@ -149,4 +149,5 @@ it.each(['schedule', 'task'] as const)('recovers a durable %s admission after SI
     store.close();
     await rm(home, {recursive: true, force: true});
   }
-}, 30_000);
+// Three native boots share this case. Windows took 29.6s before the task variant timed out on boot three.
+}, process.platform === 'win32' ? 45_000 : 30_000);
