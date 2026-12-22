@@ -8,6 +8,7 @@ import {
   featureClosure,
   featureDependencies,
   fixedTools,
+  normalizeLegacyScheduleTools,
   sanitizeStaticToolAllowlist,
   validateCapabilities,
 } from '../src/capabilities.js';
@@ -234,5 +235,35 @@ describe('capability selections', () => {
     expect(() => parseAgentConfigurationFields({ agent_id: 'a', skills: ['only-one'] })).toThrow(/skills_selection_mode/);
     expect(canonicalAgentConfiguration({ agent_id: 'a', skills: [] })).toMatchObject({ skills: [], skills_selection_mode: 'explicit_denylist' });
     expect(canonicalAgentConfiguration({ agent_id: 'a', skills: ['blocked'], skills_selection_mode: 'explicit_denylist' })).toMatchObject({ skills: ['blocked'], skills_selection_mode: 'explicit_denylist' });
+  });
+
+  it('normalizes pre-feat-908 legacy schedule tool allowlists while still rejecting genuinely incomplete cron_scheduling allowlists', () => {
+    const legacy = ['read', 'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete', 'schedule_run', 'schedule_history'];
+    const normalized = normalizeLegacyScheduleTools(legacy);
+    expect(normalized).toEqual(['read', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit']);
+    expect(normalizeLegacyScheduleTools(normalized)).toEqual(normalized);
+
+    const legacyDraft = {
+      features: { ...off, cron_scheduling: true },
+      tool_allowlist: legacy,
+      skills: [],
+      skills_selection_mode: 'explicit_denylist',
+    };
+    expect(validateCapabilities(legacyDraft)).toEqual([]);
+    expect(canonicalAgentConfiguration({ agent_id: 'a', tool_allowlist: legacy }).tool_allowlist).toEqual(normalized);
+    expect(agentConfigurationFingerprint({ agent_id: 'a', tool_allowlist: legacy }))
+      .toBe(agentConfigurationFingerprint({ agent_id: 'a', tool_allowlist: normalized }));
+
+    // A non-legacy allowlist missing schedule_view/schedule_edit must remain rejected.
+    const incomplete = {
+      features: { ...off, cron_scheduling: true },
+      tool_allowlist: ['read', 'schedule_create', 'schedule_list'],
+      skills: [],
+      skills_selection_mode: 'explicit_denylist',
+    };
+    expect(validateCapabilities(incomplete)).toEqual([
+      { code: 'required_by_feature', target: { kind: 'tool', name: 'schedule_view' }, required_by: ['cron_scheduling'] },
+      { code: 'required_by_feature', target: { kind: 'tool', name: 'schedule_edit' }, required_by: ['cron_scheduling'] },
+    ]);
   });
 });

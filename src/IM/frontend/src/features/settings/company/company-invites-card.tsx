@@ -6,6 +6,7 @@ import type { InviteCodeItem } from "@nano/product-contracts/im-identity-http";
 
 import { useSoloWorkspaceState } from "../../../desktop/solo-mode";
 import { getCurrentLanguage, useTranslation } from "../../../i18n";
+import { copyText } from "../../../clipboard";
 import { createInvite, listInvites, revokeInvite } from "../../auth/auth-api";
 import { DEFAULT_AUTH_CONFIG, useAuthConfig } from "../../auth/use-auth-config";
 
@@ -100,14 +101,9 @@ export function CompanyInvitesCard() {
       return false;
     }
     setError(null);
-    try {
-      await navigator.clipboard.writeText(value);
-      markCopied(key);
-      return true;
-    } catch {
-      // Clipboard may be unavailable in non-secure contexts; user can still select text directly.
-      return false;
-    }
+    const ok = await copyText(value);
+    if (ok) markCopied(key);
+    return ok;
   }
 
   function prependInviteToCache(created: InviteCodeItem) {

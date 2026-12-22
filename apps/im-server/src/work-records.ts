@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { workTerminalStatus } from './work-terminal.js';
-import { workExecutionLinks } from './work-execution-links.js';
+import { preloadWorkExecutionLinks, workExecutionLinks, type WorkExecutionLinkCache } from './work-execution-links.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { decodeWorkEvent, workRedactedType, type DecodedWorkEvent, type WorkAppendBatch, type WorkAppendAck, type WorkSessionFields, type WorkWorkerFields } from '@nano/product-contracts';
 import { WORK_STORAGE_BOUNDS, skeletonizeWorkItemPayload } from '@nano/product-contracts/work-payload-bounds';
@@ -356,7 +356,14 @@ export class WorkRecords {
    * Returns:
    *   Committed acknowledgement and roots to notify after the transaction.
    */
-  append(node: string, p: WorkAppendBatch, historical = false, liveSince = Infinity, edgeRelay = false): {ack: WorkAppendAck; appliedRoots: Set<string>; changedChats: Set<string>; appliedEvents: WorkAppendBatch["events"]} {
+  append(node: string, p: WorkAppendBatch, historical = false, liveSince = Infinity, edgeRelay = false): {
+    ack: WorkAppendAck;
+    appliedRoots: Set<string>;
+    appliedCountsByRoot: Map<string, number>;
+    terminalRoots: Set<string>;
+    changedChats: Set<string>;
+    appliedEvents: WorkAppendBatch["events"];
+  } {
     let through =
       one(
         this.db,
@@ -369,8 +376,10 @@ export class WorkRecords {
         journal_id: p.journal_id,
         through_seq: through,
         expected_seq: through + 1,
-      }, appliedRoots: new Set(), changedChats: new Set(), appliedEvents: [] };
+      }, appliedRoots: new Set(), appliedCountsByRoot: new Map(), terminalRoots: new Set(), changedChats: new Set(), appliedEvents: [] };
     const appliedRoots = new Set<string>();
+    const appliedCountsByRoot = new Map<string, number>();
+    const terminalRoots = new Set<string>();
     const changedChats = new Set<string>();
     const appliedEvents: WorkAppendBatch["events"][number][] = [];
     transaction(this.db, () => {
@@ -526,6 +535,41 @@ export class WorkRecords {
         if (firstWorkerRecord)
           this.db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.worker_records_revision',?) WHERE session_id=?").run(revision, e.session_id);
         this.project({event: e, fact}, revision, observedAt, useSkeleton);
+        const linkDirectMessageTurn = (messageId: string, conversationId?: string) => {
+          const linked = this.db.prepare(`
+            INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id,replied)
+            SELECT r.message_id,?,?,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM messages reply JOIN users agent_u ON agent_u.id=reply.sender_user_id
+                WHERE reply.conversation_id=m.conversation_id
+                  AND reply.thread_root_id IS NULL
+                  AND reply.sender_type='agent'
+                  AND reply.delivery_status='completed'
+                  AND agent_u.username='agent:'||?
+                  AND reply.rowid > m.rowid
+              ) THEN 1 ELSE 0 END
+            FROM relay_tasks r
+            JOIN messages m ON m.id=r.message_id
+            JOIN conversations c ON c.id=r.conversation_id
+            WHERE r.message_id=? AND (? IS NULL OR r.conversation_id=?)
+              AND m.thread_root_id IS NULL
+              AND c.type='direct' AND c.external_source IS NULL
+              AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
+              AND json_extract(r.payload_json,'$.agent_id')=? AND json_extract(r.payload_json,'$.metadata.agent_receipt')=1
+          `).run(
+            e.session_id,
+            e.turn_id!,
+            e.root_agent_id,
+            messageId,
+            conversationId ?? null,
+            conversationId ?? null,
+            e.root_agent_id,
+          );
+          if (linked.changes) {
+            const chatId = conversationId ?? one(this.db, 'SELECT conversation_id FROM messages WHERE id=?', messageId)?.conversation_id;
+            if (typeof chatId === 'string' && chatId) changedChats.add(chatId);
+          }
+        };
         if (e.turn_id && fact?.type === 'inbox_read_committed') {
           // Work sources may include other chats, partial reads and PA observations.
           // Match only the actual recipient of a still-open human DM.
@@ -533,30 +577,46 @@ export class WorkRecords {
             if (!ref || typeof ref !== 'object' || !('complete_message' in ref) || ref.complete_message !== true ||
                 !('message_id' in ref) || typeof ref.message_id !== 'string' ||
                 !('conversation_id' in ref) || typeof ref.conversation_id !== 'string') continue;
-            const linked = this.db.prepare(`
-              INSERT OR IGNORE INTO direct_message_turns(message_id,session_id,turn_id)
-              SELECT r.message_id,?,? FROM relay_tasks r JOIN conversations c ON c.id=r.conversation_id
-              WHERE r.message_id=? AND r.conversation_id=? AND c.type='direct' AND c.external_source IS NULL
-                AND r.status IN ('queued','sent','accepted') AND r.idempotency_key NOT LIKE 'retry:%'
-                AND json_extract(r.payload_json,'$.agent_id')=? AND json_extract(r.payload_json,'$.metadata.agent_receipt')=1
-            `).run(e.session_id,e.turn_id,ref.message_id,ref.conversation_id,e.root_agent_id);
-            if (linked.changes) changedChats.add(ref.conversation_id);
+            linkDirectMessageTurn(ref.message_id, ref.conversation_id);
+          }
+        } else if (e.turn_id && (fact?.type === 'turn_started' || fact?.type === 'turn_start')) {
+          // External CLI turns report the triggering human message directly on turn_started
+          // without emitting DSH's inbox_read_committed event.
+          const trigger = fact.payload.trigger as { kind?: unknown; source?: { messageId?: unknown } } | null | undefined;
+          if (trigger?.kind === 'human' && typeof trigger.source?.messageId === 'string' && trigger.source.messageId) {
+            linkDirectMessageTurn(trigger.source.messageId);
           }
         } else if (e.turn_id && e.type === 'message_sent' && typeof e.payload.message_id === 'string') {
-          // A late, unquoted reply to an earlier turn must not dismiss newer input.
-          const reply = one(this.db, `SELECT conversation_id, json_extract(reply_to_json,'$.message_id') AS quoted
+          // Any main-timeline DM reply from this turn settles all prior messages in the
+          // same conversation regardless of reply_to, without dismissing newer input.
+          const reply = one(this.db, `SELECT rowid, conversation_id
             FROM messages WHERE id=? AND sender_type='agent' AND thread_root_id IS NULL`, e.payload.message_id);
           if (reply && this.db.prepare(`
             UPDATE direct_message_turns SET replied=1 WHERE session_id=? AND turn_id=? AND replied=0
-              AND message_id=COALESCE(?,message_id)
-              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=direct_message_turns.message_id AND m.conversation_id=?)
-          `).run(e.session_id,e.turn_id,reply.quoted,reply.conversation_id).changes) changedChats.add(reply.conversation_id);
+              AND EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.id=direct_message_turns.message_id
+                  AND m.conversation_id=?
+                  AND m.thread_root_id IS NULL
+                  AND m.rowid < ?
+              )
+          `).run(e.session_id, e.turn_id, reply.conversation_id, reply.rowid).changes) changedChats.add(reply.conversation_id);
         } else if (e.turn_id && ['turn_end','run_completed','run_failed','run_cancelled','permission_request','permission_resolved'].includes(e.type)) {
           for (const row of all(this.db, `SELECT m.conversation_id FROM direct_message_turns d
             JOIN messages m ON m.id=d.message_id WHERE d.session_id=? AND d.turn_id=?`, e.session_id, e.turn_id))
             changedChats.add(row.conversation_id);
         }
         appliedRoots.add(e.root_agent_id);
+        appliedCountsByRoot.set(e.root_agent_id, (appliedCountsByRoot.get(e.root_agent_id) ?? 0) + 1);
+        if (
+          e.type === 'turn_end'
+          || e.type === 'run_completed'
+          || e.type === 'run_failed'
+          || e.type === 'run_cancelled'
+          || (fact?.type === 'worker_state' && ['completed', 'failed', 'interrupted'].includes(fact.payload.status))
+        ) {
+          terminalRoots.add(e.root_agent_id);
+        }
         if (live) appliedEvents.push(e);
         through = e.seq;
       }
@@ -566,7 +626,7 @@ export class WorkRecords {
         )
         .run(node, p.journal_id, through);
     });
-    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, changedChats, appliedEvents };
+    return { ack: { journal_id: p.journal_id, through_seq: through }, appliedRoots, appliedCountsByRoot, terminalRoots, changedChats, appliedEvents };
   }
   private project({event: e, fact}: DecodedWorkEvent, revision: number, observedAt: string, useSkeleton = false) {
     const p = e.payload,
@@ -850,9 +910,49 @@ export class WorkRecords {
     // Synchronous reads take the item page and its initial watermark together.
     const revision = afterRevision !== undefined ? last?.revision ?? afterRevision :
       watermarked ? one(this.db, 'SELECT MAX(revision) AS n FROM agent_work_items WHERE session_id=? AND turn_id=?', session, turn)?.n ?? 0 : undefined;
+    const pageRows = rows.slice(0, limit);
+    const parsedEntries = pageRows.map(row => {
+      const payload: WorkItemData = row.payload === null ? {} : JSON.parse(row.payload);
+      const call = payload.id ?? payload.call_id ?? payload.tool_call_id ??
+        (preview && row.item_id.startsWith('tool:') ? row.item_id.slice('tool:'.length) : undefined);
+      const stripped = payload.detail_stripped === true;
+      const workerTarget = row.kind === 'tool' && (payload.name === 'delegate_worker' || payload.name === 'send_message')
+        ? workerToolTarget(payload) : undefined;
+      const sourceWorker = row.kind === 'message'
+        ? (typeof (payload.source_worker_id ?? payload.source_session_id) === 'string'
+            ? String(payload.source_worker_id ?? payload.source_session_id) : undefined)
+        : undefined;
+      return {
+        row,
+        payload,
+        call: typeof call === 'string' ? call : undefined,
+        deferred: !!row.detail_deferred && !stripped,
+        workerTarget,
+        sourceWorker,
+      };
+    });
+    const preloaded = parsedEntries.length > 0
+      ? preloadWorkExecutionLinks(
+          this.db,
+          root,
+          session,
+          registered.scope,
+          parsedEntries.map(e => ({
+            row: e.row,
+            kind: e.row.kind,
+            payload: e.payload,
+            deferred: e.deferred,
+            call: e.call,
+            workerTarget: e.workerTarget,
+            sourceWorker: e.sourceWorker,
+          })),
+        )
+      : undefined;
     return {
       ...(revision === undefined ? {} : {revision}),
-      items: rows.slice(0, limit).map(row => this.itemView(root, row, registered.scope, watermarked || afterRevision !== undefined, preview)),
+      items: parsedEntries.map(entry =>
+        this.itemView(root, entry.row, registered.scope, watermarked || afterRevision !== undefined, preview, entry.payload, preloaded),
+      ),
       next_cursor: rows.length > limit ? String(last![order]) : null,
     };
   }
@@ -873,8 +973,16 @@ export class WorkRecords {
     return this.itemView(root, row, registered.scope, true);
   }
 
-  private itemView(root: string, row: WorkPreviewRow, scope: string, includeLink: boolean, preview = false): WorkItemView {
-    const payload: WorkItemData = row.payload === null ? {} : JSON.parse(row.payload);
+  private itemView(
+    root: string,
+    row: WorkPreviewRow,
+    scope: string,
+    includeLink: boolean,
+    preview = false,
+    parsedPayload?: WorkItemData,
+    preloaded?: WorkExecutionLinkCache,
+  ): WorkItemView {
+    const payload: WorkItemData = parsedPayload ?? (row.payload === null ? {} : JSON.parse(row.payload));
     const call = payload.id ?? payload.call_id ?? payload.tool_call_id ??
       (preview && row.item_id.startsWith('tool:') ? row.item_id.slice('tool:'.length) : undefined);
     // Resolve from the registered relation at read time. A dispatch or report can
@@ -882,11 +990,13 @@ export class WorkRecords {
     if (row.kind === 'tool' && (payload.name === 'delegate_worker' || payload.name === 'send_message')) {
       const target = workerToolTarget(payload);
       let worker;
-      if (target) worker = this.childWorker(root, row.session_id, target);
+      if (target) worker = preloaded ? preloaded.childWorkerById(target) : this.childWorker(root, row.session_id, target);
       else if (payload.name === 'delegate_worker' && typeof call === 'string')
-        worker = one(this.db, `SELECT session_id,json_extract(payload,'$.worker_records_revision') AS detailed
-          FROM agent_work_sessions WHERE root_agent_id=? AND parent_session_id=? AND scope='worker'
-          AND json_extract(payload,'$.parent_tool_call_id')=? LIMIT 1`, root, row.session_id, call);
+        worker = preloaded
+          ? preloaded.childWorkerByCall(call)
+          : one(this.db, `SELECT session_id,json_extract(payload,'$.worker_records_revision') AS detailed
+              FROM agent_work_sessions WHERE root_agent_id=? AND parent_session_id=? AND scope='worker'
+              AND json_extract(payload,'$.parent_tool_call_id')=? LIMIT 1`, root, row.session_id, call);
       delete payload.target_worker_id;
       if (worker || payload.name === 'delegate_worker') {
         if (worker?.detailed) {
@@ -901,7 +1011,7 @@ export class WorkRecords {
     if (row.kind === 'message') {
       const source = payload.source_worker_id ?? payload.source_session_id;
       if (typeof source === 'string') {
-        const worker = this.childWorker(root, row.session_id, source);
+        const worker = preloaded ? preloaded.childWorkerById(source) : this.childWorker(root, row.session_id, source);
         if (worker) {
           payload.source_worker_id = source;
           if (worker.detailed) payload.source_session_id = source;
@@ -911,8 +1021,8 @@ export class WorkRecords {
     }
     const stripped = payload.detail_stripped === true;
     const execution = scope !== 'worker' && row.kind === 'tool' && row.item_id.startsWith('tool:')
-      ? workExecutionLinks(this.db, root, row, payload, !!row.detail_deferred && !stripped) : {};
-    const linked = includeLink && row.kind === 'tool' && typeof call === 'string' && this.exactChild(root, row.session_id, call);
+      ? workExecutionLinks(this.db, root, row, payload, !!row.detail_deferred && !stripped, preloaded) : {};
+    const linked = includeLink && row.kind === 'tool' && typeof call === 'string' && (preloaded ? preloaded.hasExactChild(call) : this.exactChild(root, row.session_id, call));
     const item: WorkItemView = {
       item_id: row.item_id, seq: row.seq, kind: row.kind, observed_at: row.observed_at, revision: row.revision, payload,
       ...execution,
@@ -939,19 +1049,64 @@ export class WorkRecords {
     }
     return item;
   }
+  /** Batch-enrich authoritative items fetched from an online Node with IM-indexed execution links and worker relations. */
+  enrichNodeItems(root: string, sessionId: string, turnId: string, scope: string, items: readonly WorkItemView[], includeLink = true): WorkItemView[] {
+    if (!items.length) return [];
+    const prepared = items.map(raw => {
+      const payload: WorkItemData = raw.payload && typeof raw.payload === 'object' ? { ...raw.payload } : {};
+      const call = payload.id ?? payload.call_id ?? payload.tool_call_id ??
+        (raw.item_id.startsWith('tool:') ? raw.item_id.slice('tool:'.length) : undefined);
+      const workerTarget = raw.kind === 'tool' && (payload.name === 'delegate_worker' || payload.name === 'send_message')
+        ? workerToolTarget(payload) : undefined;
+      const sourceWorker = raw.kind === 'message'
+        ? (typeof (payload.source_worker_id ?? payload.source_session_id) === 'string'
+            ? String(payload.source_worker_id ?? payload.source_session_id) : undefined)
+        : undefined;
+      return { raw, payload, call: typeof call === 'string' ? call : undefined, workerTarget, sourceWorker };
+    });
+    const preloaded = preloadWorkExecutionLinks(
+      this.db,
+      root,
+      sessionId,
+      scope,
+      prepared.map(e => ({
+        row: { session_id: sessionId, turn_id: turnId, item_id: e.raw.item_id },
+        kind: e.raw.kind,
+        payload: e.payload,
+        deferred: false,
+        call: e.call,
+        workerTarget: e.workerTarget,
+        sourceWorker: e.sourceWorker,
+      })),
+    );
+    return prepared.map(entry =>
+      this.enrichNodeItem(root, sessionId, turnId, scope, entry.raw, includeLink, entry.payload, preloaded),
+    );
+  }
   /** Enrich an authoritative item fetched from an online Node with IM-indexed execution links and worker relations. */
-  enrichNodeItem(root: string, sessionId: string, turnId: string, scope: string, raw: WorkItemView, includeLink = true): WorkItemView {
-    const payload: WorkItemData = raw.payload && typeof raw.payload === 'object' ? { ...raw.payload } : {};
+  enrichNodeItem(
+    root: string,
+    sessionId: string,
+    turnId: string,
+    scope: string,
+    raw: WorkItemView,
+    includeLink = true,
+    preparedPayload?: WorkItemData,
+    preloaded?: WorkExecutionLinkCache,
+  ): WorkItemView {
+    const payload: WorkItemData = preparedPayload ?? (raw.payload && typeof raw.payload === 'object' ? { ...raw.payload } : {});
     const call = payload.id ?? payload.call_id ?? payload.tool_call_id ??
       (raw.item_id.startsWith('tool:') ? raw.item_id.slice('tool:'.length) : undefined);
     if (raw.kind === 'tool' && (payload.name === 'delegate_worker' || payload.name === 'send_message')) {
       const target = workerToolTarget(payload);
       let worker;
-      if (target) worker = this.childWorker(root, sessionId, target);
+      if (target) worker = preloaded ? preloaded.childWorkerById(target) : this.childWorker(root, sessionId, target);
       else if (payload.name === 'delegate_worker' && typeof call === 'string')
-        worker = one(this.db, `SELECT session_id,json_extract(payload,'$.worker_records_revision') AS detailed
-          FROM agent_work_sessions WHERE root_agent_id=? AND parent_session_id=? AND scope='worker'
-          AND json_extract(payload,'$.parent_tool_call_id')=? LIMIT 1`, root, sessionId, call);
+        worker = preloaded
+          ? preloaded.childWorkerByCall(call)
+          : one(this.db, `SELECT session_id,json_extract(payload,'$.worker_records_revision') AS detailed
+              FROM agent_work_sessions WHERE root_agent_id=? AND parent_session_id=? AND scope='worker'
+              AND json_extract(payload,'$.parent_tool_call_id')=? LIMIT 1`, root, sessionId, call);
       delete payload.target_worker_id;
       if (worker || payload.name === 'delegate_worker') {
         if (worker?.detailed) {
@@ -966,7 +1121,7 @@ export class WorkRecords {
     if (raw.kind === 'message') {
       const source = payload.source_worker_id ?? payload.source_session_id;
       if (typeof source === 'string') {
-        const worker = this.childWorker(root, sessionId, source);
+        const worker = preloaded ? preloaded.childWorkerById(source) : this.childWorker(root, sessionId, source);
         if (worker) {
           payload.source_worker_id = source;
           if (worker.detailed) payload.source_session_id = source;
@@ -975,9 +1130,9 @@ export class WorkRecords {
       }
     }
     const execution = scope !== 'worker' && raw.kind === 'tool' && raw.item_id.startsWith('tool:')
-      ? workExecutionLinks(this.db, root, { session_id: sessionId, turn_id: turnId, item_id: raw.item_id }, payload, false)
+      ? workExecutionLinks(this.db, root, { session_id: sessionId, turn_id: turnId, item_id: raw.item_id }, payload, false, preloaded)
       : {};
-    const linked = includeLink && raw.kind === 'tool' && typeof call === 'string' && this.exactChild(root, sessionId, call);
+    const linked = includeLink && raw.kind === 'tool' && typeof call === 'string' && (preloaded ? preloaded.hasExactChild(call) : this.exactChild(root, sessionId, call));
     return {
       ...raw,
       payload,
@@ -1115,13 +1270,16 @@ export class WorkRecords {
       this.db,
       'SELECT max_revision AS n FROM agent_work_revisions WHERE root_agent_id=?',
       root,
-    )?.n ?? 0;
+    );
+    if (watermark !== undefined) return Number(watermark.n);
     const row = one(
       this.db,
       'SELECT COALESCE(MAX(COALESCE(canonical_seq,revision)),0) n FROM agent_work_events WHERE root_agent_id=?',
       root,
     ) as {n: number};
-    return Math.max(Number(watermark), Number(row.n));
+    const n = Number(row.n);
+    if (n > 0) this.bumpRevisionWatermark(root, n, false, false);
+    return n;
   }
   /** Return indexed watermarks for new native launches, child turns and first worker detail. */
   linkRevisions(root: string) {
@@ -1207,13 +1365,15 @@ export class WorkRecords {
 
       const turns = all(
         this.db,
-        `SELECT t.session_id, t.turn_id, t.seq, s.scope, json_extract(t.payload,'$.status') AS status
+        `SELECT t.session_id, t.turn_id, t.seq, s.scope,
+          json_extract(t.payload,'$.status') AS status,
+          COALESCE(json_extract(t.payload,'$.finished_at'),json_extract(t.payload,'$.started_at')) AS active_at
          FROM agent_work_turns t
          JOIN agent_work_sessions s ON s.session_id=t.session_id
          WHERE s.root_agent_id=?
          ORDER BY t.seq DESC`,
         root,
-      ) as Array<{ session_id: string; turn_id: string; seq: number; scope: string; status: string | null }>;
+      ) as Array<{ session_id: string; turn_id: string; seq: number; scope: string; status: string | null; active_at: string | null }>;
 
       const keepKeys = new Set<string>();
       for (const t of turns) {
@@ -1264,12 +1424,11 @@ export class WorkRecords {
       const latestTurnBySession = new Map<string, { turn_id: string; status: string; seq: number; active_at: string | null }>();
       for (const t of turns) {
         if (!latestTurnBySession.has(t.session_id)) {
-          const row = one(this.db, "SELECT COALESCE(json_extract(payload,'$.finished_at'),json_extract(payload,'$.started_at')) AS active_at FROM agent_work_turns WHERE session_id=? AND turn_id=?", t.session_id, t.turn_id);
           latestTurnBySession.set(t.session_id, {
             turn_id: t.turn_id,
             status: t.status ?? 'unknown',
             seq: t.seq,
-            active_at: typeof row?.active_at === 'string' ? row.active_at : null,
+            active_at: typeof t.active_at === 'string' ? t.active_at : null,
           });
         }
       }

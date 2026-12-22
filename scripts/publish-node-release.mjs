@@ -5,7 +5,7 @@
  * Run from the clean source checkout matching the candidate, with release-authorized gh.
  * Existing Release tags are never updated; deployment is a separate operation.
  */
-import { releaseCompose, verifyDesktopImage } from './release-im-image.mjs';
+import { releaseCompose, resolveTarBin, verifyDesktopImage } from './release-im-image.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
@@ -41,7 +41,7 @@ const manifest = { ...candidate, version, source_commit: revision,
 execFileSync('git', ['diff', '--quiet', 'HEAD', '--'], { cwd: root });
 const archive = join(directory, candidate.package);
 if (hash(await readFile(archive)) !== candidate.sha256) throw new Error('Candidate package checksum does not match');
-const metadata = JSON.parse(execFileSync('tar', ['-xOf', archive, './.nano-release.json'], {encoding: 'utf8'}));
+const metadata = JSON.parse(execFileSync(resolveTarBin(), ['-xOf', archive, './.nano-release.json'], {encoding: 'utf8'}));
 if (metadata.source_commit !== revision || metadata.updater_protocol !== 1 || metadata.data_epoch !== 1
     || candidate.source_commit !== revision || candidate.updater_protocol !== 1 || candidate.data_epoch !== 1)
   throw new Error('Candidate package metadata does not match the source and updater protocol');

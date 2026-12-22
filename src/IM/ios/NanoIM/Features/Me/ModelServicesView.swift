@@ -38,14 +38,22 @@ struct ModelServicesNodesView: View {
                 }
             }
             if !nodes.isEmpty {
-                CrewdenSection(L("选择节点", "Choose a node"), trailing: "\(nodes.count)") {
-                    ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
+                let orderedNodes = nodes.enumerated().sorted { lhs, rhs in
+                    let leftRank = lhs.element.status == "online" ? 0 : 1
+                    let rightRank = rhs.element.status == "online" ? 0 : 1
+                    return leftRank != rightRank ? leftRank < rightRank : lhs.offset < rhs.offset
+                }.map(\.element)
+                CrewdenSection(L("选择节点", "Choose a node"), trailing: "\(orderedNodes.count)") {
+                    ForEach(Array(orderedNodes.enumerated()), id: \.element.id) { index, node in
+                        let displayTitle = orderedNodes.count > 1
+                            ? "\(node.name) (\(String(node.node_id.suffix(6))))"
+                            : node.name
                         if index > 0 { CrewdenDivider() }
                         NavigationLink {
                             ModelServicesView(client: client, nodeID: node.node_id, nodeName: node.name)
                         } label: {
                             CrewdenNavRow(
-                                title: node.name,
+                                title: displayTitle,
                                 subtitle: node.status != "online" ? L("节点恢复连接后可读取和修改。", "Reconnect the node to read and edit services.") : nil,
                                 detail: settingsStatus(node.status),
                                 detailColor: node.status == "online" ? .green : NanoTheme.muted,
@@ -391,9 +399,26 @@ struct ModelServicesView: View {
 
     @ViewBuilder private var conflictReview: some View {
         if let draft = state.draft {
-            CrewdenSection(L("核对最新配置", "Review latest configuration"), contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)) {
+            let reason = state.effectiveReviewReason ?? .conflict
+            let title: String = switch reason {
+            case .conflict:
+                L("核对最新配置", "Review latest configuration")
+            case .unconfirmed:
+                L("请求超时或连接中断，保存结果尚未确认", "Request timed out or disconnected — save unconfirmed")
+            case .reconnected:
+                L("连接曾中断，请核对最新配置", "Connection interrupted — review latest configuration")
+            }
+            let message: String = switch reason {
+            case .conflict:
+                L("另一页面或刚才的操作可能已更新配置。表单仍是你的草稿；读取最新内容并选择如何继续。", "Another page or the previous operation may have changed configuration. The form still contains your draft. Read the latest version and choose how to continue.")
+            case .unconfirmed:
+                L("无法确认上次保存是否已生效。表单仍是你的草稿；请先读取节点上的最新配置后再决定是否重新提交。", "We could not confirm whether the previous save took effect. The form still contains your draft. Read the latest configuration on the node before submitting again.")
+            case .reconnected:
+                L("编辑期间与节点的连接曾中断。表单仍是你的草稿；请先读取节点上的最新配置后再保存。", "The connection to this node was interrupted while editing. The form still contains your draft. Read the latest configuration before saving.")
+            }
+            CrewdenSection(title, contentPadding: EdgeInsets(top: 12, leading: 14, bottom: 14, trailing: 14)) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(L("另一页面或刚才的操作可能已更新配置。表单仍是你的草稿；读取最新内容并选择如何继续。", "Another page or the previous operation may have changed configuration. The form still contains your draft. Read the latest version and choose how to continue."))
+                    Text(message)
                         .font(.caption).foregroundStyle(NanoTheme.muted)
                     Button(L("读取最新配置", "Read latest configuration")) { Task { await state.load(compare: true) } }
                         .buttonStyle(.crewdenSecondaryFull)

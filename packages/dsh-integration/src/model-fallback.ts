@@ -113,6 +113,19 @@ interface Host {
   check(agent: Agent, run: ModelRun): Promise<{ published: boolean }>;
   notify(sessionId: string): void;
 }
+/** Optional timeout and retry budget controls for `ModelFallback` publication checks. */
+export interface ModelFallbackOptions {
+  checkTimeoutMs?: number;
+  checkMaxRetries?: number;
+  checkMaxDurationMs?: number;
+  checkRetryInitialDelayMs?: number;
+}
+function positiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
 
 /** Coordinates finite native turns; the native loop owns every model and tool step. */
 export class ModelFallback {
@@ -126,11 +139,20 @@ export class ModelFallback {
   private readonly tasks = new Map<string, Promise<void>>();
   private readonly epochs = new Map<string, number>();
   private readonly writes: RecordWrites<ModelRun>;
+  private readonly checkTimeoutMs: number;
+  private readonly checkMaxRetries: number;
+  private readonly checkMaxDurationMs: number;
+  private readonly checkRetryInitialDelayMs: number;
   private stopped = false;
   constructor(
     private readonly ctx: Context,
     private readonly host: Host,
+    options: ModelFallbackOptions = {},
   ) {
+    this.checkTimeoutMs = options.checkTimeoutMs ?? positiveIntEnv('NANO_MODEL_CHECK_TIMEOUT_MS', 15_000);
+    this.checkMaxRetries = options.checkMaxRetries ?? positiveIntEnv('NANO_MODEL_CHECK_MAX_RETRIES', 5);
+    this.checkMaxDurationMs = options.checkMaxDurationMs ?? positiveIntEnv('NANO_MODEL_CHECK_MAX_DURATION_MS', 120_000);
+    this.checkRetryInitialDelayMs = options.checkRetryInitialDelayMs ?? positiveIntEnv('NANO_MODEL_CHECK_RETRY_DELAY_MS', 5_000);
     this.storage = ctx.storageDomain.open(modelRunsDomain);
     this.writes = new RecordWrites(async (id, snapshot) => {
       await (await this.storage).table('runs').put(key(id), snapshot);
@@ -369,12 +391,18 @@ export class ModelFallback {
   private async checkPublished(agent: Agent, run: ModelRun, signal: AbortSignal): Promise<{ published: boolean }> {
     signal.throwIfAborted();
     let listener: ReturnType<typeof addAbortListener> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const cancelled = new Promise<never>((_resolve, reject) => {
       listener = addAbortListener(signal, () => reject(signal.reason));
     });
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`model.check timed out after ${this.checkTimeoutMs}ms`)), this.checkTimeoutMs);
+      timer.unref?.();
+    });
     try {
-      return await Promise.race([this.host.check(agent, run), cancelled]);
+      return await Promise.race([this.host.check(agent, run), cancelled, timedOut]);
     } finally {
+      if (timer) clearTimeout(timer);
       listener?.[Symbol.dispose]();
     }
   }
@@ -429,13 +457,18 @@ export class ModelFallback {
         await this.checkpoint();
         if (!valid() || signal.aborted) return;
         let published: { published: boolean } | undefined;
-        let retryDelayMs = 5000;
+        let retryDelayMs = this.checkRetryInitialDelayMs;
+        let attempts = 0;
+        const checkStartedAt = Date.now();
         while (valid() && !signal.aborted && !published) {
           try {
             published = await this.checkPublished(agent, run, signal);
           } catch (error) {
             if (!valid() || signal.aborted) return;
             if (!isModelStreamIdleTimeout(run.attempts.at(-1)?.error)) throw error;
+            attempts++;
+            const elapsedMs = Date.now() - checkStartedAt;
+            if (attempts >= this.checkMaxRetries || elapsedMs + retryDelayMs > this.checkMaxDurationMs) throw error;
             // Delivery can disconnect between the request precheck and the persisted handoff.
             await delay(retryDelayMs, undefined, { signal });
             retryDelayMs = Math.min(retryDelayMs * 2, 60000);

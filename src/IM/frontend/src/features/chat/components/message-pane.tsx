@@ -63,6 +63,8 @@ import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-co
 import { WorkspaceAgentContext } from "../../../desktop/use-desktop-local-agents";
 import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
 import { useTranslation } from "../../../i18n";
+import { copyText } from "../../../clipboard";
+import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import {
   getPublicImBaseUrl,
   remarkStripBareUrlTrailingPunctuation,
@@ -158,6 +160,15 @@ import type { InteractionReplyInput } from "../interactive/types";
 
 export type { ComposerSnapshot };
 export { timelineTimeDividers };
+
+/** Scan backwards without allocating a reversed copy to find the latest readable message id. */
+export function findLastReadableMessageId(messages: readonly Pick<Message, "id">[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const id = messages[i]?.id;
+    if (id && !id.includes(":relay:")) return id;
+  }
+  return undefined;
+}
 
 const EMPTY_UPLOADS: ComposerUpload[] = [];
 
@@ -714,24 +725,17 @@ export function MessagePane({
       message.id,
       message.thread_root_message_id ?? null,
     );
-    const writeText = navigator.clipboard?.writeText;
-    if (!writeText) {
-      showCopyNotice("error");
-      return;
-    }
-    writeText
-      .call(navigator.clipboard, url)
-      .then(() => {
-        if (!mountedRef.current) return;
+    void copyText(url).then((ok) => {
+      if (!mountedRef.current) return;
+      if (ok) {
         if (surfaceToken !== undefined && activeMessageActionRef.current?.surfaceToken === surfaceToken) {
           closeActionSurface("copy-success");
         }
         showCopyNotice("success", t("chat.messagePane.copyLinkSuccess"));
-      })
-      .catch(() => {
-        if (!mountedRef.current) return;
+      } else {
         showCopyNotice("error");
-      });
+      }
+    });
   }, [closeActionSurface, conversation.id, showCopyNotice, t]);
 
   const openForwardModal = useCallback((message: Message) => {
@@ -797,40 +801,22 @@ export function MessagePane({
       return;
     }
 
-    const writeText = navigator.clipboard?.writeText;
-    if (!writeText) {
-      attemptTokenRef.current += 1;
-      const attemptToken = attemptTokenRef.current;
-      latestCopyAttemptRef.current = { attemptToken, conversationGeneration: currentGeneration, surfaceToken: payload.surfaceToken ?? null };
-      publishCopyResult(attemptToken, "error", payload.surfaceToken ?? null);
-      return;
-    }
-
     attemptTokenRef.current += 1;
     const attemptToken = attemptTokenRef.current;
     latestCopyAttemptRef.current = { attemptToken, conversationGeneration: currentGeneration, surfaceToken: payload.surfaceToken ?? null };
 
-    writeText
-      .call(navigator.clipboard, text)
-      .then(() => publishCopyResult(attemptToken, "success", payload.surfaceToken ?? null))
-      .catch(() => publishCopyResult(attemptToken, "error", payload.surfaceToken ?? null));
+    void copyText(text).then((ok) =>
+      publishCopyResult(attemptToken, ok ? "success" : "error", payload.surfaceToken ?? null),
+    );
   }, [conversation.id, publishCopyResult]);
 
   const requestCopyPlainText = useCallback((text: string) => {
     if (!text.trim()) return;
     const currentGeneration = conversationGenerationRef.current;
-    const writeText = navigator.clipboard?.writeText;
     attemptTokenRef.current += 1;
     const attemptToken = attemptTokenRef.current;
     latestCopyAttemptRef.current = { attemptToken, conversationGeneration: currentGeneration, surfaceToken: null };
-    if (!writeText) {
-      publishCopyResult(attemptToken, "error", null);
-      return;
-    }
-    writeText
-      .call(navigator.clipboard, text)
-      .then(() => publishCopyResult(attemptToken, "success", null))
-      .catch(() => publishCopyResult(attemptToken, "error", null));
+    void copyText(text).then((ok) => publishCopyResult(attemptToken, ok ? "success" : "error", null));
   }, [publishCopyResult]);
 
   const mainMessagesById = useMemo(() => {
@@ -1137,13 +1123,22 @@ export function MessagePane({
   function captureHistoryAnchor() {
     const el = messagesContainerRef.current;
     if (!el) return;
-    const rows = messageRows();
-    const anchor = rows.find((row) => row.offsetTop >= el.scrollTop) ?? rows[0] ?? null;
+    const scrollTop = el.scrollTop;
+    const scrollHeight = el.scrollHeight;
+    const nodes = el.querySelectorAll<HTMLElement>("[data-message-id]");
+    let anchor: HTMLElement | null = nodes[0] ?? null;
+    for (let i = 0; i < nodes.length; i += 1) {
+      const candidate = nodes[i]!;
+      if (candidate.offsetTop >= scrollTop) {
+        anchor = candidate;
+        break;
+      }
+    }
     historyAnchorRef.current = anchor
       ? {
         messageId: anchor.dataset.messageId ?? "",
-        scrollTop: el.scrollTop,
-        scrollHeight: el.scrollHeight
+        scrollTop,
+        scrollHeight
       }
       : null;
   }
@@ -1152,11 +1147,15 @@ export function MessagePane({
     const el = messagesContainerRef.current;
     const anchor = historyAnchorRef.current;
     if (!el || !anchor) return;
-    const row = messageRows().find((candidate) => candidate.dataset.messageId === anchor.messageId);
-    if (row) {
-      el.scrollTop = row.offsetTop;
-    } else {
-      el.scrollTop = anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+    const directRow = anchor.messageId ? document.getElementById(`chat-message-${anchor.messageId}`) : null;
+    const row = directRow && el.contains(directRow)
+      ? directRow
+      : messageRows().find((candidate) => candidate.dataset.messageId === anchor.messageId) ?? null;
+    const targetScrollTop = row
+      ? row.offsetTop
+      : anchor.scrollTop + (el.scrollHeight - anchor.scrollHeight);
+    if (el.scrollTop !== targetScrollTop) {
+      el.scrollTop = targetScrollTop;
     }
     updateNearBottom();
     skipNextMessageAutoScrollRef.current = true;
@@ -1293,18 +1292,39 @@ export function MessagePane({
     scheduleScrollToBottomSettle(el);
   }
 
+  const scrollReadRafRef = useRef<number | null>(null);
+
   function reportReadBoundary() {
     if (!onReadMessage || document.visibilityState === "hidden" || !nearBottomRef.current || (isMobile && openThreadId)) return;
-    const id = directReadThroughId ?? [...messages].reverse().find(message => !message.id.includes(":relay:"))?.id;
+    const id = directReadThroughId ?? findLastReadableMessageId(messages);
     if (!id || id === lastReadRef.current) return;
     lastReadRef.current = id;
     onReadMessage(id);
   }
+  const reportReadBoundaryRef = useRef(reportReadBoundary);
+  reportReadBoundaryRef.current = reportReadBoundary;
+
+  const cancelScheduledScrollReadBoundary = useCallback(() => {
+    if (scrollReadRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(scrollReadRafRef.current);
+    }
+    scrollReadRafRef.current = null;
+  }, []);
+
+  useEffect(() => () => cancelScheduledScrollReadBoundary(), [conversation.id, cancelScheduledScrollReadBoundary]);
 
   function handleMessagesScroll() {
     updateNearBottom();
     maybeLoadOlderFromScroll();
-    reportReadBoundary();
+    if (scrollReadRafRef.current !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      scrollReadRafRef.current = requestAnimationFrame(() => {
+        scrollReadRafRef.current = null;
+        reportReadBoundaryRef.current();
+      });
+    } else {
+      reportReadBoundaryRef.current();
+    }
   }
 
   // The workspace keys the pane by conversation. Capture geometry before React removes its DOM.
@@ -3032,7 +3052,7 @@ const MessageBubble = React.memo(function MessageBubble({
     ) : undefined);
 
   return (
-    <MessageFrame message={message} self={isUser} avatar={resolvedAvatar} selected={threadSelected} repeatedTime={repeatedTime} grouped={grouped}
+    <MessageFrame message={message} self={isUser} avatar={resolvedAvatar} selected={threadSelected} repeatedTime={repeatedTime} grouped={grouped} streaming={message.delivery_status === "running"}
       receipt={isUser && !!message.receipts?.length && <MessageReceipt receipts={message.receipts}
         load={historyProcess && (signal => historyProcess.load(message.id, signal))} />}
       status={<MessageDeliveryStatus message={message} isUser={isUser} isAgent={isAgent} />}
@@ -3386,18 +3406,38 @@ function MarkdownCodeBlock({ copyLabel, onCopyCode, children, ...preProps }: Rea
   );
 }
 
+const MarkdownBlock = React.memo(function MarkdownBlock({
+  content,
+  components,
+}: {
+  content: string;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown
+      urlTransform={messageImageUrlTransform}
+      remarkPlugins={MD_REMARK_PLUGINS}
+      components={components}
+    >
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 const MarkdownContent = React.memo(function MarkdownContent({
   content,
   participants,
   onCopyCode,
   onMentionClick,
   inlineTaskTag = true,
+  streaming = false,
 }: {
   content: string;
   participants?: Actor[];
   onCopyCode?(codeElement: HTMLElement): void;
   onMentionClick?(targetId: string, displayName: string, element: HTMLElement): void;
   inlineTaskTag?: boolean;
+  streaming?: boolean;
 }) {
   const { t } = useTranslation();
   // CR-3: participantMap 和 components 用 useMemo，仅 participants 变化时重建，
@@ -3469,15 +3509,27 @@ const MarkdownContent = React.memo(function MarkdownContent({
     ),
   }), [participantMap, participants, onCopyCode, onMentionClick, inlineTaskTag, t]);
 
+  const streamingBlocks = useMemo(
+    () => (streaming ? splitStreamingMarkdownBlocks(content) : null),
+    [streaming, content],
+  );
+
+  if (streamingBlocks) {
+    return (
+      <div className="im-md">
+        {streamingBlocks.completedBlocks.map((block, index) => (
+          <MarkdownBlock key={index} content={block} components={components} />
+        ))}
+        {streamingBlocks.activeBlock ? (
+          <MarkdownBlock key={streamingBlocks.completedBlocks.length} content={streamingBlocks.activeBlock} components={components} />
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="im-md">
-      <ReactMarkdown
-        urlTransform={messageImageUrlTransform}
-        remarkPlugins={MD_REMARK_PLUGINS}
-        components={components}
-      >
-        {content}
-      </ReactMarkdown>
+      <MarkdownBlock content={content} components={components} />
     </div>
   );
 });
@@ -3840,7 +3892,7 @@ function MessageContents({message, participants, bodyRef, onCopyCode, readOnly, 
                 lang,
                 enlargeHumanInlineEmoji,
               )
-            : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} />
+            : <MarkdownContent content={visibleText} participants={participants} onCopyCode={onCopyCode} onMentionClick={onMentionClick} streaming={message.delivery_status === "running"} />
         )}
         {foldedUrls.length > 0 && (
           <span className="sr-only">

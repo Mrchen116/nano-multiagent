@@ -1,6 +1,6 @@
 import { renameWithRetry } from './platform-io.js';
 import { sameCanonicalPath } from '@nano/cli-runtime';
-import {definitionsForRole, validateCapabilities} from '@nano/product-contracts/capabilities';
+import {definitionsForRole, normalizeLegacyScheduleTools, validateCapabilities} from '@nano/product-contracts/capabilities';
 import { readFile, mkdir, realpath, lstat, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -156,6 +156,11 @@ export class NodeConfiguration {
         await mkdir(config.agentSkillsDir(agent.agent_id),{recursive:true});
       }
       agent.knowledge=normalizeKnowledge(agent.knowledge, agent.features);
+      if (Array.isArray(agent.tool_allowlist)) {
+        agent.tool_allowlist = normalizeLegacyScheduleTools(
+          agent.tool_allowlist.filter((item): item is string => typeof item === 'string'),
+        );
+      }
       // Strip retired feature keys without synthesizing dreaming:true into canonical config;
       // runtime() defaults dreaming to true so fingerprints remain symmetric with IM mirrors.
       agent.features=canonicalAgentConfiguration(agent).features;

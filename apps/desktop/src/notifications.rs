@@ -1090,20 +1090,31 @@ mod windows_notify {
         });
     }
 
-    pub fn clear_stale(scope: Option<&str>) -> windows::core::Result<()> {
+    pub fn clear_stale(paths: &DesktopPaths, scope: Option<&str>) -> windows::core::Result<()> {
         let id = HSTRING::from(WINDOWS_AUMID);
         let history = ToastNotificationManager::History()?;
         if scope.is_some() {
             let delivered = history.GetHistoryWithId(&id)?;
-            let mut stale = false;
-            for i in 0..delivered.Size()? {
-                let toast = delivered.GetAt(i)?;
-                let link = toast.Content()?.DocumentElement()?.GetAttribute(&HSTRING::from("launch"))?;
-                if !super::matches_notification_scope(Some(&link.to_string_lossy()), scope) {
-                    stale = true;
-                    break;
-                }
-            }
+            let count = delivered.Size()?;
+            let stale = super::has_stale_toast_entry(
+                count,
+                |i| {
+                    let toast = delivered.GetAt(i)?;
+                    let link = toast
+                        .Content()?
+                        .DocumentElement()?
+                        .GetAttribute(&HSTRING::from("launch"))?;
+                    Ok(link.to_string_lossy())
+                },
+                |i, err: windows::core::Error| {
+                    crate::config::append_host_log(
+                        Some(paths),
+                        "WARN",
+                        &format!("Skipping unreadable Windows toast #{i} during stale check: {err}"),
+                    );
+                },
+                scope,
+            );
             if !stale {
                 return Ok(());
             }
@@ -1143,6 +1154,29 @@ fn matches_notification_scope(link: Option<&str>, expected: Option<&str>) -> boo
         .is_some_and(|(scope, _)| Some(scope.as_str()) == expected)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn has_stale_toast_entry<E>(
+    count: u32,
+    mut read_launch: impl FnMut(u32) -> Result<String, E>,
+    mut on_error: impl FnMut(u32, E),
+    scope: Option<&str>,
+) -> bool {
+    for i in 0..count {
+        match read_launch(i) {
+            Ok(link) => {
+                if !matches_notification_scope(Some(&link), scope) {
+                    return true;
+                }
+            }
+            Err(err) => {
+                on_error(i, err);
+                continue;
+            }
+        }
+    }
+    false
+}
+
 pub(crate) fn clear_stale_notifications(paths: &DesktopPaths, current: Option<&ActiveDaemonSession>) {
     // Isolated hosts must not modify the installed application's Notification Center.
     if paths.is_isolated_autostart() {
@@ -1152,7 +1186,7 @@ pub(crate) fn clear_stale_notifications(paths: &DesktopPaths, current: Option<&A
     #[cfg(target_os = "macos")]
     macos_notify::clear_stale(scope.as_deref());
     #[cfg(target_os = "windows")]
-    if let Err(e) = windows_notify::clear_stale(scope.as_deref()) {
+    if let Err(e) = windows_notify::clear_stale(paths, scope.as_deref()) {
         crate::config::append_host_log(Some(paths), "WARN", &format!("Could not clear desktop toast history: {e}"));
     }
 }
@@ -2985,5 +3019,49 @@ mod tests {
         assert_eq!(retry.token.as_deref(), Some("tok-ready"));
 
         server.abort();
+    }
+
+    #[test]
+    fn has_stale_toast_entry_continues_past_xml_errors_to_detect_stale_toasts() {
+        let mut logged_errors: Vec<(u32, &'static str)> = Vec::new();
+        let active_scope = "0".repeat(64);
+        let stale_scope = "1".repeat(64);
+        let make_link = |scope: &str, route: &str| {
+            let mut link = url::Url::parse("crewden-desktop://open").unwrap();
+            link.query_pairs_mut()
+                .append_pair("notification_scope", scope)
+                .append_pair("route", route);
+            link.to_string()
+        };
+        let matching_link = make_link(&active_scope, "/chat/c1");
+        let stale_link = make_link(&stale_scope, "/chat/c2");
+
+        // Toast #0 throws COM/XML error, Toast #1 matches, Toast #2 is stale -> must continue and detect staleness.
+        let stale = has_stale_toast_entry(
+            3,
+            |i| match i {
+                0 => Err("missing launch attribute"),
+                1 => Ok(matching_link.clone()),
+                _ => Ok(stale_link.clone()),
+            },
+            |i, err| logged_errors.push((i, err)),
+            Some(&active_scope),
+        );
+        assert!(stale);
+        assert_eq!(logged_errors, vec![(0, "missing launch attribute")]);
+
+        // If every readable toast matches scope, unreadable entries are skipped without falsely triggering clear.
+        logged_errors.clear();
+        let not_stale = has_stale_toast_entry(
+            2,
+            |i| match i {
+                0 => Err("corrupt xml"),
+                _ => Ok(matching_link.clone()),
+            },
+            |i, err| logged_errors.push((i, err)),
+            Some(&active_scope),
+        );
+        assert!(!not_stale);
+        assert_eq!(logged_errors, vec![(0, "corrupt xml")]);
     }
 }

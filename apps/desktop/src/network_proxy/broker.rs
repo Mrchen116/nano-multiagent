@@ -489,6 +489,45 @@ async fn handle_connect(
     let _ = tokio::io::copy_bidirectional(client, &mut upstream).await;
 }
 
+fn is_upgrade_request(req: &ParsedRequestHead) -> bool {
+    req.headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("upgrade") && !v.trim().is_empty())
+}
+
+fn format_upgrade_connection_header(req: &ParsedRequestHead) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut has_upgrade = false;
+    for (k, v) in &req.headers {
+        if !k.eq_ignore_ascii_case("connection") {
+            continue;
+        }
+        for raw in v.split(',') {
+            let token = raw.trim();
+            if token.is_empty()
+                || token.eq_ignore_ascii_case("close")
+                || token.eq_ignore_ascii_case("proxy-authorization")
+                || token.eq_ignore_ascii_case("proxy-connection")
+            {
+                continue;
+            }
+            if token.eq_ignore_ascii_case("upgrade") {
+                has_upgrade = true;
+            }
+            if !tokens
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(token))
+            {
+                tokens.push(token.to_string());
+            }
+        }
+    }
+    if !has_upgrade {
+        tokens.push("Upgrade".to_string());
+    }
+    tokens.join(", ")
+}
+
 fn format_origin_form_request(req: &ParsedRequestHead, url: &Url) -> Vec<u8> {
     let mut path_and_query = url.path().to_string();
     if path_and_query.is_empty() {
@@ -498,6 +537,7 @@ fn format_origin_form_request(req: &ParsedRequestHead, url: &Url) -> Vec<u8> {
         path_and_query.push('?');
         path_and_query.push_str(q);
     }
+    let upgrade = is_upgrade_request(req);
     let mut out = format!("{} {} {}\r\n", req.method, path_and_query, req.version);
     let mut has_host = false;
     for (k, v) in &req.headers {
@@ -521,7 +561,14 @@ fn format_origin_form_request(req: &ParsedRequestHead, url: &Url) -> Vec<u8> {
             }
         }
     }
-    out.push_str("Connection: close\r\n\r\n");
+    if upgrade {
+        out.push_str(&format!(
+            "Connection: {}\r\n\r\n",
+            format_upgrade_connection_header(req)
+        ));
+    } else {
+        out.push_str("Connection: close\r\n\r\n");
+    }
     out.into_bytes()
 }
 
@@ -529,6 +576,7 @@ fn format_upstream_http_proxy_request(
     req: &ParsedRequestHead,
     auth: Option<(&str, &str)>,
 ) -> Vec<u8> {
+    let upgrade = is_upgrade_request(req);
     let mut out = format!("{} {} {}\r\n", req.method, req.target, req.version);
     for (k, v) in &req.headers {
         if k.eq_ignore_ascii_case("proxy-authorization")
@@ -545,7 +593,14 @@ fn format_upstream_http_proxy_request(
             basic_auth_header_value(u, p)
         ));
     }
-    out.push_str("Proxy-Connection: close\r\nConnection: close\r\n\r\n");
+    if upgrade {
+        out.push_str(&format!(
+            "Proxy-Connection: keep-alive\r\nConnection: {}\r\n\r\n",
+            format_upgrade_connection_header(req)
+        ));
+    } else {
+        out.push_str("Proxy-Connection: close\r\nConnection: close\r\n\r\n");
+    }
     out.into_bytes()
 }
 
@@ -728,7 +783,7 @@ async fn handle_plain_http(
             username,
             password,
         } => {
-            let upstream = match connect_upstream_http_proxy(protocol, &host, port).await {
+            let mut upstream = match connect_upstream_http_proxy(protocol, &host, port).await {
                 Ok(s) => s,
                 Err(err) => {
                     write_simple_response(client, 502, "Bad Gateway", &[], &err).await;
@@ -740,6 +795,64 @@ async fn handle_plain_http(
                 .zip(password.as_deref())
                 .filter(|(u, p)| !u.is_empty() || !p.is_empty());
             let head = format_upstream_http_proxy_request(req, creds);
+            if is_upgrade_request(req) {
+                if upstream.write_all(&head).await.is_err() {
+                    return;
+                }
+                if !leftover.is_empty() && upstream.write_all(leftover).await.is_err() {
+                    return;
+                }
+                if upstream.flush().await.is_err() {
+                    return;
+                }
+                let (resp_head, resp_leftover) = match read_http_head(&mut upstream).await {
+                    Ok(v) => v,
+                    Err(err) => {
+                        write_simple_response(
+                            client,
+                            502,
+                            "Bad Gateway",
+                            &[],
+                            &format!("Upstream proxy response error: {err}"),
+                        )
+                        .await;
+                        return;
+                    }
+                };
+                match parse_status_line(&resp_head) {
+                    Some((407, realm)) => {
+                        manager.record_auth_required(source, &origin, realm);
+                        write_simple_response(
+                            client,
+                            502,
+                            "Bad Gateway",
+                            &[],
+                            &format!("Upstream proxy {origin} requires authentication (407)"),
+                        )
+                        .await;
+                        return;
+                    }
+                    status => {
+                        manager.clear_auth_required_for_origin(&origin);
+                        if client.write_all(&resp_head).await.is_err() {
+                            return;
+                        }
+                        if !resp_leftover.is_empty() && client.write_all(&resp_leftover).await.is_err() {
+                            return;
+                        }
+                        if client.flush().await.is_err() {
+                            return;
+                        }
+                        if matches!(status, Some((101, _))) {
+                            let _ = tokio::io::copy_bidirectional(client, &mut upstream).await;
+                        } else {
+                            let _ = tokio::io::copy(&mut upstream, client).await;
+                            let _ = client.shutdown().await;
+                        }
+                        return;
+                    }
+                }
+            }
             let is_chunked = req.headers.iter().any(|(k, v)| {
                 k.eq_ignore_ascii_case("transfer-encoding")
                     && v.to_ascii_lowercase().contains("chunked")
@@ -786,5 +899,284 @@ async fn handle_plain_http(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{DesktopCliOptions, DesktopPaths, PersistedHostConfig};
+    use crate::network_proxy::os_proxy::SystemProxySnapshot;
+    use crate::network_proxy::{ProxyMode, UpdateNetworkProxyBody};
+    use std::fs;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    fn test_paths() -> (TempDir, DesktopPaths) {
+        let dir = TempDir::new().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().to_path_buf()),
+            ..DesktopCliOptions::default()
+        })
+        .unwrap();
+        fs::create_dir_all(&paths.desktop_home).unwrap();
+        fs::create_dir_all(&paths.nano_install_root).unwrap();
+        (dir, paths)
+    }
+
+    #[test]
+    fn formats_upgrade_requests_preserving_connection_upgrade_and_closes_normal_http() {
+        let ws_raw = concat!(
+            "GET http://10.0.2.2:18021/im/ws/gateway?foo=1 HTTP/1.1\r\n",
+            "Host: 10.0.2.2:18021\r\n",
+            "Proxy-Authorization: Basic localtoken\r\n",
+            "Proxy-Connection: keep-alive\r\n",
+            "Upgrade: websocket\r\n",
+            "Connection: keep-alive, Upgrade\r\n",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let ws_req = parse_request_head(ws_raw.as_bytes()).unwrap();
+        let url = Url::parse(&ws_req.target).unwrap();
+
+        let origin = String::from_utf8(format_origin_form_request(&ws_req, &url)).unwrap();
+        assert!(origin.starts_with("GET /im/ws/gateway?foo=1 HTTP/1.1\r\n"));
+        assert!(origin.contains("Upgrade: websocket\r\n"));
+        assert!(origin.contains("Connection: keep-alive, Upgrade\r\n"));
+        assert!(!origin.contains("Connection: close"));
+        assert!(!origin.contains("Proxy-Authorization"));
+
+        let upstream =
+            String::from_utf8(format_upstream_http_proxy_request(&ws_req, Some(("u", "p"))))
+                .unwrap();
+        assert!(upstream.starts_with("GET http://10.0.2.2:18021/im/ws/gateway?foo=1 HTTP/1.1\r\n"));
+        assert!(upstream.contains("Upgrade: websocket\r\n"));
+        assert!(upstream.contains("Proxy-Connection: keep-alive\r\n"));
+        assert!(upstream.contains("Connection: keep-alive, Upgrade\r\n"));
+        assert!(!upstream.contains("Connection: close"));
+        assert!(!upstream.contains("Proxy-Connection: close"));
+        assert!(upstream.contains("Proxy-Authorization: Basic "));
+
+        // Upgrade header with omitted or close-only Connection still emits Connection: Upgrade.
+        let minimal_ws = parse_request_head(
+            b"GET http://10.0.2.2:18021/im/ws/gateway HTTP/1.1\r\nHost: 10.0.2.2:18021\r\nupgrade: websocket\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+        let minimal_origin =
+            String::from_utf8(format_origin_form_request(&minimal_ws, &url)).unwrap();
+        assert!(minimal_origin.contains("Connection: Upgrade\r\n"));
+        assert!(!minimal_origin.contains("Connection: close"));
+
+        // Non-upgrade HTTP requests continue emitting Connection: close / Proxy-Connection: close.
+        let plain = parse_request_head(
+            b"GET http://10.0.2.2:18021/health HTTP/1.1\r\nHost: 10.0.2.2:18021\r\nConnection: keep-alive\r\n\r\n",
+        )
+        .unwrap();
+        let plain_url = Url::parse(&plain.target).unwrap();
+        let plain_origin =
+            String::from_utf8(format_origin_form_request(&plain, &plain_url)).unwrap();
+        assert!(plain_origin.ends_with("Connection: close\r\n\r\n"));
+        let plain_upstream =
+            String::from_utf8(format_upstream_http_proxy_request(&plain, None)).unwrap();
+        assert!(plain_upstream.ends_with("Proxy-Connection: close\r\nConnection: close\r\n\r\n"));
+    }
+
+    #[tokio::test]
+    async fn broker_preserves_ws_upgrade_and_streams_bidirectionally_over_direct_and_upstream_http() {
+        let (_tmp, paths) = test_paths();
+        let cfg = PersistedHostConfig::default();
+        let mgr = ProxyManager::start(paths, &cfg, "gen-ws-upgrade".into(), false)
+            .await
+            .unwrap();
+        let broker_port = mgr.broker_port();
+        let local_auth = mgr.expected_local_proxy_auth_header();
+
+        // 1. Direct route WebSocket upgrade test.
+        mgr.update_config(UpdateNetworkProxyBody {
+            expected_revision: None,
+            mode: ProxyMode::Direct,
+            manual: None,
+            system_auth: None,
+        })
+        .unwrap();
+
+        let ws_server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = ws_server.local_addr().unwrap().port();
+        let direct_server_task = tokio::spawn(async move {
+            let (mut sock, _) = ws_server.accept().await.unwrap();
+            let (head, leftover) = read_http_head(&mut sock).await.unwrap();
+            let head_text = String::from_utf8(head).unwrap();
+            assert!(
+                head_text.starts_with("GET /im/ws/gateway HTTP/1.1\r\n"),
+                "unexpected request line: {head_text}"
+            );
+            assert!(
+                head_text
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("upgrade: websocket")),
+                "missing Upgrade header: {head_text}"
+            );
+            assert!(
+                head_text
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("connection: upgrade")),
+                "missing Connection: Upgrade header: {head_text}"
+            );
+            assert!(
+                !head_text.to_ascii_lowercase().contains("connection: close"),
+                "must not rewrite Upgrade to Connection: close: {head_text}"
+            );
+
+            sock.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            sock.flush().await.unwrap();
+
+            let mut client_msg = leftover;
+            while client_msg.len() < 11 {
+                let mut buf = [0u8; 64];
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0, "unexpected EOF waiting for client frame");
+                client_msg.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(&client_msg[..11], b"hello-ws-up");
+            sock.write_all(b"pong-ws-down").await.unwrap();
+            sock.flush().await.unwrap();
+        });
+
+        let mut direct_client = TcpStream::connect(("127.0.0.1", broker_port)).await.unwrap();
+        let req = format!(
+            "GET http://127.0.0.1:{ws_port}/im/ws/gateway HTTP/1.1\r\n\
+             Host: 127.0.0.1:{ws_port}\r\n\
+             Proxy-Authorization: {local_auth}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        direct_client.write_all(req.as_bytes()).await.unwrap();
+        let (resp_head, mut resp_leftover) =
+            tokio::time::timeout(Duration::from_secs(5), read_http_head(&mut direct_client))
+                .await
+                .unwrap()
+                .unwrap();
+        let resp_text = String::from_utf8(resp_head).unwrap();
+        assert!(
+            resp_text.starts_with("HTTP/1.1 101"),
+            "expected 101 Switching Protocols, got: {resp_text}"
+        );
+        direct_client.write_all(b"hello-ws-up").await.unwrap();
+        direct_client.flush().await.unwrap();
+        while resp_leftover.len() < 12 {
+            let mut buf = [0u8; 64];
+            let n = tokio::time::timeout(Duration::from_secs(5), direct_client.read(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0, "unexpected EOF waiting for server frame");
+            resp_leftover.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(&resp_leftover[..12], b"pong-ws-down");
+        drop(direct_client);
+        tokio::time::timeout(Duration::from_secs(5), direct_server_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // 2. Upstream HTTP proxy route WebSocket upgrade test.
+        let upstream_proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_proxy.local_addr().unwrap().port();
+        let upstream_task = tokio::spawn(async move {
+            let (mut sock, _) = upstream_proxy.accept().await.unwrap();
+            let (head, leftover) = read_http_head(&mut sock).await.unwrap();
+            let head_text = String::from_utf8(head).unwrap();
+            assert!(
+                head_text.starts_with("GET http://team.example.invalid:18021/im/ws/gateway HTTP/1.1\r\n"),
+                "unexpected upstream proxy request line: {head_text}"
+            );
+            assert!(head_text
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case("upgrade: websocket")));
+            assert!(head_text
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case("connection: upgrade")));
+            assert!(head_text
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case("proxy-connection: keep-alive")));
+            assert!(!head_text.to_ascii_lowercase().contains("connection: close"));
+
+            sock.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            sock.flush().await.unwrap();
+
+            let mut client_msg = leftover;
+            while client_msg.len() < 10 {
+                let mut buf = [0u8; 64];
+                let n = sock.read(&mut buf).await.unwrap();
+                assert!(n > 0, "unexpected EOF waiting for proxied client frame");
+                client_msg.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(&client_msg[..10], b"upstream-c");
+            sock.write_all(b"upstream-s").await.unwrap();
+            sock.flush().await.unwrap();
+        });
+
+        mgr.update_config(UpdateNetworkProxyBody {
+            expected_revision: None,
+            mode: ProxyMode::System,
+            manual: None,
+            system_auth: None,
+        })
+        .unwrap();
+        mgr.apply_system_proxy_snapshot(SystemProxySnapshot {
+            enabled: true,
+            http_url: Some(format!("http://127.0.0.1:{upstream_port}")),
+            https_url: Some(format!("http://127.0.0.1:{upstream_port}")),
+            socks_url: None,
+            bypass_list: String::new(),
+            pac_detected: false,
+        });
+
+        let mut proxied_client = TcpStream::connect(("127.0.0.1", broker_port)).await.unwrap();
+        let proxied_req = format!(
+            "GET http://team.example.invalid:18021/im/ws/gateway HTTP/1.1\r\n\
+             Host: team.example.invalid:18021\r\n\
+             Proxy-Authorization: {local_auth}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\r\n"
+        );
+        proxied_client.write_all(proxied_req.as_bytes()).await.unwrap();
+        let (p_head, mut p_leftover) =
+            tokio::time::timeout(Duration::from_secs(5), read_http_head(&mut proxied_client))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(String::from_utf8(p_head).unwrap().starts_with("HTTP/1.1 101"));
+        proxied_client.write_all(b"upstream-c").await.unwrap();
+        proxied_client.flush().await.unwrap();
+        while p_leftover.len() < 10 {
+            let mut buf = [0u8; 64];
+            let n = tokio::time::timeout(Duration::from_secs(5), proxied_client.read(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0, "unexpected EOF waiting for proxied server frame");
+            p_leftover.extend_from_slice(&buf[..n]);
+        }
+        assert_eq!(&p_leftover[..10], b"upstream-s");
+        drop(proxied_client);
+        tokio::time::timeout(Duration::from_secs(5), upstream_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        mgr.shutdown_and_cleanup();
     }
 }

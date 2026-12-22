@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { useTranslation } from "../../i18n";
+import { copyText } from "../../clipboard";
 import { useAuthStore } from "../auth/auth-store";
 import {
   composerStoreFor,
@@ -214,18 +215,14 @@ export function ConversationTasksPanel({
   async function copyReference(node: TaskNode) {
     if (!detailGraph) return;
     const escapedTitle = node.title.replace(/([\\[\]])/g, "\\$1");
-    try {
-      await navigator.clipboard.writeText(
-        `[${t("tasks.taskReference")}: ${escapedTitle}](${taskGraphUrl(
-          detailGraph.graph_id,
-          node.container_id ?? node.id,
-          node.id,
-        )})`,
-      );
-      setCopyStatus("copied");
-    } catch {
-      setCopyStatus("copyFailed");
-    }
+    const ok = await copyText(
+      `[${t("tasks.taskReference")}: ${escapedTitle}](${taskGraphUrl(
+        detailGraph.graph_id,
+        node.container_id ?? node.id,
+        node.id,
+      )})`,
+    );
+    setCopyStatus(ok ? "copied" : "copyFailed");
   }
 
   function openPanorama(graphId: string, scopeId: string, nodeId: string) {

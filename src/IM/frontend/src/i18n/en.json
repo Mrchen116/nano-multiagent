@@ -271,7 +271,13 @@
     "models": {
       "title": "AI Models & API",
       "subtitle": "Configure AI models and API keys for your assistants.",
-      "backToModels": "← AI Models & API"
+      "backToModels": "← AI Models & API",
+      "reviewConflictTitle": "Review the latest configuration",
+      "reviewConflictBody": "Another page may have changed this configuration. Your draft above has not been replaced.",
+      "reviewUnconfirmedTitle": "Request timed out or disconnected — save unconfirmed",
+      "reviewUnconfirmedBody": "We could not confirm whether the previous save took effect. Your draft above is preserved; check the latest configuration on your computer before submitting again.",
+      "reviewReconnectTitle": "Computer reconnected — review the latest configuration",
+      "reviewReconnectBody": "The connection to this computer was interrupted while editing. Your draft above is preserved; review the latest configuration on your computer before saving."
     },
     "nodes": {
       "title": "Nodes",

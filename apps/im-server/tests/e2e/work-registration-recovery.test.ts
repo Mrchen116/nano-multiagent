@@ -76,10 +76,7 @@ it('restores the original binding and drains both agents through 3228 without sk
   for(let i=3207;i<=3228;i++) append(i);
   expect(restore).toThrow('Work changed since snapshot');
   expect(inbox.journalSeq).toBe(3228);
-  sync=uploader(); sync.start();
-  await expect.poll(()=>String(errors[0])).toContain('3206');
-  expect(inbox.throughSeq).toBe(3205);
-  await sync.stop();
+  // First verify the offline in-place repair tool against an unrepaired journal snapshot.
   const journal = inbox.journalId;
   inbox.close(); closed = true;
   const repair = (id:string,...args:string[]) => spawnSync(process.execPath,
@@ -117,4 +114,22 @@ it('restores the original binding and drains both agents through 3228 without sk
   expect(db.prepare('SELECT count(*) n FROM agent_work_events WHERE journal_id=?').get(journal)).toMatchObject({n:3229});
   expect(db.prepare('SELECT root_agent_id,count(*) n FROM agent_work_events WHERE seq BETWEEN 3207 AND 3228 GROUP BY root_agent_id ORDER BY root_agent_id').all())
     .toEqual([{root_agent_id:'global',n:11},{root_agent_id:'peer',n:11}]);
+
+  // Also verify online resilience: an unrepaired corrupt historical row is quarantined and rolled over
+  // cleanly so both agents' subsequent events still reach IM without stalling the node.
+  const corruptRaw = new DatabaseSync(path);
+  corruptRaw.prepare('INSERT INTO journal VALUES(3230,?,?)').run('undefined:registered:late', JSON.stringify({...bad, event_id:'undefined:registered:late', seq:3230}));
+  corruptRaw.close();
+  append(3231);
+  append(3232);
+  sync=uploader(); sync.start();
+  await expect.poll(()=>inbox.journalId !== journal && inbox.throughSeq === inbox.journalSeq, {timeout:15000}).toBe(true);
+  expect(errors.some(err => String(err).includes('3230'))).toBe(true);
+  expect(inbox.quarantinedJournalEvents()).toEqual([expect.objectContaining({seq:3230, event_id:'undefined:registered:late'})]);
+  const work = async (agent:string) => (await center.http('GET','/im/v1/agents/'+agent+'/work',undefined,center.tokens.alice)).body;
+  await expect.poll(()=>work('global')).toMatchObject({main_session_id:'main',record_sync_state:'current'});
+  expect(await work('peer')).toMatchObject({main_session_id:'second',record_sync_state:'current'});
+  expect(db.prepare("SELECT event_id FROM agent_work_events WHERE event_id IN ('fact-3231','fact-3232') ORDER BY event_id").all())
+    .toEqual([{event_id:'fact-3231'},{event_id:'fact-3232'}]);
+  await sync.stop();
 },30000);

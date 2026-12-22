@@ -144,8 +144,11 @@ it('IM-9: binds messages_fts.rowid to messages.rowid, migrates v2 databases clea
         ctx.messaging.records.appendDelta(streamMsg.id, ` streamtok_${i}`);
       }
     });
-    expect(deltaRun.queries).toBeLessThanOrEqual(650);
-    expect(deltaRun.ms).toBeLessThan(2500);
+    // Per-delta appends must not rebuild FTS on each chunk (2 queries/delta: SELECT + UPDATE).
+    expect(deltaRun.queries).toBeLessThanOrEqual(250);
+    expect(deltaRun.ms).toBeLessThan(1000);
+    expect(searchMessages(db, { targets: ['peer'], terms: ['streamtok_99'], action: 'search' })).toEqual([]);
+    ctx.messaging.records.complete(ctx.messaging.message(streamMsg.id), { kind: 'message_completed' });
     expect(
       searchMessages(db, { targets: ['peer'], terms: ['streamtok_99'], action: 'search' }).map(r => r.id),
     ).toEqual([streamMsg.id]);

@@ -544,14 +544,13 @@ impl ProxyManager {
             }
             Some(broker_url.clone())
         });
-        let mut builder = reqwest::Client::builder()
+        const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+        let builder = reqwest::Client::builder()
             .no_proxy()
             .proxy(proxy)
             .redirect(redirect)
+            .connect_timeout(connect_timeout.unwrap_or(DEFAULT_CONNECT_TIMEOUT))
             .timeout(timeout);
-        if let Some(ct) = connect_timeout {
-            builder = builder.connect_timeout(ct);
-        }
         builder.build().map_err(|e| e.to_string())
     }
 

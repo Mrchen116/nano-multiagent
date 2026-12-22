@@ -14,18 +14,16 @@ const labels = {
   offline: ['对方暂时离线，上线后将收到消息', 'Currently offline. Your message will arrive when they reconnect.'],
 };
 
-/** Only the latest human request can own the line. Never fall back to older pending messages. */
+/** Only the latest human request can own the line. Any subsequent agent reply or failure notice clears it regardless of reply_to. */
 export function directAgentStatus(messages: Message[], selfId: string, offline: boolean, unavailable = false) {
   if (unavailable) return undefined;
-  const quoted = new Set<string>();
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.thread_root_message_id) continue;
-    if (message.sender_type === 'agent' && message.reply_to) {
-      quoted.add(message.reply_to.message_id);
-    }
+    if (message.sender_type === 'agent') return undefined;
+    if (message.sender_type === 'system' && message.system_notice?.kind === 'agent_processing_failed') return undefined;
     if (message.sender_type === 'user') {
-      if (message.sender_user_id !== selfId || message.delivery_status === 'failed' || quoted.has(message.id)) return;
+      if (message.sender_user_id !== selfId || message.delivery_status === 'failed') return;
       if (offline && message.agent_handling === 'waiting') return 'offline';
       if (offline && message.agent_handling === 'thinking') return 'accepted';
       if (message.agent_handling === 'thinking' && message.agent_wait) return message.agent_wait;

@@ -15,7 +15,14 @@ internal static class Package {
     internal static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Crewden");
     internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     internal const string Setup = "Crewden-Setup-x64.exe";
+    // Keep strictly below update-worker.ts WINDOWS_PREPARE_EXEC_TIMEOUT_MS (15 min)
+    // so lock contention returns a clean error instead of being terminated mid-wait.
+    internal static readonly TimeSpan PrepareMutexTimeout = TimeSpan.FromMinutes(5);
     const string Repository = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
+
+    internal static string PrepareMutexName() {
+        return @"Local\CrewdenPrepare-" + WindowsIdentity.GetCurrent().User.Value;
+    }
 
     internal static void PrivateRoot() {
         var acl = new DirectorySecurity();
@@ -23,7 +30,13 @@ internal static class Package {
         acl.SetAccessRuleProtection(true, false);
         acl.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-        Directory.CreateDirectory(Home, acl);
+        var dir = new DirectoryInfo(Home);
+        if (!dir.Exists) dir.Create(acl);
+        else if ((dir.Attributes & FileAttributes.ReparsePoint) == 0) {
+            var section = AccessControlSections.Access;
+            if (dir.GetAccessControl(section).GetSecurityDescriptorSddlForm(section) != acl.GetSecurityDescriptorSddlForm(section))
+                dir.SetAccessControl(acl);
+        }
     }
     internal static void Check(bool valid, string message) {
         if (!valid) throw new InvalidDataException(message);
@@ -150,7 +163,7 @@ internal static class Package {
         using (var zip = ZipFile.OpenRead(zipPath)) {
             foreach (var entry in zip.Entries) {
                 string relative = entry.FullName;
-                foreach (var segment in relative.Split('/'))
+                foreach (var segment in relative.Split(new[] { '/' }))
                     Check(segment.Length != 0 && segment != "." && segment != ".." &&
                         segment.IndexOfAny(Path.GetInvalidFileNameChars()) == -1 && !segment.EndsWith(".") && !segment.EndsWith(" ") &&
                         !Regex.IsMatch(segment, @"\A(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)", RegexOptions.IgnoreCase),
@@ -185,8 +198,8 @@ internal static class Package {
     internal static string Prepare(Release m, Action<string> report) {
         PrivateRoot();
         var version = Path.Combine(Home, "versions", m.sha256);
-        using (var mutex = new Mutex(false, @"Local\CrewdenPrepare-" + WindowsIdentity.GetCurrent().User.Value)) {
-            try { if (!mutex.WaitOne(TimeSpan.FromMinutes(15))) throw new IOException("其他安装正在运行，请稍后重试。"); }
+        using (var mutex = new Mutex(false, PrepareMutexName())) {
+            try { if (!mutex.WaitOne(PrepareMutexTimeout)) throw new IOException("其他安装正在运行，请稍后重试。"); }
             catch (AbandonedMutexException) { }
             try {
                 if (File.Exists(Path.Combine(version, ".ready")) && File.Exists(Path.Combine(version, "runtime", "node.exe")) &&
@@ -225,13 +238,93 @@ internal static class Package {
                     Directory.Move(stage, version);
                     Launcher.Run(node, layout, "verify", version);
                     File.WriteAllText(Path.Combine(version, ".ready"), m.sha256);
+                    PruneStaleArtifacts(m.sha256, d.runtime.sha256, d.app.sha256);
                     return version;
                 } finally { RemoveTree(temp); }
             } finally { mutex.ReleaseMutex(); }
         }
     }
+    static bool AddReferencedVersions(string connectionsDir, HashSet<string> keepVersions) {
+        if (!Directory.Exists(connectionsDir)) return true;
+        foreach (string dir in Directory.GetDirectories(connectionsDir)) {
+            string activeFile = Path.Combine(dir, ".windows-active.json");
+            if (File.Exists(activeFile)) {
+                try {
+                    var active = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(activeFile));
+                    object sha;
+                    if (active == null || !active.TryGetValue("sha256", out sha) || !Digest(sha as string)) return false;
+                    keepVersions.Add((string)sha);
+                } catch { return false; }
+            }
+            string switchFile = Path.Combine(dir, ".windows-switch.json");
+            if (File.Exists(switchFile)) {
+                try {
+                    var sw = Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(switchFile));
+                    if (sw == null) return false;
+                    object prev, target;
+                    if (sw.TryGetValue("previous_sha256", out prev) && Digest(prev as string)) keepVersions.Add((string)prev);
+                    if (sw.TryGetValue("target_sha256", out target) && Digest(target as string)) keepVersions.Add((string)target);
+                } catch { return false; }
+            }
+        }
+        return true;
+    }
+    // Prune stale unreferenced versions/ and cache/ entries while preserving active, rollback, and target artifacts.
+    static void PruneStaleArtifacts(string targetVersionSha, string targetRuntimeSha, string targetAppSha) {
+        try {
+            var versionsDir = Path.Combine(Home, "versions");
+            var cacheDir = Path.Combine(Home, "cache");
+            if (!Directory.Exists(versionsDir)) return;
+
+            var keepVersions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { targetVersionSha };
+            var installRoot = Environment.GetEnvironmentVariable("NANO_INSTALL_ROOT") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanoassistant");
+            if (!AddReferencedVersions(Path.Combine(installRoot, "connections"), keepVersions)) return;
+
+            // Keep the most recent other ready version as a fallback rollback guard.
+            string latestOther = null;
+            DateTime latestOtherTime = DateTime.MinValue;
+            foreach (string entry in Directory.GetDirectories(versionsDir)) {
+                string name = Path.GetFileName(entry);
+                if (!Digest(name) || String.Equals(name, targetVersionSha, StringComparison.OrdinalIgnoreCase)) continue;
+                string ready = Path.Combine(entry, ".ready");
+                if (!File.Exists(ready)) continue;
+                DateTime written = File.GetLastWriteTimeUtc(ready);
+                if (written > latestOtherTime) { latestOtherTime = written; latestOther = name; }
+            }
+            if (latestOther != null) keepVersions.Add(latestOther);
+
+            foreach (string entry in Directory.GetDirectories(versionsDir)) {
+                string name = Path.GetFileName(entry);
+                if (!Digest(name) || keepVersions.Contains(name)) continue;
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) continue;
+                try { RemoveTree(entry); } catch { /* Best-effort: locked versions stay intact. */ }
+            }
+
+            if (!Directory.Exists(cacheDir)) return;
+            var keepCaches = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { targetRuntimeSha, targetAppSha };
+            foreach (string entry in Directory.GetDirectories(versionsDir)) {
+                string name = Path.GetFileName(entry);
+                if (!Digest(name)) continue;
+                string descPath = Path.Combine(entry, "windows-x64.json");
+                if (!File.Exists(descPath)) return;
+                var d = Json.Deserialize<Release>(File.ReadAllText(descPath));
+                if (d == null || d.runtime == null || d.app == null || !Digest(d.runtime.sha256) || !Digest(d.app.sha256)) return;
+                keepCaches.Add(d.runtime.sha256);
+                keepCaches.Add(d.app.sha256);
+            }
+            foreach (string entry in Directory.GetDirectories(cacheDir)) {
+                string name = Path.GetFileName(entry);
+                if (!Digest(name) || keepCaches.Contains(name)) continue;
+                if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) continue;
+                try { RemoveTree(entry); } catch { /* Best-effort: locked caches stay intact. */ }
+            }
+        } catch {
+            // Best-effort cleanup must never invalidate a verified Prepare().
+        }
+    }
     // Never recurse into junctions. A partially prepared version points at shared healthy caches.
-    static void RemoveTree(string directory) {
+    internal static void RemoveTree(string directory) {
         directory = ExtendedPath(directory);
         foreach (string child in Directory.GetDirectories(directory)) {
             if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) Directory.Delete(child);

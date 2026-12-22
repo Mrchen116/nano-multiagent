@@ -139,6 +139,42 @@ fn session_changed() -> RefreshError {
     (StatusCode::CONFLICT, "Desktop session changed".into())
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct FileMetaSignature {
+    modified: Option<SystemTime>,
+    len: u64,
+    inode: u64,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct UiBundleCacheKey {
+    ui_active: Option<FileMetaSignature>,
+    conn_active: Option<FileMetaSignature>,
+    seed_marker: Option<FileMetaSignature>,
+    reload_generation: u64,
+}
+
+struct CachedUiBundleEntry {
+    key: UiBundleCacheKey,
+    bundle: ActiveBundlePaths,
+}
+
+fn file_meta_signature(path: &Path) -> Option<FileMetaSignature> {
+    let meta = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some(FileMetaSignature {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        inode,
+    })
+}
+
 pub struct HostSharedState {
     pub paths: DesktopPaths,
     pub seed_archives_dir: Option<PathBuf>,
@@ -182,12 +218,59 @@ pub struct HostSharedState {
     refresh_lock: tokio::sync::Mutex<()>,
     refresh_flight: Mutex<Weak<RefreshFlight>>,
     finishing_session: std::sync::atomic::AtomicBool,
+    ui_bundle_cache: Mutex<HashMap<String, CachedUiBundleEntry>>,
     pub updater: crate::updater::DesktopUpdaterController,
 }
 
 impl HostSharedState {
     pub fn http_client(&self) -> reqwest::Client {
         self.http_client.read().unwrap().clone()
+    }
+
+    fn compute_ui_bundle_cache_key(&self, storage_key: &str) -> UiBundleCacheKey {
+        let conn_active = self
+            .paths
+            .desktop_active_path(storage_key)
+            .ok()
+            .and_then(|p| file_meta_signature(&p));
+        UiBundleCacheKey {
+            ui_active: file_meta_signature(&self.paths.desktop_ui_active_path()),
+            conn_active,
+            seed_marker: file_meta_signature(&self.paths.seed_marker_path()),
+            reload_generation: self
+                .updater
+                .reload_generation
+                .load(std::sync::atomic::Ordering::SeqCst),
+        }
+    }
+
+    /// Resolve the active UI bundle using a pointer-mtime/inode/generation-validated cache.
+    /// Must be called from a blocking thread to keep FS metadata checks off Tokio worker threads.
+    pub(crate) fn resolve_cached_ui_bundle(&self, storage_key: &str) -> Result<ActiveBundlePaths, String> {
+        let key = self.compute_ui_bundle_cache_key(storage_key);
+        if let Some(hit) = self
+            .ui_bundle_cache
+            .lock()
+            .unwrap()
+            .get(storage_key)
+            .filter(|entry| entry.key == key)
+            .map(|entry| entry.bundle.clone())
+        {
+            return Ok(hit);
+        }
+        let bundle = resolve_active_ui_bundle(&self.paths, storage_key, self.dev_repo_root.as_deref())?;
+        self.ui_bundle_cache.lock().unwrap().insert(
+            storage_key.to_string(),
+            CachedUiBundleEntry {
+                key,
+                bundle: bundle.clone(),
+            },
+        );
+        Ok(bundle)
+    }
+
+    fn invalidate_cached_ui_bundle(&self, storage_key: &str) {
+        self.ui_bundle_cache.lock().unwrap().remove(storage_key);
     }
 
     pub fn rebuild_http_client(&self) {
@@ -771,6 +854,7 @@ pub async fn start_host_server_full(
         refresh_lock: tokio::sync::Mutex::new(()),
         refresh_flight: Mutex::new(Weak::new()),
         finishing_session: std::sync::atomic::AtomicBool::new(false),
+        ui_bundle_cache: Mutex::new(HashMap::new()),
         updater: crate::updater::DesktopUpdaterController::default(),
     });
 
@@ -5869,17 +5953,9 @@ fn escape_inline_script_json(value: &Value) -> String {
 }
 
 fn read_log_tail(path: &Path, max_bytes: usize) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    let slice = if bytes.len() > max_bytes {
-        &bytes[bytes.len() - max_bytes..]
-    } else {
-        &bytes[..]
-    };
-    let text = String::from_utf8_lossy(slice).trim().to_string();
-    if text.is_empty() { None } else { Some(text) }
+    let text = crate::config::read_file_tail_utf8(path, max_bytes)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 
 fn render_seed_preparation_html(state: &HostSharedState) -> String {
@@ -6251,6 +6327,27 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
   }
 
   let soloStartingSince = null;
+  let pollTimer = null;
+
+  function isTerminalFailureState() {
+    return (!latestState.seedReady && Boolean(latestState.seedError))
+      || (currentMode === "solo" && latestState.soloStartupState === "failed");
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function syncPolling() {
+    if (isTerminalFailureState()) {
+      stopPolling();
+    } else if (pollTimer === null) {
+      pollTimer = setInterval(() => { void refreshContext(); }, 600);
+    }
+  }
 
   function soloStartingCopy(elapsedMs) {
     if (elapsedMs >= 35000) {
@@ -6294,6 +6391,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     renderDeepLinkModal();
     const hasFailure = (!latestState.seedReady && Boolean(latestState.seedError))
       || (currentMode === "solo" && latestState.soloStartupState === "failed");
+    syncPolling();
     const progress = document.getElementById("progress");
     const errBox = document.getElementById("error-box");
     const actions = document.getElementById("actions");
@@ -6517,6 +6615,7 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
       workspaceMode: currentMode
     });
     try { await fetch(ep.path, { method: ep.method }); } catch {}
+    void refreshContext();
   });
 
   async function dismissDeepLinkModal() {
@@ -6644,31 +6743,41 @@ fn render_seed_preparation_html(state: &HostSharedState) -> String {
     window.addEventListener(INIT.contextEventName, () => { void refreshContext(); });
   }
   window.addEventListener("focus", () => { void refreshContext(); });
-  setInterval(() => { void refreshContext(); }, 600);
+  syncPolling();
 </script>
 </body>
 </html>"##;
     template.replace("__CREWDEN_SEED_INIT__", &escape_inline_script_json(&init))
 }
 
-async fn handle_static_or_spa(
-    State(state): State<Arc<HostSharedState>>,
-    req: Request,
-) -> Response {
-    let req_path = req.uri().path();
-    let cfg = state.host_config.read().unwrap().clone();
-    if !state.is_workspace_ready(&cfg) {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", "text/html; charset=utf-8")
-            .header("cache-control", "no-store")
-            .body(Body::from(render_seed_preparation_html(&state)))
-            .unwrap();
-    }
-    let storage_key = cfg.storage_key();
-    let Ok(bundle) = resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref())
-    else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "Desktop UI bundle unavailable").into_response();
+enum StaticOrSpaOutcome {
+    BundleUnavailable,
+    BadRequest,
+    NotFound(&'static str),
+    TrajectoryFile {
+        bytes: Vec<u8>,
+        mime: &'static str,
+    },
+    StaticAsset {
+        bytes: Vec<u8>,
+        mime: &'static str,
+        is_artifact_sandbox: bool,
+    },
+    SpaIndex {
+        injected: String,
+        sha256: Option<String>,
+        needs_boot_timer: bool,
+    },
+}
+
+fn resolve_and_read_static_or_spa_blocking(
+    state: &HostSharedState,
+    cfg: &PersistedHostConfig,
+    storage_key: &str,
+    req_path: &str,
+) -> StaticOrSpaOutcome {
+    let Ok(mut bundle) = state.resolve_cached_ui_bundle(storage_key) else {
+        return StaticOrSpaOutcome::BundleUnavailable;
     };
 
     // Serve isolated `/trajectory/*` viewer bundle without injecting main-window globals
@@ -6678,7 +6787,7 @@ async fn handle_static_or_spa(
             PathBuf::from("index.html")
         } else {
             let Some(clean) = sanitize_rel_path(sub) else {
-                return StatusCode::BAD_REQUEST.into_response();
+                return StaticOrSpaOutcome::BadRequest;
             };
             clean
         };
@@ -6689,17 +6798,12 @@ async fn handle_static_or_spa(
             bundle.ui_trajectory.join("index.html")
         };
         if let Ok(bytes) = fs::read(&file_to_read) {
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", mime_for_path(&file_to_read))
-                .header("cache-control", "no-store")
-                .header("access-control-allow-origin", "*")
-                .header("x-frame-options", "SAMEORIGIN")
-                .header("x-content-type-options", "nosniff")
-                .body(Body::from(bytes))
-                .unwrap();
+            return StaticOrSpaOutcome::TrajectoryFile {
+                bytes,
+                mime: mime_for_path(&file_to_read),
+            };
         }
-        return StatusCode::NOT_FOUND.into_response();
+        return StaticOrSpaOutcome::NotFound("");
     }
 
     if let Some(rel) = sanitize_rel_path(req_path) {
@@ -6710,18 +6814,11 @@ async fn handle_static_or_spa(
                     if let Ok(bytes) = fs::read(&candidate) {
                         let is_artifact_sandbox =
                             candidate.file_name().and_then(|n| n.to_str()) == Some("artifact-sandbox.html");
-                        let mut builder = Response::builder()
-                            .status(StatusCode::OK)
-                            .header("content-type", mime_for_path(&candidate))
-                            .header("cache-control", "no-store")
-                            .header("x-content-type-options", "nosniff");
-                        if is_artifact_sandbox {
-                            builder = builder
-                                .header("content-security-policy", WORKSPACE_HTML_PREVIEW_CSP)
-                                .header("referrer-policy", "no-referrer")
-                                .header("x-frame-options", "SAMEORIGIN");
-                        }
-                        return builder.body(Body::from(bytes)).unwrap();
+                        return StaticOrSpaOutcome::StaticAsset {
+                            bytes,
+                            mime: mime_for_path(&candidate),
+                            is_artifact_sandbox,
+                        };
                     }
                 }
             }
@@ -6729,28 +6826,120 @@ async fn handle_static_or_spa(
     }
 
     // SPA route fallback -> index.html with injected window.__CREWDEN_DESKTOP__
-    let index_path = bundle.ui_frontend.join("index.html");
-    let Ok(raw_html) = fs::read_to_string(&index_path) else {
-        return (StatusCode::NOT_FOUND, "Frontend index.html missing").into_response();
+    let mut index_path = bundle.ui_frontend.join("index.html");
+    let raw_html = match fs::read_to_string(&index_path) {
+        Ok(html) => html,
+        Err(_) => {
+            // Re-resolve once in case the cached bundle directory was replaced or removed.
+            state.invalidate_cached_ui_bundle(storage_key);
+            let Ok(fresh_bundle) = state.resolve_cached_ui_bundle(storage_key) else {
+                return StaticOrSpaOutcome::BundleUnavailable;
+            };
+            bundle = fresh_bundle;
+            index_path = bundle.ui_frontend.join("index.html");
+            let Ok(html) = fs::read_to_string(&index_path) else {
+                return StaticOrSpaOutcome::NotFound("Frontend index.html missing");
+            };
+            html
+        }
     };
-    crate::updater::remember_served_ui(&state.paths, &storage_key, &bundle);
-    let injected = inject_desktop_boot_script(&raw_html, &state, &cfg, bundle.sha256.as_deref(), Some(&bundle.version));
-    if crate::updater::read_ui_active_file(&state.paths).previous_ui.contains_key(&storage_key) {
-        if let Some(sha) = bundle.sha256 {
-            let check_state = state.clone();
-            let check_key = storage_key.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                crate::updater::finish_ui_boot(&check_state, &check_key, &sha, false);
-            });
+    crate::updater::remember_served_ui(&state.paths, storage_key, &bundle);
+    let injected = inject_desktop_boot_script(&raw_html, state, cfg, bundle.sha256.as_deref(), Some(&bundle.version));
+    let needs_boot_timer = crate::updater::read_ui_active_file(&state.paths)
+        .previous_ui
+        .contains_key(storage_key);
+    StaticOrSpaOutcome::SpaIndex {
+        injected,
+        sha256: bundle.sha256,
+        needs_boot_timer,
+    }
+}
+
+async fn handle_static_or_spa(
+    State(state): State<Arc<HostSharedState>>,
+    req: Request,
+) -> Response {
+    let req_path = req.uri().path().to_string();
+    let cfg = state.host_config.read().unwrap().clone();
+    if !state.is_workspace_ready(&cfg) {
+        let state_bg = state.clone();
+        let html = tokio::task::spawn_blocking(move || render_seed_preparation_html(&state_bg))
+            .await
+            .unwrap_or_default();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/html; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(Body::from(html))
+            .unwrap();
+    }
+    let storage_key = cfg.storage_key();
+    let state_bg = state.clone();
+    let cfg_bg = cfg.clone();
+    let storage_key_bg = storage_key.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        resolve_and_read_static_or_spa_blocking(&state_bg, &cfg_bg, &storage_key_bg, &req_path)
+    })
+    .await
+    .unwrap_or(StaticOrSpaOutcome::BundleUnavailable);
+
+    match outcome {
+        StaticOrSpaOutcome::BundleUnavailable => {
+            (StatusCode::SERVICE_UNAVAILABLE, "Desktop UI bundle unavailable").into_response()
+        }
+        StaticOrSpaOutcome::BadRequest => StatusCode::BAD_REQUEST.into_response(),
+        StaticOrSpaOutcome::NotFound("") => StatusCode::NOT_FOUND.into_response(),
+        StaticOrSpaOutcome::NotFound(msg) => (StatusCode::NOT_FOUND, msg).into_response(),
+        StaticOrSpaOutcome::TrajectoryFile { bytes, mime } => Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", mime)
+            .header("cache-control", "no-store")
+            .header("access-control-allow-origin", "*")
+            .header("x-frame-options", "SAMEORIGIN")
+            .header("x-content-type-options", "nosniff")
+            .body(Body::from(bytes))
+            .unwrap(),
+        StaticOrSpaOutcome::StaticAsset {
+            bytes,
+            mime,
+            is_artifact_sandbox,
+        } => {
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", mime)
+                .header("cache-control", "no-store")
+                .header("x-content-type-options", "nosniff");
+            if is_artifact_sandbox {
+                builder = builder
+                    .header("content-security-policy", WORKSPACE_HTML_PREVIEW_CSP)
+                    .header("referrer-policy", "no-referrer")
+                    .header("x-frame-options", "SAMEORIGIN");
+            }
+            builder.body(Body::from(bytes)).unwrap()
+        }
+        StaticOrSpaOutcome::SpaIndex {
+            injected,
+            sha256,
+            needs_boot_timer,
+        } => {
+            if needs_boot_timer {
+                if let Some(sha) = sha256 {
+                    let check_state = state.clone();
+                    let check_key = storage_key.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        crate::updater::finish_ui_boot(&check_state, &check_key, &sha, false);
+                    });
+                }
+            }
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/html; charset=utf-8")
+                .header("cache-control", "no-store")
+                .body(Body::from(injected))
+                .unwrap()
         }
     }
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/html; charset=utf-8")
-        .header("cache-control", "no-store")
-        .body(Body::from(injected))
-        .unwrap()
 }
 
 #[derive(Deserialize)]
@@ -12885,5 +13074,115 @@ function makeEnv(fetchImpl) {
                 other => panic!("expected forwarded HTTP 503 + Retry-After, got {other:?}"),
             }
             busy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn static_handler_caches_bundle_invalidates_on_pointer_change_and_stops_failed_splash_poll() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+        let origin = "https://im.crewden.work";
+        let sha_v1 = "1".repeat(64);
+        let sha_v2 = "2".repeat(64);
+        let make_bundle = |sha: &str, body: &str| {
+            let root = paths.desktop_home.join("versions").join(sha);
+            let node = root.join(crate::local_node::node_rel_path());
+            fs::create_dir_all(node.parent().unwrap()).unwrap();
+            fs::create_dir_all(root.join("ui/frontend/assets")).unwrap();
+            fs::create_dir_all(root.join("ui/trajectory")).unwrap();
+            fs::write(&node, b"node").unwrap();
+            fs::write(root.join("ui/frontend/index.html"), format!("<html><head></head><body>{body}</body></html>")).unwrap();
+            fs::write(root.join("ui/frontend/assets/app.js"), format!("console.log('{body}');")).unwrap();
+            fs::write(root.join("ui/trajectory/index.html"), "<html>traj</html>").unwrap();
+            fs::write(root.join(".ready"), format!("{sha}\n")).unwrap();
+            root
+        };
+        let root_v1 = make_bundle(&sha_v1, "bundle-v1");
+        let root_v2 = make_bundle(&sha_v2, "bundle-v2");
+        write_private_json(
+            &paths.seed_marker_path(),
+            &json!({
+                "version": "1.0.0",
+                "sha256": sha_v1,
+                "runtime_sha256": "3".repeat(64),
+                "version_root": root_v1.to_string_lossy()
+            }),
+        )
+        .unwrap();
+
+        let host = start_host_server_full(
+            paths.clone(),
+            Some(origin),
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot_res = client.get(&host.bootstrap_url).send().await.unwrap();
+        let cap_pair = boot_res.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // First asset read populates cache and keeps Cache-Control: no-store.
+        let r1 = client
+            .get(format!("http://127.0.0.1:{}/assets/app.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        assert_eq!(r1.text().await.unwrap(), "console.log('bundle-v1');");
+        assert!(host.state.ui_bundle_cache.lock().unwrap().contains_key(origin));
+
+        // Switching desktop-ui-active.json invalidates cached bundle and serves v2 with no-store.
+        let mut ui = crate::config::DesktopUiActiveFile::default();
+        ui.origins.insert(
+            origin.to_string(),
+            crate::config::DesktopUiOriginPointer {
+                version: "2.0.0".to_string(),
+                sha256: sha_v2.clone(),
+                version_root: root_v2.to_string_lossy().to_string(),
+                updated_at_epoch: 2,
+            },
+        );
+        crate::updater::write_ui_active_file(&paths, &ui).unwrap();
+
+        let r2 = client
+            .get(format!("http://127.0.0.1:{}/assets/app.js", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.headers().get("cache-control").and_then(|v| v.to_str().ok()), Some("no-store"));
+        assert_eq!(r2.text().await.unwrap(), "console.log('bundle-v2');");
+
+        // Splash/failure HTML stops polling in terminal failure state while keeping focus/retry refresh.
+        *host.state.seed_status.write().unwrap() = SeedPreparationState::Failed("boom".to_string());
+        let splash = client
+            .get(format!("http://127.0.0.1:{}/chat", host.port))
+            .header("Cookie", &cap_pair)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(splash.contains("function isTerminalFailureState()"));
+        assert!(splash.contains("stopPolling();"));
+        assert!(splash.contains("window.addEventListener(\"focus\""));
     }
 }

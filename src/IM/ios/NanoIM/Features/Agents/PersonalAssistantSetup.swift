@@ -57,8 +57,20 @@ struct AssistantCreationDraft: Equatable {
     var requestKey = UUID().uuidString
     var previousRequestKey: String?
 
-    mutating func selectAvailableComputer(_ devices: AssistantOnboarding, binding: NativePersonalAgentState.Binding?) {
-        if devices.nodes.contains(where: { $0.id == nodeID }) { return }
+    mutating func selectAvailableComputer(
+        _ devices: AssistantOnboarding,
+        binding: NativePersonalAgentState.Binding?,
+        preserveOfflineSelection: Bool = false
+    ) {
+        if let current = devices.nodes.first(where: { $0.id == nodeID }) {
+            if current.status == "online" || preserveOfflineSelection || binding?.node_id == current.id {
+                return
+            }
+            if let online = devices.nodes.first(where: { $0.status == "online" }) {
+                nodeID = online.id
+            }
+            return
+        }
         nodeID = devices.nodes.first { $0.id == binding?.node_id }?.id
             ?? devices.nodes.first { $0.status == "online" }?.id ?? devices.nodes.first?.id ?? ""
     }
@@ -131,6 +143,7 @@ struct PersonalAssistantSetup: View {
     @State private var personal: NativePersonalAgentState?
     @State private var onboarding: AssistantOnboarding?
     @State private var draft = AssistantCreationDraft()
+    @State private var userSelectedNode = false
     @State private var refreshID = UUID()
     @State private var modelReadID = UUID()
     @Environment(\.teamDiscoveryEnabled) private var teamDiscoveryEnabled
@@ -361,15 +374,24 @@ struct PersonalAssistantSetup: View {
     @ViewBuilder private func computerOptions(_ onboarding: AssistantOnboarding) -> some View {
         let alternatives = onboarding.nodes.filter { $0.status == "online" && $0.id != draft.nodeID }
         if personal?.creation != nil, node?.status != "online", !alternatives.isEmpty {
-            if let node { Label(node.name + " · " + settingsStatus(node.status), systemImage: "desktopcomputer") }
+            if let node { Label(nodeOptionLabel(node, in: onboarding.nodes), systemImage: "desktopcomputer") }
             ForEach(alternatives) { other in
-                Button(L("改用", "Use ") + other.name) { draft.nodeID = other.id }
+                Button(L("改用", "Use ") + nodeOptionLabel(other, in: onboarding.nodes)) {
+                    userSelectedNode = true
+                    draft.nodeID = other.id
+                }
                     .disabled(busy)
             }
         } else if !onboarding.nodes.isEmpty {
-            Picker(L("节点", "Node"), selection: $draft.nodeID) {
+            Picker(L("节点", "Node"), selection: Binding(
+                get: { draft.nodeID },
+                set: { next in
+                    userSelectedNode = true
+                    draft.nodeID = next
+                }
+            )) {
                 ForEach(onboarding.nodes) { item in
-                    Text(item.name + " · " + settingsStatus(item.status)).tag(item.id)
+                    Text(nodeOptionLabel(item, in: onboarding.nodes)).tag(item.id)
                 }
             }.pickerStyle(.menu).disabled(busy).accessibilityIdentifier("assistant.setup.computer")
         }
@@ -465,7 +487,7 @@ struct PersonalAssistantSetup: View {
             guard !Task.isCancelled, refreshID == id else { return }
             onboarding = devices
             let previousNode = draft.nodeID
-            draft.selectAvailableComputer(devices, binding: state.binding)
+            draft.selectAvailableComputer(devices, binding: state.binding, preserveOfflineSelection: userSelectedNode)
             error = nil
             if draft.nodeID == previousNode { await readModel() }
         } catch {
@@ -530,6 +552,12 @@ struct PersonalAssistantSetup: View {
 func assistantAccessLost(_ error: Error) -> Bool {
     guard let api = error as? APIError else { return false }
     return [401, 403, 404].contains(api.status)
+}
+
+func nodeOptionLabel(_ node: AssistantOnboarding.Computer, in allNodes: [AssistantOnboarding.Computer]) -> String {
+    let base = node.name + " · " + settingsStatus(node.status)
+    guard allNodes.count > 1 else { return base }
+    return "\(base) (\(String(node.node_id.suffix(6))))"
 }
 
 enum PersonalAssistantPrivacyNotice {

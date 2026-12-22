@@ -85,7 +85,7 @@ internal sealed class WindowsPipeCall {
             + (StopsGateway ? "" : " " + Operation.Value.ToString());
     }
     public static WindowsPipeCall Decode(string line) {
-        var fields = (line ?? "").Split(' ');
+        var fields = (line ?? "").Split(new[] { ' ' });
         if (fields.Length == 3 && fields[0] == "stop") return Stop(fields[1], fields[2]);
         if (fields.Length == 4 && fields[0] == "worker") return Worker(fields[1], fields[2], fields[3]);
         throw new FormatException("Unknown gateway control request");

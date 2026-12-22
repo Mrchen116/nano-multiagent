@@ -33,6 +33,7 @@ import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/
 import { isDeepStrictEqual } from 'node:util';
 import { canViewAgentWork, accountEnabled, defaultSpace, canAccessSpace, canActorAccess, currentActorCanAccess, ownerAccount, agentAvailable } from "./identity.js";
 import { isTrustedBrowserOrigin } from "./server.js";
+import { syncMessageFts } from './lexical-search.js';
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
 import { randomBytes, randomUUID } from "node:crypto";
@@ -1213,6 +1214,7 @@ export class Gateway {
             const safeContent = desensitizedFailureNoticeContent(String(targetAgent.display_name ?? targetAgent.agent_id), category);
             db.prepare('UPDATE messages SET content=?,system_notice_json=? WHERE id=?')
               .run(safeContent, JSON.stringify(nextNotice), retryNoticeRow.notice_message_id);
+            syncMessageFts(db, String(retryNoticeRow.notice_message_id));
             db.prepare('UPDATE agent_failure_notices SET active_retry_relay_id=NULL,updated_at=? WHERE notice_message_id=?')
               .run(ts, retryNoticeRow.notice_message_id);
           }
@@ -1381,6 +1383,7 @@ export class Gateway {
                   ).run(p.relay_task_id, relay.message_id, ts, existingTurnNotice.notice_message_id);
                   db.prepare('UPDATE messages SET content=?, system_notice_json=? WHERE id=?')
                     .run(safeContent, JSON.stringify(nextNotice), existingTurnNotice.notice_message_id);
+                  syncMessageFts(db, String(existingTurnNotice.notice_message_id));
                   reconciledNoticeMsg = s.message(String(existingTurnNotice.notice_message_id));
                   const ev = s.records.event(
                     String(existingTurnNotice.conversation_id),

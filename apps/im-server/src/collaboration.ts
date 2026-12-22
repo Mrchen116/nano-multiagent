@@ -5,6 +5,7 @@ import { agentAvailable, canCollaborateWithAgent, ownerAccount } from './identit
 import { lifecycleAllows } from './agent-lifecycle.js';
 import { captureTaskContextAccess, revokeLostTaskContextAccess } from './task-context-access.js';
 import { discardMessageProjectionInTx } from './message-records.js';
+import { syncMessageFts } from './lexical-search.js';
 
 /** Target facts from the channel's authenticated original-event mirror. */
 export interface ProviderFacts {
@@ -306,6 +307,7 @@ function cleanupRevokedConversationsInTx(
       } else {
         db.prepare("UPDATE messages SET delivery_status='failed',awaiting_permission_at=NULL,permission_request_json=? WHERE id=?")
           .run(JSON.stringify(permissions), msg.id);
+        syncMessageFts(db, msg.id);
         effects.discardedEvents.push({ conversationId: cid, messageId: msg.id, kind: 'completed', payload: { interruption_reason: 'collaboration_scope_restricted' } });
       }
     }

@@ -136,21 +136,27 @@ it('shows a saved owner request awaiting processing and removes it when processi
 });
 
 
-it('uses one line for the latest request and ignores stale pending and unrelated replies', () => {
+it('uses one line for the latest request and clears on any subsequent agent reply or failure notice regardless of reply_to', () => {
  const old = {id:'old', sender_type:'user', sender_user_id:'me', agent_handling:'waiting'} as Message;
  const latest = {...old, id:'new', agent_handling:'accepted' as const};
- const reply = {sender_type:'agent'} as Message;
+ const reply = {id:'r1', sender_type:'agent'} as Message;
+ const newest = {...old, id:'newest', agent_handling:'waiting' as const};
+ const failureNotice = {id:'fn1', sender_type:'system', system_notice:{kind:'agent_processing_failed'}} as Message;
  expect(directAgentStatus([old], 'me', true)).toBe('offline');
  expect(directAgentStatus([old, latest], 'me', true)).toBe('accepted');
- expect(directAgentStatus([old, latest, {...reply, reply_to:{message_id:'old'} as Message['reply_to']}], 'me', false)).toBe('accepted');
- expect(directAgentStatus([old, latest, reply], 'me', false)).toBe('accepted');
+ expect(directAgentStatus([old, latest, {...reply, reply_to:{message_id:'old'} as Message['reply_to']}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, latest, reply], 'me', false)).toBeUndefined();
  const thinking = {...latest, agent_handling:'thinking' as const};
- expect(directAgentStatus([old, thinking, reply], 'me', false)).toBe('thinking');
+ expect(directAgentStatus([old, thinking, reply], 'me', false)).toBeUndefined();
  expect(directAgentStatus([thinking], 'me', true)).toBe('accepted');
  expect(directAgentStatus([latest, {...reply, reply_to:{message_id:'new'} as Message['reply_to']}], 'me', false)).toBeUndefined();
+ expect(directAgentStatus([old, latest, reply, newest], 'me', false)).toBe('waiting');
+ expect(directAgentStatus([latest, {...reply, thread_root_message_id:'old'}], 'me', false)).toBe('accepted');
+ expect(directAgentStatus([latest, failureNotice], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old, {...latest, agent_handling:undefined}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old, {...latest, delivery_status:'failed'}], 'me', false)).toBeUndefined();
  expect(directAgentStatus([old], 'other', false)).toBeUndefined();
+ expect(directAgentStatus([latest], 'me', false, true)).toBeUndefined();
 });
 
 it('shows active blocked people, opens evidence and keeps a failed unblock retryable',async()=>{

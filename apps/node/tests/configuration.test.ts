@@ -3,6 +3,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { agentConfigurationFingerprint, canonicalAgentConfiguration, workerRuntimes } from '@nano/product-contracts';
+import { definitionsForRole, validateCapabilities } from '@nano/product-contracts/capabilities';
 import {builtinSkillsRoot, personalSkillsRoot} from '@nano/personal-assistant';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
 import { load } from 'js-yaml';
@@ -336,6 +337,68 @@ it('cleans up agentHome on removeAgent and recovers surviving agentHome/stash on
     await config.removeAgent('agent-a', 'op-crash', undefined, () => []);
     await expect(readFile(join(homeA, 'ROLE.md'), 'utf8')).rejects.toThrow();
     await expect(readFile(join(crashStash, 'ROLE.md'), 'utf8')).rejects.toThrow();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('migrates pre-feat-908 legacy schedule tools on NodeConfiguration.read so startup capability validation succeeds', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nano-legacy-cron-tools-'));
+  try {
+    const ownerRoot = join(dir, 'owner');
+    const cfgPath = join(dir, 'config.yaml');
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        node: { node_id: 'node-1', user_id: 'owner' },
+        gateway: { environment: { NANO_OWNER_CONFIG_ROOT: ownerRoot } },
+        agents: [
+          {
+            agent_id: 'legacy-cron',
+            work_mode: 'global',
+            skills: [],
+            skills_selection_mode: 'explicit_denylist',
+            features: {
+              intelligent_ui: false,
+              plugin_management: false,
+              task_graph: true,
+              proactive_planning: true,
+              cron_scheduling: true,
+              heartbeat: false,
+            },
+            tool_allowlist: [
+              'read',
+              'task_graph',
+              'schedule_create',
+              'schedule_list',
+              'schedule_update',
+              'schedule_delete',
+              'schedule_run',
+              'schedule_history',
+            ],
+          },
+        ],
+        llm: { default_model: 'test', providers: [{ name: 'test', models: [{ name: 'test' }] }] },
+      }),
+    );
+
+    const config = await NodeConfiguration.read(cfgPath);
+    const agent = config.value.agents[0]!;
+    expect(agent.tool_allowlist).toEqual([
+      'read',
+      'task_graph',
+      'schedule_create',
+      'schedule_list',
+      'schedule_view',
+      'schedule_edit',
+    ]);
+    const roleFeatures = definitionsForRole(false, undefined, 'global', 'dsh').filter(
+      feature => feature.key !== 'dreaming',
+    );
+    expect(
+      validateCapabilities({ ...agent, work_mode: 'global', main_runtime: 'dsh' }, { features: roleFeatures }),
+    ).toEqual([]);
+    expect(config.runtime(agent).toolAllowlist).toEqual(agent.tool_allowlist);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
