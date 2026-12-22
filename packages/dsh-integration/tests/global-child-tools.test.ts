@@ -128,8 +128,21 @@ ctx.on('llm/stream',async function*(o){
     }
     expect(calls).toEqual([]);
     const descendants = await nativeChildren(home);
-    const visible = await workDescendants(client!.rpc, {sessionId:'root'});
-    expect(visible.map(row=>row.id).sort()).toEqual((superMode ? [...new Set(before.filter(row=>row.parent==='root').map(row=>row.id))] : children).sort());
+    const expected = superMode ? [...new Set(before.filter(row=>row.parent==='root').map(row=>row.id))] : children;
+    // A native turn/end can precede a readable Work catalog. Only a temporary
+    // diagnostic permits another scan, never an unexpected or missing ID alone.
+    const visible = await vi.waitUntil(async () => {
+      const rows = await workDescendants(client!.rpc, {sessionId:'root'});
+      for (const row of rows) {
+        expect(expected).toContain(row.id);
+        if (row.kind === 'diagnostic') {
+          expect(row.reason).toBe('unavailable');
+          logs += `Work child ${row.id} unavailable under ${row.parentId}\n`;
+        }
+      }
+      return rows.every(row => row.kind === 'child') ? rows : undefined;
+    });
+    expect(visible.map(row=>row.id).sort()).toEqual(expected.sort());
     for (const child of descendants) {
       const results = child.events.filter((event: any) => event.type === 'tool/result' && typeof event.surfaceOp !== 'object');
       const continuable = before.find(row => row.id === child.id).fork === false;
