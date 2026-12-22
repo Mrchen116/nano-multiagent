@@ -35,6 +35,8 @@ jobs:
 
           # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
           Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - name: Full Global worker permissions file
+        run: pnpm test --maxWorkers=1 --reporter=verbose packages/dsh-integration/tests/global-child-tools.test.ts
       - name: Delay the first child model response before it issues read
         shell: bash
         run: |

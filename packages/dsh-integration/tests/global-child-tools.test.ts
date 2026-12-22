@@ -7,7 +7,7 @@ import {registerNoopTaskContext} from './helpers/noop-task-context.js';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 
 it.each([{mode:'global',personal:true,native:true},{mode:'global',personal:false,native:true},{mode:'global',personal:false},{mode:'global',personal:true},{mode:'single_thread',personal:false}])('keeps forks equal and ordinary workers internal across cold resume ($mode, PA=$personal, native=$native)', async ({mode,personal,native=false}) => {
@@ -386,7 +386,7 @@ ctx.on('llm/stream',async function*(o){const agent=ctx.agents.get(o.sessionId);c
 if(agent.id==='root'&&text==='release'){release();await writeFile(process.env.DSH_HOME+'/root-received','yes');}
 const fresh=!seen.has(agent.id);seen.add(agent.id);let calls=[];
 if(fresh&&agent.id==='root')calls=[['delegate_worker',{action:'start',message:'Read the workspace instructions and return findings',label:'one complete task'}]];
-if(agent.id!=='root'){await writeFile(process.env.DSH_HOME+'/child-tools.json',JSON.stringify(ctx.tools.schemas(agent).map(tool=>tool.name)));if(fresh)calls=[['read',{file_path:process.env.DSH_HOME+'/fixture.mjs'}]];}
+if(agent.id!=='root'){await writeFile(process.env.DSH_HOME+(fresh?'/child-tools.json':'/child-tools-after.json'),JSON.stringify(ctx.tools.schemas(agent).map(tool=>tool.name)));if(fresh)calls=[['read',{file_path:process.env.DSH_HOME+'/fixture.mjs'}]];}
 if(calls.length){for(const[index,[name,args]]of calls.entries())yield{type:'block-end',index,block:{type:'tool-call',id:agent.id+'-'+index,name,arguments:JSON.stringify(args)}};yield{type:'finish',reason:{kind:'tool-calls'}};return;}
 yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'finish',reason:{kind:'stop'}};});}`);
     await prepareProfile(home,[{insert:[childProbe,{id:'worker-selection',name:join(home,'fixture.mjs')}]}]);
@@ -395,24 +395,38 @@ yield{type:'block-end',index:0,block:{type:'text',text:'done'}};yield{type:'fini
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
     await client.rpc.request('session.ensure',{sessionId:'root',agentId:'a',revision:'1',ownerId:'owner',cwd:home});
     const submit=(inputId:string,text:string)=>submitOwnerText(client!, 'root', inputId, text);
+    const rootTools = async () => (await client!.rpc.request('session.capabilities',{sessionId:'root'}) as {tools:string[]}).tools;
+    expect(await rootTools()).toContain('read');
     await submit('task','Read an independent item');
-    await expect.poll(()=>readFile(join(home,'child-reading'),'utf8').catch(()=>'' )).toBe('yes');
+
+    // Submission only acknowledges the root input. Wait for the native child call
+    // before checking that the pre-execute hook has actually stopped it.
+    const read = await vi.waitFor(async () => {
+      const [child] = await nativeChildren(home);
+      expect(child?.parentId).toBe('root');
+      const call = child.events.find(event => event.type === 'tool/call' && event.data.name === 'read');
+      expect(call?.data.callId).toEqual(expect.any(String));
+      return {childId: child.id, callId: call!.data.callId};
+    }, {timeout: 8000});
+    await expect.poll(()=>readFile(join(home,'child-reading'),'utf8')).toBe('yes');
+    expect(JSON.parse(await readFile(join(home,'child-tools.json'),'utf8'))).toContain('read');
     expect(await client.rpc.request('session.handoff.snapshot', {
       sessionId:'root', agentId:'a', idleOnly:true, recover:true, deadlineAt:Date.now()+5000,
     })).toMatchObject({busy:true,busyReason:'active_dsh_subagent'});
     const usage=await client.rpc.request('configuration.usage',{agentId:'a'}) as any;
     expect(usage.busy).not.toContainEqual({kind:'tool',name:'read'});
     const applying=client.rpc.request('configuration.apply',{...config,revision:'2',toolAllowlist:['subagent','send_message']});void applying.catch(()=>{});
-    await expect.poll(async()=>(await client!.rpc.request('session.capabilities',{sessionId:'root'}) as any).tools,{timeout:8000}).not.toContain('read');
+    await expect.poll(rootTools,{timeout:8000}).not.toContain('read');
     await submit('release','release');
-    await expect.poll(()=>readFile(join(home,'root-received'),'utf8').catch(()=>'' )).toBe('yes');
+    await expect.poll(()=>readFile(join(home,'root-received'),'utf8')).toBe('yes');
     await applying;
-    expect(JSON.parse(await readFile(join(home,'child-tools.json'),'utf8'))).toContain('read');
-    expect(await workDescendants(client.rpc,{sessionId:'root'})).toMatchObject([{nativeWorker:true}]);
+    expect(await workDescendants(client.rpc,{sessionId:'root'})).toMatchObject([{id:read.childId,nativeWorker:true}]);
     await expect.poll(async()=>{
-      const rows=await nativeChildren(home);
-      return rows[0]?.events.some((e:any)=>e.type==='tool/result' && typeof e.surfaceOp !== 'object'&&!e.data.message.isError);
-    }).toBe(true);
+      const [child] = await nativeChildren(home);
+      return child?.events.find(event => event.type === 'tool/result' && typeof event.surfaceOp !== 'object'
+        && event.data.message.toolCallId === read.callId)?.data.message;
+    }).toMatchObject({isError:false});
+    await expect.poll(async () => JSON.parse(await readFile(join(home,'child-tools-after.json'),'utf8'))).toContain('read');
     expect(await nativeChildren(home)).toHaveLength(1);
   } catch(error){throw new Error(String(error)+'\n'+logs,{cause:error});}
   finally {await client?.shutdown();await rm(home,{recursive:true,force:true});}
