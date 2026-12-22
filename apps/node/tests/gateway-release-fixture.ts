@@ -47,7 +47,13 @@ export async function backgroundCli(crashModule?: string): Promise<string> {
   await copyFile(process.execPath, join(version, 'runtime/node.exe'));
   await cp(resolve('apps/node/lib'), lib, {recursive:true});
   await copyFile(resolve('apps/node/package.json'), join(app, 'package.json'));
-  await symlink(resolve('apps/node/node_modules'), join(app, 'node_modules'), 'junction');
+  // pnpm's relative workspace links must resolve from their original location.
+  const {dependencies} = JSON.parse(await readFile(join(app, 'package.json'), 'utf8'));
+  for (const name of Object.keys(dependencies)) {
+    const link = join(app, 'node_modules', name);
+    await mkdir(dirname(link), {recursive:true});
+    await symlink(await realpath(resolve('apps/node/node_modules', name)), link, 'junction');
+  }
   const metadata = {source_commit:'a'.repeat(40), updater_protocol:1, data_epoch:1};
   await writeFile(join(version, '.nano-release.json'), JSON.stringify(metadata));
   await writeFile(join(version, '.release-manifest.json'), JSON.stringify({
