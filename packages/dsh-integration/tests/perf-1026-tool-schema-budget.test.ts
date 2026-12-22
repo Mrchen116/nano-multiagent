@@ -205,7 +205,8 @@ describe('perf-1026 Group A low-freq product tool schema slimming', () => {
     expect(wfDesc).toContain('without undoing side effects');
 
     // DSH native tools & Group B+C tools remain completely intact
-    for (const unchanged of ['read', 'write', 'edit', 'apply_patch', 'bash', 'task_graph', 'schedule_create', 'send_message', 'delegate_worker']) {
+    expect([...globalMap.keys()].filter(name => name === 'bash' || name === 'pwsh')).toEqual([process.platform === 'win32' ? 'pwsh' : 'bash']);
+    for (const unchanged of ['read', 'write', 'edit', 'apply_patch', 'task_graph', 'schedule_create', 'send_message', 'delegate_worker']) {
       expect(globalMap.has(unchanged), `missing untouched tool ${unchanged}`).toBe(true);
     }
   }, 40_000);

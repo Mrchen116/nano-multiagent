@@ -1257,8 +1257,8 @@ async fn stream_credentials(
 ) -> Option<(String, Value)> {
     crate::host_server::lan::check(host, &active.storage_key, &active.im_origin).await.ok()?;
     if let Some(token) = retry_token {
-        if let Ok(response) = desktop_http::IM_ME.request(&host.im_client(&active.storage_key), &active.im_origin)
-            .bearer_auth(&token).timeout(Duration::from_secs(8)).send().await
+        if let Ok(response) = desktop_http::IM_ME.request(&host.im_api_client(&active.storage_key), &active.im_origin)
+            .bearer_auth(&token).send().await
         {
             if response.status().is_success() {
                 if let Ok(user) = response.json::<Value>().await {
@@ -1301,9 +1301,8 @@ async fn pending_join_requests(
     let mut cursor = String::new();
     loop {
         let response = stream_read(host, active, token, || {
-            desktop_http::TEAM_MEMBERS.request(&host.im_client(&active.storage_key), &active.im_origin)
+            desktop_http::TEAM_MEMBERS.request(&host.im_api_client(&active.storage_key), &active.im_origin)
                 .query(&[("status", "pending"), ("cursor", cursor.as_str())])
-                .timeout(Duration::from_secs(8))
         }).await.ok()?;
         if !response.status().is_success() { return None; }
         let page = response.json::<Value>().await.ok()?;
@@ -1402,12 +1401,11 @@ async fn sync_conversations_and_cursor(
 ) -> (Option<u64>, bool) {
     let center = &host.notification_center;
     let ui = host.ui_bridge.as_ref();
-    let http_client = host.im_client(&active.storage_key);
+    let http_client = host.im_api_client(&active.storage_key);
     let im_origin = &active.im_origin;
     if let Ok(res) = stream_read(host, active, access_token, || {
         desktop_http::SYNC
             .request(&http_client, im_origin)
-            .timeout(crate::host_server::IM_SYNC_TIMEOUT)
     }).await {
         if matches!(res.status().as_u16(), 401 | 403) { return (None, false); }
         if res.status().is_success() {
@@ -1424,7 +1422,6 @@ async fn sync_conversations_and_cursor(
     if let Ok(conv_res) = stream_read(host, active, access_token, || {
         desktop_http::CONVERSATIONS
             .request(&http_client, im_origin)
-            .timeout(crate::host_server::IM_SYNC_TIMEOUT)
     }).await {
         if conv_res.status().is_success() {
             if let Ok(conv_json) = conv_res.json::<Value>().await {
@@ -1521,7 +1518,7 @@ async fn run_single_session_stream(
     tracker: &mut SessionCursorTracker,
     retry: &mut StreamRetry,
 ) {
-    let http_client = host_state.im_client(&active.storage_key);
+    let http_client = host_state.im_api_client(&active.storage_key);
     let center = &host_state.notification_center;
     let ui = host_state.ui_bridge.clone();
 
@@ -1582,7 +1579,6 @@ async fn run_single_session_stream(
     }
     let Ok(ticket_res) = desktop_http::WS_TICKET.request(&http_client, &active.im_origin, &json!({}))
         .bearer_auth(&access_token)
-        .timeout(crate::host_server::IM_AUTH_VERIFY_TIMEOUT)
         .send()
         .await
     else {
@@ -3170,14 +3166,14 @@ mod tests {
             },
         );
 
-        let expected_sync_total = crate::host_server::IM_SYNC_TIMEOUT * 2;
+        let expected_sync_total = Duration::from_secs(10) * 2;
         assert_eq!(sync_res.1, (None, false));
         assert!(sync_res.0 >= expected_sync_total.saturating_sub(Duration::from_millis(250)));
         assert!(sync_res.0 < expected_sync_total + Duration::from_secs(6));
         assert_eq!(sync_hits.load(Ordering::SeqCst), 1);
         assert_eq!(conv_hits.load(Ordering::SeqCst), 1);
 
-        let expected_ticket = crate::host_server::IM_AUTH_VERIFY_TIMEOUT;
+        let expected_ticket = Duration::from_secs(8);
         assert_eq!(ticket_res.1, 1);
         assert!(!host_ticket.state.notification_center.is_ws_connected());
         assert!(ticket_res.0 >= expected_ticket.saturating_sub(Duration::from_millis(250)));

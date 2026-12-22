@@ -5,7 +5,7 @@ import {wkHandler} from '../../packages/product-contracts/src/window-bridge.js';
 import {desktopBootGlobal, rustAdminCommands, rustBridgeMethods} from './desktop-local.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { desktopRustCalls } from './desktop-http.js';
+import { desktopRustCalls, desktopTimeoutErrors } from './desktop-http.js';
 import type { SourceFinding } from './source.js';
 
 type RecordSite = (index: number, boundary: string, role: SourceFinding['role'], operation: string, symbol: string) => void;
@@ -310,8 +310,15 @@ export function discoverNative(root: string, files: readonly string[]): SourceFi
     const add: RecordSite = (index, boundary, role, operation, symbol) => {
       rows.push({ file, line: raw.slice(0, index).split('\n').length, boundary, role, operation, symbol });
     };
-    if (file.endsWith('.rs')) discoverRust(languageSource(raw, true), add);
-    else if (file.endsWith('.swift')) discoverSwift(languageSource(raw, false), add);
+    if (file.endsWith('.rs')) {
+      const doc = languageSource(raw, true);
+      discoverRust(doc, add);
+      if (file.startsWith('apps/desktop/src/')) {
+        for (const error of desktopTimeoutErrors(file, doc.syntax)) {
+          add(error.index, 'desktop-timeout-error', 'consumer', error.message, 'reqwest');
+        }
+      }
+    } else if (file.endsWith('.swift')) discoverSwift(languageSource(raw, false), add);
     else discoverScript(raw, file, add);
   }
   return rows;

@@ -32,7 +32,6 @@ pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
 const MAX_HTTPS_REDIRECTS: usize = 10;
-const MANIFEST_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const STALE_CHECKING_THRESHOLD: Duration = Duration::from_secs(20);
 const POLLER_INITIAL_INTERVAL: Duration = Duration::from_secs(3);
 const POLLER_MAX_INTERVAL: Duration = Duration::from_secs(10);
@@ -1973,13 +1972,12 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     }
 
     let expected_platform = format!("desktop-{}", current_desktop_platform_id());
-    let client = state.im_client(&storage_key);
+    let client = state.im_api_client(&storage_key);
     let res = if cfg!(target_os = "windows") {
         desktop_http::WINDOWS_MANIFEST.request(&client, &runtime_origin)
     } else {
         desktop_http::MAC_MANIFEST.request(&client, &runtime_origin)
     }
-    .timeout(MANIFEST_CHECK_TIMEOUT)
     .send()
     .await;
 
@@ -2231,9 +2229,8 @@ async fn obtain_im_access_token(
     crate::host_server::lan::check(state, storage_key, runtime_origin).await.ok()?;
     if let Some(token) = bearer_override {
         if let Ok(res) = desktop_http::IM_ME
-            .request(&state.im_client(storage_key), runtime_origin)
+            .request(&state.im_api_client(storage_key), runtime_origin)
             .bearer_auth(&token)
-            .timeout(crate::host_server::IM_AUTH_VERIFY_TIMEOUT)
             .send()
             .await
         {
@@ -2802,7 +2799,7 @@ async fn apply_desktop_update_internal(
         let update = desktop_http::BeginNodeUpdate {
             request_id: req_id, version:target.version.clone(), sha256:target.sha256.clone(),
         };
-        let op = begin_node_update(&state.im_client(&storage_key), &runtime_origin, &node_id, &access_token, &update).await?;
+        let op = begin_node_update(&state.im_api_client(&storage_key), &runtime_origin, &node_id, &access_token, &update).await?;
         let op_id = op.id;
         let op_state = op.state.as_str();
 
@@ -2889,7 +2886,6 @@ async fn begin_node_update(
 ) -> Result<desktop_http::UpdateProgress, String> {
     let response = desktop_http::NODE_UPDATE.with_id(client, origin, node_id, operation)
         .bearer_auth(token)
-        .timeout(crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT)
         .send()
         .await
         .map_err(|e| format!("Failed to request node update: {e}"))?;
@@ -2905,7 +2901,6 @@ async fn request_node_cancellation(
     let input = desktop_http::CancelNodeUpdate { operation_id: operation_id.to_owned() };
     let response = desktop_http::CANCEL_NODE_UPDATE.with_id(client, origin, node_id, &input)
         .bearer_auth(token)
-        .timeout(crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT)
         .send()
         .await
         .and_then(|r| r.error_for_status())
@@ -2964,9 +2959,8 @@ fn spawn_online_node_update_poller(
                 continue;
             }
             let Ok(res) = desktop_http::NODES
-                .request(&state.im_client(&storage_key), &runtime_origin)
+                .request(&state.im_api_client(&storage_key), &runtime_origin)
                 .bearer_auth(&token)
-                .timeout(crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT)
                 .send()
                 .await
             else {
@@ -3128,7 +3122,7 @@ pub async fn cancel_desktop_update(
     if let (Some(node_id), Some(op_id)) = (node_id_opt, op_id_opt) {
         let (token, _) = obtain_im_access_token(&state, &storage_key, &runtime_origin, bearer_override).await
             .ok_or_else(|| "Sign in to cancel the update".to_string())?;
-        request_node_cancellation(&state.im_client(&storage_key), &runtime_origin, &node_id, &token, &op_id).await?;
+        request_node_cancellation(&state.im_api_client(&storage_key), &runtime_origin, &node_id, &token, &op_id).await?;
         // Keep tracking the operation until the node confirms cancellation or a competing switch.
 
     }
@@ -4522,7 +4516,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let client = host.state.im_client(&storage_key);
+        let client = host.state.im_api_client(&storage_key);
         let begin_req = desktop_http::BeginNodeUpdate {
             request_id: "req-1".into(),
             version: "2.0.0".into(),
@@ -4590,7 +4584,7 @@ mod tests {
                 (start.elapsed(), out)
             },
             async {
-                let deadline = Instant::now() + POLLER_INITIAL_INTERVAL + crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT + Duration::from_secs(12);
+                let deadline = Instant::now() + POLLER_INITIAL_INTERVAL + Duration::from_secs(10) + Duration::from_secs(12);
                 while Instant::now() < deadline {
                     if build_updater_snapshot(&host.state).phase == "ready_to_switch" {
                         return Some(poller_start.elapsed());
@@ -4602,18 +4596,18 @@ mod tests {
         );
 
         assert_eq!(me.1, None);
-        assert_bounded("IM_ME", me.0, crate::host_server::IM_AUTH_VERIFY_TIMEOUT);
+        assert_bounded("IM_ME", me.0, Duration::from_secs(8));
         assert!(begin.1.is_err());
-        assert_bounded("NODE_UPDATE", begin.0, crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT);
+        assert_bounded("NODE_UPDATE", begin.0, Duration::from_secs(15));
         assert!(cancel.1.is_err());
-        assert_bounded("CANCEL_NODE_UPDATE", cancel.0, crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT);
+        assert_bounded("CANCEL_NODE_UPDATE", cancel.0, Duration::from_secs(15));
         let poller_elapsed = recovered.expect("poller must time out on hung NODES and recover on next poll");
         assert!(
-            poller_elapsed >= POLLER_INITIAL_INTERVAL + crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT - Duration::from_millis(250),
+            poller_elapsed >= POLLER_INITIAL_INTERVAL + Duration::from_secs(10) - Duration::from_millis(250),
             "poller finished too early: {poller_elapsed:?}"
         );
         assert!(
-            poller_elapsed < POLLER_INITIAL_INTERVAL + crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT + Duration::from_secs(12),
+            poller_elapsed < POLLER_INITIAL_INTERVAL + Duration::from_secs(10) + Duration::from_secs(12),
             "poller took too long: {poller_elapsed:?}"
         );
 

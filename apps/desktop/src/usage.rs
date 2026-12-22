@@ -302,7 +302,6 @@ impl Usage {
                 &json!({"schema_version":2,"records":records}),
             )
             .bearer_auth(token)
-            .timeout(Duration::from_secs(4))
             .send()
             .await;
         if !result.is_ok_and(|r| r.status().is_success()) {
@@ -432,7 +431,7 @@ pub(super) async fn event(
     if lan::check(&state, &key, &origin).await.is_err() {return skip();}
     // Capture origin together with epoch so a concurrent switch cannot forward this token elsewhere.
     let Ok(res) = desktop_http::IM_ME
-        .request(&state.im_client(&key), &origin)
+        .request(&state.im_api_client(&key), &origin)
         .bearer_auth(token)
         .timeout(Duration::from_secs(4))
         .send()

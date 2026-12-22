@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -207,11 +207,21 @@ it('terminates a stalled provider at the preparation deadline and retains its us
   const options = await fixtureOptions(root);
   const candidate = new NanoMemoryCandidate({ ...options, environment: { ...options.environment, EVALUATION_HANG: '1' } });
   try {
-    const result = await candidate.prepare(history, { ...limits, timeoutMs: 8000 });
+    // This deadline includes the cold DSH launch. Exercise cancellation *inside*
+    // the stalled provider, and bound termination against the actual deadline.
+    const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
+    const started = Date.now();
+    const result = await candidate.prepare(history, { ...limits, timeoutMs });
+    const elapsedMs = Date.now() - started;
+    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs - 50);
+    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
     expect(result.status, JSON.stringify(result)).toBe('incomplete');
     if (result.status === 'ready' || !result.receipt) throw new Error('Missing interrupted preparation evidence');
     expect(result.receipt.usage.modelCalls).toBe(1);
     const audit = JSON.parse(await readFile(result.receipt.evidenceRef, 'utf8'));
+    expect(audit.processId).toBeGreaterThan(0);
+    const usage = await stat(audit.requests.replace('requests.jsonl', 'usage.json'));
+    console.info('Preparation timing (ms)', { firstCall: Math.round(usage.mtimeMs - started), elapsedMs, timeoutMs });
     expect(() => process.kill(audit.processId, 0)).toThrow();
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }, 25000);
@@ -234,12 +244,14 @@ it('isolates parallel case runtimes and keeps a sealed chat reusable after anoth
     expect(identities[0].conversationId).not.toBe(identities[1].conversationId);
     options[1]!.environment!.EVALUATION_HANG = '1';
     const question = { id: 'question', text: 'Find the stored facts.', date: '2024/06/01' };
+    const answerStarted = Date.now();
     const answeringA = candidates[0]!.answer(refs[0]!, question, limits);
     const answeringB = candidates[1]!.answer(refs[1]!, question, limits);
     await expect.poll(async () => {
       const dir = (await readdir(roots[1]!)).find(name => name.startsWith('answer-'));
       try { return JSON.parse(await readFile(join(roots[1]!, dir!, 'usage.json'), 'utf8')).usage.modelCalls; } catch { return 0; }
-    }, { timeout: 10000 }).toBe(1);
+    }, { timeout: process.platform === 'win32' ? 20_000 : 10000 }).toBe(1);
+    console.info('Parallel answer reached first call (ms)', Date.now() - answerStarted);
     await candidates[1]!.close();
     const [answerA, interrupted] = await Promise.all([answeringA, answeringB]);
     expect(answerA.status).toBe('completed');

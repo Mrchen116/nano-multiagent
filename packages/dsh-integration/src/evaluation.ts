@@ -1,3 +1,4 @@
+import { evaluationEndpoint, attachEvaluationControl } from './evaluation/control.js';
 import { appendFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { contextTools } from './agent-context.js';
 import { hash } from './evaluation/history.js';
 import {
   copyPreparedMemory, denylistExceptBuiltinSkills, evaluationDeliveries, evaluationModelAndOwner, evaluationProductPort, evaluationSession,
-  freshEvaluationIdentity, registerEvaluationProduct,
+  freshEvaluationIdentity, registerEvaluationProduct, startEvaluationClient,
   type EvaluationIdentity, type EvaluationProductCallbacks, type EvaluationProductInput,
 } from './evaluation/product-host.js';
 import type { AgentConfiguration, SessionBinding } from './index.js';
@@ -182,13 +183,14 @@ export class NanoMemoryCandidate implements MemoryCandidate {
     const home = join(dir, 'runtime'), workspace = join(dir, 'workspace');
     await mkdir(home); await mkdir(workspace);
     if (prepared) await copyPreparedMemory(prepared.workspace, workspace, 'required');
-    const socketDir = await mkdtemp(join(tmpdir(), 'nme-')), socketPath = join(socketDir, 'control');
+    const socketDir = await mkdtemp(join(tmpdir(), 'nme-'));
+    const endpoint = evaluationEndpoint(socketDir);
     await prepareProfile(home, [...this.options.providerPatch, { insert: [{ id: 'nano-memory-evaluation',
-      name: '@nano/dsh-integration/evaluation/runtime', config: { socket: socketPath, workspace, agentId, ownerId, rootSessionId, conversationId, stage, audit: dir, limits,
+      name: '@nano/dsh-integration/evaluation/runtime', config: { socket: endpoint.path, workspace, agentId, ownerId, rootSessionId, conversationId, stage, audit: dir, limits,
         builtinSkillsRoot: this.options.builtinSkillsRoot,
         startTime: history?.sessions[0]?.timestamp ?? 0 } }] }]);
     if (this.stopped) { await rm(socketDir, { recursive: true, force: true }); throw new Error('Evaluation cancelled before runtime start'); }
-    const client = new RuntimeClient({ home, cwd: workspace, env: this.options.environment,
+    const client = startEvaluationClient(endpoint, { home, cwd: workspace, env: this.options.environment,
       onLog: text => appendFileSync(join(dir, 'runtime.log'), text) });
     const socket = new Socket();
     // Install ownership before any awaited runtime initialization, so deadlines can kill it.
@@ -220,9 +222,7 @@ export class NanoMemoryCandidate implements MemoryCandidate {
         deliver });
       await client.rpc.request('initialize', { protocol: 1, agents: [configuration],
         bindings: [binding] });
-      await new Promise<void>((resolveConnect, reject) => {
-        socket.once('error', reject); socket.connect(socketPath, () => { socket.off('error', reject); resolveConnect(); });
-      });
+      await attachEvaluationControl(socket, endpoint);
       return run;
     } catch (error) { await this.failedAudit(run, error); await this.stop(run); throw new Error(`${String(error)} (audit: ${dir})`); }
   }

@@ -76,12 +76,14 @@ def test_receipts(monkeypatch, tmp_path, fixture, result):
     monkeypatch.setattr(c, "ROOT", tmp_path)
     monkeypatch.setattr(c, "REQUEST", tmp_path / "request.json")
     monkeypatch.setattr(c, "services_ok", lambda: True)
+    monkeypatch.setattr(c, "ready", lambda: True)
+    monkeypatch.setattr(c, "age", lambda _: 20)
     monkeypatch.setattr(c, "current", lambda *_: True)
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
     monkeypatch.setattr(c, "read_signal", lambda _: result)
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.execute(run, job)
+    c.execute(run, job, "c" * 32, 35)
     assert [call.kwargs["description"] for call in api.call_args_list] == [
         "claimed",
         result,
@@ -125,6 +127,197 @@ def test_unhealthy_services_decline_before_claim(monkeypatch, fixture):
     monkeypatch.setattr(c, "services_ok", lambda: False)
     api = Mock()
     monkeypatch.setattr(c, "api", api)
-    c.execute(run, job)
+    c.execute(run, job, "c" * 32, 35)
     assert api.call_count == 1
     assert api.call_args.kwargs["description"] == "cloud"
+
+
+@pytest.fixture
+def dispatch(fixture, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from datetime import datetime
+
+    run, pr, job = fixture
+    start = datetime.fromisoformat("2026-12-22T13:58:37+00:00")
+    job.update(
+        started_at=start.isoformat(),
+        steps=[dict(name="Wait for authenticated Mini result v2")],
+    )
+    d = c.Dispatcher(Mock())
+    d.active = Mock()
+    d.active.done.return_value = False
+    d.nonce = "e" * 32
+    out = tmp_path / "out"
+    out.mkdir()
+    ctx = SimpleNamespace(
+        router=d,
+        out=out,
+        run=run,
+        job=job,
+        receipts=[],
+        now=start.timestamp(),
+        runs=[run],
+        jobs={24: job},
+    )
+
+    def api(path, **kw):
+        if path == c.RUNS:
+            return {"workflow_runs": ctx.runs}
+        if path.startswith("statuses/"):
+            ctx.receipts.append(kw["description"])
+            return
+        if path.startswith("pulls/"):
+            return pr
+        if path.startswith("actions/jobs/"):
+            return next(
+                j for j in ctx.jobs.values() if j["id"] == int(path.split("/")[2])
+            )
+        rid = int(path.split("/")[2])
+        if path.endswith("jobs?per_page=100"):
+            return {"jobs": [ctx.jobs[rid]]}
+        return next(r for r in ctx.runs if r["id"] == rid)
+
+    monkeypatch.setattr(c, "api", api)
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    monkeypatch.setattr(c, "REQUEST", tmp_path / "request.json")
+    monkeypatch.setattr(c, "services_ok", lambda: True)
+    monkeypatch.setattr(c.time, "time", lambda: ctx.now)
+    monkeypatch.setattr(c.time, "monotonic", lambda: ctx.now)
+    (out / "busy").write_text(f"{d.nonce} {int(ctx.now)}")
+    return ctx
+
+
+def test_overlap_879_oldest_ticket_survives_handoff(dispatch, monkeypatch):
+    # #879 started 159s before #878 returned cloud. Replay with a healthy build.
+    x = dispatch
+    d = x.router
+    x.runs.insert(0, dict(x.run, id=25))
+    x.jobs[25] = dict(x.job, id=35, run_id=25, started_at="2026-12-22T13:58:38+00:00")
+    for offset in (10, 60, 150):
+        x.now = c.datetime.fromisoformat(x.job["started_at"]).timestamp() + offset
+        (x.out / "busy").write_text(f"{d.nonce} {int(x.now)}")
+        d.poll()
+    assert x.receipts == ["busy"]
+    assert d.pending == (x.run, x.job)
+    d.pool.submit.assert_not_called()
+    x.now += 9
+    d.active.done.return_value = True
+    d.poll()
+    x.now += 11
+    (x.out / "ready").write_text(str(int(x.now)))
+    d.poll()
+    d.pool.submit.assert_called_once_with(c.execute, x.run, x.job, d.nonce, 220)
+
+    def finish(_):
+        import json
+
+        request = json.loads(c.REQUEST.read_text())
+        assert request == dict(nonce=d.nonce, sha="b" * 40, journey=False)
+        (x.out / d.nonce).write_text("fail")
+
+    monkeypatch.setattr(c.time, "sleep", finish)
+    fn, *args = d.pool.submit.call_args.args
+    fn(*args)
+    assert x.receipts == ["busy", "claimed", "fail"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["download", "stale", "nonce", "legacy", "production", "stopped", "late"]
+)
+def test_no_extension(dispatch, kind, monkeypatch):
+    x = dispatch
+    if kind == "download":
+        (x.out / "busy").unlink()
+    elif kind == "stale":
+        x.now += 16
+    elif kind == "nonce":
+        x.router.nonce = "d" * 32
+    elif kind == "legacy":
+        x.job["steps"] = []
+    elif kind == "production":
+        monkeypatch.setattr(c, "services_ok", lambda: False)
+    elif kind == "stopped":
+        (c.ROOT / ("stop-" + x.router.nonce)).touch()
+    elif kind == "late":
+        x.now += 35
+        (x.out / "busy").write_text(f"{x.router.nonce} {int(x.now)}")
+    x.router.poll()
+    assert not x.receipts and not x.router.pending
+
+
+@pytest.mark.parametrize("kind", ["expired", "cancelled", "attempt", "lost"])
+def test_reservation_invalidated(dispatch, kind):
+    x = dispatch
+    x.router.poll()
+    assert x.receipts == ["busy"]
+    x.now += 31
+    if kind == "lost":
+        x.router.poll()
+        assert x.receipts == ["busy", "cloud:unavailable"]
+    else:
+        x.router.active.done.return_value = True
+        if kind == "expired":
+            x.now += 189
+        if kind == "cancelled":
+            x.job["status"] = "completed"
+        if kind == "attempt":
+            x.runs[0] = dict(x.run, run_attempt=3)
+        (x.out / "ready").write_text(str(int(x.now)))
+        x.router.poll()
+        assert x.receipts == ["busy"]
+    assert not x.router.pending
+    x.router.pool.submit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "legacy,expected", [(True, "cloud"), (False, "cloud:download")]
+)
+def test_reason_version(dispatch, legacy, expected, monkeypatch):
+    x = dispatch
+    if legacy:
+        x.job.pop("steps")
+    (x.out / "ready").write_text(str(int(x.now)))
+    (x.out / x.router.nonce).write_text("cloud")
+    (x.out / (x.router.nonce + ".reason")).write_text("download")
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    c.execute(x.run, x.job, x.router.nonce, 35)
+    assert x.receipts == ["claimed", expected]
+
+
+def test_unrelated_listing_timeout_keeps_seen_candidate(dispatch, monkeypatch):
+    import subprocess
+
+    x = dispatch
+    x.runs.append(dict(x.run, id=25))
+    original = c.api
+
+    def api(path, **kw):
+        if path.startswith("actions/runs/25/jobs"):
+            x.now += 10
+            raise subprocess.TimeoutExpired("gh", 10)
+        return original(path, **kw)
+
+    monkeypatch.setattr(c, "api", api)
+    x.router.poll()
+    assert x.receipts == ["busy"]
+
+
+def test_ready_during_final_github_recheck(dispatch, monkeypatch):
+    x = dispatch
+    x.router.poll()
+    x.now += 29
+    x.router.active.done.return_value = True
+    original = c.current
+
+    def current(*args):
+        x.now += 1
+        (x.out / "ready").write_text(str(int(x.now)))
+        x.now += 2
+        return original(*args)
+
+    monkeypatch.setattr(c, "current", current)
+    x.router.poll()
+    x.router.pool.submit.assert_called_once_with(
+        c.execute, x.run, x.job, x.router.nonce, 220
+    )
+    assert x.receipts == ["busy"]

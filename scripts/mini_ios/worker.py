@@ -45,14 +45,42 @@ def publish(name, value):
     tmp.replace(OUT / name)
 
 
-def healthy(active=False):
+def pressure_reason(active=False):
     free = shutil.disk_usage(HOME).free / 2**30
     if free <= (25 if active else 32):
-        return False
+        return "disk"
     pressure = subprocess.check_output(
         ["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"], timeout=3
     )
-    return pressure.strip() == b"1"
+    return "" if pressure.strip() == b"1" else "memory"
+
+
+def healthy(active=False):
+    return not pressure_reason(active)
+
+
+def fallback(job, reason):
+    if job:
+        publish(job["nonce"] + ".reason", reason)
+    return "cloud"
+
+
+def phase():
+    # Workspace markers are diagnostics only. Never infer success from them.
+    for name in (
+        "done",
+        "journey",
+        "regular",
+        "boot",
+        "build",
+        "resolve",
+        "install",
+        "sync",
+        "download",
+    ):
+        if (BASE / "work" / ("session.env." + name)).exists():
+            return name
+    return "setup"
 
 
 def idle_enough():
@@ -85,6 +113,11 @@ def verdict(code):
 
 
 def monitor(proc, job):
+    def stopped(reason):
+        if proc.poll() is not None:
+            return verdict(proc.returncode)
+        return fallback(job, reason)
+
     deadline = time.monotonic() + (120 if job is None else 17 * 60)
     busy_since = None
     try:
@@ -92,24 +125,29 @@ def monitor(proc, job):
             if time.monotonic() > deadline:
                 return "fail"
             try:
-                if request() != job or not healthy(active=True):
-                    return "cloud" if proc.poll() is None else verdict(proc.returncode)
+                if request() != job:
+                    return stopped("withdrawn")
+                pressure = pressure_reason(active=True)
+                if pressure:
+                    return stopped(pressure)
                 if job and (ROOT / ("stop-" + job["nonce"])).exists():
                     publish("guard", "production")
-                    return "cloud" if proc.poll() is None else verdict(proc.returncode)
+                    return stopped("production")
                 busy = cpu_busy()
             except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                if proc.poll() is not None:
-                    break
                 publish("guard", "sample " + type(exc).__name__)
-                return "cloud"
+                return stopped("sample")
             busy_since = (busy_since or time.monotonic()) if busy else None
             limit = 40 if job is None else 90
             too_busy = busy_since is not None and time.monotonic() - busy_since >= limit
             if too_busy and proc.poll() is None:
                 publish("guard", "cpu")
-                return "cloud"
+                return stopped("cpu")
+            if job and not busy and (BASE / "work/session.env.sync").exists():
+                publish("busy", job["nonce"] + " " + str(int(time.time())))
             time.sleep(1)
+        if proc.returncode == 75 and job:
+            return fallback(job, phase())
         return verdict(proc.returncode)
     finally:
         # Darwin can deny the second signal once only system helpers remain.
@@ -164,8 +202,9 @@ def execute(job):
     work = BASE / "work"
     if work.exists():
         cleanup(work)
-    if not healthy():
-        return "cloud"
+    pressure = pressure_reason()
+    if pressure:
+        return fallback(job, pressure)
     work.mkdir()
     try:
         path = OUT / "last.log"
@@ -239,7 +278,7 @@ def main():
                 if not last.exists() or nonce != last.read_text():
                     last.write_text(nonce)
                     try:
-                        result = execute(job) if idle else "cloud"
+                        result = execute(job) if idle else fallback(job, "idle")
                     except (OSError, subprocess.SubprocessError, ValueError) as exc:
                         publish("guard", "execution " + type(exc).__name__)
                         result = "fail"
