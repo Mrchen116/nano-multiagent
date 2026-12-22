@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -35,9 +35,8 @@ it('keeps a second Global available through Relay while an old child blocks reco
   let native:RuntimeClient|undefined, relay:WebRelayConnection|undefined, product:GlobalAgent|undefined;
   let socket:WebSocket|undefined, logs='', stage='listen';
   const errors:unknown[]=[], traffic:ProtocolFrame[]=[], rpcTrace:unknown[]=[];
-  const startTime=Date.now();
-  const trace=(...details:unknown[])=>{if(process.env.NANO_SCALE_TRACE) console.info(Date.now()-startTime,...details);};
-  const step=(name:string)=>{stage=name;trace(name);};
+  const started=Date.now();
+  const step=(name:string)=>{stage=name;if(process.env.NANO_SCALE_TRACE) console.info(Date.now()-started,name);};
   const deadline=async<T>(task:Promise<T>):Promise<T>=>{
     let timer:ReturnType<typeof setTimeout>|undefined;
     try{return await Promise.race([task,new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>reject(Error('stage timed out')),45_000);})]);}
@@ -64,7 +63,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
       socket=connection;
       connection.on('message',data=>{
         const frame=JSON.parse(String(data)) as ProtocolFrame;
-        traffic.push(frame);trace('relay',frame.type);
+        traffic.push(frame);
         const targets=(frame.payload.targets ?? []) as string[];
         const result={conversations:targets.map(target=>({target,name:target,kind:'direct',channel:'web',participants:[],conversation_type:'direct'}))};
         connection.send(JSON.stringify({type:frame.type==='conversation.query'?'conversation.query.result':'ack',payload:{message_type:frame.type,request_id:frame.payload.request_id,
@@ -81,7 +80,6 @@ it('keeps a second Global available through Relay while an old child blocks reco
         mountLegacy();ctx.on('tools/change',mountLegacy);
         const file=process.env.DSH_HOME;
         if(process.env.NANO_TEST_COLD){
-          const log=(...args)=>process.stderr.write('[scale] '+JSON.stringify([Date.now(),...args])+'\\n');
           const observe=ctx.sessionQuery.observeSession.bind(ctx.sessionQuery);
           ctx.sessionQuery.observeSession=async(id,opts)=>{
             const blocked=await readFile(file+'/hold-child','utf8').catch(()=>null);
@@ -89,11 +87,11 @@ it('keeps a second Global available through Relay while an old child blocks reco
               await appendFile(file+'/blocked.jsonl',JSON.stringify({id})+'\\n');
               while(await readFile(file+'/hold-child','utf8').catch(()=>null))await setTimeout(10);
             }
-            log('observe',id);return observe(id,opts);
+            return observe(id,opts);
           };
           const open=ctx.sessionPersistence.open.bind(ctx.sessionPersistence);
           ctx.sessionPersistence.open=async(id,...args)=>{
-            log('open',id);const handle=await open(id,...args);
+            const handle=await open(id,...args);
             if(!handle)return handle;
             const read=handle.read.bind(handle);
             handle.read=async(...range)=>{
@@ -126,11 +124,12 @@ it('keeps a second Global available through Relay while an old child blocks reco
     await Promise.all(agents.map(agent=>mkdir(agent.workspace)));
     await prepareProfile(home,[{insert:[{id:'relay-scale',name:fixture}]}]);
     const start=async(cold=false)=>{
-      native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;if(text.includes('[scale]'))trace(text);}});
+      native=new RuntimeClient({home,cwd:home,env:cold?{NANO_TEST_COLD:'1'}:{},onLog:text=>{logs+=text;}});
       native.rpc.handle('product.task_context.prepare',()=>({messages:[],revoked:[]}));
       native.rpc.handle('product.task_context.commit',()=>({confirmed:[]}));
       await native.rpc.request('initialize',{protocol:1,recoveryMarkers:true,
-        providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKey:'fixture',models:[{id:'local-model',contextWindow:128000}]}},agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
+        providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKey:'fixture',models:[{id:'local-model',contextWindow:128000}]}},
+        agents:cold?agents:agents.slice(0,1),bindings:cold?bindings:bindings.slice(0,1)});
     };
     step('seed DSH');await deadline(start());
     await native!.rpc.request('session.ensure',root);
@@ -149,6 +148,13 @@ it('keeps a second Global available through Relay while an old child blocks reco
     await stopRuntime();
     await writeFile(join(home,'hold-child'),child);
     step('cold initialize');await deadline(start(true));
+    // initialize registers all presets before their workspace plugin mounts have settled.
+    // Confirm all 50 profiles without opening a session or reading its history.
+    step('workspace profiles');
+    await Promise.all(agents.map(async agent=>{
+      const view=await native!.rpc.request('plugins.manage',{agentId:agent.agentId,action:'list_bundles'}) as {workspace:string};
+      expect(await realpath(view.workspace)).toBe(await realpath(agent.workspace));
+    }));
     expect(await lines('reads.jsonl')).toEqual([]);
     expect(await lines('blocked.jsonl')).toEqual([]);
 
@@ -159,9 +165,9 @@ it('keeps a second Global available through Relay while an old child blocks reco
     product=new GlobalAgent({nodeId:'scale-node',ownerId:'owner',agents,store,inbox,runtime:{
         request: async (method, value) => {
           const input=value as {sessionId?:string};
-          trace(method,input.sessionId,'start');rpcTrace.push([method,input.sessionId,'start']);
+          rpcTrace.push([method,input.sessionId,'start']);
           const result=await native!.rpc.request(method,value);
-          trace(method,input.sessionId,'done');rpcTrace.push([method,input.sessionId,'done',method==='session.submit'?result:undefined]);
+          rpcTrace.push([method,input.sessionId,'done',method==='session.submit'?result:undefined]);
           return result;
         },
         onNotification: listener => native!.rpc.onNotification(listener),
@@ -181,6 +187,7 @@ it('keeps a second Global available through Relay while an old child blocks reco
     step('resume A');await unlink(join(home,'hold-child'));
     await expect.poll(async()=>(await lines('model.jsonl')).some(row=>row.id===child &&
       row.messages.some((message:{source?:{channel?:string;rpcId?:string}})=>message.source?.channel==='runtime-recovery' || message.source?.rpcId?.startsWith('nano-runtime-recovery:'))),{timeout:30000}).toBe(true);
+    step('A recovered');
     const reads = await lines('reads.jsonl');
     expect(reads.filter(row => row.id === root.sessionId && row.events > 1)).toHaveLength(1);
     expect(reads.filter(row => row.id === child).length).toBeGreaterThan(0);

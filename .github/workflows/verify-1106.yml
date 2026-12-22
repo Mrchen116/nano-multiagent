@@ -40,10 +40,10 @@ jobs:
         env:
           NANO_SCALE_TRACE: '1'
         run: |
-          $sandbox = Join-Path $env:RUNNER_TEMP ("runtime-1106-" + [guid]::NewGuid())
+          $sandbox = Join-Path $env:USERPROFILE ("AppData\Local\Temp\w-" + [guid]::NewGuid().ToString("N").Substring(0,8))
           New-Item -ItemType Directory -Path $sandbox | Out-Null
           $env:TEMP = $sandbox
           $env:TMP = $sandbox
-          pnpm exec vitest run --maxWorkers=1 --reporter=verbose apps/node/tests/resident-catalog-and-swr.test.ts apps/node/tests/providers.test.ts apps/node/tests/global-relay-scale.test.ts packages/dsh-integration/tests/configuration-inspector.test.ts
+          pnpm exec vitest run --maxWorkers=1 --reporter=verbose apps/node/tests/resident-catalog-and-swr.test.ts apps/node/tests/providers.test.ts apps/node/tests/global-relay-scale.test.ts packages/dsh-integration/tests/configuration-inspection-prewarm.test.ts packages/dsh-integration/tests/resident-catalog-isolation.test.ts packages/dsh-integration/tests/configuration-inspector.test.ts
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           if (Get-ChildItem $sandbox -Filter 'nano-*') { Get-ChildItem $sandbox -Filter 'nano-*'; throw 'Fixture root left behind' }
