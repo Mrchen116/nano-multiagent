@@ -1,0 +1,75 @@
+name: IM Windows 1101
+on:
+  push:
+    branches: [unit/bugfix-1101-windows-im]
+    paths: ['.github/workflows/verify-1101.yml','apps/im-server/**','scripts/contract-inventory/**']
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -e .
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: npm --prefix src/IM/frontend ci
+      - run: pnpm build
+      - name: Build helpers from 1090 at 5a8b9925f
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - name: Check tar and file system
+        run: |
+          tar --version
+          Get-Command tar
+          (Get-Acl $env:TEMP).Access | Format-Table IdentityReference,FileSystemRights,AccessControlType
+      - name: Verify IM files
+        run: >-
+          pnpm test --reporter=verbose
+          apps/im-server/tests/auth-email-recovery.test.ts
+          apps/im-server/tests/cli-main-runtime.test.ts
+          apps/im-server/tests/contract-inventory-external.test.ts
+          apps/im-server/tests/contract-inventory-routes.test.ts
+          apps/im-server/tests/desktop-local-inventory.test.ts
+          apps/im-server/tests/docker-migration-export.test.ts
+          apps/im-server/tests/e2e/control-work.test.ts
+          apps/im-server/tests/e2e/relay-recovery.test.ts
+          apps/im-server/tests/e2e/work-message-focus.test.ts
+          apps/im-server/tests/e2e/work-production-chain.test.ts
+          apps/im-server/tests/e2e/work-registration-recovery.test.ts
+          apps/im-server/tests/event-sources.test.ts
+          apps/im-server/tests/gateway-ws-origin.test.ts
+          apps/im-server/tests/gateway-ws-ratelimit-and-eviction.test.ts
+          apps/im-server/tests/identity.test.ts
+          apps/im-server/tests/onboarding.test.ts
+          apps/im-server/tests/pa-representation-migration.test.ts
+          apps/im-server/tests/selfhost-bootstrap.test.ts
+          apps/im-server/tests/standalone-lan-identity.test.ts
+          apps/im-server/tests/tenancy.test.ts
+          apps/im-server/tests/usage-http.test.ts
+          apps/im-server/tests/watchdog.test.ts
+          apps/im-server/tests/wechat-shadow-receipts.test.ts
+          apps/im-server/tests/window-bridge-inventory.test.ts
+          apps/im-server/tests/work-ring-buffer.test.ts
