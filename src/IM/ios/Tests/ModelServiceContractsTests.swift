@@ -418,7 +418,11 @@ struct ModelServiceContractsTests {
     }
 
     @MainActor @Test func distinguishesUnconfirmedSaveTimeoutFromRevisionConflict() async throws {
-        let transport = FailingModelServiceTransport(error: URLError(.timedOut))
+        let sameRevisionResponse = try snapshotData(revision: "r1")
+        let transport = SequencedTimeoutModelServiceTransport(
+            timeoutError: URLError(.timedOut),
+            followUpResponses: [sameRevisionResponse]
+        )
         let origin = URL(string: "https://im.example.test")!
         let session = Session(baseURL: origin, transport: transport, credentials: LocalMemoryCredentials())
         _ = try await session.login(username: "test", password: "test")
@@ -428,6 +432,14 @@ struct ModelServiceContractsTests {
         state.draft?.display_name = "Timeout Draft"
 
         await state.save()
+        #expect(state.conflict)
+        #expect(!state.hasRevisionConflict)
+        #expect(state.effectiveReviewReason == .unconfirmed)
+
+        // Reading latest configuration with unchanged revision r1 clears uncertainSubmission
+        // but must keep .unconfirmed rather than flipping to .conflict.
+        await state.load(compare: true)
+        #expect(!state.uncertainSubmission)
         #expect(state.conflict)
         #expect(!state.hasRevisionConflict)
         #expect(state.effectiveReviewReason == .unconfirmed)
@@ -483,14 +495,24 @@ private actor ModelServiceTestTransport: HTTPTransport {
     }
 }
 
-private actor FailingModelServiceTransport: HTTPTransport {
-    let error: Error
-    init(error: Error) { self.error = error }
+private actor SequencedTimeoutModelServiceTransport: HTTPTransport {
+    let timeoutError: Error
+    var failedOnce = false
+    var followUpResponses: [Data]
+    init(timeoutError: Error, followUpResponses: [Data]) {
+        self.timeoutError = timeoutError
+        self.followUpResponses = followUpResponses
+    }
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         if request.url?.path == "/im/v1/auth/login" {
             let data = Data(#"{"access_token":"access","refresh_token":"refresh","user":{"id":"test","username":"test","display_name":"Test","owner_id":"test","locale":"zh","default_entry_node_id":null,"membership_status":"active","team_role":"member","is_company_admin":false,"owned_node_ids":[],"created_at":"2026-10-22"}}"#.utf8)
             return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
         }
-        throw error
+        if !failedOnce {
+            failedOnce = true
+            throw timeoutError
+        }
+        let next = followUpResponses.removeFirst()
+        return (next, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
     }
 }

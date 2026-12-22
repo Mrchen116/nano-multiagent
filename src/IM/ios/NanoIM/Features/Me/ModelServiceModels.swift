@@ -634,7 +634,7 @@ enum ModelServiceReviewReason: Equatable, Sendable {
         } catch {
             guard input.operation_id == trackedID else { return }
             trackedID = nil; trackedAction = nil; verificationDraft = nil
-            uncertainSubmission = true; needsReview = true
+            uncertainSubmission = true; needsReview = true; reviewReason = .unconfirmed
             readError = settingsError(error)
         }
     }

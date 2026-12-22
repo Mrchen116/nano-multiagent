@@ -22,7 +22,8 @@ export interface StreamingMarkdownBlocks {
 export function splitStreamingMarkdownBlocks(content: string): StreamingMarkdownBlocks {
   if (!content) return { completedBlocks: [], activeBlock: "" };
 
-  const lines = content.split("\n");
+  const normalized = content.includes("\r") ? content.replace(/\r\n?/g, "\n") : content;
+  const lines = normalized.split("\n");
   const completedBlocks: string[] = [];
   let blockStartLine = 0;
   let fenceChar: "`" | "~" | null = null;
@@ -78,6 +79,11 @@ export function splitStreamingMarkdownBlocks(content: string): StreamingMarkdown
 
       const nextLine = lines[nextNonBlank]!;
       const currentBlockFirstLine = lines[blockStartLine] ?? "";
+      let prevNonBlankIdx = i - 1;
+      while (prevNonBlankIdx > blockStartLine && BLANK_LINE_RE.test(lines[prevNonBlankIdx]!)) {
+        prevNonBlankIdx -= 1;
+      }
+      const prevNonBlankLine = prevNonBlankIdx >= blockStartLine ? (lines[prevNonBlankIdx] ?? "") : "";
 
       // Never split before an indented continuation (e.g. code or paragraph inside a list item).
       if (INDENTED_CONTINUATION_RE.test(nextLine)) {
@@ -85,12 +91,12 @@ export function splitStreamingMarkdownBlocks(content: string): StreamingMarkdown
         continue;
       }
       // Keep multi-paragraph blockquotes together.
-      if (BLOCKQUOTE_RE.test(currentBlockFirstLine) && BLOCKQUOTE_RE.test(nextLine)) {
+      if ((BLOCKQUOTE_RE.test(currentBlockFirstLine) || BLOCKQUOTE_RE.test(prevNonBlankLine)) && BLOCKQUOTE_RE.test(nextLine)) {
         i = nextNonBlank - 1;
         continue;
       }
       // Keep loose list items together so ordered list numbering stays continuous.
-      if (LIST_ITEM_RE.test(currentBlockFirstLine) && LIST_ITEM_RE.test(nextLine)) {
+      if ((LIST_ITEM_RE.test(currentBlockFirstLine) || LIST_ITEM_RE.test(prevNonBlankLine)) && LIST_ITEM_RE.test(nextLine)) {
         i = nextNonBlank - 1;
         continue;
       }

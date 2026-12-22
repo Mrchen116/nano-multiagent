@@ -168,6 +168,7 @@ export function OnboardingPage() {
   const nodes = state.data?.nodes ?? [];
   const explicitSelectedId = cliProxy?.nodeId
     ?? reconnectId
+    ?? (editingModel && nodeId ? nodeId : null)
     ?? (explicitBindingTarget ? bindingTarget : null)
     ?? personal.data?.binding?.node_id;
   const awaitingNewBinding = bindingTarget === '' && !cliProxy && !reconnectId;
@@ -309,7 +310,7 @@ export function OnboardingPage() {
     ? (existingAgent ? 3 : configured ? 2 : 1)
     : (node?.status !== 'online' ? 0 : existingAgent ? 3 : configured ? 2 : 1);
   useEffect(() => {
-    if (!currentNodeId) return;
+    if (!currentNodeId || editingModel) return;
     if (!nodeId || (!explicitBindingTarget && !cliProxy && !reconnectId && !personal.data?.binding?.node_id && nodeId !== currentNodeId)) {
       setNodeId(currentNodeId);
     }
@@ -317,7 +318,7 @@ export function OnboardingPage() {
       localStorage.setItem(targetKey, currentNodeId);
       setBindingTarget(currentNodeId);
     }
-  }, [currentNodeId, nodeId, explicitBindingTarget, cliProxy, reconnectId, personal.data?.binding?.node_id, bindingTarget, targetKey]);
+  }, [currentNodeId, editingModel, nodeId, explicitBindingTarget, cliProxy, reconnectId, personal.data?.binding?.node_id, bindingTarget, targetKey]);
   useEffect(() => { if (viewStep === null && setup.data && !configured && !existingAgent && node?.status === 'online') setViewStep(1); }, [viewStep, setup.data, configured, existingAgent, node?.status]);
   const operation = setup.data?.operation;
   const working = operation?.state === 'waiting' || operation?.state === 'testing';

@@ -31,6 +31,12 @@ function resolveFallbackMountContainer(explicitContainer: HTMLElement | null): H
     const dialog = active.closest<HTMLElement>('[role="dialog"], [role="alertdialog"], [data-radix-dialog-content]');
     if (dialog?.isConnected) return dialog;
   }
+  // On Safari/iOS WebKit, clicking a button inside a dialog can leave activeElement on document.body.
+  const openDialogs = document.querySelectorAll<HTMLElement>(
+    '[data-radix-dialog-content][data-state="open"], [role="dialog"], [role="alertdialog"]',
+  );
+  const topDialog = openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : null;
+  if (topDialog?.isConnected) return topDialog;
   return document.body ?? document.documentElement ?? null;
 }
 

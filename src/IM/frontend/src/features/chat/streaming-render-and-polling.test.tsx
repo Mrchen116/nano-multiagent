@@ -437,6 +437,18 @@ describe("Web streaming render and polling optimizations (WEB-6, WEB-7, WEB-8)",
     expect(splitUnclosed.completedBlocks).toEqual(["Intro"]);
     expect(splitUnclosed.activeBlock).toBe("```py\ndef f():\n\n    return 1");
 
+    // CRLF line endings still split top-level blocks cleanly, and paragraph+loose-list stays cohesive.
+    const crlf = "First para\r\n\r\nSecond para";
+    expect(splitStreamingMarkdownBlocks(crlf)).toEqual({
+      completedBlocks: ["First para"],
+      activeBlock: "Second para",
+    });
+    const tightIntroLooseList = "Steps:\n1. One\n\n2. Two";
+    expect(splitStreamingMarkdownBlocks(tightIntroLooseList)).toEqual({
+      completedBlocks: [],
+      activeBlock: tightIntroLooseList,
+    });
+
     // Streaming MessagePane renders blocks live and transitions cleanly to full markdown on completion (including cross-block reference links).
     const client = createTestQueryClient();
     queryClients.push(client);

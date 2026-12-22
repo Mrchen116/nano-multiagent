@@ -58,7 +58,7 @@ export function ModelsPage() {
   });
   const hasData = state.data !== undefined;
   const nodes = state.data?.nodes ?? [];
-  const node = selectPreferredNode(nodes, nodeId || null);
+  const node = (nodeId ? nodes.find(n => n.node_id === nodeId) : undefined) ?? selectPreferredNode(nodes);
   const title = t('settings.models.title');
   const staleNotice = hasData && state.isError ? <div className="model-notice" role="status"><p>{text('刷新电脑状态失败，当前显示上次读取的结果；正在编辑的内容已保留。', 'Could not refresh computer status. Showing the last known state; your edits are preserved.')}</p><button type="button" onClick={() => void state.refetch()}>{text('重试', 'Retry')}</button></div> : null;
   return <section className="model-settings-page"><div className="model-settings-inner">

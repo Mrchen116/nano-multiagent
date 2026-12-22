@@ -831,6 +831,32 @@ it('defaults to an online node and distinguishes duplicate node names with statu
   await userEvent.click(trigger);
   expect(screen.getByRole('option', { name: 'MacBook Pro · 离线 (aaa111)' })).toBeInTheDocument();
   expect(screen.getByRole('option', { name: 'MacBook Pro · 在线 (bbb222)' })).toBeInTheDocument();
+
+  // Explicit user selection of an offline node must stick instead of snapping back to the online node.
+  await userEvent.click(screen.getByRole('option', { name: 'MacBook Pro · 离线 (aaa111)' }));
+  expect(screen.getByRole('combobox', { name: '选择电脑' })).toHaveTextContent('MacBook Pro · 离线 (aaa111)');
+  expect(await screen.findByText('电脑暂时无法连接')).toBeInTheDocument();
+});
+
+it('keeps the edited node mounted when it temporarily goes offline while another node is online', async () => {
+  const nodeA = { node_id: 'node-a', node_name: 'Workstation A', alias: null, status: 'online' };
+  const nodeB = { node_id: 'node-b', node_name: 'Workstation B', alias: null, status: 'online' };
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [nodeA, nodeB], agents: [], install });
+  const cache = mount();
+
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit Team service' }));
+  await userEvent.clear(screen.getByLabelText('Service name'));
+  await userEvent.type(screen.getByLabelText('Service name'), 'Mid-edit draft');
+
+  vi.mocked(getOnboarding).mockResolvedValue({
+    nodes: [{ ...nodeA, status: 'offline' }, nodeB],
+    agents: [],
+    install,
+  });
+  await act(() => cache.invalidateQueries({ queryKey: ['onboarding'] }));
+
+  expect(await screen.findByText('Computer unavailable')).toBeInTheDocument();
+  expect(screen.getByLabelText('Service name')).toHaveValue('Mid-edit draft');
 });
 
 it('shows timeout/unconfirmed review copy instead of misleading conflict copy when save fails over the network', async () => {
