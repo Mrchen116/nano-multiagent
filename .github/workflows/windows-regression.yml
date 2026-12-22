@@ -39,7 +39,7 @@ jobs:
       - run: npm --prefix src/IM/frontend ci
       - run: pnpm build
       - run: ./tests/integration/windows/build-helpers.ps1
-      - run: pnpm test --shard=${{ matrix.shard }}/6
+      - run: pnpm test --shard=${{ matrix.shard }}/6 --maxWorkers=1
 
   desktop:
     name: ${{ inputs.suite == 'nightly' && 'Windows upgrade and chaos' || 'Windows source smoke' }}

@@ -64,7 +64,15 @@ def test_windows_workflows():
         win["backend"]["steps"][-2]["run"]
         == "./tests/integration/windows/build-helpers.ps1"
     )
-    assert win["backend"]["steps"][-1]["run"] == ci["backend-tests"]["steps"][-1]["run"]
+    # Only Windows nightly limits contention inside a shard. Both run the full suite.
+    command = "pnpm test --shard=${{ matrix.shard }}/6"
+    assert ci["backend-tests"]["steps"][-1]["run"] == command
+    assert win["backend"]["steps"][-1] == {"run": command + " --maxWorkers=1"}
+    assert win["backend"]["timeout-minutes"] == "45"
+    assert win["backend"]["strategy"] == {
+        "fail-fast": "false",
+        "matrix": {"shard": ["1", "2", "3", "4", "5", "6"]},
+    }
     for job in win.values():
         assert job["runs-on"] == "windows-2025"
         assert "continue-on-error" not in job
