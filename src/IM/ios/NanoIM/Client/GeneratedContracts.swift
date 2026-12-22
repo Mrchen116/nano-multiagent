@@ -133,6 +133,15 @@ enum UserNotificationKindContract: String, Codable, CaseIterable, Sendable, Hash
     case chatPermission = "chat_permission"
 }
 
+enum UserStreamCloseCode: Int, CaseIterable {
+    case goingAway = 1001
+    case unsupportedData = 1003
+    case policyViolation = 1008
+    case messageTooBig = 1009
+    case tryAgainLater = 1013
+    case replaced = 4009
+}
+
 extension IMHTTPRoute {
     static let queries: [String: QueryFields] = [
         "GET /im/v1/usage/summary": .init(required: [], optional: ["days", "channel", "version", "platform"]),

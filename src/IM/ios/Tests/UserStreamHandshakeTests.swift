@@ -179,8 +179,11 @@ extension ChatLocalFirstTests {
         XCTAssertEqual(err4009?.retryAfter, 30)
         XCTAssertEqual(err4009?.code, "stream_replaced")
 
-        let passthrough = classifyUserStreamFailure(URLError(.timedOut), response: nil, closeCodeRawValue: 1000)
-        XCTAssertEqual((passthrough as? URLError)?.code, .timedOut)
+        XCTAssertEqual(UserStreamCloseCode.allCases.map(\.rawValue).sorted(), [1001, 1003, 1008, 1009, 1013, 4009])
+        for code in [1000, 1001, 1003, 1008, 1009, 4999] {
+            let passthrough = classifyUserStreamFailure(URLError(.timedOut), response: nil, closeCodeRawValue: code)
+            XCTAssertEqual((passthrough as? URLError)?.code, .timedOut)
+        }
     }
 }
 
