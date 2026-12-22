@@ -1,5 +1,6 @@
+import { trackTestPhases } from './helpers/test-phases.js';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { codexFileAllowed } from '../src/policy/file-approval.js';
@@ -8,6 +9,9 @@ import { fixtureCompletionModels } from './helpers/fixture-completion-models.js'
 import { prepareProfile, RuntimeClient } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
+
+const shell = process.platform === 'win32' ? 'pwsh' : 'bash';
+const tempRoot = process.platform === 'win32' ? tmpdir() : '/tmp';
 
 type Audit = { callId: string; source: string; reviewer?: { model: string } };
 type Action = { name: string; args: Record<string, unknown> };
@@ -71,7 +75,7 @@ export function apply(ctx) {
     try {
       await client.rpc.request('initialize', { protocol:1, agents:[{
         agentId:binding.agentId, revision, mode:'global', workspace:cwd,
-        provider:'fixture', model:'main', toolAllowlist:['read', 'edit', 'write', 'bash', 'subagent', 'send_message'],
+        provider:'fixture', model:'main', toolAllowlist:['read', 'edit', 'write', shell, 'subagent', 'send_message'],
         approval:{ ...approvalDefaults, globalRoot:home, reviewer:{ provider:'fixture', model:'review-before' }, ...approval },
       }], bindings:[binding] });
       await client.rpc.request('session.ensure', binding);
@@ -95,7 +99,7 @@ async function submit(client: RuntimeClient, id: string, action: Action, instruc
 
 it('executes native Codex file tools in the workspace and temp, and sends other effects to the model', async () => {
   const home = await mkdtemp(join(homedir(), '.nano-file-approval-'));
-  const temp = await mkdtemp('/tmp/nano-file-approval-');
+  const temp = await mkdtemp(join(tempRoot, 'nano-file-approval-'));
   const cwd = join(home, 'workspace');
   let client: RuntimeClient | undefined;
   try {
@@ -104,7 +108,7 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
     await writeFile(join(temp, 'AGENTS.md'), 'protected');
     await symlink(join(home, 'outside.txt'), join(temp, 'escape.txt'));
     await mkdir(join(home, 'elsewhere', 'nested'), { recursive:true });
-    await symlink(join(home, 'elsewhere', 'nested'), join(temp, 'jump'));
+    await symlink(join(home, 'elsewhere', 'nested'), join(temp, 'jump'), 'dir');
     const tempFile = join(temp, 'temporary.txt');
     const canonicalTempFile = join(await realpath(temp), 'temporary.txt');
     const start = await fixture(home, cwd);
@@ -119,7 +123,7 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
     await submit(client, 'escape', write(join(temp, 'escape.txt')));
     await submit(client, 'parent-traversal', write(temp + '/jump/../created.txt'));
     await submit(client, 'blocked', write('blocked.txt'));
-    await submit(client, 'bash', { name:'bash', args:{ command:'printf hello' } });
+    await submit(client, shell, { name:shell, args:{ command:shell === 'pwsh' ? 'Write-Output hello' : 'printf hello' } });
 
     expect(await readFile(join(cwd, 'local.txt'), 'utf8')).toBe('proof');
     expect(await readFile(tempFile, 'utf8')).toBe('edited');
@@ -135,7 +139,7 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
     const reviews = (await readFile(join(home, 'reviews'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     // Each terminal deny triggers one silent denial-reconsideration resample.
     expect(reviews.map(({ action }) => action.name)).toEqual([
-      'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'bash', 'bash',
+      'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', 'write', shell, shell,
     ]);
 
     await client.shutdown();
@@ -151,7 +155,9 @@ it('executes native Codex file tools in the workspace and temp, and sends other 
   }
 }, 30_000);
 
+// Four independent runtime boots share one test budget. Each child turn still has 8s.
 it('uses current approval in both directions when the same child resumes after restart', async () => {
+  const phase = trackTestPhases('initial runtime');
   const home = await mkdtemp(join(homedir(), '.nano-child-approval-'));
   const cwd = join(home, 'workspace');
   let client: RuntimeClient | undefined;
@@ -159,6 +165,7 @@ it('uses current approval in both directions when the same child resumes after r
     await mkdir(cwd);
     const start = await fixture(home, cwd);
     client = await start({ dangerouslySkipPermissions:true });
+    phase('initial session');
     const childAction = write(join(home, 'initial.txt'));
     await submit(client, 'delegate', { name:'delegate_worker', args:{
       action:'start', message:message(childAction), label:'Original delegated fixture',
@@ -173,6 +180,7 @@ it('uses current approval in both directions when the same child resumes after r
         { timeout:8000 }).toBe(turns);
     };
     expect(await readFile(join(home, 'initial.txt'), 'utf8')).toBe('proof');
+    phase('restart and resume');
     await client.shutdown();
     client = await start();
     await resume('review', 2, write(join(home, 'blocked-again.txt')));
@@ -196,10 +204,10 @@ it('uses current approval in both directions when the same child resumes after r
     if (client) await client.shutdown();
     await rm(home, { recursive:true, force:true });
   }
-}, 40_000);
+}, process.platform === 'win32' ? 80_000 : 40_000);
 
 it('keeps protected temp descendants and scoped replacement tools in review', async () => {
-  const home = await mkdtemp('/tmp/nano-protected-file-approval-');
+  const home = await mkdtemp(join(tempRoot, 'nano-protected-file-approval-'));
   const cwd = join(home, 'workspace');
   let client: RuntimeClient | undefined;
   try {

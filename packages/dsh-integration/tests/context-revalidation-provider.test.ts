@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { beginAnthropicReply } from '../../../scripts/fixtures/anthropic-test-wire.mjs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -30,7 +30,7 @@ it.each([
   { label: 'default document / model-requested window reset', legacy: false, windows: true, modelRequested: true },
   { label: 'explicit legacy / creator denylist / native summarization', legacy: true, windows: false, modelRequested: false },
 ])('revalidates Memory, fixed P9/creator and Task scope on HTTP after $label', async ({ legacy, windows, modelRequested }) => {
-  const prefix = join(tmpdir(), 'nano-context-revalidation-wire-');
+  const prefix = join(await realpath(tmpdir()), 'nano-context-revalidation-wire-');
   const home = await mkdtemp(prefix);
   const requests: Wire[] = [], consumed = new Set<string>(), committed: any[] = [];
   const originals = new Map<string, Original>();
@@ -45,7 +45,7 @@ it.each([
   const entry = join(home, '.nanoassistant/memory/MEMORY.md');
   const page = join(home, '.nanoassistant/memory/knowledge/preferences.md');
   const packaged = fileURLToPath(new URL('../../personal-assistant/assets/skills/skill-creator/', import.meta.url));
-  const packagedBody = (await readFile(join(packaged, 'SKILL.md'), 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, '').trim();
+  const packagedBody = (await readFile(join(packaged, 'SKILL.md'), 'utf8')).replaceAll('\r\n', '\n').replace(/^---\n[\s\S]*?\n---\n/, '').trim();
   const taskTitle = 'CURRENT_TASK_' + cell;
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
@@ -203,7 +203,7 @@ it.each([
     const initial = await submit('before-' + cell);
     expect(initial).toHaveLength(2); initial.forEach(assembly);
     expect(strings(initial[0]!.body.messages)).toContain('HUMAN_before-' + cell);
-    expect(strings(initial[1]!.body.messages)).toContain(packagedBody);
+    expect(strings(initial[1]!.body.messages).replaceAll('\r\n', '\n')).toContain(packagedBody);
     expect(strings(initial[1]!.body.messages)).toContain(join(builtin, 'skill-creator'));
     const results = initial[1]!.body.messages.flatMap((message: any) => Array.isArray(message.content) ? message.content : [])
       .filter((block: any) => block.type === 'tool_result');

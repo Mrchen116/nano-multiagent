@@ -1,3 +1,4 @@
+import { trackTestPhases } from './helpers/test-phases.js';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
 
+// One multi-workspace boot took 29s under Windows shard load. This test boots twice.
 it('defaults new and existing Agents to context management and persists explicit workspace opt-out', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-context-default-'));
   const workspaces = Object.fromEntries(['fresh', 'old', 'disabled'].map(name => [name, join(home, name)]));
@@ -42,10 +44,13 @@ it('defaults new and existing Agents to context management and persists explicit
       await expect.poll(async () => (await view('fresh')).pending).toBeUndefined();
       expect((await view('fresh')).error).toBeUndefined();
     };
+    const phase = trackTestPhases('initial runtime');
     await prepareProfile(home); await start();
+    phase('initial session');
     for (const id of ['fresh','old','peer','sdk','global']) {
       expect(await tools(id),id).toEqual(expect.arrayContaining(contextTools));
       expect(await tools(id),id).not.toContain('bash');
+      expect(await tools(id),id).not.toContain('pwsh');
       expect(await tools(id),id).not.toContain('plugin_manager');
     }
     expect(await tools('disabled')).toEqual([]);
@@ -58,6 +63,7 @@ it('defaults new and existing Agents to context management and persists explicit
     await toggle(false);
     expect(await tools('fresh')).toEqual([]); expect(await tools('peer')).toEqual([]);
     expect(await tools('old')).toEqual(expect.arrayContaining(contextTools));
+    phase('restart and resume');
     await client!.shutdown(); client = undefined; await start(true);
     expect(await tools('fresh')).toEqual([]); expect(await tools('peer')).toEqual([]);
     expect(await tools('disabled')).toEqual([]);
@@ -67,10 +73,12 @@ it('defaults new and existing Agents to context management and persists explicit
     expect((await tools('peer')).sort()).toEqual(contextTools);
   } catch (error) { throw new Error(`${String(error)}\n${logs}`,{cause:error}); }
   finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
-}, 30_000);
+}, process.platform === 'win32' ? 75_000 : 30_000);
 
 
+// The original 15s outer limit expired under Windows shard load. Track startup separately.
 it('gives a private Personal Agent the same default context tools without business permissions', async () => {
+  const phase = trackTestPhases('PA runtime startup');
   const home = await mkdtemp(join(tmpdir(), 'nano-pa-context-default-'));
   let client: RuntimeClient | undefined;
   try {
@@ -79,12 +87,18 @@ it('gives a private Personal Agent the same default context tools without busine
     const config = {agentId:'pa',revision:'1',workspace:home,mode:'global',provider:'deepseek-official',model:'deepseek-flash',toolAllowlist:[],
       personal:{bindingId:'binding',ownerId:'owner',conversationId:'dm',epoch:1}};
     await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[]});
+    phase('PA session');
     await client.rpc.request('session.ensure',{sessionId:'pa-default',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
+    phase('PA capabilities');
     const view = await client.rpc.request('session.capabilities',{sessionId:'pa-default'}) as {tools:string[]};
     expect(view.tools).toEqual(expect.arrayContaining(contextTools));
-    expect(view.tools).not.toContain('bash'); expect(view.tools).not.toContain('plugin_manager');
-  } finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
-}, 15_000);
+    expect(view.tools).not.toContain('bash'); expect(view.tools).not.toContain('pwsh'); expect(view.tools).not.toContain('plugin_manager');
+  } finally {
+    phase('PA cleanup');
+    try { await client?.shutdown(); }
+    finally { await rm(home,{recursive:true,force:true}); }
+  }
+}, process.platform === 'win32' ? 30_000 : 15_000);
 
 it.each(['cc','codex','dsh'] as const)('allows bounded internal context operations with %s Auto off while retaining child business denial', async (rules) => {
   const home = await mkdtemp(join(tmpdir(), 'nano-context-approval-'));
