@@ -481,7 +481,6 @@ it('skips deps.runtime.start() in createDaemonModelImporter when ordinary DSH is
       state: 'dormant',
       agents: [],
       generation: 1,
-      state: 'available',
       runtime: { available: false, request: vi.fn() },
     } as unknown as RuntimePartition;
     const importer = createDaemonModelImporter({
