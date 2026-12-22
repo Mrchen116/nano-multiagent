@@ -147,6 +147,7 @@ FRONTEND_CORE_SHARED_PREFIXES = (
 FRONTEND_CORE_SHARED_FILES = frozenset(
     {
         "src/IM/frontend/src/desktop/desktop-context.ts",
+        "src/IM/frontend/src/desktop/lan-address.ts",
         "src/IM/frontend/src/features/chat/chat-list-cache.ts",
         "src/IM/frontend/src/features/chat/chat-local-db.ts",
         "src/IM/frontend/package.json",
