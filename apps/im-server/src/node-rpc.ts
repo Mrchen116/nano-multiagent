@@ -18,8 +18,18 @@ interface Pending<Connection> {
 
 /** Allow CLI authentication and cold ACP probes to settle before the control request expires. */
 export const CLI_PROBE_REQUEST_TIMEOUT_MS = 60_000;
+/** Bound non-Windows model setup actions that may wake DSH or probe external LLM endpoints. */
+export const MODEL_SETUP_ACTION_TIMEOUT_MS = 30_000;
 /** Bound online node runtime settings and custom ACP worker deletion mutations. */
 export const NODE_CONTROL_MUTATION_TIMEOUT_MS = 15_000;
+
+const SLOW_SETUP_ACTIONS = new Set([
+  'discover',
+  'login',
+  'save',
+  'verify_save',
+  'confirm_save',
+]);
 
 const WINDOWS_SLOW_MUTATION_COMMANDS = new Set<NodeCommand>([
   'agent.create',
@@ -52,6 +62,8 @@ const CONSUMED_LATE_REPLIES = new Set<string>([
   'node.runtime_settings.update.result',
   'node.acp_workers.upsert.result',
   'node.acp_workers.delete.result',
+  'node.setup',
+  'node.browser',
 ]);
 
 /** Own request correlation and timers, independently of IM persistence and business services. */
@@ -68,14 +80,18 @@ export class NodeRpc<Connection> {
     // These calls await cold CLI auth/model probes before replying on every OS.
     const waitsForCliProbe = command === 'node.workers.refresh' || command === 'node.acp_workers.upsert'
       || (command === 'node.setup.request' && 'action' in payload && payload.action === 'refresh_cli');
+    const waitsForSetupAction = command === 'node.setup.request'
+      && 'action' in payload
+      && typeof payload.action === 'string'
+      && SLOW_SETUP_ACTIONS.has(payload.action);
     const slowReply = slowWindowsMutation || command === 'node.agent.signature.request';
     const workQuery = command === 'node.work.query';
     const verification = command === 'node.runtime.verify';
     const applying = command === 'agent.runtime.restart' || command === 'agent.runtime.reconnect' || command === 'agent.config.apply' || command === 'agent.create';
     const controlMutation = command === 'node.runtime_settings.update' || command === 'node.acp_workers.delete';
     const abortable = inspection || !CONFIGURATION_COMMANDS.has(command);
-    const carriesDeadline = workQuery || verification || applying || inspection || slowReply || waitsForCliProbe || controlMutation;
-    const timeoutMs = workQuery ? 5_000 : verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : controlMutation ? NODE_CONTROL_MUTATION_TIMEOUT_MS : 10_000);
+    const carriesDeadline = workQuery || verification || applying || inspection || slowReply || waitsForCliProbe || waitsForSetupAction || controlMutation;
+    const timeoutMs = workQuery ? 5_000 : verification ? 40_000 : applying && !isWindows ? 45_000 : inspection ? inspectionTimeouts(isWindows, command === 'node.capabilities.resolve').rpcMs : (waitsForCliProbe ? CLI_PROBE_REQUEST_TIMEOUT_MS : slowReply ? 60_000 : waitsForSetupAction ? MODEL_SETUP_ACTION_TIMEOUT_MS : controlMutation ? NODE_CONTROL_MUTATION_TIMEOUT_MS : 10_000);
     const abortError = () => inspection
       ? Object.assign(new Error('Catalog request cancelled'), {statusCode:503})
       : (signal?.reason instanceof Error ? signal.reason : Object.assign(new Error('Node request cancelled'), {statusCode:503, code:'request_cancelled'}));

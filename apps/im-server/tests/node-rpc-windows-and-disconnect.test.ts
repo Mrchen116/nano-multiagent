@@ -9,6 +9,7 @@ import type { ImContext } from '../src/context.js';
 import { openDatabase } from '../src/db.js';
 import {
   CLI_PROBE_REQUEST_TIMEOUT_MS,
+  MODEL_SETUP_ACTION_TIMEOUT_MS,
   NODE_CONTROL_MUTATION_TIMEOUT_MS,
   NodeRpc,
 } from '../src/node-rpc.js';
@@ -369,5 +370,52 @@ describe('NodeRpc disconnect cleanup, AbortSignal support, and 15s control mutat
     } finally {
       close();
     }
+  });
+
+  it('grants 30s timeout to non-Windows slow node.setup.request actions and absorbs late node.setup / node.browser replies', async () => {
+    vi.useFakeTimers();
+    const posix = createRpcFixture({ windows: false });
+    const conn = posix.connection;
+
+    const discoverReq = posix.rpc.request('node-posix-1', 'node.setup.request', {
+      request_id: 'discover-1',
+      action: 'discover',
+      protocol: 'openai-completions',
+      base_url: 'http://10.0.2.2:18082/v1',
+    });
+    expect(posix.sent[0]).toMatchObject({
+      type: 'node.setup.request',
+      payload: {
+        request_id: 'discover-1',
+        deadline_at: Date.now() + MODEL_SETUP_ACTION_TIMEOUT_MS,
+      },
+    });
+
+    // Must remain alive past the 10s default timeout.
+    await vi.advanceTimersByTimeAsync(15_000);
+    const discoverTimedOut = expect(discoverReq).rejects.toMatchObject({ statusCode: 504 });
+    await vi.advanceTimersByTimeAsync(MODEL_SETUP_ACTION_TIMEOUT_MS - 15_000);
+    await discoverTimedOut;
+
+    // Late replies after timeout must be consumed instead of rejected as unsupported frames.
+    expect(posix.rpc.accept(conn, 'node.setup', { request_id: 'discover-1', ok: true })).toBe(true);
+    expect(posix.rpc.accept(conn, 'node.browser', { request_id: 'browser-late', ok: true })).toBe(true);
+
+    // refresh_cli keeps 60s and Windows keeps 60s.
+    const refreshReq = posix.rpc.request('node-posix-1', 'node.setup.request', {
+      request_id: 'refresh-cli-1',
+      action: 'refresh_cli',
+    });
+    expect(posix.sent[1]).toMatchObject({
+      type: 'node.setup.request',
+      payload: {
+        request_id: 'refresh-cli-1',
+        deadline_at: Date.now() + CLI_PROBE_REQUEST_TIMEOUT_MS,
+      },
+    });
+    const refreshTimedOut = expect(refreshReq).rejects.toMatchObject({ statusCode: 504 });
+    await vi.advanceTimersByTimeAsync(CLI_PROBE_REQUEST_TIMEOUT_MS);
+    await refreshTimedOut;
+    posix.rpc.close();
   });
 });

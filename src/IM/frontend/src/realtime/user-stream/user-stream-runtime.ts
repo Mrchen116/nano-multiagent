@@ -550,7 +550,20 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       invalidateConnection();
       return;
     }
-    if (current.userId === activeUserId && current.accessToken === activeToken) return;
+    if (current.userId === activeUserId) {
+      if (current.accessToken === activeToken) return;
+      // An already-open user stream is bound to the server session_id, not the short-lived JWT,
+      // and a background token refresh must not break an active 1013/429 server cooldown either.
+      if (socket?.readyState === SOCKET_OPEN || (pendingStatusKind === "cooldown" && retryTimer !== null)) {
+        activeToken = current.accessToken;
+        return;
+      }
+      void beginConnection();
+      return;
+    }
+    if (activeUserId !== null) {
+      invalidateConnection();
+    }
     void beginConnection();
   }
 

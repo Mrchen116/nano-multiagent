@@ -880,7 +880,25 @@ export async function createServer(options: ServerOptions = {}) {
         c.socket.close(1012, "heartbeat_timeout");
       }
     }
-    for (const b of ctx.gateway.browsers) if (!ctx.gateway.browserValid(b)) b.socket.close(1008);
+    const nowMs = Date.now();
+    for (const b of ctx.gateway.browsers) {
+      if (!ctx.gateway.browserValid(b)) {
+        b.socket.close(1008);
+        continue;
+      }
+      const idleMs = nowMs - b.lastSeen;
+      if (idleMs > 90_000) {
+        ctx.gateway.browsers.delete(b);
+        if (typeof b.socket.terminate === "function") b.socket.terminate();
+        else b.socket.close(1001);
+      } else if (idleMs > 45_000 && typeof b.socket.ping === "function") {
+        try {
+          b.socket.ping();
+        } catch {
+          // Ignore sockets already transitioning to closed.
+        }
+      }
+    }
   }, 5000);
   guard.unref();
   app.addHook("onClose", async () => {

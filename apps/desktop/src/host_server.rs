@@ -5631,7 +5631,7 @@ async fn handle_im_ws_proxy(
     if let Err(err) = verify_capability_guard(&state, &headers) {
         return err;
     }
-    let (im_origin, key,epoch_rx) = {
+    let (im_origin, key, mut epoch_rx) = {
         let cfg = state.host_config.read().unwrap();
         (cfg.runtime_im_origin(), cfg.storage_key(),state.session_epoch_tx.subscribe())
     };
@@ -5650,45 +5650,35 @@ async fn handle_im_ws_proxy(
     upstream_url.set_path(&format!("/im/ws/{}", subpath.trim_start_matches('/')));
     upstream_url.set_query(uri.query());
 
-    let bypass_direct = crate::config::lan_id(&key).is_some();
-    let proxy = state.network_proxy.clone();
-    ws.on_upgrade(move |client_ws| {
-        bridge_upstream_ws(
-            client_ws,
-            upstream_url.to_string(),
-            im_origin,
-            epoch_rx,
-            proxy,
-            bypass_direct,
-        )
-    })
-}
-
-async fn bridge_upstream_ws(
-    mut client_ws: WebSocket,
-    upstream_url: String,
-    im_origin: String,
-    mut epoch_rx: watch::Receiver<u64>,
-    proxy: Arc<crate::network_proxy::ProxyManager>,
-    bypass_direct: bool,
-) {
-    let Ok(mut req) = upstream_url.into_client_request() else {
-        let _ = client_ws.close().await;
-        return;
+    let Ok(mut req) = upstream_url.as_str().into_client_request() else {
+        return json_error(StatusCode::BAD_GATEWAY, "Invalid upstream WebSocket URL");
     };
     if let Ok(hv) = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&im_origin) {
         req.headers_mut().insert("Origin", hv);
     }
+
+    let bypass_direct = crate::config::lan_id(&key).is_some();
     let connected = tokio::select! {
         biased;
-        _ = epoch_rx.changed() => return,
-        result = proxy.connect_ws(req, bypass_direct) => result,
+        _ = epoch_rx.changed() => {
+            return json_error(StatusCode::CONFLICT, "Workspace changed");
+        }
+        result = state.network_proxy.connect_ws(req, bypass_direct) => result,
     };
-    let Ok(mut upstream_ws) = connected else {
-        let _ = client_ws.close().await;
-        return;
+    let Ok(upstream_ws) = connected else {
+        return json_error(StatusCode::BAD_GATEWAY, "Upstream WebSocket unavailable");
     };
 
+    ws.on_upgrade(move |client_ws| bridge_upstream_ws(client_ws, upstream_ws, epoch_rx))
+}
+
+async fn bridge_upstream_ws(
+    mut client_ws: WebSocket,
+    mut upstream_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    mut epoch_rx: watch::Receiver<u64>,
+) {
     // Cancel a blocked send as well as the read when the workspace changes.
     let forward = async {
         loop {
@@ -5733,6 +5723,16 @@ async fn bridge_upstream_ws(
                                 reason: f.reason.to_string().into(),
                             });
                             let _ = client_ws.send(AxumWsMessage::Close(mapped)).await;
+                            // Wait briefly for the WebView to complete RFC 6455 close handshake
+                            // so dropping the socket doesn't emit TCP RST and turn 1013/1008 into 1006.
+                            let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                                while let Some(Ok(msg)) = client_ws.recv().await {
+                                    if matches!(msg, AxumWsMessage::Close(_)) {
+                                        break;
+                                    }
+                                }
+                            })
+                            .await;
                             break;
                         }
                         _ => break,
@@ -12707,5 +12707,107 @@ function makeEnv(fetchImpl) {
                 String::from_utf8_lossy(&vm_out.stderr)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn ws_proxy_rejects_unreachable_upstream_before_101_and_preserves_upstream_1013_close_code() {
+            use axum::extract::ws::{CloseFrame as AxumCloseFrame, Message as AxumMsg, WebSocketUpgrade};
+            use axum::routing::get;
+
+            // 1. Unreachable upstream must return HTTP 502 instead of upgrading to 101 first.
+            let dead_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dead_port = dead_listener.local_addr().unwrap().port();
+            drop(dead_listener);
+            let tmp_dead = tempfile::tempdir().unwrap();
+            let paths_dead = DesktopPaths::resolve(&DesktopCliOptions {
+                isolated_root: Some(tmp_dead.path().to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+            let dead_host = start_host_server(
+                paths_dead,
+                Some(&format!("http://127.0.0.1:{dead_port}")),
+                None,
+                Arc::new(NoopUiBridge::default()),
+            )
+            .await
+            .unwrap();
+            let mut dead_req = format!("ws://127.0.0.1:{}/im/ws/user?ticket=x", dead_host.state.port)
+                .into_client_request()
+                .unwrap();
+            dead_req.headers_mut().insert(
+                "Cookie",
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!(
+                    "{}={}",
+                    CAP_COOKIE_NAME, dead_host.state.cap_token
+                ))
+                .unwrap(),
+            );
+            let dead_err = tokio_tungstenite::connect_async(dead_req).await.unwrap_err();
+            match dead_err {
+                tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+                }
+                other => panic!("expected HTTP 502 before upgrade, got {other:?}"),
+            }
+
+            // 2. Upstream closing immediately with 1013 must arrive as Close(1013) at the proxy client.
+            let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_origin = format!("http://{}", upstream_listener.local_addr().unwrap());
+            let upstream_app = Router::new().route(
+                "/im/ws/user",
+                get(|ws: WebSocketUpgrade| async move {
+                    ws.on_upgrade(|mut socket| async move {
+                        let _ = socket
+                            .send(AxumMsg::Close(Some(AxumCloseFrame {
+                                code: 1013,
+                                reason: "rate-limited".into(),
+                            })))
+                            .await;
+                    })
+                }),
+            );
+            let upstream_task = tokio::spawn(async move {
+                axum::serve(upstream_listener, upstream_app).await.unwrap();
+            });
+            let tmp_live = tempfile::tempdir().unwrap();
+            let paths_live = DesktopPaths::resolve(&DesktopCliOptions {
+                isolated_root: Some(tmp_live.path().to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+            let live_host = start_host_server(
+                paths_live,
+                Some(&upstream_origin),
+                None,
+                Arc::new(NoopUiBridge::default()),
+            )
+            .await
+            .unwrap();
+            let mut live_req = format!("ws://127.0.0.1:{}/im/ws/user?ticket=x", live_host.state.port)
+                .into_client_request()
+                .unwrap();
+            live_req.headers_mut().insert(
+                "Cookie",
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!(
+                    "{}={}",
+                    CAP_COOKIE_NAME, live_host.state.cap_token
+                ))
+                .unwrap(),
+            );
+            let (mut client_ws, _) = tokio_tungstenite::connect_async(live_req).await.unwrap();
+            let first_msg = tokio::time::timeout(Duration::from_secs(3), client_ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            match first_msg {
+                TungsteniteMsg::Close(Some(frame)) => {
+                    assert_eq!(u16::from(frame.code), 1013);
+                    assert_eq!(frame.reason.as_ref(), "rate-limited");
+                }
+                other => panic!("expected Close(1013), got {other:?}"),
+            }
+            upstream_task.abort();
     }
 }
