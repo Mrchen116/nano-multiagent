@@ -1,3 +1,4 @@
+import { failWorkSync } from './work-sync-error.js';
 import { createHash } from 'node:crypto';
 import { workTerminalStatus } from './work-terminal.js';
 import { preloadWorkExecutionLinks, workExecutionLinks, type WorkExecutionLinkCache } from './work-execution-links.js';
@@ -85,7 +86,7 @@ export function workRedaction(db: DatabaseSync, node: string, journal: string, s
   const row = one(db, 'SELECT * FROM work_sync_redactions WHERE (node_id=? AND journal_id=? AND seq=?) OR event_id=?', node, journal, seq, eventId);
   if (!row) return undefined;
   if (row.node_id !== node || row.journal_id !== journal || row.seq !== seq || row.event_id !== eventId || (root !== undefined && row.root_agent_id !== root))
-    fail(409, 'event_identity_conflict');
+    failWorkSync('event_identity_conflict');
   return row.root_agent_id;
 }
 
@@ -264,11 +265,11 @@ export class WorkRecords {
    */
   register(root: string, session: string, node: string, p: SessionMetadata, metadataOnly = false) {
     if (!["global_main", "subagent", "workflow", "cron", "worker"].includes(p.scope ?? ""))
-      fail(400, "invalid_scope");
+      failWorkSync('invalid_scope');
     if (["subagent", "workflow", "worker"].includes(p.scope ?? "")) {
       const parent = this.session(root, p.parent_session_id ?? "");
       if (parent.scope === "worker" || (p.scope === "worker" && (parent.scope !== "global_main" || parent.node_id !== node)))
-        fail(409, "invalid_worker_parent");
+        failWorkSync('invalid_worker_parent');
     }
     const old = one(this.db, "SELECT * FROM agent_work_sessions WHERE session_id=?", session) as WorkSessionRecord | undefined;
     if (
@@ -278,20 +279,20 @@ export class WorkRecords {
         old.scope !== p.scope ||
         old.parent_session_id !== (p.parent_session_id ?? null))
     )
-      fail(409, "session_identity_conflict");
+      failWorkSync('session_identity_conflict');
     if (p.scope === 'worker' && old) {
       const previous = this.sessionView(old);
       if ((previous.runtime !== undefined && previous.runtime !== p.runtime) ||
           (previous.call_id !== undefined && previous.call_id !== p.call_id) ||
           (previous.title !== undefined && previous.title !== p.title))
-        fail(409, 'session_identity_conflict');
+        failWorkSync('session_identity_conflict');
       if (previous.worker_records_revision) p.worker_records_revision = previous.worker_records_revision;
     }
     if (p.scope === "global_main") {
       const oldPayload = old ? (JSON.parse(old.payload) as SessionMetadata) : undefined;
       if (oldPayload?.retired && !oldPayload.historical_only) {
         if (!(p.retired === true && p.retired_reason === 'runtime_switch')) {
-          fail(409, "retired_main_session");
+          failWorkSync('retired_main_session');
         }
       }
       const other = one(
@@ -307,7 +308,7 @@ export class WorkRecords {
         // in runtime alone never authorizes replacement of another live root.
         const isAuthorizedRuntimeSwitch = p.supersedes_session_id === other.session_id || p.retired_reason === 'runtime_switch';
         if (!isPaRestore && !isAuthorizedRuntimeSwitch) {
-          fail(409, "main_session_conflict");
+          failWorkSync('main_session_conflict');
         }
         const reason = isAuthorizedRuntimeSwitch ? 'runtime_switch' : 'pa_restore';
         this.db
@@ -390,20 +391,20 @@ export class WorkRecords {
       : undefined;
     transaction(this.db, () => {
       for (const [i, e] of p.events.entries()) {
-        if (e.seq !== p.from_seq + i) fail(400, "invalid_sequence");
+        if (e.seq !== p.from_seq + i) failWorkSync('invalid_sequence');
         if (workRedaction(this.db, node, p.journal_id, e.seq, e.event_id, e.root_agent_id)) {
-          if (e.seq > through + 1) fail(400, 'invalid_sequence');
+          if (e.seq > through + 1) failWorkSync('invalid_sequence');
           through = Math.max(through, e.seq);
           continue;
         }
-        if (e.type === workRedactedType) fail(409, 'work_redaction_required');
+        if (e.type === workRedactedType) failWorkSync('work_redaction_required');
         const profile = one(
           this.db,
           "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND work_mode='global' AND is_stale=0",
           e.root_agent_id,
           node,
         );
-        if (!profile) fail(403, "scope_not_allowed");
+        if (!profile) failWorkSync('scope_not_allowed');
         const identityHash = workEventIdentityHash(e);
         const old = one(
           this.db,
@@ -423,7 +424,7 @@ export class WorkRecords {
             old.type !== e.type || old.turn_id !== (e.turn_id ?? null) ||
             (e.observed_at !== undefined && old.observed_at !== e.observed_at) || !payloadMatches
           )
-            fail(409, "event_identity_conflict");
+            failWorkSync('event_identity_conflict');
           continue;
         }
         // Revoked or pruned content is never replayed. Verify identity if a receipt remains.
@@ -436,10 +437,10 @@ export class WorkRecords {
             e.seq,
           );
           if (idReceipt && (idReceipt.event_id !== e.event_id || idReceipt.identity_sha256 !== identityHash))
-            fail(409, 'event_identity_conflict');
+            failWorkSync('event_identity_conflict');
           continue;
         }
-        if (e.seq !== through + 1) fail(400, "invalid_sequence");
+        if (e.seq !== through + 1) failWorkSync('invalid_sequence');
         const available = agentAvailable(this.db, profile);
         const fact = decodeWorkEvent(e).fact;
         const observedAt = e.observed_at ?? now();
@@ -454,7 +455,7 @@ export class WorkRecords {
           if (historical && fact.payload.scope === 'global_main') {
             const existing = one(this.db,'SELECT * FROM agent_work_sessions WHERE session_id=?',e.session_id);
             if (existing) {
-              if (existing.root_agent_id!==e.root_agent_id || existing.node_id!==node || existing.scope!=='global_main') fail(409,'session_identity_conflict');
+              if (existing.root_agent_id!==e.root_agent_id || existing.node_id!==node || existing.scope!=='global_main') failWorkSync('session_identity_conflict');
               // Preserve runtime_display_name / supersedes_session_id delivered by WorkSync when
               // agent.session.ensure pre-created the session row without those fields.
               if (available) {
@@ -491,18 +492,18 @@ export class WorkRecords {
             const nativeControl = session.runtime === 'dsh' && e.type === 'control_result';
             const nativeDetail = session.runtime === 'dsh' && (e.type === 'model_selected' || e.type === 'injection_consumed');
             if (session.node_id !== node || !(nativeControl || (e.turn_id && (workerDetailEvents.has(e.type) || nativeDetail))))
-              fail(403, 'scope_not_allowed');
+              failWorkSync('scope_not_allowed');
             firstWorkerRecord = !session.has_work_records;
           }
         }
         if (fact?.type === "session_linked") {
-          if (fact.payload.parent_session_id !== e.session_id) fail(403, "scope_not_allowed");
+          if (fact.payload.parent_session_id !== e.session_id) failWorkSync('scope_not_allowed');
           if (e.payload.child_turn_id && e.payload.parent_tool_call_id) {
             // A per-wake edge is independent of session registration. Repeated
             // wakes must preserve the worker's original dispatch and runtime.
             const child = one(this.db, 'SELECT root_agent_id,node_id,parent_session_id FROM agent_work_sessions WHERE session_id=?', fact.payload.child_session_id);
             if (child && (child.root_agent_id !== e.root_agent_id || child.node_id !== node || child.parent_session_id !== e.session_id))
-              fail(409, 'session_identity_conflict');
+              failWorkSync('session_identity_conflict');
           } else {
             this.register(e.root_agent_id, fact.payload.child_session_id, node, {
               ...fact.payload,

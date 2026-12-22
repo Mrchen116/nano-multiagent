@@ -1,6 +1,6 @@
 import { fetchImHttp } from '@nano/product-contracts/im-http-wire';
 import { createHash } from 'node:crypto';
-import { workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
+import { WORK_SYNC_ERROR_STATUS, type WorkSyncErrorCode, workSyncLimits as limits, workSyncHttp, workSyncCursor, workObject, workRedactedType, type WorkJournalEvent, type WorkSyncCursor, type WorkSyncPart, type WorkReadyCut } from '@nano/product-contracts';
 import { skeletonizeWorkEventForSync } from '@nano/product-contracts/work-payload-bounds';
 import { WorkJournalCorruptError, type InboxStore } from './inbox.js';
 
@@ -15,10 +15,47 @@ interface Options {
   edgeRelay?: () => boolean;
   onError: (error: unknown) => void;
 }
+type SyncAction = 'quarantine' | 'shrink' | 'forbidden' | 'pause' | 'retry';
+const serverActions = {
+  invalid_event: 'quarantine',
+  invalid_scope: 'quarantine',
+  invalid_sequence: 'shrink',
+  invalid_arguments: 'shrink',
+  invalid_work_redactions: 'pause',
+  invalid_journal: 'pause',
+  invalid_work_progress: 'pause',
+  invalid_part: 'pause',
+  part_hash_mismatch: 'pause',
+  event_hash_mismatch: 'pause',
+  invalid_runtime_token: 'retry',
+  node_not_registered: 'retry',
+  scope_not_allowed: 'forbidden',
+  event_identity_conflict: 'pause',
+  part_identity_conflict: 'pause',
+  invalid_worker_parent: 'pause',
+  session_identity_conflict: 'pause',
+  retired_main_session: 'pause',
+  main_session_conflict: 'pause',
+  work_redaction_required: 'pause',
+  event_too_large: 'pause',
+  work_sync_busy: 'retry',
+  work_sync_quota: 'retry',
+} satisfies Record<WorkSyncErrorCode, SyncAction>;
+
+function knownDetail(code: string): code is WorkSyncErrorCode {
+  return Object.hasOwn(WORK_SYNC_ERROR_STATUS, code);
+}
+
+/** Only matching status/detail pairs can authorize narrowing or isolating an upload. */
+export function classifyWorkSyncError(status: number, code: string): SyncAction {
+  if (knownDetail(code) && WORK_SYNC_ERROR_STATUS[code] === status) return serverActions[code];
+  return [400, 409, 413].includes(status) ? 'pause' : 'retry';
+}
+
 class SyncError extends Error {
   constructor(
     readonly code: string,
-    readonly pause = false,
+    readonly action: SyncAction = 'retry',
     readonly retryAfterMs = 0,
     readonly status?: number,
     message = code,
@@ -26,10 +63,12 @@ class SyncError extends Error {
   ) {
     super(message);
   }
+
+  // Unrecovered 400 errors must still pause, including failures of the single-event probe.
+  get pause() {
+    return this.action === 'pause' || this.action === 'shrink' || this.action === 'quarantine';
+  }
 }
-const quarantinableServerCodes = new Set(['invalid_event', 'invalid_scope']);
-const batchShrinkableServerCodes = new Set(['invalid_event', 'invalid_scope', 'invalid_sequence', 'invalid_arguments']);
-const forbiddenQuarantinableServerCodes = new Set(['scope_not_allowed']);
 const forbiddenMaxRetries = 3;
 const forbiddenRetryBaseMs = 500;
 const forbiddenRetryMaxMs = 2_000;
@@ -118,7 +157,7 @@ export class WorkSync {
 
   private async request({ path, init }: ReturnType<typeof workSyncHttp.cursor.request>): Promise<WorkSyncCursor> {
     if (typeof init.body === 'string' && Buffer.byteLength(init.body) > limits.requestMaxBytes)
-      throw new SyncError('work_sync_request_too_large', true);
+      throw new SyncError('work_sync_request_too_large', 'pause');
     const generation = this.options.authorize && await this.options.authorize();
     const produced = this.options.inbox.journalSeq;
     const pending = this.options.inbox.workProcessingPending;
@@ -142,23 +181,23 @@ export class WorkSync {
     if (!response.ok) {
       const retryAfter = Number(response.headers.get('retry-after')) * 1000;
       const detail = workObject(result) && typeof result.detail === 'string' ? result.detail : `work_sync_http_${response.status}`;
-      throw new SyncError(detail, [400, 409, 413].includes(response.status), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0, response.status);
+      throw new SyncError(detail, classifyWorkSyncError(response.status, detail), Number.isFinite(retryAfter) ? Math.max(0, retryAfter) : 0, response.status);
     }
     if (!this.started) throw new SyncError('work_sync_stopped');
     const cursor = workSyncCursor.safeParse(result);
-    if (!cursor.success) throw new SyncError('work_sync_invalid_cursor', true);
+    if (!cursor.success) throw new SyncError('work_sync_invalid_cursor', 'pause');
     return this.validateCursor(cursor.data);
   }
 
   private validateCursor(cursor: WorkSyncCursor): WorkSyncCursor {
     const highest = this.options.inbox.journalSeq;
     if (!Number.isSafeInteger(cursor.through_seq) || cursor.through_seq < 0 || cursor.through_seq > highest ||
-      (cursor.expected_seq !== undefined && cursor.expected_seq !== cursor.through_seq + 1)) throw new SyncError('work_sync_invalid_cursor', true);
+      (cursor.expected_seq !== undefined && cursor.expected_seq !== cursor.through_seq + 1)) throw new SyncError('work_sync_invalid_cursor', 'pause');
     const pending = cursor.pending_event;
     if (pending && (pending.seq !== cursor.through_seq + 1 || typeof pending.event_id !== 'string' || !/^[a-f0-9]{64}$/.test(pending.sha256) ||
       !Number.isSafeInteger(pending.total_parts) || pending.total_parts < 1 || pending.total_parts > limits.eventMaxBytes / limits.chunkBytes ||
       !Array.isArray(pending.received_parts) || pending.received_parts.length > pending.total_parts || new Set(pending.received_parts).size !== pending.received_parts.length ||
-      pending.received_parts.some(part => !Number.isSafeInteger(part) || part < 0 || part >= pending.total_parts))) throw new SyncError('work_sync_invalid_cursor', true);
+      pending.received_parts.some(part => !Number.isSafeInteger(part) || part < 0 || part >= pending.total_parts))) throw new SyncError('work_sync_invalid_cursor', 'pause');
     return cursor;
   }
 
@@ -172,7 +211,7 @@ export class WorkSync {
   }
 
   private isForbiddenQuarantinable(error: unknown): error is SyncError {
-    return error instanceof SyncError && error.status === 403 && forbiddenQuarantinableServerCodes.has(error.code);
+    return error instanceof SyncError && error.action === 'forbidden';
   }
 
   private consumeForbiddenRetryGrace(
@@ -196,7 +235,7 @@ export class WorkSync {
       // Allow transient 403s (e.g. create/redaction races) a bounded short retry window before quarantine.
       const retryDelay = Math.max(error.retryAfterMs, Math.min(forbiddenRetryMaxMs, forbiddenRetryBaseMs * 2 ** (count - 1)));
       const message = `WARN work_sync_forbidden_retry status=403 code=${error.code} journal_id=${journalId} seq=${from} event_id=${first.event_id} root_agent_id=${first.root_agent_id} batch_size=${batch.length} attempt=${count}/${forbiddenMaxRetries} retry_in_ms=${retryDelay}`;
-      throw new SyncError(error.code, false, retryDelay, error.status, message, true);
+      throw new SyncError(error.code, 'retry', retryDelay, error.status, message, true);
     }
     return { attempts: count, seenEventIds };
   }
@@ -212,7 +251,7 @@ export class WorkSync {
 
   private async synchronize(): Promise<void> {
     const inbox = this.options.inbox;
-    if (!Number.isSafeInteger(inbox.throughSeq) || inbox.throughSeq < 0 || inbox.throughSeq > inbox.journalSeq) throw new SyncError('work_sync_invalid_local_cursor', true);
+    if (!Number.isSafeInteger(inbox.throughSeq) || inbox.throughSeq < 0 || inbox.throughSeq > inbox.journalSeq) throw new SyncError('work_sync_invalid_local_cursor', 'pause');
     let params = { journal_id: inbox.journalId };
     let cursor = await this.request(workSyncHttp.cursor.request({ params }));
     // If IM was restored behind our 3-day pruned journal_floor, roll over cleanly to a fresh journal_id.
@@ -292,7 +331,7 @@ export class WorkSync {
       }
       const warnError = new SyncError(
         confirmedError.code,
-        false,
+        'retry',
         0,
         confirmedError.status,
         `WARN work_sync_forbidden_quarantined status=403 code=${confirmedError.code} journal_id=${inbox.journalId} seq=${suspectSeq} event_id=${suspect.event_id} root_agent_id=${suspect.root_agent_id} attempts=${attempts}`,
@@ -300,7 +339,7 @@ export class WorkSync {
       if (await recoverCorruptJournal(warnError, new Map([[suspectSeq, confirmedError.code]]))) return true;
       throw new SyncError(
         confirmedError.code,
-        false,
+        'retry',
         0,
         confirmedError.status,
         `WARN work_sync_forbidden_deferred status=403 code=${confirmedError.code} journal_id=${inbox.journalId} seq=${suspectSeq} event_id=${suspect.event_id} root_agent_id=${suspect.root_agent_id} attempts=${attempts}`,
@@ -314,7 +353,7 @@ export class WorkSync {
         if (error instanceof WorkJournalCorruptError && await recoverCorruptJournal(error)) continue;
         throw error;
       }
-      if (!firstRaw || firstRaw.seq !== cursor.through_seq + 1) throw new SyncError('work_sync_local_journal_gap', true);
+      if (!firstRaw || firstRaw.seq !== cursor.through_seq + 1) throw new SyncError('work_sync_local_journal_gap', 'pause');
       const first = this.prepareWireEvent(firstRaw);
       if (first.type === workRedactedType && cursor.pending_event?.event_id === first.event_id) {
         // A response issued before the redaction may still advertise the old partial.
@@ -330,13 +369,13 @@ export class WorkSync {
         try {
           cursor = await this.uploadEvent(first, cursor);
         } catch (error) {
-          if (error instanceof SyncError && error.status === 400 && quarantinableServerCodes.has(error.code) &&
+          if (error instanceof SyncError && error.action === 'quarantine' &&
             await recoverCorruptJournal(error, new Map([[from, error.code]]))) continue;
           if (this.isForbiddenQuarantinable(error)) {
             const { attempts } = this.consumeForbiddenRetryGrace(inbox.journalId, from, [first], error);
             const warnError = new SyncError(
               error.code,
-              false,
+              'retry',
               0,
               error.status,
               `WARN work_sync_forbidden_quarantined status=403 code=${error.code} journal_id=${inbox.journalId} seq=${from} event_id=${first.event_id} root_agent_id=${first.root_agent_id} attempts=${attempts}`,
@@ -344,7 +383,7 @@ export class WorkSync {
             if (await recoverCorruptJournal(warnError, new Map([[from, error.code]]))) continue;
             throw new SyncError(
               error.code,
-              false,
+              'retry',
               0,
               error.status,
               `WARN work_sync_forbidden_deferred status=403 code=${error.code} journal_id=${inbox.journalId} seq=${from} event_id=${first.event_id} root_agent_id=${first.root_agent_id} attempts=${attempts}`,
@@ -365,7 +404,7 @@ export class WorkSync {
             throw error;
           }
           if (!nextRaw) break;
-          if (nextRaw.seq !== from + events.length) throw new SyncError('work_sync_local_journal_gap', true);
+          if (nextRaw.seq !== from + events.length) throw new SyncError('work_sync_local_journal_gap', 'pause');
           const next = this.prepareWireEvent(nextRaw);
           if (Buffer.byteLength(JSON.stringify({ from_seq: from, events: [...events, next] })) > limits.batchTargetBytes) break;
           events.push(next);
@@ -373,17 +412,17 @@ export class WorkSync {
         try {
           cursor = await this.request(workSyncHttp.append.request({ params, body: { from_seq: from, events } }));
         } catch (error) {
-          if (error instanceof SyncError && error.status === 400 && batchShrinkableServerCodes.has(error.code)) {
+          if (error instanceof SyncError && (error.action === 'quarantine' || error.action === 'shrink')) {
             if (events.length > 1) {
               // Retry the first event alone so good preceding events advance before isolating any bad row.
               try {
                 cursor = await this.request(workSyncHttp.append.request({ params, body: { from_seq: from, events: [first] } }));
               } catch (singleError) {
-                if (singleError instanceof SyncError && singleError.status === 400 && quarantinableServerCodes.has(singleError.code) &&
+                if (singleError instanceof SyncError && singleError.action === 'quarantine' &&
                   await recoverCorruptJournal(singleError, new Map([[from, singleError.code]]))) continue;
                 throw singleError;
               }
-            } else if (quarantinableServerCodes.has(error.code) &&
+            } else if (error.action === 'quarantine' &&
               await recoverCorruptJournal(error, new Map([[from, error.code]]))) {
               continue;
             } else {
@@ -406,10 +445,10 @@ export class WorkSync {
 
   private async uploadEvent(event: WorkJournalEvent, cursor: WorkSyncCursor): Promise<WorkSyncCursor> {
     const raw = Buffer.from(JSON.stringify(event));
-    if (raw.length > limits.eventMaxBytes) throw new SyncError('event_too_large', true);
+    if (raw.length > limits.eventMaxBytes) throw new SyncError('event_too_large', 'pause');
     const hash = sha(raw), count = Math.ceil(raw.length / limits.chunkBytes), seq = Number(event.seq), eventId = String(event.event_id);
     const pending = cursor.pending_event;
-    if (pending && (pending.seq !== seq || pending.event_id !== eventId || pending.sha256 !== hash || pending.total_parts !== count)) throw new SyncError('work_sync_event_identity_conflict', true);
+    if (pending && (pending.seq !== seq || pending.event_id !== eventId || pending.sha256 !== hash || pending.total_parts !== count)) throw new SyncError('work_sync_event_identity_conflict', 'pause');
     const received = new Set(pending?.received_parts ?? []);
     // The last part may be durable while projection has not committed yet.
     // Repeating it re-enters the server's atomic finalize path after a crash.

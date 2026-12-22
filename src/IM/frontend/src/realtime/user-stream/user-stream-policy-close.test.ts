@@ -97,6 +97,20 @@ describe("user-stream Close(1008) policy rejection backoff and diagnostics", () 
     vi.useRealTimers();
   });
 
+  it.each([1001, 1003, 1009, 4999, undefined])("keeps ordinary retry for close %s", async (code) => {
+    const { errors, statuses, dispose } = setup();
+    await settle();
+    PolicyFakeSocket.instances[0]!.open();
+    PolicyFakeSocket.instances[0]!.onclose?.(code === undefined ? undefined : { code });
+    expect(errors).toEqual([]);
+    expect(statuses.filter(Boolean)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(PolicyFakeSocket.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(PolicyFakeSocket.instances).toHaveLength(2);
+    dispose();
+  });
+
   it("reports diagnostic errors, escalates repeated Close(1008) into cooldown, and blocks manual retry storms", async () => {
     const { runtime, errors, statuses, dispose } = setup();
     await settle();

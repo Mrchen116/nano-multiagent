@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { decodeWorkEvent } from './work-event-codec.js';
+import { decodeWorkEvent, type WorkEventErrorCode } from './work-event-codec.js';
 import type { WorkJournalEvent } from './work-events.js';
 import { imJsonOperation } from './im-json-operation.js';
 
@@ -17,6 +17,34 @@ export const workSyncLimits = {
   requestTimeoutMs: 30_000,
   partialTtlMs: 24 * 60 * 60 * 1000,
 } as const;
+
+/** HTTP detail and status pairs produced by Work ingestion, including event decoding. */
+export const WORK_SYNC_ERROR_STATUS = {
+  invalid_event: 400,
+  invalid_scope: 400,
+  invalid_sequence: 400,
+  invalid_arguments: 400,
+  invalid_work_redactions: 400,
+  invalid_journal: 400,
+  invalid_work_progress: 400,
+  invalid_part: 400,
+  part_hash_mismatch: 400,
+  event_hash_mismatch: 400,
+  invalid_runtime_token: 401,
+  node_not_registered: 403,
+  scope_not_allowed: 403,
+  event_identity_conflict: 409,
+  part_identity_conflict: 409,
+  invalid_worker_parent: 409,
+  session_identity_conflict: 409,
+  retired_main_session: 409,
+  main_session_conflict: 409,
+  work_redaction_required: 409,
+  event_too_large: 413,
+  work_sync_busy: 429,
+  work_sync_quota: 429,
+} as const satisfies Record<WorkEventErrorCode, 400> & Record<string, number>;
+export type WorkSyncErrorCode = keyof typeof WORK_SYNC_ERROR_STATUS;
 
 /** Required journal ACK for all activity, or only the settled main execution. */
 export type WorkReadyCut = number | { main: number };

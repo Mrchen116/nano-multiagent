@@ -1,6 +1,6 @@
 import type { UserStreamNotificationHint } from "@nano/product-contracts/client-parity";
 import type { SessionReadiness } from "../../features/auth/auth-session";
-import { USER_STREAM_CLOSE_REPLACED, UserStreamRecoveryError, userEventFrame, userPing, userPong, userResume, userResync, userStreamReady } from '@nano/product-contracts/im-chat-http';
+import { USER_STREAM_CLOSE_CODES, type UserStreamCloseCode, UserStreamRecoveryError, userEventFrame, userPing, userPong, userResume, userResync, userStreamReady } from '@nano/product-contracts/im-chat-http';
 import type { TabChannel, TabCoordinationProvider, TabStreamMessage } from "./tab-coordinator";
 
 export { UserStreamRecoveryError } from "./canonical-event";
@@ -82,6 +82,16 @@ export const FOREGROUND_LIVENESS_TIMEOUT_MS = 5_000;
 export const LEGACY_READY_PROBE_MS = 1_500;
 /** Require either a valid server frame or sustained socket uptime before resetting reconnect backoff. */
 export const HEALTHY_CONNECTION_UPTIME_MS = 10_000;
+type CloseAction = "retry" | "policy" | "cooldown" | "replaced";
+const closeActions: Partial<Record<number, CloseAction>> = {
+  [USER_STREAM_CLOSE_CODES.goingAway]: "retry",
+  [USER_STREAM_CLOSE_CODES.unsupportedData]: "retry",
+  [USER_STREAM_CLOSE_CODES.policyViolation]: "policy",
+  [USER_STREAM_CLOSE_CODES.messageTooBig]: "retry",
+  [USER_STREAM_CLOSE_CODES.tryAgainLater]: "cooldown",
+  [USER_STREAM_CLOSE_CODES.replaced]: "replaced",
+} satisfies Record<UserStreamCloseCode, CloseAction>;
+
 /** Calm backoff before a still-visible window reclaims a slot after `Close(4009)` eviction. */
 export const REPLACED_VISIBLE_BACKOFF_MS = 20_000;
 /** Escalate repeated unadmitted `Close(1008)` policy rejections into cooldown to prevent reconnect storms. */
@@ -877,15 +887,16 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
       if (wasHealthy) reconnectAttempt = 0;
       clearTimers();
       socket = null;
-      if (event?.code === USER_STREAM_CLOSE_REPLACED) {
+      const action = event && closeActions[event.code];
+      if (action === "replaced") {
         handleReplacedClose();
         return;
       }
-      if (event?.code === 1008) {
+      if (event && action === "policy") {
         consecutivePolicyCloses = wasHealthy ? 1 : consecutivePolicyCloses + 1;
         const reason = typeof event.reason === "string" && event.reason.trim() ? `: ${event.reason.trim()}` : "";
         dependencies.reportError(
-          new Error(`user stream closed by server policy (1008${reason}), attempt ${consecutivePolicyCloses}`),
+          new Error(`user stream closed by server policy (${event.code}${reason}), attempt ${consecutivePolicyCloses}`),
         );
         if (consecutivePolicyCloses >= POLICY_CLOSE_COOLDOWN_THRESHOLD) {
           const exponent = Math.min(consecutivePolicyCloses - POLICY_CLOSE_COOLDOWN_THRESHOLD, 4);
@@ -897,7 +908,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         return;
       }
       consecutivePolicyCloses = 0;
-      scheduleReconnect(event?.code === 1013 ? 30_000 : 0, event?.code === 1013 ? "cooldown" : "reconnecting");
+      scheduleReconnect(action === "cooldown" ? 30_000 : 0, action === "cooldown" ? "cooldown" : "reconnecting");
     };
   }
 
