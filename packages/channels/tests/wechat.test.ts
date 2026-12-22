@@ -1,5 +1,6 @@
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { allowOtherReaders, expectPrivateState } from './wechat-permissions.js';
+import * as permissions from '../src/wechat/state-permissions.js';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -332,6 +333,14 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
   try {
     expect(isWeChatChannelRevokedOnDisk(stateDir, 'ch_wx_1')).toBe(false);
     await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    const denied = vi.spyOn(permissions, 'prepareWeChatState').mockRejectedValueOnce(new Error('ACL denied'));
+    try {
+      await expect(first.start()).rejects.toThrow('ACL denied');
+      await expect(stat(dbPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(maxConcurrentPolls).toBe(0);
+    } finally {
+      denied.mockRestore();
+    }
     await first.start();
     await vi.waitFor(() => expect(releasePoll).toBeDefined());
 
@@ -362,19 +371,19 @@ it('enforces single-poller stop-before-start, owner-only gate, typing indicator,
     // Reopening a legacy file must remove explicit grants as well as inherited ones.
     await allowOtherReaders(dbPath);
     await expect(expectPrivateState(dbPath, false)).rejects.toThrow('unexpected access');
-    releasePoll = undefined;
+    const previousPoll = releasePoll;
     await second.start();
-    await vi.waitFor(() => expect(releasePoll).toBeDefined());
+    await vi.waitFor(() => expect(releasePoll).not.toBe(previousPoll));
     await expectPrivateState(dbPath, true);
     expect(maxConcurrentPolls).toBe(1);
 
     // Trigger -14 token revocation: stops immediately without looping
     releasePoll?.({ ret: -14, errcode: -14, errmsg: 'session timeout' });
-    await vi.waitFor(() => expect(activePolls).toBe(0));
-    expect(statuses).toContainEqual(expect.objectContaining({
+    await vi.waitFor(() => expect(statuses).toContainEqual(expect.objectContaining({
       state: 'failed',
       code: 'wechat_token_revoked',
-    }));
+    })));
+    expect(activePolls).toBe(0);
     await second.stop();
 
     // purgeWeChatChannelState deletes sqlite3 + wal/shm
