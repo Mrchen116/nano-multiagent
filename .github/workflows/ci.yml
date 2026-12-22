@@ -265,30 +265,43 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       statuses: read
-    timeout-minutes: 22
+    timeout-minutes: 26
     outputs:
       route: ${{ steps.wait.outputs.route }}
     steps:
-      - name: Wait for authenticated Mini result
+      - name: Wait for authenticated Mini result v2
         id: wait
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -o pipefail
           context="Mini dispatch $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_SHA"
           claimed=false
+          deadline=50
+          reason=no-claim
           while true; do
-            result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
-              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | .description) // empty') || result=""
-            case "$result" in
-              claimed) claimed=true ;;
-              pass) echo "route=mini" >> "$GITHUB_OUTPUT"; exit 0 ;;
-              fail) echo "::error::Mini iOS test failed"; exit 1 ;;
-              cloud) break ;;
-            esac
-            if [[ $claimed == false && $SECONDS -ge 50 ]]; then break; fi
+            if result=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" |
+              jq -r --arg key "$context" 'first(.[] | select(.creator.id == 45305047 and .context == $key) | .description) // empty'); then
+              case "$result" in
+                busy)
+                  if [[ $claimed == false ]]; then deadline=240; reason=busy-timeout; fi ;;
+                claimed)
+                  if [[ $claimed == false ]]; then deadline=$((SECONDS+1290)); claimed=true; fi ;;
+                pass) echo "route=mini" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                fail) echo "::error::Mini iOS test failed"; exit 1 ;;
+                cloud|cloud:*) reason="$result"; break ;;
+              esac
+              if [[ $claimed == false && $SECONDS -ge $deadline ]]; then break; fi
+            fi
+            if (( SECONDS >= deadline )); then
+              echo "::error::Mini dispatch lost contact"
+              exit 1
+            fi
             sleep 10
           done
+          echo "Mini → hosted ($reason, ${SECONDS}s)"
+          echo "Hosted iOS ($reason). After diagnosing infrastructure failure, rerun the Mini iOS job and its dependents to re-evaluate routing. See docs/development/testing.md." >> "$GITHUB_STEP_SUMMARY"
           echo "route=hosted" >> "$GITHUB_OUTPUT"
 
   ios-test:
