@@ -1,5 +1,5 @@
 import AVATAR_PALETTE from "../../../../../shared/avatar-palette.json";
-import { createContext, useContext, useMemo, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { AgentAvatarDotStatus, AgentHealthSummary, AgentStatusInput } from "@nano/product-contracts/agent-health";
 import { AssistantPortrait } from "./assistant-portrait";
 import { markAvatarBlobBroken, useUserAvatarUrl } from "./avatar-blob-store";
@@ -56,35 +56,70 @@ export function initialsOf(displayName: string): string {
   return trimmed.slice(0, 2).toUpperCase();
 }
 
+/** Shallow value comparison for normalized Actor records to suppress no-op identity updates. */
+export function actorsEqual(a: Actor | undefined, b: Actor | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a) as (keyof Actor)[];
+  const keysB = Object.keys(b) as (keyof Actor)[];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || !Object.is(a[key], b[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+type IdentitySourceEntry = {
+  actors: ReadonlyMap<string, Actor>;
+  priority: number;
+};
+
 // Every mounted surface reads the same account-scoped directory, including portals.
 class IdentityDirectory {
-  private sources = new Map<ReadonlyMap<string, Actor>, number>();
+  private sources = new Map<object, IdentitySourceEntry>();
   private resolved = new Map<string, Actor | undefined>();
-  private listeners = new Set<() => void>();
+  private listenersById = new Map<string, Set<() => void>>();
 
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+  subscribeId = (id: string, listener: () => void) => {
+    let listeners = this.listenersById.get(id);
+    if (!listeners) {
+      listeners = new Set();
+      this.listenersById.set(id, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      listeners!.delete(listener);
+      if (listeners!.size === 0) this.listenersById.delete(id);
+    };
   };
 
-  register(actors: ReadonlyMap<string, Actor>, priority: number) {
-    this.sources.set(actors, priority);
-    this.resolved.clear();
-    this.listeners.forEach(listener => listener());
-    return () => {
-      this.sources.delete(actors);
-      this.resolved.clear();
-      this.listeners.forEach(listener => listener());
-    };
+  setSource(token: object, actors: ReadonlyMap<string, Actor>, priority: number) {
+    const prev = this.sources.get(token);
+    // Updating in place preserves source insertion order (tie-breaking) and avoids delete+add double-flush.
+    this.sources.set(token, { actors, priority });
+    const affectedIds = new Set<string>();
+    if (prev) {
+      for (const id of prev.actors.keys()) affectedIds.add(id);
+    }
+    for (const id of actors.keys()) affectedIds.add(id);
+    this.recomputeAndNotify(affectedIds);
   }
 
-  get(id: string) {
-    if (this.resolved.has(id)) return this.resolved.get(id);
+  deleteSource(token: object) {
+    const prev = this.sources.get(token);
+    if (!prev) return;
+    this.sources.delete(token);
+    this.recomputeAndNotify(prev.actors.keys());
+  }
+
+  private compute(id: string): Actor | undefined {
     let result: Actor | undefined;
     let best = -1;
     let bestAvatarVersion: string | null | undefined = undefined;
     let bestAvatarPriority = -1;
-    for (const [actors, priority] of this.sources) {
+    for (const { actors, priority } of this.sources.values()) {
       const actor = actors.get(id);
       if (!actor) continue;
       if (priority >= best) {
@@ -99,6 +134,29 @@ class IdentityDirectory {
     if (result && result.avatar_version === undefined && bestAvatarVersion !== undefined) {
       result = { ...result, avatar_version: bestAvatarVersion };
     }
+    return result;
+  }
+
+  private recomputeAndNotify(ids: Iterable<string>) {
+    const notify = new Set<() => void>();
+    for (const id of ids) {
+      const hadCached = this.resolved.has(id);
+      const listeners = this.listenersById.get(id);
+      if (!hadCached && (!listeners || listeners.size === 0)) continue;
+      const prev = this.resolved.get(id);
+      const next = this.compute(id);
+      if (hadCached && actorsEqual(prev, next)) continue;
+      this.resolved.set(id, next);
+      if (listeners) {
+        for (const listener of listeners) notify.add(listener);
+      }
+    }
+    notify.forEach(listener => listener());
+  }
+
+  get(id: string) {
+    if (this.resolved.has(id)) return this.resolved.get(id);
+    const result = this.compute(id);
     this.resolved.set(id, result);
     return result;
   }
@@ -140,6 +198,8 @@ export function AvatarIdentities({ actors, source = "history", children }: {
   const parent = useContext(AvatarDirectory);
   const [local] = useState(() => new IdentityDirectory());
   const directory = parent ?? local;
+  const [sourceToken] = useState(() => ({}));
+  const priority = { contacts: 3, members: 2, history: 1, names: 0 }[source];
   const entries = useMemo(() => {
     const map = new Map<string, Actor>();
     for (const actor of actors) {
@@ -148,8 +208,16 @@ export function AvatarIdentities({ actors, source = "history", children }: {
     }
     return map;
   }, [actors]);
-  useLayoutEffect(() => directory.register(entries, { contacts: 3, members: 2, history: 1, names: 0 }[source]),
-    [directory, entries, source]);
+  // Separate update and unmount effects so changing `entries` updates in place
+  // instead of running delete + re-add notifications in the same commit.
+  useLayoutEffect(() => {
+    directory.setSource(sourceToken, entries, priority);
+  }, [directory, sourceToken, entries, priority]);
+  useLayoutEffect(() => {
+    return () => {
+      directory.deleteSource(sourceToken);
+    };
+  }, [directory, sourceToken]);
   return <AvatarDirectory.Provider value={directory}>{children}</AvatarDirectory.Provider>;
 }
 
@@ -170,7 +238,9 @@ function AvatarFaceSlot({ id, size, compact = false, cutout = false }: {
   id: string; size: number; compact?: boolean; cutout?: boolean;
 }) {
   const directory = useContext(AvatarDirectory) ?? emptyDirectory;
-  const actor = useSyncExternalStore(directory.subscribe, () => directory.get(id));
+  const subscribe = useCallback((listener: () => void) => directory.subscribeId(id, listener), [directory, id]);
+  const getSnapshot = useCallback(() => directory.get(id), [directory, id]);
+  const actor = useSyncExternalStore(subscribe, getSnapshot);
   const name = actor?.display_name || actor?.id || "?";
   const agentId = actor?.type === "agent" ? actor.id : undefined;
   const personal = actor?.role === "personal";
@@ -247,7 +317,9 @@ function PairAvatarMember({ id, containerSize, position }: {
   id: string; containerSize: number; position: "back" | "front";
 }) {
   const directory = useContext(AvatarDirectory) ?? emptyDirectory;
-  const actor = useSyncExternalStore(directory.subscribe, () => directory.get(id));
+  const subscribe = useCallback((listener: () => void) => directory.subscribeId(id, listener), [directory, id]);
+  const getSnapshot = useCallback(() => directory.get(id), [directory, id]);
+  const actor = useSyncExternalStore(subscribe, getSnapshot);
   const isAgent = Boolean(actor?.role === "personal" || actor?.type === "agent");
   const slotSize = Math.round(containerSize * (isAgent ? 0.72 : 0.62));
   const kindClass = isAgent ? "chat-pair-avatar-item--agent" : "chat-pair-avatar-item--person";
