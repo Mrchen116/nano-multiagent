@@ -98,3 +98,14 @@
 
 - [源码](https://github.com/Mrchen116/nano-multiagent/actions/runs/51166684756/job/158025673363) 两项日志与状态反例通过，LAN 同源与异源、Solo 和节点就绪 6155 ms、冷 Inspector、角色、首条回复、强杀后 12798 ms 收口及后续 WS 回复均通过。
 - [N-1 安装](https://github.com/Mrchen116/nano-multiagent/actions/runs/51166684756/job/158025673971) 复核同一 v2.12.0 摘要，升级后版本 d9774867d746，慢启动注入 40000 ms。原身份和历史、节点中断和收口、重启桌面后 IM 恢复、DSH 中断恢复均通过。两类故障分别获 8 次 403 和 1 次 400 响应，后续健康事件均确认，断线后 935 ms 新 Relay 上线，换址后第 10 条消息收到回复。四份日志扫描无匹配异常，未触发非预期 400，正常卸载。
+
+## 第四轮组合取证
+
+[51170897105](https://github.com/Mrchen116/nano-multiagent/actions/runs/51170897105) 以 develop@a5a3a7d8e 叠加 #882 本地 03ed2cdef、#889@320b44182、#890@6120f5ad4、#893@1cfce1bf1、#895@8c1695859、#896@823d01d34、#898@8571f5fb5、#899@7b8aec459。各片固定检出 63f74793e，树 5154b96f4，校验与 Windows nightly 同参、另加 verbose 输出。完整六片一次运行耗时 23 分 12 秒。通过 3002、失败 4、跳过 17，未处理异常 0。
+
+逐条核对第三轮 3020 项的路径、标题、重数、分片和跳过均保留，另有 3 项新增。上轮四项、原两轮重复的 12 项及更早 148 项均实际通过。#890 相对 tar 路径与 Git Bash 转发、#892 安装器、共享桌面管理测试通过。模型和工具停机恢复分别 10005、10127 ms，原 prepare 时限场景内部计时 18138.727 ms。保留本轮其他失败，不能据此归档。
+
+- [片 5](https://github.com/Mrchen116/nano-multiagent/actions/runs/51170897105/job/158040146588) 的 evaluation-runtime 新增延迟 EOF 用例内部计时 23072.499 ms，违反 21000 ms 操作上界。另有 global-child-tools 轮询 child-reading 标记时未读到 yes，尚未进入撤销与保留能力断言。
+- [片 6](https://github.com/Mrchen116/nano-multiagent/actions/runs/51170897105/job/158040146394) 的 personal-contact-blocks 迁移重开和 custom-acp-main-runtime 各自触发 15 秒外层超时，实测 21178、28468 ms。前 3 轮均通过，同片相邻出现。IM 文件与第三轮相同，缺少可确认的分阶段归因。
+
+此轮为未合入修复的组合观察。实际正式六片仍须等待相关修复与主线程协调后，在最新 develop 同步版本上执行。
