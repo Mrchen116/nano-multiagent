@@ -2230,7 +2230,13 @@ async fn obtain_im_access_token(
 ) -> Option<(String, String)> {
     crate::host_server::lan::check(state, storage_key, runtime_origin).await.ok()?;
     if let Some(token) = bearer_override {
-        if let Ok(res) = desktop_http::IM_ME.request(&state.im_client(storage_key), runtime_origin).bearer_auth(&token).send().await {
+        if let Ok(res) = desktop_http::IM_ME
+            .request(&state.im_client(storage_key), runtime_origin)
+            .bearer_auth(&token)
+            .timeout(crate::host_server::IM_AUTH_VERIFY_TIMEOUT)
+            .send()
+            .await
+        {
             if res.status().is_success() {
                 if let Ok(user) = res.json::<Value>().await {
                     let uid = user["id"].as_str().unwrap_or("");
@@ -2882,7 +2888,11 @@ async fn begin_node_update(
     operation: &desktop_http::BeginNodeUpdate,
 ) -> Result<desktop_http::UpdateProgress, String> {
     let response = desktop_http::NODE_UPDATE.with_id(client, origin, node_id, operation)
-        .bearer_auth(token).send().await.map_err(|e| format!("Failed to request node update: {e}"))?;
+        .bearer_auth(token)
+        .timeout(crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to request node update: {e}"))?;
     if !response.status().is_success() {
         return Err(format!("Node update rejected: {}", response.text().await.unwrap_or_default()));
     }
@@ -2894,7 +2904,12 @@ async fn request_node_cancellation(
 ) -> Result<desktop_http::UpdateProgress, String> {
     let input = desktop_http::CancelNodeUpdate { operation_id: operation_id.to_owned() };
     let response = desktop_http::CANCEL_NODE_UPDATE.with_id(client, origin, node_id, &input)
-        .bearer_auth(token).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?;
+        .bearer_auth(token)
+        .timeout(crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| e.to_string())?;
     let cancelled: desktop_http::UpdateProgress = response.json().await.map_err(|e| format!("Invalid node cancellation reply: {e}"))?;
     if cancelled.id != operation_id {
         return Err("Node cancellation returned another operation".into());
@@ -2948,7 +2963,13 @@ fn spawn_online_node_update_poller(
                 poll_interval = next_poller_interval(poll_interval, false);
                 continue;
             }
-            let Ok(res) = desktop_http::NODES.request(&state.im_client(&storage_key), &runtime_origin).bearer_auth(&token).send().await else {
+            let Ok(res) = desktop_http::NODES
+                .request(&state.im_client(&storage_key), &runtime_origin)
+                .bearer_auth(&token)
+                .timeout(crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT)
+                .send()
+                .await
+            else {
                 poll_interval = next_poller_interval(poll_interval, false);
                 continue;
             };
@@ -4408,5 +4429,199 @@ mod tests {
         assert_eq!(next_poller_interval(Duration::from_secs(5), false), Duration::from_secs(7));
         assert_eq!(next_poller_interval(Duration::from_secs(9), false), POLLER_MAX_INTERVAL);
         assert_eq!(next_poller_interval(POLLER_MAX_INTERVAL, true), POLLER_INITIAL_INTERVAL);
+    }
+
+    #[tokio::test]
+    async fn hung_updater_im_calls_time_out_without_waiting_150s() {
+        use crate::config::DesktopCliOptions;
+        use crate::host_server::start_host_server_full;
+        use crate::notifications::NoopUiBridge;
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use tokio::net::TcpListener;
+
+        let me_hits = Arc::new(AtomicU64::new(0));
+        let begin_hits = Arc::new(AtomicU64::new(0));
+        let cancel_hits = Arc::new(AtomicU64::new(0));
+        let nodes_hits = Arc::new(AtomicU64::new(0));
+
+        let hang = |counter: Arc<AtomicU64>| {
+            move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    std::future::pending::<()>().await;
+                    axum::http::StatusCode::OK
+                }
+            }
+        };
+
+        let nodes_hits_srv = nodes_hits.clone();
+        let app = Router::new()
+            .route("/im/v1/auth/me", get(hang(me_hits.clone())))
+            .route("/im/v1/auth/refresh", post(|| async {
+                (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail": "expired"})))
+            }))
+            .route("/im/v1/nodes/:node_id/update", post(hang(begin_hits.clone())))
+            .route("/im/v1/nodes/:node_id/update/cancel", post(hang(cancel_hits.clone())))
+            .route("/im/v1/nodes", get(move || {
+                let counter = nodes_hits_srv.clone();
+                async move {
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        Json(json!([{
+                            "node_id": "node-1",
+                            "update": {
+                                "operation": {
+                                    "id": "op-1",
+                                    "state": "cancelled",
+                                    "cancel_requested": false
+                                }
+                            }
+                        }])),
+                    )
+                        .into_response()
+                }
+            }));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server_full(
+            paths,
+            Some(&origin),
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+        let (storage_key, context_epoch) = {
+            let cfg = host.state.host_config.read().unwrap();
+            (cfg.storage_key(), cfg.context_epoch)
+        };
+        host.state.updater.by_origin.lock().unwrap().insert(
+            storage_key.clone(),
+            OriginUpdaterRuntime {
+                phase: "waiting_for_tasks".into(),
+                node_id: Some("node-1".into()),
+                node_operation_id: Some("op-1".into()),
+                ..Default::default()
+            },
+        );
+        let client = host.state.im_client(&storage_key);
+        let begin_req = desktop_http::BeginNodeUpdate {
+            request_id: "req-1".into(),
+            version: "2.0.0".into(),
+            sha256: "a".repeat(64),
+        };
+        let target = VerifiedDesktopManifest {
+            version: "2.0.0".into(),
+            source_commit: "b".repeat(40),
+            sha256: "a".repeat(64),
+            download_url: "https://example.invalid/app.tar.gz".into(),
+            release_base_url: None,
+            package: "crewden".into(),
+            platform: format!("desktop-{}", current_desktop_platform_id()),
+            macos_distribution: None,
+            updater_protocol: 1,
+            data_epoch: 1,
+            shell_protocol: CURRENT_DESKTOP_SHELL_PROTOCOL,
+            size: 1,
+            release_notes: None,
+            installer: VerifiedPlatformInstaller {
+                download_url: "https://example.invalid/app.dmg".into(),
+                sha256: "c".repeat(64),
+                size: 1,
+                filename: "app.dmg".into(),
+            },
+        };
+
+        let assert_bounded = |label: &str, elapsed: Duration, expected: Duration| {
+            assert!(
+                elapsed >= expected.saturating_sub(Duration::from_millis(250)),
+                "{label} returned too early: {elapsed:?} < {expected:?}"
+            );
+            assert!(
+                elapsed < expected + Duration::from_secs(4),
+                "{label} exceeded short timeout budget: {elapsed:?} vs {expected:?}"
+            );
+        };
+
+        let poller_start = Instant::now();
+        spawn_online_node_update_poller(
+            host.state.clone(),
+            storage_key.clone(),
+            origin.clone(),
+            context_epoch,
+            "node-1".into(),
+            "op-1".into(),
+            target,
+            "tok-upd".into(),
+        );
+
+        let (me, begin, cancel, recovered) = tokio::join!(
+            async {
+                let start = Instant::now();
+                let out = obtain_im_access_token(&host.state, &storage_key, &origin, Some("tok-upd".into())).await;
+                (start.elapsed(), out)
+            },
+            async {
+                let start = Instant::now();
+                let out = begin_node_update(&client, &origin, "node-1", "tok-upd", &begin_req).await;
+                (start.elapsed(), out)
+            },
+            async {
+                let start = Instant::now();
+                let out = request_node_cancellation(&client, &origin, "node-1", "tok-upd", "op-1").await;
+                (start.elapsed(), out)
+            },
+            async {
+                let deadline = Instant::now() + POLLER_INITIAL_INTERVAL + crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT + Duration::from_secs(12);
+                while Instant::now() < deadline {
+                    if build_updater_snapshot(&host.state).phase == "ready_to_switch" {
+                        return Some(poller_start.elapsed());
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                None
+            },
+        );
+
+        assert_eq!(me.1, None);
+        assert_bounded("IM_ME", me.0, crate::host_server::IM_AUTH_VERIFY_TIMEOUT);
+        assert!(begin.1.is_err());
+        assert_bounded("NODE_UPDATE", begin.0, crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT);
+        assert!(cancel.1.is_err());
+        assert_bounded("CANCEL_NODE_UPDATE", cancel.0, crate::host_server::IM_NODE_UPDATE_CONTROL_TIMEOUT);
+        let poller_elapsed = recovered.expect("poller must time out on hung NODES and recover on next poll");
+        assert!(
+            poller_elapsed >= POLLER_INITIAL_INTERVAL + crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT - Duration::from_millis(250),
+            "poller finished too early: {poller_elapsed:?}"
+        );
+        assert!(
+            poller_elapsed < POLLER_INITIAL_INTERVAL + crate::host_server::IM_NODE_STATUS_POLL_TIMEOUT + Duration::from_secs(12),
+            "poller took too long: {poller_elapsed:?}"
+        );
+
+        assert_eq!(me_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(begin_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cancel_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(nodes_hits.load(Ordering::SeqCst), 2);
+
+        srv.abort();
     }
 }
