@@ -125,9 +125,9 @@ async function desktop(dir, exe, installed = false) {
     assert(list.items.some(i => i.message.content === 'SMOKE_OK:1'));
     console.log('PA and history retained');
   }
-  async function chat(turn,hold = false) {
+  async function chat(turn,hold = false,lanOrigin) {
     const {ticket} = await api('/im/v1/auth/ws-ticket',{});
-    const channel = stream(base,ticket,headers());
+    const channel = lanOrigin ? stream(lanOrigin,ticket,{origin:lanOrigin}) : stream(base,ticket,headers());
     try {
       await channel.ready;
       channel.ws.send(JSON.stringify({op:'resume',after_event_id:0}));

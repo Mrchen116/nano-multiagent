@@ -83,6 +83,7 @@ export async function nightly(desktop,root,stub) {
     await app.chat(6);
     console.log('DSH child recovered');
 
+    const rejected = new Map();
     for (const [fault,turn,status,code] of [['forbidden',7,403,'scope_not_allowed'],['malformed',8,400,'invalid_event']]) {
       const file = fault + '.results';
       const cut = records('accepted').length;
@@ -97,6 +98,7 @@ export async function nightly(desktop,root,stub) {
       clear(fault);
       const results = records(file);
       assert(results.every(r => r.status === status && r.detail === code && r.id === first.id));
+      rejected.set(file,results.length);
       assert(results.length <= 20,'unbounded retries');
       if (status === 403) {
         forbidden = first.id;
@@ -124,12 +126,18 @@ export async function nightly(desktop,root,stub) {
     const ip = privateIp();
     assert(ip && !priorIp.includes(ip));
     await app.start({...env,CREWDEN_TEST_LAN_IPS:ip});
-    await wait('LAN address changed',async () => {
+    const changed = await wait('LAN address changed',async () => {
       const status = await app.api('/desktop/v1/lan/status');
-      return status.previous_origin === priorIp && status.current_origin?.includes(ip) && status.pending;
+      return status.previous_origin === priorIp && status.current_origin &&
+        new URL(status.current_origin).hostname === ip && status.pending && status;
     });
     await app.history(prior);
-    await app.chat(10);
+    const {text} = await app.api('/desktop/v1/lan/notice',{version:changed.version});
+    assert(text.includes(changed.current_origin));
+    await app.chat(10,false,changed.current_origin);
+    await app.api('/desktop/v1/lan/acknowledge',{version:changed.version});
+    assert.equal((await app.api('/desktop/v1/lan/status')).pending,false);
+    for (const [file,count] of rejected) assert.equal(records(file).length,count,'poison event retried after recovery');
     await app.api(network,{lan_enabled:false},180000,'PUT');
   } finally {
     try { app.stop(); } finally {

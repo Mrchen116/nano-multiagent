@@ -3,7 +3,7 @@ import {basename, join} from 'node:path';
 
 // Only retain allowlisted diagnostics. Host logs can include headers, credentials and private paths.
 export function diagnostics(logs, nightly, injected = '') {
-  let forbidden = 0;
+  let forbidden = 0, retries = 0, quarantined = 0;
   const errors = [], records = [];
   for (const [file, content] of logs) {
     records.push([file,content.length]);
@@ -11,11 +11,14 @@ export function diagnostics(logs, nightly, injected = '') {
       const at = file + ':' + (index+1);
       const match = line.match(/unsupported_message_type|startup_stalled|(?:close|code)[^\d\n]{0,12}1008\b|(?:^|\D)-32004\b/i);
       if (match) errors.push([at,match[0]]);
-      if (nightly && /(?:HTTP(?:\/[\d.]+)?|status(?:_?code)?)\W*400\b/i.test(line)) errors.push([at,'400']);
-      if (/(?:HTTP(?:\/[\d.]+)?|status(?:_?code)?)\W*403\b/i.test(line)) {
+      if (nightly && /(?:HTTP(?:\/[\d.]+)?|status(?:_?code)?|rejected)\W*400\b/i.test(line)) errors.push([at,'400']);
+      if (/(?:HTTP(?:\/[\d.]+)?|status(?:_?code)?|rejected)\W*403\b/i.test(line)) {
         const expected = injected && line.includes('event_id=' + injected + ' ') &&
           /work_sync_forbidden_(retry|quarantined) status=403 code=scope_not_allowed/.test(line);
-        if (!expected && ++forbidden > 1) errors.push([at,'repeated 403']);
+        if (expected) {
+          const retry = line.includes('work_sync_forbidden_retry');
+          if (retry ? quarantined || ++retries > 3 : ++quarantined > 1) errors.push([at,'late 403']);
+        } else if (++forbidden > 1) errors.push([at,'repeated 403']);
       }
       // Keep actionable startup exceptions without exporting cookies, session dumps or raw requests.
       if (/\b(?:error|failed|exception|timeout|panic|ENOENT|EACCES|EPERM)\b/i.test(line)
