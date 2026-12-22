@@ -21,3 +21,22 @@ WHEN Node 或主运行时启动显式测试命令，THEN 真实子进程记录�
 ### Scenario 外部 Worker 与插件
 
 WHEN 运行按名称发现的 Worker 和插件测试，THEN 仅受控进程响应，审批、秘密隔离、工具调用、取消与清理结果在 Windows 和 POSIX 上受检。
+
+## 1B 追加的生产故障范围
+
+专项验收识别出两个运行时问题。用户经交接明确“两个运行时风险属于本次 1B 治理范围”“不能靠吞掉 EPERM、盲目 sleep、跳过失败或调大产品时限解决”。因此保留 M1 的测试替身边界，另在本单 M2 修正已证实的 CLI 生命周期问题。
+
+- [受控复现](https://github.com/Mrchen116/nano-multiagent/actions/runs/51111960925/job/157834375726) 中进程 8148 已返回 ESRCH，Node exitCode 仍为 null，第二次 session/prompt 写入失效管道，随后才收到退出事件。强制在事件分发前观察退出时，进程 5152 上复现 write EPIPE。CLI 主引擎仅按异步通知判断进程能否继续使用。
+- 两轮 Dreaming 在清理 stageRoot 时抛出 EPERM，覆盖正常提炼结束和握手超时两条路径。现有逻辑在短宽限届满后可早于 taskkill 完成而删除目录，握手未完成时甚至还拿不到 Worker，无法通过 Worker 判断资源是否释放。已验证时序不等于确认日常默认负载的发生频率。
+
+## Requirement 进程退出与临时目录释放
+
+### Scenario 主会话空闲时 CLI 已退出
+
+WHEN 原进程在上一轮结束后已退出而宿主尚未收到退出事件，THEN 下一次输入经原会话恢复路径交给新进程，回复成功且无重复提交。未确认退出的活会话正常复用，写入后的失败仍禁止自动重放。
+
+### Scenario Dreaming 关闭未完成
+
+WHEN 正常结束或超时触发回收，真实 CLI 尚未完成进程树关闭，THEN 宿主保留原有超时和强制结算上限，不在进程占用时删除本批临时工作目录，关闭后完成删除。超时回执不被目录占用错误覆盖，后续批次可运行，其他文件系统错误保持可观察。
+
+[Windows 关闭屏障实验](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112716969/job/157837044752) 不改运行时代码，延迟真实 taskkill 调用至看门狗返回。cmd.exe 5228 启动的 Node 7796 记录了同一工作目录。删除时 PID 5228 为 live，触发 EPERM，释放屏障时两者仍为 live。该顺序足以导致所见故障，不能据此认定历史每次 EPERM 都由同一个句柄造成。
