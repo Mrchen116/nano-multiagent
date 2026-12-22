@@ -1517,6 +1517,7 @@ final class ChatStore {
                 connection = .online; attempt = 0
                 invalidateMessagePreviews()
                 NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
+                var needsResync = false
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
                     if event.op == "membership_changed" {
@@ -1530,8 +1531,16 @@ final class ChatStore {
                         }
                         continue
                     }
-                    if event.op == "resync_required" { invalidateMessagePreviews(); cursor = nil; break }
+                    if event.op == "resync_required" {
+                        needsResync = true
+                        invalidateMessagePreviews()
+                        cursor = nil
+                        break
+                    }
                     if event.op == "event" { await consume(event) }
+                }
+                if !needsResync {
+                    throw URLError(.networkConnectionLost)
                 }
             } catch {
                 guard token == epoch, !Task.isCancelled else { return }

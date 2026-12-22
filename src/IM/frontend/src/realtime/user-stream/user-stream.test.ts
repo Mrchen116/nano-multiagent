@@ -4,6 +4,7 @@ import {
   createUserStreamRuntime,
   FOREGROUND_LIVENESS_TIMEOUT_MS,
   HEALTHY_CONNECTION_UPTIME_MS,
+  LEGACY_READY_PROBE_MS,
   UserStreamRecoveryError,
   UserStreamCooldownError,
   type UserStreamRuntimeDependencies
@@ -31,6 +32,11 @@ class FakeSocket {
   open(): void {
     this.readyState = FakeSocket.OPEN;
     this.onopen?.();
+  }
+
+  admit(): void {
+    this.open();
+    this.message({ op: "event", event_type: "stream.ready", data: {} });
   }
 
   message(value: unknown): void {
@@ -159,6 +165,9 @@ describe("user stream runtime", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(FakeSocket.instances).toHaveLength(1);
     FakeSocket.instances[0]!.open();
+    // Raw open alone must not clear cooldown until server confirms admission.
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "cooldown" }));
+    FakeSocket.instances[0]!.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
   });
 
@@ -170,6 +179,8 @@ describe("user stream runtime", () => {
     const socket = FakeSocket.instances[0]!;
     expect(onReadContinuity).toHaveBeenLastCalledWith(null);
     socket.open();
+    expect(onReadContinuity).toHaveBeenLastCalledWith(null);
+    socket.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onReadContinuity).toHaveBeenLastCalledWith("user-a");
     let finish!: (snapshot: {maxEventId: number}) => void;
     sync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -543,9 +554,9 @@ describe("user stream runtime", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await settle();
     expect(FakeSocket.instances).toHaveLength(2);
-    FakeSocket.instances[1]!.open();
+    FakeSocket.instances[1]!.admit();
 
-    // Advance well past 5s to confirm the grace timer was cleared on open.
+    // Advance well past 5s to confirm the grace timer was cleared on stream.ready.
     await vi.advanceTimersByTimeAsync(10_000);
     expect(onConnectionStatus.mock.calls.every(([status]) => status === null)).toBe(true);
     dispose();
@@ -566,7 +577,7 @@ describe("user stream runtime", () => {
     const { runtime } = setup({ sync });
     const dispose = runtime.subscribe({ onEvent: vi.fn(), onConnectionStatus });
     await settle();
-    FakeSocket.instances[0]!.open();
+    FakeSocket.instances[0]!.admit();
     onConnectionStatus.mockClear();
 
     // Disconnect starts 1s retryTimer + 5s graceTimer.
@@ -585,6 +596,10 @@ describe("user stream runtime", () => {
     releaseSync();
     await settle();
     FakeSocket.instances[1]!.open();
+    expect(onConnectionStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: "reconnecting", retryAt: expect.any(Number) }),
+    );
+    FakeSocket.instances[1]!.message({ op: "event", event_type: "stream.ready", data: {} });
     expect(onConnectionStatus).toHaveBeenLastCalledWith(null);
     dispose();
   });
@@ -653,7 +668,7 @@ describe("user stream runtime", () => {
     const dispose = runtime.subscribe({ onEvent: vi.fn() });
     await settle();
     const first = FakeSocket.instances[0]!;
-    first.open();
+    first.admit();
 
     // Returning to foreground while open sends a ping; receiving pong keeps the socket alive.
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -760,6 +775,63 @@ describe("user stream runtime", () => {
     expect(statuses.at(-1)).toBeNull();
     expect(FakeSocket.instances).toHaveLength(2);
     expect(FakeSocket.instances[1]!.url).toContain("token-b");
+
+    dispose();
+  });
+
+  it("keeps cooldown steady across raw open + immediate Close(1013), clears on stream.ready without fan-out, and probes legacy servers", async () => {
+    const events = vi.fn();
+    const statuses: Array<string | null> = [];
+    const continuities: Array<string | null> = [];
+    const { runtime } = setup();
+    const dispose = runtime.subscribe({
+      onEvent: events,
+      onConnectionStatus: (status) => statuses.push(status?.kind ?? null),
+      onReadContinuity: (account) => continuities.push(account),
+    });
+    await settle();
+
+    // Initial connection rejected immediately after open with Close(1013) -> enters cooldown without ever claiming ready.
+    const first = FakeSocket.instances[0]!;
+    first.open();
+    first.onclose?.({ code: 1013 });
+    expect(statuses).toEqual([null, "cooldown"]);
+    expect(continuities).toEqual([null]);
+
+    // After 30s cooldown, reconnect opens raw socket and is kicked again with Close(1013) -> banner NEVER flashes null.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const second = FakeSocket.instances[1]!;
+    second.open();
+    second.onclose?.({ code: 1013 });
+    expect(statuses).toEqual([null, "cooldown", "cooldown"]);
+    expect(continuities).toEqual([null]);
+
+    // Next attempt receives `stream.ready` -> clears cooldown cleanly, establishes read continuity, and does not fan out stream.ready.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const third = FakeSocket.instances[2]!;
+    third.open();
+    expect(statuses.at(-1)).toBe("cooldown");
+    third.message({ op: "event", event_type: "stream.ready", data: {} });
+    expect(statuses.at(-1)).toBeNull();
+    expect(continuities.at(-1)).toBe("user-a");
+    expect(events).not.toHaveBeenCalled();
+
+    // Disconnect and reconnect against a legacy server (no stream.ready): after LEGACY_READY_PROBE_MS, client probes with ping and confirms on pong.
+    third.onclose?.({ code: 1013 });
+    expect(statuses.at(-1)).toBe("cooldown");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settle();
+    const fourth = FakeSocket.instances[3]!;
+    fourth.open();
+    expect(fourth.sent).toEqual([JSON.stringify({ op: "resume", after_event_id: 0 })]);
+    expect(statuses.at(-1)).toBe("cooldown");
+    await vi.advanceTimersByTimeAsync(LEGACY_READY_PROBE_MS);
+    expect(fourth.sent).toContain(JSON.stringify({ op: "ping" }));
+    fourth.message({ op: "pong" });
+    expect(statuses.at(-1)).toBeNull();
+    expect(continuities.at(-1)).toBe("user-a");
 
     dispose();
   });

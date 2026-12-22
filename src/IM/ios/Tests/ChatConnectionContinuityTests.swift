@@ -229,6 +229,41 @@ extension ChatLocalFirstTests {
         try await fixture.repository?.close()
     }
 
+    func testBusyAdmissionErrorStaysUnavailableAndHonorsRetryAfterUntilStreamReady() async throws {
+        let (fixture, _) = try await makeStore()
+        let gate = ContinuityGate()
+        let now = Date(timeIntervalSince1970: 1_000)
+        let timing = ChatContinuityTiming(now: { now }, sleep: { try await gate.sleep($0) })
+        let attempts = AttemptCounter()
+        let stream = UserStream(client: fixture.client, makeSocket: { _ in
+            if attempts.next() == 1 {
+                return ControlledUserSocket(handshake: {
+                    throw APIError(status: 503, detail: "Real-time stream temporarily busy", retryAfter: 30)
+                })
+            }
+            return ControlledUserSocket(handshake: {})
+        })
+        let store = ChatStore(client: fixture.client, user: fixture.user, continuityTiming: timing, stream: stream,
+                              reconnectSleep: { try await gate.sleep($0) })
+        let run = Task { await store.run() }
+        await gate.waitFor(30)
+        XCTAssertEqual(store.connection, .unavailable(status: 503))
+        XCTAssertEqual(store.continuity.transportSince, now)
+        await gate.release(30)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while store.connection != .online && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.connection, .online)
+        XCTAssertNil(store.continuity.transportSince)
+        run.cancel(); store.stop()
+        await gate.releaseAll()
+        await run.value
+        await stream.stop()
+        fixture.resetProjection()
+        try await fixture.repository?.close()
+    }
+
     func testSelectedReadAndSocketReadinessDoNotWaitForEachOther() async throws {
         let (fixture, stub) = try await makeStore()
         let chat = try conversation("a")
@@ -427,6 +462,17 @@ private final class ContinuityClock: @unchecked Sendable {
     private var date = Date(timeIntervalSince1970: 1_000)
     var now: Date { lock.withLock { date } }
     func advance(_ seconds: TimeInterval) { lock.withLock { date.addTimeInterval(seconds) } }
+}
+
+private final class AttemptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int {
+        lock.withLock {
+            count += 1
+            return count
+        }
+    }
 }
 
 private actor ContinuityGate {
