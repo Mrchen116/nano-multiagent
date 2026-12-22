@@ -37,10 +37,13 @@ export async function bootstrapNode(origin: string, path?: string, lanImId?: str
 /** Apply Desktop's committed address to an existing binding without normalizing unrelated settings. */
 export async function projectLanBinding(path: string, origin: string, lanImId: string): Promise<void> {
   const value = load(await readFile(path, 'utf8')) as NodeConfigurationFile;
-  if (value.im_service.lan_im_id !== lanImId) throw new Error('LAN binding mismatch');
+  if (value.im_service.lan_im_id && value.im_service.lan_im_id !== lanImId) {
+    throw new Error('LAN binding mismatch');
+  }
   const address = new URL(origin).origin;
-  if (value.im_service.url === address) return;
+  if (value.im_service.url === address && value.im_service.lan_im_id === lanImId) return;
   await protectConnectionDirectory(path, address, false, lanImId);
   value.im_service.url = address;
+  value.im_service.lan_im_id = lanImId;
   await atomicPrivate(path, dump(value, {noRefs:true}));
 }

@@ -429,7 +429,7 @@ pub(super) async fn event(
         };
         (config.runtime_im_origin(), config.storage_key(), grant.id)
     };
-    if lan::check(&key, &origin).await.is_err() {return skip();}
+    if lan::check(&state, &key, &origin).await.is_err() {return skip();}
     // Capture origin together with epoch so a concurrent switch cannot forward this token elsewhere.
     let Ok(res) = desktop_http::IM_ME
         .request(&state.im_client(&key), &origin)

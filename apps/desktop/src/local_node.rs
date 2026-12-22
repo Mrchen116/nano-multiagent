@@ -791,7 +791,8 @@ pub fn stop_all_managed_local_nodes(paths: &DesktopPaths, dev_repo_root: Option<
                     Some(solo_origin),
                 )
             } else if let Some(ws) = host_cfg.as_ref().and_then(|cfg| cfg.saved_workspaces.iter().find(|ws| {
-                crate::config::lan_id(&ws.storage_key).is_some() && sha256_hex(ws.storage_key.as_bytes())[..16] == slug
+                (crate::config::lan_id(&ws.storage_key).is_some() || ws.lan_im_id.is_some())
+                    && sha256_hex(ws.storage_key.as_bytes())[..16] == slug
             })) {
                 (Some(ws.storage_key.clone()), Some(ws.im_origin.clone()))
             } else {
@@ -1417,12 +1418,26 @@ pub fn run_local_admin_sync(
     }
     cmd.arg("--origin").arg(im_origin);
     cmd.env_remove("CREWDEN_LAN_IM_ID");
-    if let Some(id) = storage_key.and_then(crate::config::lan_id) {
+    let resolved_lan_id = storage_key.and_then(|sk| {
+        if let Some(id) = crate::config::lan_id(sk) {
+            return Some(id.to_string());
+        }
+        if sk == crate::config::SOLO_STORAGE_KEY {
+            return None;
+        }
+        fs::read_to_string(paths.host_config_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<crate::config::PersistedHostConfig>(&raw).ok())
+            .and_then(|cfg| cfg.lan_id_for_key(sk).map(str::to_string))
+    });
+    if let Some(id) = resolved_lan_id.as_deref() {
         cmd.arg("--config").arg(paths.connection_config_path(storage_key.unwrap())?);
         cmd.env("CREWDEN_LAN_IM_ID", id);
     } else if storage_key == Some(crate::config::SOLO_STORAGE_KEY) {
         cmd.arg("--config")
             .arg(paths.solo_connection_dir().join("config.yaml"));
+    } else if let Some(sk) = storage_key.filter(|sk| *sk != im_origin) {
+        cmd.arg("--config").arg(paths.connection_config_path(sk)?);
     } else if let Ok(config) = paths.connection_config_path(im_origin) {
         if !config.starts_with(&paths.nano_install_root) {
             cmd.arg("--config").arg(config);
@@ -1466,8 +1481,8 @@ pub fn run_local_admin_sync(
         {
             if desc.pid == std::process::id() && desc.port > 0 && !desc.token.is_empty() {
                 let broker_url = format!("http://crewden:{}@127.0.0.1:{}", desc.token, desc.port);
-                let lan_host = storage_key
-                    .and_then(crate::config::lan_id)
+                let lan_host = resolved_lan_id
+                    .as_deref()
                     .and_then(|_| url::Url::parse(im_origin).ok())
                     .and_then(|u| u.host_str().map(str::to_string));
                 let no_proxy = match lan_host.as_deref().filter(|h| !h.is_empty()) {

@@ -10,3 +10,17 @@ export function parseLanAddress(input: string): string | null {
   if (!(a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))) return null;
   return `http://${match[1]}:${match[2]}`;
 }
+
+/** Return whether an already-normalized origin is a canonical RFC1918 IPv4 HTTP origin. */
+export function isPrivateLanOrigin(origin: string | null | undefined): boolean {
+  if (!origin || !origin.startsWith("http://")) return false;
+  const raw = origin.slice(7);
+  if (raw.includes(":")) return parseLanAddress(origin) === origin;
+  return parseLanAddress(`${origin}:80`) === `${origin}:80`;
+}
+
+/** Return whether a Desktop storage key represents a LAN-relocatable team (`lan://` or legacy RFC1918 HTTP). */
+export function isLanStorageKey(key: string | null | undefined): boolean {
+  if (!key) return false;
+  return key.startsWith("lan://") || isPrivateLanOrigin(key);
+}

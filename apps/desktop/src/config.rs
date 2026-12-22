@@ -818,6 +818,8 @@ pub struct SavedWorkspaceEntry {
     pub label: String,
     pub keep_alive_in_background: bool,
     pub last_used_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_im_id: Option<String>,
 }
 
 fn default_solo_im_port() -> u16 {
@@ -855,13 +857,38 @@ pub struct PersistedHostConfig {
     pub saved_workspaces: Vec<SavedWorkspaceEntry>,
 }
 
+pub(crate) fn is_lan_uuid(id: &str) -> bool {
+    uuid::Uuid::parse_str(id)
+        .ok()
+        .is_some_and(|parsed| parsed.get_version_num() == 4 && parsed.to_string() == id)
+}
+
 pub(crate) fn lan_id(key: &str) -> Option<&str> {
     let id = key.strip_prefix("lan://")?;
-    let parsed = uuid::Uuid::parse_str(id).ok()?;
-    (parsed.get_version_num() == 4 && parsed.to_string() == id).then_some(id)
+    is_lan_uuid(id).then_some(id)
 }
 
 impl PersistedHostConfig {
+    /// Return the verified LAN IM UUID for `key`, whether encoded in `lan://<id>` or backfilled on a legacy workspace entry.
+    pub(crate) fn lan_id_for_key<'a>(&'a self, key: &'a str) -> Option<&'a str> {
+        if let Some(id) = lan_id(key) {
+            return Some(id);
+        }
+        self.saved_workspaces
+            .iter()
+            .find(|w| w.storage_key == key)
+            .and_then(|w| w.lan_im_id.as_deref())
+            .filter(|id| is_lan_uuid(id))
+    }
+
+    /// Check whether any saved workspace (optionally excluding `exclude_key`) already owns `id`.
+    pub(crate) fn has_lan_id(&self, id: &str, exclude_key: Option<&str>) -> bool {
+        self.saved_workspaces.iter().any(|w| {
+            exclude_key.is_none_or(|ex| w.storage_key != ex)
+                && (lan_id(&w.storage_key) == Some(id) || w.lan_im_id.as_deref() == Some(id))
+        })
+    }
+
     pub(crate) fn origin_for_key(&self, key: &str) -> String {
         self.saved_workspaces.iter().find(|w| w.storage_key == key)
             .map(|w| w.im_origin.clone()).unwrap_or_else(|| key.to_string())
@@ -875,9 +902,15 @@ impl PersistedHostConfig {
         if self.is_solo() {
             SOLO_STORAGE_KEY.to_string()
         } else {
-            self.saved_workspaces.iter()
-                .find(|w| w.im_origin == self.im_origin && lan_id(&w.storage_key).is_some())
-                .map(|w| w.storage_key.clone()).unwrap_or_else(|| self.im_origin.clone())
+            self.saved_workspaces
+                .iter()
+                .find(|w| {
+                    w.mode == WorkspaceMode::Remote
+                        && w.im_origin == self.im_origin
+                        && (lan_id(&w.storage_key).is_some() || w.lan_im_id.is_some())
+                })
+                .map(|w| w.storage_key.clone())
+                .unwrap_or_else(|| self.im_origin.clone())
         }
     }
 
@@ -963,6 +996,7 @@ impl PersistedHostConfig {
             label,
             keep_alive_in_background: true,
             last_used_at,
+            lan_im_id: None,
         };
         if mode == WorkspaceMode::Solo {
             self.saved_workspaces.insert(0, entry);

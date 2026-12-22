@@ -184,8 +184,10 @@ pub(super) async fn status(
     let cfg = state.host_config.read().unwrap().clone();
     let key = cfg.storage_key();
     let owner = owner_name(&state).is_some();
-    let member =
-        lan_id(&key).is_some() && state.sessions.read().unwrap().by_origin.contains_key(&key);
+    let has_session = state.sessions.read().unwrap().by_origin.contains_key(&key);
+    let member = !cfg.is_solo()
+        && has_session
+        && (cfg.lan_id_for_key(&key).is_some() || private_origin(&cfg.im_origin));
     let running = member
         && state
             .paths
@@ -292,22 +294,34 @@ pub(super) fn bind(cfg: &mut PersistedHostConfig, key: &str, now: u64) -> Result
     if old == key {
         return Ok(());
     }
-    if lan_id(&old).is_some() || cfg.saved_workspaces.iter().any(|w| w.storage_key == key) {
+    let target_id = lan_id(key);
+    if cfg.lan_id_for_key(&old).is_some()
+        || cfg.saved_workspaces.iter().any(|w| w.storage_key == key)
+        || target_id.is_some_and(|id| cfg.has_lan_id(id, Some(&old)))
+    {
         return Err("请在原团队中更新连接地址".into());
     }
     let origin = cfg.im_origin.clone();
     cfg.upsert_workspace(&old, WorkspaceMode::Remote, &origin, None, now);
-    cfg.saved_workspaces
+    let entry = cfg
+        .saved_workspaces
         .iter_mut()
         .find(|w| w.storage_key == old)
-        .unwrap()
-        .storage_key = key.to_string();
+        .unwrap();
+    entry.storage_key = key.to_string();
+    entry.lan_im_id = None;
     Ok(())
 }
 
 // Only compare a *locally* established identifier. A candidate can never enroll itself.
-pub(crate) async fn check(key: &str, origin: &str) -> Result<(), String> {
-    let Some(id) = lan_id(key) else { return Ok(()) };
+pub(crate) async fn check(state: &HostSharedState, key: &str, origin: &str) -> Result<(), String> {
+    let Some(id) = state.lan_id_for_key(key) else {
+        return Ok(());
+    };
+    check_id(&id, origin).await
+}
+
+async fn check_id(id: &str, origin: &str) -> Result<(), String> {
     if !private_origin(origin) {
         return Err("请输入有效的内网地址".into());
     }
@@ -334,8 +348,19 @@ pub(crate) async fn check(key: &str, origin: &str) -> Result<(), String> {
 }
 
 impl HostSharedState {
+    pub(crate) fn lan_id_for_key(&self, key: &str) -> Option<String> {
+        if let Some(id) = lan_id(key) {
+            return Some(id.to_string());
+        }
+        self.host_config
+            .read()
+            .unwrap()
+            .lan_id_for_key(key)
+            .map(str::to_string)
+    }
+
     pub(crate) fn im_client(&self, key: &str) -> reqwest::Client {
-        if lan_id(key).is_some() {
+        if self.lan_id_for_key(key).is_some() {
             direct_client().clone()
         } else {
             self.http_client()
@@ -355,7 +380,7 @@ fn direct_client() -> &'static reqwest::Client {
     })
 }
 
-async fn probe(id: &str, origin: &str) -> Result<(), String> {
+async fn probe_identity(origin: &str) -> Result<String, String> {
     let unavailable = "连不上这个地址，请检查内网连接或联系管理员。";
     let response = desktop_http::LAN_IDENTITY
         .request(direct_client(), origin)
@@ -367,10 +392,71 @@ async fn probe(id: &str, origin: &str) -> Result<(), String> {
         return Err(unavailable.into());
     }
     let body = response.json::<Value>().await.map_err(|_| unavailable)?;
-    if body["lan_im_id"] != id {
+    let Some(obj) = body.as_object().filter(|o| o.len() == 1) else {
+        return Err(unavailable.into());
+    };
+    let Some(actual) = obj
+        .get("lan_im_id")
+        .and_then(Value::as_str)
+        .filter(|id| crate::config::is_lan_uuid(id))
+    else {
+        return Err(unavailable.into());
+    };
+    Ok(actual.to_string())
+}
+
+async fn probe(id: &str, origin: &str) -> Result<(), String> {
+    let actual = probe_identity(origin).await?;
+    if actual != id {
         return Err("团队编号不符，未更新。请向管理员核对地址。".into());
     }
     Ok(())
+}
+
+async fn verify_legacy_session(
+    origin: &str,
+    refresh_token: &str,
+    expected_user: &str,
+    expected_id: &str,
+) -> Result<StoredSessionEntry, String> {
+    let unavailable = "连不上这个地址，请检查内网连接或联系管理员。";
+    let mismatch = "团队编号不符或当前登录已失效，未更新。请向管理员核对地址。";
+    let response = desktop_http::AUTH_REFRESH
+        .request(
+            direct_client(),
+            origin,
+            &json!({ "refresh_token": refresh_token }),
+        )
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|_| unavailable)?;
+    let status = response.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err(mismatch.into());
+    }
+    if !response.status().is_success() {
+        return Err(unavailable.into());
+    }
+    let parsed = response.json::<Value>().await.map_err(|_| unavailable)?;
+    let session: desktop_http::ProgramSession =
+        serde_json::from_value(parsed.clone()).map_err(|_| unavailable)?;
+    if session.user.id != expected_user || session.lan_im_id.as_deref() != Some(expected_id) {
+        return Err(mismatch.into());
+    }
+    let mut cached_user_value = parsed["user"].clone();
+    if let Some(obj) = cached_user_value.as_object_mut() {
+        obj.remove("access_token");
+        obj.remove("refresh_token");
+    }
+    Ok(StoredSessionEntry {
+        user_id: session.user.id,
+        owner_id: session.user.owner_id,
+        username: session.user.username,
+        refresh_token: session.refresh_token,
+        updated_at: now_secs(),
+        cached_user: cached_user_value.is_object().then_some(cached_user_value),
+    })
 }
 
 struct Ticket {
@@ -379,6 +465,8 @@ struct Ticket {
     epoch: u64,
     user: String,
     origin: String,
+    candidate_id: String,
+    expected_id: Option<String>,
     expires: Instant,
 }
 #[derive(Deserialize)]
@@ -397,6 +485,7 @@ impl Ticket {
     fn matches(&self, cfg: &PersistedHostConfig, sessions: &StoredSessionsFile) -> bool {
         cfg.context_epoch == self.epoch
             && cfg.storage_key() == self.key
+            && cfg.im_origin != self.origin
             && self.expires > Instant::now()
             && sessions
                 .by_origin
@@ -406,6 +495,7 @@ impl Ticket {
                 .saved_workspaces
                 .iter()
                 .any(|w| w.im_origin == self.origin)
+            && !cfg.has_lan_id(&self.candidate_id, Some(&self.key))
     }
 }
 pub(super) async fn verify(
@@ -417,11 +507,11 @@ pub(super) async fn verify(
         return e;
     }
     let cfg = state.host_config.read().unwrap().clone();
-    if lan_id(&input.storage_key).is_none()
-        || cfg.storage_key() != input.storage_key
-        || !private_origin(&input.origin)
-        || !input.origin[7..].contains(':')
-    {
+    let expected_id = cfg.lan_id_for_key(&input.storage_key).map(str::to_string);
+    let eligible = !cfg.is_solo()
+        && cfg.storage_key() == input.storage_key
+        && (expected_id.is_some() || private_origin(&cfg.im_origin));
+    if !eligible || !private_origin(&input.origin) || !input.origin[7..].contains(':') {
         return json_error(StatusCode::BAD_REQUEST, "请核对当前团队与新地址");
     }
     let Some(user) = state
@@ -437,33 +527,48 @@ pub(super) async fn verify(
     let Ok(origin) = normalize_im_origin(&input.origin) else {
         return json_error(StatusCode::BAD_REQUEST, "请输入内网地址");
     };
+    if cfg.im_origin == origin
+        || cfg
+            .saved_workspaces
+            .iter()
+            .any(|w| w.im_origin == origin)
+    {
+        return json_error(StatusCode::CONFLICT, "地址与当前团队或其他已保存团队重复");
+    }
+    let candidate_id = match probe_identity(&origin).await {
+        Ok(id) => id,
+        Err(e) => return json_error(StatusCode::CONFLICT, e),
+    };
+    if let Some(expected) = expected_id.as_deref() {
+        if candidate_id != expected {
+            return json_error(
+                StatusCode::CONFLICT,
+                "团队编号不符，未更新。请向管理员核对地址。",
+            );
+        }
+    } else if cfg.has_lan_id(&candidate_id, Some(&input.storage_key)) {
+        return json_error(
+            StatusCode::CONFLICT,
+            "这个地址指向另一个已保存的团队，请核对地址。",
+        );
+    }
+    let latest_cfg = state.host_config.read().unwrap().clone();
+    let latest_sessions = state.sessions.read().unwrap().clone();
     let ticket = Ticket {
         key: input.storage_key,
         origin,
         epoch: cfg.context_epoch,
         user,
+        candidate_id,
+        expected_id,
         value: random_hex_token(24),
         expires: Instant::now() + Duration::from_secs(20),
     };
-    if !ticket.matches(&cfg, &state.sessions.read().unwrap()) {
-        return json_error(StatusCode::CONFLICT, "地址与当前团队或其他已保存团队重复");
-    }
-    let value = ticket.value.clone();
-    let origin = ticket.origin.clone();
-    *state.lan.ticket.lock().unwrap() = Some(ticket);
-    if let Err(e) = check(&cfg.storage_key(), &origin).await {
-        return json_error(StatusCode::CONFLICT, e);
-    }
-    if !state
-        .lan
-        .ticket
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|t| t.value == value)
-    {
+    if !ticket.matches(&latest_cfg, &latest_sessions) {
         return json_error(StatusCode::CONFLICT, CHANGED);
     }
+    let value = ticket.value.clone();
+    *state.lan.ticket.lock().unwrap() = Some(ticket);
     Json(json!({"ticket":value})).into_response()
 }
 
@@ -490,15 +595,17 @@ async fn hold_idle(endpoint: &str, owner: &str) -> Option<(BoxedIpcRead, BoxedIp
 fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
     let lock = state.node_lifecycle_lock(&t.key);
     let _guard = lock.lock().unwrap();
-    let (old, owner) = {
+    let (old, owner, refresh_token) = {
         let cfg = state.host_config.read().unwrap();
         let sessions = state.sessions.read().unwrap();
         if !t.matches(&cfg, &sessions) {
             return Err(CHANGED.into());
         }
+        let session = &sessions.by_origin[&t.key];
         (
             cfg.im_origin.clone(),
-            sessions.by_origin[&t.key].owner_id.clone(),
+            session.owner_id.clone(),
+            session.refresh_token.clone(),
         )
     };
     let managed = state.paths.desktop_active_path(&t.key)?.is_file();
@@ -532,13 +639,14 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         Ok(out.body)
     };
     let mut restart = false;
+    let mut _idle_hold = None;
     if managed {
         let status = run(&old, None)?;
         match status["ownership"].as_str() {
             Some("managed_online") => {
                 let endpoint =
                     local_node_bridge_endpoint(&state.paths.connection_config_path(&t.key)?);
-                let _hold = tokio::runtime::Handle::current()
+                let hold = tokio::runtime::Handle::current()
                     .block_on(async {
                         tokio::time::timeout(Duration::from_secs(5), hold_idle(&endpoint, &owner))
                             .await
@@ -546,16 +654,33 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
                             .flatten()
                     })
                     .ok_or("设备有任务正在运行或暂时不可用，请稍后重试")?;
-                run(&old, Some("stop"))?;
+                _idle_hold = Some(hold);
                 restart = true;
             }
             Some("managed_stopped") => {}
             _ => return Err("无法确认设备状态，请稍后重试".into()),
         }
     }
+    // For a pre-upgrade legacy `http://<LAN-IP>:<port>` workspace that had never learned a
+    // `lan_im_id` before going offline, verify the existing session against the candidate BEFORE
+    // stopping the node or mutating config so a wrong server can never wipe the local session.
+    let legacy_session = if t.expected_id.is_none() {
+        Some(tokio::runtime::Handle::current().block_on(verify_legacy_session(
+            &t.origin,
+            &refresh_token,
+            &t.user,
+            &t.candidate_id,
+        ))?)
+    } else {
+        None
+    };
+    if restart {
+        run(&old, Some("stop"))?;
+    }
+    drop(_idle_hold);
     let apply = || -> Result<(), String> {
         let mut cfg = state.host_config.write().unwrap();
-        let sessions = state.sessions.read().unwrap();
+        let mut sessions = state.sessions.write().unwrap();
         if !t.matches(&cfg, &sessions) {
             return Err(CHANGED.into());
         }
@@ -564,8 +689,23 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         next.last_remote_im_origin = Some(t.origin.clone());
         next.context_epoch += 1;
         next.upsert_workspace(&t.key, WorkspaceMode::Remote, &t.origin, None, now_secs());
+        if lan_id(&t.key).is_none() {
+            if let Some(ws) = next.saved_workspaces.iter_mut().find(|w| w.storage_key == t.key) {
+                ws.lan_im_id = Some(t.candidate_id.clone());
+            }
+        }
+        let active_session = if let Some(rotated) = legacy_session.clone() {
+            let mut next_sessions = sessions.clone();
+            next_sessions.by_origin.insert(t.key.clone(), rotated.clone());
+            write_private_json(&state.paths.sessions_path(), &next_sessions)?;
+            *sessions = next_sessions;
+            rotated
+        } else {
+            sessions.by_origin[&t.key].clone()
+        };
         write_private_json(&state.paths.host_config_path(), &next)?;
         *cfg = next;
+        state.network_proxy.sync_verified_lan_direct_hosts(&cfg);
         state.auth_cache.lock().unwrap().clear();
         state.trajectory_tickets.lock().unwrap().clear();
         state.work_tickets.lock().unwrap().clear();
@@ -574,7 +714,7 @@ fn relocate(state: &HostSharedState, t: Ticket) -> Result<Value, String> {
         state.set_notification_session(Some(ActiveDaemonSession {
             storage_key: t.key.clone(),
             im_origin: t.origin.clone(),
-            session: sessions.by_origin[&t.key].clone(),
+            session: active_session,
         }));
         Ok(())
     };
@@ -681,6 +821,8 @@ mod tests {
                 origin: address.into(),
                 epoch,
                 user: "u".into(),
+                candidate_id: "0fe46f56-5215-4bd1-93a8-f24cbfd985d1".into(),
+                expected_id: Some("0fe46f56-5215-4bd1-93a8-f24cbfd985d1".into()),
                 value: "t".into(),
                 expires: Instant::now() + Duration::from_secs(2),
             };
@@ -738,5 +880,227 @@ mod tests {
         ] {
             assert!(!private_origin(s), "{s}");
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_lan_workspace_backfills_id_on_refresh_and_preserves_storage_key_on_relocation() {
+        use crate::config::DesktopCliOptions;
+        use crate::notifications::NoopUiBridge;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server(paths, None, None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let state = host.state.clone();
+        let legacy_key = "http://192.168.10.5:8011";
+        let id = "0fe46f56-5215-4bd1-93a8-f24cbfd985d1";
+        {
+            let mut cfg = state.host_config.write().unwrap();
+            cfg.workspace_mode = WorkspaceMode::Remote;
+            cfg.im_origin = legacy_key.into();
+            cfg.upsert_workspace(legacy_key, WorkspaceMode::Remote, legacy_key, None, 1);
+        }
+        state.sessions.write().unwrap().by_origin.insert(
+            legacy_key.into(),
+            StoredSessionEntry {
+                user_id: "u1".into(),
+                owner_id: "u1".into(),
+                username: "alice".into(),
+                refresh_token: "rt-1".into(),
+                updated_at: 1,
+                cached_user: None,
+            },
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("{}={}", CAP_COOKIE_NAME, state.cap_token)).unwrap(),
+        );
+        let resp = status(State(state.clone()), headers.clone()).await;
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(body["role"], "member");
+        assert_eq!(body["current_origin"], legacy_key);
+
+        let refresh_reply = json!({
+            "lan_im_id": id,
+            "access_token": "at-2",
+            "refresh_token": "rt-2",
+            "user": {
+                "id": "u1",
+                "username": "alice",
+                "display_name": "Alice",
+                "owner_id": "u1",
+                "locale": "zh",
+                "default_entry_node_id": null,
+                "owned_node_ids": [],
+                "created_at": "2026-01-01T00:00:00Z",
+                "membership_status": "active",
+                "team_role": "member",
+                "is_company_admin": false
+            }
+        });
+        let out = persist_auth_session_from_im(&state, legacy_key, &refresh_reply, Some("rt-1"))
+            .unwrap();
+        // Legacy storage_key stays stable so cached chats/drafts/node directories stay intact.
+        assert!(out.get("lan_im_id").is_none());
+        assert_eq!(state.host_config.read().unwrap().storage_key(), legacy_key);
+        assert_eq!(state.lan_id_for_key(legacy_key).as_deref(), Some(id));
+
+        let original_dir = state.paths.connection_dir(legacy_key).unwrap();
+        let moved = "http://10.0.1.9:8011";
+        let epoch = state.host_config.read().unwrap().context_epoch;
+        let ticket = Ticket {
+            key: legacy_key.into(),
+            origin: moved.into(),
+            epoch,
+            user: "u1".into(),
+            candidate_id: id.into(),
+            expected_id: Some(id.into()),
+            value: "t1".into(),
+            expires: Instant::now() + Duration::from_secs(5),
+        };
+        let relocated = relocate(&state, ticket).unwrap();
+        assert_eq!(relocated["context_epoch"], epoch + 1);
+        let loaded: PersistedHostConfig =
+            serde_json::from_slice(&fs::read(state.paths.host_config_path()).unwrap()).unwrap();
+        assert_eq!(loaded.im_origin, moved);
+        assert_eq!(loaded.storage_key(), legacy_key);
+        assert_eq!(loaded.lan_id_for_key(legacy_key), Some(id));
+        assert_eq!(
+            state.paths.connection_dir(&loaded.storage_key()).unwrap(),
+            original_dir
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_unbound_workspace_verifies_session_on_commit_without_wiping_on_wrong_server() {
+        use crate::config::DesktopCliOptions;
+        use crate::notifications::NoopUiBridge;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+        let host = start_host_server(paths, None, None, Arc::new(NoopUiBridge::default()))
+            .await
+            .unwrap();
+        let state = host.state.clone();
+        let legacy_key = "http://192.168.10.5:8011";
+        let id = "1fe46f56-5215-4bd1-93a8-f24cbfd985d1";
+        {
+            let mut cfg = state.host_config.write().unwrap();
+            cfg.workspace_mode = WorkspaceMode::Remote;
+            cfg.im_origin = legacy_key.into();
+            cfg.upsert_workspace(legacy_key, WorkspaceMode::Remote, legacy_key, None, 1);
+        }
+        state.sessions.write().unwrap().by_origin.insert(
+            legacy_key.into(),
+            StoredSessionEntry {
+                user_id: "u1".into(),
+                owner_id: "u1".into(),
+                username: "alice".into(),
+                refresh_token: "rt-orig".into(),
+                updated_at: 1,
+                cached_user: None,
+            },
+        );
+
+        let accept = Arc::new(AtomicBool::new(false));
+        let accept_flag = accept.clone();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let candidate = format!("http://{}", listener.local_addr().unwrap());
+        let server = Router::new().route(
+            "/im/v1/auth/refresh",
+            axum::routing::post(move || {
+                let allow = accept_flag.load(Ordering::SeqCst);
+                async move {
+                    if !allow {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({"detail":"invalid"})))
+                            .into_response();
+                    }
+                    Json(json!({
+                        "lan_im_id": id,
+                        "access_token": "at-new",
+                        "refresh_token": "rt-new",
+                        "user": {
+                            "id": "u1",
+                            "username": "alice",
+                            "display_name": "Alice",
+                            "owner_id": "u1",
+                            "locale": "zh",
+                            "default_entry_node_id": null,
+                            "owned_node_ids": [],
+                            "created_at": "2026-01-01T00:00:00Z",
+                            "membership_status": "active",
+                            "team_role": "member",
+                            "is_company_admin": false
+                        }
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+
+        // 1. Wrong server returns 401: commit fails, session & origin remain untouched.
+        let epoch = state.host_config.read().unwrap().context_epoch;
+        let bad_ticket = Ticket {
+            key: legacy_key.into(),
+            origin: candidate.clone(),
+            epoch,
+            user: "u1".into(),
+            candidate_id: id.into(),
+            expected_id: None,
+            value: "t-bad".into(),
+            expires: Instant::now() + Duration::from_secs(5),
+        };
+        let state_for_bad = state.clone();
+        let bad_err = tokio::task::spawn_blocking(move || relocate(&state_for_bad, bad_ticket))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(bad_err.contains("不符"), "{bad_err}");
+        assert_eq!(state.host_config.read().unwrap().im_origin, legacy_key);
+        assert_eq!(
+            state.sessions.read().unwrap().by_origin[legacy_key].refresh_token,
+            "rt-orig"
+        );
+        assert!(state.lan_id_for_key(legacy_key).is_none());
+
+        // 2. Right server returns 200 with matching user + lan_im_id: commits and locks lan_im_id.
+        accept.store(true, Ordering::SeqCst);
+        let ok_ticket = Ticket {
+            key: legacy_key.into(),
+            origin: candidate.clone(),
+            epoch,
+            user: "u1".into(),
+            candidate_id: id.into(),
+            expected_id: None,
+            value: "t-ok".into(),
+            expires: Instant::now() + Duration::from_secs(5),
+        };
+        let state_for_ok = state.clone();
+        let res = tokio::task::spawn_blocking(move || relocate(&state_for_ok, ok_ticket))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(res["context_epoch"], epoch + 1);
+        assert_eq!(state.host_config.read().unwrap().im_origin, candidate);
+        assert_eq!(state.host_config.read().unwrap().storage_key(), legacy_key);
+        assert_eq!(state.lan_id_for_key(legacy_key).as_deref(), Some(id));
+        assert_eq!(
+            state.sessions.read().unwrap().by_origin[legacy_key].refresh_token,
+            "rt-new"
+        );
+        task.abort();
     }
 }

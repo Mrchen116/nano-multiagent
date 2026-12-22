@@ -326,7 +326,7 @@ async fn transfer(
 ) -> Result<Staged, Response> {
     let token = session.authenticate(state, headers).await?;
     let network = |_| error("download_network");
-    lan::check(&session.key, &session.origin)
+    lan::check(state, &session.key, &session.origin)
         .await
         .map_err(|_| error("download_network"))?;
     let uri = path.parse().map_err(|_| error("download_invalid"))?;

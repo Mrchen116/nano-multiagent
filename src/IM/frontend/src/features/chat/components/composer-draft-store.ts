@@ -2,6 +2,7 @@ import { isVideoAttachment } from "@nano/product-contracts/im-media-http";
 import { useCallback, useSyncExternalStore } from "react";
 import { randomUuid } from "../../../random-uuid";
 import { desktopScopedKey, getDesktopBootContext, getDesktopStorageKey } from "../../../desktop/desktop-context";
+import { isLanStorageKey } from "../../../desktop/lan-address";
 import type { Attachment } from "../chat-types";
 import { serializeDraftEmojisToText, type DraftEmoji } from "../emoji/composer-emoji";
 import { forgetSendAttempts } from "./send-attempt-store";
@@ -267,10 +268,15 @@ function ensureWebStorageSyncListener(): void {
   });
 }
 
+function isLanDraftStorageKey(fullKey: string): boolean {
+  if (!fullKey.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) return false;
+  return isLanStorageKey(fullKey.slice(DESKTOP_DRAFT_STORAGE_PREFIX.length).split("::")[0]);
+}
+
 function desktopSessionStorageKeyFor(rawOwner: string): string | null {
   const boot = getDesktopBootContext();
   if (!boot || typeof window === "undefined") return null;
-  if (boot.storageKey?.startsWith("lan://")) return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.storageKey}::${rawOwner}`;
+  if (isLanStorageKey(boot.storageKey)) return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.storageKey}::${rawOwner}`;
   return `${DESKTOP_DRAFT_STORAGE_PREFIX}${boot.imOrigin}::${boot.contextEpoch}::${rawOwner}`;
 }
 
@@ -290,7 +296,7 @@ function pruneStaleDesktopDraftKeys(activeOrigin: string, activeEpoch: number): 
     const toRemove: string[] = [];
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
-      if (k && k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX) && !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}lan://`) && !k.startsWith(validPrefix)) {
+      if (k && k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX) && !isLanDraftStorageKey(k) && !k.startsWith(validPrefix)) {
         toRemove.push(k);
       }
     }
@@ -308,7 +314,7 @@ export function clearDesktopComposerDraftStorage(userId?: string): void {
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
       if (!k || !k.startsWith(DESKTOP_DRAFT_STORAGE_PREFIX)) continue;
-      if (k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}lan://`) &&
+      if (isLanDraftStorageKey(k) &&
           !k.startsWith(`${DESKTOP_DRAFT_STORAGE_PREFIX}${getDesktopStorageKey()}::`)) continue;
       if (!userId || k.endsWith(`::${userId}`)) {
         toRemove.push(k);
