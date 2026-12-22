@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   backend:
-    if: inputs.suite == 'nightly' || github.event_name == 'push'
+    if: inputs.suite == 'nightly'
     name: Windows backend (${{ matrix.shard }}/6)
     runs-on: windows-2025
     timeout-minutes: 45
@@ -41,3 +41,47 @@ jobs:
       - run: npm --prefix src/IM/frontend ci
       - run: pnpm build
       - run: pnpm test --shard=${{ matrix.shard }}/6
+
+  desktop:
+    name: ${{ inputs.suite == 'nightly' && 'Windows upgrade and chaos' || 'Windows source smoke' }}
+    runs-on: windows-2025
+    timeout-minutes: ${{ inputs.suite == 'nightly' && 60 || 25 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
+      - run: npm --prefix src/IM/frontend ci
+      - run: npm --prefix src/IM/frontend run build
+      - name: Compile debug host and native process helpers
+        if: inputs.suite != 'nightly'
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --manifest-path apps/desktop/Cargo.toml --bin crewden-desktop
+      - name: Exercise source desktop
+        if: inputs.suite != 'nightly'
+        run: node tests/integration/windows-e2e-smoke.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-${{ inputs.suite }}-diagnostics
+          path: ${{ runner.temp }}/windows-diagnostics/
+          retention-days: 7
