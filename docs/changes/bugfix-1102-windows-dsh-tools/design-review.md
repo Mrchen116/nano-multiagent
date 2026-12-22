@@ -40,3 +40,38 @@ Approved · 0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 R1-R1 accepted。保留原始输入取证，对照规范根，检查原生授权范围；同一变更补充插件 file URL 匹配设计并复审。
+
+## Round 2
+
+### Metadata
+
+- reviewer: /root/design（独立 Gate 2，同首轮）
+- target: bugfix-1102-windows-dsh-tools，9f3cfe9de
+- review_mode: delta
+- mode_reason: 增加插件诊断的生产落点、审批别名判定与模型消费验证。需求、包职责、公开接口及单一 M1 拆分不变。
+- started_at: 2026-12-23T02:15:03+09:00
+- completed_at: 2026-12-23T02:15:44+09:00
+- duration: 41s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1。13 文件及 24 条原失败分母、S1、S3 非插件场景、五端归属、无可见旅程和无迁移未改变。复审覆盖 S2 的路径对照、S3 插件诊断、专项、runbook 和 M1 退出标准。
+- **插件来源与边界**　亲读 /tmp/w1102-evidence/space-red.log 的 Received。包安装 exitCode 为 0，application 为 failed，activation-failed 仅给出编码路径和 never started。缺少实际抛出的 BROKEN_WORKSPACE_SOURCE，无法判断该修复哪段源码。agent-config.ts 创建 WorkspaceExtensions，workspace-tools.ts 的真实注册将 plugin_manager 交给当前 owner。refresh 在挂载期间读取 logger，按原生目录过滤 stack，审计异常时附加限量诊断。沿用该处理点同时识别目录边界内的原生路径与 file URL，可补齐缺失信息并保留挂载隔离及清理。符合 gateway/agent-capabilities.md 的“失败不声称已启用”，无新字段或契约增量。
+- **agent-context-review 设计模式**　安装 Agent 由工具 schema 得知管理入口与生效验证要求，output.render 将结果转为文本。新增证据应能从失败后的下一请求读到当前插件、失败状态和模块错误，观察模型据此修复源码与重装，检查新结果不携带旧诊断。若返回 restart-required，沿 workspace-tools.test.ts 的重启和实际调用区分包管理与执行可用。设计已指定独立模型读取实际输入并决定下一步、复核原件、真实执行及失败隔离，符合本单禁止外网业务的限制。此处仅审方法，未验收实现。
+- **审查与里程碑**　M1 与 runbook 将上述证据交回实施后专项。按 docs/development/llm-integration.md，llm/stream 是适配前内容。本地接续应保留独立模型实际收到的完整输入、原始动作、工具返回及下一轮输入的对应关系。不能用预设回复、夹具日志或事后摘要证明真实行动，也不据此推断外部 provider 序列化。若缺真实消费证据，实施专项结论为 Blocked (Inconclusive)。
+
+### 历史问题闭环
+
+- R1-R1 · Author Resolution accepted · closed（设计）。新增“诊断路径与审批输入”保留原始绑定与有效目录的对照。policy/cc.ts 传入两种目录，policy/file-approval.ts 分别检查词法与真实目标。仅在确认短名误拒后接纳同一绑定根的真实拼法，仍拒绝工作区外别名、受保护路径和越界链接，与 approval-workspace.test.ts 原有反例一致。分设项目与全局目录并回查原输入可区分同源重复与不同来源，未授权按相同正文删除独立指令。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增建议。
