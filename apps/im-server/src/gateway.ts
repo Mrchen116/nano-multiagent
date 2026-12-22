@@ -1882,7 +1882,9 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       // receive HTTP 429 + Retry-After instead of a misleading `onopen` + immediate close.
       preHandler: async (req, reply) => {
         if (!(req as { ws?: boolean }).ws) return;
-        if (!isTrustedBrowserOrigin(ctx, req.headers.origin)) return;
+        if (!isTrustedBrowserOrigin(ctx, req.headers.origin, req)) {
+          return reply.code(403).send({ detail: "browser origin not allowed" });
+        }
         try {
           ctx.identity.rateLimit(`ws:source:${rateLimitSource(req)}`, 30, 60);
         } catch (err) {
@@ -1902,7 +1904,7 @@ export function registerSockets(app: FastifyInstance, ctx: ImContext) {
       const checkedInPreHandler = rateLimitedUserRequests.has(req.raw);
       rateLimitedUserRequests.delete(req.raw);
       const origin = req.headers.origin;
-      if (!isTrustedBrowserOrigin(ctx, origin)) {
+      if (!isTrustedBrowserOrigin(ctx, origin, req)) {
         socket.close(1008);
         return;
       }

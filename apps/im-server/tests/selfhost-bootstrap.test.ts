@@ -200,13 +200,23 @@ describe('allowedBrowserOrigins loopback twin parity across HTTP, CSP, and WebSo
         ws.once('error', reject);
       });
 
-      const foreignClose = await new Promise<number>(resolve => {
+      const foreignStatus = await new Promise<number>((resolve, reject) => {
         const ws = new WebSocket(`ws://127.0.0.1:${actualPort}/im/ws/user?ticket=ignored`, {
           headers: { origin: 'https://evil.example' },
         });
-        ws.once('close', code => resolve(code));
+        ws.once('open', () => {
+          ws.terminate();
+          reject(new Error('foreign WS origin should be rejected before HTTP 101 upgrade'));
+        });
+        ws.once('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        ws.once('error', err => {
+          if (!String(err.message).includes('Unexpected server response')) reject(err);
+        });
       });
-      expect(foreignClose).toBe(1008);
+      expect(foreignStatus).toBe(403);
 
       const trajForeignClose = await new Promise<number>(resolve => {
         const ws = new WebSocket(
