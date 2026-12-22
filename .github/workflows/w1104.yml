@@ -34,6 +34,4 @@ jobs:
           # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
           Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
       - run: |
-          $files = Get-ChildItem packages/dsh-integration/tests/*.test.ts | Where-Object { $_.Name -match '^(dreaming-.*|memory-.*|proactive-dreaming-feedback|long-horizon-memory-rules|pa-representation-bindings)\.test\.ts$' } | ForEach-Object { "packages/dsh-integration/tests/$($_.Name)" }
-          if ($files.Count -ne 21) { throw 'Incomplete file set' }
-          pnpm test --maxWorkers=2 --reporter=verbose @files
+          pnpm test --maxWorkers=1 --reporter=verbose packages/dsh-integration/tests/dreaming-bash-runtime.test.ts

@@ -12,7 +12,7 @@ it.each(['timeout','cancel'])('stops native Dreaming Bash before finishing after
   const rootShell = process.platform === 'win32' ? 'pwsh' : 'bash';
   // The maintenance tool is always named bash but executes via the platform sandbox.
   const command = process.platform === 'win32'
-    ? "Set-Content -NoNewline .git/started started; Start-Sleep -Seconds 3; Set-Content late.md late"
+    ? "node -e \"require('fs').writeFileSync('.git/started','started');setTimeout(()=>require('fs').writeFileSync('late.md','late'),3000)\""
     : "printf started > .git/started; sleep 3; printf late > late.md";
   await writeFile(join(home,'fixture.mjs'),`
 import {appendFileSync,existsSync} from 'node:fs';
@@ -58,6 +58,7 @@ export function apply(ctx){
     expect(requests[0].tools.find((tool:any)=>tool.name==='bash').parameters.properties.timeoutMs.description).toContain('kills the command');
     const reviews=(await client.rpc.request('knowledge.facts',{}) as any).reviews;
     expect(reviews).toHaveLength(1);
+    console.log(mode, reviews[0].summary, JSON.stringify(requests.at(-1).messages.filter((m:any)=>m.role==='tool')));
     expect(reviews[0].status).toBe(mode==='timeout'?'completed':'failed');
     expect(await readFile(join(home,'.nanoassistant/memory/.git/started'),'utf8')).toBe('started');
     if(mode==='timeout'){
