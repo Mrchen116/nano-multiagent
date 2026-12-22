@@ -115,6 +115,12 @@ export const desktopSoloStartupPhases = z.enum([
   'connecting_node',
 ]);
 export type DesktopSoloStartupPhase = z.output<typeof desktopSoloStartupPhases>;
+const localNodeError = z.object({
+  code: z.string(),
+  message: z.string(),
+  config_path: z.string().optional(),
+});
+export type DesktopLocalNodeError = z.output<typeof localNodeError>;
 const context = z.object({
   im_origin: z.string(), context_epoch: z.number().int(), platform: desktopBootPayload.shape.platform,
   seed_ready: z.boolean(), seed_error: z.string().nullable(), seed_error_guidance: z.string().nullable(),
@@ -130,6 +136,7 @@ const context = z.object({
   last_remote_im_origin: z.string().nullable(),
   network_proxy_effective: networkProxyEffectiveSummary.optional(),
   network_proxy_auth_required: networkProxyAuthRequiredSummary.nullable().optional(),
+  local_node_error: localNodeError.nullable().optional(),
 });
 const soloNetworkStatus = z.object({
   lan_enabled: z.boolean(),
