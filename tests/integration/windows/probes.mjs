@@ -21,13 +21,13 @@ export async function wait(label, check, ms = 45000) {
   throw Error('Timeout: ' + label);
 }
 
-export function stream(base, ticket, headers, rejectOrigin = false) {
+export function stream(base, ticket, headers, {rejectOrigin = false, seed = false} = {}) {
   assert(ticket);
   const ws = new WebSocket(base.replace(/^http/, 'ws') + '/im/ws/user?ticket=' + encodeURIComponent(ticket),
     {headers, handshakeTimeout: 5000});
   const events = [];
   const ready = new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(Error('stream.ready timeout')), 5000);
+    const timeout = setTimeout(() => reject(Error(seed ? 'seed pong timeout' : 'stream.ready timeout')), 5000);
     ws.on('error', reject);
     ws.on('close', code => {
       if (code === 1008) process.exitCode = 1;
@@ -39,10 +39,17 @@ export function stream(base, ticket, headers, rejectOrigin = false) {
       if (rejectOrigin && res.statusCode === 403) resolve();
       else reject(Error('WS HTTP ' + res.statusCode));
     });
-    ws.once('open', () => { if (rejectOrigin) reject(Error('foreign origin upgraded')); });
+    ws.once('open', () => {
+      if (rejectOrigin) reject(Error('foreign origin upgraded'));
+      // The last stable installer predates stream.ready. Require its authenticated pong.
+      if (seed) ws.send(JSON.stringify({op:'ping'}));
+    });
     ws.on('message', raw => {
       const frame = JSON.parse(raw);
-      if (frame.event_type === 'stream.ready') { clearTimeout(timeout); resolve(); }
+      if (seed ? frame.op === 'pong' : frame.event_type === 'stream.ready') {
+        clearTimeout(timeout);
+        resolve();
+      }
       if (frame.event_type === 'message.created') events.push(frame.data);
     });
 
@@ -68,7 +75,7 @@ export async function lan(root) {
       const ticket = await app.inject({method:'POST',url:'/im/v1/auth/ws-ticket',payload:{},
         headers:{authorization:'Bearer ' + user.access_token}});
       assert.equal(ticket.statusCode,200);
-      const socket = stream(base,ticket.json().ticket,{origin:bad ? 'https://bad.invalid' : base},bad);
+      const socket = stream(base,ticket.json().ticket,{origin:bad ? 'https://bad.invalid' : base},{rejectOrigin:bad});
       try { await socket.ready; console.log(bad ? 'LAN rejected before upgrade 403' : 'LAN stream.ready'); }
       finally { socket.ws.terminate(); }
     }));
