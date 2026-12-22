@@ -39,3 +39,37 @@ Approved（0 CRITICAL / 0 WARNING）
 
 - R1-R1 accepted，使用无内容的 provider 进入标记，核对真实 PID。
 - R1-R2 accepted，定向验证 runner 式重复取消与原 prepare 回执。保留直接 prepare 独立验证。
+
+## Round 2
+
+- reviewer: Codex /root/deadline_design，独立 Gate 2 复审
+- target: 7eda0ee9173790c9f61e989409b049dabf0e7051，incident.md 新场景、design.md:37 与 M1 验收增量
+- review_mode: delta
+- mode_reason: 同一 prepare 的截止判断延伸到宿主封存和结果交付，原预算、共享接口、职责和里程碑分工未变
+- retained_from: Round 1，保留原始 Windows 失败证据、五端范围、运行时边界、隔离与无录屏判断
+- started_at: 2026-12-23T05:20:22+09:00
+- completed_at: 2026-12-23T05:21:04+09:00
+- duration: 42s
+
+### Verdict
+
+Approved（0 CRITICAL / 0 WARNING）
+
+### Coverage 与证据
+
+- 核对 /private/tmp/nano-1108-review.y8x8RN 的 full-review-head、probe.mts、probe.log。774a28c2a 到本轮受审版本只有设计和事件变化。探针先执行真实 product.snapshot，然后延迟返回。预算 8,000 ms，1,814.7 ms 进入，8,501.1 ms 返回，8,524.8 ms 交付 ready，包含 preparedRef，落盘结果也是 ready，PID 已退出。原有 full-review.log 的 11/11 覆盖不到此路径。本反例证明进程已回收仍可能误交付，不能推导历史 Windows 23,836 ms 的原因。
+- packages/dsh-integration/src/evaluation.ts:78–99 在调用快照前写入运行时结果，之后还须等待停止、复制和最终写入。:173–185 在复制前已可清空 active，此时关闭 peer 无从撤销就绪结果。design.md:37 将交付检查放在持有本次操作和产物的控制器，联合取消标记与未经取整的单调耗时即可覆盖显式取消、定时器未调度及最后一次异步写入跨界。保留已接收的审计计数、清理未交付引用、保证落盘与返回一致，不必改动真实快照实现、通用 RPC 或评分。
+- evals/memory/runner.ts:34–40 到期关闭后仍收取原 work 回执，:95–104 只有 ready 才进入答题。新增场景要求 incomplete 且不交付引用，与既有产品契约和 runner 兼容。原挂起模型与延迟 EOF 验证请求未结束的阶段，新增晚快照覆盖请求已经结束的阶段，正常短历史对照防止一律判为超时。M1 同时验收三组，保留实际退出、原完整操作上下界与外层超时。未新增模型可见行为、迁移、跨端改动或验收能力缺口。本轮审查设计与已有实验记录，修复后仍须独立复验。
+
+### 历史问题闭环
+
+- R1-R1 accepted，closed。tests/fixtures/evaluation.ts:43–45 的进入标记记录本次 provider PID，tests/evaluation-runtime.test.ts:253–261 与真实审计、用量和进程退出联合比对。
+- R1-R2 accepted，设计层 closed。作者已纳入同步 close 的定向复验，直接 prepare 仍由 tests/evaluation-runtime.test.ts:236–262 单独测量。probe.mts 在操作返回后才 close，不能作为并发取消已通过的证据，实测结果留给实施验收。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R2-R1** 晚归回归可同时检查本次审计目录的 receipt.json 与 prepared.json。仅检查返回对象或新写出的 failure.json 无法发现旧的 ready 收据残留。用原探针的一条消息检查非零导入数和零模型调用，避免默认空审计误通过。
