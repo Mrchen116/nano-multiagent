@@ -1,0 +1,39 @@
+name: DSH memory Windows verification
+on:
+  push:
+    branches: [unit/bugfix-1104-windows-dreaming]
+permissions:
+  contents: read
+jobs:
+  memory:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm --filter "@nano/node..." -r --if-present build
+      - run: |
+          $ErrorActionPreference = 'Stop'
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+          # Vitest resolves paths beside the TypeScript source; spawned CLIs use compiled JS.
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+      - run: |
+          $files = Get-ChildItem packages/dsh-integration/tests/*.test.ts | Where-Object { $_.Name -match '^(dreaming-.*|memory-.*|proactive-dreaming-feedback|long-horizon-memory-rules|pa-representation-bindings)\.test\.ts$' } | ForEach-Object { "packages/dsh-integration/tests/$($_.Name)" }
+          if ($files.Count -ne 21) { throw 'Incomplete file set' }
+          pnpm test --maxWorkers=2 --reporter=verbose @files
