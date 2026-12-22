@@ -8,22 +8,24 @@ import { NodeStore } from '../src/store.js';
 import { InboxStore } from '../src/inbox.js';
 
 describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call routing', () => {
-  const dirs: string[] = [];
+  const cleanup: Array<() => void | Promise<void>> = [];
 
-  afterEach(() => {
-    while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  afterEach(async () => {
+    while (cleanup.length) await cleanup.pop()!();
   });
 
   function makeStores() {
     const dir = mkdtempSync(join(tmpdir(), 'nano-pa-cred-'));
-    dirs.push(dir);
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
     const store = new NodeStore(join(dir, 'node.sqlite3'), 'owner-1');
+    cleanup.push(() => store.close());
     const inbox = new InboxStore(join(dir, 'inbox.sqlite3'));
+    cleanup.push(() => inbox.close());
     return { dir, store, inbox };
   }
 
   it('SingleThread.credentialWakeup registers synthetic RelayInput with runtime_input_id and interactive credentialResume source', async () => {
-    const { dir, store, inbox } = makeStores();
+    const { dir, store } = makeStores();
     store.lifecycle.save({ agent_id: 'ord-st', desired: 'enabled', observed: 'enabled', revision: 1, applied_revision: 1, disabled_through_revision: 0 });
     const submittedPayloads: Array<Record<string, unknown>> = [];
     const relayCalls: Array<{ type: string; payload: Record<string, unknown> }> = [];
@@ -71,6 +73,7 @@ describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call 
       onError: vi.fn(),
     });
 
+    cleanup.push(() => st.stop());
     await st.credentialWakeup({
       wakeup_id: 'cw_1',
       agent_id: 'ord-st',
@@ -114,7 +117,6 @@ describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call 
     // Input must be registered in NodeStore so reconcileAdmitted publishes replies back to IM!
     const binding = store.bindingFor('ord-st', 'conv-dm-1')!;
     expect(store.inputForIds(binding.sessionId, ['ord-st:cred_req:cred_123'])).toBeDefined();
-    void inbox;
   });
 
   it('GlobalAgent delivers ordinary global wakeups (stripping revoked refs) and routes credential.handoff.create for both PA and ordinary Agents', async () => {
@@ -208,6 +210,8 @@ describe('PersonalAssistant & Ordinary Agent credential wakeup and product.call 
       im: vi.fn(async () => ({})),
       onError: vi.fn(),
     });
+
+    cleanup.push(() => gl.stop());
 
     // 1. Ordinary global wakeup with revoked authorization MUST strip target_conversation_target and original_message_id.
     await gl.deliverOrdinaryCredentialWakeup('ord-gl', {

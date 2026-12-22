@@ -1161,7 +1161,6 @@ pub async fn sync_solo_access_policy(state: &HostSharedState, net_status: &SoloN
     match desktop_http::SOLO_ACCESS_POLICY
         .request(&state.http_client(), &runtime_origin, &body)
         .header("x-crewden-solo-bootstrap", &secret)
-        .timeout(Duration::from_secs(8))
         .send()
         .await
     {
@@ -1746,7 +1745,6 @@ pub async fn rebootstrap_active_solo_session(
     let res = desktop_http::SOLO_BOOTSTRAP
         .request(&state.http_client(), &runtime_origin, &bootstrap_body)
         .header("x-crewden-solo-bootstrap", &secret)
-        .timeout(Duration::from_secs(10))
         .send()
         .await
         .map_err(|e| {
