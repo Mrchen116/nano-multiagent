@@ -6,15 +6,13 @@ on:
       suite:
         type: string
         required: true
-  push:
-    branches: [unit/chore-1090-windows-ci]
 
 permissions:
   contents: read
 
 jobs:
   backend:
-    if: inputs.suite == 'nightly'
+    if: inputs.suite == 'nightly' && github.event_name != 'push'
     name: Windows backend (${{ matrix.shard }}/6)
     runs-on: windows-2025
     timeout-minutes: 45
@@ -79,6 +77,30 @@ jobs:
       - name: Exercise source desktop
         if: inputs.suite != 'nightly'
         run: node tests/integration/windows-e2e-smoke.mjs
+      - uses: actions/setup-python@v5
+        if: inputs.suite == 'nightly'
+        with:
+          python-version: '3.12'
+      - name: Build candidate installer from this checkout
+        if: inputs.suite == 'nightly'
+        run: ./scripts/build-desktop-windows.ps1
+      - name: Resolve and verify the last stable installer
+        if: inputs.suite == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json
+          $name = 'Crewden-Desktop-Setup-x64.exe'
+          $asset = $release.assets | Where-Object name -eq $name
+          if ($asset.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw 'Missing installer digest' }
+          gh release download $release.tag_name --pattern $name --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash (Join-Path $env:RUNNER_TEMP $name) -Algorithm SHA256).Hash
+          if ("sha256:$hash" -ne $asset.digest) { throw 'Stable installer hash mismatch' }
+          Write-Host "Verified $($release.tag_name) $hash"
+      - name: Exercise upgrade, recovery and fault isolation
+        if: inputs.suite == 'nightly'
+        run: node tests/integration/windows-e2e-smoke.mjs --nightly
       - uses: actions/upload-artifact@v4
         if: always()
         with:

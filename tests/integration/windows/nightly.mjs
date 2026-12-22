@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {existsSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {privateIp,wait} from './probes.mjs';
+import {scan} from './logs.mjs';
+
+const ps = command => execFileSync('pwsh',['-NoProfile','-Command',command],{encoding:'utf8',timeout:20000}).trim();
+const read = path => JSON.parse(readFileSync(path,'utf8'));
+const flags = ['/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES'];
+const install = (path,args=[]) => execFileSync(path,[...flags,...args],{timeout:300000});
+const setup = 'Crewden-Desktop-Setup-x64.exe';
+
+function kill(pid,match) {
+  assert(Number.isSafeInteger(pid) && pid > 1);
+  const cmd = ps('(Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '").CommandLine');
+  assert(cmd.toLowerCase().includes(match.toLowerCase()),'unexpected process identity');
+  execFileSync('taskkill',['/F','/PID',String(pid)]);
+}
+
+export async function nightly(desktop,root,stub) {
+  assert.equal(process.platform,'win32');
+  assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
+  assert.equal(ps("Test-Path 'HKCU:\\Software\\Crewden\\Desktop'"),'False');
+  const base = 'D:\\Crewden CI ' + crypto.randomUUID().slice(0,8);
+  const dir = join(base,'data');
+  const exe = join(base,'CrewdenDesktop.exe');
+  const candidate = resolve('dist/desktop-windows-release');
+  const hash = read(join(candidate,'manifest.desktop-win32-x64.json')).sha256;
+  const marker = name => join(root,name);
+  const signal = name => writeFileSync(marker(name),'1');
+  const clear = name => unlinkSync(marker(name));
+  const records = name => existsSync(marker(name)) ? readFileSync(marker(name),'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+  const im = () => read(join(dir,'nano','solo-im','.solo-im.pid')).pid;
+  const version = () => read(join(dir,'nano','connections','solo-local','.desktop-active.json')).version_root;
+  const env = {
+    NODE_OPTIONS:'--require=' + JSON.stringify(resolve('tests/integration/windows/faults.cjs')),
+    CREWDEN_FAULT_DIR:root,
+    CREWDEN_TEST_LAN_IPS:'192.168.88.111',
+  };
+  const app = await desktop(dir,exe,true);
+  let forbidden = '';
+  assert(!existsSync(base));
+  install(join(process.env.RUNNER_TEMP,setup),['/DIR=' + base]);
+  try {
+    await app.start();
+    const prior = await app.create();
+    await app.chat(1);
+    app.stop();
+    const old = version();
+    assert(existsSync(join(old,'runtime','node.exe')));
+    assert(existsSync(join(dir,'nano','connections','solo-local','config.yaml')));
+    assert(existsSync(join(dir,'nano','solo-im','im_service.sqlite3')));
+    console.log('old version',old);
+    install(join(candidate,setup));
+    signal('slow');
+    await app.start(env);
+    const delay = records('delay')[0];
+    assert(delay?.elapsed >= 40000 && delay.pid === im(),'slow IM did not recover');
+    assert.equal(version().toLowerCase(),join(dir,'desktop','versions',hash).toLowerCase());
+    assert.notEqual(version(),old);
+    console.log('upgraded',hash,'after delay',delay.elapsed);
+    await app.history(prior);
+    await app.crash();
+
+    const imPid = im();
+    const entry = join(version(),'apps','im-server','lib','main.js');
+    kill(imPid,entry);
+    app.stop();
+    await app.start(env);
+    assert.notEqual(im(),imPid);
+    await app.history(prior);
+    await app.chat(4);
+    console.log('IM recovered after desktop restart');
+
+    const row = await app.chat(5,true);
+    const port = Number(stub.state.port);
+    const child = Number(ps('(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort ' + port + ' -State Established).OwningProcess'));
+    assert.equal(Number(ps('(Get-CimInstance Win32_Process -Filter "ProcessId=' + child + '").ParentProcessId')),app.gateway().pid);
+    kill(child,'--profile nano');
+    stub.state.pending = null;
+    await app.settled(row);
+    await app.chat(6);
+    console.log('DSH child recovered');
+
+    for (const [fault,turn,status,code] of [['forbidden',7,403,'scope_not_allowed'],['malformed',8,400,'invalid_event']]) {
+      const file = fault + '.results';
+      const cut = records('accepted').length;
+      signal(fault);
+      await app.chat(turn);
+      const first = await wait(fault + ' rejected',() => records(file)[0]);
+      await wait('healthy Work event after ' + fault,() => records('accepted').slice(cut).some(e =>
+        e.journal !== first.journal && e.id !== first.id &&
+        app.query('SELECT 1 FROM agent_work_events WHERE event_id=? AND journal_id=?',e.id,e.journal) &&
+        !app.query('SELECT 1 FROM agent_work_events WHERE event_id=?',first.id) &&
+        records(file).some(r => r.count === 1)),90000);
+      clear(fault);
+      const results = records(file);
+      assert(results.every(r => r.status === status && r.detail === code && r.id === first.id));
+      assert(results.length <= 20,'unbounded retries');
+      if (status === 403) {
+        forbidden = first.id;
+        const lines = app.log().split('\n').filter(l => l.includes('event_id=' + first.id + ' '));
+        assert.equal(lines.filter(l => l.includes('work_sync_forbidden_retry')).length,3);
+        assert(lines.some(l => l.includes('work_sync_forbidden_quarantined')));
+      }
+      console.log(fault,code,results.length,'attempts');
+    }
+
+    const count = records('relay').length;
+    const offset = app.log().length;
+    signal('offline');
+    await wait('gateway disconnected',() => records('drop').length && app.log().slice(offset).includes('"event":"disconnected"'));
+    clear('offline');
+    await wait('new relay and online',() => records('relay').length > count && app.online());
+    await app.chat(9);
+    const network = '/desktop/v1/solo/network';
+    await app.api(network,{lan_enabled:true},180000,'PUT');
+    const priorIp = await wait('first LAN publication',async () => {
+      const status = await app.api('/desktop/v1/lan/status');
+      return status.current_origin?.includes(env.CREWDEN_TEST_LAN_IPS) && status.current_origin;
+    });
+    app.stop();
+    const ip = privateIp();
+    assert(ip && !priorIp.includes(ip));
+    await app.start({...env,CREWDEN_TEST_LAN_IPS:ip});
+    await wait('LAN address changed',async () => {
+      const status = await app.api('/desktop/v1/lan/status');
+      return status.previous_origin === priorIp && status.current_origin?.includes(ip) && status.pending;
+    });
+    await app.history(prior);
+    await app.chat(10);
+    await app.api(network,{lan_enabled:false},180000,'PUT');
+  } finally {
+    try { app.stop(); } finally {
+      try { scan(dir,true,forbidden); } finally { install(join(base,'unins000.exe')); }
+    }
+  }
+}

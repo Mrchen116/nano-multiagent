@@ -94,7 +94,7 @@ export async function model() {
       const target = content.match(/\bc_[a-zA-Z0-9_-]+/)?.[0];
       if (last.role === 'tool' && content.includes(state.pending)) {
         console.log('model received nonce', state.turn);
-        if (state.hold) { state.blocked = true; return; }
+        if (state.hold) { state.blocked = true; state.port = req.socket.remotePort; return; }
         tool('send_message',{target:state.target,text:'SMOKE_OK:' + state.turn});
         state.pending = null;
       } else if (last.role === 'tool' && target) {

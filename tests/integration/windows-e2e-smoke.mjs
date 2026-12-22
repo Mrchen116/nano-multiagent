@@ -14,7 +14,8 @@ const load = path => existsSync(path) && JSON.parse(readFileSync(path,'utf8'));
 const text = path => existsSync(path) ? readFileSync(path,'utf8') : '';
 
 async function desktop(dir, exe, installed = false) {
-  const args = installed ? [] : ['--isolated-root',dir,'--dev-repo-root',process.cwd()];
+  const args = ['--isolated-root',dir];
+  if (!installed) args.push('--dev-repo-root',process.cwd());
   const conn = join(dir,'nano','connections','solo-local');
   const gateway = () => load(join(conn,'.gateway-state.json'));
   const log = () => text(join(conn,'gateway.log'));
@@ -151,17 +152,24 @@ async function desktop(dir, exe, installed = false) {
     stub.state.pending = null;
     await wait('new gateway PID',() => gateway()?.ready && gateway().pid !== pid,120000);
     await wait('reconnected',online);
+    await settled(row);
+    await history(previous);
+    await chat(3);
+  }
+  async function settled(row) {
     await wait('interrupted turn settled',() => {
       const turn = query("SELECT json_extract(payload,'$.status') status FROM agent_work_turns WHERE session_id=? AND turn_id=?",row.session_id,row.turn_id);
       return ['ended','interrupted','cancelled','failed'].includes(turn?.status);
     },120000);
-    await history(previous);
-    await chat(3);
   }
-  return {start,stop,create,history,chat,crash,query,gateway,api};
+  return {start,stop,create,history,chat,crash,query,gateway,api,settled,online,log};
 }
 
 try {
+  if (process.argv.includes('--nightly')) {
+    const {nightly} = await import('./windows/nightly.mjs');
+    await nightly(desktop,root,stub);
+  } else {
   try { await lan(root); } catch (error) { console.error(error); process.exitCode = 1; }
   const app = await desktop(root,resolve('apps/desktop/target/debug/crewden-desktop' + (win ? '.exe' : '')));
   try {
@@ -170,7 +178,8 @@ try {
     await app.chat(1);
     await app.crash();
   } finally { app.stop(); }
+  }
 } finally {
   stub.close();
-  try { scan(root,false); } finally { rmSync(root,{recursive:true,force:true,maxRetries:5}); }
+  try { if (!process.argv.includes('--nightly')) scan(root,false); } finally { rmSync(root,{recursive:true,force:true,maxRetries:5}); }
 }
