@@ -40,3 +40,33 @@ Issues Found，0 CRITICAL / 2 WARNING。两处判据需要补齐后复审。
 
 - R1-W1 accepted。预取和常驻会让单看 HTTP 产生假绿。M1 故障与观测细则增加冷启动日志配对与 IM 延时计时。
 - R1-W2 accepted。按 work-sync.ts 的有界重试和单条隔离，新增注入与后续真实事件确认判据。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design（独立复审）
+- target: 369db1b40d5dc38d06c3871ff0d08b395a7a56df
+- review_mode: closure
+- mode_reason: 与 Round 1 对比，仅在 design.md 追加 M1 故障与观测细则，并记录两项 Author Resolutions。需求、架构、里程碑和审查分工未变。
+- retained_from: Round 1
+- started_at: 2026-12-22T23:52:22+09:00
+- completed_at: 2026-12-22T23:52:50+09:00
+- duration: 0:00:28
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Coverage 与历史问题闭环
+
+- **R1-W1 closed**。Author Resolution 接受冷启动日志配对与 IM 延时计时。design.md:77 以写入模型前的日志位置限制观察窗口，要求非预热、非常驻的同一 refresh_id 冷检查成功，并核对新模型。configuration-inspector.ts:483、611、675、739 的日志和成功路径支持该判据，预取可提供冷检查证据，缓存返回本身不能通过。local_im.rs:1921–1941、2002–2007 的内嵌 IM 子进程启动与健康探测支持独立验证 40 秒阻塞和同实例恢复。
+- **R1-W2 closed**。Author Resolution 接受按实际 WorkSync 观察。design.md:78 将异常定位到安装后节点的 events 请求，限定事件、窗口、重试次数，要求单条隔离和后继健康事件获 IM 确认。work-sync.ts:30–35、175–199、227–240、372–398 与 inbox.ts:1838–1881 可区分短退避、隔离、后续成功及持续阻塞。格式拒绝应命中可隔离的 invalid_event 或 invalid_scope。此处仅确认设计可验，M1 仍须取得原始 Windows 证据。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
