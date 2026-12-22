@@ -63,7 +63,7 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     await client!.shutdown();client=undefined;
   }catch(error){throw new Error(`${String(error)}\n${logs}`,{cause:error});}
   finally{if(client){client.process.kill('SIGKILL');await client.exited;}await rm(home,{recursive:true,force:true});}
-}, process.platform === 'win32' ? 35_000 : 20_000);
+}, process.platform === 'win32' ? 45_000 : 20_000);
 
 it('leaves automatic compaction to the preset engine and routes manual compaction to it', async () => {
   const { Context } = await import('@deepseek-ai/cordis');

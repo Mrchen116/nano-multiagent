@@ -8,7 +8,7 @@ import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 
 const contextTools = ['get_context_remaining', 'history', 'new_context', 'notes'];
 
-// Two multi-workspace boots alone took 26s on Windows before shard contention.
+// One multi-workspace boot took 29s under Windows shard load. This test boots twice.
 it('defaults new and existing Agents to context management and persists explicit workspace opt-out', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-context-default-'));
   const workspaces = Object.fromEntries(['fresh', 'old', 'disabled'].map(name => [name, join(home, name)]));
@@ -73,7 +73,7 @@ it('defaults new and existing Agents to context management and persists explicit
     expect((await tools('peer')).sort()).toEqual(contextTools);
   } catch (error) { throw new Error(`${String(error)}\n${logs}`,{cause:error}); }
   finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
-}, process.platform === 'win32' ? 50_000 : 30_000);
+}, process.platform === 'win32' ? 75_000 : 30_000);
 
 
 // The original 15s outer limit expired under Windows shard load. Track startup separately.

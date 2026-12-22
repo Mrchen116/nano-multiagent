@@ -204,7 +204,7 @@ it('uses current approval in both directions when the same child resumes after r
     if (client) await client.shutdown();
     await rm(home, { recursive:true, force:true });
   }
-}, process.platform === 'win32' ? 65_000 : 40_000);
+}, process.platform === 'win32' ? 80_000 : 40_000);
 
 it('keeps protected temp descendants and scoped replacement tools in review', async () => {
   const home = await mkdtemp(join(tempRoot, 'nano-protected-file-approval-'));
