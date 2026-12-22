@@ -65,4 +65,4 @@ Windows 复测 N2 反馈两处已核实的根因：
   - `pytest tests/contract/test_test_naming_and_size_contract.py tests/contract/test_runtime_dependency_contract.py`：18/18 passed；
   - `scripts/check_platform_parity.py --base-ref develop --head-ref unit/bugfix-1087-windows-onboarding-status-and-init-timeout`：通过；
   - `scripts/check_desktop_acceptance.py --base-ref develop`：通过（涉及桌面操作：无）。
-  - （`scripts/check_change_unit_archived.py` 将在独立审查收口并归档至 `docs/changes/archive/bugfix-1087-windows-onboarding-status-and-init-timeout/` 后执行。）
+  - `scripts/check_change_unit_archived.py`：归档至 `docs/changes/archive/bugfix-1087-windows-onboarding-status-and-init-timeout/` 后校验通过。
