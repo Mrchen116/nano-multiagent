@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS users (
     locale TEXT NOT NULL DEFAULT 'en',
     timezone TEXT,
     created_at TEXT NOT NULL
-, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT, signature TEXT);
+, personal_space_enabled INTEGER NOT NULL DEFAULT 0, membership_status TEXT NOT NULL DEFAULT 'pending', is_company_admin INTEGER NOT NULL DEFAULT 0, auth_epoch INTEGER NOT NULL DEFAULT 0, avatar_storage_name TEXT, avatar_version TEXT, avatar_content_type TEXT, signature TEXT, email TEXT, email_verified_at TEXT);
 CREATE TABLE IF NOT EXISTS settings_policies (
     singleton_key TEXT PRIMARY KEY,
     default_model TEXT NOT NULL,
@@ -165,6 +165,7 @@ CREATE TABLE IF NOT EXISTS messages (
     sender_display_name TEXT,
     sender_source_id TEXT,
     caller_idempotency_key TEXT,
+    caller_payload_json TEXT,
     system_notice_json TEXT, permission_request_json TEXT, awaiting_permission_at TEXT, kernel_message_id TEXT,
     UNIQUE(conversation_id, caller_idempotency_key),
     FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,

@@ -1,3 +1,4 @@
+import { copyText } from "../../../clipboard";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -515,14 +516,12 @@ export function SidebarBrowserView({
   );
 
   const handleCopyUrl = useCallback(() => {
-    if (!currentUrl || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard
-      .writeText(currentUrl)
-      .then(() => {
-        setCopiedUrl(true);
-        window.setTimeout(() => setCopiedUrl(false), 1400);
-      })
-      .catch(() => {});
+    if (!currentUrl) return;
+    void copyText(currentUrl).then((ok) => {
+      if (!ok) return;
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 1400);
+    });
   }, [currentUrl]);
 
   const handleDownloadAction = useCallback(

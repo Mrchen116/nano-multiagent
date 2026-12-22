@@ -523,3 +523,26 @@ it('keeps the displayed API choice when the node loses its model before submit',
  expect(await screen.findByRole('alert')).toHaveTextContent('Go back to reconnect');
  expect(screen.getByRole('button',{name:'Check and retry'})).toBeDisabled();
 });
+
+it('prefers an online node over a stale offline draft/bindingTarget and distinguishes duplicate node labels', async () => {
+  const targetKey = bindingTargetKey(TEST_AUTH_USER.id);
+  localStorage.setItem(targetKey, 'node-stale-aaa111');
+  localStorage.setItem(
+    `nano-onboarding:${TEST_AUTH_USER.id}`,
+    JSON.stringify({ started: true, nodeId: 'node-stale-aaa111' }),
+  );
+  const staleOffline = { ...computer, node_id: 'node-stale-aaa111', node_name: 'Studio Mac', status: 'offline' };
+  const freshOnline = { ...computer, node_id: 'node-fresh-bbb222', node_name: 'Studio Mac', status: 'online' };
+  vi.mocked(getOnboarding).mockResolvedValue({ nodes: [staleOffline, freshOnline], agents: [], install });
+  mount();
+
+  expect(await screen.findByRole('heading', { name: 'Connect a model' })).toBeInTheDocument();
+  expect(setupNode).toHaveBeenCalledWith('node-fresh-bbb222', { action: 'status' });
+  expect(localStorage.getItem(targetKey)).toBe('node-fresh-bbb222');
+
+  await userEvent.click(screen.getByRole('button', { name: '← Back' }));
+  const select = await screen.findByRole('combobox', { name: 'Choose node' });
+  const optionLabels = Array.from(select.querySelectorAll('option')).map(o => o.textContent);
+  expect(optionLabels).toContain('Studio Mac · offline (aaa111)');
+  expect(optionLabels).toContain('Studio Mac · online (bbb222)');
+});

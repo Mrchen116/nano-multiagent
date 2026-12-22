@@ -227,3 +227,122 @@ test('only settled execution scopes are announced while local Work remains pendi
   f.inbox.workPending('unbound', true);
   expect(ready()).toEqual({});
 });
+
+test('write side rejects malformed drafts in append and appendAfterWork before persistence', async () => {
+  const f = await fixture((_call, response) => json(response, { through_seq: 0, expected_seq: 1 }));
+  const badRegistration = {
+    event_id: 'undefined:registered',
+    root_agent_id: 'root',
+    session_id: undefined as unknown as string,
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'root' },
+  } as WorkDraft;
+  expect(() => f.inbox.append(badRegistration)).toThrow('invalid_sequence');
+  expect(() => f.inbox.append({ ...event(1), session_id: '' })).toThrow('invalid_sequence');
+  expect(() => f.inbox.append({
+    event_id: 'bad-number',
+    root_agent_id: 'root',
+    session_id: 'session',
+    type: 'tool_end',
+    payload: { tool_name: 'read', duration_ms: Number.NaN },
+  })).toThrow('invalid_event');
+  // Deferred waiting facts must fail fast instead of poisoning later recordWork() transactions.
+  expect(() => f.inbox.appendAfterWork(badRegistration, 5)).toThrow('invalid_sequence');
+  expect(f.inbox.journalSeq).toBe(0);
+});
+
+test('quarantines a corrupt historical journal row and rolls over so peer agents keep syncing', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      expect(call.body.from_seq).toBe(remote + 1);
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({
+    event_id: 'main:registered',
+    root_agent_id: 'root',
+    session_id: 'main',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'root' },
+  });
+  f.inbox.append({
+    event_id: 'peer-main:registered',
+    root_agent_id: 'peer',
+    session_id: 'peer-main',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'peer' },
+  });
+  f.sync.start();
+  await expect.poll(() => f.inbox.throughSeq).toBe(2);
+  await f.sync.stop();
+
+  const oldJournalId = f.inbox.journalId;
+  const corruptBody = JSON.stringify({
+    seq: 3,
+    event_id: 'undefined:registered',
+    root_agent_id: 'root',
+    type: 'session_registered',
+    payload: { scope: 'global_main', title: 'root' },
+  });
+  const raw = new DatabaseSync(f.path);
+  raw.prepare('INSERT INTO journal VALUES(3,?,?)').run('undefined:registered', corruptBody);
+  raw.close();
+  f.inbox.append({ ...event(4, 'peer-work'), root_agent_id: 'peer', session_id: 'peer-main' });
+  f.inbox.append({ ...event(5, 'root-work'), root_agent_id: 'root', session_id: 'main' });
+
+  const recovered = f.make();
+  cleanups.push(() => recovered.stop());
+  recovered.start();
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-5')).toBe(true);
+  expect(f.inbox.journalId).not.toBe(oldJournalId);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(delivered.map(ev => ev.event_id)).toEqual(expect.arrayContaining(['event-4', 'event-5']));
+  expect(delivered.some(ev => ev.event_id === 'undefined:registered')).toBe(false);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({
+      journal_id: oldJournalId,
+      seq: 3,
+      event_id: 'undefined:registered',
+      raw_event: corruptBody,
+    }),
+  ]);
+  expect(f.errors.some(err => String(err).includes('seq=3') && String(err).includes('undefined:registered'))).toBe(true);
+});
+
+test('isolates a single server-rejected 400 event in a batch without stalling other agents', async () => {
+  const remoteByJournal = new Map<string, number>();
+  const delivered: any[] = [];
+  const f = await fixture((call, response) => {
+    const journalId = /\/journals\/([^/]+)/.exec(call.path)![1]!;
+    let remote = remoteByJournal.get(journalId) ?? 0;
+    if (call.method === 'POST') {
+      if (call.body.events.some((ev: any) => ev.event_id === 'event-2')) {
+        response.statusCode = 400;
+        json(response, { detail: 'invalid_event' });
+        return;
+      }
+      expect(call.body.from_seq).toBe(remote + 1);
+      delivered.push(...call.body.events);
+      remote = call.body.events.at(-1).seq;
+      remoteByJournal.set(journalId, remote);
+    }
+    json(response, { through_seq: remote, expected_seq: remote + 1 });
+  });
+  f.inbox.append({ ...event(1, 'before'), root_agent_id: 'peer' });
+  f.inbox.append({ ...event(2, 'bad-on-server'), root_agent_id: 'root' });
+  f.inbox.append({ ...event(3, 'after'), root_agent_id: 'peer' });
+  f.sync.start();
+  await expect.poll(() => delivered.some(ev => ev.event_id === 'event-3')).toBe(true);
+  expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
+  expect(delivered.map(ev => ev.event_id)).toEqual(['event-1', 'event-3']);
+  expect(f.inbox.quarantinedJournalEvents()).toEqual([
+    expect.objectContaining({ seq: 2, event_id: 'event-2', reason: 'invalid_event' }),
+  ]);
+});

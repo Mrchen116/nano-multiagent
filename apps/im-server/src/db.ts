@@ -259,7 +259,6 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       `);
     });
     migrate("agent-worker-policy-v1", () => {
-      addColumn("agent_profiles", "execution_mode", "TEXT NOT NULL DEFAULT 'super'");
       addColumn("agent_profiles", "worker_policy_json", "TEXT");
     });
     migrate("agent-main-runtime-v1", () => {
@@ -329,6 +328,11 @@ export function openDatabase(path: string, options: { soloMode?: boolean; regist
       const wasOpen = Boolean(firstHuman) && !soloMode && (options.registrationMode ?? parseRegistrationMode(process.env.IM_REGISTRATION_MODE)) === 'open';
       db.prepare('INSERT INTO team_settings(singleton,name,public_application_enabled,updated_at) VALUES(1,NULL,?,?)')
         .run(wasOpen ? 1 : 0, new Date().toISOString());
+    });
+    // Backfill execution_mode under its own immutable migration version for DBs
+    // that had already recorded agent-worker-policy-v1 before execution_mode existed.
+    migrate("agent-execution-mode-v1", () => {
+      addColumn("agent_profiles", "execution_mode", "TEXT NOT NULL DEFAULT 'super'");
     });
     db.exec("COMMIT");
   } catch (error) {

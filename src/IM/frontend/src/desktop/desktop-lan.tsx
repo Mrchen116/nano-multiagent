@@ -3,6 +3,7 @@ import {createPortal} from "react-dom";
 import {useQuery} from "@tanstack/react-query";
 import {ChevronRight, Monitor, Network, X} from "lucide-react";
 import {useTranslation} from "../i18n";
+import {copyText} from "../clipboard";
 import {useAuthStore} from "../features/auth/auth-store";
 import {retryOfflineSessionNow} from "../features/auth/auth-session";
 import {retryUserStreamNow} from "../realtime/user-stream";
@@ -148,7 +149,8 @@ function Panel({trigger, status, draft, setDraft, team, storageKey, close, refre
       if (action === "notice") {
         const notice = await desktopLan.notice(status.version);
         if (!active.current) return;
-        await navigator.clipboard.writeText(notice.text);
+        const ok = await copyText(notice.text);
+        if (!ok) throw new Error(text("无法复制通知，请重试。", "Could not copy the notice. Please try again."));
         setCopied(true);
       } else if (action === "acknowledge") {
         await desktopLan.acknowledge(status.version);

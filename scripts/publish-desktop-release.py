@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import time
 from http.client import HTTPException
 from importlib import import_module
 from pathlib import Path
@@ -106,6 +107,29 @@ def asset_records(manifest: dict, descriptor: dict, base: str) -> dict:
         ):
             raise ValueError(f"{name}: invalid SHA-256")
     return records
+
+
+def replace_with_retry(
+    src: Path,
+    dest: Path,
+    *,
+    retries: int = 5,
+    base_delay: float = 0.05,
+    sleep_fn=time.sleep,
+) -> None:
+    """Atomically replace `dest` with `src`, retrying transient Windows file locks.
+
+    On Windows, antivirus scanners or concurrent readers (such as the IM server)
+    can briefly trigger `PermissionError` (WinError 5/32) on `Path.replace`.
+    """
+    for attempt in range(retries + 1):
+        try:
+            src.replace(dest)
+            return
+        except PermissionError:
+            if attempt >= retries:
+                raise
+            sleep_fn(base_delay * (2**attempt))
 
 
 def verify_bytes(stream, entry: dict, label: str) -> None:
@@ -229,7 +253,7 @@ def publish(
                 f"IM at {im_origin} did not accept {MANIFEST}: {exc}. "
                 "Check the running IM version, manifest directory, release base and private HTTP configuration."
             ) from exc
-        pointer.replace(manifest_dir / MANIFEST)
+        replace_with_retry(pointer, manifest_dir / MANIFEST)
     print(f"Activated {manifest['version']}: {manifest_dir / MANIFEST}")
 
 

@@ -55,6 +55,18 @@ internal static class DesktopGatewayHost {
     static readonly SecurityIdentifier User = WindowsIdentity.GetCurrent().User;
     static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    const long MaxLogBytes = 10L * 1024 * 1024;
+
+    static void RotateLogIfNeeded(string logPath) {
+        try {
+            var info = new FileInfo(logPath);
+            if (!info.Exists || info.Length < MaxLogBytes) return;
+            string prev = logPath + ".prev";
+            if (File.Exists(prev)) File.Delete(prev);
+            File.Move(logPath, prev);
+        } catch (IOException) {
+        } catch (UnauthorizedAccessException) { }
+    }
 
     static string StripVerbatimPrefix(string path) {
         if (String.IsNullOrEmpty(path)) return path;
@@ -188,8 +200,11 @@ internal static class DesktopGatewayHost {
             }
             if (args.Length > 1 && (args[0] == "serve" || args[0] == "worker")) {
                 string errDir = Path.GetDirectoryName(StripVerbatimPrefix(args[1]));
-                if (!String.IsNullOrEmpty(errDir))
-                    File.AppendAllText(Path.Combine(errDir, "gateway.log"), ex.ToString() + Environment.NewLine);
+                if (!String.IsNullOrEmpty(errDir)) {
+                    string errLog = Path.Combine(errDir, "gateway.log");
+                    RotateLogIfNeeded(errLog);
+                    File.AppendAllText(errLog, ex.ToString() + Environment.NewLine);
+                }
             }
             return 1;
         }
@@ -508,7 +523,9 @@ internal static class DesktopGatewayHost {
             Quote(Path.Combine(package, @"apps\node\lib\update-worker.js")) + " " + Quote(config) + " " + Guid.Parse(operation).ToString()) {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = package, RedirectStandardOutput = true, RedirectStandardError = true
         };
-        using (var log = TextWriter.Synchronized(File.AppendText(Path.Combine(Path.GetDirectoryName(config), "node-update.log"))))
+        string updateLogPath = Path.Combine(Path.GetDirectoryName(config), "node-update.log");
+        RotateLogIfNeeded(updateLogPath);
+        using (var log = TextWriter.Synchronized(File.AppendText(updateLogPath)))
         using (var worker = new Process {StartInfo = start}) {
             worker.OutputDataReceived += (s, e) => { if (e.Data != null) { log.WriteLine(e.Data); log.Flush(); } };
             worker.ErrorDataReceived += (s, e) => { if (e.Data != null) { log.WriteLine(e.Data); log.Flush(); } };
@@ -708,6 +725,7 @@ internal static class DesktopGatewayHost {
                 Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)));
                 input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
                 var security = new SecurityAttributes {Length = Marshal.SizeOf(typeof(SecurityAttributes)), Inherit = true};
+                RotateLogIfNeeded(logPath);
                 log = CreateFile(logPath, 4, 3, ref security, 4, 0x80, IntPtr.Zero);
                 Check(log != new IntPtr(-1));
                 var startup = new Startup {Size = Marshal.SizeOf(typeof(Startup)), Flags = 0x100,

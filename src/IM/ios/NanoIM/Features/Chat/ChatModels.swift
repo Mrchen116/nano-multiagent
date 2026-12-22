@@ -686,7 +686,49 @@ struct OptimisticMessage: Identifiable, Sendable {
     }
 }
 
+enum DirectAgentHandlingState: Equatable, Sendable {
+    case offline
+    case waiting
+    case accepted
+    case thinking(messageID: String)
+}
+
 enum ChatTimelinePresentation {
+    /// Resolve the active 1:1 DM waiting indicator from the latest main-timeline human message.
+    /// Any subsequent non-discarded agent reply or terminal agent failure notice clears it regardless of `reply_to`.
+    static func directAgentHandling(
+        in items: [TimelineItem],
+        selfUserID: String,
+        isOffline: Bool,
+        isUnavailable: Bool = false
+    ) -> DirectAgentHandlingState? {
+        guard !isUnavailable else { return nil }
+        for item in items.reversed() {
+            guard let message = item.message, message.thread_root_message_id == nil else { continue }
+            if message.sender_type == "agent" { return nil }
+            if message.sender_type == "system",
+               message.system_notice?["kind"].stringValue == "agent_processing_failed" {
+                return nil
+            }
+            if message.sender_type == "user" {
+                guard message.sender_user_id == selfUserID,
+                      message.delivery_status != "failed",
+                      let status = message.agent_handling else { return nil }
+                switch status {
+                case "waiting":
+                    return isOffline ? .offline : .waiting
+                case "thinking":
+                    return isOffline ? .accepted : .thinking(messageID: message.id)
+                case "accepted":
+                    return .accepted
+                default:
+                    return nil
+                }
+            }
+        }
+        return nil
+    }
+
     /// Group nearby messages, retaining a time marker when the local date changes.
     static func timestampMessageIDs(in items: [TimelineItem], calendar: Calendar = .current) -> Set<String> {
         var dates = NanoDateParser()

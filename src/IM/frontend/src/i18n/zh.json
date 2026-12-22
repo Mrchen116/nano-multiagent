@@ -271,7 +271,13 @@
     "models": {
       "title": "AI 模型与 API",
       "subtitle": "配置助手使用的 AI 模型与 API 密钥。",
-      "backToModels": "← AI 模型与 API"
+      "backToModels": "← AI 模型与 API",
+      "reviewConflictTitle": "请核对电脑上的最新配置",
+      "reviewConflictBody": "另一页面可能已更新配置。上方表单仍是你的草稿，不会自动覆盖。",
+      "reviewUnconfirmedTitle": "请求超时或连接中断，保存结果尚未确认",
+      "reviewUnconfirmedBody": "无法确认上次保存是否已生效。上方表单仍是你的草稿，请先核对电脑上的最新配置后再决定是否重新提交。",
+      "reviewReconnectTitle": "电脑已重新连接，请核对最新配置",
+      "reviewReconnectBody": "编辑期间与电脑的连接曾中断。上方表单仍是你的草稿，请先核对电脑上的最新配置后再保存。"
     },
     "nodes": {
       "title": "节点",

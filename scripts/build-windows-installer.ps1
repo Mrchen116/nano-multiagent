@@ -23,7 +23,10 @@ if ((Get-Item "$out/Crewden-Setup-x64.exe").Length -gt 5MB) { throw 'Installer e
 New-Item -ItemType Directory -Force "$build/pnpm" | Out-Null
 # npm verifies the tarball's registry integrity. No package manager is needed on the customer PC.
 Checked 'npm.cmd' @('pack','pnpm@11.7.0','--pack-destination',"$build/pnpm",'--silent')
-Checked 'tar.exe' @('-xf',"$build/pnpm/pnpm-11.7.0.tgz",'-C',"$build/pnpm")
+$tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+if (-not (Test-Path $tar)) { $tar = 'C:\Windows\System32\tar.exe' }
+if (-not (Test-Path $tar)) { $tar = 'tar.exe' }
+Checked $tar @('-xf',"$build/pnpm/pnpm-11.7.0.tgz",'-C',"$build/pnpm")
 $node = (Get-Command node.exe).Source
 $nodeLicense = Join-Path (Split-Path $node) 'LICENSE'
 Checked 'python' @('scripts/build-windows-archives.py',$node,$nodeLicense)

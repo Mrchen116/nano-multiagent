@@ -2,7 +2,7 @@ import { desktopRequest } from '@nano/product-contracts/desktop-http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, access, symlink, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -32,6 +32,12 @@ const CURL_BIN = process.platform === 'win32' && existsSync('C:\\Windows\\System
 const TAR_BIN = process.platform === 'win32' && existsSync('C:\\Windows\\System32\\tar.exe')
   ? 'C:\\Windows\\System32\\tar.exe'
   : 'tar';
+export const CURL_CONNECT_TIMEOUT_SECONDS = 30;
+export const CURL_SPEED_TIME_SECONDS = 60;
+export const CURL_SPEED_LIMIT_BYTES_PER_SEC = 1024;
+export const CURL_DOWNLOAD_EXEC_TIMEOUT_MS = 15 * 60 * 1000;
+/** Must stay strictly above `Package.PrepareMutexTimeout` (5 min) so Crewden.exe returns a clean error instead of getting killed. */
+export const WINDOWS_PREPARE_EXEC_TIMEOUT_MS = 15 * 60 * 1000;
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const matches = (actual: NodeRelease | undefined | null, expected: NodeRelease | ReleaseManifest) =>
   !!actual && actual.platform === expected.platform && actual.version === expected.version
@@ -75,6 +81,37 @@ function curlProtoArgs(url: string, trustedOptions?: ParseReleaseManifestOptions
   return ['--proto', '=https', '--proto-redir', '=https'];
 }
 
+/** Compute a file's SHA-256 hex digest using streaming I/O so large archives are never buffered whole in RAM. */
+export async function sha256File(filePath: string): Promise<string> {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(filePath)) {
+    digest.update(chunk);
+  }
+  return digest.digest('hex');
+}
+
+/** Build curl download arguments with bounded connect/stall detection and protocol guardrails. */
+export function buildCurlDownloadArgs(
+  url: string,
+  outputPath: string,
+  trustedOptions?: ParseReleaseManifestOptions,
+): string[] {
+  return [
+    '--disable',
+    '--fail',
+    '--location',
+    '--silent',
+    '--show-error',
+    '--retry', '2',
+    '--connect-timeout', String(CURL_CONNECT_TIMEOUT_SECONDS),
+    '--speed-time', String(CURL_SPEED_TIME_SECONDS),
+    '--speed-limit', String(CURL_SPEED_LIMIT_BYTES_PER_SEC),
+    ...curlProtoArgs(url, trustedOptions),
+    url,
+    '-o', outputPath,
+  ];
+}
+
 async function downloadVerifiedAsset(
   rawUrl: string,
   dest: string,
@@ -84,7 +121,7 @@ async function downloadVerifiedAsset(
 ): Promise<boolean> {
   const url = resolveDownloadUrl(rawUrl);
   if (existsSync(dest)) {
-    const cachedDigest = createHash('sha256').update(await readFile(dest)).digest('hex');
+    const cachedDigest = await sha256File(dest);
     if (cachedDigest === expectedSha256) return true;
     await rm(dest, { force: true });
   }
@@ -92,10 +129,10 @@ async function downloadVerifiedAsset(
   try {
     await exec(
       CURL_BIN,
-      ['--disable', '--fail', '--location', '--silent', '--show-error', '--retry', '2', ...curlProtoArgs(url, trustedOptions), url, '-o', tmp],
-      { signal, timeout: 300000, windowsHide: true },
+      buildCurlDownloadArgs(url, tmp, trustedOptions),
+      { signal, timeout: CURL_DOWNLOAD_EXEC_TIMEOUT_MS, windowsHide: true },
     );
-    const actualDigest = createHash('sha256').update(await readFile(tmp)).digest('hex');
+    const actualDigest = await sha256File(tmp);
     if (actualDigest !== expectedSha256) {
       throw new Error(`Archive checksum mismatch for ${url}`);
     }
@@ -140,10 +177,10 @@ export async function installRelease(
   const stage = await mkdtemp(join(root, 'releases', '.update-'));
   try {
     const archive = join(stage, 'package.tgz');
-    await exec('curl', ['--disable', '--fail', '--location', '--silent', '--show-error', '--retry', '2', ...curlProtoArgs(target.download_url, opts), target.download_url, '-o', archive], {signal, timeout: 300000});
-    if (createHash('sha256').update(await readFile(archive)).digest('hex') !== target.sha256) throw new Error('Package checksum mismatch');
+    await exec(CURL_BIN, buildCurlDownloadArgs(target.download_url, archive, opts), {signal, timeout: CURL_DOWNLOAD_EXEC_TIMEOUT_MS});
+    if (await sha256File(archive) !== target.sha256) throw new Error('Package checksum mismatch');
     const payload = join(stage, 'payload'); await mkdir(payload);
-    await exec('tar', ['-xzf', archive, '-C', payload], {signal});
+    await exec(TAR_BIN, ['-xzf', archive, '-C', payload], {signal});
     await verifyReleaseMetadata(payload, target);
     await onInstalling();
     const pnpm = join(root, 'tooling/node_modules/pnpm/bin/pnpm.cjs');
@@ -164,7 +201,7 @@ async function prepareWindowsUpdate(target: ReleaseManifest, oldEntry: string, o
   const oldRoot = resolve(dirname(oldEntry), '../../..');
   const versionRoot = resolve(oldRoot, '..', target.sha256);
   await exec(join(oldRoot, 'Crewden.exe'), ['prepare', new URL(origin).origin, target.sha256], {
-    signal, timeout: 600000, windowsHide: true,
+    signal, timeout: WINDOWS_PREPARE_EXEC_TIMEOUT_MS, windowsHide: true,
   });
   const installed = await loadNodeRelease(versionRoot);
   if (installed.platform !== 'win32-x64' || !matches(installed, target))

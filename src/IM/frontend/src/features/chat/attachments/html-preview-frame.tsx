@@ -3,6 +3,7 @@ import { Check, Copy, X } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { openDesktopWebLink } from "../../../desktop/desktop-link-router";
 import { isDesktopClient } from "../../../desktop/desktop-context";
+import { copyText } from "../../../clipboard";
 import {
   HTML_PREVIEW_EXTERNAL_LINK_COOLDOWN_MS,
   type ValidatedExternalLink,
@@ -127,13 +128,10 @@ export function HtmlPreviewFrame({
 
   const handleCopyFailedLink = useCallback(async () => {
     if (!failedExternalLink) return;
-    try {
-      await navigator.clipboard.writeText(failedExternalLink.href);
+    if (await copyText(failedExternalLink.href)) {
       setCopiedLink(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopiedLink(false), 1800);
-    } catch {
-      // Clipboard API may be unavailable in restricted contexts.
     }
   }, [failedExternalLink]);
 

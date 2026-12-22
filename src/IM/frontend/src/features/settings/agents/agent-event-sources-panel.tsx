@@ -3,6 +3,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../../i18n";
+import { copyText } from "../../../clipboard";
 import { createConversation } from "../../chat/chat-api";
 import {
   createAgentEventSource,
@@ -1012,11 +1013,10 @@ export function AgentEventSourcesPanel({
                                 type="button"
                                 className="text-[11px] font-medium text-[var(--im-accent)] hover:underline"
                                 onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(source.webhook_endpoint!);
+                                  if (await copyText(source.webhook_endpoint!)) {
                                     setCopiedId(source.source_id);
                                     setTimeout(() => setCopiedId(prev => (prev === source.source_id ? null : prev)), 2000);
-                                  } catch { /* ignore */ }
+                                  }
                                 }}
                               >
                                 {copiedId === source.source_id

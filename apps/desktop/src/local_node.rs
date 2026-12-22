@@ -468,6 +468,34 @@ fn read_seed_marker(paths: &DesktopPaths) -> Option<SeedMarker> {
         .and_then(|raw| serde_json::from_str::<SeedMarker>(&raw).ok())
 }
 
+/// Clear stale advertised manifests (`update-offers/`) and `.desktop-switch.json` staging markers
+/// so a fresh installer run never immediately promotes a previously cached update on first startup.
+pub(crate) fn clear_stale_pending_update_state(paths: &DesktopPaths) {
+    let offers_dir = paths.desktop_home.join("update-offers");
+    if let Ok(entries) = fs::read_dir(&offers_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = crate::file_io::remove_file_with_retry(&path);
+            } else if path.is_dir() {
+                let _ = crate::file_io::remove_dir_all_with_retry(&path);
+            }
+        }
+    }
+    if let Ok(entries) = paths.connection_entries() {
+        for entry in entries.flatten() {
+            let conn_dir = entry.path();
+            if !conn_dir.is_dir() {
+                continue;
+            }
+            let switch_marker = conn_dir.join(".desktop-switch.json");
+            if switch_marker.exists() {
+                let _ = crate::file_io::remove_file_with_retry(&switch_marker);
+            }
+        }
+    }
+}
+
 /// Advance existing `.desktop-active.json` and `desktop-ui-active.json` pointers when a new installer seed bundle lands.
 fn advance_managed_active_pointers_to_seed(
     paths: &DesktopPaths,
@@ -496,6 +524,7 @@ fn advance_managed_active_pointers_to_seed(
                     };
                 }
                 ui_active.rollback_blocked.clear();
+                ui_active.deferred_auto.clear();
                 ui_active.previous_ui.clear();
                 ui_active.just_updated.clear();
                 let _ = write_private_json(&ui_active_path, &ui_active);
@@ -527,6 +556,7 @@ fn advance_managed_active_pointers_to_seed(
         obj.insert("updated_at_epoch".to_string(), json!(now_epoch));
         write_private_json(&active_path, &val)?;
     }
+    clear_stale_pending_update_state(paths);
     Ok(())
 }
 
@@ -1023,9 +1053,16 @@ pub(crate) fn prepare_installer_seed(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
 ) -> Result<(), String> {
-    ensure_seed_bundle_installed_inner(paths, seed_archives_dir, None, cfg!(windows))
+    let version_root = ensure_seed_bundle_installed_inner(paths, seed_archives_dir, None, cfg!(windows))
         .map_err(annotate_seed_error)?
         .ok_or_else(|| "Installer seed bundle missing".to_string())?;
+    // Even when reinstalling the same seed SHA already on disk, clear any stale pending/staged
+    // promotion markers and cached advertised manifests from prior OTA sessions.
+    if let Some(seed) = read_seed_marker(paths) {
+        advance_managed_active_pointers_to_seed(paths, &seed.version, &seed.sha256, &version_root)?;
+    } else {
+        clear_stale_pending_update_state(paths);
+    }
     Ok(())
 }
 
@@ -1397,6 +1434,22 @@ pub struct LocalAdminResult {
     pub body: Value,
 }
 
+fn local_admin_runtime_timeout_for_os(subcommand: LocalAdminCommand, is_windows: bool) -> std::time::Duration {
+    match subcommand {
+        // Connect (up to 45s bindDevice + Gateway cold start), Lifecycle (120s Win / 60s macOS
+        // cold start + 15s shutdown grace), and Config (restart + rollback on failure) need a
+        // budget exceeding Node's own lifecycle timeout while still bounding wedged subprocesses.
+        LocalAdminCommand::Connect | LocalAdminCommand::Lifecycle | LocalAdminCommand::Config => {
+            if is_windows {
+                std::time::Duration::from_secs(180)
+            } else {
+                std::time::Duration::from_secs(120)
+            }
+        }
+        _ => std::time::Duration::from_secs(45),
+    }
+}
+
 /// Invoke `apps/node/lib/cli.js local-admin <subcommand>` using the active managed Node binary.
 pub fn run_local_admin_sync(
     paths: &DesktopPaths,
@@ -1529,7 +1582,8 @@ pub fn run_local_admin_sync(
         let end = (SystemTime::now() + left).duration_since(UNIX_EPOCH).unwrap_or_default();
         cmd.env("CREWDEN_DESKTOP_EXIT_DEADLINE_MS", end.as_millis().to_string());
     }
-    let output = crate::quit::run(&mut cmd, input, quit.is_some())
+    let runtime_timeout = local_admin_runtime_timeout_for_os(subcommand, cfg!(windows));
+    let output = crate::quit::run(&mut cmd, input, quit.is_some(), runtime_timeout)
         .map_err(|e| format!("Failed waiting for local-admin: {}", e))?;
     let stdout_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr_str = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -2285,6 +2339,134 @@ process.stdin.on('end', () => {{
             !bundle.version_root.to_string_lossy().starts_with(r"\\?\"),
             "resolve_dev_bundle must never leak Windows verbatim prefixes into version_root: {}",
             bundle.version_root.display()
+        );
+    }
+
+    #[test]
+    fn prepare_installer_seed_clears_stale_pending_updates_and_advertised_manifest() {
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&crate::config::DesktopCliOptions {
+            isolated_root: Some(tmp.path().join("iso")),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let seed_sha = "a".repeat(64);
+        let old_ota_sha = "b".repeat(64);
+        let seed_root = paths.desktop_home.join("versions").join(&seed_sha);
+        fs::create_dir_all(&seed_root).unwrap();
+        fs::write(seed_root.join(".ready"), format!("{seed_sha}\n")).unwrap();
+
+        // Seed marker already matches the installer's seed SHA (e.g. reinstall / repair flow).
+        write_private_json(
+            &paths.seed_marker_path(),
+            &SeedMarker {
+                version: "1.5.0".to_string(),
+                sha256: seed_sha.clone(),
+                runtime_sha256: "c".repeat(64),
+                version_root: seed_root.to_string_lossy().to_string(),
+            },
+        )
+        .unwrap();
+
+        // Plant stale advertised manifest, stale `.desktop-switch.json`, and stale UI/node pointers.
+        let offers_dir = paths.desktop_home.join("update-offers");
+        fs::create_dir_all(&offers_dir).unwrap();
+        let stale_offer = offers_dir.join(sha256_hex(b"https://im.crewden.work"));
+        fs::write(&stale_offer, br#"{"version":"1.4.0","sha256":"bbbb"}"#).unwrap();
+
+        let conn_dir = paths.connection_dir("https://im.crewden.work").unwrap();
+        fs::create_dir_all(&conn_dir).unwrap();
+        let stale_switch = conn_dir.join(".desktop-switch.json");
+        fs::write(&stale_switch, br#"{"target_sha256":"bbbb"}"#).unwrap();
+        write_private_json(
+            &conn_dir.join(".desktop-active.json"),
+            &json!({
+                "managed_by": "crewden-desktop",
+                "version": "1.4.0",
+                "sha256": old_ota_sha,
+                "version_root": paths.desktop_home.join("versions").join(&old_ota_sha).to_string_lossy(),
+            }),
+        )
+        .unwrap();
+
+        let mut ui_active = DesktopUiActiveFile::default();
+        ui_active.origins.insert(
+            "https://im.crewden.work".to_string(),
+            DesktopUiOriginPointer {
+                version: "1.4.0".to_string(),
+                sha256: old_ota_sha.clone(),
+                version_root: paths.desktop_home.join("versions").join(&old_ota_sha).to_string_lossy().to_string(),
+                updated_at_epoch: 1,
+            },
+        );
+        ui_active.previous_ui.insert(
+            "https://im.crewden.work".to_string(),
+            DesktopUiOriginPointer {
+                version: "1.3.0".to_string(),
+                sha256: "d".repeat(64),
+                version_root: paths.desktop_home.join("versions").join("d".repeat(64)).to_string_lossy().to_string(),
+                updated_at_epoch: 1,
+            },
+        );
+        ui_active.rollback_blocked.insert("https://im.crewden.work".to_string(), old_ota_sha.clone());
+        ui_active.deferred_auto.insert("https://im.crewden.work".to_string(), old_ota_sha.clone());
+        ui_active.just_updated.insert("https://im.crewden.work".to_string(), "1.4.0".to_string());
+        write_private_json(&paths.desktop_ui_active_path(), &ui_active).unwrap();
+
+        let seed_dir = tmp.path().join("seed-archives");
+        fs::create_dir_all(&seed_dir).unwrap();
+        write_private_json(
+            &seed_dir.join(seed_manifest_filename()),
+            &json!({
+                "version": "1.5.0",
+                "sha256": seed_sha,
+                "package": "desktop.json",
+            }),
+        )
+        .unwrap();
+
+        prepare_installer_seed(&paths, Some(&seed_dir)).unwrap();
+
+        assert!(!stale_offer.exists(), "fresh installer must clear cached advertised_manifest offers");
+        assert!(!stale_switch.exists(), "fresh installer must clear stale .desktop-switch.json");
+
+        let refreshed_ui: DesktopUiActiveFile =
+            serde_json::from_str(&fs::read_to_string(paths.desktop_ui_active_path()).unwrap()).unwrap();
+        assert_eq!(refreshed_ui.origins["https://im.crewden.work"].sha256, seed_sha);
+        assert_eq!(refreshed_ui.origins["https://im.crewden.work"].version, "1.5.0");
+        assert!(refreshed_ui.previous_ui.is_empty());
+        assert!(refreshed_ui.rollback_blocked.is_empty());
+        assert!(refreshed_ui.deferred_auto.is_empty());
+        assert!(refreshed_ui.just_updated.is_empty());
+
+        let refreshed_node: Value =
+            serde_json::from_str(&fs::read_to_string(conn_dir.join(".desktop-active.json")).unwrap()).unwrap();
+        assert_eq!(refreshed_node["sha256"], json!(seed_sha));
+        assert_eq!(refreshed_node["version"], json!("1.5.0"));
+    }
+
+    #[test]
+    fn local_admin_runtime_timeout_covers_gateway_cold_start_and_bounds_fast_commands() {
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Inspect, true),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Supervise, false),
+            std::time::Duration::from_secs(45)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Lifecycle, true),
+            std::time::Duration::from_secs(180)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Connect, true),
+            std::time::Duration::from_secs(180)
+        );
+        assert_eq!(
+            local_admin_runtime_timeout_for_os(LocalAdminCommand::Config, false),
+            std::time::Duration::from_secs(120)
         );
     }
 }

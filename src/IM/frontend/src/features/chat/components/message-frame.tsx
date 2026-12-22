@@ -13,12 +13,13 @@ type FrameProps = {
   selected?: boolean;
   repeatedTime?: boolean;
   grouped?: boolean;
+  streaming?: boolean;
   self?: boolean;
   thread?: boolean;
 };
 
 /** Both live messages and read-only text use the same layout for their surface. */
-export function MessageFrame({message, avatar, sender, receipt, status, children, selected, repeatedTime, grouped, self, thread}: FrameProps) {
+export function MessageFrame({message, avatar, sender, receipt, status, children, selected, repeatedTime, grouped, streaming, self, thread}: FrameProps) {
   const time = <time className={repeatedTime ? "chat-time-repeated" : undefined}
     dateTime={message.created_at} data-testid={thread ? undefined : "message-timestamp-" + message.id}>{formatHM(message.created_at)}</time>;
   if (thread) return (
@@ -41,7 +42,7 @@ export function MessageFrame({message, avatar, sender, receipt, status, children
     </div>
   );
   return (
-    <div id={"chat-message-" + message.id} data-message-id={message.id} data-grouped={grouped ? "true" : undefined} data-thread-selected={selected || undefined}
+    <div id={"chat-message-" + message.id} data-message-id={message.id} data-grouped={grouped ? "true" : undefined} data-streaming={streaming ? "true" : undefined} data-thread-selected={selected || undefined}
       className={"chat-bubble flex gap-2 items-end " + (self ? "chat-bubble--user flex-row-reverse" : "chat-bubble--agent flex-row") + (grouped ? " chat-bubble--grouped" : "")}>
       {grouped ? <span className="chat-bubble-avatar-spacer" aria-hidden="true" /> : avatar}
       <div className="chat-bubble-column flex flex-col min-w-0">

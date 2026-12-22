@@ -52,4 +52,24 @@ describe('runtime control transport', () => {
     await failed;
     runtime.close();
   });
+
+  it('rejects a stalled request when timeoutMs expires without poisoning later requests', async () => {
+    const [node, runtime] = peers();
+    let release!: () => void;
+    runtime.handle('slow', () => new Promise(resolve => { release = () => resolve({ ok: true }); }));
+    runtime.handle('fast', () => ({ ok: true }));
+    try {
+      await expect(node.request('slow', {}, { timeoutMs: 40 })).rejects.toMatchObject({
+        name: 'RpcError',
+        code: -32001,
+        message: expect.stringContaining('timed out'),
+      });
+      // Late response for timed-out request must be ignored and subsequent calls must succeed.
+      release();
+      await expect(node.request('fast', {})).resolves.toEqual({ ok: true });
+    } finally {
+      node.close();
+      runtime.close();
+    }
+  });
 });

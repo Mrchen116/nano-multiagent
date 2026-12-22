@@ -278,4 +278,24 @@ extension AssistantCreationRecoveryTests {
         XCTAssertNil(builtin.unavailableReason("dsh"))
         XCTAssertFalse(builtin.allows("codex"))
     }
+
+    func testStaleOfflineDraftNodePrefersOnlineNodeAndDuplicateNodeLabelsShowShortID() {
+        let offlineDup = AssistantOnboarding.Computer(node_id: "node-2026-aaa111", node_name: "Studio Mac", alias: nil, status: "offline")
+        let onlineDup = AssistantOnboarding.Computer(node_id: "node-2026-bbb222", node_name: "Studio Mac", alias: nil, status: "online")
+        let devices = AssistantOnboarding(nodes: [offlineDup, onlineDup], install: .init(available: false, command: ""))
+
+        var restored = AssistantCreationDraft(nodeID: "node-2026-aaa111")
+        restored.selectAvailableComputer(devices, binding: nil, preserveOfflineSelection: false)
+        XCTAssertEqual(restored.nodeID, "node-2026-bbb222")
+
+        var explicitOffline = AssistantCreationDraft(nodeID: "node-2026-aaa111")
+        explicitOffline.selectAvailableComputer(devices, binding: nil, preserveOfflineSelection: true)
+        XCTAssertEqual(explicitOffline.nodeID, "node-2026-aaa111")
+
+        let offlineLabel = nodeOptionLabel(offlineDup, in: devices.nodes)
+        let onlineLabel = nodeOptionLabel(onlineDup, in: devices.nodes)
+        XCTAssertTrue(offlineLabel.contains("aaa111"))
+        XCTAssertTrue(onlineLabel.contains("bbb222"))
+        XCTAssertNotEqual(offlineLabel, onlineLabel)
+    }
 }

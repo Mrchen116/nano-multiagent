@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AgentLifecycleSnapshot } from '@nano/product-contracts';
 import { all, body, fail, now, one, params, transaction, type ImContext, type Row } from './context.js';
 import { agentAvailable, canAccessSpace, canCollaborateWithAgent } from './identity.js';
+import { syncMessageFts } from './lexical-search.js';
 
 /** Read the persistent execution intent without consulting runtime availability.
  * Args:
@@ -132,6 +133,7 @@ export class AgentLifecycles {
       }
       const permissions=JSON.parse(message.permission_request_json??'[]').map((permission:Row)=>['pending','submitted'].includes(permission.status)?{...permission,status:'invalidated',reason:'agent_disabled'}:permission);
       this.ctx.db.prepare("UPDATE messages SET delivery_status='failed',awaiting_permission_at=NULL,permission_request_json=? WHERE id=?").run(JSON.stringify(permissions),message.id);
+      syncMessageFts(this.ctx.db, message.id);
       this.ctx.messaging.event(message.conversation_id,message.id,'message.completed',{...this.ctx.messaging.message(message.id),interruption_reason:'agent_disabled'},'failed');
     }
   }

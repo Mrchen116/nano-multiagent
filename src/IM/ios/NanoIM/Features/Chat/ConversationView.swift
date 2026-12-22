@@ -156,26 +156,24 @@ struct ConversationView: View {
     }
     private func handlingLabel(_ items: [TimelineItem], agentID: String) -> (text: String, waiting: Bool)? {
         let agentStatus = store.agentDisplayStatus(for: agentID)
-        if agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted {
-            return nil
-        }
-        guard history == nil, store.connection == .online,
-              let index = items.lastIndex(where: { $0.message?.sender_type == "user" }),
-              let message = items[index].message, message.sender_user_id == store.user.id,
-              message.delivery_status != "failed", let status = message.agent_handling else { return nil }
-        for item in items[(index + 1)...] {
-            if let reply = item.message, reply.sender_type == "agent",
-               reply.reply_to?.message_id == message.id { return nil }
-        }
+        let isUnavailable = agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted
+        guard history == nil, store.connection == .online else { return nil }
         let isOffline = agentStatus == .offline || store.agentContacts[agentID]?.status == "offline"
-        switch status {
-        case "waiting" where isOffline:
+        guard let state = ChatTimelinePresentation.directAgentHandling(
+            in: items,
+            selfUserID: store.user.id,
+            isOffline: isOffline,
+            isUnavailable: isUnavailable
+        ) else { return nil }
+        switch state {
+        case .offline:
             return (L("对方暂时离线，上线后将收到消息", "Currently offline. Your message will arrive when they reconnect."), false)
-        case "waiting": return (L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…"), false)
-        case "thinking" where !isOffline:
-            return (L("正在思考…", "Thinking…"), store.currentWait?.messageID == message.id)
-        case "accepted", "thinking": return (L("消息已接收，等待处理…", "Message received. Waiting for processing…"), false)
-        default: return nil
+        case .waiting:
+            return (L("消息已发出，等待对方接收…", "Message sent. Waiting for the recipient…"), false)
+        case .thinking(let messageID):
+            return (L("正在思考…", "Thinking…"), store.currentWait?.messageID == messageID)
+        case .accepted:
+            return (L("消息已接收，等待处理…", "Message received. Waiting for processing…"), false)
         }
     }
 
