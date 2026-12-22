@@ -77,3 +77,44 @@ Approved（0 CRITICAL / 0 WARNING）
 ### Author Resolutions
 
 - R2-R1 accepted，真实晚快照用例同时核对 receipt.json、非零导入、零调用、prepared.json 不存在和进程已退出。
+
+## Round 3
+
+- reviewer: Codex /root/deadline_design，独立 Gate 2 复审
+- target: b7c7afb5c7a270146b267b4d01ea568a15b0536d，incident.md 第四场景、design.md:41–43 和 M1 退出条件
+- review_mode: delta
+- mode_reason: 新反例限定在已取消的 Memory 准备退出后记账与清理，新增阶段观察。无共享接口、评分、时限或里程碑拆分变化
+- retained_from: Round 1、Round 2。重新核对现有控制器和前三场景测试，保留预算、交付、五端与独立审查范围
+- started_at: 2026-12-23T06:52:23+09:00
+- completed_at: 2026-12-23T06:53:15+09:00
+- duration: 52s
+
+### Verdict
+
+Approved（0 CRITICAL / 0 WARNING）
+
+### Coverage 与证据
+
+- /private/tmp/win-six-round4.8mGF5B4e/5.txt:726–735 的延迟 EOF 项返回 incomplete，单调时间 23,072.4988 ms、墙钟 23,073 ms。7b8aec459 至受审版相关评测代码未变。tests/evaluation-runtime.test.ts:282–297 先检查上限，后核对 PID、进入和计数。该次没有分段记录，不能判断超限发生于调度、退出、文件访问或宿主关闭。尤其不能据接近 5 秒的差值锁定 shutdown 看门狗，src/evaluation.ts:190–198 已对取消分支单独等待退出。
+- /private/tmp/nano-1108-evidence/158062091882.txt、158062091260.txt 两组带阶段记录的定向 Windows 运行各 12 次，合计 24/24，操作区间 18,091.35–18,129.50 ms，退出确认至用量读取按日志最多 2 ms。该样本未复现组合失败，不能证明其原因或后续修复效果。
+- 同目录 r4-local.py、r4-probe.mjs 和 r4-{normal,io,loop}.log 展示相同延迟 EOF 测试的三个独立过程。正常 8,070 ms 返回。四个 FIFO 打开操作占用工作线程时，8,001 ms 触发截止，8,011 ms 确认退出，13,053 ms 才读完 usage.json，13,103 ms 返回。阻塞事件循环时直到 13,053 ms 才触发截止，13,081 ms 返回。pool-baseline2.log 另录独立 stat 在释放后完成，13,031 ms 返回且 PID 已消失、调用一次。两种超界都有实证，设计只消除前一种可控等待，后一种仍须超界判失败。历史两次 Windows 样本均保持未定因。
+- src/evaluation/runtime.ts:37–51 写入计数、进程号及请求文件路径，正文单独存放。src/evaluation.ts:161–169、190–211 的异步读、写、删除均可排队。由掌握退出状态和私有目录归属的 Memory 控制器限定同步操作，范围只含已确认退出后的两个小文件与临时控制目录，保留真实 PA 关闭、写入和清理错误。无需调大整个进程的线程池。慢盘仍可能阻塞同进程其他实例，验收保留并行隔离和正常异步路径。诊断只发布阶段，测量留在订阅方，未改模型可见信息、公共协议、宿主装配或发布载体。原审查能力、no spec delta 及无录屏判断仍适用。
+- M1 的判别条件可实测。受控排队时须有真实 provider 进入，返回时 PID 已消失且回执与磁盘计数一致，返回须早于干扰释放，独立 stat 须在释放后才完成。保留不加干扰的 Windows 定向样本、常规及延迟 EOF、晚快照和真实事件循环阻塞的反例。Windows [17,950, 21,000) ms、其他平台 [7,950, 11,000) ms、整例 25 秒均不变。此轮复核设计和现有原始证据，未运行新实验，未判断实现通过。
+
+### 历史问题闭环
+
+- R2-R1 accepted，closed。tests/evaluation-runtime.test.ts:208–241 检查了真实晚快照、1 个会话和 2 条导入、零调用、receipt.json 非就绪、prepared.json 缺失与 PID 退出。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- **R3-R1** 先在 prepare 返回时立即捕获单调耗时、进程状态与阶段副本，再读取诊断文件。出现缺文件时也保留已捕获的时间和顺序，避免诊断读本身受相同线程池影响。订阅只覆盖本用例并在 finally 解除。
+- **R3-R2** failedAudit、stopRuntime 也被 answer 调用。将新增同步路径限定在本次准备的取消收尾，避免把普通异常、答题或正常封存一起改为同步。
+
+### Author Resolutions
+
+- R3-R1 accepted，阶段订阅限于实际准备调用，立即记录总时长、阶段和返回时的实际进程存活检查，保留全部原断言。
+- R3-R2 accepted，按 run 的阶段与取消状态选择退出后本地收尾。正常路径和答题不改变文件处理方式。
