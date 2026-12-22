@@ -246,7 +246,9 @@ export function apply(ctx){ctx.on('llm/stream',async function*(o,next){const age
     expect(JSON.stringify(first.system)).toContain('nano-interactive-ui');
     expect(JSON.stringify(root.system)).toContain('HEARTBEAT_OK');
     expect(JSON.stringify(first.system)).not.toContain('HEARTBEAT_OK');
-    expect(first.tools.map(tool=>tool.name)).toEqual(expect.arrayContaining(['read','write','bash','subagent','subagent_fork','send_message','list_agents','interrupt_agent']));
+    const shells = first.tools.map(tool => tool.name).filter(name => name === 'bash' || name === 'pwsh');
+    expect(shells).toEqual([process.platform === 'win32' ? 'pwsh' : 'bash']);
+    expect(first.tools.map(tool=>tool.name)).toEqual(expect.arrayContaining(['read','write','subagent','subagent_fork','send_message','list_agents','interrupt_agent']));
     await expect.poll(()=>wire.some(row=>row.depth===2&&!row.fork)).toBe(true);
     const second=wire.find(row=>row.depth===2&&!row.fork)!;
     const secondContext=JSON.stringify([second.system,second.messages]);

@@ -1,3 +1,4 @@
+import { join as joinPath } from 'node:path';
 import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { parseCcDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
@@ -16,7 +17,7 @@ it('uses one selected rule set and inserts configured rule text without interpre
   const config = { ...approvalDefaults, rules: 'cc' as const, globalRoot: '/owner/.nanoassistant', allow: ['$defaults', 'Keep <nano_workspace_root> literal in this custom rule'] };
   const nano = await buildPolicy(config, '/workspace');
   expect(nano).toContain('Keep <nano_workspace_root> literal in this custom rule');
-  expect(nano).toContain('/workspace/.nanoassistant');
+  expect(nano).toContain(joinPath('/workspace', '.nanoassistant'));
   const dsh = await buildPolicy({ ...config, rules: 'dsh' }, '/workspace');
   expect(dsh).toContain('REVIEW_POLICY');
   expect(dsh).not.toContain('Keep <nano_workspace_root>');
@@ -189,7 +190,7 @@ it('bypasses the classifier for selected Nano Auto queries while retaining write
     { name: 'workflow', args: {} },
     { name: 'create_goal', args: { objective: 'A persistent objective' } },
     { name: 'update_goal', args: { action: 'resume' } },
-    { name: 'bash', args: { command: 'pwd' } },
+    { name: process.platform === 'win32' ? 'pwsh' : 'bash', args: { command: 'pwd' } },
     { name: 'send_message', args: { target: 'group', text: 'A synthetic reply', interactive: {source:'root = TextContent("Public card text")'} } },
   ];
   const home = await mkdtemp(join(tmpdir(), 'nano-query-approval-'));
@@ -294,13 +295,16 @@ export function apply(ctx) {
 }, 30_000);
 
 it('assembles native Inbox, delivered proposal and project instructions, and stops oversized review requests before submission', async () => {
-  const { mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
+  const { mkdir, mkdtemp, writeFile, readFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const { prepareProfile, RuntimeClient } = await import('../lib/client.js');
   const home = await mkdtemp(join(tmpdir(), 'nano-review-context-'));
+  const workspace = join(home, 'project');
   let client: InstanceType<typeof RuntimeClient> | undefined;
   try {
-    await writeFile(join(home, 'AGENTS.md'), 'Preserve original notes.');
+    await mkdir(workspace);
+    await writeFile(join(home, 'AGENTS.md'), 'Owner instructions apply.');
+    await writeFile(join(workspace, 'AGENTS.md'), 'Preserve original notes.');
     await writeFile(join(home, 'fixture.mjs'), `import {appendFile} from 'node:fs/promises';
 export const name='review-context-fixture';export const inject=['llm','tools'];
 export function apply(ctx){
@@ -316,7 +320,7 @@ export function apply(ctx){
 }`);
     await prepareProfile(home, [{ id: 'llm-pi-ai', config: { providers: { fixture: { api: 'openai-completions', baseURL: 'http://127.0.0.1:9', apiKeyEnv: 'NANO_TEST_KEY', models: [{ id: 'main', contextWindow: 1000000 }, { id: 'review', contextWindow: 258400 }, { id: 'tiny', contextWindow: 4096 }] } } } },
       { insert: [{ id: 'review-context-fixture', name: join(home, 'fixture.mjs') }] }]);
-    client = new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
+    client = new RuntimeClient({ home, cwd: workspace, env: { NANO_TEST_KEY: 'fixture' } });
     registerNoopTaskHosts(client);
     const reads = new Map<string, number>();
     client.rpc.handle('product.call', value => {
@@ -334,7 +338,7 @@ export function apply(ctx){
       knowledge: { memoryMode: 'legacy', enabled: false, globalSkillRoot: join(home, 'skills') }, approval: { ...approvalDefaults, rules: 'cc', globalRoot: home, reviewer: { provider: 'fixture', model: agentId === 'normal' ? 'review' : 'tiny' } } }));
     await client.rpc.request('initialize', { protocol: 1, agents, bindings: [] });
     for (const config of agents) {
-      await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: home });
+      await client.rpc.request('session.ensure', { sessionId: config.agentId, agentId: config.agentId, revision: '1', ownerId: 'owner', cwd: workspace });
       await client.rpc.request('session.submit', { sessionId: config.agentId, inputId: config.agentId, mode: 'followup', content: [{ type: 'text', text: 'Check Inbox' }], source: { kind: 'system', channel: 'inbox', actorId:config.agentId, messageId:config.agentId } });
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: config.agentId, inputId: config.agentId }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
@@ -344,6 +348,7 @@ export function apply(ctx){
     const reviews = (await readFile(join(home, 'reviews.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(reviews).toHaveLength(1);
     const prompt = reviews[0].prompt as string;
+    expect(prompt.match(/Owner instructions apply\./g)).toHaveLength(1);
     expect(prompt.match(/Preserve original notes\./g)).toHaveLength(1);
     expect(prompt).not.toContain('RUNTIME_SKILL_SNAPSHOT');
     const rows = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
@@ -381,5 +386,5 @@ it('normalizes legacy nano audit rows to cc and includes Role Agreement allow gu
   expect(parsed.rules).toBe('cc');
   const policy = await buildPolicy({ ...approvalDefaults, rules: 'cc', globalRoot: '/owner/.nanoassistant' }, '/repo');
   expect(policy).toContain('Role Agreement:');
-  expect(policy).toContain('/repo/.nanoassistant/ROLE.md');
+  expect(policy).toContain(joinPath('/repo', '.nanoassistant') + '/ROLE.md');
 });
