@@ -38,3 +38,31 @@ Issues Found — 0 CRITICAL / 1 WARNING
 ### Author Resolutions
 
 - R1-W1 接受。精确核对十二个文件并更正为 17 + 7，已区分复验总例数。
+
+## Round 2
+
+### Metadata
+
+- reviewer target: /root/recovery_design，独立 Gate 2，`8129658e5`
+- review_mode: closure
+- mode_reason: 自 `ba2a4ebfc` 仅修正历史统计和记录审查处理，设计、范围与 M1 未变
+- retained_from: Round 1
+- started_at: 2026-12-23T02:21:15+09:00
+- completed_at: 2026-12-23T02:21:26+09:00
+- duration: 11s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+### Coverage 与证据、历史问题闭环
+
+**R1-W1 — closed**。Author Resolution 接受并更正。复核 `incident.md:18` 已列明 24 个历史失败，定向复验统计十二文件全部用例。按十二个精确文件路径重新提取 `51112347408/*.txt` 的 FAIL 全名，共 24 条、24 个唯一用例，与 `common.tsv` 的 17 条及 `new.tsv` 的 7 条并集完全一致。复核仅涉及分母，未验实现。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
