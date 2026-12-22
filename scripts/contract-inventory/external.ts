@@ -195,7 +195,7 @@ function curlMethod(args: string[]) {
 }
 
 function inspectScript(file: string, source: string, native: readonly SourceFinding[], report: Report) {
-  const lines = source.split('\n');
+  const lines = source.split(/\r?\n/);
   if (file === install) {
     const methods = new Map<string, string>();
     for (const row of native) {

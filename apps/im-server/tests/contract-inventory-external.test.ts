@@ -23,7 +23,7 @@ it('locates SDK, iLink, upstream, curl and CLI drift at discovered consumption s
         .replace("post ? 'POST' : 'GET'", "post ? 'PATCH' : 'GET'"),
       [sdk]: read(sdk).replace('this.client.im.v1.message.patch(', 'this.client.im.v1.message.newMethod('),
       [installer]: read(installer).replace('setup --im-service-url', 'setup --wrong-url').replace('fetch() { curl ', 'fetch() { curl -X POST '),
-      [release]: read(release).replace('/install/candidates/{token}/{MANIFEST}', '/install/candidates/typo/{token}/{MANIFEST}'),
+      [release]: read(release).replace(/\r?\n/g, '\r\n').replace('/install/candidates/{token}/{MANIFEST}', '/install/candidates/typo/{token}/{MANIFEST}'),
       [resources]: read(resources) + "\nfetch('https://unknown.invalid/route');\n",
       [bypass]: "import { Client } from '@larksuiteoapi/node-sdk';\n",
     };

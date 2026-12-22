@@ -27,7 +27,7 @@ const legacyRefresh =
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   vi.useRealTimers();
-  for (const close of cleanups.splice(0)) await close();
+  for (const close of cleanups.splice(0).reverse()) await close();
 });
 function fixture(path = ":memory:", publishWithdrawals?: Parameters<typeof createIdentity>[2]) {
   const db = openDatabase(path),
@@ -71,7 +71,7 @@ async function server(identity: Identity) {
     },
   } as unknown as ImContext);
   await app.ready();
-  cleanups.unshift(() => app.close());
+  cleanups.push(() => app.close());
   return app;
 }
 const auth = (token: string) => ({ authorization: `Bearer ${token}` });
