@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   backend:
-    if: inputs.suite == 'nightly' && github.event_name != 'push'
+    if: inputs.suite == 'nightly'
     name: Windows backend (${{ matrix.shard }}/6)
     runs-on: windows-2025
     timeout-minutes: 45
@@ -38,6 +38,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: npm --prefix src/IM/frontend ci
       - run: pnpm build
+      - run: ./tests/integration/windows/build-helpers.ps1
       - run: pnpm test --shard=${{ matrix.shard }}/6
 
   desktop:
@@ -66,14 +67,12 @@ jobs:
       - name: Compile debug host and native process helpers
         if: inputs.suite != 'nightly'
         run: |
-          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
-            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
-          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          ./tests/integration/windows/build-helpers.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --locked --manifest-path apps/desktop/Cargo.toml --bin crewden-desktop
+      - name: Verify failure detection
+        if: inputs.suite != 'nightly'
+        run: node --test tests/integration/windows/logs.test.mjs
       - name: Exercise source desktop
         if: inputs.suite != 'nightly'
         run: node tests/integration/windows-e2e-smoke.mjs

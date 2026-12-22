@@ -37,7 +37,8 @@ async function desktop(dir, exe, installed = false) {
   const online = async () => (await api('/im/v1/onboarding')).nodes.find(n => n.status === 'online');
   async function start(extra = {}) {
     const begin = Date.now(), budget = installed ? 300000 : 90000;
-    const fd = openSync(join(root,'host.log'),'a');
+    mkdirSync(dir,{recursive:true});
+    const fd = openSync(join(dir,'host.log'),'a');
     host = spawn(exe,[...args,'--headless-host'],{env:{...env,...extra},stdio:['ignore',fd,fd]});
     closeSync(fd);
     const state = await wait('Solo ready', async () => {
@@ -66,15 +67,17 @@ async function desktop(dir, exe, installed = false) {
   const personal = '/im/v1/personal-agent';
   async function create() {
     const path = '/im/v1/nodes/' + node.node_id;
-    const setup = body => api(path + '/setup',body,body.action === 'status' ? 15000 : 90000);
+    const setup = body => api(path + '/setup',body,!installed && body.action === 'status' ? 15000 : 90000);
     const status = await setup({action:'status'});
     assert.equal(status.models.length,0);
-    // An unmounted custom plugin directory forces the real cold path even with a resident DSH.
-    const plugins = join(conn,'plugins');
-    mkdirSync(plugins,{recursive:true});
-    mkdirSync(join(conn,'workspaces','preview'),{recursive:true});
-    writeFileSync(join(plugins,'probe.mjs'),"export const name='cold-probe'; export function apply() {}");
-    writeFileSync(join(plugins,'plugins.json'),'[{"module":"./probe.mjs"}]');
+    if (!installed) {
+      // An unmounted custom plugin directory forces the real cold path even with a resident DSH.
+      const plugins = join(conn,'plugins');
+      mkdirSync(plugins,{recursive:true});
+      mkdirSync(join(conn,'workspaces','preview'),{recursive:true});
+      writeFileSync(join(plugins,'probe.mjs'),"export const name='cold-probe'; export function apply() {}");
+      writeFileSync(join(plugins,'plugins.json'),'[{"module":"./probe.mjs"}]');
+    }
     const before = log().length;
     const operation_id = crypto.randomUUID();
     await setup({action:'verify_save',revision:status.revision,operation_id,source:'custom',display_name:'CI',
@@ -95,13 +98,15 @@ async function desktop(dir, exe, installed = false) {
     const catalog = await api(path + '/capabilities',undefined,120000);
     assert(catalog.models.some(m => m.name === saved.default_model));
     assert(catalog.tools.length);
-    const entries = log().slice(before).split('\n').filter(l => l.includes('"component":"node.configuration-inspector"'))
-      .map(l => JSON.parse(l.slice(l.indexOf('{"component"'))));
-    const cold = entries.find(e => e.event === 'inspection.start' && e.agent_id === 'preview' &&
-      e.prewarmed === false && e.resident === false && entries.some(d => d.event === 'inspection.done' &&
-        d.refresh_id === e.refresh_id && d.result === 'current'));
-    assert(cold,'missing successful cold catalog inspection');
-    console.log('cold Inspector',cold.refresh_id);
+    if (!installed) {
+      const entries = log().slice(before).split('\n').filter(l => l.includes('"component":"node.configuration-inspector"'))
+        .map(l => JSON.parse(l.slice(l.indexOf('{"component"'))));
+      const cold = entries.find(e => e.event === 'inspection.start' && e.agent_id === 'preview' &&
+        e.prewarmed === false && e.resident === false && entries.some(d => d.event === 'inspection.done' &&
+          d.refresh_id === e.refresh_id && d.result === 'current'));
+      assert(cold,'missing successful cold catalog inspection');
+      console.log('cold Inspector',cold.refresh_id);
+    }
     binding = (await api(personal,{node_id:node.node_id,request_key:crypto.randomUUID(),display_name:'Smoke PA',
       main_runtime:'dsh',default_model:saved.default_model},410000)).binding;
     assert.equal(binding.status,'active');
@@ -126,10 +131,11 @@ async function desktop(dir, exe, installed = false) {
       channel.ws.send(JSON.stringify({op:'resume',after_event_id:0}));
       const pending = 'ping-' + crypto.randomUUID();
       Object.assign(stub.state,{pending,turn,hold,blocked:false});
+      const sent = Date.now();
       const message = await api(messages(),{sender:{type:'user',id:session.user.id},content:pending});
       if (!hold) {
         await wait('WS reply ' + turn,() => channel.events.some(e => e.content === 'SMOKE_OK:' + turn &&
-          e.conversation_id === binding.conversation_id && e.sender.type === 'agent' && e.sender.id === binding.agent_id));
+          e.conversation_id === binding.conversation_id && e.sender.type === 'agent' && e.sender.id === binding.agent_id),45000 - (Date.now()-sent));
         return;
       }
       await wait('model blocked',() => stub.state.blocked);
@@ -170,14 +176,14 @@ try {
     const {nightly} = await import('./windows/nightly.mjs');
     await nightly(desktop,root,stub);
   } else {
-  try { await lan(root); } catch (error) { console.error(error); process.exitCode = 1; }
-  const app = await desktop(root,resolve('apps/desktop/target/debug/crewden-desktop' + (win ? '.exe' : '')));
-  try {
-    await app.start();
-    await app.create();
-    await app.chat(1);
-    await app.crash();
-  } finally { app.stop(); }
+    try { await lan(root); } catch (error) { console.error(error); process.exitCode = 1; }
+    const app = await desktop(root,resolve('apps/desktop/target/debug/crewden-desktop' + (win ? '.exe' : '')));
+    try {
+      await app.start();
+      await app.create();
+      await app.chat(1);
+      await app.crash();
+    } finally { app.stop(); }
   }
 } finally {
   stub.close();

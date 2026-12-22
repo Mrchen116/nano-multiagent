@@ -917,7 +917,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     # Keep Windows selection additive, including both sides of moves and uncertain diffs.
     windows_smoke = all(decision.as_dict().values()) or any(
-        Path(path).as_posix().startswith(
+        Path(path)
+        .as_posix()
+        .startswith(
             (
                 "apps/desktop/",
                 "apps/im-server/",
