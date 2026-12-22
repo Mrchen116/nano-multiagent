@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { setTimeout as wait } from 'node:timers/promises';
 import { expect, it, vi } from 'vitest';
 import { RpcPeer } from '../lib/rpc.js';
 import { Session } from '@deepseek-ai/dsh-session';
@@ -57,7 +58,7 @@ it('imports dialogue segments as restorable windows of one persistent Global ses
     const { identity } = JSON.parse(await readFile(result.preparedRef, 'utf8'));
     expect(saved.header.id).toBe(identity.rootSessionId);
     expect(new Set(calls.map((event: {data:{arguments:string}}) => JSON.parse(event.data.arguments).target))).toEqual(new Set([identity.conversationId]));
-    const firstRead = saved.events.find((event: {type:string}) => event.type === 'tool/result' && typeof event.surfaceOp !== 'object');
+    const firstRead = saved.events.find((event: {type:string; surfaceOp?:unknown}) => event.type === 'tool/result' && typeof event.surfaceOp !== 'object');
     expect(JSON.parse(firstRead.data.message.content[0].text)).toMatchObject({ conversation_type: 'direct', delivery: 'participant', channel: 'web',
       messages: [expect.objectContaining({ sender: { id: identity.ownerId, type: 'user', name: 'Owner', is_owner: true } }), expect.anything()] });
     for (const row of map) {
@@ -203,6 +204,41 @@ it('returns incomplete at a model-call limit and closes the runtime before accep
     expect(retry.status, JSON.stringify(retry)).toBe('ready');
   } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
 }, 60000);
+
+it('does not publish a ready case when sealing the real chat crosses the deadline', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'nano-eval-snapshot-'));
+  const options = await fixtureOptions(root);
+  const timeoutMs = process.platform === 'win32' ? 18_000 : 8000;
+  let snapshotAt = -1;
+  const candidate = new NanoMemoryCandidate({ ...options, createProduct(input) {
+    const product = options.createProduct(input);
+    return { ...product, async snapshot(path) {
+      await product.snapshot(path);
+      snapshotAt = performance.now() - started;
+      await wait(timeoutMs + 200 - snapshotAt);
+    } };
+  } });
+  const started = performance.now();
+  try {
+    const result = await candidate.prepare({ ...history, sessions: [history.sessions[0]!] }, { ...limits, timeoutMs });
+    const elapsedMs = performance.now() - started;
+    console.info('Delayed snapshot (ms)', { snapshotAt, elapsedMs, timeoutMs, status: result.status });
+    expect(snapshotAt).toBeGreaterThan(0);
+    expect(snapshotAt).toBeLessThan(timeoutMs);
+    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs);
+    expect(elapsedMs).toBeLessThan(timeoutMs + 3000);
+    expect(result.status).toBe('incomplete');
+    expect(result.preparedRef).toBeUndefined();
+    expect(result.receipt).toMatchObject({ importedSessions: 1, importedMessages: 2, usage: { modelCalls: 0 } });
+    const evidence = result.receipt!.evidenceRef;
+    expect(evidence).toBe(join(dirname(evidence), 'receipt.json'));
+    const audit = JSON.parse(await readFile(evidence, 'utf8'));
+    expect(audit.result.status).toBe('incomplete');
+    await expect(stat(join(dirname(evidence), 'prepared.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(audit.processId).toBeGreaterThan(0);
+    expect(() => process.kill(audit.processId, 0)).toThrow();
+  } finally { await candidate.close(); await rm(root, { recursive: true, force: true }); }
+}, 25000);
 
 it('terminates a stalled provider at the preparation deadline and retains its usage evidence', () =>
   verifyStalledPreparation(), 25000);

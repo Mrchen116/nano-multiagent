@@ -81,16 +81,29 @@ export class NanoMemoryCandidate implements MemoryCandidate {
       const receipt = { candidateId: this.id, historyDigest: hash(history), importedSessions: audit.importedSessions,
         importedMessages: audit.importedMessages, evidenceRef,
         usage: { ...audit.usage, elapsedMs: Math.round(performance.now() - started) } };
-      await writeFile(evidenceRef, JSON.stringify({ ...receipt, ...audit, result }, null, 2));
+      const record = () => writeFile(evidenceRef, JSON.stringify({ ...receipt, ...audit, result }, null, 2));
+      if (result.status !== 'ready') {
+        await record();
+        return { status: result.status, receipt, reason: result.reason ?? 'Memory preparation incomplete' };
+      }
+      // The runtime cannot account for host-side sealing, which may outlive the timer.
+      const expired = () => this.stopped || performance.now() - started >= limits.timeoutMs;
       const chatSnapshot = join(run.dir, 'prepared-chat.sqlite');
-      if (result.status === 'ready') await run.product!.snapshot(chatSnapshot);
+      if (!expired()) await run.product!.snapshot(chatSnapshot);
       await this.stop(run);
-      if (result.status !== 'ready') return { status: result.status, receipt, reason: result.reason ?? 'Memory preparation incomplete' };
       const workspace = join(run.dir, 'prepared');
-      await copyPreparedMemory(run.workspace, workspace, 'required');
-      const preparedRef = join(run.dir, 'prepared.json');
-      await writeFile(preparedRef, JSON.stringify({ workspace, chatSnapshot, identity } satisfies Prepared));
-      return { status: 'ready', preparedRef, receipt };
+      if (!expired()) await copyPreparedMemory(run.workspace, workspace, 'required');
+      if (!expired()) {
+        const preparedRef = join(run.dir, 'prepared.json');
+        await writeFile(preparedRef, JSON.stringify({ workspace, chatSnapshot, identity } satisfies Prepared));
+        await record();
+        if (!expired()) return { status: 'ready', preparedRef, receipt };
+        await rm(preparedRef);
+      }
+      result.status = 'incomplete';
+      result.reason = 'Memory preparation cancelled before sealing completed';
+      await record();
+      return { status: result.status, reason: result.reason, receipt };
     } catch (error) {
       if (!run) return { status: this.stopped ? 'incomplete' : 'failed', reason: String(error) };
       const audit = await this.failedAudit(run, error);
@@ -176,7 +189,8 @@ export class NanoMemoryCandidate implements MemoryCandidate {
 
   private async stopRuntime(run: Running) {
     await run.product?.close();
-    if (run.client.process.exitCode === null && run.client.process.signalCode === null) {
+    if (this.stopped) await run.client.exited;
+    else if (run.client.process.exitCode === null && run.client.process.signalCode === null) {
       const watchdog = setTimeout(() => this.kill(), 5000);
       try { await run.client.shutdown(); } catch { this.kill(); await run.client.exited; }
       finally { clearTimeout(watchdog); }
