@@ -1,0 +1,67 @@
+name: CLI fixture proof 1096
+on:
+  push:
+    branches: [unit/bugfix-1096-windows-cli-fixtures]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --config.package-import-method=copy
+      - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
+      - name: Build native helpers
+        run: |
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $refs = @('/nologo', '/platform:x64', '/optimize+', '/codepage:65001', '/target:winexe',
+            '/r:System.Web.Extensions.dll', '/r:System.Windows.Forms.dll', '/r:Microsoft.CSharp.dll', '/r:System.Management.dll')
+          & $csc @refs /out:apps\node\lib\GatewayHost.exe packaging\windows-host\GatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $csc @refs /out:apps\node\lib\DesktopGatewayHost.exe packaging\desktop\windows\DesktopGatewayHost.cs packaging\windows-host\WindowsHostContract.generated.cs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item apps/node/lib/GatewayHost.exe,apps/node/lib/DesktopGatewayHost.exe apps/node/src/
+          foreach ($name in 'codex','claude','agy') {
+            if (Get-Command $name -ErrorAction SilentlyContinue) { throw "Ambient CLI: $name" }
+          }
+      - name: Probe custom PATH
+        run: pnpm exec vitest run apps/node/tests/desktop-local-admin.test.ts -t 'probes workers with candidate PATH'
+      - name: CLI fixtures
+        if: success() || failure()
+        run: >-
+          pnpm exec vitest run --maxWorkers=2
+          apps/node/tests/cli-main-node-bootstrap.test.ts
+          apps/node/tests/worker-models.test.ts
+          packages/cli-runtime/tests/auth-probe-and-drivers.test.ts
+          packages/cli-runtime/tests/cli-dreaming-and-rehydration.test.ts
+          packages/cli-runtime/tests/cli-dreaming-timeout-watchdog.test.ts
+          packages/cli-runtime/tests/cli-dreaming-work-edge-cases.test.ts
+          packages/cli-runtime/tests/cli-dreaming-work-recording.test.ts
+          packages/cli-runtime/tests/degraded-reap-and-workers.test.ts
+          packages/cli-runtime/tests/hot-switch-and-proactive.test.ts
+          packages/cli-runtime/tests/main-engine-recovery.test.ts
+          packages/cli-runtime/tests/pa-representation-gate.test.ts
+          packages/cli-runtime/tests/security-gate-and-runtime.test.ts
+          packages/cli-runtime/tests/windows-memory-and-realpath.test.ts
+          packages/dsh-integration/tests/cli-worker-plugin-bridge.test.ts
+          packages/dsh-integration/tests/cli-worker-plugin-external-event.test.ts
+          packages/dsh-integration/tests/delegation-context-discipline.test.ts
+          packages/dsh-integration/tests/external-worker-approval.test.ts
+          packages/dsh-integration/tests/local-worker-antigravity.test.ts
+          packages/dsh-integration/tests/local-worker-cli-models.test.ts
+          packages/dsh-integration/tests/local-worker-computer.test.ts
+          packages/dsh-integration/tests/local-worker-conformance.test.ts
+          packages/dsh-integration/tests/local-worker-drivers.test.ts
+          packages/dsh-integration/tests/local-worker-permissions.test.ts
+          packages/dsh-integration/tests/social-tools.test.ts
+          packages/dsh-integration/tests/thread-delegated-workers-cli.test.ts
