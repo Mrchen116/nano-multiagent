@@ -170,3 +170,21 @@ it('keeps the relay correlation alive for slow signature completions',async()=>{
   expect(await reply).toMatchObject({signature:'规划日程'});
   rpc.close();
 });
+
+it('consumes late node.agent.role and other non-configuration replies without rejecting them as unsupported', async () => {
+  vi.useFakeTimers();
+  const {rpc, connection} = fixture();
+  const timedRole = expect(rpc.request('node', 'node.agent.role.request', {request_id: 'late-role', agent_id: 'a'})).rejects.toMatchObject({statusCode: 504});
+  await vi.advanceTimersByTimeAsync(10_000);
+  await timedRole;
+  expect(rpc.accept(connection, 'node.agent.role', {request_id: 'late-role', role: {content: '# Role', version: 'v1'}})).toBe(true);
+  expect(rpc.accept(connection, 'node.agent.signature', {request_id: 'late-sig', signature: '助手'})).toBe(true);
+  expect(rpc.accept(connection, 'node.plugins', {request_id: 'late-plugins', plugins: {entries: []}})).toBe(true);
+  expect(rpc.accept(connection, 'node.cron.jobs', {request_id: 'late-cron', jobs: []})).toBe(true);
+  // Configuration replies and unknown frame types must still be rejected when unmatched.
+  expect(rpc.accept(connection, 'agent.config', {request_id: 'unmatched-cfg', agent: {}})).toBe(false);
+  expect(rpc.accept(connection, 'agent.created', {request_id: 'unmatched-create'})).toBe(false);
+  expect(rpc.accept(connection, 'agent.config.apply.result', {request_id: 'unmatched-apply'})).toBe(false);
+  expect(rpc.accept(connection, 'unknown.frame', {request_id: 'unmatched-unknown'})).toBe(false);
+  rpc.close();
+});

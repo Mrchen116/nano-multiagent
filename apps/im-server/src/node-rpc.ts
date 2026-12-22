@@ -53,18 +53,13 @@ const DURABLE_CONFIGURATION_REPLIES = new Set<string>([
   nodeCommands['agent.config.operation.status'].responseType,
 ]);
 
-const CONSUMED_LATE_REPLIES = new Set<string>([
-  'node.work.query.result',
-  'node.runtime.verify.result',
-  'agent.runtime.restart.result',
-  'agent.runtime.reconnect.result',
-  'node.workers.refresh.result',
-  'node.runtime_settings.update.result',
-  'node.acp_workers.upsert.result',
-  'node.acp_workers.delete.result',
-  'node.setup',
-  'node.browser',
-]);
+// Consume late replies for all non-inspection, non-configuration RPCs so timed-out
+// or cancelled queries/actions (such as `node.agent.role`) are not rejected as 400.
+const CONSUMED_LATE_REPLIES = new Set<string>(
+  (Object.entries(nodeCommands) as [NodeCommand, (typeof nodeCommands)[NodeCommand]][])
+    .filter(([command, spec]) => !spec.inspection && !CONFIGURATION_COMMANDS.has(command))
+    .map(([, spec]) => spec.responseType),
+);
 
 /** Own request correlation and timers, independently of IM persistence and business services. */
 export class NodeRpc<Connection> {
