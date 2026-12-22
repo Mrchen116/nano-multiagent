@@ -3,10 +3,10 @@
 ## 范围与版本
 
 - 按 motivation.md 和 design.md 核对 IM NodeRpc、策略及测试。
-- executed_base 2e93250814f7647ff0500e0afd9cf27f99cd66ff
-- validated_at 8e125b99a2e831b9aed5fa0078c9c1c42b7c0337
-- effective_base 2e93250814f7647ff0500e0afd9cf27f99cd66ff
-- effective_through 8e125b99a2e831b9aed5fa0078c9c1c42b7c0337，后续仅验证记录与整单归档。
+- executed_base: 2e93250814f7647ff0500e0afd9cf27f99cd66ff
+- validated_at: 8e125b99a2e831b9aed5fa0078c9c1c42b7c0337
+- effective_base: 2e93250814f7647ff0500e0afd9cf27f99cd66ff
+- effective_through: 8e125b99a2e831b9aed5fa0078c9c1c42b7c0337，后续仅验证记录与整单归档。
 - 整体结论 Approved
 
 ## 审查结果
