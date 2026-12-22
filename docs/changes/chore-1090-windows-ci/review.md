@@ -30,3 +30,15 @@
 - 未关闭项为 Windows 后端失败及其归因。按委派范围交主线程协调，不更改既有断言、跳过范围或各专项产品文件。
 - 无界面或可视交互改动，验收对象为无头 CI，未录屏。模型为本地受控服务，不代表外部模型或正式发行。
 - 隔离目录按宿主路径及进程归属清理，安装测试在临时 hosted runner 卸载。保留 PR 开发 worktree 与仓外证据供后续审查。
+
+## 接手增量与复验
+
+- 独立审查者 /root/windows_validation。执行基线 a5a3a7d8e，首轮受审 3e36f3a5c，定向复验 03ed2cdef。设计 Round 3 已通过。阶段性总评仍为 **Blocked (Inconclusive)**，最新集成的完整六片尚待实跑。前述历史失败和阻塞原文保留。
+- W-400，已确认并关闭。首轮发现真实 WorkSync 400 只写错误详情，普通失败可能未被扫描命中。执行者在隔离 IM 的响应钩子与安装退出断言修复，独立 reviewer 另用真实 Fastify 注入并复核 Windows 日志，定向增量 Approved。详见 [M1 原始作业与证据](M1/progress.md#worksync-普通-400-漏报与关闭)。
+
+| 问题 / 要求 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |
+|---|---|---|---|
+| 原有门禁与单 worker | change-code-review 独立增量 | pass | 原 11 个 CI 作业等价，复验 119 项合同，Ubuntu、PR 原有并行和 45 分钟未改。Windows nightly 完整六片命令只增加片内 worker 限制 |
+| 普通 400 报错 | change-code-review 独立 closure | pass | 两项反例通过；独立验证事件、游标、上传分片和 preHandler 前的 400 均触发记录，普通非 WorkSync 路径不误判 |
+| 新装中断和带数据升级 | product-journey-review 独立增量与 closure | pass | 核对 51161971480 和 51166684756 的实际 checkout、源码、稳定安装包摘要、原址升级、故障恢复、日志和卸载；仅限该版本和合成模型 |
+| 最终后端与每日入口 | change-code-review 独立增量 | pending | 组合取证与正式六片分开，取得后者证据前保持 active，不申请合入 |

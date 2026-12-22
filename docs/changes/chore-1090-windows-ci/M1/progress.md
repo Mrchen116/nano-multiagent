@@ -62,3 +62,39 @@
 - [首次对照](https://github.com/Mrchen116/nano-multiagent/actions/runs/51115615257/job/157847269827) 标题转义使选择器实际匹配 12 个。旧 12/12、新 11/12，模型连接重试报 No turn/end for incomplete。
 - [补齐其余 8 项](https://github.com/Mrchen116/nano-multiagent/actions/runs/51116850215/job/157851728313) 两边均为 6/8，configuration-inspector 的阻塞插件检查均超过 15 秒，dreaming-timeout-watchdog-settlement 均在清理目录时报 EBUSY。
 - 两组共 20 个不重复标题，17 个两侧均通过，2 个两侧同错，1 个仅组合失败。最后一项位于 packages/dsh-integration/tests/model-connection-retry.test.ts:212，嵌套回合断开恢复场景。本次未改动该测试或执行实现，没有足够证据将其归因于某个提交。定向未重现不等于全量修复，组合 148 个失败均保留。
+
+## 接手后的同树对照与修复组合
+
+均为独立取证分支的 GitHub hosted windows-2025 实跑，按原六片完整构建和测试，仅增加 verbose 逐项报告。非已合入修复不计入本单验收。前述首轮失败和 20 个新增报告对照保留。
+
+| 运行和检出提交 | 通过 | 失败 | 跳过 | 未处理异常 | 墙钟 |
+|---|---:|---:|---:|---:|---:|
+| [默认片内并行 51132986561](https://github.com/Mrchen116/nano-multiagent/actions/runs/51132986561) · 7923d9639 | 2969 | 32 | 17 | 0 | 14:51 |
+| [每片单 worker 51137476209](https://github.com/Mrchen116/nano-multiagent/actions/runs/51137476209) · 7923d9639 | 2985 | 16 | 17 | 0 | 23:56 |
+| [含更多专项修复 51150599867](https://github.com/Mrchen116/nano-multiagent/actions/runs/51150599867) · 9522186d0 | 2999 | 4 | 17 | 0 | 26:12 |
+
+首两轮同树 4b8961112，逐项标题、重复次数、分片和跳过清单相同。32 个失败中 20 个转通过、12 个仍失败，另有 4 个新报。21 个测试外层超时有 18 个转通过、3 个仍超时；4 个新报也是外层超时。六片仍并行，最慢作业执行由 13:46 增至 23:52。受托管实例与执行顺序差异影响，只能判断竞争可能有贡献。单 worker 不消除真实失败。相对 [148 项基线](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112347408)，前两轮分别有 129、136 个明确通过，19、12 个同名仍失败。原 DolphinBench 控制管道未捕获异常不再出现。
+
+第三轮基于 4616ce6ce，叠加 #882@5826d2ae5、#885@bdf65e64d、#889 本地 76b95282c 代码、#890@0e63f6e46、#893@1cfce1bf1、#895@d2e9e3234、#896@823d01d34、#898@3ed470adb。核对四处新增 describe 分组后原 3018 个测试均保留，新增桌面 HTTP 限制、CLI 清理错误两项。此前 12 个持续失败中 11 通过，另一项 configuration-inspection-prewarm 从路径比较失败转为 25 秒超时。此前间歇失败 24 项均通过，另有 3 项复现。以下失败未获本单最新基线通过证据。
+
+- [第 4 片](https://github.com/Mrchen116/nano-multiagent/actions/runs/51150599867/job/157969774136) 的 configuration-inspection-prewarm 用时 25135 ms，model-connection-retry 的 model、tool 两项分别触发 20000 ms 外层超时。不能据超时断定具体停顿点。
+- [第 5 片](https://github.com/Mrchen116/nano-multiagent/actions/runs/51150599867/job/157969774295) 的 evaluation-runtime 卡住 provider 准备实测 23836 ms，违反 18000 + 3000 ms 操作上限。未证明后续 usage 及进程退出。四项均在更早的 148 项中出现过，但失败方式有变，第三轮映射为 144 通过、4 失败。
+
+## 接手后的源码及安装复核
+
+冻结点 5826d2ae5，原实施基线 4dad9a8f8。同步 develop@a5a3a7d8e 后在 3e36f3a5c 修改 Windows 夜间后端命令和合同，未加入上述未合入专项分支。原 11 个 CI 作业逐项对照一致，新增项为 windows_smoke 输出和两个调用。#881 的 Mini 调度沿用最新实现。#885 桌面 HTTP 与 #883 节点 RPC 预算、#897 微信状态、#891 评测、#892 文件测试、#894 工具测试和 #888 检查器均在本次基线中。
+
+- 改动前新合同在缺少 --maxWorkers=1 时失败。Windows 专用 11 项、选路与 Mini 合计 205 项通过。按 tooling job 命令执行 Python 507 通过、34 取消选择。Ruff、文档、日志红灯对照通过。未改已有 Ubuntu 命令、矩阵、45 分钟上限、测试断言及失败传播。
+- [临时取证 51161971480](https://github.com/Mrchen116/nano-multiagent/actions/runs/51161971480) 入口 92317a05c。两个独立调用沿用原 suite 输入，临时复用文件只取正式 desktop 作业并固定 checkout 到 3e36f3a5c，未调后端矩阵。结果只覆盖此次检出的产品与探针。
+- [源码 158009346976](https://github.com/Mrchen116/nano-multiagent/actions/runs/51161971480/job/158009346976) 验证 LAN 同源 stream.ready、异源升级前 403；Solo 和节点 5558 ms、冷 Inspector、PA 角色、首次 WS 回复。节点中断回合 7992 ms 收口，第 3 条消息获回复。诊断扫描四份日志，无匹配异常。
+- [安装升级 158009346565](https://github.com/Mrchen116/nano-multiagent/actions/runs/51161971480/job/158009346565) 校验 latest 稳定包 v2.12.0，SHA256 48a539995568ea17424fde8ed2f54a3e7c5e7e5cf9365a3f1d06d3caa6e6cbc1。原址安装候选 5babc53f2fdf，DataRoot、PA、历史及第 3 条消息保留。注入延迟 40013 ms，节点、IM、DSH 子进程中断后继续收到回复，IM 依赖重启桌面。403 定向记录共 8 次请求，含缩批、3 条退避日志及隔离；400 invalid_event 为 1 次。两者均确认后续健康事件落库并在恢复后核对拒绝总数。断线后新 Relay 在线，换址后新 IP 收到第 10 条消息、确认清除通知。四份诊断日志无匹配异常，卸载结束。
+- 两个 hosted 作业都是无头产品，模型为本地受控服务。未验收图形界面、外部模型、正式发布或合入后每日实际派发。最新整合的 Windows 完整六片须另行验证；不得用上述组合或桌面作业代替。
+
+## WorkSync 普通 400 漏报与关闭
+
+真实安装诊断仅出现 `Error: invalid_event`，缺少 HTTP 状态。独立审查发现原扫描器可能放过非注入的普通 400。实际 Fastify 请求在旧观察逻辑只产生一条注入记录，漏掉普通事件与游标的 400。03ed2cdef 在安装期复用 IM onSend 直接检查 WorkSync 路由状态，只有注入窗口内命中目标的 invalid_event 可排除。其余 400 留下状态与请求方法，退出检查必须失败且卸载仍执行。未扩大机器权限或捕获请求正文。新测试包括同码其他事件、游标和窗口后同 ID 重放，独立审查还验证了分片和早期 400。
+
+[复验 51166684756](https://github.com/Mrchen116/nano-multiagent/actions/runs/51166684756) 的临时入口 a4bc2ff4c 沿用同样的桌面单独调用方式，两个作业检出 03ed2cdef，基线 a5a3a7d8e。临时分支删除，#882 不包含取证入口。
+
+- [源码](https://github.com/Mrchen116/nano-multiagent/actions/runs/51166684756/job/158025673363) 两项日志与状态反例通过，LAN 同源与异源、Solo 和节点就绪 6155 ms、冷 Inspector、角色、首条回复、强杀后 12798 ms 收口及后续 WS 回复均通过。
+- [N-1 安装](https://github.com/Mrchen116/nano-multiagent/actions/runs/51166684756/job/158025673971) 复核同一 v2.12.0 摘要，升级后版本 d9774867d746，慢启动注入 40000 ms。原身份和历史、节点中断和收口、重启桌面后 IM 恢复、DSH 中断恢复均通过。两类故障分别获 8 次 403 和 1 次 400 响应，后续健康事件均确认，断线后 935 ms 新 Relay 上线，换址后第 10 条消息收到回复。四份日志扫描无匹配异常，未触发非预期 400，正常卸载。
