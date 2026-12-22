@@ -35,3 +35,32 @@
 
 - R1-W1 accepted。真实导出会递归复制 profile。design 的关键决策与审查安排明确仅用单次子进程环境传递接入凭据，消费后删除，检查实际导出。
 - R1-R1 accepted。时钟 ACL helper 不能证明预存目录归属。设计要求随机暂存、独占发布与预存哨兵反例。
+
+## Round 2
+
+- reviewer: Codex /root/ipc_design（独立 Gate 2 复审）
+- target: 7acc5da2887246d76337815a75728119d66bc505
+- review_mode: delta
+- mode_reason: 本次补充了 Windows 凭据传递和目录发布方案，需复核实际子进程与导出、ACL 接口。范围未扩到业务协议、模型行为或其他里程碑。
+- started_at: 2026-12-23T01:18:51+09:00
+- completed_at: 2026-12-23T01:19:14+09:00
+- duration: 23s
+- Verdict: Approved（0 CRITICAL / 0 WARNING）
+
+### Coverage 与证据
+
+- retained_from: Round 1。对比 70f2ec25c..7acc5da28 只有 design.md 的关键决策、审查安排与审查记录变化。原始 19 项分母、三个入口、架构归属、五端与 no spec delta、M1 范围、真实定向验证和禁止改动常驻 CI 的判断沿用 R1。此次只审设计，运行效果待实施验证。
+- R1-W1 — Author Resolution accepted，**closed**。design.md:15、37 将凭据与地址分开，子进程消费后删除，缺失拒绝。client.ts:61–71 只会把 profile patch 持久化，:136–167 另有按实例合并并传给 spawn 的环境。evals/pa-eval-rig.ts:326–332 仍可递归保留 profile，修订后无需裁剪白盒证据。实测须检查真实导出、profile 和原始日志均不含本次凭据。
+- R1-R1 — Author Resolution accepted，**closed**。design.md:16、37 明确随机私有暂存与独占发布，预存路径拒绝，回收只针对本次发布。GatewayHost.cs:60–76 负责给新目录配置 ACL，无需修复共享父目录。预存哨兵反例可验证已有目录保持原样。
+
+### Issues
+
+无未关闭问题。
+
+### Recommendations
+
+- **R2-R1** — 实施单次子进程环境时留意 client.ts:132 将 options.env 引用交给 ConfigurationInspector，configuration-inspector.ts:461 会在后续启动检查进程时复用。可用独立环境副本，在 RuntimeClient 构造完成后即从副本删除临时凭据，同时保留监听插件消费即删除的要求。
+
+### Author Resolutions
+
+- R2-R1 accepted。使用独立环境副本，子进程创建后立即清除副本中的一次性凭据，避免后续检查复用。
