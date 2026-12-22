@@ -31,6 +31,7 @@ it('limits workspace file exemption to ordinary lexical and real targets, includ
     expect(await allows('.claude/worktrees/feature/notes.md')).toBe(true);
     expect(await allows('.claude/worktrees/feature/.git/config')).toBe(false);
     expect(await allows('notes.md', 'bash')).toBe(false);
+    expect(await allows('notes.md', 'pwsh')).toBe(false);
     expect(await allows('notes.md', 'write', { enabled: false })).toBe(false);
     expect(await allows('notes.md', 'write', { rules: 'dsh' })).toBe(false);
     expect(await allows('notes.md', 'write', { hardDeny: ['Never write notes'] })).toBe(false);
@@ -69,6 +70,7 @@ export function apply(ctx) {
       await submitOwnerText(client, 'test', id, path);
       await expect.poll(async () => (await client!.rpc.request('session.lookup', { sessionId: 'test', inputId: id }) as { terminal?: unknown }).terminal).toBeTruthy();
     }
+    console.log('approval trace', JSON.stringify(await client.rpc.request('session.observe', {sessionId:'test'})));
     expect(await readFile(join(workspace, 'proof.txt'), 'utf8')).toBe('proof');
     await expect(readFile(join(workspace, 'blocked.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(join(home, 'outside.txt'))).rejects.toMatchObject({ code: 'ENOENT' });

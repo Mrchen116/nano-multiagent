@@ -1,3 +1,4 @@
+import { join as joinPath } from 'node:path';
 import { submitOwnerText } from './helpers/native-session.js';
 import { expect, it } from 'vitest';
 import { parseCcDecision, parseDshDecision, buildPolicy } from '../src/policy/rules.js';
@@ -16,7 +17,7 @@ it('uses one selected rule set and inserts configured rule text without interpre
   const config = { ...approvalDefaults, rules: 'cc' as const, globalRoot: '/owner/.nanoassistant', allow: ['$defaults', 'Keep <nano_workspace_root> literal in this custom rule'] };
   const nano = await buildPolicy(config, '/workspace');
   expect(nano).toContain('Keep <nano_workspace_root> literal in this custom rule');
-  expect(nano).toContain('/workspace/.nanoassistant');
+  expect(nano).toContain(joinPath('/workspace', '.nanoassistant'));
   const dsh = await buildPolicy({ ...config, rules: 'dsh' }, '/workspace');
   expect(dsh).toContain('REVIEW_POLICY');
   expect(dsh).not.toContain('Keep <nano_workspace_root>');
@@ -189,7 +190,7 @@ it('bypasses the classifier for selected Nano Auto queries while retaining write
     { name: 'workflow', args: {} },
     { name: 'create_goal', args: { objective: 'A persistent objective' } },
     { name: 'update_goal', args: { action: 'resume' } },
-    { name: 'bash', args: { command: 'pwd' } },
+    { name: process.platform === 'win32' ? 'pwsh' : 'bash', args: { command: 'pwd' } },
     { name: 'send_message', args: { target: 'group', text: 'A synthetic reply', interactive: {source:'root = TextContent("Public card text")'} } },
   ];
   const home = await mkdtemp(join(tmpdir(), 'nano-query-approval-'));
@@ -344,6 +345,7 @@ export function apply(ctx){
     const reviews = (await readFile(join(home, 'reviews.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     expect(reviews).toHaveLength(1);
     const prompt = reviews[0].prompt as string;
+    console.log('instruction evidence',prompt.split('\n').filter(line=>line.includes('Preserve original notes.')));
     expect(prompt.match(/Preserve original notes\./g)).toHaveLength(1);
     expect(prompt).not.toContain('RUNTIME_SKILL_SNAPSHOT');
     const rows = prompt.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
@@ -381,5 +383,5 @@ it('normalizes legacy nano audit rows to cc and includes Role Agreement allow gu
   expect(parsed.rules).toBe('cc');
   const policy = await buildPolicy({ ...approvalDefaults, rules: 'cc', globalRoot: '/owner/.nanoassistant' }, '/repo');
   expect(policy).toContain('Role Agreement:');
-  expect(policy).toContain('/repo/.nanoassistant/ROLE.md');
+  expect(policy).toContain(joinPath('/repo', '.nanoassistant') + '/ROLE.md');
 });

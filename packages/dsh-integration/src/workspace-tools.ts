@@ -1,7 +1,7 @@
 /** Workspace ownership around native DSH package installation and scoped plugin trees. */
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import ContextRolloverEngine from 'dsh-agent-context';
 import { agentContextBundle, contextTools, initializeContextProfile } from './agent-context.js';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -303,9 +303,14 @@ class WorkspaceOwner {
       }
       const loadErrors: string[] = [];
       // Loader deliberately logs import failures instead of throwing them; retain the original local diagnostic too.
+      // ESM stack frames use file URLs, including percent-encoded directory names.
+      const localPrefixes = [this.workspace, this.dir].flatMap(root => [root + sep, pathToFileURL(root + sep).href]);
       const stop = this.host.logger.exporter({ levels: { default: 2 }, export: message => {
         if (message.type !== 'error' || loadErrors.length >= 8) return;
-        for (const arg of message.args) if (arg instanceof Error && (arg.stack?.includes(this.workspace) || arg.stack?.includes(this.dir))) loadErrors.push(arg.stack.slice(0, 3000));
+        for (const arg of message.args) {
+          const stack = arg instanceof Error && arg.stack;
+          if (stack && localPrefixes.some(prefix => stack.includes(prefix))) loadErrors.push(stack.slice(0, 3000));
+        }
       } });
       const retired = new Set([...mount.tree.entries()].flatMap(entry => entry.fiber ? [entry.fiber] : []));
       const scoped = (entries: EntryOptions[]): EntryOptions[] => entries.map(row => ({ ...row,

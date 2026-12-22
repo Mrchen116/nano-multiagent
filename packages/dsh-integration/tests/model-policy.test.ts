@@ -1,3 +1,4 @@
+import { trackTestPhases } from './helpers/test-phases.js';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,9 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
   try {
     await prepareProfile(home,[{id:'llm-pi-ai',config:{providers:{fixture:{api:'openai-completions',baseURL:'http://127.0.0.1:9',apiKeyEnv:'NANO_TEST_KEY',retryPolicy:{mode:'normal',maxRetries:1,backoff:{initialDelayMs:1,maxDelayMs:1,jitterRatio:0}},models:[{id:'test',contextWindow:100000,reasoningEfforts:{low:'low',high:'high',xhigh:'xhigh'}}]}}}},{id:'nano-compaction',config:{retainTokens:0,headroomTokens:100,maxTokens:256}},{insert:[{id:'model-fixture',name:join(home,'fixture.mjs')}]}]);
     const start=async()=>{client=new RuntimeClient({home,cwd:home,env:{NANO_TEST_KEY:'fixture'},onLog:text=>{logs+=text;}});registerNoopTaskHosts(client);await client.rpc.request('initialize',{protocol:1,agents:[config],bindings:[binding]});await client.rpc.request('session.ensure',binding);};
+    const phase = trackTestPhases('initial runtime');
     await start();
+    phase('initial session');
     if (!contextWindows) {
       await client!.rpc.request('plugins.manage',{agentId:'a',action:'set_bundle',target:'dsh-agent-context',enabled:false});
       await expect.poll(async () => (await client!.rpc.request('plugins.manage',{agentId:'a',action:'list_bundles'}) as {pending?:unknown}).pending).toBeUndefined();
@@ -29,6 +32,7 @@ it.each([[true, false], [false, false], [true, true], [false, true]])('keeps ses
     expect((await events()).filter(e=>e.type==='compaction/summary')).toHaveLength(1);
     expect(await client!.rpc.request('session.command',{sessionId:binding.sessionId,id:'effort',action:'effort',argument:'high'})).toMatchObject({success:true});
     expect(await client!.rpc.request('session.command',{sessionId:binding.sessionId,id:'ultracode',action:'effort',argument:'ultracode'})).toMatchObject({success:true});
+    phase('restart and resume');
     await submit('three');await client!.shutdown();client=undefined;await start();
     expect(await client!.rpc.request('session.command',command)).toEqual(result);
     config.revision='2';await client!.rpc.request('configuration.apply',config);await submit('four');

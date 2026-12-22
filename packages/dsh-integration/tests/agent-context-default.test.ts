@@ -1,3 +1,4 @@
+import { trackTestPhases } from './helpers/test-phases.js';
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,10 +43,13 @@ it('defaults new and existing Agents to context management and persists explicit
       await expect.poll(async () => (await view('fresh')).pending).toBeUndefined();
       expect((await view('fresh')).error).toBeUndefined();
     };
+    const phase = trackTestPhases('initial runtime');
     await prepareProfile(home); await start();
+    phase('initial session');
     for (const id of ['fresh','old','peer','sdk','global']) {
       expect(await tools(id),id).toEqual(expect.arrayContaining(contextTools));
       expect(await tools(id),id).not.toContain('bash');
+      expect(await tools(id),id).not.toContain('pwsh');
       expect(await tools(id),id).not.toContain('plugin_manager');
     }
     expect(await tools('disabled')).toEqual([]);
@@ -58,6 +62,7 @@ it('defaults new and existing Agents to context management and persists explicit
     await toggle(false);
     expect(await tools('fresh')).toEqual([]); expect(await tools('peer')).toEqual([]);
     expect(await tools('old')).toEqual(expect.arrayContaining(contextTools));
+    phase('restart and resume');
     await client!.shutdown(); client = undefined; await start(true);
     expect(await tools('fresh')).toEqual([]); expect(await tools('peer')).toEqual([]);
     expect(await tools('disabled')).toEqual([]);
@@ -82,7 +87,7 @@ it('gives a private Personal Agent the same default context tools without busine
     await client.rpc.request('session.ensure',{sessionId:'pa-default',agentId:'pa',ownerId:'owner',revision:'1',cwd:home});
     const view = await client.rpc.request('session.capabilities',{sessionId:'pa-default'}) as {tools:string[]};
     expect(view.tools).toEqual(expect.arrayContaining(contextTools));
-    expect(view.tools).not.toContain('bash'); expect(view.tools).not.toContain('plugin_manager');
+    expect(view.tools).not.toContain('bash'); expect(view.tools).not.toContain('pwsh'); expect(view.tools).not.toContain('plugin_manager');
   } finally { if (client) await client.shutdown().catch(() => {}); await rm(home,{recursive:true,force:true}); }
 }, 15_000);
 
