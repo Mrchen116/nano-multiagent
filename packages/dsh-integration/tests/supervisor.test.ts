@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { inspectionTimeouts } from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor } from '../src/client.js';
 import {terminateRuntimeTree} from '../src/runtime-health.js';
 
@@ -74,7 +75,7 @@ it('recycles a live process with stalled asynchronous FS and retains old and new
   const port=(server.address() as {port:number}).port;
   const supervisor=new RuntimeSupervisor({home,cwd:home,env:{NANO_FS_TEST_KEY:'fixture'},health:{tickMs:25,intervalMs:50,timeoutMs:500,dispatchTimeoutMs:3000},
     terminateTree:async(pid,timeout)=>{
-      attempts.push(pid);expect(timeout).toBe(30_000);
+      attempts.push(pid);expect(timeout).toBe(inspectionTimeouts(true).cleanupMs);
       if(attempts.length===1)throw Object.assign(new Error('controlled tree termination timeout'),{killed:true,signal:'SIGTERM'});
       await terminateRuntimeTree(pid,timeout);
     },

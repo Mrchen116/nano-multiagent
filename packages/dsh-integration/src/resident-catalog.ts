@@ -89,12 +89,12 @@ async function inspectDeclarativeManifest(manifest: string | undefined): Promise
   }
 }
 
-type AgentPluginsDirCheck =
+export type AgentPluginsDirCheck =
   | { kind: 'standard'; contextBundleEnabled: boolean }
   | { kind: 'custom' }
   | { kind: 'unreadable'; reason: string };
 
-async function inspectAgentPluginsDirectory(dir: string): Promise<AgentPluginsDirCheck> {
+export async function inspectAgentPluginsDirectory(dir: string): Promise<AgentPluginsDirCheck> {
   let entries: string[];
   try {
     entries = await readdir(dir);

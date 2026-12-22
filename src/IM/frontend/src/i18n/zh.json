@@ -1525,6 +1525,8 @@
       "searchTitle": "搜索",
       "exitSearch": "返回会话列表",
       "offlineEmpty": "当前离线，恢复连接后加载会话",
+      "soloStartingEmpty": "正在启动本机服务，就绪后自动加载会话",
+      "soloFailedEmpty": "本机服务尚未启动，重试恢复后加载会话",
       "clearSearch": "清空搜索",
       "searchHint": "搜索会话和聊天记录",
       "noSearchResults": "没有找到相关结果",
@@ -1818,6 +1820,8 @@
       "clearLocalText": "清除本机聊天文字",
       "clearLocalTextError": "清除失败，请重试。",
       "offlineHistory": "当前离线，恢复连接后读取消息历史",
+      "soloStartingHistory": "正在启动本机服务，就绪后自动读取消息历史",
+      "soloFailedHistory": "本机服务尚未启动，重试恢复后读取消息历史",
       "olderReplies": "加载更早回复",
       "earlierContext": "加载更早消息",
       "laterContext": "加载后续消息",
@@ -2544,7 +2548,29 @@
     "offlineCached": "当前离线，可查看已缓存的内容。",
     "retryNow": "立即重试",
     "networkProxy": "网络代理",
-    "signInAgain": "重新登录"
+    "signInAgain": "重新登录",
+    "soloStartup": {
+      "starting": "正在启动本机服务，可先浏览历史记录与撰写草稿…",
+      "startingWithPhase": "正在启动本机服务（{{phase}}，已等待 {{seconds}} 秒），可先浏览历史记录与撰写草稿…",
+      "startingSlow": "本机服务仍在启动中（已等待 {{seconds}} 秒），首次启动或杀毒软件扫描可能耗时较长（最长等待约 {{minutes}} 分钟），期间可先浏览历史记录与撰写草稿。",
+      "startingSlowWithPhase": "本机服务仍在启动中（{{phase}}，已等待 {{seconds}} 秒），首次启动或杀毒软件扫描可能耗时较长（最长等待约 {{minutes}} 分钟），期间可先浏览历史记录与撰写草稿。",
+      "failed": "本机服务启动失败，可先浏览已缓存的历史记录与撰写草稿，请查看本机日志或重试启动。",
+      "failedWithError": "本机服务启动失败（{{error}}），当前仍可浏览已缓存的历史记录与撰写草稿。",
+      "syncingAfterReady": "本机服务已就绪，正在同步最新消息…",
+      "retry": "重试",
+      "retryStart": "重试启动",
+      "viewLogs": "查看本机日志",
+      "hideLogs": "收起日志",
+      "soloLogLabel": "本机工作区日志",
+      "hostLogLabel": "桌面宿主日志",
+      "noLogsYet": "暂无可展示的本机日志，请稍后重试查看。",
+      "phases": {
+        "preparing_runtime": "准备运行环境",
+        "launching_im": "启动本机工作区服务",
+        "waiting_im_ready": "等待本机服务就绪",
+        "connecting_node": "连接本机节点"
+      }
+    }
   },
   "onboarding": {
     "continue": "继续设置助手",

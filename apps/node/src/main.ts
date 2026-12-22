@@ -623,7 +623,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
     const partitionHome = partition.key === 'ordinary' ? home : join(home, 'pa', Buffer.from(partition.key).toString('base64url'));
     const supervisor = new RuntimeSupervisor({ home: partitionHome, cwd: partitionHome, env, inspector,
       // On Windows the installed native runtime can be busy loading the first real session before it can read stdio.
-      health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).managedWorkerMs} : undefined,
+      health: process.platform==='win32' && release.kind==='managed' ? {dispatchTimeoutMs:inspectionTimeouts(true).startupMs} : undefined,
       onLog: text => process.stderr.write(text),
       onLaunchAttempt: () => runtime.beginLaunchAttempt(partition),
       initialize: async rpc => {

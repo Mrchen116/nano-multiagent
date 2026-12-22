@@ -27,6 +27,10 @@ import { useNavigate, useParams, useLocation, Link, Navigate } from "react-route
 import { actOnDesktopSidebarBrowser, closeDesktopSidebarTerminal } from "../../desktop/desktop-api";
 import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
+import {
+  retryDesktopSoloStartupNow,
+  useDesktopSoloStartupStore,
+} from "../../desktop/desktop-solo-startup";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifacts/artifact-context";
@@ -492,6 +496,12 @@ export function ChatWorkspacePage() {
   const sessionMode = useAuthStore((s) => s.sessionMode);
   const isOnlineAuth = Boolean(selfUserId && accessToken);
   const isOfflineCached = sessionMode === "offline_cached" && !accessToken;
+  const soloStartupActive = useDesktopSoloStartupStore((s) => s.active);
+  const soloStartupState = useDesktopSoloStartupStore((s) => s.state);
+  const soloStartupHandoff = useDesktopSoloStartupStore((s) => s.handoffPending);
+  const isSoloLocalStarting =
+    soloStartupActive && (soloStartupState === "starting" || (soloStartupHandoff && isOfflineCached));
+  const isSoloLocalFailed = soloStartupActive && soloStartupState === "failed";
   const [browserOffline, setBrowserOffline] = useState(
     () => typeof navigator !== "undefined" && navigator.onLine === false
   );
@@ -2331,12 +2341,26 @@ export function ChatWorkspacePage() {
   }, [waiting, conversationId]);
   const historyStatus = isOffline && conversationId && (!activeConversation || !historyReady) ? (
     <div className="chat-history-status" role="status" data-testid="offline-history-status">
-      {t("chat.messagePane.offlineHistory")}
-      <button type="button" className="im-btn" onClick={() => isOfflineCached
-        ? retryOfflineSessionNow()
-        : void recheckActiveMembership().catch(() => {})}>
-        {t("realtime.retryNow")}
-      </button>
+      {isSoloLocalStarting
+        ? t("chat.messagePane.soloStartingHistory")
+        : isSoloLocalFailed
+          ? t("chat.messagePane.soloFailedHistory")
+          : t("chat.messagePane.offlineHistory")}
+      {!isSoloLocalStarting && (
+        <button
+          type="button"
+          className="im-btn"
+          onClick={() =>
+            isSoloLocalFailed
+              ? void retryDesktopSoloStartupNow()
+              : isOfflineCached
+                ? retryOfflineSessionNow()
+                : void recheckActiveMembership().catch(() => {})
+          }
+        >
+          {isSoloLocalFailed ? t("realtime.soloStartup.retryStart") : t("realtime.retryNow")}
+        </button>
+      )}
     </div>
   ) : detailError || historyError ? (
     <div className="chat-history-status" role="alert">
@@ -2604,7 +2628,15 @@ export function ChatWorkspacePage() {
           conversations={ordinaryConversations}
           searchConversations={sidebarConversations}
           savedChats={savedOnlyChats}
-          emptyLabel={isOfflineCached && conversationsQuery.data === undefined ? t("chat.list.offlineEmpty") : (personalBinding ? t('pa.noOtherChats') : undefined)}
+          emptyLabel={
+            isOfflineCached && conversationsQuery.data === undefined
+              ? isSoloLocalStarting
+                ? t("chat.list.soloStartingEmpty")
+                : isSoloLocalFailed
+                  ? t("chat.list.soloFailedEmpty")
+                  : t("chat.list.offlineEmpty")
+              : (personalBinding ? t('pa.noOtherChats') : undefined)
+          }
           personalAgentEntry={(showPersonalAgentError || personalAgent.data !== undefined) && <>
             {showPersonalAgentError && <div className="pa-entry pa-notice" role="status"><button type="button" onClick={() => void personalAgent.refetch()}>{t('pa.retry','个人助手暂不可用 · 重试')}</button></div>}
             {personalAgent.data !== undefined && (() => {

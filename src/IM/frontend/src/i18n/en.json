@@ -1534,6 +1534,8 @@
       "searchTitle": "Search",
       "exitSearch": "Back to conversations",
       "offlineEmpty": "You're offline. Chats will load once connected.",
+      "soloStartingEmpty": "Starting local service. Chats will load once ready.",
+      "soloFailedEmpty": "Local service hasn’t started yet. Chats will load once recovered.",
       "clearSearch": "Clear search",
       "searchHint": "Search conversations and messages",
       "noSearchResults": "No results found",
@@ -1835,6 +1837,8 @@
       "clearLocalText": "Clear local chat text",
       "clearLocalTextError": "Could not clear the saved text. Try again.",
       "offlineHistory": "You're offline. Message history will load once connected.",
+      "soloStartingHistory": "Starting local service. Message history will load once ready.",
+      "soloFailedHistory": "Local service hasn’t started yet. Message history will load once recovered.",
       "olderReplies": "Load earlier replies",
       "earlierContext": "Load earlier messages",
       "laterContext": "Load later messages",
@@ -2566,7 +2570,29 @@
     "offlineCached": "Offline. You can view cached content.",
     "retryNow": "Retry now",
     "networkProxy": "Network proxy",
-    "signInAgain": "Sign in again"
+    "signInAgain": "Sign in again",
+    "soloStartup": {
+      "starting": "Starting local service. You can browse history and draft messages while it starts…",
+      "startingWithPhase": "Starting local service ({{phase}}, {{seconds}}s elapsed). You can browse history and draft messages while it starts…",
+      "startingSlow": "Local service is still starting ({{seconds}}s elapsed). First launch or antivirus scanning can take up to ~{{minutes}} minutes. You can keep browsing history and drafting messages.",
+      "startingSlowWithPhase": "Local service is still starting ({{phase}}, {{seconds}}s elapsed). First launch or antivirus scanning can take up to ~{{minutes}} minutes. You can keep browsing history and drafting messages.",
+      "failed": "Local service failed to start. Cached history and drafts remain available—check local logs or retry startup.",
+      "failedWithError": "Local service failed to start ({{error}}). Cached history and drafts remain available.",
+      "syncingAfterReady": "Local service is ready. Syncing latest messages…",
+      "retry": "Retry",
+      "retryStart": "Retry startup",
+      "viewLogs": "View local logs",
+      "hideLogs": "Hide logs",
+      "soloLogLabel": "Local workspace log",
+      "hostLogLabel": "Desktop host log",
+      "noLogsYet": "No local log output is available yet.",
+      "phases": {
+        "preparing_runtime": "Preparing runtime",
+        "launching_im": "Launching local workspace service",
+        "waiting_im_ready": "Waiting for local service",
+        "connecting_node": "Connecting local node"
+      }
+    }
   },
   "onboarding": {
     "continue": "Set up your assistant",

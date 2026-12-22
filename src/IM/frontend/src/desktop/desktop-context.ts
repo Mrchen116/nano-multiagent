@@ -27,6 +27,21 @@ declare global {
 }
 
 let testOverride: DesktopWindowBootContext | null | undefined = undefined;
+const bootContextListeners = new Set<() => void>();
+
+function notifyDesktopBootContextListeners(): void {
+  for (const listener of bootContextListeners) {
+    listener();
+  }
+}
+
+/** Subscribe to changes applied via `updateDesktopBootContext` or `setDesktopBootContextForTest`. */
+export function subscribeDesktopBootContext(listener: () => void): () => void {
+  bootContextListeners.add(listener);
+  return () => {
+    bootContextListeners.delete(listener);
+  };
+}
 
 function parseStrictIpv4(hostname: string): [number, number, number, number] | null {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return null;
@@ -156,6 +171,7 @@ export function syncDesktopDocumentAttribute(): void {
 export function setDesktopBootContextForTest(context: DesktopWindowBootContext | null | undefined): void {
   testOverride = context ? normalizeBootContext(context) : context;
   syncDesktopDocumentAttribute();
+  notifyDesktopBootContextListeners();
 }
 
 /** Return the active Crewden Desktop boot context injected by the Tauri loopback host.
@@ -183,6 +199,7 @@ export function updateDesktopBootContext(changes: Partial<DesktopBootPayload>): 
     }
   }
   syncDesktopDocumentAttribute();
+  notifyDesktopBootContextListeners();
 }
 
 if (typeof document !== "undefined") {

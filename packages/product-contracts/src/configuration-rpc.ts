@@ -100,21 +100,23 @@ export function parseAgentConfigurationFields(value: unknown): AgentConfiguratio
   return p as AgentConfigurationFields;
 }
 
-// A managed Windows worker loads the installed DSH and Nano bundles before it can mount a candidate.
-const windowsInspectionStartupMs = 30 * 60_000;
+// A managed Windows cold worker loads the installed DSH and Nano bundles before mounting a candidate.
+// Bound cold-start fallback (startupMs + managedWorkerMs) to 3 minutes (180s) instead of 30+ minutes,
+// and fail fast on resident inspection hits at 30s so wedged workers are evicted promptly.
+const windowsInspectionStartupMs = 150_000;
 
-/** Bound managed startup, workspace inspection, cleanup and the enclosing RPC separately. */
+/** Bound managed startup, workspace inspection, resident hits, cleanup and the enclosing RPC separately. */
 export function inspectionTimeouts(windows: boolean, _nodeCatalog = false) {
   if (!windows) {
     // Managed POSIX inspections (creation, existing agent settings, and capability save validation)
     // share bounded module-loading progress protection: stalled startups still fail at workerMs (7s),
     // while active loading under local CPU pressure gets up to 20s before the 7s execution budget.
-    const startupMs = 20_000, workerMs = 7_000, cleanupMs = 500;
+    const startupMs = 20_000, workerMs = 7_000, residentMs = 15_000, cleanupMs = 500;
     const nodeMs = startupMs + workerMs + 2 * cleanupMs;
-    return {startupMs, managedWorkerMs: workerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 1_000};
+    return {startupMs, managedWorkerMs: workerMs, workerMs, residentMs, cleanupMs, nodeMs, rpcMs: nodeMs + 1_000};
   }
-  const managedWorkerMs = 12 * 60_000, workerMs = 120_000, cleanupMs = 30_000;
+  const managedWorkerMs = 30_000, workerMs = 30_000, residentMs = 30_000, cleanupMs = 10_000;
   // A retry may wait for its cancelled predecessor to release, then reclaim its own worker.
   const nodeMs = windowsInspectionStartupMs + managedWorkerMs + 2 * cleanupMs + 5_000;
-  return {startupMs: windowsInspectionStartupMs, managedWorkerMs, workerMs, cleanupMs, nodeMs, rpcMs: nodeMs + 5_000};
+  return {startupMs: windowsInspectionStartupMs, managedWorkerMs, workerMs, residentMs, cleanupMs, nodeMs, rpcMs: nodeMs + 5_000};
 }
