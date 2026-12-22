@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 # Drop these edges only from the CLI's alternate profiles. Another importer still retains them.
@@ -106,6 +107,23 @@ def _version_sort_key(version: str) -> tuple[tuple[int, int | str], ...]:
     return tuple(tokens)
 
 
+def windows_extended_path(path: Path | str, *, is_windows: bool | None = None) -> str:
+    """Return a Windows `\\\\?\\` extended-length path on NT so paths >260 chars stay accessible."""
+    raw = os.fspath(path)
+    if is_windows is None:
+        is_windows = os.name == "nt"
+    if not is_windows or raw.startswith("\\\\?\\"):
+        return raw
+    normalized = os.path.abspath(raw) if os.name == "nt" else raw.replace("/", "\\")
+    if normalized.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + normalized[2:]
+    return "\\\\?\\" + normalized
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def collect_files(source: Path, prefix: str, foreign_parts: set[str]):
     symbols = (
         ".pdb",
@@ -120,14 +138,17 @@ def collect_files(source: Path, prefix: str, foreign_parts: set[str]):
         ".cts.map",
         ".css.map",
     )
-    for directory, dirs, entries in os.walk(source):
+    walk_root = Path(windows_extended_path(source))
+    for directory, dirs, entries in os.walk(walk_root, onerror=_raise_walk_error):
         dirs[:] = [d for d in dirs if d != ".bin"]
         for name in entries:
             path = Path(directory) / name
-            relative = path.relative_to(source)
+            relative = path.relative_to(walk_root)
             if any(part in foreign_parts for part in relative.parts):
                 continue
-            if path.is_file() and not name.lower().endswith(symbols):
+            # Use os.stat directly so unreadable or >MAX_PATH entries fail loudly instead of silently returning False.
+            mode = os.stat(path).st_mode
+            if stat.S_ISREG(mode) and not name.lower().endswith(symbols):
                 yield f"{prefix}/{relative.as_posix()}", path
 
 
@@ -187,7 +208,9 @@ def build_graph(root: Path, store: Path, foreign_parts: set[str]):
         else:
             prefix = package.relative_to(root).as_posix()
             app[f"{prefix}/package.json"] = package / "package.json"
-            app.update(collect_files(package / "lib", f"{prefix}/lib", foreign_parts))
+            lib_dir = package / "lib"
+            if lib_dir.is_dir():
+                app.update(collect_files(lib_dir, f"{prefix}/lib", foreign_parts))
             for name in info.get("dependencies", {}):
                 target = (package / "node_modules" / name).resolve(strict=True)
                 local_links[f"{prefix}/node_modules/{name}"] = (
