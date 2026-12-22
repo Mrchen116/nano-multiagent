@@ -29,9 +29,6 @@ jobs:
       - run: ./build-helpers.ps1
       - shell: bash
         run: |
-          sed -i '/const child = spawn/i\  console.log(Date.now(), "hold start", path);' apps/node/tests/windows-file-lock.ts
-          sed -i '/if (String(first/i\    console.log(Date.now(), "held", path);' apps/node/tests/windows-file-lock.ts
-          sed -i '/await exited;/a\    console.log(Date.now(), "released", path);' apps/node/tests/windows-file-lock.ts
-          sed -i '/requests.push(action)/a\    console.log(Date.now(), action);' apps/node/tests/device-binding.test.ts
-          sed -i '/^    \/\/ [1-6]\./a\    console.log(Date.now(), "admin stage", new Error().stack?.split("\\n")[1]);' apps/node/tests/desktop-local-admin.test.ts
-          pnpm exec vitest run --reporter=verbose apps/node/tests/{device-binding,windows-directory-recovery,desktop-local-admin}.test.ts
+          pnpm exec vitest run --reporter=verbose apps/node/tests/{installer,agent-home-migration,bootstrap,device-binding,file-transfer,service-path,solo-bridge-models,windows-directory-recovery,desktop-local-admin}.test.ts
+      - if: success() || failure()
+        run: pnpm exec vitest run --reporter=verbose apps/node/tests/desktop-update-publication.test.ts -t 'preserves a native publisher'

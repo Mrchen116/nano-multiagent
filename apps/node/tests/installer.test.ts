@@ -1,9 +1,27 @@
 import { mkdtemp, mkdir, readFile, writeFile, chmod, rm, access, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { expect, it } from 'vitest';
+
+// Git Bash translates POSIX arguments for Windows Node. Establish PATH inside
+// Bash so a drive letter cannot split the fixture directory or bypass curl.
+function runInstaller(home: string, script: string) {
+  const bash = process.platform === 'win32' ? join(process.env.ProgramFiles!, 'Git/bin/bash.exe') : '/bin/bash';
+  const result = spawnSync(bash, ['--noprofile', '--norc', '-ec', `
+    export PATH="$PWD/bin:/usr/bin:/bin"
+    export NANO_INSTALL_ROOT="$PWD/nano"
+    test "$(command -v curl)" = "$PWD/bin/curl"
+    test "$(command -v npm)" = "$PWD/bin/npm"
+    exec /bin/bash "$1"
+  `, 'installer', script], {
+    cwd: home, encoding: 'utf8', env: { ...process.env, TEST_NODE: process.execPath.replaceAll('\\', '/') },
+  });
+  if (result.error) throw result.error;
+  expect(result.signal).toBeNull();
+  return result;
+}
 
 it('retries interrupted runtime extraction without accepting a partial node executable', async () => {
   const home = await mkdtemp(join(tmpdir(), 'nano-installer-'));
@@ -13,18 +31,18 @@ it('retries interrupted runtime extraction without accepting a partial node exec
     const path = join(home, 'runtime.sh'); await writeFile(path, script);
     const helpers: Record<string, string> = {
       node: 'exit 1', npm: 'exit 1',
+      ...(process.platform === 'win32' ? { uname: 'case "$1" in -s) echo Linux;; -m) echo x86_64;; esac' } : {}),
       curl: 'while [ "$1" != "-o" ]; do shift; done; shift; case "$1" in *node-sums) echo "fixture node-v24.0.0-$(uname -s | tr A-Z a-z)-$(uname -m | sed s/x86_64/x64/).tar.gz" > "$1";; *) echo archive > "$1";; esac',
       shasum: 'echo "fixture $3"',
       tar: 'while [ "$1" != "-C" ]; do shift; done; shift; dest="$1/node-v24.0.0-$(uname -s | tr A-Z a-z)-$(uname -m | sed s/x86_64/x64/)"; mkdir -p "$dest/bin"; printf "#!/bin/sh\\nexit 0\\n" > "$dest/bin/node"; chmod +x "$dest/bin/node"; if [ ! -f "$NANO_INSTALL_ROOT/extraction-attempted" ]; then touch "$NANO_INSTALL_ROOT/extraction-attempted"; exit 1; fi; cp "$dest/bin/node" "$dest/bin/npm"',
     };
     for (const [name, content] of Object.entries(helpers)) { await writeFile(join(bin, name), `#!/bin/sh\n${content}\n`); await chmod(join(bin, name), 0o700); }
-    const env = {...process.env, PATH: `${bin}:/usr/bin:/bin`, NANO_INSTALL_ROOT: join(home, 'nano')};
-    const first = spawnSync('/bin/bash', [path], {env, encoding: 'utf8'});
+    const first = runInstaller(home, 'runtime.sh');
     expect(first.status).not.toBe(0);
     expect(first.stderr).toContain('Run the same command');
-    const second = spawnSync('/bin/bash', [path], {env, encoding: 'utf8'});
+    const second = runInstaller(home, 'runtime.sh');
     expect(second.status, second.stderr).toBe(0);
-    await access(join(env.NANO_INSTALL_ROOT, 'extraction-attempted'));
+    await access(join(home, 'nano', 'extraction-attempted'));
   } finally { await rm(home, {recursive: true, force: true}); }
 });
 
@@ -50,9 +68,10 @@ async function releaseFixture(version = '0.2.0', withCuaDriver = false) {
 test "$1" = --no-modify-path || exit 1
 . "$(dirname "$0")/_install-common.sh" || exit 1
 test "$CUA_COMMON_LOADED" = 1 || exit 1
-mkdir -p "${dirname(cuaExecutable)}"
-touch "${cuaExecutable}"
-chmod +x "${cuaExecutable}"
+driver="$NANO_INSTALL_ROOT/../CuaDriver.app/Contents/MacOS/cua-driver"
+mkdir -p "$(dirname "$driver")"
+printf '#!/bin/sh\\nexit 0\\n' > "$driver"
+chmod +x "$driver"
 `;
   if (withCuaDriver) {
     const skill = join(payload, 'packages/personal-assistant/assets/skills/nano-computer-use');
@@ -67,7 +86,10 @@ chmod +x "${cuaExecutable}"
   const manifest = { version, source_commit: 'a'.repeat(40), sha256, download_url: url, package: 'nano-node.tgz', node_major: 24, pnpm_version: '11.7.0' };
   await writeFile(join(home, 'manifest.json'), JSON.stringify(manifest));
   // Only this test process replaces curl. Production accepts no download-source override.
-  await writeFile(join(bin, 'curl'), `#!${process.execPath}
+  await writeFile(join(bin, 'node'), '#!/bin/sh\nexec "$TEST_NODE" "$@"\n', { mode: 0o700 });
+  await writeFile(join(bin, 'npm'), '#!/bin/sh\nexit 99\n', { mode: 0o700 });
+  await writeFile(join(bin, 'curl'), '#!/bin/sh\nexec node "$NANO_INSTALL_ROOT/../curl.cjs" "$@"\n', { mode: 0o700 });
+  await writeFile(join(home, 'curl.cjs'), `
 const fs = require('node:fs');
 const args = process.argv.slice(2), url = args.find(x => x.startsWith('https://'));
 fs.appendFileSync(${JSON.stringify(join(home, 'downloads'))}, url+'\\n');
@@ -82,15 +104,14 @@ else if (url === ${JSON.stringify(url)}) {
   fs.writeFileSync(output, ${JSON.stringify(cuaCommon)});
 } else process.exit(99);
 `);
-  await chmod(join(bin, 'curl'), 0o700);
   const script = join(home, 'install.sh');
   const template = (await readFile(new URL('../../im-server/assets/install.sh', import.meta.url), 'utf8')).replace('__NANO_ORIGIN__', "'https://im.test'");
   await writeFile(script, withCuaDriver ? template
-    .replace('/Applications/CuaDriver.app/Contents/MacOS/cua-driver', cuaExecutable)
+    .replace('/Applications/CuaDriver.app/Contents/MacOS/cua-driver', '"$NANO_INSTALL_ROOT/../CuaDriver.app/Contents/MacOS/cua-driver"')
     .replace('0be0bd269056a7c0c5b15e77ff6c64c880267d091957c97efc19103380e4aeb7', createHash('sha256').update(cuaInstaller).digest('hex'))
     .replace('0d5d4b023bfe9111db810b0fde2be23188b703a94093b438edc79b0af8f4b987', createHash('sha256').update(cuaCommon).digest('hex'))
     : template);
-  const run = () => spawnSync('/bin/bash', [script], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, NANO_INSTALL_ROOT: root } });
+  const run = () => runInstaller(home, 'install.sh');
   return { home, root, archive, manifest, run, cuaUrl, cuaCommonUrl, cuaExecutable };
 }
 
@@ -133,6 +154,11 @@ it.each(['checksum', 'download', 'manifest'])('preserves the old installation wh
     const result = f.run();
     expect(result.status).not.toBe(0);
     expect(result.stderr).toMatch(/retry|again/i);
+    expect(result.stderr).toContain({
+      checksum: 'Download verification failed',
+      download: 'GitHub package download failed',
+      manifest: 'Invalid installation manifest',
+    }[failure]);
     expect(await readdir(join(f.root, 'releases'))).toEqual(['previous']);
     expect(await readFile(join(f.root, 'config.yaml'), 'utf8')).toBe('node_id: retained\ntoken: retained\n');
     expect(await readdir(join(f.root, 'downloads'))).toEqual([]);

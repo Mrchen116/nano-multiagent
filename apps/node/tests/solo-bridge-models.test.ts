@@ -1,5 +1,6 @@
+import { expectPrivateFile } from './private-file.js';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dump } from 'js-yaml';
@@ -225,6 +226,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
       key,
       agents: [],
       generation: 1,
+      state: 'available',
       runtime: {
         available: true,
         request: async (method: string, params: unknown) => {
@@ -310,7 +312,7 @@ it('hot-imports models via LocalNodeBridge serial queue, preserves existing Team
 
     // Inactive PA directory on disk also received 0o600 .credentials.yaml update.
     const inactiveCredPath = join(inactivePaDir, '.credentials.yaml');
-    expect((await stat(inactiveCredPath)).mode & 0o077).toBe(0);
+    await expectPrivateFile(inactiveCredPath);
     const inactiveCreds = await readDshCredentialsRecords(inactiveCredPath);
     expect(inactiveCreds['nano-team-keep']).toEqual({ kind: 'api-key', key: 'sk-team-keep-existing' });
     expect(inactiveCreds['nano-team-proxy']).toEqual({ kind: 'api-key', key: 'nano-local-proxy' });
@@ -356,8 +358,8 @@ it('merges models and 0o600 credentials offline when Team daemon is stopped and 
     });
 
     const teamCredFile = join(ctx.teamDshHome, '.credentials.yaml');
-    expect((await stat(teamCredFile)).mode & 0o077).toBe(0);
-    expect((await stat(ctx.teamConfigPath)).mode & 0o077).toBe(0);
+    await expectPrivateFile(teamCredFile);
+    await expectPrivateFile(ctx.teamConfigPath);
     const rawTeamYaml = await readFile(ctx.teamConfigPath, 'utf8');
     expect(rawTeamYaml).not.toContain(ctx.secretApiKey);
 
@@ -479,6 +481,7 @@ it('skips deps.runtime.start() in createDaemonModelImporter when ordinary DSH is
       state: 'dormant',
       agents: [],
       generation: 1,
+      state: 'available',
       runtime: { available: false, request: vi.fn() },
     } as unknown as RuntimePartition;
     const importer = createDaemonModelImporter({
