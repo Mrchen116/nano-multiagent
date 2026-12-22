@@ -250,6 +250,40 @@ struct WorkspaceSupervisionSlot {
     expected_running: bool,
     login_pending: bool,
     next_check_at: std::time::Instant,
+    consecutive_errors: u32,
+    last_error: Option<String>,
+}
+
+const SUPERVISE_BASE_RETRY_SECS: u64 = 30;
+const SUPERVISE_MISMATCH_MAX_BACKOFF_SECS: u64 = 300;
+
+fn is_gateway_config_mismatch_error(error: &str) -> bool {
+    error.contains("Gateway state belongs to another config")
+}
+
+/// Compute the retry delay and whether to emit a WARN log for a supervision failure.
+/// Deterministic config-mismatch errors back off exponentially up to 5 minutes and deduplicate WARN spam.
+fn record_supervision_error(
+    consecutive_errors: &mut u32,
+    last_error: &mut Option<String>,
+    error: &str,
+) -> (Duration, bool) {
+    let same_error = last_error.as_deref() == Some(error);
+    if same_error {
+        *consecutive_errors = consecutive_errors.saturating_add(1);
+    } else {
+        *consecutive_errors = 1;
+        *last_error = Some(error.to_string());
+    }
+    if is_gateway_config_mismatch_error(error) {
+        let shift = consecutive_errors.saturating_sub(1).min(4);
+        let secs = SUPERVISE_BASE_RETRY_SECS
+            .saturating_mul(1u64 << shift)
+            .min(SUPERVISE_MISMATCH_MAX_BACKOFF_SECS);
+        (Duration::from_secs(secs), !same_error)
+    } else {
+        (Duration::from_secs(SUPERVISE_BASE_RETRY_SECS), true)
+    }
 }
 
 fn spawn_managed_node_supervisor(
@@ -373,6 +407,8 @@ fn spawn_managed_node_supervisor(
                                     expected_running: false,
                                     login_pending: false,
                                     next_check_at: now,
+                                    consecutive_errors: 0,
+                                    last_error: None,
                                 });
                             }
                             occ.into_mut()
@@ -386,6 +422,8 @@ fn spawn_managed_node_supervisor(
                                 expected_running: false,
                                 login_pending,
                                 next_check_at: now,
+                                consecutive_errors: 0,
+                                last_error: None,
                             })
                         }
                     };
@@ -421,11 +459,20 @@ fn spawn_managed_node_supervisor(
                             crate::updater::clear_startup_promotion_backup(&state, &storage_key);
                             slot.first_check = false;
                             slot.login_pending = false;
+                            slot.consecutive_errors = 0;
+                            slot.last_error = None;
                             initial_login_owners.remove(&storage_key);
                         }
                         Ok(false) => {}
                         Err(error) => {
-                            append_host_log(Some(&state.paths), "WARN", &error);
+                            let (backoff, should_log) = record_supervision_error(
+                                &mut slot.consecutive_errors,
+                                &mut slot.last_error,
+                                &error,
+                            );
+                            if should_log {
+                                append_host_log(Some(&state.paths), "WARN", &error);
+                            }
                             if slot.first_check
                                 && crate::updater::rollback_startup_promotion_if_needed(
                                     &state,
@@ -433,10 +480,11 @@ fn spawn_managed_node_supervisor(
                                 )
                             {
                                 slot.next_check_at = std::time::Instant::now();
+                                slot.consecutive_errors = 0;
+                                slot.last_error = None;
                                 delay = Duration::from_millis(200);
                             } else {
-                                slot.next_check_at =
-                                    std::time::Instant::now() + Duration::from_secs(30);
+                                slot.next_check_at = std::time::Instant::now() + backoff;
                             }
                         }
                     }
@@ -608,6 +656,8 @@ pub fn run_from_env() -> Result<(), String> {
     let Some(_instance_lock) = acquire_instance_or_forward(&paths, &cli)? else {
         return Ok(());
     };
+    quit::cleanup_stale_exit_markers(&paths);
+    config::cleanup_stale_temp_files(&paths);
     append_host_log(Some(&paths), "INFO", "Starting Crewden Desktop host");
 
     if cli.headless_host {
@@ -626,6 +676,12 @@ pub fn run_from_env() -> Result<(), String> {
                 ui,
             )
             .await?;
+            if running.state.is_seed_ready() {
+                let gc_paths = paths.clone();
+                std::thread::spawn(move || {
+                    updater::prune_stale_desktop_artifacts_on_startup(&gc_paths);
+                });
+            }
             spawn_managed_node_supervisor(running.state.clone(), cli.background);
             if let Some(rx) = running.take_shutdown_receiver() {
                 let _ = rx.await;
@@ -650,6 +706,12 @@ pub fn run_from_env() -> Result<(), String> {
         cli.deep_link_url.as_deref(),
         coord.clone(),
     ))?;
+    if running.state.is_seed_ready() {
+        let gc_paths = paths.clone();
+        std::thread::spawn(move || {
+            updater::prune_stale_desktop_artifacts_on_startup(&gc_paths);
+        });
+    }
 
     let host_state = running.state.clone();
     let port = running.port;
@@ -867,5 +929,40 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("无法创建主窗口"));
         assert!(!host_state.exists());
+    }
+
+    #[test]
+    fn supervision_error_backoff_deduplicates_and_caps_gateway_config_mismatch() {
+        let mut consecutive = 0u32;
+        let mut last_error = None;
+        let mismatch = "Gateway state belongs to another config: /other/config.yaml";
+
+        let expected = [
+            (30, true),
+            (60, false),
+            (120, false),
+            (240, false),
+            (300, false),
+            (300, false),
+        ];
+        for (expected_secs, expected_log) in expected {
+            let (delay, should_log) =
+                record_supervision_error(&mut consecutive, &mut last_error, mismatch);
+            assert_eq!(delay, Duration::from_secs(expected_secs));
+            assert_eq!(should_log, expected_log);
+        }
+
+        // A distinct transient error resets streak, logs, and uses normal 30s retry.
+        let (delay, should_log) =
+            record_supervision_error(&mut consecutive, &mut last_error, "transient bridge error");
+        assert_eq!(delay, Duration::from_secs(30));
+        assert!(should_log);
+        assert_eq!(consecutive, 1);
+
+        // Repeated transient error continues logging and retrying at 30s.
+        let (delay, should_log) =
+            record_supervision_error(&mut consecutive, &mut last_error, "transient bridge error");
+        assert_eq!(delay, Duration::from_secs(30));
+        assert!(should_log);
     }
 }

@@ -24,6 +24,30 @@ pub fn marker(paths: &DesktopPaths) -> std::path::PathBuf {
         .join(NAME.get_or_init(|| format!(".exit-{}", uuid::Uuid::new_v4())))
 }
 
+/// Remove stale `.exit-*` markers left behind in `<desktop_home>` by prior Desktop processes.
+pub fn cleanup_stale_exit_markers(paths: &DesktopPaths) {
+    let current = marker(paths);
+    let own_name = current.file_name().and_then(|n| n.to_str());
+    let Ok(entries) = std::fs::read_dir(&paths.desktop_home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with(".exit-") && Some(name) != own_name {
+            let _ = crate::file_io::remove_file_with_retry(&path);
+        }
+    }
+}
+
 pub fn begin() -> Instant {
     *START.get_or_init(|| {
         let start = Instant::now();
@@ -36,12 +60,33 @@ pub fn begin() -> Instant {
     })
 }
 
+const LOCAL_ADMIN_RUNTIME_TIMEOUT: Duration = Duration::from_secs(45);
+const LOCAL_ADMIN_STOP_TIMEOUT: Duration = Duration::from_secs(8);
+const PIPE_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+
 // Retain the OS handle, never a PID from a previous observation. Drain both pipes
 // concurrently without holding the child lock so a wedged CLI can still be killed.
 pub fn run(
     cmd: &mut std::process::Command,
     input: &serde_json::Value,
     stopping: bool,
+) -> io::Result<Output> {
+    let timeout = if stopping {
+        started()
+            .map(|start| crate::DESKTOP_QUIT_GRACE.saturating_sub(start.elapsed()).max(Duration::from_secs(1)))
+            .unwrap_or(LOCAL_ADMIN_STOP_TIMEOUT)
+            .min(LOCAL_ADMIN_STOP_TIMEOUT)
+    } else {
+        LOCAL_ADMIN_RUNTIME_TIMEOUT
+    };
+    run_with_timeout(cmd, input, stopping, timeout)
+}
+
+pub(crate) fn run_with_timeout(
+    cmd: &mut std::process::Command,
+    input: &serde_json::Value,
+    stopping: bool,
+    timeout: Duration,
 ) -> io::Result<Output> {
     let mut live = CHILDREN.lock().unwrap();
     if started().is_some() && !stopping {
@@ -64,23 +109,45 @@ pub fn run(
         let _ = handle.wait();
         return Err(error.into());
     }
-    let errors = std::thread::spawn(move || {
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).map(|_| bytes)
+        let _ = stdout_tx.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let mut bytes = Vec::new();
-    stdout.read_to_end(&mut bytes)?;
-    let stderr = errors.join().unwrap()?;
-    loop {
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr_tx.send(stderr.read_to_end(&mut bytes).map(|_| bytes));
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
         if let Some(status) = child.lock().unwrap().try_wait()? {
-            return Ok(Output {
-                status,
-                stdout: bytes,
-                stderr,
-            });
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let mut handle = child.lock().unwrap();
+            let _ = handle.kill();
+            let _ = handle.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("Subprocess timed out after {}ms", timeout.as_millis()),
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
-    }
+    };
+    let stdout = match stdout_rx.recv_timeout(PIPE_DRAIN_AFTER_EXIT) {
+        Ok(res) => res?,
+        Err(_) => Vec::new(),
+    };
+    let stderr = match stderr_rx.recv_timeout(PIPE_DRAIN_AFTER_EXIT) {
+        Ok(res) => res?,
+        Err(_) => Vec::new(),
+    };
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
 fn stage(paths: &DesktopPaths, name: &str, start: Instant) {
@@ -199,5 +266,76 @@ pub async fn finish(state: &HostSharedState, history: impl std::future::Future<O
         .all(|item| item.strong_count() == 0)
     {
         let _ = std::fs::remove_file(marker(paths));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DesktopCliOptions;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn run_with_timeout_kills_hung_subprocess_and_returns_timed_out() {
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 6 127.0.0.1 >nul"]);
+            c
+        } else {
+            let mut c = Command::new("/bin/sleep");
+            c.arg("5");
+            c
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let err = run_with_timeout(&mut cmd, &serde_json::json!({}), true, Duration::from_millis(150))
+            .expect_err("hung child must time out");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn run_with_timeout_captures_fast_subprocess_stdout() {
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "echo ok-from-child"]);
+            c
+        } else {
+            let mut c = Command::new("/bin/echo");
+            c.arg("ok-from-child");
+            c
+        };
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let out = run_with_timeout(&mut cmd, &serde_json::json!({}), true, Duration::from_secs(5))
+            .expect("fast child should succeed");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok-from-child");
+    }
+
+    #[test]
+    fn cleanup_stale_exit_markers_deletes_old_markers_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        std::fs::create_dir_all(&paths.desktop_home).unwrap();
+        let stale_a = paths.desktop_home.join(".exit-00000000-0000-0000-0000-000000000001");
+        let stale_b = paths.desktop_home.join(".exit-old");
+        let own = marker(&paths);
+        let regular = paths.desktop_home.join("host-config.json");
+        for p in [&stale_a, &stale_b, &own, &regular] {
+            std::fs::write(p, b"").unwrap();
+        }
+        cleanup_stale_exit_markers(&paths);
+        assert!(!stale_a.exists());
+        assert!(!stale_b.exists());
+        assert!(own.is_file());
+        assert!(regular.is_file());
     }
 }

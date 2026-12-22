@@ -22,7 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::watch;
 use url::Url;
 
@@ -32,6 +32,10 @@ pub const CURRENT_UPDATER_PROTOCOL: u64 = 1;
 pub const CURRENT_DATA_EPOCH: u64 = 1;
 const GITHUB_RELEASE_PREFIX: &str = "https://github.com/Mrchen116/nano-multiagent/releases/download/";
 const MAX_HTTPS_REDIRECTS: usize = 10;
+const MANIFEST_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+const STALE_CHECKING_THRESHOLD: Duration = Duration::from_secs(20);
+const POLLER_INITIAL_INTERVAL: Duration = Duration::from_secs(3);
+const POLLER_MAX_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VerifiedPlatformInstaller {
@@ -124,6 +128,8 @@ struct OriginUpdaterRuntime {
     node_operation_id: Option<String>,
     node_id: Option<String>,
     cancel_tx: Option<watch::Sender<bool>>,
+    check_generation: u64,
+    checking_started_at: Option<Instant>,
 }
 
 pub struct DesktopUpdaterController {
@@ -1055,46 +1061,139 @@ async fn stage_hot_bundle(
     .map_err(|e| (e, "disk_or_unpack_failed"))
 }
 
-/// Conservatively remove unreferenced archives from `<desktop_home>/cache/` and `cache/installers/`.
+fn record_direct_child_name(
+    candidate: &Path,
+    parent_raw: &Path,
+    parent_canon: &Path,
+    out: &mut HashSet<String>,
+) {
+    let normalized = crate::local_node::normalize_windows_verbatim_path(candidate.to_path_buf());
+    for ancestor in normalized.ancestors() {
+        let Some(parent) = ancestor.parent() else {
+            continue;
+        };
+        if parent == parent_raw || parent == parent_canon {
+            if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
+                if !name.is_empty() {
+                    out.insert(name.to_string());
+                }
+            }
+            break;
+        }
+    }
+}
+
+fn collect_runtime_link_targets(
+    link_path: &Path,
+    runtimes_raw: &Path,
+    runtimes_canon: &Path,
+    keep_runtime_names: &mut HashSet<String>,
+) {
+    if let Ok(target) = fs::read_link(link_path) {
+        let resolved = if target.is_absolute() {
+            target
+        } else if let Some(parent) = link_path.parent() {
+            parent.join(target)
+        } else {
+            target
+        };
+        record_direct_child_name(&resolved, runtimes_raw, runtimes_canon, keep_runtime_names);
+    }
+    if let Ok(canon) = fs::canonicalize(link_path) {
+        record_direct_child_name(&canon, runtimes_raw, runtimes_canon, keep_runtime_names);
+    }
+}
+
+/// Conservatively remove unreferenced archives, cache subdirectories, old `versions/`,
+/// old `runtimes/`, and orphaned `seed-content-*` / `ota-rt-*` backing directories.
 pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]) {
-    let mut keep_shas: HashSet<String> = extra_keep_shas.iter().cloned().collect();
+    prune_stale_update_cache_inner(paths, extra_keep_shas, false);
+}
+
+/// Startup garbage collection that also sweeps orphaned staging directories and partial downloads.
+pub fn prune_stale_desktop_artifacts_on_startup(paths: &DesktopPaths) {
+    prune_stale_update_cache_inner(paths, &[], true);
+}
+
+fn prune_stale_update_cache_inner(
+    paths: &DesktopPaths,
+    extra_keep_shas: &[String],
+    clean_stale_temps: bool,
+) {
+    let mut keep_shas: HashSet<String> = extra_keep_shas
+        .iter()
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .collect();
+    let mut keep_version_roots: HashSet<PathBuf> = HashSet::new();
 
     if let Ok(raw) = fs::read_to_string(paths.seed_marker_path()) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(s) = val["sha256"].as_str() {
+            if let Some(s) = val["sha256"].as_str().filter(|s| !s.is_empty()) {
                 keep_shas.insert(s.to_string());
             }
-            if let Some(s) = val["runtime_sha256"].as_str() {
+            if let Some(s) = val["runtime_sha256"].as_str().filter(|s| !s.is_empty()) {
                 keep_shas.insert(s.to_string());
+            }
+            if let Some(root) = val["version_root"].as_str().filter(|s| !s.is_empty()) {
+                keep_version_roots.insert(PathBuf::from(root));
             }
         }
     }
 
+    let versions_dir = paths.desktop_home.join("versions");
+    let runtimes_dir = paths.desktop_home.join("runtimes");
+    let cache_dir = paths.desktop_home.join("cache");
+
     if let Ok(offers) = fs::read_dir(paths.desktop_home.join("update-offers")) {
         for entry in offers.flatten() {
-            if let Some(offer) = fs::read(entry.path()).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()) {
-                if let Some(sha) = offer["installer"]["sha256"].as_str().filter(|s| is_hex_len(s, 64)) {
+            if let Some(offer) = fs::read(entry.path())
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            {
+                if let Some(sha) = offer["installer"]["sha256"]
+                    .as_str()
+                    .filter(|s| is_hex_len(s, 64))
+                {
                     keep_shas.insert(sha.to_owned());
+                }
+                if let Some(sha) = offer["sha256"].as_str().filter(|s| is_hex_len(s, 64)) {
+                    if versions_dir.join(sha).join(".ready").is_file() {
+                        keep_shas.insert(sha.to_owned());
+                    }
                 }
             }
         }
     }
 
     let ui_active = read_ui_active_file(paths);
-    for ptr in ui_active.origins.values() {
-        keep_shas.insert(ptr.sha256.clone());
+    for ptr in ui_active.origins.values().chain(ui_active.previous_ui.values()) {
+        if !ptr.sha256.is_empty() {
+            keep_shas.insert(ptr.sha256.clone());
+        }
+        if !ptr.version_root.is_empty() {
+            keep_version_roots.insert(PathBuf::from(&ptr.version_root));
+        }
     }
 
     if let Ok(entries) = paths.connection_entries() {
         for entry in entries.flatten() {
             let dir = entry.path();
-            for fname in [".desktop-active.json", ".desktop-switch.json"] {
+            for fname in [
+                ".desktop-active.json",
+                ".desktop-switch.json",
+                ".windows-active.json",
+                ".windows-switch.json",
+            ] {
                 if let Ok(raw) = fs::read_to_string(dir.join(fname)) {
                     if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                         for key in ["sha256", "previous_sha256", "target_sha256"] {
-                            if let Some(s) = val[key].as_str() {
+                            if let Some(s) = val[key].as_str().filter(|s| !s.is_empty()) {
                                 keep_shas.insert(s.to_string());
                             }
+                        }
+                        if let Some(root) = val["version_root"].as_str().filter(|s| !s.is_empty()) {
+                            keep_version_roots.insert(PathBuf::from(root));
                         }
                     }
                 }
@@ -1102,36 +1201,136 @@ pub fn prune_stale_update_cache(paths: &DesktopPaths, extra_keep_shas: &[String]
         }
     }
 
-    // Expand kept descriptor files so their referenced `runtime` & `app` archive shas are also retained.
-    let cache_dir = paths.desktop_home.join("cache");
+    // Expand kept descriptor files and `.release-manifest.json` so referenced runtime/app/installer shas are retained.
     let current_shas: Vec<String> = keep_shas.iter().cloned().collect();
     for sha in current_shas {
         if let Ok(raw) = fs::read_to_string(cache_dir.join(format!("descriptor-{}.json", sha))) {
             if let Ok(desc) = serde_json::from_str::<Value>(&raw) {
-                if let Some(rt_sha) = desc["runtime"]["sha256"].as_str() {
+                if let Some(rt_sha) = desc["runtime"]["sha256"].as_str().filter(|s| !s.is_empty()) {
                     keep_shas.insert(rt_sha.to_string());
                 }
-                if let Some(app_sha) = desc["app"]["sha256"].as_str() {
+                if let Some(app_sha) = desc["app"]["sha256"].as_str().filter(|s| !s.is_empty()) {
                     keep_shas.insert(app_sha.to_string());
+                }
+            }
+        }
+        if let Ok(raw) = fs::read_to_string(versions_dir.join(&sha).join(".release-manifest.json")) {
+            if let Ok(manifest) = serde_json::from_str::<Value>(&raw) {
+                if let Some(inst_sha) = manifest["installer"]["sha256"]
+                    .as_str()
+                    .filter(|s| is_hex_len(s, 64))
+                {
+                    keep_shas.insert(inst_sha.to_string());
                 }
             }
         }
     }
 
-    for sub in [&cache_dir, &cache_dir.join("installers")] {
-        let Ok(entries) = fs::read_dir(sub) else { continue; };
+    // Build retention set for `versions/` and `runtimes/` (including junction/symlink targets and backing dirs).
+    let versions_raw = crate::local_node::normalize_windows_verbatim_path(versions_dir.clone());
+    let versions_canon = fs::canonicalize(&versions_dir)
+        .map(crate::local_node::normalize_windows_verbatim_path)
+        .unwrap_or_else(|_| versions_raw.clone());
+    let mut keep_version_names: HashSet<String> = keep_shas.clone();
+    for root in &keep_version_roots {
+        record_direct_child_name(root, &versions_raw, &versions_canon, &mut keep_version_names);
+    }
+
+    let runtimes_raw = crate::local_node::normalize_windows_verbatim_path(runtimes_dir.clone());
+    let runtimes_canon = fs::canonicalize(&runtimes_dir)
+        .map(crate::local_node::normalize_windows_verbatim_path)
+        .unwrap_or_else(|_| runtimes_raw.clone());
+    let mut keep_runtime_names: HashSet<String> = keep_shas.clone();
+    for ver_name in &keep_version_names {
+        let ver_rt = versions_dir.join(ver_name).join("runtime");
+        if ver_rt.exists() || fs::symlink_metadata(&ver_rt).is_ok() {
+            collect_runtime_link_targets(&ver_rt, &runtimes_raw, &runtimes_canon, &mut keep_runtime_names);
+        }
+    }
+    // Follow junction/symlink indirection inside `runtimes/` (e.g. `runtimes/<sha>` -> `runtimes/seed-content-*`).
+    for _ in 0..2 {
+        let snapshot: Vec<String> = keep_runtime_names.iter().cloned().collect();
+        let before = keep_runtime_names.len();
+        for rt_name in snapshot {
+            let rt_entry = runtimes_dir.join(&rt_name);
+            if fs::symlink_metadata(&rt_entry).is_ok() {
+                collect_runtime_link_targets(
+                    &rt_entry,
+                    &runtimes_raw,
+                    &runtimes_canon,
+                    &mut keep_runtime_names,
+                );
+            }
+        }
+        if keep_runtime_names.len() == before {
+            break;
+        }
+    }
+
+    // Prune unreferenced `versions/` entries.
+    if let Ok(entries) = fs::read_dir(&versions_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if keep_version_names.contains(name) {
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue; };
+            if (name.starts_with(".seed-") || name.starts_with(".ota-")) && !clean_stale_temps {
+                continue;
+            }
+            let _ = crate::file_io::remove_dir_all_with_retry(&path);
+        }
+    }
+
+    // Prune unreferenced `runtimes/` entries (`<old_sha>`, orphaned `seed-content-*`, `ota-rt-*`).
+    if let Ok(entries) = fs::read_dir(&runtimes_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if keep_runtime_names.contains(name) {
+                continue;
+            }
+            let _ = crate::file_io::remove_dir_all_with_retry(&path);
+        }
+    }
+
+    // Prune unreferenced files and subdirectories under `cache/` and `cache/installers/`.
+    for sub in [&cache_dir, &cache_dir.join("installers")] {
+        let Ok(entries) = fs::read_dir(sub) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if sub == &cache_dir && name == "installers" {
+                continue;
+            }
             if name.contains(".part-") || name.ends_with(".seed-part") {
+                if !clean_stale_temps {
+                    continue;
+                }
+            } else if name.ends_with(".part") {
+                if !clean_stale_temps
+                    || keep_shas.iter().any(|sha| !sha.is_empty() && name.contains(sha))
+                {
+                    continue;
+                }
+            } else if keep_shas.iter().any(|sha| !sha.is_empty() && name.contains(sha)) {
                 continue;
             }
-            let referenced = keep_shas.iter().any(|sha| !sha.is_empty() && name.contains(sha));
-            if !referenced {
-                let _ = fs::remove_file(&path);
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                let _ = crate::file_io::remove_dir_all_with_retry(&path);
+            } else {
+                let _ = crate::file_io::remove_file_with_retry(&path);
             }
         }
     }
@@ -1585,15 +1784,31 @@ pub fn on_internal_reload_assets(state: &HostSharedState, expected_origin: &str)
 fn finish_update_check(
     state: &HostSharedState,
     origin: &str,
+    expected_gen: Option<u64>,
     update: impl FnOnce(&mut OriginUpdaterRuntime),
 ) -> DesktopUpdaterSnapshot {
-    {
+    let updated = {
         let mut map = state.updater.by_origin.lock().unwrap();
         let rt = map.entry(origin.to_owned()).or_default();
-        update(rt);
-        rt.last_checked_at = Some(now_iso_string());
+        if let Some(gen) = expected_gen {
+            if rt.check_generation != gen {
+                false
+            } else {
+                rt.checking_started_at = None;
+                update(rt);
+                rt.last_checked_at = Some(now_iso_string());
+                true
+            }
+        } else {
+            rt.checking_started_at = None;
+            update(rt);
+            rt.last_checked_at = Some(now_iso_string());
+            true
+        }
+    };
+    if updated {
+        notify_ui_updater_changed(state, origin);
     }
-    notify_ui_updater_changed(state, origin);
     build_updater_snapshot(state)
 }
 
@@ -1637,23 +1852,38 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         return build_updater_snapshot(&state);
     };
     if current_bundle.version == "source" && state.seed_archives_dir.is_none() {
-        return finish_update_check(&state, &storage_key, |rt| rt.phase = "source_mode".to_owned());
+        return finish_update_check(&state, &storage_key, None, |rt| {
+            rt.phase = "source_mode".to_owned();
+        });
     }
 
-    // Avoid clobbering an active download/switch unless user explicitly clicked Retry on a failed state.
-    {
+    // Avoid clobbering an active download/switch. Allow manual retries (or stale checks past timeout)
+    // to supersede a dead or hung `checking` attempt cleanly via `check_generation`.
+    let my_generation = {
         let mut map = state.updater.by_origin.lock().unwrap();
         let rt = map.entry(storage_key.clone()).or_default();
         if matches!(
             rt.phase.as_str(),
-            "checking" | "preparing" | "downloading_installer" | "waiting_for_tasks" | "switching"
+            "preparing" | "downloading_installer" | "waiting_for_tasks" | "switching"
         ) {
             drop(map);
             return build_updater_snapshot(&state);
         }
+        if rt.phase == "checking" {
+            let still_fresh = rt
+                .checking_started_at
+                .is_some_and(|started| started.elapsed() < STALE_CHECKING_THRESHOLD);
+            if !manual && still_fresh {
+                drop(map);
+                return build_updater_snapshot(&state);
+            }
+        }
+        rt.check_generation = rt.check_generation.wrapping_add(1);
+        rt.checking_started_at = Some(Instant::now());
         rt.phase = "checking".to_string();
         rt.error_code = None;
-    }
+        rt.check_generation
+    };
     if manual {
         notify_ui_updater_changed(&state, &storage_key);
     }
@@ -1664,18 +1894,28 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         desktop_http::WINDOWS_MANIFEST.request(&client, &runtime_origin)
     } else {
         desktop_http::MAC_MANIFEST.request(&client, &runtime_origin)
-    }.send().await;
+    }
+    .timeout(MANIFEST_CHECK_TIMEOUT)
+    .send()
+    .await;
 
     // Ensure server did not switch while fetching manifest.
     {
         let latest_cfg = state.host_config.read().unwrap().clone();
         if latest_cfg.storage_key() != storage_key || latest_cfg.context_epoch != context_epoch {
+            let mut map = state.updater.by_origin.lock().unwrap();
+            if let Some(rt) = map.get_mut(&storage_key) {
+                if rt.check_generation == my_generation && rt.phase == "checking" {
+                    rt.phase.clear();
+                    rt.checking_started_at = None;
+                }
+            }
             return build_updater_snapshot(&state);
         }
     }
 
     let network_failure = |include_empty_phase: bool| {
-        finish_update_check(&state, &storage_key, |rt| {
+        finish_update_check(&state, &storage_key, Some(my_generation), |rt| {
             if manual || rt.phase == "checking" || (include_empty_phase && rt.phase.is_empty()) {
                 rt.phase = "failed".to_owned();
                 rt.error_code = Some("network_unreachable".to_owned());
@@ -1683,7 +1923,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         })
     };
     let no_target = |phase: &str| {
-        finish_update_check(&state, &storage_key, |rt| {
+        finish_update_check(&state, &storage_key, Some(my_generation), |rt| {
             rt.phase = phase.to_owned();
             rt.mode = None;
             rt.target = None;
@@ -1713,7 +1953,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     }
 
     let invalid_manifest = || {
-        finish_update_check(&state, &storage_key, |rt| {
+        finish_update_check(&state, &storage_key, Some(my_generation), |rt| {
             rt.phase = "failed".to_owned();
             rt.error_code = Some("manifest_verification_failed".to_owned());
         })
@@ -1740,6 +1980,11 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         {
             let mut map = state.updater.by_origin.lock().unwrap();
             let rt = map.entry(storage_key.clone()).or_default();
+            if rt.check_generation != my_generation {
+                drop(map);
+                return build_updater_snapshot(&state);
+            }
+            rt.checking_started_at = None;
             rt.mode = Some(UpdaterMode::HotBundle);
             rt.target = Some(manifest.clone());
             rt.error_code = None;
@@ -1811,6 +2056,11 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
         {
             let mut map = state.updater.by_origin.lock().unwrap();
             let rt = map.entry(storage_key.clone()).or_default();
+            if rt.check_generation != my_generation {
+                drop(map);
+                return build_updater_snapshot(&state);
+            }
+            rt.checking_started_at = None;
             rt.mode = Some(UpdaterMode::Installer);
             rt.target = Some(manifest.clone());
             rt.error_code = None;
@@ -2104,6 +2354,14 @@ pub(crate) async fn execute_solo_hot_bundle_switch(
     }
 }
 
+fn next_poller_interval(current: Duration, changed: bool) -> Duration {
+    if changed {
+        POLLER_INITIAL_INTERVAL
+    } else {
+        (current + Duration::from_secs(2)).min(POLLER_MAX_INTERVAL)
+    }
+}
+
 fn spawn_solo_task_drain_poller(
     state: Arc<HostSharedState>,
     expected_epoch: u64,
@@ -2112,6 +2370,7 @@ fn spawn_solo_task_drain_poller(
 ) {
     tokio::spawn(async move {
         let storage_key = crate::config::SOLO_STORAGE_KEY.to_string();
+        let mut poll_interval = POLLER_INITIAL_INTERVAL;
         loop {
             tokio::select! {
                 _ = cancel_rx.changed() => {
@@ -2131,7 +2390,7 @@ fn spawn_solo_task_drain_poller(
                         return;
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = tokio::time::sleep(poll_interval) => {}
             }
 
             if *cancel_rx.borrow() {
@@ -2175,14 +2434,21 @@ fn spawn_solo_task_drain_poller(
                 }
             }
             if active_tasks > 0 {
-                {
+                let changed = {
                     let mut map = state.updater.by_origin.lock().unwrap();
                     if let Some(rt) = map.get_mut(&storage_key) {
+                        let was_same = rt.phase == "waiting_for_tasks" && rt.active_tasks == active_tasks;
                         rt.phase = "waiting_for_tasks".to_string();
                         rt.active_tasks = active_tasks;
+                        !was_same
+                    } else {
+                        false
                     }
+                };
+                if changed {
+                    notify_ui_updater_changed(&state, &storage_key);
                 }
-                notify_ui_updater_changed(&state, &storage_key);
+                poll_interval = next_poller_interval(poll_interval, changed);
                 continue;
             }
 
@@ -2565,8 +2831,9 @@ fn spawn_online_node_update_poller(
     mut token: String,
 ) {
     tokio::spawn(async move {
+        let mut poll_interval = POLLER_INITIAL_INTERVAL;
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(poll_interval).await;
             let cfg = state.host_config.read().unwrap().clone();
             if cfg.storage_key() != storage_key || cfg.context_epoch != context_epoch || state.shutdown_tx.lock().unwrap().is_none() {
                 return;
@@ -2604,22 +2871,40 @@ fn spawn_online_node_update_poller(
                     if op.cancel_requested {
                         continue;
                     }
-                    let mut map = state.updater.by_origin.lock().unwrap();
-                    if let Some(rt) = map.get_mut(&storage_key) {
-                        if op_id.is_empty() || rt.node_operation_id.as_deref() == Some(op_id.as_str()) {
-                            rt.phase = "waiting_for_tasks".to_string();
+                    let changed = {
+                        let mut map = state.updater.by_origin.lock().unwrap();
+                        if let Some(rt) = map.get_mut(&storage_key) {
+                            if op_id.is_empty() || rt.node_operation_id.as_deref() == Some(op_id.as_str()) {
+                                let was_same = rt.phase == "waiting_for_tasks";
+                                rt.phase = "waiting_for_tasks".to_string();
+                                !was_same
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
                         }
+                    };
+                    if changed {
+                        notify_ui_updater_changed(&state, &storage_key);
                     }
-                    drop(map);
-                    notify_ui_updater_changed(&state, &storage_key);
+                    poll_interval = next_poller_interval(poll_interval, changed);
                 }
                 "switching" | "verifying" | "rolling_back" => {
-                    let mut map = state.updater.by_origin.lock().unwrap();
-                    if let Some(rt) = map.get_mut(&storage_key) {
-                        rt.phase = "switching".to_string();
+                    let changed = {
+                        let mut map = state.updater.by_origin.lock().unwrap();
+                        if let Some(rt) = map.get_mut(&storage_key) {
+                            let was_same = rt.phase == "switching";
+                            rt.phase = "switching".to_string();
+                            !was_same
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        notify_ui_updater_changed(&state, &storage_key);
                     }
-                    drop(map);
-                    notify_ui_updater_changed(&state, &storage_key);
+                    poll_interval = next_poller_interval(poll_interval, changed);
                 }
                 "succeeded" => {
                     let ui = read_ui_active_file(&state.paths);
@@ -3768,5 +4053,213 @@ mod tests {
         .unwrap();
         assert!(cached_second);
         srv.abort();
+    }
+
+    #[test]
+    fn startup_gc_retains_active_rollback_and_linked_backing_dirs_while_pruning_orphans() {
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let active_ver = "1".repeat(64);
+        let rollback_ver = "2".repeat(64);
+        let orphan_ver = "3".repeat(64);
+        let active_rt = "4".repeat(64);
+        let orphan_rt = "5".repeat(64);
+
+        let versions_dir = paths.desktop_home.join("versions");
+        let runtimes_dir = paths.desktop_home.join("runtimes");
+        let cache_dir = paths.desktop_home.join("cache");
+        let installers_dir = cache_dir.join("installers");
+        fs::create_dir_all(&versions_dir).unwrap();
+        fs::create_dir_all(&runtimes_dir).unwrap();
+        fs::create_dir_all(&installers_dir).unwrap();
+
+        // Backing runtime dir referenced via symlink/junction from `runtimes/<active_rt>`.
+        let live_backing = runtimes_dir.join("seed-content-live");
+        let orphan_seed_backing = runtimes_dir.join("seed-content-orphan");
+        let orphan_ota_backing = runtimes_dir.join("ota-rt-orphan");
+        let orphan_rt_dir = runtimes_dir.join(&orphan_rt);
+        for d in [&live_backing, &orphan_seed_backing, &orphan_ota_backing, &orphan_rt_dir] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join(".ready"), b"").unwrap();
+        }
+
+        let active_rt_link = runtimes_dir.join(&active_rt);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&live_backing, &active_rt_link).unwrap();
+        #[cfg(not(unix))]
+        fs::create_dir_all(&active_rt_link).unwrap();
+
+        // Create active, rollback, orphan, and leftover staging dirs under `versions/`.
+        for ver in [&active_ver, &rollback_ver, &orphan_ver] {
+            let vdir = versions_dir.join(ver);
+            fs::create_dir_all(&vdir).unwrap();
+            fs::write(vdir.join(".ready"), format!("{ver}\n")).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&active_rt_link, versions_dir.join(&active_ver).join("runtime")).unwrap();
+
+        let stale_stage_dir = versions_dir.join(".ota-ver-stage-deadbeef");
+        fs::create_dir_all(&stale_stage_dir).unwrap();
+        fs::write(stale_stage_dir.join("partial"), b"x").unwrap();
+
+        // Stale cache subdirectory and file (previously skipped by `if !path.is_file()`).
+        let stale_cache_subdir = cache_dir.join("stale-extract-dir");
+        fs::create_dir_all(&stale_cache_subdir).unwrap();
+        fs::write(stale_cache_subdir.join("blob"), b"junk").unwrap();
+        let stale_part = cache_dir.join("old.tar.gz.part-123");
+        fs::write(&stale_part, b"partial").unwrap();
+        let kept_desc = cache_dir.join(format!("descriptor-{active_ver}.json"));
+        fs::write(
+            &kept_desc,
+            serde_json::to_vec(&json!({
+                "runtime": { "sha256": active_rt },
+                "app": { "sha256": active_ver }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut ui_file = DesktopUiActiveFile::default();
+        ui_file.origins.insert(
+            "https://im.crewden.work".to_string(),
+            DesktopUiOriginPointer {
+                version: "1.4.0".to_string(),
+                sha256: active_ver.clone(),
+                version_root: versions_dir.join(&active_ver).to_string_lossy().to_string(),
+                updated_at_epoch: 2,
+            },
+        );
+        ui_file.previous_ui.insert(
+            "https://im.crewden.work".to_string(),
+            DesktopUiOriginPointer {
+                version: "1.3.0".to_string(),
+                sha256: rollback_ver.clone(),
+                version_root: versions_dir.join(&rollback_ver).to_string_lossy().to_string(),
+                updated_at_epoch: 1,
+            },
+        );
+        write_ui_active_file(&paths, &ui_file).unwrap();
+
+        prune_stale_desktop_artifacts_on_startup(&paths);
+
+        // Retained: active version, rollback version, active runtime + linked backing dir, kept descriptor, installers dir.
+        assert!(versions_dir.join(&active_ver).is_dir());
+        assert!(versions_dir.join(&rollback_ver).is_dir());
+        assert!(active_rt_link.exists());
+        #[cfg(unix)]
+        assert!(live_backing.is_dir(), "junction/symlink backing dir must be retained");
+        assert!(kept_desc.is_file());
+        assert!(installers_dir.is_dir());
+
+        // Pruned: orphan version, staging dir, orphan runtimes & backings, stale cache subdir & part file.
+        assert!(!versions_dir.join(&orphan_ver).exists());
+        assert!(!stale_stage_dir.exists());
+        assert!(!orphan_rt_dir.exists());
+        assert!(!orphan_seed_backing.exists());
+        assert!(!orphan_ota_backing.exists());
+        assert!(!stale_cache_subdir.exists());
+        assert!(!stale_part.exists());
+    }
+
+    #[tokio::test]
+    async fn manual_update_check_supersedes_stuck_checking_attempt() {
+        use crate::host_server::start_host_server_full;
+        use crate::notifications::NoopUiBridge;
+        use axum::{routing::get, Router};
+        use tokio::net::TcpListener;
+
+        let tmp = tempdir().unwrap();
+        let paths = DesktopPaths::resolve(&DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let sha_v1 = "a".repeat(64);
+        let root_v1 = paths.desktop_home.join("versions").join(&sha_v1);
+        let node_path = root_v1.join(crate::local_node::node_rel_path());
+        fs::create_dir_all(node_path.parent().unwrap()).unwrap();
+        fs::create_dir_all(root_v1.join("ui/frontend")).unwrap();
+        fs::create_dir_all(root_v1.join("ui/trajectory")).unwrap();
+        fs::write(&node_path, b"#!/bin/sh\necho '{}'\n").unwrap();
+        fs::write(root_v1.join("ui/frontend/index.html"), "<html>v1</html>").unwrap();
+        fs::write(root_v1.join("ui/trajectory/index.html"), "<html></html>").unwrap();
+        fs::write(root_v1.join(".ready"), format!("{sha_v1}\n")).unwrap();
+        write_private_json(
+            &paths.seed_marker_path(),
+            &json!({
+                "version": "1.0.0",
+                "sha256": sha_v1,
+                "runtime_sha256": "b".repeat(64),
+                "version_root": root_v1.to_string_lossy()
+            }),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let plat = format!("desktop-{}", current_desktop_platform_id());
+        let route = format!("/install/manifest.{plat}.json");
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_srv = calls.clone();
+        let app = Router::new().route(
+            &route,
+            get(move || {
+                let n = calls_srv.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    if n == 0 {
+                        // First check hangs longer than the manual retry.
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "slow error")
+                    } else {
+                        (axum::http::StatusCode::NOT_FOUND, "not published")
+                    }
+                }
+            }),
+        );
+        let srv = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let host = start_host_server_full(
+            paths,
+            Some(&origin),
+            None,
+            None,
+            None,
+            Arc::new(NoopUiBridge::default()),
+        )
+        .await
+        .unwrap();
+
+        // Start a hung background check, wait briefly until it enters `checking`.
+        let bg_state = host.state.clone();
+        let bg_task = tokio::spawn(async move { check_for_updates(bg_state, false).await });
+        for _ in 0..40 {
+            if build_updater_snapshot(&host.state).phase == "checking" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(build_updater_snapshot(&host.state).phase, "checking");
+
+        // Manual retry MUST supersede the hung `checking` attempt and return `unpublished`.
+        let manual_snap = check_for_updates(host.state.clone(), true).await;
+        assert_eq!(manual_snap.phase, "unpublished");
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+
+        bg_task.abort();
+        srv.abort();
+    }
+
+    #[test]
+    fn poller_backoff_scales_when_unchanged_and_resets_on_change() {
+        assert_eq!(next_poller_interval(POLLER_INITIAL_INTERVAL, false), Duration::from_secs(5));
+        assert_eq!(next_poller_interval(Duration::from_secs(5), false), Duration::from_secs(7));
+        assert_eq!(next_poller_interval(Duration::from_secs(9), false), POLLER_MAX_INTERVAL);
+        assert_eq!(next_poller_interval(POLLER_MAX_INTERVAL, true), POLLER_INITIAL_INTERVAL);
     }
 }
