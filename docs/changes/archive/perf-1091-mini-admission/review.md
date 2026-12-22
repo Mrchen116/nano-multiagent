@@ -2,7 +2,8 @@
 
 ## 范围与版本
 
-- 首轮执行基线 d1040208c，受审版本 7daca5921。复验执行基线 b3cf8c755，validated_at de3cab20241e6e90009a74a8f65339ec8088dcb5。
+- 首轮执行基线 d1040208c，受审版本 7daca5921。复验执行基线 b3cf8c755。
+- validated_at: de3cab20241e6e90009a74a8f65339ec8088dcb5。
 - effective_base b3cf8c755，effective_through de3cab202。随后仅归档、补充记录及修正采样分母，详见 [M1](M1-ios/progress.md)。
 - 整体结论 Approved。承接 motivation 全场景及 design M1。验收范围限代码与开发 CI 行为。
 
