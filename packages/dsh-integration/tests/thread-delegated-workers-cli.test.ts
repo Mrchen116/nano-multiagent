@@ -220,9 +220,19 @@ export function apply(ctx) {
       expect(JSON.stringify(cap.mcpResult.replyRes.content)).toContain('manual_required');
 
       const workerFile = join(runtimeHome, 'storages/nano_local_workers/workers', boundWorkerId + '.json');
-      await vi.waitFor(async () => {
-        expect(JSON.parse(await readFile(workerFile, 'utf8')).record.state).toBe('completed');
-      }, { timeout: 5000 });
+      // The manager persists the receipt before closing the CLI. Opening the JSON while
+      // it is being replaced can block the Windows rename that this test observes.
+      const completedWorker = async (peer: {pid: number; argv: string[]}) => {
+        const config = peer.argv[peer.argv.indexOf('--mcp-config') + 1]!;
+        await vi.waitFor(() => {
+          expect(() => process.kill(peer.pid, 0)).toThrow(/ESRCH/);
+          expect(existsSync(config)).toBe(false);
+        }, { timeout: 5000 });
+        const {record} = JSON.parse(await readFile(workerFile, 'utf8'));
+        expect(record.state).toBe('completed');
+        return record;
+      };
+      await completedWorker(cap);
       // Main-timeline session.cancel keeps the delegated thread worker intact so turn 2 still delivers!
       await client.rpc.request('session.cancel', { sessionId: 'root-cli-thread', stoppedAt: new Date().toISOString() });
       const turn2 = await client.rpc.request('worker.thread.deliver', {
@@ -240,11 +250,8 @@ export function apply(ctx) {
         expect(after.mcpResult.back).toBeTruthy();
         expect(returned, JSON.stringify(after.mcpResult.back)).toBe(true);
       }, {timeout:5000});
-      await vi.waitFor(async () => {
-        const store = JSON.parse(await readFile(workerFile, 'utf8'));
-        expect(store.record.state).toBe('completed');
-        expect(store.record.delegatedThreadTarget).toBeUndefined();
-      }, { timeout:5000 });
+      const handback = await completedWorker(JSON.parse(await readFile(capturePath, 'utf8')));
+      expect(handback.delegatedThreadTarget).toBeUndefined();
       // The handback also has --resume and the same session id. Don't accept its stale capture.
       await rm(capturePath);
       const text = 'rebind:' + boundWorkerId;
@@ -261,13 +268,8 @@ export function apply(ctx) {
         expect(next.mcpServers).toEqual(['nano-thread']);
         expect(JSON.stringify(next.mcpResult.replyRes.content)).toContain('manual_required');
       }, { timeout:6000 });
-      // A captured request precedes the result, the driver's cleanup and the release of cwd.
-      const last = JSON.parse(await readFile(capturePath, 'utf8'));
-      await vi.waitFor(async () => {
-        expect(JSON.parse(await readFile(workerFile, 'utf8')).record.state).toBe('completed');
-        expect(() => process.kill(last.pid, 0)).toThrow();
-        expect(existsSync(last.argv[last.argv.indexOf('--mcp-config') + 1])).toBe(false);
-      }, { timeout: 5000 });
+      await completedWorker(JSON.parse(await readFile(capturePath, 'utf8')));
+      expect(logs).not.toContain('Local worker report delivery failed');
     } catch (error) {
       const obs = await client?.rpc.request('session.observe', { sessionId: 'root-cli-thread' }).catch(e => String(e)) as any;
       const summary = obs?.events?.filter((e: any) => !['system/message', 'user/message', 'request/header'].includes(e.type)).map((e: any) => ({ type: e.type, data: e.data }));
