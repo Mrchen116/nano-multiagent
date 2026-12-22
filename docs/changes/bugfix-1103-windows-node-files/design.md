@@ -31,7 +31,7 @@
 gateway/service-lifecycle、im/agents-nodes、gateway/agent-capabilities 均 no spec delta。仅修测试，无新增跨进程产品旅程、交付载体、模型输入或界面，无原型、录屏、常驻服务和一次性部署迁移。若发现独立生产权限缺陷或需改产品语义，记录并升级协调。撤回本单测试差异即可回退。
 
 ## Runbook for Reviewer
-无常驻服务。Node 24.22.1、pnpm 11.7.0 构建 @nano/node 依赖树，Windows 2025 按 #882 build-helpers.ps1 编译真实宿主。用 pnpm exec vitest run 加上述九文件，按本单证据逐项复核；#889 部分单独标记，用固定版本组合验证十足覆盖。临时分支 push workflow 在交付前移除。只做本地回环和离线响应。按原始日志核对所有失败与分母，执行生成契约、inventory、架构、文档和归档检查。
+无常驻服务。Node 24.22.1、pnpm 11.7.0 构建 @nano/node 依赖树，Windows 2025 按 #882 build-helpers.ps1 编译真实宿主。用 pnpm exec vitest run 加上述九文件，按本单证据逐项复核；#889 部分单独标记，用固定版本组合验证完整覆盖。临时分支 push workflow 在交付前移除。只做本地回环和离线响应。按原始日志核对所有失败与分母，执行生成契约、inventory、架构、文档和归档检查。
 
 ## Milestones
 

@@ -4,7 +4,7 @@
 用户要求“注意不要削弱CI的保障”。依据 windows-stability-handoff-plan.md 第一步、#882 六片取证和执行线程分工，仅处理 Node 安装、迁移、启动、绑定、附件、服务路径、Solo 模型、目录恢复与 desktop-local-admin 非 CLI 部分。#889 负责 CLI 替身与其自启适配，#890 负责 lifecycle/device-pairing。不改 IM、生产宿主、发布包和常驻 CI。
 
 ## 现象与复现
-对比 Windows 2025 [首轮](https://github.com/Mrchen116/nano-multiagent/actions/runs/51091637783) 和 [第二轮](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112347408)，本范围 17 项重复失败、目录恢复新增 1 项。第二轮 job 157835756668 安装七项、迁移一项，157835757967 启动、绑定、恢复各一项，157835756854 附件一项和 Solo 两项，157835756796 PATH 一项，157835756058 管理两项。按对应九个 test.ts 文件在构建 Node 和两个 Windows host 后运行 Vitest。
+对比 Windows 2025 [首轮](https://github.com/Mrchen116/nano-multiagent/actions/runs/51091637783) 和 [第二轮](https://github.com/Mrchen116/nano-multiagent/actions/runs/51112347408)，本范围 16 项重复失败、目录恢复新增 1 项。第二轮 job 157835756668 安装七项、迁移一项，157835757967 启动、绑定、恢复各一项，157835756854 附件一项和 Solo 两项，157835756796 PATH 一项，157835756058 管理两项。按对应九个 test.ts 文件在构建 Node 和两个 Windows host 后运行 Vitest。
 
 ## 影响与根因
 测试在进入真实业务断言前就可能失败。硬编码 /bin/bash 和 POSIX PATH 无法启动 Windows 安装样本，JSON 字符串会转义反斜杠，Darwin 路径样本含 Windows 盘符。stat 的 0666 不能说明 NTFS DACL 是否私有。绑定、删除共享 PowerShell 持锁进程，15 秒超时日志不能区分启动、锁重试或回收。管理员用例将普通进程冒充带原生控制管道的任务，stop 两次约 5 秒超时，回滚子进程日志缺失。不同根因分项取证，目前无法据此认定生产数据损坏。
