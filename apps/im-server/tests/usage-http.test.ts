@@ -309,6 +309,7 @@ it('delivers independent account rows even when an older receiver rejects local 
  const {Usage}=await import('../src/usage.js');
  const u=new Usage({mode:'personal',receiverUrl:'http://127.0.0.1:'+(sink.address() as {port:number}).port+'/im/v1/usage/ingest',allowPrivateHttp:true,token:'test-write'},join(dir,'usage.sqlite'),()=>true,()=>'owner');
  try{
+  await expect.poll(()=>u.state('owner').available,{timeout:5000}).toBe(true);
   await u.setDesktop(randomUUID());
   const desktop=u.factState('owner');
   u.metric('owner','agents_created');

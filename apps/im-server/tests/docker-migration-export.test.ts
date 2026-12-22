@@ -412,4 +412,4 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
     seeded.db.close();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000); // Includes the compiled CLI, native permission check, extraction, second server and real login.
