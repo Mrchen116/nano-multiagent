@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
-import { prepareProfile, RuntimeClient } from '../lib/client.js';
+import { prepareProfile, RuntimeClient, terminateRuntimeTree } from '../lib/client.js';
 import { registerNoopTaskHosts } from './helpers/noop-task-hosts.js';
 import {childProbe, nativeChildren} from './helpers/native-child-probe.js';
 
@@ -461,6 +461,23 @@ describe.each(['model', 'tool'])('', phase => {
   const mark = (stage: string) => console.log('shutdown recovery', phase, stage, Date.now() - startedAt);
   const launch = () => new RuntimeClient({ home, cwd: home, env: { NANO_TEST_KEY: 'fixture' } });
 
+  // A Vitest deadline alone does not unblock a pending native RPC.
+  const bounded = async (runtime: RuntimeClient, label: string, ms: number, operation: Promise<void>) => {
+    const timeout = Promise.withResolvers<never>();
+    const timer = setTimeout(() => timeout.reject(new Error(`${label} exceeded ${ms}ms`)), ms);
+    try {
+      await Promise.race([operation, timeout.promise]);
+    } catch (error) {
+      const child = runtime.process;
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        await terminateRuntimeTree(child.pid);
+        await runtime.exited;
+      }
+      throw error;
+    } finally { clearTimeout(timer); }
+  };
+  const stop = (runtime: RuntimeClient) => bounded(runtime, 'shutdown', 5000, runtime.shutdown());
+
   // Keep both the first cold boot and fixture cleanup out of the 20s recovery deadline.
   aroundEach(async run => {
     startedAt = Date.now();
@@ -490,12 +507,12 @@ describe.each(['model', 'tool'])('', phase => {
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
       await configureProvider(home, 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1', 'anthropic-messages');
       client = launch();
-      await ensureRoot(client, home, [tool]);
+      await bounded(client, 'initial startup', 20000, ensureRoot(client, home, [tool]));
       mark('ready');
       await run();
     } finally {
       try {
-        await client?.shutdown();
+        if (client && client.process.exitCode === null && client.process.signalCode === null) await stop(client);
       } finally {
         const closedServer = new Promise<void>(resolve => server.close(() => resolve()));
         server.closeAllConnections();
@@ -504,17 +521,18 @@ describe.each(['model', 'tool'])('', phase => {
         mark('cleaned');
       }
     }
-  }, 20000);
+  }, 35000); // Allow teardown after the 20s startup limit, even if shutdown and tree cleanup each need 5s.
 
-  it(`recovers a Global after host shutdown during a ${phase} without repeating its action`, async () => {
+  it(`recovers a Global after host shutdown during a ${phase} without repeating its action`, async ({ signal }) => {
     await submit(client!, 'Save progress once');
     await expect.poll(async () => (phase === 'tool' || parked) && await readFile(join(home, 'actions'), 'utf8').catch(() => ''), {timeout:5000}).toBe('x');
     mark('written');
     const started = Date.now();
-    await client!.shutdown();
+    await stop(client!);
     expect(Date.now() - started).toBeLessThan(5000);
     mark('stopped');
     if (phase === 'model') await expect.poll(() => closed).toBe(true);
+    signal.throwIfAborted();
     restarting = true;
     client = launch();
     await ensureRoot(client, home, [tool]);
