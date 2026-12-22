@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { mkdir, readFile, writeFile, stat, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { LogicalClockController } from '../src/logical-clock.js';
 
 async function rpcCall(socketPath: string, method: string, params?: Record<string, unknown>, token?: string): Promise<unknown> {
@@ -70,6 +70,7 @@ describe('LogicalClockController', () => {
 
   it('serves 0600 Unix socket RPCs, enforces monotonicity, settles node work, and unlinks on close', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-logical-clock-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const sockPath = join(dir, 'clock.sock');
     const baseMs = Date.now() + 3_600_000;
     process.env.NANO_E2E_LOGICAL_CLOCK_SOCKET = sockPath;
@@ -96,7 +97,19 @@ describe('LogicalClockController', () => {
     })!;
 
     try {
+      if (process.platform !== 'win32') {
+        // Simulate a killed previous run. A dead socket is reclaimable, a live one is not.
+        await expect(promisify(execFile)(process.execPath, ['-e',
+          "require('node:net').createServer().listen(process.argv[1], () => process.kill(process.pid, 'SIGKILL'))",
+          sockPath])).rejects.toMatchObject({signal: 'SIGKILL'});
+        expect((await stat(sockPath)).isSocket()).toBe(true);
+      }
       await controller.start();
+      const rival = LogicalClockController.fromEnvironment({
+        advancePartitions: async () => {}, tickNode: async () => {}, isNodeBusy: () => false,
+      })!;
+      await expect(rival.start()).rejects.toThrow();
+      await rival.close();
       let address = sockPath;
       let token: string | undefined;
       if (process.platform === 'win32') {
@@ -134,8 +147,7 @@ describe('LogicalClockController', () => {
       await expect(rpcCall(address, 'clock.advance', { targetMs: targetMs - 1000 }, token)).rejects.toThrow('monotonic');
     } finally {
       await controller.close();
-      await expect(stat(sockPath)).rejects.toThrow();
-      await rm(dir, { recursive: true, force: true });
     }
+    await expect(stat(sockPath)).rejects.toThrow();
   });
 });

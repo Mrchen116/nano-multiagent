@@ -32,7 +32,7 @@ it.each([
   expect(result.stdout.trim()).toBe('done');
 }, 50_000);
 
-it('bounds a partial worker reply and reaps the unresponsive worker and its child', async () => {
+it.each(['stalled', 'exit-on-close'])('bounds a partial reply and reaps the worker tree (%s)', async mode => {
   const program = [
     'import json, sys, tempfile',
     'from pathlib import Path',
@@ -53,12 +53,13 @@ it('bounds a partial worker reply and reaps the unresponsive worker and its chil
   const worker = `
     import {spawn} from 'node:child_process';
     import {createInterface} from 'node:readline';
-    const child = spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+    const child = spawn(process.execPath,['-e','setTimeout(()=>process.exit(),30000)'],{stdio:'ignore'});
     createInterface({input:process.stdin}).on('line', line => {
       const req = JSON.parse(line);
       if (req.op === 'identify' && req.payload.text === '测试') {
         console.log(JSON.stringify({id:req.id,ok:true,result:{pid:process.pid,child:child.pid}}));
-      } else process.stdout.write('{');
+      } else if (req.op === 'shutdown' && '${mode}' === 'exit-on-close') process.exit(17);
+      else process.stdout.write('{');
     });
     setInterval(()=>{},1000);
   `;

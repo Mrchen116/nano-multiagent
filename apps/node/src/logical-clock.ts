@@ -1,15 +1,33 @@
-import { createServer, type Server, type Socket } from 'node:net';
+import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { ensurePrivateDirectory } from './platform-io.js';
-import { chmod, mkdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 
 export interface LogicalClockTarget {
   advancePartitions(nowMs: number, settle: boolean): Promise<void>;
   tickNode(nowMs: number): Promise<void>;
   isNodeBusy(): boolean;
+}
+
+// A killed controller leaves its socket inode behind. Only reclaim the same
+// socket after connection refusal, never a live peer, symlink or ordinary file.
+async function reclaimStaleClock(path: string): Promise<void> {
+  const existing = await lstat(path).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (!existing?.isSocket()) return;
+  const probe = createConnection(path);
+  try {
+    await once(probe, 'connect');
+    throw new Error('Logical clock is already running');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw error;
+    const current = await lstat(path);
+    if (current.dev === existing.dev && current.ino === existing.ino && current.isSocket()) await rm(path);
+  } finally { probe.destroy(); }
 }
 
 /** Isolated E2E-only monotonic logical clock endpoint; zero HTTP surface and refused in public mode. */
@@ -51,6 +69,7 @@ export class LogicalClockController {
     const address = windows ? `\\\\.\\pipe\\nano-clock-${randomUUID()}` : this.socketPath;
     const server = createServer(socket => this.attachSocket(socket));
     if (windows) this.pipeToken = randomUUID();
+    else await reclaimStaleClock(this.socketPath);
     server.listen(address);
     await once(server, 'listening');
     this.server = server;
