@@ -166,20 +166,29 @@ export class WeChatConnection {
     this.stopping = false;
     const dbPath = join(this.wechatConfig.stateRoot, `${safeStateStem(this.wechatConfig.channelId)}.sqlite3`);
     await prepareWeChatState(dbPath);
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec(`
-      PRAGMA journal_mode=WAL;
-      PRAGMA synchronous=NORMAL;
-      CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS seen_msgs(msg_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS quotes(
-        svr_id TEXT PRIMARY KEY,
-        direction TEXT NOT NULL,
-        text TEXT NOT NULL,
-        media_json TEXT,
-        created_at INTEGER NOT NULL
-      );
-    `);
+    const db = new DatabaseSync(dbPath);
+    try {
+      db.exec(`
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS seen_msgs(msg_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS quotes(
+          svr_id TEXT PRIMARY KEY,
+          direction TEXT NOT NULL,
+          text TEXT NOT NULL,
+          media_json TEXT,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      // Elevated Windows tokens can assign newly created SQLite files to Administrators
+      // even when their inherited DACL grants only the current user access.
+      if (process.platform === 'win32') await prepareWeChatState(dbPath);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    this.db = db;
 
     const desiredRevision = String(this.wechatConfig.credentialRevision ?? 1);
     const savedRevision = this.getKv('credential_revision');
