@@ -180,7 +180,7 @@ Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Use
 
 手动复测，常规 PR 和周度 RC 均不触发此命令。在仓库根使用 Node 24.22.1（含 node:sqlite）和 apps/im-server 的 ws 8.20.0。已有依赖可直接用，最小独立 checkout 可在该目录的 node_modules 放置 ws，或按仓库锁文件安装依赖。无需构建 Rust、前端、IM 或配置模型。
 
-只用可信的通用 Solo 包，拒绝预设远程 IM 的候选。隔离目录内关闭自动更新。先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。Windows 只在新建的 Windows Sandbox 内执行。把完整解包目录放在沙盒自身的临时目录下，传与 seed-archives 同级的 CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
+只用可信的通用 Solo 包，拒绝预设远程 IM 的候选。隔离目录内关闭自动更新。先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。本地 Windows 只在新建的 Windows Sandbox 内执行。把完整解包目录放在沙盒自身的临时目录下，传与 seed-archives 同级的 CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
 
 ```sh
 node tests/integration/desktop-benchmark.mjs "<临时宿主绝对路径>" "<40位源码提交>" "<新报告.json>"
@@ -194,3 +194,15 @@ Windows 候选在启动节点时会注册交互账号的计划任务，退出只
 - freshReadyMs 含随包运行时解包、Solo 自动注册、认证与在线，reopenReadyMs 为重开至同一用户的节点上线。setupMs 包括本地模型验证保存、能力查询、绑定和角色读取。restoreMs 为重开后的绑定与历史核验。
 - 逐轮从提交输入前计时。wsMs 在匹配 WS 帧抵达时记录，persistedMs 为独立 SQLite 连接每 25 ms 读到同一回复的时间，包含调度与轮询误差，不能推断物理刷盘顺序。completedMs 是轮询观察到对应回合完成的时间。控制台 wait 日志有 300 ms 轮询误差，以 JSON 为准。
 - 在同机、同电源模式、相近负载、相同驱动版本下交替跑基线和候选，先各一次，出现差异再各跑至少三次。分别比较启动、绑定、第 1 和第 4 条及其余四条的中位数和范围，保留每次 JSON、驱动提交、机器标签与负载记录。headless-host 不测首窗、界面绘制或外部推理，跨机单点不设门限。
+
+### 托管 Windows 复测
+
+独立的 [Desktop benchmark](../../.github/workflows/desktop-benchmark.yml) 只接受手动触发。工作流进入默认分支后，在 Actions 选择 Desktop benchmark → Run workflow，使用受信的分支，填入已核验候选的完整源码 SHA。等价命令如下。
+
+```sh
+gh workflow run desktop-benchmark.yml --ref develop -f source_sha=0e1e2b987f486d64128a4706e418cb9b6a1e0653
+```
+
+首个受信样本固定为 CI 51335556564 的 17665376568。只允许清单中的源码和 ZIP 摘要，过期或不匹配即失败。换样本时通过审查同步更新默认 SHA、允许值、来源及 ZIP 摘要，不接受任意链接或访问令牌。源码取随包 manifest.source_commit，PR 构建使用临时合并提交，不能拿分支 head 代替。
+
+空白 GitHub 托管 Windows VM 校验包并静默安装，复制带 seed 的程序目录到临时区，运行上述 CLI。Runner 和工作流环境标记仅防误用，禁止在普通机器伪造。下载 Actions 产物 desktop-benchmark-<run>-<attempt> 中的 report.json，保留 14 天。计划任务随 VM 回收，不能用 hosted 与个人电脑作同机比较。
