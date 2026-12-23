@@ -23,16 +23,16 @@
 
 | 位置 | 现状实现 | 缺陷与影响 |
 |---|---|---|
-| [cli-workers.ts](../../../packages/cli-runtime/src/runtime/cli-workers.ts) L198、L488–493 | `finish()` 无条件调用 `closeWorkerRuntime()`；`onActivity` 在 `driverRef.ended && handle.thread && handle.state === 'completed'` 时直接调用 `finish(handle, 'failed', ...)` | ① 每次回合结束 0 秒强杀 CLI 与其子进程树（本地预览当场死链、每次多轮对话都冷启动）；② 若进程处于空闲态并自行退出，会误拆仍可通过 `cliSessionId` 恢复的直交话题 |
-| [cli-main-runtime.ts](../../../packages/cli-runtime/src/runtime/cli-main-runtime.ts) L513–540、L676–681、L2062–2095、L2554–2567 | 每个 `LiveSessionSlot` 各自持有独立 `LocalCliWorkers`，无跨会话热 Worker 上限；`hibernateSession()` 调用 `slot.workers?.closeIdle()`，但 `recoverAgent(switching=true)` 与 `update.prepare` 未释放空闲热 Worker | `CliMainRuntime` 主引擎已有 15 分钟 `idle_warm`，但下属一级 Worker 无统一热池与上限治理，切引擎或更新准备阶段也可能遗留热进程 |
-| [manager.ts](../../../packages/dsh-integration/src/local-workers/manager.ts) L347–353、L1220–1254、L1558–1565、L1665–1671、L1877–1913 | `onEnd` `finally` 无条件 `this.close(row.workerId)`；`control('stop')` 未对已 `completed` Worker 调用 `this.close(id)`；`activate()` 复用 `live` 时未校验 `live.cli.ended`、`hasComputer` 被撤权（`!nextRelease`）、插件增删（`pluginSignature`）及自定义 ACP 配置变更；未监听 `onActivity` 清理空闲死进程 | ① DSH 主引擎侧同样 0 秒强杀外部 CLI Worker；② 启用热驻留后若不补全 `stop` 清理、`activate()` 漂移校验与无死锁并发淘汰，会产生僵尸 `Active`、陈旧工具面或并发竞态 |
+| [cli-workers.ts](../../../../packages/cli-runtime/src/runtime/cli-workers.ts) L198、L488–493 | `finish()` 无条件调用 `closeWorkerRuntime()`；`onActivity` 在 `driverRef.ended && handle.thread && handle.state === 'completed'` 时直接调用 `finish(handle, 'failed', ...)` | ① 每次回合结束 0 秒强杀 CLI 与其子进程树（本地预览当场死链、每次多轮对话都冷启动）；② 若进程处于空闲态并自行退出，会误拆仍可通过 `cliSessionId` 恢复的直交话题 |
+| [cli-main-runtime.ts](../../../../packages/cli-runtime/src/runtime/cli-main-runtime.ts) L513–540、L676–681、L2062–2095、L2554–2567 | 每个 `LiveSessionSlot` 各自持有独立 `LocalCliWorkers`，无跨会话热 Worker 上限；`hibernateSession()` 调用 `slot.workers?.closeIdle()`，但 `recoverAgent(switching=true)` 与 `update.prepare` 未释放空闲热 Worker | `CliMainRuntime` 主引擎已有 15 分钟 `idle_warm`，但下属一级 Worker 无统一热池与上限治理，切引擎或更新准备阶段也可能遗留热进程 |
+| [manager.ts](../../../../packages/dsh-integration/src/local-workers/manager.ts) L347–353、L1220–1254、L1558–1565、L1665–1671、L1877–1913 | `onEnd` `finally` 无条件 `this.close(row.workerId)`；`control('stop')` 未对已 `completed` Worker 调用 `this.close(id)`；`activate()` 复用 `live` 时未校验 `live.cli.ended`、`hasComputer` 被撤权（`!nextRelease`）、插件增删（`pluginSignature`）及自定义 ACP 配置变更；未监听 `onActivity` 清理空闲死进程 | ① DSH 主引擎侧同样 0 秒强杀外部 CLI Worker；② 启用热驻留后若不补全 `stop` 清理、`activate()` 漂移校验与无死锁并发淘汰，会产生僵尸 `Active`、陈旧工具面或并发竞态 |
 
 ### 既有约束
 
-- **依赖边界红线（[SPEC.md](../../../SPEC.md)、[test_runtime_dependency_contract.py](../../../tests/contract/test_runtime_dependency_contract.py)）**：`packages/cli-runtime` 严禁 import `@deepseek-ai/*`、PA、Channels、IM 或 Node；`packages/dsh-integration` 可通过公开导出 `@nano/cli-runtime` 复用共享策略。
-- **运行中自定义 ACP Worker 保护（[global-agent.md](../../specs/gateway/global-agent.md) L607）**：节点或 Agent 配置缩减、编辑或删除本地自定义 ACP 引擎时，已在运行中的既有 Worker 不得被强行中止，`delegate_worker(send/stop)` 与 `read_worker` 继续正常工作。
+- **依赖边界红线（[SPEC.md](../../../../SPEC.md)、[test_runtime_dependency_contract.py](../../../../tests/contract/test_runtime_dependency_contract.py)）**：`packages/cli-runtime` 严禁 import `@deepseek-ai/*`、PA、Channels、IM 或 Node；`packages/dsh-integration` 可通过公开导出 `@nano/cli-runtime` 复用共享策略。
+- **运行中自定义 ACP Worker 保护（[global-agent.md](../../../specs/gateway/global-agent.md) L607）**：节点或 Agent 配置缩减、编辑或删除本地自定义 ACP 引擎时，已在运行中的既有 Worker 不得被强行中止，`delegate_worker(send/stop)` 与 `read_worker` 继续正常工作。
 - **进程树清理与防泄漏**：被回收的 CLI 进程仍通过 `CliProcess.close()` → `terminateRuntimeTree(pid)` 彻底回收整棵子进程树与临时 `mcp.json` / 私有 socket，绝不放任僵尸后台进程长期残留。
-- **测试文件 400 行红线（[test_test_naming_and_size_contract.py](../../../tests/contract/test_test_naming_and_size_contract.py)）**：新增测试文件严格控制在 400 行以内，使用行为命名。
+- **测试文件 400 行红线（[test_test_naming_and_size_contract.py](../../../../tests/contract/test_test_naming_and_size_contract.py)）**：新增测试文件严格控制在 400 行以内，使用行为命名。
 - **零 Prompt / 工具契约漂移**：本单元不修改任何模型系统提示词、工具 schema 或 IM/Web/Desktop/iOS 协议，不破坏既有 Prompt Cache 前缀与 `perf-1026-tool-schema-budget`。
 
 ### 可复用能力
@@ -173,7 +173,7 @@ flowchart TD
 
 ## 契约层增量 (delta-spec)
 
-将 [specs/gateway/global-agent.md](specs/gateway/global-agent.md) 归并至 [docs/specs/gateway/global-agent.md](../../specs/gateway/global-agent.md)，并同步更新 [docs/specs/gateway/spec.md](../../specs/gateway/spec.md) 的 `Global Agent` Requirement 计数与对齐信息，明确外部 CLI 一级 Worker 的分层热驻留、有界优先 LRU 回收、fail-closed 终态即关与空闲退出无损冷恢复契约。
+将 [specs/gateway/global-agent.md](specs/gateway/global-agent.md) 归并至 [docs/specs/gateway/global-agent.md](../../../specs/gateway/global-agent.md)，并同步更新 [docs/specs/gateway/spec.md](../../../specs/gateway/spec.md) 的 `Global Agent` Requirement 计数与对齐信息，明确外部 CLI 一级 Worker 的分层热驻留、有界优先 LRU 回收、fail-closed 终态即关与空闲退出无损冷恢复契约。
 
 ## 风险与回退
 
