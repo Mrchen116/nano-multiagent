@@ -43,3 +43,33 @@ Issues Found · 0 CRITICAL / 3 WARNING。需修订后复审。只审方案，未
 - R1-W2 补充隔离启动、驱动、观察、回收、窗口、录屏和真实 Windows 管道验证。
 - R1-W3 明确复查成功时清除旧监督与手动冲突，复查失败保留，拒绝迟到数据。
 - R1-R1 采纳，检查完整读与生命周期结果合并、身份切换。
+
+## Round 2
+
+- reviewer: Codex /root/hd_design，独立 change-design-reviewer
+- target: 8c3a58212，按 c0c7debce..8c3a58212 对照修订及 Author Resolutions。
+- review_mode: delta
+- mode_reason: 新增镜像契约、冲突复查判定及跨平台验收投影，核对这些决定与旧保护的交互。
+- retained_from: Round 1。首文档、业务源、原鉴权与只读桥设计、M1 边界未改。
+- started_at: 2026-12-23T13:21:31+09:00
+- completed_at: 2026-12-23T13:21:57+09:00
+- duration: 26s
+
+### Verdict
+
+Approved · 0 CRITICAL / 0 WARNING。仅为 Gate 2 设计通过，尚无产品实测结论。
+
+### Coverage 与历史问题闭环
+
+- R1-W1 · closed。作者新增 specs/im/desktop-client.md。三个 ADDED 场景覆盖 S1–S5，区分持续十秒与确定性错误、历史隔离和正在失败的操作，限定只读与失效范围。可换用等效的状态聚合方法，现有失联静默、生命周期与离线操作规则继续生效。
+- R1-W2 · closed。作者补全隔离入口和真实断连恢复路径。apps/im-server/src/main.ts:70–82 支持临时库初始化，apps/desktop/src/config.rs:34–69 支持指定根、构建、回环服务与停止。packages/product-contracts/src/im-chat-http.ts:382 的两条 WS 路径允许代理单独切断节点，窗口可对照正常、超过门槛并刷新、操作、恢复。录屏、双语视口和补充用例已划分。现场补充说明将 IM 和代理限制出站，桌面使用独立环境、HOME 和根目录，保留进程出生校验所需的 ps，以实际套接字核实回环。Windows 修订为 native-sync，.github/workflows/ci.yml:478–491 确认现有作业会运行计划新增管道往返和身份拒绝的测试文件。该项待实施取证，不推断 WebView2 画面已验证。
+- R1-W3 · closed。作者在关键决策补充同一上下文主动复查的成功条件。旧进程退出、当前仍停机时，完整读确认冲突解除即可淘汰旧监督错误和启动 409。保留首报与读取失败的保护，区分旧请求与新冲突，未引入代为启停。
+- R1-R1 · accepted。作者将多处读取和变更响应合并纳入身份切换检查，沿用 Round 1 标注的缓存位置执行验证。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无新增。
