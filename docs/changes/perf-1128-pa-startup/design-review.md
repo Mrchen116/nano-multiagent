@@ -1,0 +1,26 @@
+# 设计审查
+
+## Round 1
+
+- reviewer target: /root/design，850b0ca7d（基线 48df81c24）
+- review_mode: full
+- mode_reason: 首轮独立审查
+- started_at: 2026-12-23T17:38:49+09:00
+- completed_at: 2026-12-23T17:39:23+09:00
+- duration: 34s
+- Verdict: Issues Found，1 CRITICAL / 0 WARNING
+
+### Coverage
+
+核对 motivation、design 和 M1。agent-lifecycle-host.ts:223、relay-session.ts:172 分别进入 startAgent、start。runtime-partitions.ts:247–299 的单飞与 runtime-hosts.ts:277 的初始化回调适合承担依赖，client.ts:301–389 已有启动清理，无需改 DSH、崩溃预算或 SLA。提前加载限制于有需求的个人分区，门后沿用生命周期、快照同步与停用检查，快照请求后的失败保留 resumeModelDependents。gateway/service-lifecycle.md:317–331 与 personal-agent 的现有语义不变，no spec delta 合理。无迁移、UI、模型输入或交付载体变化，无需原型或录屏。单组文件范围清晰，节点回归与双进程证据适用，整机由委派方另验。恢复验证缺口见下。
+
+### Issues
+
+- R1-C1 CRITICAL · design.md 方案第二段及 M1。已绑定 DSH PA 配置落盘后、回执完成前退出，重开时 ordinary.onReady 等 operations.recover（runtime-hosts.ts:396–402）。即使配置已一致，pending 回执仍执行 prepare（packages/personal-assistant/src/configuration.ts:165–196），经 agent-configuration-service.ts:329 和 runtime-partitions.ts:486–491 等待同一 PA 的 starting。该 PA 又等待 ordinary 完整 onReady，形成死锁。initialRole 保护仅覆盖 ordinary，快照依赖集合不参与此环。需明确如何拆环并覆盖 pending PA 回放能完成、快照顺序及单次启动，例如有待恢复配置时沿用原启动路径。
+
+### 历史问题与建议
+
+首轮，无历史问题。无额外建议。
+
+### Author Resolutions
+R1-C1 accepted。设计补充配置恢复约束、回放测试和并发队列保护。

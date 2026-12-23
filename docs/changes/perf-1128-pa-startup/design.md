@@ -11,3 +11,6 @@ no spec delta。gateway/service-lifecycle 的按需启动和停用、personal-ag
 | ID | 依赖 | 并行组 | 文件 | 退出标准 |
 |---|---|---|---|---|
 | M1-overlap | 无 | 单组 | apps/node/src/runtime-{partitions,hosts}.ts 与节点测试 | [worker] 两入口并发单次加载，普通失败回收、重试、ROLE、注销回归与真实进程时序。[reviewer] 重开保留就绪和停用边界，零需求不唤醒。 |
+
+## 配置恢复的顺序约束
+M1 仅在 ConfigurationOperations.busy 为假时允许提前启动。已有排队或持久化 pending 操作沿用原路径，允许 ordinary 的 onReady 按原行为先按需启动 PA。覆盖回放 prepare、快照和单次启动。若启动中新增配置请求撞上正在等前置条件的个人分区，prepare/apply 快速报告恢复未完成，避免队列等待自身。只在前置等待期间生效，前置完成即解除，不能改变正常 PA 初始化期间的配置路由。
