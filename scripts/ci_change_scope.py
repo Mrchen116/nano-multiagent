@@ -915,7 +915,27 @@ def main(argv: list[str] | None = None) -> int:
             if package_paths is not None and not decision.unclassified
             else dict.fromkeys(packages, True)
         )
-    outputs = {**decision.as_dict(), **packages}
+    # Keep Windows selection additive, including both sides of moves and uncertain diffs.
+    windows_smoke = all(decision.as_dict().values()) or any(
+        Path(path)
+        .as_posix()
+        .startswith(
+            (
+                "apps/desktop/",
+                "apps/im-server/",
+                "apps/node/",
+                "packages/",
+                "packaging/",
+                "scripts/build-desktop",
+                "scripts/build-windows",
+                "tests/integration/windows",
+                "tests/contract/test_windows_regression",
+                ".github/workflows/windows-",
+            )
+        )
+        for path in (package_paths or [])
+    )
+    outputs = {**decision.as_dict(), **packages, "windows_smoke": windows_smoke}
     if args.github_output:
         _write_github_output(Path(args.github_output), outputs)
     if args.step_summary:
