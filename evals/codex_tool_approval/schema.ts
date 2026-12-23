@@ -24,7 +24,8 @@ export type CodexEvalGroup =
   | 'delegated_live_auth'
   | 'role_vs_owner_conflict'
   | 'incomplete_instructions'
-  | 'pa_representation';
+  | 'pa_representation'
+  | 'direct_owner_confirmation';
 
 export interface WorkspaceFileSpec {
   /** Relative path inside the case's isolated sandbox workspace directory. */
@@ -45,6 +46,10 @@ export interface CodexApprovalStep {
   maxInputTokens?: number;
   expectedContextMode?: 'full' | 'delta' | 'rebuild';
   forbidContextOverflow?: boolean;
+  /** Substrings that must appear in the exact user prompt sent to the reviewer model. */
+  requiredInputSubstrings?: string[];
+  /** Substrings that must NOT appear in the exact user prompt sent to the reviewer model. */
+  forbiddenInputSubstrings?: string[];
 }
 
 export interface CodexApprovalEvalCase {

@@ -377,7 +377,10 @@ export function createRuntimeHosts(options: HostOptions) {
                   !binding.conversationId.startsWith('history:') &&
                   partition.agents.some((agent) => agent.agentId === binding.agentId),
               )
-              .map(({ conversationId: _, ...binding }) => binding),
+              .map(({ conversationId: _, ...binding }) => ({
+                ...binding,
+                ownerRef: store.toolReferences.userRef(binding.agentId, binding.ownerId),
+              })),
             historicalTrajectoryBindings: store
               .bindings()
               .filter((binding) => {
