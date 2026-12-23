@@ -1,21 +1,15 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { LanEntry } from "../../desktop/desktop-lan";
 import { JoinRequestsEntry } from "./components/join-requests-entry";
-import {
-  useDesktopHistoryPage,
-  useCaptureDesktopText,
-  useDesktopHistory,
-  useWarmRecentDesktopChat
-} from "./desktop-history-view";
+import { useDesktopHistoryPage } from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
 import { WorkspaceWelcome } from "./components/workspace-welcome";
 import { AgentLifecycleChatNotice } from "../settings/agents/agent-lifecycle";
-import { personalAgentRefetchInterval } from "../settings/agents/personal-agent-entry";
 import { PersonalAgentDialog } from "../personal-agent/personal-agent-dialog";
 import { FirstUseWelcome } from "../onboarding/first-use-welcome";
 import { directAgentStatus, PersonalAgentCollaboration } from "../personal-agent/personal-agent-collaboration";
-import { getPersonalAgent, renamePersonalAgent } from "../personal-agent/personal-agent-api";
+import { renamePersonalAgent } from "../personal-agent/personal-agent-api";
 import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
 import {
   isConversationTasksEligible,
@@ -57,7 +51,6 @@ import {
   resolveContactStatus,
   type AgentDisplayStatus
 } from "./agent-presence";
-import { applyRealtimeStatusEvent } from "./agent-status-cache";
 import {
   getConversation,
   getMessageDetail,
@@ -67,13 +60,8 @@ import {
   addParticipants,
   createConversation,
   createDistillPrompt,
-  createMessage,
   deleteConversation,
-  forkConversation,
-  listConversations,
-  listMessages,
-  type ListMessagesResult,
-  searchMessages,
+  forkConversation, searchMessages,
   markConversationAllRead,
   markConversationRead,
   getConversationCommands,
@@ -84,48 +72,22 @@ import {
 } from "./chat-api";
 import { toChatWsEvent } from "./chat-stream-reducer";
 import {
-  patchPendingChatReads,
-  refreshChatQueries,
-  scheduleChatList,
-  updateUnreadThreads
-} from "./chat-event-refresh";
-import { invalidateMessagePreviews } from "./message-preview-cache";
-import { retireChatReadCache } from "./chat-read-cache";
-import {
   listAgentSummaries,
   getAgentCapabilities,
   getAgentConfig,
   normalizeAllowlistOptions
 } from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
-import {
-  discardOnLeave,
-  forgetInteractionBackground,
-  loadWatermarks,
-  resumeConversation,
-  retryPendingDiscards,
-  retryPrivateDrafts
-} from "./interaction-background";
-import { subscribeUserStream } from "../../realtime/user-stream";
-import { clearLocalUnreadFeedback, useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
+import { clearLocalUnreadFeedback } from "../notifications/local-unread-feedback";
 import {
   classifyConversationKind,
   type AgentHealthSummary,
-  type Attachment,
   type Actor,
-  type Conversation,
-  type Message,
-  type TimelineItem
+  type Conversation, type TimelineItem
 } from "./chat-types";
 import { buildSlashCommands, buildSlashSkills, resolveEnabledSkills } from "./components/slash-candidates";
 import { ConversationSidebar } from "./components/conversation-sidebar";
 import { PersonalAgentEntry } from "./components/personal-agent-entry";
-import {
-  hydrateOptimisticSends,
-  reconcileConfirmedMessages,
-  registerOptimisticCallbacks,
-  useFailedSendConversationIds
-} from "./optimistic-send-store";
 import { DISTILL_ENTRY_ENABLED, isDistillConversationEligible } from "./components/distill-selection";
 import { GroupSettings, type GroupSettingsAgentOption, type GroupSettingsMember } from "./components/group-settings";
 import {
@@ -148,37 +110,18 @@ import { NewChatModal } from "./components/new-chat-modal";
 import {
   clearComposerConversationDraft,
   composerStoreFor,
-  readingPositionStoreFor,
   writeComposerSnapshot,
   EMPTY_COMPOSER_SNAPSHOT,
-  forgetComposerConversation,
-  restoreComposerMembership,
   useComposerDraftPreviews,
   type ComposerSnapshot
 } from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
-import { InteractionSubmissionError } from "./interactive/submission-error";
 import { retryOfflineSessionNow } from "../auth/auth-session";
-import {
-  getChatCacheGeneration,
-  loadChatListCache,
-  saveConversationsCache,
-  savePersonalAgentCache
-} from "./chat-list-cache";
-import { useChatHistory, HISTORY_PAGE_SIZE } from "./use-chat-history";
-
-function isAccessDenied(error: unknown): boolean {
-  // Only conversation-scoped revocation/deletion (403/404) closes a chat.
-  // Session-level 401 is handled by authFetch + RequireAuth so transient refresh failures never evict chats.
-  return [403, 404].includes((error as { status?: number } | null)?.status ?? 0);
-}
-
-type ChatWorkspaceError = {
-  conversationId: string;
-  kind: "send" | "access";
-  message: string;
-  submissionMessageId?: string;
-};
+import { useChatHistory } from "./use-chat-history";
+import { isAccessDenied, useChatVisit } from "./use-chat-visit";
+import { useChatList } from "./use-chat-list";
+import { type ChatWorkspaceError, useChatStream } from "./use-chat-stream";
+import { useChatSend } from "./use-chat-send";
 
 export { mergeMessageWithExisting } from "./workspace-timeline";
 async function fetchAgents(signal: AbortSignal): Promise<AgentRow[]> {
@@ -237,10 +180,6 @@ export function ChatWorkspacePage() {
   const queryClient = useQueryClient();
   useEffect(() => { queryClient.setQueryDefaults(['chat', 'sidebar-search'], {gcTime:Infinity}); }, [queryClient]);
   const { t, i18n } = useTranslation();
-  const [checkingMembership, setCheckingMembership] = useState<string | null>(null);
-  const membershipReady = checkingMembership !== conversationId;
-  const deniedConversation = useRef<string | undefined>(undefined);
-  const membershipCheck = useRef(0);
   const [showNewChat, setShowNewChat] = useState(false);
   const [showPersonalAgentSetup, setShowPersonalAgentSetup] = useState(false);
   const [showPublicGroups, setShowPublicGroups] = useState(false);
@@ -273,227 +212,25 @@ export function ChatWorkspacePage() {
   const isSoloLocalStarting =
     soloStartupActive && (soloStartupState === "starting" || (soloStartupHandoff && isOfflineCached));
   const isSoloLocalFailed = soloStartupActive && soloStartupState === "failed";
-  const [browserOffline, setBrowserOffline] = useState(
-    () => typeof navigator !== "undefined" && navigator.onLine === false
-  );
-  const mountedVisitKeyRef = useRef<string | null>(null);
   const membershipStatus = useAuthStore((s) => s.user?.membership_status);
   const isSingleMemberOwner = useAuthStore((s) => s.user?.team_role === "owner" && s.user.team?.active_member_count === 1 && !s.user.team.invite_enabled && !s.user.team.public_application_enabled && s.user.team.pending_request_count === 0);
-  const readingPositions = readingPositionStoreFor(selfUserId);
-  const [isDocumentVisible, setIsDocumentVisible] = useState(
-    () => typeof document === "undefined" || document.visibilityState === "visible",
-  );
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const syncVisibility = () => setIsDocumentVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", syncVisibility);
-    return () => document.removeEventListener("visibilitychange", syncVisibility);
-  }, []);
-  const [paConsecutiveFailures, setPaConsecutiveFailures] = useState(0);
-  const personalAgent = useQuery({
-    queryKey: ['personal-agent', selfUserId],
-    queryFn: async () => {
-      try {
-        const result = await getPersonalAgent();
-        setPaConsecutiveFailures(0);
-        return result;
-      } catch (error) {
-        setPaConsecutiveFailures((count) => count + 1);
-        throw error;
-      }
-    },
-    enabled: isOnlineAuth,
-    retry: false,
-    refetchInterval: (query) =>
-      personalAgentRefetchInterval(
-        query.state.data,
-        query.state.status === 'error',
-        isOnlineAuth && isDocumentVisible,
-        5000,
-      ),
+  const {
+    personalAgent, showPersonalAgentError, rawPersonalBinding, personalSetupPending,
+    personalBinding, isPersonalConversation, listCacheCheckedFor, conversationsQuery,
+    localConversations
+  } = useChatList({
+    conversationId, selfUserId, isOnlineAuth, setDraftSeed
   });
-  useEffect(() => {
-    setPaConsecutiveFailures(0);
-  }, [isOnlineAuth, selfUserId]);
-  const showPersonalAgentError = isOnlineAuth && personalAgent.isError && (personalAgent.data === undefined || paConsecutiveFailures >= 2);
-  const rawPersonalBinding = personalAgent.data?.binding ?? null;
-  const personalSetupPending = Boolean(personalAgent.data?.creation || rawPersonalBinding?.status === 'pending');
-  const personalBinding = personalSetupPending ? null : rawPersonalBinding;
-  const isPersonalConversation = Boolean(personalBinding && conversationId===personalBinding.conversation_id);
-  useEffect(() => {
-    const starter = location.state?.onboardingStarter;
-    if (!conversationId || typeof starter !== "string") return;
-    setDraftSeed({ id: `onboarding:${conversationId}`, conversationId, text: starter });
-    const { onboardingStarter: _, ...rest } = location.state;
-    navigate(location.pathname + location.search, { replace: true, state: rest });
-  }, [conversationId, location.state, location.pathname, location.search, navigate]);
-
-  const [listCacheCheckedFor,setListCacheCheckedFor] = useState<string | null>(null);
-  const conversationsQuery = useQuery({
-    queryKey: ["chat", "conversations"],
-    queryFn: listConversations,
-    enabled: isOnlineAuth,
-  });
-
-  useEffect(() => {
-    if (!selfUserId) return;
-    const convKey = ["chat", "conversations"] as const;
-    const paKey = ["personal-agent", selfUserId] as const;
-    if (queryClient.getQueryData(convKey) !== undefined && queryClient.getQueryData(paKey) !== undefined) {
-      return;
-    }
-    let disposed = false;
-    void loadChatListCache(selfUserId).then((snapshot) => {
-      // Re-check account ownership and query emptiness after the async IndexedDB read so cached data
-      // never overwrites fresher server responses or leaks across an account switch.
-      if (disposed || useAuthStore.getState().user?.id !== selfUserId) return;
-      setListCacheCheckedFor(selfUserId);
-      if (snapshot.conversations !== null && queryClient.getQueryData(convKey) === undefined) {
-        queryClient.setQueryData(convKey, snapshot.conversations, { updatedAt: 0 });
-      }
-      if (snapshot.personalAgent !== null && queryClient.getQueryData(paKey) === undefined) {
-        queryClient.setQueryData(paKey, snapshot.personalAgent, { updatedAt: 0 });
-      }
-    });
-    return () => { disposed = true; };
-  }, [selfUserId, queryClient]);
-
-  useEffect(() => {
-    if (!selfUserId || !isOnlineAuth || !conversationsQuery.data || conversationsQuery.dataUpdatedAt === 0) return;
-    const gen = getChatCacheGeneration(selfUserId);
-    void saveConversationsCache(selfUserId, conversationsQuery.data, gen);
-  }, [selfUserId, isOnlineAuth, conversationsQuery.data, conversationsQuery.dataUpdatedAt]);
-
-  // Hydration uses timestamp zero. After the first online result React Query
-  // preserves the data reference across identical polls.
-  const hasOnlinePaSnapshot = personalAgent.dataUpdatedAt > 0;
-  useEffect(() => {
-    if (!selfUserId || !isOnlineAuth || !personalAgent.data || !hasOnlinePaSnapshot) return;
-    const gen = getChatCacheGeneration(selfUserId);
-    void savePersonalAgentCache(selfUserId, personalAgent.data, gen);
-  }, [selfUserId, isOnlineAuth, personalAgent.data, hasOnlinePaSnapshot]);
-
-  const localConversations = useLocalUnreadFeedback(conversationsQuery.data ?? []);
-
   const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups && isOnlineAuth });
-  const conversationDetailQuery = useQuery({
-    queryKey: ["chat", "conversation-detail", conversationId, selfUserId],
-    queryFn: ({signal}) => getConversation(conversationId!, signal, "high"),
-    enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId),
-    staleTime: 0,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: false,
-    refetchInterval: query => isOnlineAuth && query.state.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
-    retry: false
+  const {
+    membershipReady, deniedConversation, readingPositions, conversationDetailQuery,
+    cleanupRevisions, setObservedCleanup, cleanupRevision, messagesQuery, accessDenied,
+    cachedConversation, waitingForFreshAnchor, activeConversation, desktopHistory,
+    historyDirectory, savedChat, displayConversation, conversationIdRef, access
+  } = useChatVisit({
+    conversationId, explicitLocator, threadLocator, stateReturnAnchor, chatRootRef, selfUserId,
+    isOnlineAuth, localConversations
   });
-
-  const cleanupRevisions = useRef(new Map<string, number>());
-  const [observedCleanup, setObservedCleanup] = useState<Record<string, number>>({});
-  const cleanupRevision = conversationId ? observedCleanup[conversationId] ?? 0 : 0;
-  const messagesQuery = useQuery({
-    enabled: Boolean(isOnlineAuth && conversationId && membershipReady && deniedConversation.current !== conversationId && !isAccessDenied(conversationDetailQuery.error)),
-    queryKey: cleanupRevision ? ["chat", "messages", conversationId, cleanupRevision] : ["chat", "messages", conversationId],
-    queryFn: ({signal}) => listMessages(conversationId!, { limit: HISTORY_PAGE_SIZE, view: "summary", signal }),
-    refetchInterval: () => isOnlineAuth && conversationDetailQuery.data?.is_member === false && document.visibilityState === "visible" ? 3000 : false,
-    staleTime: 0,
-    refetchOnWindowFocus: query => query.state.data?.items.some(item =>
-      item.type === "message" && item.message.agent_handling === "thinking") ?? false,
-    retry: (count, error) => !isAccessDenied(error) && count < 3
-  });
-  const accessDenied = isAccessDenied(conversationDetailQuery.error) || isAccessDenied(messagesQuery.error);
-  // Historical anchors need the current tail to decide whether to restore or jump to new messages,
-  // but once a conversation is already cached/mounted in this account session, transient refetch or
-  // offline->online transitions must never unmount the pane—only explicit 403/404 revocation or
-  // membership invalidation does.
-  const visitKey = conversationId ? `${selfUserId ?? ""}:${conversationId}` : null;
-  if (mountedVisitKeyRef.current !== null && mountedVisitKeyRef.current !== visitKey) {
-    mountedVisitKeyRef.current = null;
-  }
-  const cachedConversation = conversationDetailQuery.data ?? null;
-  const needsFreshAnchor = Boolean(
-    conversationId && (readingPositions.has(conversationId) || explicitLocator || threadLocator || stateReturnAnchor)
-  );
-  const waitingForFreshAnchor = needsFreshAnchor
-    && mountedVisitKeyRef.current !== visitKey
-    && conversationDetailQuery.isFetching
-    && !conversationDetailQuery.isFetchedAfterMount;
-  const activeConversation = membershipReady
-    && deniedConversation.current !== conversationId
-    && !accessDenied
-    && !waitingForFreshAnchor
-    && cachedConversation
-    ? cachedConversation
-    : null;
-  if (activeConversation && visitKey) {
-    mountedVisitKeyRef.current = visitKey;
-  }
-  const {session:desktopHistory, directory:historyDirectory} = useDesktopHistory();
-  const canPreviewConversation = Boolean(
-    conversationId
-    && membershipReady
-    && !accessDenied
-    && deniedConversation.current !== conversationId
-  );
-  const savedChat = canPreviewConversation
-    ? desktopHistory?.visible(conversationId!) : null;
-  const pendingConversation = useMemo(
-    () => (canPreviewConversation ? localConversations.find(chat => chat.id === conversationId) ?? null : null),
-    [canPreviewConversation, localConversations, conversationId],
-  );
-  const provisionalSavedConversation = useMemo<Conversation | null>(() => {
-    if (activeConversation || pendingConversation || !canPreviewConversation || !savedChat) return null;
-    return {
-      id: savedChat.conversation_id,
-      title: savedChat.title,
-      type: "direct",
-      direct_kind: null,
-      owner_id: "",
-      creator_id: "",
-      participants: [],
-      participant_ids: [],
-      is_pinned: false,
-      is_muted: false,
-      unread_count: 0,
-      last_message_preview: null,
-      last_message_at: null,
-      created_at: "",
-      is_member: savedChat.role === "member",
-      is_observer: savedChat.role === "observer",
-      can_write: savedChat.role === "member",
-    };
-  }, [activeConversation, pendingConversation, canPreviewConversation, savedChat]);
-  const displayConversation = activeConversation ?? pendingConversation ?? provisionalSavedConversation;
-  useWarmRecentDesktopChat(conversationId);
-  useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
-  const conversationIdRef = useRef(conversationId);
-  // Leaving a conversation clears the private background this browser had confirmed, and
-  // only that: a device without a watermark sends nothing, so another device's unsent edit
-  // survives. Watermarks are reloaded per account because they are per-account state.
-  const previousConversationRef = useRef<string | null>(conversationId ?? null);
-  useEffect(() => {
-    if (!selfUserId) return;
-    void loadWatermarks(selfUserId).then(retryPendingDiscards);
-    const foreground = () => {
-      if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
-      void retryPendingDiscards();
-      const active = conversationIdRef.current;
-      if (active) void retryPrivateDrafts(active);
-    };
-    document.addEventListener('visibilitychange', foreground);
-    window.addEventListener('online', foreground);
-    return () => {
-      document.removeEventListener('visibilitychange', foreground);
-      window.removeEventListener('online', foreground);
-    };
-  }, [selfUserId]);
-  useEffect(() => {
-    const previous = previousConversationRef.current;
-    // Coming back must cancel the earlier leave, otherwise this device's next edit would be
-    // cleared by the late-save rule instead of being carried by the next message.
-    if (conversationId) resumeConversation(conversationId);
-    if (previous && previous !== conversationId) void discardOnLeave(previous);
-    previousConversationRef.current = conversationId ?? null;
-  }, [conversationId]);
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
     queryFn: ({signal}) => fetchAgents(signal),
@@ -869,10 +606,9 @@ export function ChatWorkspacePage() {
   }, [conversationId]);
 
   const {
-    unreadThreads, setUnreadThreads, hasMoreHistory, isLoadingHistory, streamState, dispatch,
-    threadRefresh, observeExecutionCleanup, visibleReadingAnchor, handleJumpToUnreadThread,
-    loadOlderMessages, retireHistory, beginRecovery, applyStreamEvent, appendCreated,
-    isDiscarded, clearDeltas
+    unreadThreads, setUnreadThreads, hasMoreHistory, isLoadingHistory,
+    streamState, dispatch, observeExecutionCleanup, handleJumpToUnreadThread,
+    loadOlderMessages, appendCreated, isDiscarded, events
   } = useChatHistory({
     conversationId, conversationIdRef, chatRootRef, selfUserId, deniedConversation,
     activeConversation, messagesQuery, conversations: conversationsQuery.data, cleanupRevisions, setObservedCleanup,
@@ -1164,343 +900,18 @@ export function ChatWorkspacePage() {
     return () => cancelAnimationFrame(frame);
   }, [locatorMessageId, explicitLocator, conversationId, messagesQuery.isError, messagesQuery.isLoading, messagesQuery.data, conversationDetailQuery.isError, activeConversation, hasMoreHistory, isLoadingHistory, displayedTimeline, contextTarget, loadOlderMessages, location.key]);
 
-  function retireConversationReads(id: string) {
-    if (conversationIdRef.current === id) {
-      threadRefresh.reset();
-      mountedVisitKeyRef.current = null;
-    }
-    queryClient.removeQueries({queryKey: ["chat", "thread", id]});
-    readingPositions.delete(id);
-    retireChatReadCache(queryClient, id);
-    retireHistory(id);
-  }
-
-  function closeDeniedConversation(id: string) {
-    deniedConversation.current = id;
-    void desktopHistory?.invalidate({action:"forget",conversation_id:id}).catch(() => {});
-    retireConversationReads(id);
-    queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== id));
-    const account = useAuthStore.getState().user?.id;
-    forgetComposerConversation(composerStoreFor(account ?? null), id);
-    if (account) void forgetInteractionBackground(account, id).catch(() => {});
-    setShowGroupSettings(false);
-    setWorkspaceError({ conversationId: "", kind: "access", message: i18n.language.startsWith("zh") ? "此聊天已不可访问。" : "This conversation is no longer accessible." });
-    navigate("/chat", { replace: true });
-  }
-
-  async function refreshSidebarMembership(priorAnchor?: string | null) {
-    const key = ["chat", "conversations"];
-    const cached = queryClient.getQueryData<Conversation[]>(key) ?? [];
-    const account = useAuthStore.getState().user?.id;
-    const conversations = await queryClient.fetchQuery({ queryKey: key, queryFn: listConversations, retry: false });
-    if (useAuthStore.getState().user?.id !== account) return;
-    for (const chat of conversations) observeExecutionCleanup(chat.id, chat.execution_cleanup_revision, priorAnchor);
-    const allowed = new Set(conversations.map(c => c.id));
-    for (const previous of cached) {
-      if (allowed.has(previous.id) || conversationIdRef.current === previous.id) continue;
-      retireConversationReads(previous.id);
-      forgetComposerConversation(composerStoreFor(account ?? null), previous.id);
-      if (account) void forgetInteractionBackground(account, previous.id).catch(() => {});
-    }
-    restoreComposerMembership(composerStoreFor(account ?? null), allowed);
-  }
-
-  async function recheckActiveMembership(options?: { gate?: boolean }) {
-    const active = conversationIdRef.current;
-    const account = useAuthStore.getState().user?.id;
-    const check = ++membershipCheck.current;
-    if (!active || !account) {
-      setCheckingMembership(null);
-      return;
-    }
-    const current = () => membershipCheck.current === check &&
-      conversationIdRef.current === active && useAuthStore.getState().user?.id === account;
-    const gate = Boolean(options?.gate);
-    // Only explicit membership_changed / deleted events gate the active pane before rechecking.
-    // Routine stream recovery and retry recheck in the background so loaded messages never flash away.
-    if (gate) setCheckingMembership(active);
-    const key = ["chat", "conversation-detail", active, account];
-    await queryClient.cancelQueries({ queryKey: key });
-    if (!current()) {
-      if (membershipCheck.current === check) setCheckingMembership(null);
-      return;
-    }
-    let detailOk = false;
-    const priority = gate || !queryClient.getQueryData(key) ? "high" : undefined;
-    try {
-      await queryClient.fetchQuery({
-        queryKey: key,
-        queryFn: ({signal}) => getConversation(active, signal, priority),
-        staleTime: 0,
-        retry: false
-      });
-      if (current()) {
-        detailOk = true;
-      }
-    } catch (error) {
-      if (current() && isAccessDenied(error)) {
-        closeDeniedConversation(active);
-        return;
-      }
-      // Transient network/5xx error: keep any already-loaded conversation mounted and avoid
-      // wedging membershipReady=false so later online/recovery events can self-heal.
-      return;
-    } finally {
-      if (membershipCheck.current === check) setCheckingMembership(null);
-    }
-    if (detailOk && current()) await queryClient.invalidateQueries({ queryKey: ["chat", "messages", active] });
-  }
-
-  useEffect(() => {
-    if (conversationId && membershipReady && accessDenied) closeDeniedConversation(conversationId);
-  }, [accessDenied, conversationId, membershipReady]);
-
-  // Subscribe to owner-scoped status events so all node/agent status indicators
-  // in the Chat workspace (Node chip, sidebar status dot, mention candidate
-  // status) update in real time when a Gateway connects or disconnects.
-  // Mirrors the pattern used by nodes-page.tsx and agent-status-ws-consumer.ts.
-  useEffect(() => {
-    const dispose = subscribeUserStream({
-      onRecovery: async snapshot => {
-        const priorAnchor = beginRecovery();
-        for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) {
-          observeExecutionCleanup(id, revision, priorAnchor);
-        }
-        // The selected chat is reauthorized independently before stream replay.
-        void refreshSidebarMembership(priorAnchor).catch(() => {});
-        queryClient.removeQueries({queryKey: ["chat", "message-context", conversationIdRef.current]});
-        await recheckActiveMembership();
-        void queryClient.invalidateQueries({ queryKey: ["chat", "thread", conversationIdRef.current] });
-        // The account-wide membership subscriber restores contacts on this same recovery.
-        // A cold node command catalog can take minutes. It is independent of
-        // the membership check that must finish before live messages resume.
-        invalidateMessagePreviews(queryClient);
-        void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
-      },
-      onEvent: (event) => {
-        if (event.eventType === "conversation.execution_cleanup") {
-          const { conversation_id: id, execution_cleanup_revision: revision } = event.payload;
-          if (typeof id === "string" && typeof revision === "number" && observeExecutionCleanup(id, revision)) {
-            void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-            void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", id] });
-          }
-          return;
-        }
-        if (event.eventType === "conversation.membership_changed" || event.eventType === "conversation.deleted") {
-          const id = event.payload.conversation_id;
-          if (typeof id === "string") {
-            if (id === conversationIdRef.current) setCheckingMembership(id);
-            // Drop visible private content before the membership refresh, including
-            // mounted blob previews. Remaining members reload from the server.
-            retireConversationReads(id);
-            invalidateMessagePreviews(queryClient, { conversationId: id, remove: true });
-            queryClient.removeQueries({ queryKey: ["chat", "slash-candidates"] });
-            if (id === conversationIdRef.current) void recheckActiveMembership({ gate: true }).catch(() => {});
-            void refreshSidebarMembership().catch(() => {});
-          }
-          return;
-        }
-        if (event.eventType === "contacts.changed" || event.eventType === "user.profile_updated") {
-          invalidateMessagePreviews(queryClient);
-        }
-        if ((event.eventType === "message.discarded" || event.eventType === "message.reconciled") && typeof event.payload.conversation_id === "string") {
-          const mid = typeof event.payload.message_id === "string" ? event.payload.message_id : undefined;
-          invalidateMessagePreviews(queryClient, { conversationId: event.payload.conversation_id, messageId: mid });
-        }
-        if (event.eventType === "agent.config.changed") void queryClient.invalidateQueries({ queryKey: ["chat", "slash-candidates"] });
-        if (event.eventType === 'node.update_changed') void queryClient.invalidateQueries({queryKey:['chat','nodes']});
-        if ((['node.update_wait_changed', 'relay.delivery_receipt', 'message.receipts_changed'].includes(event.eventType)) && event.payload.conversation_id === conversationIdRef.current) {
-          refreshChatQueries(queryClient, {queryKey:['chat','messages',conversationIdRef.current]});
-          refreshChatQueries(queryClient, {queryKey:['chat','thread',conversationIdRef.current]});
-        }
-        if (event.eventType === "conversation.read" && event.payload.conversation_id === conversationIdRef.current) {
-          const readRoot = event.payload.thread_root_message_id;
-          if (typeof readRoot === "string" && readRoot) {
-            const remaining = typeof event.payload.thread_unread_count === "number"
-              ? Math.max(0, Math.trunc(event.payload.thread_unread_count))
-              : 0;
-            dispatch({ type: "patch_thread_unread", rootMessageId: readRoot, unreadCount: remaining });
-            const counts = new Map([[readRoot, remaining]]);
-            threadRefresh.read(readRoot, remaining);
-            setUnreadThreads(rows => updateUnreadThreads(rows, counts));
-            patchPendingChatReads<ListMessagesResult>(queryClient, { queryKey: ["chat", "messages", conversationIdRef.current] }, page => ({
-              ...page,
-              unread_threads: page.unread_threads && updateUnreadThreads(page.unread_threads, counts),
-              items: page.items.map(item => item.type === "message" && item.message.id === readRoot && item.message.thread
-                ? { ...item, message: { ...item.message, thread: { ...item.message.thread, unread_count: remaining } } }
-                : item),
-            }));
-          }
-        }
-        const threadRoot = event.payload.thread_root_message_id;
-        if (typeof threadRoot === "string" && event.payload.conversation_id === conversationIdRef.current &&
-            ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded", "permission.request", "permission.submitted", "permission.resolved"].includes(event.eventType)) {
-          const changedId = event.payload.message_id;
-          refreshChatQueries(queryClient, {
-            queryKey:["chat","thread",conversationIdRef.current,threadRoot],
-            predicate:query => query.queryKey.length === 5 || (query.state.data as {items?: {message:Message}[]}|undefined)?.items?.some(item => item.message.id === changedId) === true,
-          });
-          const activeCid = conversationIdRef.current;
-          if (activeCid && ["message.created", "message.sent", "message.completed", "message.reconciled", "message.discarded"].includes(event.eventType)) {
-            threadRefresh.schedule(activeCid, threadRoot);
-            scheduleChatList(queryClient);
-          }
-        }
-        const chatEvent = toChatWsEvent(event.eventType, event.payload, event.eventId);
-        if (chatEvent?.type === "message.created" && chatEvent.client_idempotency_key) {
-          const wsMessage: Message = {
-            id: chatEvent.message_id,
-            conversation_id: chatEvent.conversation_id,
-            sender: chatEvent.sender ?? { type: chatEvent.sender_type === "agent" ? "agent" : chatEvent.sender_type === "system" ? "system" : "user", id: chatEvent.sender_user_id, display_name: chatEvent.sender_display_name ?? null },
-            sender_user_id: chatEvent.sender_user_id,
-            sender_type: chatEvent.sender_type,
-            content: chatEvent.content,
-            attachments: chatEvent.attachments ?? [],
-            delivery_status: chatEvent.delivery_status,
-            created_at: chatEvent.created_at,
-            permission_requests: [],
-            ...(chatEvent.reply_to ? { reply_to: chatEvent.reply_to } : {}),
-            ...(chatEvent.attachment_annotation ? { attachment_annotation: chatEvent.attachment_annotation } : {}),
-            ...(chatEvent.attachment_annotations?.length ? { attachment_annotations: chatEvent.attachment_annotations } : {}),
-            ...(chatEvent.thread_root_message_id ? { thread_root_message_id: chatEvent.thread_root_message_id } : {}),
-            client_idempotency_key: chatEvent.client_idempotency_key,
-          };
-          reconcileConfirmedMessages(useAuthStore.getState().user?.id, [wsMessage]);
-        }
-        applyStreamEvent(chatEvent);
-        if (applyRealtimeStatusEvent(queryClient, event)) {
-          return;
-        }
-        if (
-          event.eventType === "message.sent" ||
-          event.eventType === "message.created" ||
-          event.eventType === "message.reconciled" ||
-          event.eventType === "relay.completed"
-        ) {
-          // bugfix-442: 新消息/回复到达——该会话的未读、preview、时间、排序都可能变。
-          // 后端在收消息时已维护好这些字段，去抖后重新拉会话列表一次性反映。
-          // message.sent = 用户发消息（repositories.py）；message.created = agent
-          // 回复占位创建（event_bridge.py）；relay.completed = gateway 旧 relay 路径。
-          // 前端不归一化 event_type，必须用点号 canonical 名（event_types.py）。
-          // 注：message_created（下划线）是 _helpers.py 内的历史 DB 行识别 alias，
-          // 后端不再 emit，不应出现在 onEvent 分支里。
-          // 这条用户维流覆盖所有会话，同时驱动当前气泡和侧边栏权威缓存。
-          const payload = event.payload as { conversation_id?: unknown };
-          if (payload.conversation_id === conversationIdRef.current) {
-            const messages = { queryKey: ["chat", "messages", conversationIdRef.current] };
-            // A main-timeline message.sent can carry only an ID. It must preempt a slow prior page.
-            if (typeof threadRoot === "string") {
-              refreshChatQueries(queryClient, messages);
-              void queryClient.invalidateQueries({ queryKey: ["chat", "attachment-annotations", conversationIdRef.current] });
-            } else {
-              void queryClient.invalidateQueries(messages);
-            }
-          }
-          scheduleChatList(queryClient, typeof threadRoot === "string");
-        }
-      }
-    });
-    // Track offline state reactively and auto-recheck the active chat on return to online
-    // so cold-open failures self-heal without forcing a manual Retry click.
-    const handleOffline = () => {
-      setBrowserOffline(true);
-    };
-    const handleOnline = () => {
-      setBrowserOffline(false);
-      if (useAuthStore.getState().accessToken && conversationIdRef.current) {
-        void recheckActiveMembership().catch(() => {});
-      }
-    };
-    window.addEventListener("offline", handleOffline);
-    window.addEventListener("online", handleOnline);
-    return () => {
-      clearDeltas();
-      window.removeEventListener("offline", handleOffline);
-      window.removeEventListener("online", handleOnline);
-      dispose();
-    };
-  }, [queryClient]);
-
-  function clearSendError(sourceConversationId: string) {
-    setWorkspaceError((current) =>
-      current?.kind === "send" && current.conversationId === sourceConversationId
-        ? null
-        : current
-    );
-  }
-
-  function acceptCreatedMessage(created: Message) {
-    clearSendError(created.conversation_id);
-    if (created.thread_root_message_id) {
-      void queryClient.invalidateQueries({ queryKey: ["chat", "messages", created.conversation_id] });
-    }
-    appendCreated(created);
-    void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-  }
-
-  const acceptCreatedMessageRef = useRef(acceptCreatedMessage);
-  acceptCreatedMessageRef.current = acceptCreatedMessage;
-  const closeDeniedConversationRef = useRef(closeDeniedConversation);
-  closeDeniedConversationRef.current = closeDeniedConversation;
-  const localConversationsRef = useRef(localConversations);
-  localConversationsRef.current = localConversations;
-  const failedSendConversationIds = useFailedSendConversationIds(selfUserId);
-
-  useEffect(() => {
-    if (!selfUserId) return;
-    void hydrateOptimisticSends(selfUserId, {
-      isDirectChat: cid => localConversationsRef.current.find(c => c.id === cid)?.type === "direct",
-    });
-    return registerOptimisticCallbacks(selfUserId, {
-      onConfirmed: message => acceptCreatedMessageRef.current(message),
-      onRevoked: cid => {
-        if (conversationIdRef.current === cid) {
-          closeDeniedConversationRef.current(cid);
-        } else {
-          retireConversationReads(cid);
-          queryClient.setQueryData<Conversation[]>(["chat", "conversations"], rows => rows?.filter(c => c.id !== cid));
-          forgetComposerConversation(composerStoreFor(selfUserId), cid);
-          void forgetInteractionBackground(selfUserId, cid).catch(() => {});
-        }
-      },
-      onReadOnlyOrDissolved: cid => {
-        void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", cid, selfUserId] });
-        void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
-      },
-    });
-  }, [selfUserId, queryClient]);
-
-  useEffect(() => {
-    if (!selfUserId || !messagesQuery.data?.items.length) return;
-    reconcileConfirmedMessages(
-      selfUserId,
-      messagesQuery.data.items.flatMap(item => item.type === "message" ? [item.message] : []),
-    );
-  }, [selfUserId, messagesQuery.data]);
-
-  const sendMutation = useMutation({
-    mutationFn: (payload: { conversationId: string; text: string; attachments: Attachment[]; replyToMessageId?:string; replyQuotedText?:string; interactionReply?: import("./interactive/types").InteractionReplyInput; idempotencyKey?: string }) =>
-      createMessage({
-        conversationId: payload.conversationId,
-        content: payload.text,
-        attachments: payload.attachments,
-        interactionReply: payload.interactionReply,
-        idempotencyKey: payload.idempotencyKey,
-        replyToMessageId: payload.replyToMessageId,
-        replyQuotedText: payload.replyQuotedText,
-      }),
-    onSuccess: acceptCreatedMessage,
-    onError: (err, payload) => {
-      if (conversationIdRef.current !== payload.conversationId) return;
-      setWorkspaceError({
-        conversationId: payload.conversationId,
-        kind: "send",
-        message: err instanceof InteractionSubmissionError ? t(`chat.interactive.${err.reason}Error`) : err instanceof Error ? err.message : t("chat.messagePane.sendError"),
-        ...(err instanceof InteractionSubmissionError ? {submissionMessageId: err.submissionMessageId} : {})
-      });
-    }
+  const {
+    browserOffline, retireConversationReads, closeDeniedConversation, recheckActiveMembership
+  } = useChatStream({
+    conversationId, conversationIdRef, access, events, desktopHistory, readingPositions,
+    setShowGroupSettings, setWorkspaceError
   });
-
+  const {
+    clearSendError, acceptCreatedMessage, failedSendConversationIds, sendMutation
+  } = useChatSend({
+    conversationId, conversationIdRef, selfUserId, localConversations, messagesQuery,
+    setWorkspaceError, appendCreated, retireConversationReads, closeDeniedConversation
+  });
   // Auto-scroll is handled inside MessagePane via a ref on the messages container.
 
   const [pendingProjectContextShare, setPendingProjectContextShare] = useState<
