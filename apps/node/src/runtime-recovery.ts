@@ -1,3 +1,4 @@
+import { RecoveryRetry } from './recovery-retry.js';
 import { type NodeAgentLifecycle } from './agent-lifecycle.js';
 import { randomUUID } from 'node:crypto';
 import { type RuntimePartitions, type RuntimePartition } from './runtime-partitions.js';
@@ -120,7 +121,7 @@ export function createRuntimeRecovery(options: RecoveryOptions) {
           })
           .catch(reportError);
   }
-  type ReadyRecovery = { generation: string; timer?: ReturnType<typeof setTimeout>; resume?: () => void };
+  type ReadyRecovery = { generation: string; retry: RecoveryRetry; resume?: () => void };
   const readyRecovery = new Map<string, ReadyRecovery>();
   const readyRecoveryTasks = new Set<Promise<void>>();
   function recoverAfterReady(
@@ -131,10 +132,9 @@ export function createRuntimeRecovery(options: RecoveryOptions) {
   ): void {
     const previous = readyRecovery.get(key);
     if (!current() || previous?.generation === generation) return;
-    clearTimeout(previous?.timer);
-    const recovery: ReadyRecovery = { generation };
+    previous?.retry.cancel();
+    const recovery: ReadyRecovery = { generation, retry: new RecoveryRetry() };
     readyRecovery.set(key, recovery);
-    let delay = 1000;
     const run = () => {
       if (!current() || readyRecovery.get(key) !== recovery) return;
       if (options.updating()) {
@@ -146,9 +146,7 @@ export function createRuntimeRecovery(options: RecoveryOptions) {
         .catch((error) => {
           reportError(error);
           if (!current() || readyRecovery.get(key) !== recovery) return;
-          recovery.timer = setTimeout(run, delay);
-          recovery.timer.unref();
-          delay = Math.min(delay * 2, 30_000);
+          recovery.retry.schedule(run);
         })
         .finally(() => {
           readyRecoveryTasks.delete(task);
@@ -197,7 +195,7 @@ export function createRuntimeRecovery(options: RecoveryOptions) {
       for (const recovery of readyRecovery.values()) recovery.resume?.();
     },
     cancelTimers() {
-      for (const recovery of readyRecovery.values()) clearTimeout(recovery.timer);
+      for (const recovery of readyRecovery.values()) recovery.retry.cancel();
     },
     settle: () => Promise.allSettled(readyRecoveryTasks),
   };

@@ -27,6 +27,7 @@ vi.mock('@nano/channels', async (importOriginal) => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
   transport.registration = undefined;
   transport.options = undefined;
@@ -118,6 +119,66 @@ it('discards a late runtime start even if the replacement socket is already read
   expect(f.errors).toEqual([]);
   expect(f.connected.mock.calls).toEqual([[false], [true]]);
   expect(progress).toHaveBeenCalledTimes(1);
+});
+
+it('leaves the new registration retry intact when the old start fails late', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const old = Promise.withResolvers<void>();
+  const upload = vi.spyOn(f.session.workSync, 'signal');
+  f.start.mockReturnValueOnce(old.promise).mockRejectedValueOnce('new');
+  const first = f.state('ready');
+  expect(f.start).toHaveBeenCalledOnce();
+  await f.state('reconnecting');
+  await f.state('ready');
+  await vi.advanceTimersByTimeAsync(500);
+  old.reject('old');
+  await first;
+  expect(f.errors).toEqual(['new', 'old']);
+  expect(vi.getTimerCount()).toBe(1);
+  await vi.advanceTimersByTimeAsync(499);
+  expect(f.start).toHaveBeenCalledTimes(2);
+  expect(upload).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.start).toHaveBeenCalledTimes(3);
+  expect(upload).toHaveBeenCalledOnce();
+  expect(f.connected.mock.calls).toEqual([[false], [true]]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('retries the connected marker through the cap without reinitializing Work', async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  const upload = vi.spyOn(f.session.workSync, 'signal');
+  const delays = [1000, 2000, 4000, 8000, 16000, 30000, 30000];
+  for (const _ of delays) f.connected.mockRejectedValueOnce('failed to publish');
+  await f.state('ready');
+  for (const [index, delay] of delays.entries()) {
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(f.connected).toHaveBeenCalledTimes(index + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.connected).toHaveBeenCalledTimes(index + 2);
+  }
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(upload).toHaveBeenCalledOnce();
+  expect(f.errors).toEqual(delays.map(() => 'failed to publish'));
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['reconnecting', 'revoked', 'stop'] as const)('cancels registration waiting on %s', async (state) => {
+  vi.useFakeTimers();
+  const f = fixture();
+  f.start.mockRejectedValueOnce('unavailable');
+  const upload = vi.spyOn(f.session.workSync, 'signal');
+  await f.state('ready');
+  expect(vi.getTimerCount()).toBe(1);
+  if (state === 'stop') f.session.cancelRecovery();
+  else await f.state(state);
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.start).toHaveBeenCalledOnce();
+  expect(upload).not.toHaveBeenCalled();
 });
 
 it.each([false, true])('keeps HTTP distinct from progress and revocation (LAN=%s)', async (lan) => {
