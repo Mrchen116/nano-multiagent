@@ -14,8 +14,17 @@ struct MessageDetailEnvelope: IMHTTPReply {
 /// One instance binds a signed-in user to a storage partition. A ready repository is
 /// the durable source for the first frame. Volatile progress, unfinished uploads and
 /// degraded-storage attempts retain their own lifetimes across stream restarts.
+@MainActor
+protocol ChatReadSession: AnyObject {
+    var epoch: UUID { get }
+    var repository: ChatRepository? { get }
+    func readRequest() async throws -> ChatStore.ReadRequest
+    func isCurrent(_ request: ChatStore.ReadRequest) async -> Bool
+    func revokeConversation(_ id: String, reason: ChatRevokeReason?) async
+}
+
 @MainActor @Observable
-final class ChatStore {
+final class ChatStore: ChatReadSession, ChatSendSession, ChatThreadSession, ChatConversationSession {
     let client: IMClient
     let user: AuthUser
     struct PendingThreadTarget: Equatable, Sendable {
@@ -33,7 +42,6 @@ final class ChatStore {
     var taskCardsRevision = 0
     var joinRequestsRevision = 0
     let history = ChatTimelineReader()
-    var unreadThreads: [String: [UnreadThreadSummary]] = [:]
     let composer = ChatComposerDrafts()
     var messageLocation: ChatMessageLocation?
     let previews = ChatMessagePreviewCache()
@@ -60,7 +68,7 @@ final class ChatStore {
         didSet {
             if let oldValue, oldValue != selectedID {
                 currentWait = nil
-                cancelThreadRefresh()
+                threadCache.cancelThreadRefresh()
                 interactionDrafts.leave(oldValue)
             }
             if let selectedID, selectedID != oldValue { interactionDrafts.resume(selectedID) }
@@ -79,7 +87,7 @@ final class ChatStore {
     var banner: ChatBanner?
     let access = ChatAccessRecovery()
     private(set) var epoch = UUID()
-    var projectionRevision = UUID()
+    private(set) var projectionRevision = UUID()
     /// An authoritative discard retires reads, not unrelated frozen send ownership.
     var discardReadRevision = UUID()
     @ObservationIgnored private var readSequence: UInt64 = 0
@@ -116,13 +124,43 @@ final class ChatStore {
     private(set) var sendEpoch = UUID()
     private var ownerRevision: Int?
     static let maxReadingPositionBridgePages = 5
-    @ObservationIgnored var threadRefresh: Task<Void, Never>?
-    @ObservationIgnored var pendingThreadRoots: Set<String> = []
+    var threads: ChatThreadReading {
+        ChatThreadReading(session: self, client: client, user: user, inbox: inbox,
+                          history: history, access: access, threadCache: threadCache,
+                          receipts: receipts, outbox: outbox)
+    }
     let receipts = ChatReadReceipts()
     let recovery = ChatAttemptRecovery()
     let storageController: ChatStorageController?
     /// First-paint read interval (design D2). `log stream`/Instruments read it in the field.
     private static let signposter = OSSignposter(subsystem: "com.nanoim.app", category: "ChatStore")
+
+    var readStatus: ChatReadSubmission {
+        ChatReadSubmission(session: self, client: client, conversationUpdates: conversationUpdates,
+                           inbox: inbox, history: history, receipts: receipts)
+    }
+
+    var media: ChatMediaActions {
+        ChatMediaActions(session: self, client: client, uploads: uploads, outbox: outbox,
+                         access: access, inbox: inbox)
+    }
+
+    var submission: ChatSubmission {
+        ChatSubmission(session: self, client: client, user: user, inbox: inbox, uploads: uploads,
+                       history: history, threadCache: threadCache, interactionDrafts: interactionDrafts,
+                       pipeline: pipeline, outbox: outbox)
+    }
+
+    var conversationUpdates: ChatConversationUpdates {
+        ChatConversationUpdates(session: self, client: client, user: user, inbox: inbox,
+                                access: access, history: history, threadCache: threadCache,
+                                uploads: uploads, outbox: outbox, interactionDrafts: interactionDrafts,
+                                transport: transport)
+    }
+
+    func advanceProjection() {
+        projectionRevision = UUID()
+    }
 
     var repository: ChatRepository? {
         if case .ready(let repository) = storage { return repository }
@@ -210,7 +248,7 @@ final class ChatStore {
     /// The controller loads this before RootTabs exists, so its very first frame has rows.
     /// This applies value types only; no synchronous file/SQLite work happens on MainActor.
     private func applySeed(_ seed: ChatBootstrapSeed) {
-        inbox.conversations = inbox.normalizingDeletedActors(seed.conversations)
+        inbox.projectList(seed.conversations)
         for chat in seed.conversations { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
         let readOnlyIDs = Set(seed.conversations.filter { $0.can_write == false || $0.dissolved_at != nil }.map(\.id))
         for (id, body) in seed.drafts where !composer.dirtyDraftIDs.contains(id) && (composer.drafts[id] == nil || composer.drafts[id]?.isEmpty == true) {
@@ -248,7 +286,7 @@ final class ChatStore {
 
     func stop() {
         currentWait = nil
-        cancelThreadRefresh()
+        threadCache.cancelThreadRefresh()
         previews.stop()
         if let pending = journal.pendingPersistedCursor, let target = repository {
             journal.pendingPersistedCursor = nil
@@ -276,7 +314,6 @@ final class ChatStore {
         stop()
         receipts.reset()
         history.reset()
-        unreadThreads = [:]
         messageLocation = nil
         outbox.reset()
         inbox.reset()
@@ -317,5 +354,67 @@ final class ChatStore {
         try await client.session.assertOwner(user.id, revision: revision)
         ownerRevision = revision
         return revision
+    }
+
+    /// Resolve a pending thread jump scoped strictly to `conversationID`, decoding the
+    /// `{ message, execution_cleanup_revision }` detail envelope when outside the loaded window.
+    func resolvePendingThreadRoot(conversationID: String) async -> ChatMessage? {
+        guard let target = pendingThreadTarget, target.conversationID == conversationID else { return nil }
+        if let found = history.timelines[conversationID]?.compactMap(\.message).first(where: { $0.id == target.rootMessageID }) {
+            pendingThreadTarget = nil
+            return found
+        }
+        let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
+        let loaded: ChatMessage?
+        do {
+            loaded = (try await client.get(path) as MessageDetailEnvelope).message
+        } catch is CancellationError {
+            return nil
+        } catch let error as URLError where error.code == .cancelled {
+            return nil
+        } catch {
+            loaded = nil
+        }
+        // Ignore superseded targets (e.g., sign-out, conversation revocation, or a newer jump)
+        // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
+        guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
+        pendingThreadTarget = nil
+        if loaded == nil {
+            let key = ChatComposerDrafts.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
+            if let fallbackRef = target.fallbackTaskReference {
+                if let stripped = ComposerTaskLink.removeTrailingAppended(
+                    from: composer.threadDrafts[key] ?? "",
+                    links: composer.threadDraftTaskLinks[key] ?? [],
+                    payload: fallbackRef
+                ) {
+                    composer.setThreadDraft(
+                        conversationID: conversationID,
+                        rootMessageID: target.rootMessageID,
+                        text: stripped.text,
+                        taskLinks: stripped.links
+                    )
+                }
+                let appended = ComposerTaskLink.append(
+                    to: composer.drafts[conversationID] ?? "",
+                    existingLinks: composer.draftTaskLinks[conversationID] ?? [],
+                    payload: fallbackRef
+                )
+                setDraft(conversationID, appended.text, taskLinks: appended.links)
+            } else if let fallback = target.fallbackDraft, !fallback.isEmpty {
+                // Stale thread root could not be loaded: preserve the legacy reference draft on the main timeline.
+                if composer.threadDrafts[key] == fallback {
+                    composer.threadDrafts[key] = nil
+                    composer.threadDraftTaskLinks[key] = nil
+                } else if let existing = composer.threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
+                    composer.setThreadDraft(
+                        conversationID: conversationID,
+                        rootMessageID: target.rootMessageID,
+                        text: String(existing.dropLast(fallback.count + 2))
+                    )
+                }
+                setDraft(conversationID, [composer.drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+            }
+        }
+        return loaded
     }
 }

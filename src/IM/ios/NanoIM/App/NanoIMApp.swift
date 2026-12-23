@@ -829,7 +829,7 @@ private struct RootTabs: View {
                         PersonalAssistantSetup(client: client, user: user) { id in
                             guard chatPath.last == .assistantSetup else { return }
                             openChat(id)
-                            Task { await chat.loadConversations() }
+                            Task { await chat.conversationUpdates.loadConversations() }
                         }
                         .navigationBarBackButtonHidden()
                         .toolbar { ToolbarItem(placement: .cancellationAction) {

@@ -146,8 +146,8 @@ extension ChatStore {
             guard token == epoch, !Task.isCancelled else { return }
             guard transport.continuity.readFailures[scope] != nil else { continue }
             switch scope {
-            case .list: await loadConversations()
-            case .detail(let id): await inspectConversation(id)
+            case .list: await conversationUpdates.loadConversations()
+            case .detail(let id): await conversationUpdates.inspectConversation(id)
             case .timeline(let id): await loadChat(id)
             case .earlier(let id):
                 if let loadEarlier { await loadEarlier() }
@@ -218,7 +218,7 @@ extension ChatStore {
                 do {
                     sync = try await client.get("/im/v1/sync")
                     guard await isCurrent(request) else { continue }
-                    try await applySnapshot(sync, request: request, deferSelectedDetail: true)
+                    try await conversationUpdates.applySnapshot(sync, request: request, deferSelectedDetail: true)
                 } catch {
                     guard token == epoch, !Task.isCancelled else { return }
                     recordReadFailure(.list, error: error, request: request)
@@ -324,7 +324,7 @@ extension ChatStore {
                 }
                 if !inbox.conversations.contains(where: { $0.id == selectedID })
                     || transport.continuity.readFailures[.detail(selectedID)] != nil {
-                    await inspectConversation(selectedID)
+                    await conversationUpdates.inspectConversation(selectedID)
                 }
                 guard token == epoch, !Task.isCancelled, self.selectedID == selectedID else { return }
                 await loadChat(selectedID)

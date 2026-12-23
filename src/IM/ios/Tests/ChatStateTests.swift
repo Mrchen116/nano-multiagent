@@ -73,7 +73,7 @@ final class ChatStateTests: XCTestCase {
         defer { if let previous { UserDefaults.standard.set(previous, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let store = try await makeStore(list: list)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         func event(_ type: String, _ id: Int, sender: String = "peer", kind: String = "user", pa: String? = nil, threadRecipients: [String]? = nil) throws -> UserEvent {
             var payload: [String: Any] = ["conversation_id": "chat", "message_id": "message", "sender_user_id": sender, "sender_type": kind]
             if let pa { payload["pa_agent_id"] = pa }
@@ -95,10 +95,10 @@ final class ChatStateTests: XCTestCase {
         await store.consume(try event("message.sent", 4, kind: "agent"))
         await store.consume(try event("message.sent", 5, sender: "user"))
         XCTAssertNil(store.banner)
-        store.inbox.conversations[0].is_muted = true
+        store.inbox.editFirstConversation { $0.is_muted = true }
         await store.consume(try event("message.sent", 6))
         XCTAssertNil(store.banner)
-        store.inbox.conversations[0].is_muted = false; store.selectedID = "chat"
+        store.inbox.editFirstConversation { $0.is_muted = false }; store.selectedID = "chat"
         await store.consume(try event("message.sent", 7))
         XCTAssertNil(store.banner)
         store.selectedID = nil
@@ -120,7 +120,7 @@ final class ChatStateTests: XCTestCase {
         // The cursor-free frame cannot tell a rename from a removal, so the detail response is
         // the only authority: it says 404 here.
         let store = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
-        store.history.timelines["chat"] = [try message(1)]
+        store.history.replaceWindow([try message(1)], in: "chat")
         store.composer.drafts["chat"] = "private draft"
         store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/private")]
         store.uploads.uploadDrafts["chat"] = [AttachmentUpload(data: Data("private".utf8), fileName: "private.txt", contentType: "text/plain", error: "failed")]
@@ -128,7 +128,7 @@ final class ChatStateTests: XCTestCase {
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await store.consume(event)
         XCTAssertNil(store.history.timelines["chat"])
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertNil(store.history.timelines["chat"])
         XCTAssertNil(store.composer.drafts["chat"])
         XCTAssertNil(store.uploads.attachments["chat"])
@@ -141,12 +141,12 @@ final class ChatStateTests: XCTestCase {
         let list = Data(#"{"items":[{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let detail = Data(#"{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
         let store = try await makeStore(list: list, detail: detail)
-        store.history.timelines["chat"] = [try message(1)]
+        store.history.replaceWindow([try message(1)], in: "chat")
         store.composer.drafts["chat"] = "keep this draft"
         store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/own")]
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await store.consume(event)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertEqual(store.composer.drafts["chat"], "keep this draft")
         XCTAssertEqual(store.uploads.attachments["chat"]?.count, 1)
         XCTAssertEqual(store.inbox.conversations.first?.title, "Renamed")
@@ -165,12 +165,12 @@ final class ChatStateTests: XCTestCase {
             let transport = HistoryTransport(pair: try pair.responseFixture(), latest: page, bridge: page, detail: Data(json.utf8))
             let store = try await authenticatedStore(transport)
             store.selectedID = "chat"
-            await store.loadConversations(); await store.loadChat("chat")
+            await store.conversationUpdates.loadConversations(); await store.loadChat("chat")
             XCTAssertTrue(store.inbox.conversations.isEmpty)
             XCTAssertEqual(store.inbox.inspectedConversation?.can_write, false)
             XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
             await transport.revokeDetail()
-            await store.loadConversations()
+            await store.conversationUpdates.loadConversations()
             XCTAssertNil(store.inbox.inspectedConversation)
             XCTAssertNil(store.history.timelines["chat"])
             store.resetProjection()
@@ -183,7 +183,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(chat.is_observer, true)
         XCTAssertEqual(chat.category, "network")
         let store = try await makeStore()
-        store.inbox.conversations = [chat]
+        store.inbox.projectList([chat])
         store.composer.drafts["chat"] = "must not send"
         await store.send("chat")
         XCTAssertNil(store.outbox.pending["chat"])
@@ -206,7 +206,7 @@ final class ChatStateTests: XCTestCase {
     func testLocatorReadsOneContextWindowAndKeepsLiveHistoryAndAccessSeparate() async throws {
         let (store, transport) = try await locatorFixture()
         let target = ChatMessageLocation(conversationID: "chat", messageID: "m220")
-        store.history.timelines["chat"] = [try message(1000)]
+        store.history.replaceWindow([try message(1000)], in: "chat")
         store.history.before["chat"] = "m1000"
         store.messageLocation = target
         guard case .history(var page) = try await store.locate(target) else { return XCTFail("Expected an anchored history window") }
@@ -321,7 +321,7 @@ final class ChatStateTests: XCTestCase {
         defer { store.stop() }
         store.selectedID = "chat"
         store.openThreadRoot = "m1"
-        store.history.timelines["chat"] = [try message(1)]
+        store.history.replaceWindow([try message(1)], in: "chat")
         let held = expectation(description: "first unread request")
         await transport.holdUnread { held.fulfill() }
         await store.consume(try topicEvent(1))
@@ -330,14 +330,14 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(store.threadRevision, 20)
         await transport.releaseUnread()
         for _ in 0..<100 {
-            if store.unreadThreads["chat"]?.first?.unread_count == 2, await transport.locationReads.count >= 2 { break }
+            if store.receipts.unreadThreads["chat"]?.first?.unread_count == 2, await transport.locationReads.count >= 2 { break }
             try await Task.sleep(for: .milliseconds(2))
         }
         let reads = await transport.locationReads
         let unread = await transport.unreadReads
         XCTAssertEqual(unread, 2)
         XCTAssertEqual(reads, ["m1", "m1"])
-        XCTAssertEqual(store.unreadThreads["chat"]?.first?.unread_count, 2)
+        XCTAssertEqual(store.receipts.unreadThreads["chat"]?.first?.unread_count, 2)
     }
 
     func testThreadReadDuringRefreshKeepsOtherRootsAndLatestPreview() async throws {
@@ -346,7 +346,7 @@ final class ChatStateTests: XCTestCase {
         store.selectedID = "chat"
         var root = try message(1)
         root.message?.thread = ThreadSummary(reply_count: 1, unread_count: 1, latest_preview: nil, latest_at: nil, participants: [])
-        store.history.timelines["chat"] = [root, try message(2)]
+        store.history.replaceWindow([root, try message(2)], in: "chat")
         root.message?.thread?.reply_count = 2
         let detail = try JSONSerialization.jsonObject(with: wireFixture(XCTUnwrap(root.message)))
         await transport.setLocationResponses(["m1":try JSONSerialization.data(withJSONObject:["message":detail,"execution_cleanup_revision":0])])
@@ -360,10 +360,10 @@ final class ChatStateTests: XCTestCase {
         await transport.releaseUnread()
         await transport.releaseContext()
         for _ in 0..<100 {
-            if store.unreadThreads["chat"] != nil, store.history.timelines["chat"]?.first?.message?.thread?.reply_count == 2 { break }
+            if store.receipts.unreadThreads["chat"] != nil, store.history.timelines["chat"]?.first?.message?.thread?.reply_count == 2 { break }
             try await Task.sleep(for: .milliseconds(2))
         }
-        XCTAssertEqual(store.unreadThreads["chat"]?.map(\.root_message_id), ["m2"])
+        XCTAssertEqual(store.receipts.unreadThreads["chat"]?.map(\.root_message_id), ["m2"])
         XCTAssertEqual(store.history.timelines["chat"]?.first?.message?.thread?.unread_count, 0)
         XCTAssertEqual(store.history.timelines["chat"]?.first?.message?.thread?.reply_count, 2)
     }
@@ -377,7 +377,7 @@ final class ChatStateTests: XCTestCase {
         let transport = HistoryTransport(pair: pair, latest: page, bridge: page)
         let store = try await authenticatedStore(transport)
         defer { store.stop() }
-        store.history.timelines["chat"] = [root]
+        store.history.replaceWindow([root], in: "chat")
         let held = expectation(description: "main page in flight")
         await transport.holdContext { held.fulfill() }
         let load = Task { await store.loadChat("chat") }
@@ -385,7 +385,7 @@ final class ChatStateTests: XCTestCase {
         await store.consume(try topicEvent(2, read: true))
         await transport.releaseContext()
         await load.value
-        XCTAssertEqual(store.unreadThreads["chat"], [])
+        XCTAssertEqual(store.receipts.unreadThreads["chat"], [])
         XCTAssertEqual(store.history.timelines["chat"]?.first?.message?.thread?.unread_count, 0)
     }
 
@@ -393,7 +393,7 @@ final class ChatStateTests: XCTestCase {
         let (store, transport) = try await locatorFixture()
         defer { store.stop() }
         store.selectedID = "chat"
-        store.history.timelines["chat"] = [try message(1)]
+        store.history.replaceWindow([try message(1)], in: "chat")
         let held = expectation(description: "unread list in flight")
         await transport.holdUnread { held.fulfill() }
         await store.consume(try topicEvent(1))
@@ -403,7 +403,7 @@ final class ChatStateTests: XCTestCase {
         await transport.releaseUnread()
         XCTAssertTrue(store.access.revokedChats.contains("chat"))
         try await Task.sleep(for: .milliseconds(20))
-        XCTAssertNil(store.unreadThreads["chat"])
+        XCTAssertNil(store.receipts.unreadThreads["chat"])
         XCTAssertNil(store.history.timelines["chat"])
     }
 
@@ -417,7 +417,7 @@ final class ChatStateTests: XCTestCase {
             bridge: try wireFixture(MessagePage(items: olderPage, next_before_message_id: "m141"))
         )
         let store = try await authenticatedStore(transport)
-        store.history.timelines["chat"] = try (1...60).map { try message($0) }
+        store.history.replaceWindow(try (1...60).map { try message($0) }, in: "chat")
         store.history.before["chat"] = "m1"
         await store.loadChat("chat")
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), (201...260).map { "m\($0)" })
@@ -464,11 +464,11 @@ final class ChatStateTests: XCTestCase {
         let store = try await authenticatedStore(transport)
         var prior = try message(1)
         prior.message?.thinking = [ChatThinking(seq: 1, text: "old execution details")]
-        store.history.timelines["chat"] = [prior]
+        store.history.replaceWindow([prior], in: "chat")
         store.history.before["chat"] = "old"
         store.history.recordReadingPosition("m1", in: "chat")
 
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertNil(store.history.timelines["chat"])
         XCTAssertNil(store.history.before["chat"])
         await store.loadChat("chat")
@@ -515,7 +515,7 @@ final class ChatStateTests: XCTestCase {
         let (store, transport) = try await makeUploadStore(statuses: [503, 200])
         store.composer.drafts["chat"] = "text stays available"
         store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/already-uploaded")]
-        await store.addUpload("chat", data: Data("retry me".utf8), name: "failed.txt", type: "text/plain")
+        await store.media.addUpload("chat", data: Data("retry me".utf8), name: "failed.txt", type: "text/plain")
         let uploadID = try XCTUnwrap(store.uploads.uploadDrafts["chat"]?.first?.id)
         XCTAssertNotNil(store.uploads.uploadDrafts["chat"]?.first?.error)
         await store.send("chat")
@@ -528,7 +528,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(store.composer.drafts["chat"], "")
         XCTAssertEqual(store.uploads.attachments["chat"]?.map(\.id), ["/im/v1/uploads/already-uploaded"])
         XCTAssertEqual(store.uploads.uploadDrafts["chat"]?.first?.id, uploadID)
-        await store.retryUpload("chat", uploadID: uploadID)
+        await store.media.retryUpload("chat", uploadID: uploadID)
         XCTAssertTrue(store.uploads.uploadDrafts["chat"]?.isEmpty == true)
         XCTAssertEqual(store.uploads.attachments["chat"]?.count, 2)
         let bytes = await transport.uploadBodies
@@ -538,15 +538,15 @@ final class ChatStateTests: XCTestCase {
 
     func testUploadRetryWaitsForRetryAfterThenKeepsFileUntilSuccess() async throws {
         let (store, transport) = try await makeUploadStore(statuses: [429, 200])
-        await store.addUpload("chat", data: Data("cooldown".utf8), name: "cooldown.txt", type: "text/plain")
+        await store.media.addUpload("chat", data: Data("cooldown".utf8), name: "cooldown.txt", type: "text/plain")
         let uploadID = try XCTUnwrap(store.uploads.uploadDrafts["chat"]?.first?.id)
         let retryAt = try XCTUnwrap(store.uploads.uploadDrafts["chat"]?.first?.retryAt)
         XCTAssertGreaterThan(retryAt.timeIntervalSinceNow, 15)
-        await store.retryUpload("chat", uploadID: uploadID)
+        await store.media.retryUpload("chat", uploadID: uploadID)
         let waiting = await transport.uploadBodies
         XCTAssertEqual(waiting.count, 1)
         store.uploads.uploadDrafts["chat"]?[0].retryAt = .distantPast
-        await store.retryUpload("chat", uploadID: uploadID)
+        await store.media.retryUpload("chat", uploadID: uploadID)
         let retried = await transport.uploadBodies
         XCTAssertEqual(retried.count, 2)
         XCTAssertTrue(store.uploads.uploadDrafts["chat"]?.isEmpty == true)
@@ -556,7 +556,7 @@ final class ChatStateTests: XCTestCase {
 
     func testUploadFinishedAfterStoreClearCannotRestorePrivateDraft() async throws {
         let (store, transport) = try await makeUploadStore(statuses: [200], gated: true)
-        let task = Task { await store.addUpload("chat", data: Data("private".utf8), name: "private.txt", type: "text/plain") }
+        let task = Task { await store.media.addUpload("chat", data: Data("private".utf8), name: "private.txt", type: "text/plain") }
         await transport.waitForUpload()
         store.resetProjection()
         await transport.releaseUpload()
@@ -569,7 +569,7 @@ final class ChatStateTests: XCTestCase {
     func testUploadCompletesWhenRealtimeStopsForBackground() async throws {
         for status in [200, 503] {
             let (store, transport) = try await makeUploadStore(statuses: [status], gated: true)
-            let task = Task { await store.addUpload("chat", data: Data("background".utf8), name: "background.txt", type: "text/plain") }
+            let task = Task { await store.media.addUpload("chat", data: Data("background".utf8), name: "background.txt", type: "text/plain") }
             await transport.waitForUpload()
             store.stop()
             await transport.releaseUpload()
@@ -592,7 +592,7 @@ final class ChatStateTests: XCTestCase {
         defer { store.stop() }
 
         // 1. Live thread root already in timeline keeps reference draft in threadDrafts.
-        store.history.timelines["chat"] = [try message(1)]
+        store.history.replaceWindow([try message(1)], in: "chat")
         store.prepareTaskReference(conversationID: "chat", text: "Ref [Task A](/tasks/tg_1)", threadRootID: "m1")
         XCTAssertEqual(store.composer.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
         XCTAssertEqual(store.composer.drafts["chat"] ?? "", "")
@@ -623,7 +623,7 @@ final class ChatStateTests: XCTestCase {
         revokedStore.composer.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Still valid")
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await revokedStore.consume(event)
-        await revokedStore.loadConversations()
+        await revokedStore.conversationUpdates.loadConversations()
         XCTAssertEqual(revokedStore.composer.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
         XCTAssertEqual(revokedStore.composer.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
         revokedStore.resetProjection()
@@ -681,7 +681,7 @@ final class ChatStateTests: XCTestCase {
             ctx.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
         }.jpegData(compressionQuality: 0.9))
 
-        let photoID = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "photo-1.jpg", contentType: "image/jpeg"))
+        let photoID = try XCTUnwrap(store.media.addDraftPhoto("chat", data: jpeg, fileName: "photo-1.jpg", contentType: "image/jpeg"))
         XCTAssertEqual(store.uploads.draftPhotos["chat"]?.map(\.id), [photoID])
         XCTAssertTrue(store.hasMainDraftConflict("chat"))
         XCTAssertTrue(store.hasComposeConflict("chat", text: "other"))
@@ -714,12 +714,12 @@ final class ChatStateTests: XCTestCase {
         defer { store.resetProjection() }
         let jpeg = Data("fake-jpeg-bytes".utf8)
 
-        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
+        _ = try XCTUnwrap(store.media.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
         // Wait for photo 1 quiet pre-upload to settle.
         for _ in 0..<60 where store.uploads.draftPhotos["chat"]?.first?.uploaded == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let p2 = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p2.jpg", contentType: "image/jpeg"))
+        let p2 = try XCTUnwrap(store.media.addDraftPhoto("chat", data: jpeg, fileName: "p2.jpg", contentType: "image/jpeg"))
         // Wait for photo 2 quiet pre-upload to fail silently (must NOT set errors["chat"] or drop photo 2).
         for _ in 0..<60 {
             let count = await transport.uploadBodies.count
@@ -761,7 +761,7 @@ final class ChatStateTests: XCTestCase {
         defer { store.resetProjection() }
         let jpeg = Data("photo-bytes".utf8)
 
-        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
+        _ = try XCTUnwrap(store.media.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
         await transport.waitForUpload()
         let photoKey = try XCTUnwrap(store.enqueueSend("chat"))
 
@@ -788,17 +788,17 @@ final class ChatStateTests: XCTestCase {
         let img = renderer.image { _ in }
         store.uploads.localMediaImages.store(img, for: "/im/v1/uploads/cached", conversationID: "chat")
 
-        let pid = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img".utf8), fileName: "p.jpg", contentType: "image/jpeg"))
+        let pid = try XCTUnwrap(store.media.addDraftPhoto("chat", data: Data("img".utf8), fileName: "p.jpg", contentType: "image/jpeg"))
         store.composer.drafts["chat"] = "just text"
         await store.send("chat", textOnly: true)
         XCTAssertEqual(store.uploads.draftPhotos["chat"]?.map(\.id), [pid])
 
-        store.removeDraftPhoto("chat", photoID: pid)
+        store.media.removeDraftPhoto("chat", photoID: pid)
         XCTAssertNil(store.uploads.draftPhotos["chat"])
         XCTAssertNotNil(store.uploads.localMediaImages.image(for: "/im/v1/uploads/cached"))
 
         // Trigger a real 403 upload response so ChatStore revokes the conversation and evicts cached images.
-        _ = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img2".utf8), fileName: "p2.jpg", contentType: "image/jpeg"))
+        _ = try XCTUnwrap(store.media.addDraftPhoto("chat", data: Data("img2".utf8), fileName: "p2.jpg", contentType: "image/jpeg"))
         for _ in 0..<60 where store.uploads.localMediaImages.image(for: "/im/v1/uploads/cached") != nil {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -822,7 +822,7 @@ final class ChatStateTests: XCTestCase {
             content: "old quote",
             attachments: []
         ))
-        _ = try XCTUnwrap(storeA.addDraftPhoto("chat", data: Data("photo-a".utf8), fileName: "a.jpg", contentType: "image/jpeg"))
+        _ = try XCTUnwrap(storeA.media.addDraftPhoto("chat", data: Data("photo-a".utf8), fileName: "a.jpg", contentType: "image/jpeg"))
         for _ in 0..<60 where storeA.uploads.draftPhotos["chat"]?.first?.uploaded == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -847,7 +847,7 @@ final class ChatStateTests: XCTestCase {
             messageOutcomes: [(404, Data(#"{"detail":"resource not found"}"#.utf8))]
         )
         defer { storeB.resetProjection() }
-        _ = try XCTUnwrap(storeB.addDraftPhoto("chat", data: Data("photo-b".utf8), fileName: "b.jpg", contentType: "image/jpeg"))
+        _ = try XCTUnwrap(storeB.media.addDraftPhoto("chat", data: Data("photo-b".utf8), fileName: "b.jpg", contentType: "image/jpeg"))
         for _ in 0..<60 where storeB.uploads.draftPhotos["chat"]?.first?.uploaded == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -871,7 +871,7 @@ final class ChatStateTests: XCTestCase {
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let transport = UploadTransport(pair: try pair.responseFixture(), message: try wireFixture(message(1).message!), list: list, statuses: statuses, gated: gated, messageOutcomes: messageOutcomes)
         let store = try await authenticatedStore(transport)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         return (store, transport)
     }
 
@@ -1041,7 +1041,7 @@ extension ChatStateTests {
         defer { store.stop() }
         store.selectedID = "chat"
         store.connection = .online
-        store.inbox.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
+        store.inbox.projectList([try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))])
         let message = #""id":"m1","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"hello","attachments":[],"delivery_status":"sent","created_at":"now","permission_requests":[],"agent_handling":"thinking""#
         let event = UserEvent(op: "event", event_type: "message.receipts_changed", data: .object(["conversation_id": .string("chat")]))
         for (index, wait) in [#","agent_wait":{"kind":"quiet","since_ms":1000,"server_ms":62000}"#, ""].enumerated() {
@@ -1085,7 +1085,7 @@ extension ChatStateTests {
             Task { try? await repository.close() }
         }
         store.storage = .ready(repository)
-        store.inbox.conversations = [chat]
+        store.inbox.projectList([chat])
         await store.loadChat("chat")
 
         let cursors = await transport.cursors
@@ -1115,10 +1115,10 @@ extension ChatStateTests {
         await transport.setPagedResponses(pages)
         let store = try await authenticatedStore(transport)
         defer { store.stop() }
-        store.history.timelines["chat"] = [try message(1)]
+        store.history.replaceWindow([try message(1)], in: "chat")
         store.history.recordReadingPosition("m1", in: "chat")
 
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         await store.loadChat("chat")
 
         let cursors = await transport.cursors
@@ -1149,7 +1149,7 @@ extension ChatStateTests {
         }
         store.storage = .ready(repository)
         store.selectedID = "chat"
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         let baselineListReads = await transport.listReads
         XCTAssertEqual(baselineListReads, 1)
 

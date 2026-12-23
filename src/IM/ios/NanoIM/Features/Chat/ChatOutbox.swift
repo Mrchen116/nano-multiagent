@@ -42,10 +42,10 @@ final class ChatOutbox {
             syncOptimisticFromLegacyPending()
         }
     }
-    var interactionPending: [String: SendAttempt] = [:] { didSet { pendingRevision = UUID() } }
+    private(set) var interactionPending: [String: SendAttempt] = [:] { didSet { pendingRevision = UUID() } }
     @ObservationIgnored private(set) var pendingRevision = UUID()
 
-    var interactionSending: Set<String> = []
+    private(set) var interactionSending: Set<String> = []
     var sending: Set<String> = []
 
     /// Unconfirmed sends waiting for the first successful sync to resolve their conversation.
@@ -296,13 +296,37 @@ final class ChatOutbox {
     func clearLiveThreadConfirmations(scopeKey: String) {
         liveThreadConfirmations.removeValue(forKey: scopeKey)
     }
-}
-
-extension ChatStore {
-    func scopeKey(conversationID: String, threadRootID: String?) -> String {
+    static func scopeKey(conversationID: String, threadRootID: String?) -> String {
         "\(conversationID)::\(threadRootID ?? "")"
     }
 
+
+    func beginInteraction(_ source: String) -> Bool {
+        interactionSending.insert(source).inserted
+    }
+
+    func endInteraction(_ source: String) {
+        interactionSending.remove(source)
+    }
+
+    func trackInteraction(_ attempt: SendAttempt) {
+        guard let source = attempt.sourceMessageID else { return }
+        interactionPending[source] = attempt
+    }
+
+    func resolveInteraction(_ source: String) {
+        interactionPending[source] = nil
+    }
+
+    func clearInteractions(in id: String) {
+        for (source, attempt) in interactionPending where attempt.conversationID == id {
+            interactionPending[source] = nil
+            interactionSending.remove(source)
+        }
+    }
+}
+
+extension ChatStore {
     /// Unmerged local optimistic/failed tail bubbles for a main chat or thread timeline.
     func optimisticTail(conversationID: String, threadRootID: String? = nil, confirmedMessages: [ChatMessage]? = nil) -> [OptimisticMessage] {
         var confirmedKeys = Set<String>()
@@ -387,10 +411,10 @@ extension ChatStore {
         }
         pipeline.beginDirectSend(item, drafts: interactionDrafts)
         for photo in photos where photo.uploaded == nil {
-            _ = ensurePhotoUploadTask(photo, conversationID: id)
+            _ = media.ensurePhotoUploadTask(photo, conversationID: id)
         }
-        scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
-        startDrainScope(conversationID: id, threadRootID: nil)
+        submission.scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
+        submission.startDrainScope(conversationID: id, threadRootID: nil)
         return item.key
     }
 
@@ -431,8 +455,8 @@ extension ChatStore {
             composer.replies[id] = nil
         }
         pipeline.beginDirectSend(item, drafts: interactionDrafts)
-        scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
-        startDrainScope(conversationID: id, threadRootID: nil)
+        submission.scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
+        submission.startDrainScope(conversationID: id, threadRootID: nil)
         return item.key
     }
 
@@ -471,8 +495,8 @@ extension ChatStore {
             errorDetail: nil
         )
         outbox.append(item)
-        scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
-        startDrainScope(conversationID: id, threadRootID: rootID)
+        submission.scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
+        submission.startDrainScope(conversationID: id, threadRootID: rootID)
         return item.key
     }
 
@@ -533,10 +557,10 @@ extension ChatStore {
         )
         outbox.append(item)
         for photo in photos where photo.uploaded == nil {
-            _ = ensurePhotoUploadTask(photo, conversationID: id)
+            _ = media.ensurePhotoUploadTask(photo, conversationID: id)
         }
-        scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
-        startDrainScope(conversationID: id, threadRootID: rootID)
+        submission.scheduleImmediateAttemptPersistence(key: item.key, token: sendEpoch)
+        submission.startDrainScope(conversationID: id, threadRootID: rootID)
         return item.key
     }
 
@@ -546,10 +570,10 @@ extension ChatStore {
         pipeline.cancelPreparation(key)
         pipeline.beginDirectSend(item, drafts: interactionDrafts)
         for photo in item.pendingPhotos where photo.uploaded == nil {
-            _ = ensurePhotoUploadTask(photo, conversationID: item.conversationID)
+            _ = media.ensurePhotoUploadTask(photo, conversationID: item.conversationID)
         }
-        scheduleImmediateAttemptPersistence(key: key, token: sendEpoch)
-        startDrainScope(conversationID: item.conversationID, threadRootID: item.threadRootMessageID)
+        submission.scheduleImmediateAttemptPersistence(key: key, token: sendEpoch)
+        submission.startDrainScope(conversationID: item.conversationID, threadRootID: item.threadRootMessageID)
     }
 
     /// Cancel an optimistic send while still uploading photos (`!hasPosted`) or after failure,
@@ -627,7 +651,7 @@ extension ChatStore {
         uploads.uploadDrafts[cid] = []
         if payload.errorCode == "resource_not_found" {
             for photo in payload.photos {
-                startQuietPreupload(photo, conversationID: cid)
+                media.startQuietPreupload(photo, conversationID: cid)
             }
         }
     }
@@ -639,11 +663,11 @@ extension ChatStore {
             guard let target = outbox.optimisticMessages.first(where: { $0.conversationID == id && $0.threadRootMessageID == nil && $0.state == .failedRetryable })
                     ?? outbox.optimisticMessages.first(where: { $0.conversationID == id && $0.threadRootMessageID == nil }) else { return }
             retryOptimistic(target.key)
-            await pipeline.waitForDrain(scopeKey(conversationID: id, threadRootID: nil))
+            await pipeline.waitForDrain(ChatOutbox.scopeKey(conversationID: id, threadRootID: nil))
             return
         }
         guard enqueueSend(id, textOnly: textOnly) != nil else { return }
-        await pipeline.waitForDrain(scopeKey(conversationID: id, threadRootID: nil))
+        await pipeline.waitForDrain(ChatOutbox.scopeKey(conversationID: id, threadRootID: nil))
     }
 
     func convergeOptimistic(key: String, message: ChatMessage, cleanupRevision: Int) async {
@@ -667,7 +691,7 @@ extension ChatStore {
             }
         }
         if let rootID = message.thread_root_message_id ?? removedItem?.threadRootMessageID {
-            let threadScope = scopeKey(conversationID: message.conversation_id, threadRootID: rootID)
+            let threadScope = ChatOutbox.scopeKey(conversationID: message.conversation_id, threadRootID: rootID)
             outbox.confirm(message, in: threadScope)
         } else {
             await appendSent(message, cleanupRevision: cleanupRevision)
@@ -713,8 +737,6 @@ extension ChatStore {
         }
         outbox.clear(id)
         pipeline.cancelScopes(for: id)
-        for (source, attempt) in outbox.interactionPending where attempt.conversationID == id {
-            outbox.interactionPending[source] = nil; outbox.interactionSending.remove(source)
-        }
+        outbox.clearInteractions(in: id)
     }
 }

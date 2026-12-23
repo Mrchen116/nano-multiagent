@@ -63,12 +63,38 @@ final class ChatSendPipeline {
     }
 }
 
-extension ChatStore {
+/// Account-level effects that a send may request after a server response.
+@MainActor
+protocol ChatSendSession: ChatMediaSession {
+    var repository: ChatRepository? { get }
+    func sessionRevision() async throws -> Int
+    func readRequest() async throws -> ChatStore.ReadRequest
+    func persistAttempt(_ attempt: SendAttempt, revision: Int) async throws
+    var media: ChatMediaActions { get }
+    func convergeOptimistic(key: String, message: ChatMessage, cleanupRevision: Int) async
+    func clearReadOnlyDrafts(for id: String)
+    func flushDrafts(_ id: String) async -> Bool
+}
+
+/// A send operation borrows the current account's services for the lifetime of a drain.
+@MainActor
+struct ChatSubmission {
+    let session: any ChatSendSession
+    let client: IMClient
+    let user: AuthUser
+    let inbox: ChatConversationSync
+    let uploads: ChatAttachmentUploads
+    let history: ChatTimelineReader
+    let threadCache: ChatThreadCache
+    let interactionDrafts: InteractionDraftCoordinator
+    let pipeline: ChatSendPipeline
+    let outbox: ChatOutbox
+
     func startDrainScope(conversationID: String, threadRootID: String?) {
-        let scope = scopeKey(conversationID: conversationID, threadRootID: threadRootID)
-        let token = sendEpoch
-        pipeline.drain(scope: scope) { [weak self] in
-            guard let self, token == self.sendEpoch,
+        let scope = ChatOutbox.scopeKey(conversationID: conversationID, threadRootID: threadRootID)
+        let token = session.sendEpoch
+        pipeline.drain(scope: scope) {
+            guard token == session.sendEpoch,
                   let next = self.outbox.optimisticMessages.first(where: {
                       $0.state == .queued && $0.conversationID == conversationID && $0.threadRootMessageID == threadRootID
                   }) else { return false }
@@ -81,22 +107,21 @@ extension ChatStore {
     /// the `SendAttempt` without waiting for earlier in-flight `POST /messages` requests to return.
     @discardableResult
     func scheduleImmediateAttemptPersistence(key: String, token: UUID) -> Task<Bool, Never> {
-        pipeline.prepare(key: key) { [weak self] in
-            guard let self else { return false }
-            return await self.prepareAndPersistOptimisticItem(key: key, token: token)
+        pipeline.prepare(key: key) {
+            await prepareAndPersistOptimisticItem(key: key, token: token)
         }
     }
 
     private func prepareAndPersistOptimisticItem(key: String, token: UUID) async -> Bool {
-        guard token == sendEpoch, let initialIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
+        guard token == session.sendEpoch, let initialIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
             return false
         }
         let conversationID = outbox.optimisticMessages[initialIdx].conversationID
         let threadRootID = outbox.optimisticMessages[initialIdx].threadRootMessageID
 
         do {
-            let revision = try await sessionRevision()
-            guard !Task.isCancelled, token == sendEpoch,
+            let revision = try await session.sessionRevision()
+            guard !Task.isCancelled, token == session.sendEpoch,
                   let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
                 return false
             }
@@ -111,10 +136,10 @@ extension ChatStore {
                 let photoIDs = outbox.optimisticMessages[idx].pendingPhotos.map(\.id)
                 for photo in outbox.optimisticMessages[idx].pendingPhotos where uploadedByID[photo.id] == nil {
                     outbox.startPhoto(photo.id, at: idx)
-                    _ = ensurePhotoUploadTask(photo, conversationID: conversationID)
+                    _ = session.media.ensurePhotoUploadTask(photo, conversationID: conversationID)
                 }
                 for photoID in photoIDs {
-                    guard !Task.isCancelled, token == sendEpoch,
+                    guard !Task.isCancelled, token == session.sendEpoch,
                           let liveIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }),
                           let photo = outbox.optimisticMessages[liveIdx].pendingPhotos.first(where: { $0.id == photoID }) else {
                         return false
@@ -127,9 +152,9 @@ extension ChatStore {
                     }
                     outbox.startPhoto(photo.id, at: liveIdx)
                     do {
-                        let task = ensurePhotoUploadTask(photo, conversationID: conversationID)
+                        let task = session.media.ensurePhotoUploadTask(photo, conversationID: conversationID)
                         let attachment = try await task.value
-                        guard !Task.isCancelled, token == sendEpoch,
+                        guard !Task.isCancelled, token == session.sendEpoch,
                               let curIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
                             return false
                         }
@@ -137,15 +162,15 @@ extension ChatStore {
                         uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: conversationID)
                         outbox.finishPhoto(photo.id, at: curIdx, attachment: attachment)
                     } catch {
-                        guard token == sendEpoch else { return false }
+                        guard token == session.sendEpoch else { return false }
                         if error is CancellationError || Task.isCancelled || !outbox.optimisticMessages.contains(where: { $0.key == key }) {
                             return false
                         }
                         if let api = error as? APIError, [403, 404].contains(api.status) {
                             await clearOutboxScope(conversationID: conversationID, threadRootID: threadRootID, revision: revision)
-                            await revokeConversation(conversationID, reason: .detailForbidden)
-                            errors[conversationID] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                            await loadConversations()
+                            await session.revokeConversation(conversationID, reason: .detailForbidden)
+                            session.errors[conversationID] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                            await session.conversationUpdates.loadConversations()
                             return false
                         }
                         if let curIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) {
@@ -165,14 +190,14 @@ extension ChatStore {
                         return false
                     }
                 }
-                guard !Task.isCancelled, token == sendEpoch,
+                guard !Task.isCancelled, token == session.sendEpoch,
                       let mergeIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
                     return false
                 }
                 outbox.attachPhotos(uploadedByID, at: mergeIdx)
             }
 
-            guard !Task.isCancelled, token == sendEpoch,
+            guard !Task.isCancelled, token == session.sendEpoch,
                   let prepIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
                 return false
             }
@@ -188,7 +213,7 @@ extension ChatStore {
             let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: outbox.optimisticMessages[prepIdx].draft)
             // Persist immediately on enqueue/upload completion so crashes/reloads never lose queued items.
             do {
-                try await persistAttempt(attempt, revision: revision)
+                try await session.persistAttempt(attempt, revision: revision)
             } catch {
                 if error is CancellationError || Task.isCancelled || !outbox.optimisticMessages.contains(where: { $0.key == key }) {
                     return false
@@ -204,9 +229,9 @@ extension ChatStore {
                 )
                 return false
             }
-            return !Task.isCancelled && token == sendEpoch && outbox.optimisticMessages.contains(where: { $0.key == key })
+            return !Task.isCancelled && token == session.sendEpoch && outbox.optimisticMessages.contains(where: { $0.key == key })
         } catch {
-            if error is CancellationError || Task.isCancelled || token != sendEpoch || !outbox.optimisticMessages.contains(where: { $0.key == key }) {
+            if error is CancellationError || Task.isCancelled || token != session.sendEpoch || !outbox.optimisticMessages.contains(where: { $0.key == key }) {
                 return false
             }
             await markOptimisticFailed(
@@ -225,7 +250,7 @@ extension ChatStore {
     private func processOptimisticItem(key: String, token: UUID) async {
         guard let initialIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }),
               outbox.optimisticMessages[initialIdx].state == .queued,
-              token == sendEpoch else { return }
+              token == session.sendEpoch else { return }
         outbox.beginSending(at: initialIdx)
         let conversationID = outbox.optimisticMessages[initialIdx].conversationID
         let threadRootID = outbox.optimisticMessages[initialIdx].threadRootMessageID
@@ -235,23 +260,23 @@ extension ChatStore {
         }
 
         do {
-            let revision = try await sessionRevision()
-            guard token == sendEpoch, let postIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            let revision = try await session.sessionRevision()
+            guard token == session.sendEpoch, let postIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
             let chat = inbox.inspectedConversation?.id == conversationID ? inbox.inspectedConversation : inbox.conversations.first { $0.id == conversationID }
-            let cleanupRevision = try await repository?.executionCleanupRevision(conversationID) ?? history.executionCleanupRevisions[conversationID] ?? 0
+            let cleanupRevision = try await session.repository?.executionCleanupRevision(conversationID) ?? history.executionCleanupRevisions[conversationID] ?? 0
 
             // On retry of an already-posted message, verify server state first so we never duplicate work
-            // or fail because of a later unrelated card edit. Handle lookup errors locally so we never
+            // or fail because of a later unrelated card edit. Handle lookup session.errors locally so we never
             // fall into the outer catch and run a duplicate 8s lookup.
             if outbox.optimisticMessages[postIdx].hasPosted {
                 do {
                     if let committed = try await client.lookupMessageAttempt(conversationID, key: key) {
-                        guard token == sendEpoch else { return }
-                        await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRevision)
+                        guard token == session.sendEpoch else { return }
+                        await session.convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRevision)
                         return
                     }
                 } catch {
-                    guard token == sendEpoch, !(error is CancellationError) else { return }
+                    guard token == session.sendEpoch, !(error is CancellationError) else { return }
                     let message = L("发送失败", "Failed to send")
                     await markOptimisticFailed(
                         key: key,
@@ -265,10 +290,10 @@ extension ChatStore {
                 }
             }
 
-            guard token == sendEpoch, let flushIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            guard token == session.sendEpoch, let flushIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
             if outbox.optimisticMessages[flushIdx].isDirectChat && threadRootID == nil && outbox.optimisticMessages[flushIdx].needsCardFlush {
-                let saved = await flushDrafts(conversationID)
-                guard token == sendEpoch, let afterFlushIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+                let saved = await session.flushDrafts(conversationID)
+                guard token == session.sendEpoch, let afterFlushIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
                 if !saved {
                     await markOptimisticFailed(
                         key: key,
@@ -283,18 +308,18 @@ extension ChatStore {
                 outbox.requireCardFlush(false, at: afterFlushIdx)
             }
 
-            guard token == sendEpoch, let sendIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            guard token == session.sendEpoch, let sendIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
             outbox.markPosted(at: sendIdx)
             let frozenDraft = outbox.optimisticMessages[sendIdx].draft
 
             let created = try await client.sendMessage(conversationID, draft: frozenDraft, userID: user.id, participants: chat?.participants ?? [])
-            guard token == sendEpoch else { return }
+            guard token == session.sendEpoch else { return }
             try await client.session.assertOwner(user.id, revision: revision)
-            await convergeOptimistic(key: key, message: created, cleanupRevision: cleanupRevision)
+            await session.convergeOptimistic(key: key, message: created, cleanupRevision: cleanupRevision)
         } catch {
-            guard token == sendEpoch, !(error is CancellationError) else { return }
+            guard token == session.sendEpoch, !(error is CancellationError) else { return }
             guard let item = outbox.optimisticMessages.first(where: { $0.key == key }) else { return }
-            let revision = (try? await sessionRevision()) ?? -1
+            let revision = (try? await session.sessionRevision()) ?? -1
             if revision < 0 { return }
             guard (try? await client.session.assertOwner(user.id, revision: revision)) != nil else { return }
 
@@ -304,10 +329,10 @@ extension ChatStore {
                 // 1. Conversation dissolved or DM assistant tightened -> preserve read-only history, clear outbox & drafts.
                 if (api.status == 409 && api.code == "conversation_dissolved")
                     || (api.status == 403 && ["agent_private", "agent_project_restricted"].contains(api.code ?? "")) {
-                    clearReadOnlyDrafts(for: conversationID)
+                    session.clearReadOnlyDrafts(for: conversationID)
                     await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
-                    errors[conversationID] = api.detail
-                    await inspectConversation(conversationID)
+                    session.errors[conversationID] = api.detail
+                    await session.conversationUpdates.inspectConversation(conversationID)
                     return
                 }
 
@@ -317,7 +342,7 @@ extension ChatStore {
                     outbox.unavailableThreadRoots.insert(threadRootID)
                     threadCache.invalidateAccess()
                     threadCache.evictThreadCache(conversationID: conversationID, rootID: threadRootID)
-                    if let req = try? await readRequest(), let repository = req.repository, let context = req.context {
+                    if let req = try? await session.readRequest(), let repository = req.repository, let context = req.context {
                         try? await repository.clearThreadReplies(conversationID, rootID: threadRootID, write: context)
                     }
                     return
@@ -326,8 +351,8 @@ extension ChatStore {
                 // 3. Explicit revocation (403 non-readonly or 404 conversation_id not found).
                 if api.status == 403 || (api.status == 404 && detailLower.contains("conversation_id not found")) {
                     await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
-                    await revokeConversation(conversationID, reason: .detailForbidden)
-                    errors[conversationID] = api.detail
+                    await session.revokeConversation(conversationID, reason: .detailForbidden)
+                    session.errors[conversationID] = api.detail
                     return
                 }
 
@@ -343,12 +368,12 @@ extension ChatStore {
                 // 5. Idempotency conflict (409) -> verify once before classifying non-retryable.
                 if api.status == 409 {
                     if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
-                        guard token == sendEpoch else { return }
-                        let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? history.executionCleanupRevisions[conversationID] ?? 0
-                        await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
+                        guard token == session.sendEpoch else { return }
+                        let cleanupRev = (try? await session.repository?.executionCleanupRevision(conversationID)) ?? history.executionCleanupRevisions[conversationID] ?? 0
+                        await session.convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
                         return
                     }
-                    guard token == sendEpoch else { return }
+                    guard token == session.sendEpoch else { return }
                     await markOptimisticFailed(
                         key: key,
                         kind: .failedNonRetryable,
@@ -367,17 +392,17 @@ extension ChatStore {
                     if !isReplyMissing && !isResourceMissing {
                         do {
                             let detail: Conversation = try await client.get("/im/v1/conversations/\(conversationID.pathComponent)")
-                            guard token == sendEpoch else { return }
+                            guard token == session.sendEpoch else { return }
                             if detail.dissolved_at != nil || detail.can_write == false {
-                                clearReadOnlyDrafts(for: conversationID)
+                                session.clearReadOnlyDrafts(for: conversationID)
                                 await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
-                                await inspectConversation(conversationID)
+                                await session.conversationUpdates.inspectConversation(conversationID)
                                 return
                             }
                         } catch let probe as APIError where [403, 404].contains(probe.status) {
-                            guard token == sendEpoch else { return }
+                            guard token == session.sendEpoch else { return }
                             await clearOutboxScope(conversationID: conversationID, threadRootID: nil, revision: revision)
-                            await revokeConversation(conversationID, reason: .detailForbidden)
+                            await session.revokeConversation(conversationID, reason: .detailForbidden)
                             return
                         } catch {}
                     }
@@ -400,9 +425,9 @@ extension ChatStore {
 
             // 8. Timeout / network error / 408 / 429 / 5xx / transient 401: single read-only lookup, never silent double-POST.
             if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
-                guard token == sendEpoch else { return }
-                let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? history.executionCleanupRevisions[conversationID] ?? 0
-                await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
+                guard token == session.sendEpoch else { return }
+                let cleanupRev = (try? await session.repository?.executionCleanupRevision(conversationID)) ?? history.executionCleanupRevisions[conversationID] ?? 0
+                await session.convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
                 return
             }
             await markOptimisticFailed(key: key, kind: .failedRetryable, message: L("发送失败", "Failed to send"), code: (error as? APIError)?.code, detail: error.localizedDescription, token: token)
@@ -419,20 +444,20 @@ extension ChatStore {
         token: UUID,
         persist: Bool = true
     ) async {
-        guard token == sendEpoch, let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+        guard token == session.sendEpoch, let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
         let failureKindStr = kind == .failedNonRetryable ? "non_retryable" : "retryable"
         let item = outbox.markFailed(at: idx, kind: kind, message: message, code: code,
                                      detail: detail, failureKind: failureKindStr)
         pipeline.endDirectSend(key, in: item.conversationID, drafts: interactionDrafts)
-        errors[item.conversationID] = message
-        if persist, let revision = try? await sessionRevision() {
-            guard token == sendEpoch, outbox.optimisticMessages.contains(where: { $0.key == key }) else { return }
+        session.errors[item.conversationID] = message
+        if persist, let revision = try? await session.sessionRevision() {
+            guard token == session.sendEpoch, outbox.optimisticMessages.contains(where: { $0.key == key }) else { return }
             let attempt = SendAttempt(conversationID: item.conversationID, sourceMessageID: nil, draft: item.draft)
-            if let repository, let context = try? await repository.writeContext() {
+            if let repository = session.repository, let context = try? await repository.writeContext() {
                 try? await repository.updatePendingFailure(attempt, failureKind: failureKindStr, lastError: message, errorCode: code, write: context)
             } else {
                 if let stamp = try? await client.session.reserveSendAttempt(item.conversationID, userID: user.id, revision: revision) {
-                    guard token == sendEpoch, outbox.optimisticMessages.contains(where: { $0.key == key }) else { return }
+                    guard token == session.sendEpoch, outbox.optimisticMessages.contains(where: { $0.key == key }) else { return }
                     try? await client.session.saveSendAttempt(attempt, stamp: stamp, userID: user.id, revision: revision)
                 }
             }
@@ -459,7 +484,7 @@ extension ChatStore {
         for persistTask in inflightPersists {
             _ = await persistTask.value
         }
-        if let repository, let context = try? await repository.writeContext() {
+        if let repository = session.repository, let context = try? await repository.writeContext() {
             try? await repository.removePendingScope(conversationID, threadRootID: threadRootID, write: context)
         } else {
             for item in matching {

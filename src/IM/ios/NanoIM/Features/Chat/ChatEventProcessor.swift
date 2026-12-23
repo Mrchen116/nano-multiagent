@@ -70,11 +70,7 @@ final class ChatEventProcessor {
 extension ChatStore {
     func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws {
         let updated = try await client.retryProcessing(conversationID, noticeMessageID: noticeMessageID)
-        if var items = history.timelines[conversationID],
-           let idx = items.firstIndex(where: { $0.message?.id == updated.id }) {
-            items[idx].message = updated
-            history.timelines[conversationID] = items
-        } else {
+        if !history.refreshMessage(updated, in: conversationID) {
             journal.dirtyChats.insert(conversationID)
             scheduleRefresh()
         }
@@ -159,20 +155,10 @@ extension ChatStore {
             let nextAvatar = data["avatar_version"].stringValue
             if let repository {
                 if let updated = try? await repository.updateActorProfile(userID: uid, displayName: nextName, avatarVersion: nextAvatar, hasAvatarVersion: hasAvatarKey) {
-                    inbox.conversations = inbox.normalizingDeletedActors(updated)
+                    inbox.projectList(updated)
                 }
             } else {
-                inbox.conversations = inbox.conversations.map { item in
-                    var copy = item
-                    copy.participants = copy.participants.map { actor in
-                        guard actor.type == "user", (actor.user_id ?? actor.id) == uid else { return actor }
-                        var next = actor
-                        if let nextName { next.display_name = nextName }
-                        if hasAvatarKey { next.avatar_version = nextAvatar }
-                        return next
-                    }
-                    return copy
-                }
+                inbox.updateProfile(uid, name: nextName, avatar: nextAvatar, hasAvatar: hasAvatarKey)
             }
             if let selectedID {
                 let inParticipants = inbox.conversations.first(where: { $0.id == selectedID })?.participants.contains(where: { ($0.user_id ?? $0.id) == uid }) == true
@@ -193,55 +179,27 @@ extension ChatStore {
         }
         if event.event_type == "conversation.updated", let chat, let nextTitle = data["title"].stringValue, !nextTitle.isEmpty {
             previews.invalidateMessagePreviews(conversationID: chat)
-            if let index = inbox.conversations.firstIndex(where: { $0.id == chat }) {
-                inbox.conversations[index].title = nextTitle
-                let updated = inbox.conversations[index]
+            if let updated = inbox.rename(chat, to: nextTitle) {
                 Task {
                     if let request = try? await readRequest() {
-                        _ = try? await persistConversation(updated, request: request)
+                        _ = try? await conversationUpdates.persistConversation(updated, request: request)
                     }
                 }
-            }
-            if inbox.inspectedConversation?.id == chat {
-                inbox.inspectedConversation?.title = nextTitle
             }
             return
         }
         if event.event_type == "conversation.read" || event.event_type == "conversation.preference_updated" {
-            if let chat, let index = inbox.conversations.firstIndex(where: { $0.id == chat }) {
-                if let unread = data["unread_count"].intValue { inbox.conversations[index].unread_count = max(0, unread) }
-                if let mainUnread = data["main_unread_count"].intValue { inbox.conversations[index].main_unread_count = max(0, mainUnread) }
-                if let threadUnread = data["unread_thread_count"].intValue { inbox.conversations[index].unread_thread_count = max(0, threadUnread) }
-                if let muted = data["is_muted"].boolValue { inbox.conversations[index].is_muted = muted }
-                if let pinned = data["is_pinned"].boolValue { inbox.conversations[index].is_pinned = pinned }
-                let updated = inbox.conversations[index]
+            if let chat, let updated = inbox.applyReadOrPreference(data, in: chat) {
                 Task {
                     if let request = try? await readRequest() {
-                        _ = try? await persistConversation(updated, request: request)
+                        _ = try? await conversationUpdates.persistConversation(updated, request: request)
                     }
                 }
             }
             if event.event_type == "conversation.read", let chat, let readRoot = data["thread_root_message_id"].stringValue {
                 let remaining = max(0, data["thread_unread_count"].intValue ?? 0)
                 receipts.observeRead(chat, rootID: readRoot, remaining: remaining)
-                if var list = unreadThreads[chat] {
-                    if remaining == 0 {
-                        list.removeAll { $0.root_message_id == readRoot }
-                    } else if let idx = list.firstIndex(where: { $0.root_message_id == readRoot }) {
-                        list[idx].unread_count = remaining
-                    }
-                    unreadThreads[chat] = list
-                }
-                if var items = history.timelines[chat] {
-                    var patched = false
-                    for i in items.indices where items[i].message?.id == readRoot {
-                        if items[i].message?.thread != nil {
-                            items[i].message?.thread?.unread_count = remaining
-                            patched = true
-                        }
-                    }
-                    if patched { history.timelines[chat] = items }
-                }
+                history.updateThreadUnread(in: chat, root: readRoot, remaining: remaining)
                 journal.dirtyChats.insert(chat)
             }
             journal.needsList = true
@@ -296,7 +254,7 @@ extension ChatStore {
             threadRevision += 1
         }
         if let chat, chat == selectedID, let root = data["thread_root_message_id"].stringValue {
-            scheduleThreadRefresh(chat, root: root)
+            threads.scheduleThreadRefresh(chat, root: root)
         }
         let notifyUsers = data["thread_notify_user_ids"].arrayValue
         let shouldNotify = notifyUsers?.contains { $0.stringValue == user.id } ?? true
@@ -304,7 +262,7 @@ extension ChatStore {
         if let hint = event.notification_hint {
             if let chat, chat != selectedID, let unread = hint.conversation_unread,
                let index = inbox.conversations.firstIndex(where: { $0.id == chat }) {
-                inbox.conversations[index].unread_count = max(0, unread)
+                inbox.recordUnread(unread, at: index)
             }
             let effectiveMuted = chat.flatMap { id in inbox.conversations.first(where: { $0.id == id })?.is_muted } ?? hint.is_muted
             let targetRoot = hint.thread_root_message_id ?? data["thread_root_message_id"].stringValue
@@ -395,7 +353,7 @@ extension ChatStore {
                 let (chats, list) = self.journal.takeRefresh()
                 await self.flushPendingCursor()
                 guard !Task.isCancelled, token == self.epoch else { return }
-                if list { await self.loadConversations() }
+                if list { await self.conversationUpdates.loadConversations() }
                 if let id = self.selectedID, chats.contains(id), (self.inbox.conversations.contains(where: { $0.id == id }) || self.inbox.inspectedConversation?.id == id) { await self.loadChat(id) }
             }
         }

@@ -167,8 +167,8 @@ struct ThreadView: View {
         self.root = root
         self.targetReply = targetReply
         self.openChat = openChat
-        let initialCleanup = store.threadCleanupRevision(conversation.id)
-        let initialCached = store.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
+        let initialCleanup = store.threads.threadCleanupRevision(conversation.id)
+        let initialCached = store.threads.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
         _acceptedCleanup = State(initialValue: initialCleanup)
         _cachedWindow = State(initialValue: initialCached)
         _cacheChecked = State(initialValue: initialCached != nil)
@@ -186,11 +186,11 @@ struct ThreadView: View {
     private var liveConversation: Conversation {
         (store.inbox.inspectedConversation?.id == conversation.id ? store.inbox.inspectedConversation : store.inbox.conversations.first { $0.id == conversation.id }) ?? conversation
     }
-    private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
+    private var cleanup: Int { store.threads.threadCleanupRevision(conversation.id) }
     private var threadScopeKey: String { ChatStore.threadScopeKey(conversationID: conversation.id, rootMessageID: root.id) }
     private var unavailable: Bool {
         denied || store.connection.requiresSignOut || store.access.revokedChats.contains(conversation.id) || store.access.checkingAccess.contains(conversation.id)
-            || store.isThreadMessageDiscarded(root.id) || store.outbox.unavailableThreadRoots.contains(root.id)
+            || store.threads.isThreadMessageDiscarded(root.id) || store.outbox.unavailableThreadRoots.contains(root.id)
     }
     private var offline: Bool {
         if case .offline = store.connection { return true }
@@ -225,12 +225,12 @@ struct ThreadView: View {
     }
     private var items: [ChatMessage] {
         guard !unavailable, acceptedCleanup == cleanup else { return [] }
-        return window.items.filter { !store.isThreadMessageDiscarded($0.id) }
+        return window.items.filter { !store.threads.isThreadMessageDiscarded($0.id) }
     }
     private var activeCachedWindow: CachedThreadWindow? {
         guard !unavailable, acceptedCleanup == cleanup, let cachedWindow else { return nil }
-        if let cachedRoot = cachedWindow.root, store.isThreadMessageDiscarded(cachedRoot.id) { return nil }
-        let kept = cachedWindow.replies.filter { !store.isThreadMessageDiscarded($0.id) }
+        if let cachedRoot = cachedWindow.root, store.threads.isThreadMessageDiscarded(cachedRoot.id) { return nil }
+        let kept = cachedWindow.replies.filter { !store.threads.isThreadMessageDiscarded($0.id) }
         guard cachedWindow.root != nil || !kept.isEmpty else { return nil }
         return CachedThreadWindow(root: cachedWindow.root, replies: kept, replyCount: cachedWindow.replyCount)
     }
@@ -582,7 +582,7 @@ struct ThreadView: View {
         }
         .task(id: (followsTail || destination?.messageID == window.tailID) && canMarkThreadRead ? window.tailID : nil) {
             guard (followsTail || destination?.messageID == window.tailID), canMarkThreadRead, let tailID = window.tailID else { return }
-            await store.markRead(conversation.id, messageID: tailID)
+            await store.readStatus.markRead(conversation.id, messageID: tailID)
         }
         .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
         .onChange(of: store.interactionEpoch) { _, _ in cardPresentations.clear() }
@@ -728,8 +728,8 @@ struct ThreadView: View {
                     Task {
                         do {
                             let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversation.id.pathComponent)/join", body: EmptyResponse())
-                            await store.inspectConversation(conversation.id)
-                            await store.loadConversations()
+                            await store.conversationUpdates.inspectConversation(conversation.id)
+                            await store.conversationUpdates.loadConversations()
                             store.threadRevision += 1
                         } catch { self.error = error.localizedDescription }
                     }
@@ -913,7 +913,7 @@ struct ThreadView: View {
                                         .overlay { ProgressView().controlSize(.small) }
                                 }
                                 Button {
-                                    store.removeThreadDraftPhoto(conversationID: conversation.id, rootMessageID: root.id, photoID: item.id)
+                                    store.media.removeThreadDraftPhoto(conversationID: conversation.id, rootMessageID: root.id, photoID: item.id)
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 10, weight: .bold))
@@ -1068,14 +1068,14 @@ struct ThreadView: View {
                         if item.uploading { ProgressView() }
                         else {
                             Button(L("移除", "Remove")) {
-                                store.removeThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id)
+                                store.media.removeThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id)
                             }
                             .buttonStyle(.crewdenChip)
                             if item.retryable {
                                 TimelineView(.periodic(from: .now, by: 1)) { context in
                                     let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
                                     Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
-                                        Task { await store.retryThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id) }
+                                        Task { await store.media.retryThreadUpload(conversationID: conversation.id, rootMessageID: root.id, uploadID: item.id) }
                                     }
                                     .buttonStyle(.crewdenChipAccent)
                                     .disabled(seconds > 0)
@@ -1113,7 +1113,7 @@ struct ThreadView: View {
                     }
                     defer { try? FileManager.default.removeItem(at: picked.tempURL.deletingLastPathComponent()) }
                     let data = try Data(contentsOf: picked.tempURL)
-                    await store.addThreadUpload(
+                    await store.media.addThreadUpload(
                         conversationID: conversation.id,
                         rootMessageID: root.id,
                         data: data,
@@ -1122,7 +1122,7 @@ struct ThreadView: View {
                     )
                 } catch {
                     if !Task.isCancelled {
-                        await store.addThreadUpload(
+                        await store.media.addThreadUpload(
                             conversationID: conversation.id,
                             rootMessageID: root.id,
                             data: nil,
@@ -1145,7 +1145,7 @@ struct ThreadView: View {
                     }.value
                     guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
                     if let photo = prepared {
-                        _ = store.addThreadDraftPhoto(
+                        _ = store.media.addThreadDraftPhoto(
                             conversationID: conversation.id,
                             rootMessageID: root.id,
                             data: photo.data,
@@ -1155,7 +1155,7 @@ struct ThreadView: View {
                     }
                 }
             } catch {
-                await store.addThreadUpload(
+                await store.media.addThreadUpload(
                     conversationID: conversation.id,
                     rootMessageID: root.id,
                     data: nil,
@@ -1177,7 +1177,7 @@ struct ThreadView: View {
                 MediaImageDownsampler.prepareChatPhoto(from: image)
             }.value
             guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
-            _ = store.addThreadDraftPhoto(
+            _ = store.media.addThreadDraftPhoto(
                 conversationID: conversation.id,
                 rootMessageID: root.id,
                 data: photo.data,
@@ -1196,7 +1196,7 @@ struct ThreadView: View {
                     ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
                     ?? "application/octet-stream"
                 if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
-                    await store.addThreadUpload(
+                    await store.media.addThreadUpload(
                         conversationID: conversation.id,
                         rootMessageID: root.id,
                         data: nil,
@@ -1208,9 +1208,9 @@ struct ThreadView: View {
                 }
                 do {
                     let data = try Data(contentsOf: url)
-                    await store.addThreadUpload(conversationID: conversation.id, rootMessageID: root.id, data: data, name: url.lastPathComponent, type: type)
+                    await store.media.addThreadUpload(conversationID: conversation.id, rootMessageID: root.id, data: data, name: url.lastPathComponent, type: type)
                 } catch {
-                    await store.addThreadUpload(
+                    await store.media.addThreadUpload(
                         conversationID: conversation.id,
                         rootMessageID: root.id,
                         data: nil,
@@ -1238,7 +1238,7 @@ struct ThreadView: View {
             acceptedCleanup = cleanup
         }
         if window.root == nil && !denied && !cacheChecked {
-            let saved = await store.cachedThreadWindow(conversationID: conversation.id, rootID: root.id)
+            let saved = await store.threads.cachedThreadWindow(conversationID: conversation.id, rootID: root.id)
             guard !Task.isCancelled else { return }
             cachedWindow = saved
             cacheChecked = true
@@ -1278,7 +1278,7 @@ struct ThreadView: View {
     private func readPage(before: String?, lower: String? = nil, limit: Int = 15) async throws -> ThreadPage {
         let revision = cleanup
         func fetch() async throws -> ThreadPage {
-            try await store.readThreadPage(conversationID: conversation.id, rootID: root.id,
+            try await store.threads.readThreadPage(conversationID: conversation.id, rootID: root.id,
                                            before: before, fromCursor: lower, limit: limit)
         }
         do { return try await fetch() }
@@ -1384,7 +1384,7 @@ struct ThreadView: View {
         guard let payload = store.consumeOptimisticForReedit(key) else { return }
         let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: store.client.baseURL)
         let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
-        store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
+        store.media.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
         store.uploads.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
         store.uploads.threadUploadDrafts[threadScopeKey] = nil
         store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)

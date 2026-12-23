@@ -128,7 +128,7 @@ struct ConversationView: View {
         case limitExceeded(String)
     }
     private var conversationUnreadThreads: [UnreadThreadSummary] {
-        store.unreadThreads[conversationID] ?? []
+        store.receipts.unreadThreads[conversationID] ?? []
     }
     private func activeJumpTarget(in items: [TimelineItem]) -> UnreadThreadJumpTarget? {
         guard location == nil && history == nil else { return nil }
@@ -253,7 +253,7 @@ struct ConversationView: View {
                     if conversation.is_observer == true { Text(L("你可以查看双方往来，不能发送消息。", "You can view this exchange, but cannot send messages.")).font(.caption).foregroundStyle(.secondary) }
                     if conversation.is_observer != true && conversation.dissolved_at == nil && conversation.visibility == "public" && conversation.is_member == false {
                         Button(L("加入群聊", "Join group")) { Task {
-                            do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.inspectConversation(conversationID); await store.loadConversations() }
+                            do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.conversationUpdates.inspectConversation(conversationID); await store.conversationUpdates.loadConversations() }
                             catch { store.errors[conversationID] = error.localizedDescription }
                         } }.buttonStyle(.crewdenPrimary)
                     }
@@ -384,7 +384,7 @@ struct ConversationView: View {
                 // Visitors do not subscribe as members; recheck access while reading public history.
                 let actions = Self.visitorPollingActions(for: conversation)
                 if actions.inspectAccess {
-                    await store.inspectConversation(conversationID)
+                    await store.conversationUpdates.inspectConversation(conversationID)
                 }
                 if actions.reloadTimeline {
                     await store.loadChat(conversationID)
@@ -740,7 +740,7 @@ struct ConversationView: View {
             operationError = error.localizedDescription
             if [403, 404].contains((error as? APIError)?.status ?? 0) {
                 history?.items.removeAll { $0.id == id || $0.before_message_id == id }
-                await store.inspectConversation(conversationID)
+                await store.conversationUpdates.inspectConversation(conversationID)
             }
         }
     }
@@ -818,7 +818,7 @@ struct ConversationView: View {
             } action: { _, visible in
                 if visible { visibleRootIDs.insert(message.id) }
                 else { visibleRootIDs.remove(message.id) }
-                if visible, location == nil, history == nil { Task { await store.markRead(conversationID, messageID: message.id) } }
+                if visible, location == nil, history == nil { Task { await store.readStatus.markRead(conversationID, messageID: message.id) } }
             }
             .background(
                 RoundedRectangle(cornerRadius: 12)
@@ -1026,7 +1026,7 @@ struct ConversationView: View {
     private func fork(_ message: ChatMessage) async {
         do {
             let chat: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/fork", body: ["fork_message_id": message.id])
-            confirmFork = nil; await store.loadConversations(); openChat(chat.id)
+            confirmFork = nil; await store.conversationUpdates.loadConversations(); openChat(chat.id)
         } catch { operationError = error.localizedDescription }
     }
 }
@@ -1355,7 +1355,7 @@ private struct ConversationComposerSection: View {
                 .accessibilityLabel(L("预览待发图片", "Preview photo"))
                 .accessibilityIdentifier("composer.draftPhoto.preview")
 
-                Button { store.removeDraftPhoto(conversationID, photoID: item.id) } label: {
+                Button { store.media.removeDraftPhoto(conversationID, photoID: item.id) } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
@@ -1403,13 +1403,13 @@ private struct ConversationComposerSection: View {
                 Spacer()
                 if item.uploading { ProgressView() }
                 else {
-                    Button(L("移除", "Remove")) { store.removeUpload(conversationID, uploadID: item.id) }
+                    Button(L("移除", "Remove")) { store.media.removeUpload(conversationID, uploadID: item.id) }
                         .buttonStyle(.crewdenChip)
                     if item.retryable {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             let seconds = max(0, Int(ceil((item.retryAt ?? .distantPast).timeIntervalSince(context.date))))
                             Button(seconds > 0 ? L("等待 \(seconds) 秒", "Wait \(seconds)s") : L("重试", "Retry")) {
-                                Task { await store.retryUpload(conversationID, uploadID: item.id) }
+                                Task { await store.media.retryUpload(conversationID, uploadID: item.id) }
                             }
                             .buttonStyle(.crewdenChipAccent)
                             .disabled(seconds > 0)
@@ -1578,7 +1578,7 @@ private struct ConversationComposerSection: View {
                     guard !Task.isCancelled, remainingPhotoSlots > 0 else { break }
                     if let photo = prepared {
                         operationError = nil
-                        _ = store.addDraftPhoto(
+                        _ = store.media.addDraftPhoto(
                             conversationID,
                             data: photo.data,
                             fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
@@ -1603,7 +1603,7 @@ private struct ConversationComposerSection: View {
                 MediaImageDownsampler.prepareChatPhoto(from: image)
             }.value
             guard !Task.isCancelled, remainingPhotoSlots > 0, let photo = prepared else { return }
-            _ = store.addDraftPhoto(
+            _ = store.media.addDraftPhoto(
                 conversationID,
                 data: photo.data,
                 fileName: "photo-\(UUID().uuidString.prefix(8)).\(photo.fileExtension)",
@@ -1621,7 +1621,7 @@ private struct ConversationComposerSection: View {
                     ?? ChatAttachment.canonicalVideoMime(fileName: url.lastPathComponent, contentType: nil)
                     ?? "application/octet-stream"
                 if let size = values?.fileSize, size > ProtectedMediaCleanup.maxFileUploadBytes {
-                    await store.addUpload(
+                    await store.media.addUpload(
                         conversationID,
                         data: nil,
                         name: url.lastPathComponent,
@@ -1631,14 +1631,14 @@ private struct ConversationComposerSection: View {
                     continue
                 }
                 do { await upload(try Data(contentsOf: url), name: url.lastPathComponent, type: type) }
-                catch { await store.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
+                catch { await store.media.addUpload(conversationID, data: nil, name: url.lastPathComponent, type: type, error: L("无法读取此文件，请重新选择。", "This file could not be read. Please select it again.")) }
             }
         } catch { operationError = error.localizedDescription }
     }
 
     private func upload(_ data: Data, name: String, type: String) async {
         operationError = nil
-        await store.addUpload(conversationID, data: data, name: name, type: type)
+        await store.media.addUpload(conversationID, data: data, name: name, type: type)
     }
 }
 

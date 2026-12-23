@@ -87,11 +87,10 @@ extension ChatStore {
         guard await flushDrafts(id) else { throw APIError(status: 0, detail: errors[id] ?? "Draft not saved") }
         guard token == sendEpoch else { throw CancellationError() }
         let source = input.source_message_id
-        guard outbox.interactionPending[source] == nil, !outbox.interactionSending.contains(source) else {
+        guard outbox.interactionPending[source] == nil, outbox.beginInteraction(source) else {
             throw APIError(status: 0, detail: unconfirmedText)
         }
-        outbox.interactionSending.insert(source)
-        defer { if token == sendEpoch { outbox.interactionSending.remove(source) } }
+        defer { if token == sendEpoch { outbox.endInteraction(source) } }
         let revision = try await sessionRevision()
         guard token == sendEpoch else { throw CancellationError() }
         try requireWritable(id)
@@ -99,16 +98,15 @@ extension ChatStore {
         let attempt = SendAttempt(conversationID: id, sourceMessageID: source, draft: draft)
         try await persistAttempt(attempt, revision: revision)
         guard token == sendEpoch else { throw CancellationError() }
-        outbox.interactionPending[source] = attempt
+        outbox.trackInteraction(attempt)
         guard let message = try await resolveAttempt(attempt, lookup: false, resend: true) else { throw APIError(status: 0, detail: unconfirmedText) }
         return message
     }
 
     func retryInteraction(_ id: String, sourceMessageID: String) async throws -> ChatMessage {
         try requireWritable(id)
-        guard let attempt = outbox.interactionPending[sourceMessageID], attempt.conversationID == id, !outbox.interactionSending.contains(sourceMessageID) else { throw CancellationError() }
-        outbox.interactionSending.insert(sourceMessageID)
-        defer { outbox.interactionSending.remove(sourceMessageID) }
+        guard let attempt = outbox.interactionPending[sourceMessageID], attempt.conversationID == id, outbox.beginInteraction(sourceMessageID) else { throw CancellationError() }
+        defer { outbox.endInteraction(sourceMessageID) }
         guard let message = try await resolveAttempt(attempt, lookup: true, resend: true) else { throw APIError(status: 0, detail: unconfirmedText) }
         return message
     }
@@ -146,10 +144,9 @@ extension ChatStore {
         let cards = outbox.interactionPending.values.filter { id == nil || $0.conversationID == id }
         for attempt in cards {
             guard !access.revokedChats.contains(attempt.conversationID), !access.checkingAccess.contains(attempt.conversationID) else { continue }
-            guard let source = attempt.sourceMessageID, !outbox.interactionSending.contains(source) else { continue }
-            outbox.interactionSending.insert(source)
+            guard let source = attempt.sourceMessageID, outbox.beginInteraction(source) else { continue }
             _ = try? await resolveAttempt(attempt, lookup: true, resend: false)
-            outbox.interactionSending.remove(source)
+            outbox.endInteraction(source)
         }
     }
 
@@ -187,7 +184,7 @@ extension ChatStore {
             try await removeAttempt(attempt, revision: revision)
             guard isCurrent(attempt, token: token) else { throw CancellationError() }
             await appendSent(message, cleanupRevision: cleanupRevision)
-            if let source = attempt.sourceMessageID { outbox.interactionPending[source] = nil }
+            if let source = attempt.sourceMessageID { outbox.resolveInteraction(source) }
             else {
                 outbox.pending[id] = nil
                 if composer.drafts[id] == attempt.draft.content, composer.replies[id] == attempt.draft.reply {
@@ -210,7 +207,7 @@ extension ChatStore {
                     && composer.drafts[id] == nil
                 try await removeAttempt(attempt, revision: revision, restoreDraft: restoreDraft)
                 guard isCurrent(attempt, token: token) else { throw CancellationError() }
-                if let source = attempt.sourceMessageID { outbox.interactionPending[source] = nil }
+                if let source = attempt.sourceMessageID { outbox.resolveInteraction(source) }
                 else {
                     outbox.pending[id] = nil
                     if restoreDraft, composer.drafts[id] == nil {
@@ -220,7 +217,7 @@ extension ChatStore {
                 }
                 if api.status == 404, attempt.draft.reply != nil {
                     // A deleted quote can be missing while its conversation remains writable.
-                    await inspectConversation(id)
+                    await conversationUpdates.inspectConversation(id)
                 } else if [403, 404].contains(api.status) { await revokeConversation(id, reason: .detailForbidden) }
                 errors[id] = api.detail
                 throw api

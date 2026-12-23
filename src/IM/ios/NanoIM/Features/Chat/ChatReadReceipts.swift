@@ -1,11 +1,13 @@
 import Foundation
+import Observation
 
-@MainActor
+@MainActor @Observable
 final class ChatReadReceipts {
-    private var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]
+    private(set) var unreadThreads: [String: [UnreadThreadSummary]] = [:]
+    @ObservationIgnored private var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]
 
-    private var deliveryTask: Task<Void, Never>?
-    private var pendingDelivery: Set<String> = []
+    @ObservationIgnored private var deliveryTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDelivery: Set<String> = []
 
     func stop() {
         deliveryTask?.cancel()
@@ -15,6 +17,7 @@ final class ChatReadReceipts {
     func reset() {
         stop()
         threadReads.removeAll()
+        unreadThreads.removeAll()
         pendingDelivery.removeAll()
     }
 
@@ -22,6 +25,22 @@ final class ChatReadReceipts {
         for sequence in threadReads.keys where threadReads[sequence]?.chat == id {
             threadReads[sequence]?.counts[rootID] = remaining
         }
+        if var list = unreadThreads[id] {
+            if remaining == 0 {
+                list.removeAll { $0.root_message_id == rootID }
+            } else if let idx = list.firstIndex(where: { $0.root_message_id == rootID }) {
+                list[idx].unread_count = remaining
+            }
+            unreadThreads[id] = list
+        }
+    }
+
+    func clear(_ id: String) {
+        unreadThreads[id] = nil
+    }
+
+    func replace(_ list: [UnreadThreadSummary], in id: String, request: ChatStore.ReadRequest? = nil) {
+        unreadThreads[id] = request.map { applyingThreadReads(list, request: $0) } ?? list
     }
 
     func begin(_ request: ChatStore.ReadRequest, in id: String) {
@@ -79,14 +98,22 @@ final class ChatReadReceipts {
     }
 }
 
-extension ChatStore {
+@MainActor
+struct ChatReadSubmission {
+    let session: any ChatConversationSession
+    let client: IMClient
+    let conversationUpdates: ChatConversationUpdates
+    let inbox: ChatConversationSync
+    let history: ChatTimelineReader
+    let receipts: ChatReadReceipts
+
     @discardableResult
-    private func submitReadBoundary(_ id: String, messageID: String, request: ReadRequest) async -> Error? {
+    private func submitReadBoundary(_ id: String, messageID: String, request: ChatStore.ReadRequest) async -> Error? {
         do {
             let updated: Conversation = try await client.send("/im/v1/conversations/\(id.pathComponent)/read", body: ["last_read_message_id": messageID])
-            guard await isCurrent(request) else { return nil }
+            guard await session.isCurrent(request) else { return nil }
             do {
-                try await persistConversation(updated, request: request)
+                try await conversationUpdates.persistConversation(updated, request: request)
             } catch ChatRepositoryError.staleWrite {
                 // Server already persisted the read boundary; a concurrent snapshot will reflect it.
             }
@@ -95,25 +122,13 @@ extension ChatStore {
             return nil
         } catch {
             if error is CancellationError { return nil }
-            guard await isCurrent(request) else { return nil }
+            guard await session.isCurrent(request) else { return nil }
             return error
         }
     }
 
-    private func zeroCachedThreadUnread(conversationID id: String, rootID: String) {
-        guard var items = history.timelines[id],
-              let idx = items.firstIndex(where: { $0.message?.id == rootID }),
-              var msg = items[idx].message,
-              var summary = msg.thread,
-              (summary.unread_count ?? 0) > 0 else { return }
-        summary.unread_count = 0
-        msg.thread = summary
-        items[idx].message = msg
-        history.timelines[id] = items
-    }
-
     func markRead(_ id: String, messageID: String) async {
-        guard selectedID == id, let request = try? await readRequest() else { return }
+        guard session.selectedID == id, let request = try? await session.readRequest() else { return }
         _ = await submitReadBoundary(id, messageID: messageID, request: request)
     }
 
@@ -121,24 +136,24 @@ extension ChatStore {
     /// fetching authoritative server tails instead of trusting potentially stale local caches.
     func markConversationAllRead(_ id: String) async {
         guard let chat = (inbox.inspectedConversation?.id == id ? inbox.inspectedConversation : inbox.conversations.first(where: { $0.id == id })) else { return }
-        let token = epoch
+        let token = session.epoch
         let segments = chat.unreadSegments()
         var firstError: String?
 
         if segments.main > 0 {
             do {
                 let page = try await client.latestMessageSummaries(id, limit: 5)
-                guard token == epoch, !Task.isCancelled else { return }
+                guard token == session.epoch, !Task.isCancelled else { return }
                 if let latestMainID = page.items.reversed().compactMap({ item -> String? in
                     guard item.type == "message", let msg = item.message, !msg.id.contains(":relay:") else { return nil }
                     return msg.id
-                }).first, let request = try? await readRequest() {
+                }).first, let request = try? await session.readRequest() {
                     if let err = await submitReadBoundary(id, messageID: latestMainID, request: request) {
                         firstError = firstError ?? err.localizedDescription
                     }
                 }
             } catch {
-                guard token == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
+                guard token == session.epoch, !Task.isCancelled, !(error is CancellationError) else { return }
                 firstError = firstError ?? error.localizedDescription
             }
         }
@@ -146,12 +161,12 @@ extension ChatStore {
         if segments.threads > 0 {
             do {
                 let unread = try await client.unreadThreads(id)
-                guard token == epoch, !Task.isCancelled else { return }
+                guard token == session.epoch, !Task.isCancelled else { return }
                 let roots = unread.unread_threads.map(\.root_message_id)
                 let batchSize = 4
                 var offset = 0
                 while offset < roots.count {
-                    guard token == epoch, !Task.isCancelled else { return }
+                    guard token == session.epoch, !Task.isCancelled else { return }
                     let slice = Array(roots[offset..<min(offset + batchSize, roots.count)])
                     offset += batchSize
                     let pairs: [(rootID: String, replyID: String?, error: String?)] = await withTaskGroup(of: (String, String?, String?).self) { group in
@@ -176,31 +191,31 @@ extension ChatStore {
                         return results
                     }
                     for pair in pairs {
-                        guard token == epoch, !Task.isCancelled else { return }
+                        guard token == session.epoch, !Task.isCancelled else { return }
                         if let err = pair.error {
                             firstError = firstError ?? err
                             continue
                         }
-                        guard let replyID = pair.replyID, let request = try? await readRequest() else { continue }
+                        guard let replyID = pair.replyID, let request = try? await session.readRequest() else { continue }
                         if let err = await submitReadBoundary(id, messageID: replyID, request: request) {
                             firstError = firstError ?? err.localizedDescription
                         } else {
-                            zeroCachedThreadUnread(conversationID: id, rootID: pair.rootID)
+                            history.zeroCachedThreadUnread(conversationID: id, rootID: pair.rootID)
                         }
                     }
                 }
-                guard token == epoch, !Task.isCancelled else { return }
-                if let request = try? await readRequest(), let refreshed = try? await client.unreadThreads(id) {
-                    guard await isCurrent(request) else { return }
-                    unreadThreads[id] = receipts.applyingThreadReads(refreshed.unread_threads, request: request)
+                guard token == session.epoch, !Task.isCancelled else { return }
+                if let request = try? await session.readRequest(), let refreshed = try? await client.unreadThreads(id) {
+                    guard await session.isCurrent(request) else { return }
+                    receipts.replace(refreshed.unread_threads, in: id, request: request)
                 }
             } catch {
-                guard token == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
+                guard token == session.epoch, !Task.isCancelled, !(error is CancellationError) else { return }
                 firstError = firstError ?? error.localizedDescription
             }
         }
 
-        guard token == epoch, !Task.isCancelled else { return }
+        guard token == session.epoch, !Task.isCancelled else { return }
         if let firstError {
             inbox.listError = firstError
             inbox.failedReadAllID = id

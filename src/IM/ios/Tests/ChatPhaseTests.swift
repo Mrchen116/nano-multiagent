@@ -81,7 +81,7 @@ final class ChatPhaseTests: XCTestCase {
         let store = ChatStore(client: IMClient(baseURL: URL(string: "https://im.example.test")!), user: user)
         store.inbox.listPhase = .loaded
         store.connection = .online
-        store.inbox.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"a","title":"A","participants":[],"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
+        store.inbox.projectList([try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"a","title":"A","participants":[],"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))])
         store.resetProjection()
         XCTAssertEqual(store.inbox.listPhase, .loadingFirst, "purge returns the content phase, not `empty`")
         XCTAssertEqual(store.connection, .starting)

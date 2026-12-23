@@ -426,7 +426,7 @@ final class OptimisticSendTests: XCTestCase {
             await transport.releasePost(forContent: "t1", status: 503)
 
             let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-            restored.inbox.conversations = store.inbox.conversations
+            restored.inbox.projectList(store.inbox.conversations)
             await restored.restoreAttempts()
             XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: nil).map(\.key), [k1, k2, k3])
             XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: "root-1").map(\.key), [kt1, kt2, kt3])
@@ -490,7 +490,7 @@ final class OptimisticSendTests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
         let store = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-        store.inbox.conversations = [
+        store.inbox.projectList([
             Conversation(
                 id: "chat",
                 title: "Chat",
@@ -523,7 +523,7 @@ final class OptimisticSendTests: XCTestCase {
                 can_change_visibility: nil,
                 execution_cleanup_revision: 0
             )
-        ]
+        ])
         return (store, session)
     }
 

@@ -1,6 +1,23 @@
 import Foundation
 
-extension ChatStore {
+@MainActor
+protocol ChatThreadSession: ChatReadSession {
+    var cleanupBlocked: Bool { get }
+    var connection: ConnectionState { get }
+}
+
+@MainActor
+struct ChatThreadReading {
+    let session: any ChatThreadSession
+    let client: IMClient
+    let user: AuthUser
+    let inbox: ChatConversationSync
+    let history: ChatTimelineReader
+    let access: ChatAccessRecovery
+    let threadCache: ChatThreadCache
+    let receipts: ChatReadReceipts
+    let outbox: ChatOutbox
+
     func isThreadMessageDiscarded(_ id: String) -> Bool { history.discarded.contains(id) }
 
     func threadCleanupRevision(_ conversationID: String) -> Int { history.executionCleanupRevisions[conversationID] ?? 0 }
@@ -13,7 +30,7 @@ extension ChatStore {
     }
 
     private func storeInMemoryThreadWindow(_ window: CachedThreadWindow, conversationID: String, rootID: String, cleanupRevision: Int, generation: UUID) {
-        guard !cleanupBlocked, !connection.requiresSignOut,
+        guard !session.cleanupBlocked, !session.connection.requiresSignOut,
               access.canRead(conversationID),
               !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID),
@@ -25,7 +42,7 @@ extension ChatStore {
     }
     /// Synchronously returns a sanitized, authorized in-memory thread window for Frame-0 painting.
     func inMemoryThreadWindow(conversationID: String, rootID: String) -> CachedThreadWindow? {
-        guard !cleanupBlocked, !connection.requiresSignOut,
+        guard !session.cleanupBlocked, !session.connection.requiresSignOut,
               access.canRead(conversationID),
               !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID) else { return nil }
@@ -38,15 +55,15 @@ extension ChatStore {
         if let memory = inMemoryThreadWindow(conversationID: conversationID, rootID: rootID) {
             return memory
         }
-        guard !cleanupBlocked, !connection.requiresSignOut,
+        guard !session.cleanupBlocked, !session.connection.requiresSignOut,
               access.canRead(conversationID),
               !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID),
-              let request = try? await readRequest(), let repository = request.repository else { return nil }
+              let request = try? await session.readRequest(), let repository = request.repository else { return nil }
         let revision = threadCleanupRevision(conversationID), generation = threadCache.threadAccessGeneration
         let loaded = try? await repository.cachedThreadWindow(conversationID, rootID: rootID)
-        guard await isCurrent(request), generation == threadCache.threadAccessGeneration, revision == threadCleanupRevision(conversationID),
-              !cleanupBlocked, !connection.requiresSignOut,
+        guard await session.isCurrent(request), generation == threadCache.threadAccessGeneration, revision == threadCleanupRevision(conversationID),
+              !session.cleanupBlocked, !session.connection.requiresSignOut,
               access.canRead(conversationID),
               !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID),
@@ -57,7 +74,7 @@ extension ChatStore {
 
     func readThreadPage(conversationID: String, rootID: String, before: String? = nil,
                         fromCursor: String? = nil, limit: Int = 15) async throws -> ThreadPage {
-        let request = try await readRequest()
+        let request = try await session.readRequest()
         let revision = threadCleanupRevision(conversationID), generation = threadCache.threadAccessGeneration
         func checkAccess() throws {
             guard !access.revokedChats.contains(conversationID), !history.discarded.contains(rootID) else {
@@ -71,12 +88,12 @@ extension ChatStore {
         do {
             page = try await client.threadMessages(conversationID, root: rootID, before: before, fromCursor: fromCursor, limit: limit)
         } catch let error as APIError where error.isThreadUnavailable {
-            guard await isCurrent(request) else { throw CancellationError() }
+            guard await session.isCurrent(request) else { throw CancellationError() }
             try checkAccess()
             threadCache.invalidateAccess()
             // The thread route checks conversation access first, then looks up the root.
             if error.status == 403 || (error.status == 404 && error.detail == "conversation_id not found") {
-                await revokeConversation(conversationID, reason: .detailForbidden)
+                await session.revokeConversation(conversationID, reason: .detailForbidden)
             } else {
                 threadCache.evictThreadCache(conversationID: conversationID, rootID: rootID)
                 if let repository = request.repository, let context = request.context {
@@ -85,7 +102,7 @@ extension ChatStore {
             }
             throw error
         }
-        guard await isCurrent(request) else { throw CancellationError() }
+        guard await session.isCurrent(request) else { throw CancellationError() }
         try checkAccess()
         guard page.root.id == rootID, page.root.conversation_id == conversationID else {
             throw APIError(status: 0, detail: L("服务器返回了其他话题。", "The server returned a different thread."))
@@ -118,7 +135,7 @@ extension ChatStore {
                     )
                 } catch ChatRepositoryError.staleWrite { throw CancellationError() }
                 catch { /* Online reading survives local storage failures. */ }
-                guard await isCurrent(request) else { throw CancellationError() }
+                guard await session.isCurrent(request) else { throw CancellationError() }
                 try checkAccess()
             }
             // Populate in-memory LRU only after the durable write fence and post-await access checks pass.
@@ -129,121 +146,40 @@ extension ChatStore {
         return page
     }
 
-    func cancelThreadRefresh() {
-        threadRefresh?.cancel()
-        threadRefresh = nil
-        pendingThreadRoots.removeAll()
-    }
-
-    /// Start immediately. Events received during a fetch belong to the next batch,
-    /// including another event for a root that is already being fetched.
     func scheduleThreadRefresh(_ id: String, root: String) {
-        pendingThreadRoots.insert(root)
-        guard threadRefresh == nil else { return }
-        threadRefresh = Task {
-            defer { if !Task.isCancelled { threadRefresh = nil } }
-            while !Task.isCancelled, !pendingThreadRoots.isEmpty {
-                // Fast loopback reads can finish between consecutive frames. Bound
-                // the start rate of follow-ups without waiting for a quiet period.
-                let next = ContinuousClock.now + .milliseconds(60)
-                let roots = pendingThreadRoots
-                pendingThreadRoots.removeAll()
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await self.refreshUnreadThreads(id) }
-                    for root in roots {
-                        group.addTask { await self.refreshThreadRoot(id, rootID: root) }
-                    }
+        threadCache.scheduleThreadRefresh(root: root) { roots in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await self.refreshUnreadThreads(id) }
+                for root in roots {
+                    group.addTask { await self.refreshThreadRoot(id, rootID: root) }
                 }
-                try? await Task.sleep(until: next, clock: .continuous)
             }
         }
     }
 
     private func refreshUnreadThreads(_ id: String) async {
         guard !Task.isCancelled, access.canRead(id),
-              let request = try? await readRequest() else { return }
+              let request = try? await session.readRequest() else { return }
         receipts.begin(request, in: id)
         defer { receipts.end(request) }
-        guard let response = try? await client.unreadThreads(id), await isCurrent(request),
+        guard let response = try? await client.unreadThreads(id), await session.isCurrent(request),
               access.canRead(id) else { return }
-        unreadThreads[id] = receipts.applyingThreadReads(response.unread_threads, request: request)
+        receipts.replace(response.unread_threads, in: id, request: request)
     }
 
     func refreshThreadRoot(_ conversationID: String, rootID: String) async {
         guard !Task.isCancelled, access.canRead(conversationID),
               history.timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true,
-              let request = try? await readRequest() else { return }
+              let request = try? await session.readRequest() else { return }
         receipts.begin(request, in: conversationID)
         defer { receipts.end(request) }
         let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(rootID.pathComponent)"
-        guard let detail = try? await client.get(path) as MessageDetailEnvelope, await isCurrent(request),
+        guard let detail = try? await client.get(path) as MessageDetailEnvelope, await session.isCurrent(request),
               access.canRead(conversationID),
               detail.execution_cleanup_revision >= threadCleanupRevision(conversationID),
-              let index = history.timelines[conversationID]?.firstIndex(where: { $0.message?.id == rootID }) else { return }
+              history.timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true else { return }
         var updated = detail.message
         if let remaining = receipts.counts(for: request)?[rootID] { updated.thread?.unread_count = remaining }
-        history.timelines[conversationID]?[index].message = updated
-    }
-
-    /// Resolve a pending thread jump scoped strictly to `conversationID`, decoding the
-    /// `{ message, execution_cleanup_revision }` detail envelope when outside the loaded window.
-    func resolvePendingThreadRoot(conversationID: String) async -> ChatMessage? {
-        guard let target = pendingThreadTarget, target.conversationID == conversationID else { return nil }
-        if let found = history.timelines[conversationID]?.compactMap(\.message).first(where: { $0.id == target.rootMessageID }) {
-            pendingThreadTarget = nil
-            return found
-        }
-        let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
-        let loaded: ChatMessage?
-        do {
-            loaded = (try await client.get(path) as MessageDetailEnvelope).message
-        } catch is CancellationError {
-            return nil
-        } catch let error as URLError where error.code == .cancelled {
-            return nil
-        } catch {
-            loaded = nil
-        }
-        // Ignore superseded targets (e.g., sign-out, conversation revocation, or a newer jump)
-        // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
-        guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
-        pendingThreadTarget = nil
-        if loaded == nil {
-            let key = ChatComposerDrafts.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
-            if let fallbackRef = target.fallbackTaskReference {
-                if let stripped = ComposerTaskLink.removeTrailingAppended(
-                    from: composer.threadDrafts[key] ?? "",
-                    links: composer.threadDraftTaskLinks[key] ?? [],
-                    payload: fallbackRef
-                ) {
-                    composer.setThreadDraft(
-                        conversationID: conversationID,
-                        rootMessageID: target.rootMessageID,
-                        text: stripped.text,
-                        taskLinks: stripped.links
-                    )
-                }
-                let appended = ComposerTaskLink.append(
-                    to: composer.drafts[conversationID] ?? "",
-                    existingLinks: composer.draftTaskLinks[conversationID] ?? [],
-                    payload: fallbackRef
-                )
-                setDraft(conversationID, appended.text, taskLinks: appended.links)
-            } else if let fallback = target.fallbackDraft, !fallback.isEmpty {
-                // Stale thread root could not be loaded: preserve the legacy reference draft on the main timeline.
-                if composer.threadDrafts[key] == fallback {
-                    composer.threadDrafts[key] = nil
-                    composer.threadDraftTaskLinks[key] = nil
-                } else if let existing = composer.threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
-                    composer.setThreadDraft(
-                        conversationID: conversationID,
-                        rootMessageID: target.rootMessageID,
-                        text: String(existing.dropLast(fallback.count + 2))
-                    )
-                }
-                setDraft(conversationID, [composer.drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-            }
-        }
-        return loaded
+        _ = history.refreshMessage(updated, in: conversationID, replacing: rootID)
     }
 }

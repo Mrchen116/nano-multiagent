@@ -458,12 +458,12 @@ struct ChatInfoView: View {
                         editingName = false
                         title = chat?.title ?? ""
                         await load()
-                        await store.loadConversations()
+                        await store.conversationUpdates.loadConversations()
                         return
                     }
                 }
                 let value: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)", method: "PATCH", body: patch)
-                chat = value; if patch["title"] != nil { title = value.title; editingName = false }; error = nil; renameError = nil; await store.loadConversations()
+                chat = value; if patch["title"] != nil { title = value.title; editingName = false }; error = nil; renameError = nil; await store.conversationUpdates.loadConversations()
             }
             catch {
                 if isRename { renameError = error.localizedDescription }
@@ -500,14 +500,14 @@ struct ChatInfoView: View {
         busy = true; defer { busy = false }
         do {
             let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)/participants/\(store.user.id.pathComponent)")
-            await store.loadConversations()
+            await store.conversationUpdates.loadConversations()
             openInbox()
         } catch { self.error = error.localizedDescription }
     }
     private func deleteGroup() async {
         guard !busy else { return }
         busy = true; defer { busy = false }
-        do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)"); await store.loadConversations(); dismiss() }
+        do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)"); await store.conversationUpdates.loadConversations(); dismiss() }
         catch { self.error = error.localizedDescription }
     }
 }

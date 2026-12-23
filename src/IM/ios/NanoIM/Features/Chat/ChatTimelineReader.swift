@@ -4,7 +4,7 @@ import Observation
 /// The live window and its pagination boundaries move together across cleanup generations.
 @MainActor @Observable
 final class ChatTimelineReader {
-    var timelines: [String: [TimelineItem]] = [:]
+    fileprivate(set) var timelines: [String: [TimelineItem]] = [:]
     var receivedTimelineResults: Set<String> = []
     var before: [String: String] = [:]
     /// Conversations with a known incomplete local window: older history needs the network.
@@ -65,6 +65,41 @@ final class ChatTimelineReader {
         timelines[id] = TimelineMerge.merge(current: replaceWindow ? [] : (timelines[id] ?? []),
                                              page: items, older: older, discarded: discarded)
     }
+
+    func updateThreadUnread(in chat: String, root readRoot: String, remaining: Int) {
+        if var items = timelines[chat] {
+            var patched = false
+            for i in items.indices where items[i].message?.id == readRoot {
+                if items[i].message?.thread != nil {
+                    items[i].message?.thread?.unread_count = remaining
+                    patched = true
+                }
+            }
+            if patched { timelines[chat] = items }
+        }
+    }
+
+    func refreshMessage(_ value: ChatMessage, in id: String, replacing target: String? = nil) -> Bool {
+        guard let index = timelines[id]?.firstIndex(where: { $0.message?.id == (target ?? value.id) }) else { return false }
+        timelines[id]?[index].message = value
+        return true
+    }
+
+    func zeroCachedThreadUnread(conversationID id: String, rootID: String) {
+        guard var items = timelines[id],
+              let idx = items.firstIndex(where: { $0.message?.id == rootID }),
+              var msg = items[idx].message,
+              var summary = msg.thread,
+              (summary.unread_count ?? 0) > 0 else { return }
+        summary.unread_count = 0
+        msg.thread = summary
+        items[idx].message = msg
+        timelines[id] = items
+    }
+
+    func replaceWindow(_ items: [TimelineItem], in id: String) {
+        timelines[id] = items
+    }
 }
 
 extension ChatStore {
@@ -85,7 +120,7 @@ extension ChatStore {
         selectedID = id
         guard access.canRead(id) else { return }
         await loadLocalTimeline(id)
-        async let detail: Void = inspectConversation(id)
+        async let detail: Void = conversationUpdates.inspectConversation(id)
         async let messages: Void = loadChat(id)
         _ = await (detail, messages)
     }
@@ -100,7 +135,7 @@ extension ChatStore {
             }
         }
         guard !Task.isCancelled, messageLocation == location else { throw CancellationError() }
-        guard await confirmConversation(id) else {
+        guard await conversationUpdates.confirmConversation(id) else {
             try checkLocation()
             throw APIError(status: 0, detail: readFailureBody(.detail(id)))
         }
@@ -138,7 +173,7 @@ extension ChatStore {
             page = try await client.messageContext(id, cursor: cursor, direction: direction)
         } catch let error as APIError where [403, 404].contains(error.status) {
             // A missing anchor and a lost conversation have different visibility rules.
-            if owner == sendEpoch && !Task.isCancelled { await inspectConversation(id) }
+            if owner == sendEpoch && !Task.isCancelled { await conversationUpdates.inspectConversation(id) }
             throw error
         }
         guard owner == sendEpoch, !Task.isCancelled, access.canRead(id),
@@ -223,7 +258,7 @@ extension ChatStore {
             }.map(\.id), client: client)
             if older || replaceWindow || history.before[id] == nil { history.before[id] = page.next_before_message_id }
             if !older, let serverUnreadThreads = page.unread_threads {
-                unreadThreads[id] = receipts.applyingThreadReads(serverUnreadThreads, request: request)
+                receipts.replace(serverUnreadThreads, in: id, request: request)
             }
             if !older, let anchor, history.pendingReadingPositions[id] == anchor {
                 history.pendingReadingPositions[id] = nil
@@ -301,7 +336,7 @@ extension ChatStore {
             for index in items.indices {
                 if let remaining = counts[items[index].id] { items[index].message?.thread?.unread_count = remaining }
             }
-            history.timelines[id] = items
+            history.replaceWindow(items, in: id)
         }
         if recordsHistory { history.receivedTimelineResults.insert(id) }
         reconcileConfirmedMessages(page.items.compactMap(\.message))
@@ -310,7 +345,7 @@ extension ChatStore {
     @discardableResult
     func observeExecutionCleanup(_ id: String, revision: Int) -> Bool {
         guard history.advanceCleanup(id, revision: revision) else { return false }
-        if id == selectedID { cancelThreadRefresh() }
+        if id == selectedID { threadCache.cancelThreadRefresh() }
         threadCache.evictThreadCache(conversationID: id)
         readSucceeded(.earlier(id))
         return true

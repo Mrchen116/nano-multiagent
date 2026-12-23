@@ -33,11 +33,11 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testGroupConflictKeepsLocalEditUntilExplicitlyLoadingLatest() async throws {
         let (runtime, transport) = try await makeRuntime()
-        runtime.chat.inbox.conversations = [Conversation(
+        runtime.chat.inbox.projectList([Conversation(
             id: "chat", title: "Chat", participants: [], participant_ids: ["viewer"], type: "group",
             owner_id: "viewer", creator_id: "viewer", is_pinned: false, is_muted: false,
             unread_count: 0, created_at: "now"
-        )]
+        )])
         await runtime.load()
         await transport.setConflict(true)
         runtime.edit(try XCTUnwrap(find("Input", runtime.root)), form: nil, value: .string("45"))
@@ -519,10 +519,10 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testReplacingAGroupCardKeepsTheConflictOnTheOriginalDraft() async throws {
         let (initial, transport) = try await makeRuntime(catalog: "nano-iui-1")
-        await initial.chat.inspectConversation("chat")
+        await initial.chat.conversationUpdates.inspectConversation("chat")
         var group = try XCTUnwrap(initial.chat.inbox.inspectedConversation)
         group.type = "group"
-        initial.chat.inbox.inspectedConversation = group
+        initial.chat.inbox.showDetail(group)
         await initial.load()
         let edit: JSONValue = .object(["type": .string("state"), "touched": .bool(true), "sequence": .number(1),
                                        "state": .object(["choice": .string("local")])])

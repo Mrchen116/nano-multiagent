@@ -56,7 +56,7 @@ extension ChatLocalFirstTests {
         await stub.setMessages(Data("{}".utf8))
         await stub.setList(Data("{}".utf8))
         await store.loadChat("a")
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertEqual(store.timelinePhase("a"), .failed, "A malformed successful response is a completed failed read, not an endless spinner or network diagnosis")
         XCTAssertEqual(store.transport.continuity.readFailures[.timeline("a")]?.isTemporary, false)
         XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("a")])
@@ -67,7 +67,7 @@ extension ChatLocalFirstTests {
         let chat = try conversation("a")
         await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [JSONSerialization.jsonObject(with: wireFixture(chat))]]))
         await stub.setMessages(Data(#"{"items":[],"next_before_message_id":null}"#.utf8))
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         await store.loadChat("a")
         XCTAssertNil(store.transport.continuity.readFailures[.list])
         XCTAssertNil(store.transport.continuity.readFailures[.timeline("a")])
@@ -84,7 +84,7 @@ extension ChatLocalFirstTests {
         store.errors["a"] = "unsent business operation"
         await stub.failList(URLError(.timedOut))
         await stub.failMessages(URLError(.timedOut))
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         await store.loadChat("a")
         XCTAssertEqual(store.connection, .online)
         XCTAssertNil(store.inbox.listError)
@@ -92,7 +92,7 @@ extension ChatLocalFirstTests {
         XCTAssertNotNil(store.transport.continuity.readFailures[.list])
         XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("a")])
         await stub.failList(nil)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertNil(store.transport.continuity.readFailures[.list])
         XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("a")])
         await stub.failMessages(nil)
@@ -148,11 +148,11 @@ extension ChatLocalFirstTests {
     func testOldReadCannotClearNewOwnersFailure() async throws {
         let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         await stub.hold("/im/v1/conversations", body: Data(#"{"items":[]}"#.utf8))
-        let old = Task { await store.loadConversations() }
+        let old = Task { await store.conversationUpdates.loadConversations() }
         await stub.waitUntilHeld()
         store.resetProjection()
         await stub.failList(URLError(.timedOut))
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertNotNil(store.transport.continuity.readFailures[.list])
         await stub.release()
         await old.value
@@ -374,7 +374,7 @@ extension ChatLocalFirstTests {
         store.selectedID = chat.id
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
-        store.history.timelines[chat.id] = [earlier, latest]
+        store.history.replaceWindow([earlier, latest], in: chat.id)
         store.history.before[chat.id] = earlier.id
         await stub.setDetail(nil, status: 503)
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
@@ -387,7 +387,7 @@ extension ChatLocalFirstTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertNotNil(store.transport.continuity.readFailures[.access(chat.id)])
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertTrue(store.access.checkingAccess.contains(chat.id))
         XCTAssertFalse(store.access.revokedChats.contains(chat.id))
         XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
@@ -413,7 +413,7 @@ extension ChatLocalFirstTests {
         store.selectedID = chat.id
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
-        store.history.timelines[chat.id] = [earlier, latest]
+        store.history.replaceWindow([earlier, latest], in: chat.id)
         store.history.before[chat.id] = earlier.id
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         let messageReads = await stub.messageReadCount()

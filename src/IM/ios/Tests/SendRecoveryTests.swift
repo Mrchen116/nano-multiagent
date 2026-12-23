@@ -15,8 +15,8 @@ final class SendRecoveryTests: XCTestCase {
 
     func testNewSessionAndStoreReadFrozenMentionAndAttachmentsBeforeExplicitRetry() async throws {
         let (first, transport, vault) = try await makeStore()
-        await first.loadConversations()
-        first.inbox.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")]
+        await first.conversationUpdates.loadConversations()
+        first.inbox.editFirstConversation { $0.participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")] }
         first.composer.drafts["chat"] = "@Before original"
         first.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")]
         await first.send("chat")
@@ -31,8 +31,8 @@ final class SendRecoveryTests: XCTestCase {
         await restored.restoreAttempts()
         XCTAssertEqual(restored.outbox.pending["chat"]?.key, key)
         XCTAssertEqual(restored.outbox.pending["chat"]?.attachments.first?.file_name, "kept.png")
-        await restored.loadConversations()
-        restored.inbox.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")]
+        await restored.conversationUpdates.loadConversations()
+        restored.inbox.editFirstConversation { $0.participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")] }
         restored.composer.drafts["chat"] = "new work"
         let newAttachment = ChatAttachment(url: "/im/v1/uploads/new", content_type: "image/png", file_name: "new.png")
         restored.uploads.attachments["chat", default: []].append(newAttachment)
@@ -141,7 +141,7 @@ final class SendRecoveryTests: XCTestCase {
         revoked.composer.drafts["chat"] = "remove with permission"
         await revoked.send("chat")
         XCTAssertEqual(try handoffAttempts().count, 1)
-        await revoked.inspectConversation("chat")
+        await revoked.conversationUpdates.inspectConversation("chat")
         XCTAssertNil(revoked.outbox.pending["chat"])
         XCTAssertTrue(try handoffAttempts().isEmpty)
         revoked.resetProjection()
@@ -205,7 +205,7 @@ final class SendRecoveryTests: XCTestCase {
     func testQuotedSendFreezesIdentityAndCardSubmissionLeavesQuoteDraftIntact() async throws {
         let (store, _, _) = try await makeStore()
         let repository = try await openRepository(for: store)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         let reply = ChatReply(message_id: "original", sender: ActorRef(type: "user", id: "peer"),
                               content: "Original text", attachments: [])
         store.setReply("chat", reply)
@@ -261,7 +261,7 @@ final class SendRecoveryTests: XCTestCase {
     func testOversizedBackgroundKeepsTheDurableDraftAndAttachmentsForANewSend() async throws {
         let (store, transport, _) = try await makeStore(firstPostStatus: 422)
         let repository = try await openRepository(for: store)
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         store.setDraft("chat", "keep my message")
         let attachment = ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")
         store.uploads.attachments["chat"] = [attachment]
@@ -291,7 +291,7 @@ final class SendRecoveryTests: XCTestCase {
     func testOversizedBackgroundOnRetryRestoresTheOriginalDraftAfterColdRestore() async throws {
         let (first, transport, _) = try await makeStore()
         let repository = try await openRepository(for: first)
-        await first.loadConversations()
+        await first.conversationUpdates.loadConversations()
         first.setDraft("chat", "persisted before disconnect")
         await first.send("chat")
         let frozen = try XCTUnwrap(first.outbox.pending["chat"])

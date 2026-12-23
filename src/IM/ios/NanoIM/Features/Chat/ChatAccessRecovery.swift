@@ -35,7 +35,7 @@ extension ChatStore {
     /// timeline behind the existing "checking access" placeholder, and let the detail response
     /// decide. A transport failure decides nothing — the next successful sync converges.
     func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
-        if id == selectedID { cancelThreadRefresh() }
+        if id == selectedID { threadCache.cancelThreadRefresh() }
         access.checkingAccess.insert(id)
         threadCache.evictThreadCache(conversationID: id)
         if !preserveTimeline {
@@ -47,11 +47,11 @@ extension ChatStore {
         do {
             let loaded: Conversation = try await client.get("/im/v1/conversations/\(id.pathComponent)")
             guard await isCurrent(request) else { return }
-            let value = try await persistConversation(loaded, request: request)
+            let value = try await conversationUpdates.persistConversation(loaded, request: request)
             guard await isCurrent(request) else { return }
             // The open view prefers inspected detail. Publish the access check here,
             // not in the shared writer: a late /read DTO must not replace that detail.
-            if inbox.inspectedConversation?.id == id || selectedID == id { inbox.inspectedConversation = value }
+            if inbox.inspectedConversation?.id == id || selectedID == id { inbox.showDetail(value) }
             access.allow(id)
             readSucceeded(.access(id), request: request)
             await loadLocalTimeline(id)
@@ -63,7 +63,7 @@ extension ChatStore {
             case .forbidden:
                 await revokeConversation(id, reason: .membershipDenied)
                 access.revokedChats.insert(id)
-                inbox.conversations.removeAll { $0.id == id }
+                inbox.remove(id)
             case .unauthorized, .deactivated:
                 recordReadFailure(.access(id), error: error, request: request)
             default:
@@ -91,7 +91,7 @@ extension ChatStore {
                 do {
                     let sync: SyncSnapshot = try await self.client.get("/im/v1/sync")
                     guard await self.isCurrent(request) else { continue }
-                    try await self.applySnapshot(sync, request: request)
+                    try await self.conversationUpdates.applySnapshot(sync, request: request)
                     guard token == self.epoch, !Task.isCancelled else { return }
                     self.fullSyncSucceeded(request)
                     if let id = self.selectedID {
@@ -158,14 +158,13 @@ extension ChatStore {
     /// Removes one conversation's rendered state and books the revocation in the store, so a
     /// restart or an offline launch cannot show it again once access is known to be gone.
     func revokeConversation(_ id: String, reason: ChatRevokeReason?) async {
-        projectionRevision = UUID()
+        advanceProjection()
         let token = epoch
         // Stop rendering before IO. Access revocation must not first commit the weaker
         // discardPending intent: a crash in that gap would retain readable revoked history.
         clearConversationState(id)
         access.revokedChats.insert(id)
-        inbox.conversations.removeAll { $0.id == id }
-        if inbox.inspectedConversation?.id == id { inbox.inspectedConversation = nil }
+        inbox.remove(id)
         await forgetInteractionDrafts(id)
         do {
             if let reason, let repository {
@@ -203,9 +202,9 @@ extension ChatStore {
     }
 
     func clearConversationState(_ id: String) {
-        if id == selectedID { currentWait = nil; cancelThreadRefresh() }
+        if id == selectedID { currentWait = nil; threadCache.cancelThreadRefresh() }
         threadCache.evictThreadCache(conversationID: id)
-        unreadThreads[id] = nil
+        receipts.clear(id)
         composer.queuedDrafts[id] = nil; composer.dirtyDraftIDs.remove(id)
         uploads.cancelAllPhotoUploads(for: id)
         uploads.localMediaImages.remove(conversationID: id)

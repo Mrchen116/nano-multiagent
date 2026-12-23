@@ -53,3 +53,12 @@ extension ChatLocalFirstTests {
         XCTAssertNotEqual(store.sendEpoch, owner)
     }
 }
+
+@MainActor
+extension ChatConversationSync {
+    func editFirstConversation(_ change: (inout Conversation) -> Void) {
+        var rows = conversations
+        change(&rows[0])
+        projectList(rows)
+    }
+}

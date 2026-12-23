@@ -149,7 +149,7 @@ struct ChatListView: View {
             }
             if let error = store.inbox.listError, store.inbox.listPhase == .loaded || store.inbox.listPhase == .empty {
                 CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
-                    Task { await store.retryListError() }
+                    Task { await store.conversationUpdates.retryListError() }
                 }
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 .listRowSeparator(.hidden)
@@ -217,7 +217,7 @@ struct ChatListView: View {
                 Task { await readPersonal() }
             }
             .refreshable {
-                await store.loadConversations()
+                await store.conversationUpdates.loadConversations()
                 await readPersonal()
                 await store.directory.loadAgentHealthContacts()
             }
@@ -241,7 +241,7 @@ struct ChatListView: View {
                     }
                 }
             }
-            .sheet(isPresented: $newChat) { NewChatView(client: store.client, user: store.user) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
+            .sheet(isPresented: $newChat) { NewChatView(client: store.client, user: store.user) { chat in newChat = false; Task { await store.conversationUpdates.loadConversations() }; open(chat.id) } }
             .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
     }
     private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }
@@ -469,7 +469,7 @@ struct ChatListView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(L("无法加载聊天", "Could not load chats"), systemImage: "cloud").font(.callout.weight(.semibold))
             Text(store.readFailureBody(.list)).font(.caption).foregroundStyle(.secondary)
-            Button(L("重试", "Retry")) { Task { await store.loadConversations() } }
+            Button(L("重试", "Retry")) { Task { await store.conversationUpdates.loadConversations() } }
                 .buttonStyle(.crewdenSecondary)
         }.listRowSeparator(.hidden)
     }
@@ -483,10 +483,10 @@ struct ChatListView: View {
         }.buttonStyle(.plain).accessibilityAddTraits(category == value ? .isSelected : [])
     }
     private func patch(_ chat: Conversation, _ key: String, _ value: Bool) {
-        Task { await store.updateConversationPreference(chat.id, key: key, value: value) }
+        Task { await store.conversationUpdates.updateConversationPreference(chat.id, key: key, value: value) }
     }
     private func markAllRead(_ chat: Conversation) {
-        Task { await store.markConversationAllRead(chat.id) }
+        Task { await store.readStatus.markConversationAllRead(chat.id) }
     }
 }
 
@@ -654,7 +654,7 @@ struct DistillView: View {
                 return
             }
             let response: Result = try await store.client.send("/im/v1/conversations/distill-prompt", body: Body(sources: sources.map { Source(conversation_id: $0.id, source_agent_id: $0.source_agent_id!) }, execution_agent_id: execution, target_scope: scope))
-            await store.loadConversations()
+            await store.conversationUpdates.loadConversations()
             completed(response.conversation.id, response.prompt)
         } catch let failure as APIError where ["source session binding is unavailable", "source session file is unavailable"].contains(failure.detail) {
             error = L("来源会话暂无可整理的执行记录。请选择已有 Agent 回复的会话，或先在该会话完成一轮对话。", "No execution history is available for this source. Select a conversation with an Agent reply, or complete a turn there first.")

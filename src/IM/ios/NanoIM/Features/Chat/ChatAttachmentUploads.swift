@@ -80,25 +80,41 @@ final class ChatAttachmentUploads {
     }
 }
 
-extension ChatStore {
+@MainActor
+protocol ChatMediaSession: AnyObject {
+    var sendEpoch: UUID { get }
+    var errors: [String: String] { get set }
+    var conversationUpdates: ChatConversationUpdates { get }
+    func revokeConversation(_ id: String, reason: ChatRevokeReason?) async
+}
+
+@MainActor
+struct ChatMediaActions {
+    let session: any ChatMediaSession
+    let client: IMClient
+    let uploads: ChatAttachmentUploads
+    let outbox: ChatOutbox
+    let access: ChatAccessRecovery
+    let inbox: ChatConversationSync
+
     @discardableResult
     func addThreadDraftPhoto(conversationID id: String, rootMessageID rootID: String, data: Data, fileName: String, contentType: String) -> UUID? {
         guard access.canRead(id) else { return nil }
         let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
         uploads.cacheLocalMedia(data: data, url: "draft://\(photo.id.uuidString)", conversationID: id)
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let key = ChatStore.threadScopeKey(conversationID: id, rootMessageID: rootID)
         uploads.threadDraftPhotos[key, default: []].append(photo)
         return photo.id
     }
 
     func removeThreadDraftPhoto(conversationID id: String, rootMessageID rootID: String, photoID: UUID) {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let key = ChatStore.threadScopeKey(conversationID: id, rootMessageID: rootID)
         uploads.threadDraftPhotos[key]?.removeAll { $0.id == photoID }
         if uploads.threadDraftPhotos[key]?.isEmpty == true { uploads.threadDraftPhotos[key] = nil }
     }
 
     func restoreThreadDraftPhotos(conversationID id: String, rootMessageID rootID: String, photos: [DraftPhoto]) {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let key = ChatStore.threadScopeKey(conversationID: id, rootMessageID: rootID)
         for photo in photos {
             uploads.cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
         }
@@ -108,20 +124,20 @@ extension ChatStore {
     func addThreadUpload(conversationID id: String, rootMessageID rootID: String, data: Data?, name: String, type: String, error: String? = nil) async {
         guard access.canRead(id),
               inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }) else { return }
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let key = ChatStore.threadScopeKey(conversationID: id, rootMessageID: rootID)
         let item = AttachmentUpload(data: data, fileName: name, contentType: type, error: error, retryable: data != nil)
         uploads.threadUploadDrafts[key, default: []].append(item)
         if data != nil { await retryThreadUpload(conversationID: id, rootMessageID: rootID, uploadID: item.id) }
     }
 
     func removeThreadUpload(conversationID id: String, rootMessageID rootID: String, uploadID: UUID) {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let key = ChatStore.threadScopeKey(conversationID: id, rootMessageID: rootID)
         uploads.threadUploadDrafts[key]?.removeAll { $0.id == uploadID && !$0.uploading }
         if uploads.threadUploadDrafts[key]?.isEmpty == true { uploads.threadUploadDrafts[key] = nil }
     }
 
     func retryThreadUpload(conversationID id: String, rootMessageID rootID: String, uploadID: UUID) async {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
+        let key = ChatStore.threadScopeKey(conversationID: id, rootMessageID: rootID)
         guard access.canRead(id),
               let index = uploads.threadUploadDrafts[key]?.firstIndex(where: { $0.id == uploadID }),
               let item = uploads.threadUploadDrafts[key]?[index], let data = item.data,
@@ -140,9 +156,9 @@ extension ChatStore {
             guard let current = uploads.threadUploadDrafts[key]?.firstIndex(where: { $0.id == uploadID }) else { return }
             let api = error as? APIError
             if [403, 404].contains(api?.status ?? 0) {
-                await revokeConversation(id, reason: .detailForbidden)
-                errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                await loadConversations()
+                await session.revokeConversation(id, reason: .detailForbidden)
+                session.errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                await session.conversationUpdates.loadConversations()
                 return
             }
             let reason: String
@@ -184,27 +200,27 @@ extension ChatStore {
     }
 
     func startQuietPreupload(_ photo: DraftPhoto, conversationID id: String) {
-        let token = sendEpoch
+        let token = session.sendEpoch
         let task = ensurePhotoUploadTask(photo, conversationID: id)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        Task { @MainActor [weak session, uploads, outbox, access, inbox] in
+            guard let session else { return }
             do {
                 let attachment = try await task.value
-                guard token == self.sendEpoch, !self.access.revokedChats.contains(id),
-                      self.inbox.inspectedConversation?.id == id || self.inbox.conversations.contains(where: { $0.id == id }) else { return }
-                self.uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
-                if let idx = self.uploads.draftPhotos[id]?.firstIndex(where: { $0.id == photo.id }) {
-                    self.uploads.draftPhotos[id]?[idx].uploaded = attachment
+                guard token == session.sendEpoch, !access.revokedChats.contains(id),
+                      inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }) else { return }
+                uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
+                if let idx = uploads.draftPhotos[id]?.firstIndex(where: { $0.id == photo.id }) {
+                    uploads.draftPhotos[id]?[idx].uploaded = attachment
                 } else {
                     // Hand-off guard: pre-upload can finish after enqueueSend moved the photo into the outbox.
-                    self.outbox.completePhoto(photo.id, with: attachment, in: id)
+                    outbox.completePhoto(photo.id, with: attachment, in: id)
                 }
             } catch {
-                guard token == self.sendEpoch, !(error is CancellationError) else { return }
+                guard token == session.sendEpoch, !(error is CancellationError) else { return }
                 if let api = error as? APIError, [403, 404].contains(api.status) {
-                    await self.revokeConversation(id, reason: .detailForbidden)
-                    self.errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                    await self.loadConversations()
+                    await session.revokeConversation(id, reason: .detailForbidden)
+                    session.errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                    await session.conversationUpdates.loadConversations()
                 }
                 // Non-revocation pre-upload failures stay silent in the composer; the outgoing bubble handles retry/failure on send.
             }
@@ -220,15 +236,15 @@ extension ChatStore {
             try await client.upload(photo.data, fileName: photo.fileName, contentType: photo.contentType, conversationID: id)
         }
         uploads.photoUploadTasks[photo.id] = (conversationID: id, task: uploadTask)
-        let token = sendEpoch
-        Task { @MainActor [weak self] in
-            if let attachment = try? await uploadTask.value, let self,
-               token == self.sendEpoch, !self.access.revokedChats.contains(id) {
-                self.uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
-                self.outbox.completePhoto(photo.id, with: attachment, in: id)
+        let token = session.sendEpoch
+        Task { @MainActor [weak session, uploads, outbox, access] in
+            if let attachment = try? await uploadTask.value, let session,
+               token == session.sendEpoch, !access.revokedChats.contains(id) {
+                uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
+                outbox.completePhoto(photo.id, with: attachment, in: id)
             }
-            if self?.uploads.photoUploadTasks[photo.id]?.task == uploadTask {
-                self?.uploads.photoUploadTasks.removeValue(forKey: photo.id)
+            if uploads.photoUploadTasks[photo.id]?.task == uploadTask {
+                uploads.photoUploadTasks.removeValue(forKey: photo.id)
             }
         }
         return uploadTask
@@ -264,9 +280,9 @@ extension ChatStore {
             guard let current = uploads.uploadDrafts[id]?.firstIndex(where: { $0.id == uploadID }) else { return }
             let api = error as? APIError
             if [403,404].contains(api?.status ?? 0) {
-                await revokeConversation(id, reason: .detailForbidden)
-                errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                await loadConversations()
+                await session.revokeConversation(id, reason: .detailForbidden)
+                session.errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
+                await session.conversationUpdates.loadConversations()
                 return
             }
             let reason: String

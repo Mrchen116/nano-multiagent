@@ -236,7 +236,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
 
     func testGroupDraftFailureCannotBlockOrAttachToAnOrdinaryMessage() async throws {
         let (runtime, transport) = try await fixture()
-        runtime.chat.inbox.conversations[0].type = "group"
+        runtime.chat.inbox.editFirstConversation { $0.type = "group" }
         await transport.setStatus(503)
         try await edit(runtime, "fri"); _ = await runtime.flush()
         runtime.chat.composer.drafts["chat"] = "public text only"
@@ -307,7 +307,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
         let session = Session(baseURL: URL(string: "https://draft.example.test")!, transport: wrap?(transport) ?? transport, credentials: LocalMemoryCredentials(), sendAttempts: SendAttemptStore(directory: directory))
         _ = try await session.login(username: "viewer", password: "test")
         let client = IMClient(baseURL: session.baseURL, session: session), chat = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
-        await chat.loadConversations(); chat.selectedID = "chat"
+        await chat.conversationUpdates.loadConversations(); chat.selectedID = "chat"
         var message = try JSONDecoder().decode(ChatMessage.self, from: transport.message)
         message.id = "card"
         message.interactive = MessageInteractive(format: "openui", catalog_version: "nano-iui-1", source: "$slot = \"wed\"\nroot = Text($slot)")

@@ -74,7 +74,7 @@ extension ChatLocalFirstTests {
         let (store, _) = try await seededStore(conversations: ["g1", "g2"], messages: 0)
         var inspected = try conversation("g1")
         inspected.title = "张三、李四、王五"
-        store.inbox.inspectedConversation = inspected
+        store.inbox.showDetail(inspected)
 
         let preview1 = MessagePreviewItem(
             conversation_id: "g1", message_id: "m1", status: "available",

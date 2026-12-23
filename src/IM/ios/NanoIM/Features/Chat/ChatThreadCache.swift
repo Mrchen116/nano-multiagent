@@ -90,4 +90,32 @@ final class ChatThreadCache {
             }
         }
     }
+
+    private var threadRefresh: Task<Void, Never>?
+    private var pendingThreadRoots: Set<String> = []
+
+    func cancelThreadRefresh() {
+        threadRefresh?.cancel()
+        threadRefresh = nil
+        pendingThreadRoots.removeAll()
+    }
+
+    /// Start immediately. Events received during a fetch belong to the next batch,
+    /// including another event for a root that is already being fetched.
+    func scheduleThreadRefresh(root: String, refresh: @escaping @MainActor (Set<String>) async -> Void) {
+        pendingThreadRoots.insert(root)
+        guard threadRefresh == nil else { return }
+        threadRefresh = Task {
+            defer { if !Task.isCancelled { threadRefresh = nil } }
+            while !Task.isCancelled, !pendingThreadRoots.isEmpty {
+                // Fast loopback reads can finish between consecutive frames. Bound
+                // the start rate of follow-ups without waiting for a quiet period.
+                let next = ContinuousClock.now + .milliseconds(60)
+                let roots = pendingThreadRoots
+                pendingThreadRoots.removeAll()
+                await refresh(roots)
+                try? await Task.sleep(until: next, clock: .continuous)
+            }
+        }
+    }
 }
