@@ -84,7 +84,9 @@ def _check_path() -> tuple[str, str]:
         )
         interface = re.search(r"interface:\s*(\S+)", route)
         if interface is None or interface[1] not in INTERFACES:
-            raise RuntimeError("Tunnel IPv6 destination must use Mini's en0 or en1 route")
+            raise RuntimeError(
+                "Tunnel IPv6 destination must use Mini's en0 or en1 route"
+            )
         routes.add(interface[1])
     if len(routes) != 1:
         raise RuntimeError("Tunnel IPv6 routes must share one interface")

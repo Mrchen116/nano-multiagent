@@ -147,7 +147,9 @@ def test_quic_retains_bidirectional_traffic_and_close_counter_checks(configured_
 
 def test_rejects_split_edge_routes(configured_tunnel, monkeypatch):
     routes = iter(["interface: en0", "interface: en1"])
-    monkeypatch.setattr(tunnel.subprocess, "check_output", lambda *a, **kw: next(routes))
+    monkeypatch.setattr(
+        tunnel.subprocess, "check_output", lambda *a, **kw: next(routes)
+    )
     with pytest.raises(RuntimeError, match="share one interface"):
         tunnel._check_path()
 
