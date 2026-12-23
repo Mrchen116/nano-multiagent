@@ -33,3 +33,9 @@
 ## Windows 隔离修订
 
 独立代码审查发现 apps/node/src/lifecycle.ts 的 Windows start 进入 DesktopGatewayHost.cs 的 RegisterTaskDefinition，stop 只停任务。即使 isolated-root，任务也会用交互账号环境运行。保持候选原样时，只允许在一次性 Windows Sandbox 内复测，禁止在日常 Windows 直接启动。以 OS 账号 WDAGUtilityAccount 作防误用检查，实际隔离依赖新建的干净沙盒，不能以用户名当安全边界。候选放沙盒本地临时目录，沙盒无个人配置或凭据，报告导出后销毁沙盒，连同其内部计划任务一并丢弃。清理字段只证明运行目录和宿主清理，报告另外注明沙盒回收要求。Mac 不变。
+
+## M1 增量，托管 Windows
+
+另加独立 workflow_dispatch，不接入旧工作流和发布。固定 windows-2022 和 runner.environment 为 github-hosted，CLI 仅额外接受 GitHub Actions 托管环境和本仓指定工作流标记。普通账号拒绝不变。输入只支持审查过的候选 SHA 清单，首项为负责人核准 51335556564 / 17665376568 / 0e1e2b987f486d64128a4706e418cb9b6a1e0653，锁 ZIP SHA256 b744dd5eb6f235df3fa234467687be1e4bc86d08ffd7bcd46d2fc62d5615ea9f。新增样本通过受审清单扩充，不接受输入 URL、脚本、令牌或任意分支。只读权限，下载步骤独享短期令牌，验证 ZIP、内部 manifest 和安装包后在空白 VM 静默安装，复制宿主与 seed 到临时目录，真实随包六轮。仅上传 JSON，VM 销毁清除安装及任务。独立审查核验来源与报告。
+
+默认分支尚未注册新 workflow。按授权在专用临时验证分支仅替换触发器为该分支 push，使用同份步骤与锁定默认 SHA，记录 run 与验证提交，结束精确删除。保持 #929 原 CI 直到完成，避免推送取消。
