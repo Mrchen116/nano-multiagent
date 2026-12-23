@@ -9,8 +9,7 @@ import { isRecord } from './node-rpc-values.js';
 import { reportAgentDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
-import { isDeepStrictEqual } from 'node:util';
-import { canViewAgentWork, accountEnabled, ownerAccount, agentAvailable } from "./identity.js";
+import { accountEnabled, ownerAccount, agentAvailable } from "./identity.js";
 import { isTrustedBrowserOrigin } from "./server.js";
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
@@ -19,7 +18,7 @@ import nodeProcess from "node:process";
 import type { FastifyInstance } from "fastify";
 import type WebSocket from "ws";
 import { all, chatId, one, now, fail, transaction, type Row, type ImContext } from "./context.js";
-import { TaskGraphService, TaskGraphError } from "./task-graphs.js";
+import { TaskGraphService } from "./task-graphs.js";
 import { Work } from "./work.js";
 import { decodeAgentPublication, type AgentPublication } from "@nano/product-contracts";
 import { TrajectoryObservers } from './trajectory.js';
@@ -28,6 +27,7 @@ import { closeUserStream, userStreamAdmission, type Browser } from './gateway-us
 import { NodeRegistration } from './gateway-registration.js';
 import { connectNodeStream } from './gateway-node-stream.js';
 import { deliveryReceipt } from './gateway-delivery-receipts.js';
+import { isTaskGraphMutation, syncTaskContext, taskExecution, taskGraphCommand } from './gateway-task-commands.js';
 
 export type Connection = {
   socket: WebSocket;
@@ -277,7 +277,7 @@ export class Gateway {
     // outcome before its atomic pause, including PA-reviewed commits.
     if(type==='task.execution.pause')await Promise.allSettled([...(this.taskWrites.get(key)??[])]);
     const work=this.handleFrame(c,type,p);
-    if(type==='pa.action.commit'||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)) {
+    if(type==='pa.action.commit'||type==='task_graph.command'&&isTaskGraphMutation(p.action)) {
       const writes=this.taskWrites.get(key)??new Set<Promise<Row>>();this.taskWrites.set(key,writes);writes.add(work);
       void work.finally(()=>{writes.delete(work);if(!writes.size)this.taskWrites.delete(key);}).catch(()=>{});
     }
@@ -321,7 +321,7 @@ export class Gateway {
       this.requireAgent(c,p.agent_id);
       return ack({schedule_ids:all(db,'SELECT schedule_id FROM task_lifecycle_schedules WHERE agent_id=?',p.agent_id).map(row=>row.schedule_id)});
     }
-    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='pa.agent.management'&&['update','update_role','set_enabled','reconnect'].includes(p.action)||type==='pa.node.management'&&['rename','refresh_workers','update_runtime_settings','upsert_acp_worker','delete_acp_worker'].includes(p.action)||type==='task_graph.command'&&['create','apply','delete'].includes(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
+    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='pa.agent.management'&&['update','update_role','set_enabled','reconnect'].includes(p.action)||type==='pa.node.management'&&['rename','refresh_workers','update_runtime_settings','upsert_acp_worker','delete_acp_worker'].includes(p.action)||type==='task_graph.command'&&isTaskGraphMutation(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
     if(effect) {
       const agentId=type==='agent.message'?String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:')[0]:p.agent_id;
       this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
@@ -381,103 +381,11 @@ export class Gateway {
         type: "agent.work.ack",
         payload: this.work.append(c.node_id, p, false, c),
       };
-    if(type==='task.context.sync') {
-      this.requireAgent(c,p.agent_id);
-      const binding=one(db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',p.agent_id)?this.ctx.personal!.authority(c,{agent_id:p.agent_id}):undefined;
-      const result=this.ctx.messaging.syncTaskContext(p.agent_id,p.after??0,p.through,p.limit,binding?id=>this.ctx.personal!.sourceAllowed(binding,id):undefined,p.pending??[]);
-      return {type:'task.context.sync.result',payload:{request_id:p.request_id,ok:true,result}};
+    if (type === 'task.context.sync') return syncTaskContext(this,c,p);
+    if (['task.execution.snapshot','task.execution.pause','task.execution.expire_waiting'].includes(type)) {
+      return taskExecution(this,c,type,p);
     }
-    if(['task.execution.snapshot','task.execution.pause','task.execution.expire_waiting'].includes(type)) {
-      try {
-        const agent=this.requireAgent(c,p.agent_id);
-        const actor={kind:'agent' as const,id:p.agent_id,node_id:c.node_id};
-        if(type==='task.execution.expire_waiting') {
-          const allowLogicalClock = process.env.IM_PUBLIC_MODE !== '1' && process.env.NANO_E2E_LOGICAL_CLOCK === '1';
-          const effectiveNowIso = this.ctx.now
-            ? new Date(this.ctx.now()).toISOString()
-            : allowLogicalClock && typeof p.now_iso === 'string' && Number.isFinite(Date.parse(p.now_iso))
-              ? p.now_iso
-              : new Date().toISOString();
-          const personal = one(db, "SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?", p.agent_id);
-          const result = this.tasks.expireDueEventCues(actor, effectiveNowIso, personal ? String(personal.conversation_id) : undefined);
-          return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
-        }
-        if(type==='task.execution.pause'&&!p.work_stop&&typeof p.control_message_id!=='string')throw new TaskGraphError('invalid_human_control','Missing original stop input');
-        const binding=one(db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',p.agent_id)?this.ctx.personal!.authority(c,{agent_id:p.agent_id}):undefined;
-        const policy=binding?{ownerUserId:binding.owner_user_id,sourceAllowed:(id:string)=>this.ctx.personal!.sourceAllowed(binding,id)}:undefined;
-        let result;
-        if(type==='task.execution.snapshot')result=this.tasks.executionSnapshot(actor,p.conversation_id,policy);
-        else if(p.work_stop) {
-          const {operation_id,target,claimed}=p.work_stop;
-          requireLifecycle(db,p.agent_id,p.lifecycle_revision);
-          const intent=one(db,`SELECT * FROM agent_work_stops WHERE operation_id=? AND node_id=?
-            AND owner_id=? AND agent_id=? AND lifecycle_revision=?`,operation_id,c.node_id,c.owner_id,p.agent_id,p.lifecycle_revision);
-          const user=intent&&this.ctx.identity.user(intent.actor_user_id);
-          if(!intent||!user||user.owner_id!==agent.owner_id||agent.work_mode!=='global'||!canViewAgentWork(db,user,agent)||
-              !isDeepStrictEqual(JSON.parse(intent.target_json),target)||target.node_epoch!==c.node_epoch||
-              claimed!==true||p.conversation_id!==undefined||p.control_message_id!==undefined||
-              (intent.result_json&&JSON.parse(intent.result_json).status!=='stopped'))
-            throw new TaskGraphError('invalid_human_control','Missing authenticated Work stop');
-          result=this.tasks.pauseExecution(actor,undefined,'work-stop:'+operation_id,policy,{workStopUserId:user.id});
-        } else {
-          if(p.request_key?.startsWith('work-stop:'))throw new TaskGraphError('invalid_human_control','Reserved Work operation');
-          result=this.tasks.pauseExecution(actor,p.conversation_id,p.request_key,policy,{messageId:p.control_message_id,nodeId:c.node_id});
-        }
-        return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result}};
-      } catch(error) {return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:error instanceof TaskGraphError?error.asDict():{code:'source_unavailable',message:String(error)}}};}
-    }
-    if (type === "task_graph.command") {
-      try {
-        const personal=one(db,"SELECT conversation_id FROM personal_agent_bindings WHERE agent_id=?",p.agent_id);
-        if(personal && ["create","apply","delete"].includes(p.action)) {
-          const destination=p.action==='create'?p.args?.conversation_id:one(db,"SELECT conversation_id FROM task_graphs WHERE graph_id=?",p.args?.graph_id??"")?.conversation_id;
-          if(destination!==personal.conversation_id)throw new TaskGraphError("personal_reviewed_delivery_required","Shared task changes require reviewed delivery");
-        }
-        if (!p.request_id)
-          throw new TaskGraphError(
-            "invalid_arguments",
-            "request_id required",
-          );
-        if(personal && ['get','list','activity','focus','nodes'].includes(p.action)) {
-          const pa=this.ctx.personal!,binding=pa.authority(c,{agent_id:p.agent_id});
-          return {type:'task_graph.result',payload:{request_id:p.request_id,ok:true,result:this.tasks.readPersonal(
-            {kind:'agent',id:p.agent_id,node_id:c.node_id},binding.owner_user_id,p.action,p.args??{},id=>pa.sourceAllowed(binding,id))}};
-        }
-        return {
-          type: "task_graph.result",
-          payload: {
-            request_id: p.request_id,
-            ok: true,
-            result: await this.tasks.executeChecked(
-              {
-                kind: "agent",
-                id: p.agent_id,
-                node_id: c.node_id,
-                source_message_id: p.source_message_id,
-                lifecycle_revision:p.lifecycle_revision,
-              },
-              p.action,
-              p.args ?? {},
-            ),
-          },
-        };
-      } catch (e) {
-        return {
-          type: "task_graph.result",
-          payload: {
-            request_id: p.request_id,
-            ok: false,
-            error:
-              e instanceof TaskGraphError
-                ? e.asDict()
-                : {
-                    code: "source_unavailable",
-                    message: "Task storage is temporarily unavailable",
-                  },
-          },
-        };
-      }
-    }
+    if (type === "task_graph.command") return taskGraphCommand(this,c,p);
     if (type === "conversation.query") {
       try {
         return {
