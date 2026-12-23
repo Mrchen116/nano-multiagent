@@ -11,6 +11,8 @@ const owners = {
     'apps/node/src/node-command-handlers.ts',
     'apps/node/src/relay-session.ts',
     'apps/node/src/relay-inbound.ts',
+    'apps/node/src/runtime-hosts.ts',
+    'apps/node/src/runtime-recovery.ts',
     'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
     'packages/personal-assistant/src/external-task-cards.ts', 'packages/personal-assistant/src/single-thread.ts',
     'src/IM/frontend/src/desktop/desktop-history-reader.ts',
