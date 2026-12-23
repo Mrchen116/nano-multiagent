@@ -17,7 +17,9 @@ final class ChatScrollCoordinator {
     @ObservationIgnored private var validIDs = Set<String>()
     @ObservationIgnored private var resolvingLocation = false
     @ObservationIgnored private var latestID: String?
-    private var tail: CGRect { latestID.flatMap { rows[$0] } ?? .zero }
+    @ObservationIgnored private var tailAccessoryID: String?
+    private var effectiveTailID: String? { tailAccessoryID ?? latestID }
+    private var tail: CGRect { effectiveTailID.flatMap { rows[$0] } ?? .zero }
     @ObservationIgnored private var correction: Task<Void, Never>?
     @ObservationIgnored private var lastCorrection: CorrectionKey?
     @ObservationIgnored private var active = true
@@ -78,17 +80,17 @@ final class ChatScrollCoordinator {
         let offset: CGFloat
         let height: CGFloat
         let viewport: CGRect
-        let latestID: String?
+        let tailID: String?
         let tail: CGRect
         let rowGeometry: ChatScrollGeometryAdapter.Snapshot?
     }
 
     var readingHistory: Bool { policy.intent == .history }
     var atBottom: Bool {
-        // Use the same actual final message for positioning and completion. Lazy extent
-        // and a separate transparent sentinel can disagree with its rendered bottom edge.
+        // Use the actual bottom-most content row (trailing status/navigation accessory when present,
+        // otherwise the final message) for positioning and completion.
         if physicalGeometry.isBound {
-            guard let latestID, let live = physicalGeometry.snapshot(for: latestID) else { return false }
+            guard let tailID = effectiveTailID, let live = physicalGeometry.snapshot(for: tailID) else { return false }
             return live.row.maxY <= live.viewport.maxY + 2 && live.row.maxY >= live.viewport.minY - 2
         }
         return !tail.isEmpty && !viewport.isEmpty && tail.maxY <= viewport.maxY + 2 && tail.maxY >= viewport.minY - 2
@@ -129,7 +131,7 @@ final class ChatScrollCoordinator {
         invalidateRestoration?()
         readingAnchorChanged?(nil)
         // Immediate ownership and first jump do not wait for layout or network.
-        if let latestID { _ = requestMessage(latestID, anchor: .bottom) }
+        if let tailID = effectiveTailID { _ = requestMessage(tailID, anchor: .bottom) }
         scheduleCorrection()
     }
 
@@ -218,22 +220,24 @@ final class ChatScrollCoordinator {
 
     func rowChanged(_ id: String, frame: CGRect) {
         rows[id] = frame
-        if id == latestID { updateButton() }
+        if id == effectiveTailID { updateButton() }
         scheduleCorrection()
     }
 
     func rowDisappeared(_ id: String) {
         rows[id] = nil
-        if id == latestID { updateButton() }
+        if id == effectiveTailID { updateButton() }
         scheduleCorrection()
     }
 
-    func contentChanged(orderedMessageIDs: [String]) {
+    func contentChanged(orderedMessageIDs: [String], tailAccessoryID: String? = nil) {
         let validIDs = Set(orderedMessageIDs)
         self.validIDs = validIDs
-        physicalGeometry.prune(validIDs: validIDs)
         latestID = orderedMessageIDs.last
-        rows = rows.filter { validIDs.contains($0.key) }
+        self.tailAccessoryID = orderedMessageIDs.isEmpty ? nil : tailAccessoryID
+        let trackedIDs = self.tailAccessoryID.map { validIDs.union([$0]) } ?? validIDs
+        physicalGeometry.prune(validIDs: trackedIDs)
+        rows = rows.filter { trackedIDs.contains($0.key) }
         // Cleanup can briefly empty the projection while authoritative pages are bridged.
         // Keep only the target offset, never old message content, through that empty phase.
         if !resolvingLocation, !validIDs.isEmpty, let anchor = policy.anchor, !validIDs.contains(anchor.id) { captureAnchor() }
@@ -295,7 +299,7 @@ final class ChatScrollCoordinator {
 
     private func updateButton() {
         if atBottom { timing.reachedTail() }
-        let visible = latestID != nil && !atBottom
+        let visible = effectiveTailID != nil && !atBottom
         if showLatest != visible { showLatest = visible }
     }
 
@@ -311,7 +315,7 @@ final class ChatScrollCoordinator {
             policy.remember(top.map { .init(id: $0.key, viewportY: $0.value.row.minY - $0.value.viewport.minY) })
             readingAnchorChanged?(top?.key)
         } else {
-            let top = rows.filter { $0.value.maxY > viewport.minY && $0.value.minY < viewport.maxY }
+            let top = rows.filter { validIDs.contains($0.key) && $0.value.maxY > viewport.minY && $0.value.minY < viewport.maxY }
                 .min { $0.value.minY < $1.value.minY }
             policy.remember(top.map { .init(id: $0.key, viewportY: $0.value.minY - viewport.minY) })
             readingAnchorChanged?(top?.key)
@@ -338,21 +342,21 @@ final class ChatScrollCoordinator {
     private func correctLayout() {
         guard messageScroller != nil, let geometry, !viewport.isEmpty else { return }
         updateButton()
-        let rowID = policy.intent == .latest ? latestID : policy.anchor?.id
+        let rowID = policy.intent == .latest ? effectiveTailID : policy.anchor?.id
         let rowGeometry = rowID.flatMap { physicalGeometry.snapshot(for: $0) }
         let key = CorrectionKey(revision: policy.revision, offset: geometry.contentOffset.y,
-                                height: geometry.contentSize.height, viewport: viewport, latestID: latestID, tail: tail,
+                                height: geometry.contentSize.height, viewport: viewport, tailID: effectiveTailID, tail: tail,
                                 rowGeometry: rowGeometry)
         guard key != lastCorrection else { return }
         if policy.intent == .latest {
-            guard let latestID else { return }
+            guard let tailID = effectiveTailID else { return }
             if !atBottom {
-                if requestMessage(latestID, anchor: .bottom) { lastCorrection = key }
+                if requestMessage(tailID, anchor: .bottom) { lastCorrection = key }
             } else if let snapshot = rowGeometry, snapshot.bottomLimit - snapshot.topLimit > 1,
                       snapshot.viewport.maxY - snapshot.row.maxY > ChatScrollEndpoint.tailGap + 2 {
                 // After a resize, the tail can be visible above a blank area in a scrollable chat.
                 let targetY = snapshot.viewport.height - snapshot.row.height - ChatScrollEndpoint.tailGap
-                if physicalGeometry.restore(snapshot, id: latestID, viewportY: targetY) { lastCorrection = key }
+                if physicalGeometry.restore(snapshot, id: tailID, viewportY: targetY) { lastCorrection = key }
             }
         } else if let anchor = policy.anchor {
             if let snapshot = rowGeometry {

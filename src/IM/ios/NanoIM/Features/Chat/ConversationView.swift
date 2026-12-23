@@ -462,6 +462,24 @@ struct ConversationView: View {
         }
     }
 
+    private struct TailContentIdentity: Equatable {
+        let messageIDs: [String]
+        let tailAccessoryID: String?
+    }
+
+    private func activeTailAccessoryID(for items: [TimelineItem]) -> String? {
+        if history?.next_cursor != nil {
+            return ChatScrollEndpoint.newerTailID
+        }
+        if optimisticTail.isEmpty,
+           let agent = conversation?.peerAgent,
+           conversation?.is_observer != true,
+           handlingLabel(items, agentID: agent.id) != nil {
+            return ChatScrollEndpoint.handlingTailID
+        }
+        return nil
+    }
+
     private func timelineScrollView(
         items: [TimelineItem],
         timestampIDs: Set<String>,
@@ -487,8 +505,17 @@ struct ConversationView: View {
                         break
                     }
                 }
-                .onChange(of: items.compactMap { $0.message?.id } + optimisticTail.map(\.key), initial: true) { _, ids in
-                    scrollState.contentChanged(orderedMessageIDs: ids)
+                .onChange(
+                    of: TailContentIdentity(
+                        messageIDs: items.compactMap { $0.message?.id } + optimisticTail.map(\.key),
+                        tailAccessoryID: activeTailAccessoryID(for: items)
+                    ),
+                    initial: true
+                ) { _, content in
+                    scrollState.contentChanged(
+                        orderedMessageIDs: content.messageIDs,
+                        tailAccessoryID: content.tailAccessoryID
+                    )
                 }
                 .onChange(of: store.history.restoreReadingPositions[conversationID]) { _, anchor in
                     if let anchor, history == nil {
@@ -631,11 +658,26 @@ struct ConversationView: View {
                     } else {
                         Text(label.text).font(.caption).foregroundStyle(.secondary)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(ChatScrollEndpoint.handlingTailID)))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                    scrollState.rowChanged(ChatScrollEndpoint.handlingTailID, frame: frame)
+                }
+                .onDisappear {
+                    scrollState.rowDisappeared(ChatScrollEndpoint.handlingTailID)
+                }
             }
             if history?.next_cursor != nil {
                 Button(L("较新的消息", "Newer messages")) { Task { await extendContext(.after) } }
                     .buttonStyle(.crewdenChip).disabled(loadingHistory)
+                    .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .row(ChatScrollEndpoint.newerTailID)))
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                        scrollState.rowChanged(ChatScrollEndpoint.newerTailID, frame: frame)
+                    }
+                    .onDisappear {
+                        scrollState.rowDisappeared(ChatScrollEndpoint.newerTailID)
+                    }
             }
             Color.clear.frame(height: ChatScrollEndpoint.markerHeight).id(ChatScrollEndpoint.latest)
         }
