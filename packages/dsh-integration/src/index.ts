@@ -2005,7 +2005,12 @@ export default class NanoRuntime {
       if (!this.accepting || !deletion) throw new Error('Scoped Agent deletion is unavailable');
       if (!agentId || !Number.isSafeInteger(revision) || !Array.isArray(knownSessionIds)) throw new Error('Invalid Agent deletion identity');
       const config = [...this.configurations.values()].find(item => item.agentId === agentId);
-      if (config?.personal || (!config && deletion.retiredRevision(agentId) !== revision)) throw new Error('Unknown ordinary product Agent');
+      const retired = deletion.retiredRevision(agentId);
+      if (config?.personal || (!config && retired !== revision && !disabling.has(agentId)))
+        throw new Error('Unknown ordinary product Agent');
+      // Cold CLI targets are absent from initialize.agents. Only the persisted fence can restore their stop.
+      if (!config && retired === revision && lifecycle.current(agentId).revision <= revision)
+        lifecycle.configure(agentId, {revision, disabled:true, disabledThroughRevision:revision});
       if (deleting.has(agentId)) throw new Error('Agent deletion is already in progress');
       deleting.add(agentId);
       try {
@@ -2036,12 +2041,20 @@ export default class NanoRuntime {
         (await workflow).forgetWorkChildren(ids);
         for (const id of ids) await catalogs.forget(id);
         await this.cron.disposeAgent(agentId, true);
-        for (const id of sessionIds) if (this.bindings.get(id)?.agentId === agentId) this.bindings.delete(id);
+        for (const id of sessionIds) {
+          if (this.bindings.get(id)?.agentId === agentId) this.bindings.delete(id);
+          if (this.historicalBindings.get(id)?.agentId === agentId) this.historicalBindings.delete(id);
+        }
         for (const [preset, item] of this.configurations) if (item.agentId === agentId) this.configurations.delete(preset);
         disabling.delete(agentId);
         return {purged: true, sessionIds};
       } finally { deleting.delete(agentId); }
     };
+    this.peer.handle('agent.deletion.history', async value => {
+      if (!this.accepting || !deletion) throw new Error('Scoped Agent deletion is unavailable');
+      const {agentId, bindings} = value as {agentId:string; bindings:SessionBinding[]};
+      return {sessionIds:await deletion.history(agentId, bindings)};
+    });
     this.peer.handle('agent.deletion.plan', value => removeAgentExecution(value, false));
     this.peer.handle('agent.deletion.purge', value => removeAgentExecution(value, true));
     handle('credential.handoff.submit_and_verify', async value => {
@@ -2105,10 +2118,25 @@ export default class NanoRuntime {
       const service = await redactionReady;
       return service.clearFromRemote(input);
     });
-    this.peer.handle('agent.disable', value => {
-      const {agentId, revision} = value as {agentId: string; revision: number};
+    this.peer.handle('agent.disable', async value => {
+      const {agentId, revision, historicalBindings} = value as {
+        agentId: string; revision: number; historicalBindings?: SessionBinding[];
+      };
       if (deletion?.retiredRevision(agentId) === revision) return {confirmed: true};
-      if (![...this.configurations.values()].some(config => config.agentId === agentId)) throw new Error('Unknown product Agent');
+      const registered = [...this.configurations.values()].find(config => config.agentId === agentId);
+      if (historicalBindings?.length) {
+        if (!this.accepting || !deletion || registered?.personal) throw new Error('Scoped Agent deletion is unavailable');
+        // A CLI switch retires the product binding. Re-establish only witnessed native roots for stop/drain.
+        const witnessed = new Set(await deletion.history(agentId, historicalBindings));
+        const roots = historicalBindings.filter(binding => witnessed.has(binding.sessionId));
+        for (const binding of roots) {
+          const existing = this.bindings.get(binding.sessionId) ?? this.historicalBindings.get(binding.sessionId);
+          if (existing && existing.agentId !== agentId) throw new Error('Conflicting Agent ownership');
+        }
+        if (!roots.length && !registered) throw new Error('Unknown historical product Agent');
+        if (revision < lifecycle.current(agentId).revision) throw new Error('stale_lifecycle');
+        for (const root of roots) this.bindings.set(root.sessionId, root);
+      } else if (!registered) throw new Error('Unknown product Agent');
       if (revision < lifecycle.current(agentId).revision) throw new Error('stale_lifecycle');
       // Admission closes before the first await; shared services and B remain alive.
       lifecycle.configure(agentId, {revision, disabled: true, disabledThroughRevision: revision});

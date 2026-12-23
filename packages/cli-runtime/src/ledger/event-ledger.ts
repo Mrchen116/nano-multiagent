@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SourceEligibility } from '../knowledge/memory-documents.js';
@@ -81,6 +81,20 @@ export class HostEventLedger {
   private readonly db: DatabaseSync;
   private readonly pendingWorkerChanges = new Map<string, LedgerWorkerChange[]>();
   private readonly pendingInboxDelivered = new Map<string, Set<string>>();
+
+  /** Read retired CLI sessions without registering the Agent or initializing a new ledger. */
+  static deletionSessionIds(agentHome: string, agentId: string): string[] {
+    const path = join(agentHome, 'cli-ledger.sqlite3');
+    for (const entry of [agentHome, path, path + '-wal', path + '-shm']) {
+      if (lstatSync(entry, {throwIfNoEntry:false})?.isSymbolicLink()) throw new Error('Unexpected Agent Home link');
+    }
+    if (!lstatSync(path, {throwIfNoEntry:false})) return [];
+    const db = new DatabaseSync(path, {readOnly:true});
+    try {
+      const rows = db.prepare('SELECT session_id FROM sessions WHERE agent_id=? UNION SELECT child_session_id FROM dreaming_runs WHERE agent_id=?').all(agentId, agentId);
+      return rows.map(row => String(row.session_id));
+    } finally { db.close(); }
+  }
 
   constructor(readonly agentHome: string) {
     mkdirSync(agentHome, { recursive: true });

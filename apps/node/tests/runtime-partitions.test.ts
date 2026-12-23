@@ -308,7 +308,7 @@ it('routes retired historical DSH trajectory.prepare via real NodeStore.rotateAg
       bindings: () => store.bindings(),
       lazyOrdinaryDsh: () => true,
       onError: error => { throw error; },
-      create: p => { const host = new Host(); hosts.set(p.key, host); return host; },
+      create: p => { const host = new Host(); host.available = false; hosts.set(p.key, host); return host; },
     });
     await runtime.start();
     expect(runtime.isDormant('ordinary')).toBe(true);
@@ -527,4 +527,45 @@ it('does not clear a newer hold when an earlier release finishes after reconnect
   expect(gate.events.resumeAll).not.toHaveBeenCalled();
   await gate.resumeChange('new');
   expect(gate.events.resumeAll).toHaveBeenCalledOnce();
+});
+it.each([false,true])('keeps provider-configured production hosts lazy through reconnect (CLI=%s)', async hasCli => {
+  const {createRuntimeHosts} = await import('../src/runtime-hosts.js');
+  const hosts = createRuntimeHosts({
+    agents: hasCli ? [{...config('cli'),mainRuntime:'codex'}] : [],
+    configuration:{value:{llm:{providers:[{name:'configured'}]}}}, tools:{}, schedule:{}, catalog:{},
+    home:'/synthetic', store:{bindings:()=>[]}, operations:{pending:()=>[]}, modelSetup:{busy:false},
+    release:{kind:'source'}, reportError:(error:unknown)=>{throw error;}, stopping:()=>false, lifecycle:{ready:async()=>{}},
+  } as never);
+  const {runtime} = hosts;
+  const ordinary = new Host();
+  ordinary.available = false;
+  let starts = 0;
+  ordinary.start = async()=>{starts++;ordinary.available=true;};
+  runtime.partitions.get('ordinary')!.runtime = ordinary;
+  if (hasCli) runtime.partitions.get('cli-main')!.runtime = new Host();
+  await runtime.start();
+  await runtime.start();
+  expect(runtime.available).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  expect(starts).toBe(0);
+  await runtime.request('update.release',{});
+  expect(ordinary.calls).toEqual([]);
+  const wake = ordinary.start;
+  ordinary.start = async()=>{throw new Error('optional startup failed');};
+  await expect(runtime.request('model.setup.test',{})).rejects.toThrow('optional startup failed');
+  expect(runtime.available).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  await runtime.start();
+  ordinary.start = wake;
+  await runtime.request('model.setup.test',{});
+  expect(starts).toBe(1);
+  hosts.runningSessionsByPartition.get('ordinary')!.add('worker');
+  await runtime.start();
+  expect(runtime.isDormant('ordinary')).toBe(false);
+  expect(await hosts.reclaimDormantOrdinary()).toBe(false);
+  hosts.runningSessionsByPartition.get('ordinary')!.clear();
+  expect(await hosts.reclaimDormantOrdinary()).toBe(true);
+  await runtime.start();
+  expect(starts).toBe(1);
+  expect(runtime.isDormant('ordinary')).toBe(true);
 });
