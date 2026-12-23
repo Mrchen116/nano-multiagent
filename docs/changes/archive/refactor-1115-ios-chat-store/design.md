@@ -14,7 +14,7 @@
 
 ### 既有约束
 
-按 [iOS 当前契约](../../specs/im/ios-client.md)、[会话与消息](../../specs/im/conversations-messages.md) 和 [授权](../../specs/im/auth-tenancy.md) 验收。原生只经现有 IMClient、Session、UserStream 访问 IM，不引入 DSH 依赖或新传输。保留本地库与降级交接、线程隔离和账号绑定。拆分后原文件与新增手写生产文件各以 ≤800 物理行为目标，单个新测试文件 <400 行。逐文件统计并复查职责，不改 CI 规则或扫描范围。
+按 [iOS 当前契约](../../../specs/im/ios-client.md)、[会话与消息](../../../specs/im/conversations-messages.md) 和 [授权](../../../specs/im/auth-tenancy.md) 验收。原生只经现有 IMClient、Session、UserStream 访问 IM，不引入 DSH 依赖或新传输。保留本地库与降级交接、线程隔离和账号绑定。拆分后原文件与新增手写生产文件各以 ≤800 物理行为目标，单个新测试文件 <400 行。逐文件统计并复查职责，不改 CI 规则或扫描范围。
 
 ### 可复用能力
 
@@ -104,7 +104,7 @@ ChatEventProcessor 按原 consume 顺序分类并交给所属域。先处理成�
 | 状态和契约 | R1–R4 的状态能否定位到唯一写入方，是否保留在飞请求、顺序、隔离及扫描覆盖 | change-design-reviewer 设计期，change-code-review 实施后独立审查 | 从实际 App 装配追到仓库、Session、WS 和回执，核对逐领域 diff、竞态测试、前后 inventory、物理行数、XCTest 与 archive 原始结果 |
 | 原生用户旅程 | R1–R4 在真实设备模拟器和隔离 IM 中是否仍能完成，界面会否跳动、泄漏或重复送达 | frontend-experience-review、product-journey-review 设计期核方案，实施后同一独立审查者实测 | 共享同一 SHA、专用 UDID、服务和脱敏样本，按下文 J1–J4 操作实际 NanoIM.app，核对原生画面、服务端确认与离线重启。记录于 review.md，证据按 Nano Evidence 留在仓外 |
 
-**关键旅程录屏**：没有新界面、交互决策或布局变化，免 HTML 原型。为复核动态连续性，在 iPhone 17 Pro 竖屏同一版本现场录 J2 翻页回底、J3 失败重启与重试短片，按原生入口核对前后同条件结果，闪烁和位置变化用前后视频对照。按 [录屏约定](../../development/journey-recording.md) 使用专用 UDID，避开登录凭据。
+**关键旅程录屏**：没有新界面、交互决策或布局变化，免 HTML 原型。为复核动态连续性，在 iPhone 17 Pro 竖屏同一版本现场录 J2 翻页回底、J3 失败重启与重试短片，按原生入口核对前后同条件结果，闪烁和位置变化用前后视频对照。按 [录屏约定](../../../development/journey-recording.md) 使用专用 UDID，避开登录凭据。
 
 ## 契约层增量 (delta-spec)
 
@@ -124,13 +124,13 @@ ChatEventProcessor 按原 consume 顺序分类并交给所属域。先处理成�
 
 变更自身无常驻服务。以下仅供实施阶段验证。核对受审 SHA、构建内版本、工作树、UDID、测试发现列表和进程归属。先运行 `python3 scripts/dev_host.py check`、`df -h .`、`xcodebuild -version`、`xcrun simctl list runtimes`。Node 24.22.1、pnpm 11.7.0、完整 Xcode 26.4.1 与 iOS 26.4，锁定 SwiftPM（GRDB 7.12.0、swift-markdown 0.8.0、swift-cmark 0.9.0）。设计时本机约 20 GiB 可用，不能假设能容纳全套构建。全量与 archive 优先复用正常 PR CI 同树证据；专项使用有足够空间的隔离 Mac 或独占构建卷与专用模拟器，串行复用本轮 DerivedData。无空间或运行时则报告原生验证缺口，不能以静态检查结案。不得操作 Mini、生产或修改分流。
 
-普通单测由 build.sh 自管随机端口临时 IM。J1–J4 使用 [隔离运行规则](../../development/worktree-runtime.md) 的单独 IM 方式。仅需合成用户互聊、群聊和历史样本，不触发付费模型。先在仓根设置 REPO 指向当前 checkout、RUN 指向本轮新建私有临时目录、PORT 为已核空闲的 49152 以上回环端口、IM_URL 为对应 http://127.0.0.1 地址。仅在本轮 shell 中生成并导出随机 IM_JWT_SECRET，重连时保持目录、密钥与端口不变。
+普通单测由 build.sh 自管随机端口临时 IM。J1–J4 使用 [隔离运行规则](../../../development/worktree-runtime.md) 的单独 IM 方式。仅需合成用户互聊、群聊和历史样本，不触发付费模型。先在仓根设置 REPO 指向当前 checkout、RUN 指向本轮新建私有临时目录、PORT 为已核空闲的 49152 以上回环端口、IM_URL 为对应 http://127.0.0.1 地址。仅在本轮 shell 中生成并导出随机 IM_JWT_SECRET，重连时保持目录、密钥与端口不变。
 
 | 服务 | 停止命令 | 启动命令 | 健康检查 |
 |---|---|---|---|
 | 本轮 IM | 核验 PID、启动时间、cwd、监听后在该前台终端 Ctrl+C，或对已核实 PID 执行 `kill -TERM "$IM_PID"` | `(cd "$RUN" && IM_DB_PATH="$RUN/im.sqlite3" IM_UPLOAD_DIR="$RUN/uploads" IM_PUBLIC_URL="$IM_URL" exec node "$REPO/apps/im-server/lib/main.js" serve --host 127.0.0.1 --port "$PORT")` | `curl -fsS "$IM_URL/health"`，同时核对监听进程 |
 
-用当前 IM 的公开注册、审批、建群、发消息和话题操作准备独立测试双方、唯一标题、可识别正文、空聊天、可移除成员群与多页历史；只在本轮实例使用合成凭据。验证前核对账号、会话归属及样本数量。不得靠写库、内部 RPC 或 mock 代替用户操作。卡片保存与流式乱序用现有确定性测试覆盖；如验收涉及真实 Agent 卡片，按 [iOS README](../../../src/IM/ios/README.md) 的专用真实卡片流程和 daily 隔离栈核实来源与 relay，先落实模型授权，缺失单列。
+用当前 IM 的公开注册、审批、建群、发消息和话题操作准备独立测试双方、唯一标题、可识别正文、空聊天、可移除成员群与多页历史；只在本轮实例使用合成凭据。验证前核对账号、会话归属及样本数量。不得靠写库、内部 RPC 或 mock 代替用户操作。卡片保存与流式乱序用现有确定性测试覆盖；如验收涉及真实 Agent 卡片，按 [iOS README](../../../../src/IM/ios/README.md) 的专用真实卡片流程和 daily 隔离栈核实来源与 relay，先落实模型授权，缺失单列。
 
 ### 构建与检查
 
@@ -185,7 +185,7 @@ xcodebuild test-without-building -xctestrun "$COPY" -destination "platform=iOS S
 - J3（R3）从主聊天及话题实际连续发送、引用、选图、贴纸、继续编辑；断开专属 IM 制造未知结果，检查失败气泡、重启后先核对、显式重试和服务端唯一确认。用独立原生旅程覆盖当前 optimistic.retry 标识与原正文，核对新草稿不被覆盖。原有旧夹具按现状分析处理。
 - J4（R2–R4）实际检查切换前后台、未读和提醒、撤权后迟到回复、只读与局部删除。并用下列 XCTest 锁定网络乱序、交互卡片保存、恢复与清理的具体分支，不能单凭屏幕推断请求次数或写入顺序。
 
-共享记录按 SHA、UDID、样本、操作、观察、请求结果和失败/跳过分列。完成或失败后均停自建服务并确认监听释放，执行 `xcrun simctl shutdown "$NANO_IOS_SIMULATOR_ID"` 和 `xcrun simctl delete "$NANO_IOS_SIMULATOR_ID"`，只清本轮专属构建、临时凭据与运行目录。按 [证据约定](../../development/evidence.md) 保留脱敏结果，不提交录屏、日志、数据库或签名信息。
+共享记录按 SHA、UDID、样本、操作、观察、请求结果和失败/跳过分列。完成或失败后均停自建服务并确认监听释放，执行 `xcrun simctl shutdown "$NANO_IOS_SIMULATOR_ID"` 和 `xcrun simctl delete "$NANO_IOS_SIMULATOR_ID"`，只清本轮专属构建、临时凭据与运行目录。按 [证据约定](../../../development/evidence.md) 保留脱敏结果，不提交录屏、日志、数据库或签名信息。
 
 ## Milestones
 
