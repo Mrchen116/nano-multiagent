@@ -1,3 +1,4 @@
+import { resolveMaintenanceRuntime } from '@nano/product-contracts';
 import type { DatabaseSync } from 'node:sqlite';
 import { all, one } from './context.js';
 import type { WorkTurnRecord } from './work-record-types.js';
@@ -46,7 +47,21 @@ export function standaloneCompactions(db: DatabaseSync, session: string, before:
     ORDER BY seq DESC LIMIT ?`, session, before, limit) as CompactionRow[];
 }
 
-type TimelineRow = WorkTurnRecord & {scope: string; execution_runtime?: string; maintenance_stage?: string | null; maintenance_title?: string | null};
+type TimelineRow = WorkTurnRecord & {
+  scope: string;
+  child_runtime?: string | null;
+  parent_runtime?: string | null;
+  maintenance_stage?: string | null;
+  maintenance_title?: string | null;
+};
+
+/** Preserve omission on main turns and malformed empty runtime tags. */
+export function maintenanceTrajectoryFields(row: TimelineRow) {
+  if (row.scope !== 'subagent') return {};
+  const history = resolveMaintenanceRuntime(row.child_runtime, row.parent_runtime);
+  return history.runtime ? {native_trajectory_supported: history.nativeTrajectorySupported} : {};
+}
+
 type WorkLifetimeUsage = {total_tokens: number | null; reported_turns: number; missing_turns: number};
 type WorkGraphNode = WorkSummarySession & {ancestor_only: boolean; runtime?: string; runtime_display_name?: string; usage?: WorkLifetimeUsage};
 
@@ -87,7 +102,8 @@ export class WorkSummaries {
         WHERE p.root_agent_id=? AND p.node_id=l.node_id AND p.scope='global_main'
           AND json_extract(p.payload,'$.retired')=1 AND json_extract(p.payload,'$.retired_reason')='runtime_switch'
       )
-      SELECT COALESCE(json_extract(s.payload,'$.runtime'),json_extract(l.payload,'$.runtime'),'dsh') AS execution_runtime,
+      SELECT json_extract(s.payload,'$.runtime') AS child_runtime,
+      json_extract(l.payload,'$.runtime') AS parent_runtime,
       t.session_id,t.turn_id,COALESCE(e.canonical_seq,e.revision) AS seq,t.payload,s.scope,
       json_extract(s.payload,'$.maintenance_stage') AS maintenance_stage,
       substr(json_extract(s.payload,'$.title'),1,240) AS maintenance_title
