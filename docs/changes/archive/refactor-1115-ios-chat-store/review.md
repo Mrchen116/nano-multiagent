@@ -4,8 +4,12 @@
 
 - 需求见 [R1–R4](motivation.md)，验收见 [M1、J1–J4 与五端矩阵](design.md)。仅调整 iOS 现有操作与状态归属，协议、数据格式、鉴权和交互要求不变。
 - 设计基线 2dba889a3，独立审查见 [Gate 2](design-review.md)。实施前同步 5db464017，后续同步 f37fc36b3，后者无 iOS 差异。原生升级对照使用 f37fc36b3be7。
-- executed_base 为 f37fc36b3，effective_base 为 cd157412f。9d31b0813 同步 #904，独立复核新增网关模块及按接收方过滤的用户流，客户端契约不变。局部清理、提醒及后续切换用更新后的网关重新验证。
-- 生产逻辑最终版 d4c6fcb5c。首轮窄测与 regular 在 ae6724d5b 执行。首轮真模拟器的 App 为 ac534872de66，最后重编 UI 用例使用 793683f7a。第二轮同一设备对比基线 App f37fc36b3be7 和候选 App 1aae40e8a8c6。validated_at / effective_through 为 144ba0f48，期间本单只改 UI 测试。实际 Xcode 收集和执行见 build、extra-build、extra2-build、extra3-build、extra4-build 及同名用例日志。生产目录与上述候选一致。
+- validated_at: 144ba0f48b11a15470e056320e3bf62de06f65e6
+- effective_through: 144ba0f48b11a15470e056320e3bf62de06f65e6
+- executed_base: f37fc36b3be7afbd14012343e6e134e6771dd1c4
+- effective_base: cd157412f43a723c7ddb0f248e3f489d78af4afa
+- 9d31b0813 同步 #904，独立复核新增网关模块及按接收方过滤的用户流，客户端契约不变。局部清理、提醒及后续切换用更新后的网关重新验证。
+- 生产逻辑最终版 d4c6fcb5c。首轮窄测与 regular 在 ae6724d5b 执行。首轮真模拟器的 App 为 ac534872de66，最后重编 UI 用例使用 793683f7a。第二轮同一设备对比基线 App f37fc36b3be7 和候选 App 1aae40e8a8c6。期间本单只改 UI 测试。实际 Xcode 收集和执行见 build、extra-build、extra2-build、extra3-build、extra4-build 及同名用例日志。生产目录与上述候选一致。
 - 整体结论 **Approved**，范围为 iOS 聊天重构的行为等价性。首轮门禁因专项证据不足保留 active，见 [首轮归档门禁记录](https://github.com/Mrchen116/nano-multiagent/actions/runs/51236512854/job/158262317506)。第二轮按真实观测复审。公开群和高卡片的基线偏差单列，未修改产品行为或断言。
 
 ## 审查结果
@@ -19,7 +23,7 @@
 | J1–J4 原生交互等价性 | product-journey-review，独立 ios_journey，审阅原始录像、截图、运行日志与服务记录 | pass | 复核升级、私密撤权、跨账号、查询和发送、标读偏好、消息清理与提醒。六条新发消息与两条重试各确认一次。公开群列表偏差在两版同现。 |
 | J1–J4 原生布局、滚动及断线行为 | frontend-experience-review，独立 ios_journey，逐帧、时间与几何采样 | retained | 两版稳定三帧、旧页在飞点回底、实际双面故障观测、长断恢复与话题内存和冷启动。高卡片两版均未满足三帧，未发现本次新增错位。具体限制见下文。 |
 
-### 可复核证据
+## 可复核证据
 
 第二轮原件、复现场景和主机操作见 [M1 验证索引](M1-chat-ownership/validation.md)。以下为首轮记录，存于执行机的独立目录 nano-1115-evidence，以下标识对应同名 .log 和原生 .xcresult。视频目录见流程收口。主机为 Xcode 实际 iPhone 17 Pro 模拟器，iOS 26.4.1，402 × 874，UDID 43A4A110-1662-4FE8-8FB5-09647A5F7DF5。使用隔离 IM、SQLite 和合成账号。除专门指出的 DEBUG 话题夹具外，原生聊天均接入同一 127.0.0.1:64097 服务。未使用用户账号、线上服务或 Mini。
 
