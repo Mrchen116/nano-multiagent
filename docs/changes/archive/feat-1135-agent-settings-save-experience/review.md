@@ -2,8 +2,8 @@
 
 ## 范围与版本
 
-- `validated_at`: `ef776d164`
-- 分支：`unit/feat-1135-agent-settings-save-experience`（基线 `origin/develop @ 19c5d8090`）
+- `validated_at`: `83fd9257c`
+- 分支：`unit/feat-1135-agent-settings-save-experience`（已合入最新 `origin/develop @ 7a29fc60d` 并重新生成契约产物）
 - 关联文档：`spec.md`、`prototype.html`、`design.md`、`design-review.md`（Gate 2 `Approved`）
 - 整体结论: pass
 
@@ -11,9 +11,9 @@
 
 | 能力 | 范围 | 判断 | 关键证据 |
 |---|---|---|---|
-| `change-code-review` | 跨包契约、PA/Node/IM 服务端异步快返与收敛、Web/Desktop 前端与 iOS 原生实现 | pass | 独立代码审查 Round 1 发现 3 Critical / 4 Important / 2 Minor，全部修复并复测后于 Round 2 通过（`pass`）；跨包依赖边界 `pytest tests/contract/test_runtime_dependency_contract.py` 全绿；生成契约 `--check` 全部通过 |
-| `frontend-experience-review` | Web/Desktop 能力管理页、顶部/侧栏布局稳定性、macOS 桌面权限分层卡、后台轻提示避让及 iOS 对应界面 | pass | 真实生产包 Playwright 验证：`saveBarCountBefore=0`、`dialogCount=0`、`availabilityCount=0`、`shiftDuringPx=0`、`toastBottomGapPx=76`（非遮挡、无底部整页保存栏、无二次确认弹窗、无垂直跳动、文案采用结果导向且桌面权限指名 `CuaDriver`）；人工目检 `waiting_idle` / `chat_toast` / `settled` 三帧实渲染截图均达标 |
-| `product-journey-review` | 忙碌态单开关即时提交 → 快返 `waiting_idle` → 保留目录与权限检测 → 离开切去聊天 → 后台收敛推送结算轻提示 → 返回页确认已生效 | pass | 后端端到端集成测试（`apps/im-server/tests/agent-settings.test.ts`）与真实生产构建 Web E2E（`verify_feat1135_web.mjs`）完整跑通全链路；iOS 端完成 `xcodebuild` Simulator 全量编译与 `native-http-projections.ts` 契约投影校验（注：未在真实 iPhone/Simulator 上跑自动化 UI 交互脚本，已明确记录覆盖边界） |
+| `change-code-review` | 跨包契约、PA/Node/IM 服务端异步快返与收敛、Web/Desktop 前端与 iOS 原生实现 | pass | 独立代码审查 Round 1 发现 3 Critical / 4 Important / 2 Minor，全部修复并复测后于 Round 2 通过（`pass`）；同步 `origin/develop` 后重跑契约生成 `--check`、跨包依赖边界 `pytest tests/contract/test_runtime_dependency_contract.py`（16/16）、后端 103/103、前端 459/459 全绿 |
+| `frontend-experience-review` | Web/Desktop 与 iOS 能力管理页、顶部/侧栏布局稳定性、macOS 桌面权限分层卡、后台轻提示避让 | pass | Web 生产包 Playwright 验证：`saveBarCountBefore=0`、`dialogCount=0`、`availabilityCount=0`、`shiftDuringPx=0`、`toastBottomGapPx=76`；iOS 原生在真实 `iPhone 17 Pro (iOS 26.4)` 模拟器运行 `AgentSettingsSaveExperienceUITests` 并目检 7 帧实机渲染截图（含发现并修复后台轻提示显示原始 `agent_id` 与多余项数问题，复测截图显示「禅 · Mac mini · 电脑操作已生效」） |
+| `product-journey-review` | 忙碌态单开关即时提交 → 快返 `waiting_idle` → 保留目录并进入工具子页 → 无阻断返回切去聊天 → 后台收敛推送结算轻提示 → 返回页确认已生效与权限重新检测 | pass | Web 端通过生产构建 Playwright 全链路验收；iOS 端在隔离环境下以真实 `NanoIM` 客户端 + 真实本地 `apps/im-server` + 模拟 `Mac mini` 节点跑通 `AgentSettingsSaveExperienceUITests` 全 7 步交互验收（`exitCode=0, applyCalls=1, refreshQueries=1, settled=true`）与 `NanoIMTests` 36/36 单元测试；全程未触及日用真机、真实配置或系统权限 |
 | `delta-spec-sync` | `docs/specs/im/agents-nodes.md` 与 `design.md` delta-spec 核对 | aligned | `docs/specs/im/agents-nodes.md` 已按最终实现同步能力即时提交、缓存优先 pending 读取、桌面权限分层与 `?refresh=1` 实时探测契约，`scripts/docs_check.py` 通过 |
 
 ## 实跑验证清单
@@ -22,34 +22,37 @@
    - `./node_modules/.bin/tsx scripts/generate-client-contracts.ts --check` → exit 0
    - `./node_modules/.bin/tsx scripts/generate-desktop-http.ts --check` → exit 0
    - `./node_modules/.bin/tsx scripts/generate-ios-interactive.ts --check` → exit 0
-2. **后端（PA / Node / IM Server）类型检查与单测**：
-   - `./node_modules/.bin/tsc -p packages/personal-assistant/tsconfig.json && ./node_modules/.bin/tsc -p apps/im-server/tsconfig.json` → exit 0
+   - `src/IM/ios/scripts/check-http-transports.py` → exit 0
+   - `pytest tests/contract/test_runtime_dependency_contract.py` → **16 passed**
+2. **后端（PA / Node / IM Server）类型检查与单测（合入 `origin/develop` 后复跑）**：
+   - `./node_modules/.bin/tsc -p packages/product-contracts/tsconfig.json && ./node_modules/.bin/tsc -p packages/personal-assistant/tsconfig.json && ./node_modules/.bin/tsc -p apps/im-server/tsconfig.json` → exit 0
    - `./node_modules/.bin/vitest run packages/personal-assistant/tests/configuration.test.ts apps/node/tests/capabilities.test.ts apps/node/tests/configuration.test.ts apps/im-server/tests/node-rpc.test.ts apps/im-server/tests/control.test.ts apps/im-server/tests/agent-settings.test.ts` → **6 passed (6), 103 passed (103)**
-3. **Web / Desktop 前端测试、生产构建与真实浏览器 E2E**：
-   - `cd src/IM/frontend && ./node_modules/.bin/vitest run src/features/settings/agents/ src/app/shell/app-shell.test.tsx src/i18n/i18n.test.ts && npm run build` → **43 passed (43), 459 passed (459)**，Vite build 成功
-   - 真实 Playwright E2E（隔离本地 HTTP + WS 服务，加载生产构建 `src/IM/frontend/dist/`，`desktop_permissions: { platform: "darwin", available: true, accessibility: false, screen_recording: true }`）：
-     - `ok: true`
-     - `saveBarCountBefore: 0`（能力管理页无底部整页保存栏）
-     - `dialogCount: 0`（开启 `computer_use` 无二次确认弹窗）
-     - `availabilityCount: 0`（`waiting_idle` 期间工具与技能目录保持完整，不出现不可用态）
-     - `shiftDuringPx: 0`（状态切换与刷新期间零垂直跳动）
-     - `refreshCalls: 1`（点击「重新检测」发出 `GET /im/v1/agents/zen-1/settings?refresh=1`）
-     - `toastBottomGapPx: 76`（离开后在聊天页收到后台结算轻提示，位于输入框上方不遮挡）
-     - `isCheckedAfter: true`（返回能力页后开关处于已生效开启态）
-4. **iOS 原生编译与 HTTP 投影校验**：
-   - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project src/IM/ios/NanoIM.xcodeproj -scheme NanoIM -destination 'generic/platform=iOS Simulator' -derivedDataPath /tmp/nano-ios-build-feat-1135 build` → **`** BUILD SUCCEEDED **`**
-   - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./node_modules/.bin/tsx src/IM/ios/scripts/tests/native-http-projections.ts` → **Swift HTTP projection, program session and credential fixtures passed**
-   - 覆盖边界说明：iOS 侧已通过完整 Swift 编译、`NativeHTTPValidation.js` 与 `GeneratedContracts.swift` 契约投影测试，但未执行 iOS Simulator UI 自动化点击测试。
+3. **Web / Desktop 前端测试、生产构建与真实浏览器 E2E（合入 `origin/develop` 后复跑）**：
+   - `cd src/IM/frontend && ./node_modules/.bin/vitest run src/features/settings/agents/ src/app/shell/app-shell.test.tsx src/i18n/i18n.test.ts` → **43 passed (43), 459 passed (459)**
+   - 真实 Playwright E2E（隔离本地 HTTP + WS 服务加载生产构建 `src/IM/frontend/dist/`，`desktop_permissions: { platform: "darwin", available: true, accessibility: false, screen_recording: true }`）：`ok: true`, `saveBarCountBefore: 0`, `dialogCount: 0`, `availabilityCount: 0`, `shiftDuringPx: 0`, `refreshCalls: 1`, `toastBottomGapPx: 76`, `isCheckedAfter: true`。
+4. **iOS 原生单元测试、契约投影与真实模拟器交互验收**：
+   - `xcodebuild ... -scheme NanoIM -destination 'platform=iOS Simulator,id=1CE31893-672F-495A-B2B5-3ACF39A7A257' -only-testing:NanoIMTests/AgentContractsTests -only-testing:NanoIMTests/CapabilitySelectionTests -only-testing:NanoIMTests/AgentStatusParityTests test` → **`** TEST SUCCEEDED **`（36/36 passed）**
+   - `./node_modules/.bin/tsx src/IM/ios/scripts/tests/native-http-projections.ts` → **passed**
+   - 真实 iOS 模拟器端到端交互验收（`iPhone 17 Pro / iOS 26.4` 模拟器运行 `NanoIMJourney` scheme 下 `NanoIMUITests/AgentSettingsSaveExperienceUITests/testImmediateCapabilityWaitingIdleAndSettlementJourney`）：
+     - **真实执行部分**：真实编译运行的 `NanoIM` iOS 客户端点击操作、真实导航栈与 SwiftUI 状态流转、真实本地隔离 `apps/im-server`（独立临时 SQLite 与 HTTP/WS 服务）。
+     - **模拟数据部分**：隔离 IM 背后的在线节点 `mac-mini-sim` 由测试夹具合成，按序模拟 `agent.config.apply` 快返 `pending (reason: "waiting_idle")`、后台发送 `agent.config.apply.result (applied)`、以及 `desktop_permissions.accessibility` 从 `false` 变为 `true`。
+     - **实测结果**：`** TEST SUCCEEDED **`（45.997s，`applyCalls=1, catalogCalls=3, refreshQueries=1, settled=true`）。已实测并截图确认：
+       1. 能力页初始加载无底部「保存」栏，工具（13/14）、技能（2/2）目录正常展示；
+       2. 点击开启「电脑操作」无二次确认弹窗，立即出现行内 `等待生效 · 当前回复结束后生效，可先离开`；
+       3. **等待期间工具/技能目录保持完整（14/14、3/3，未出现「目录未就绪」/ `Catalog unavailable`）**，且可在等待期直接进入「工具」子页查看全部 14 项工具并返回；
+       4. **等待期间可直接点返回离开能力页（无未保存弹窗阻断）并切到「聊天」页**；
+       5. 后台结算通过真实 WebSocket 推送 `agent.config.updated` 后，聊天页顶部弹出非遮挡轻提示「`禅 · Mac mini · 电脑操作已生效`」；
+       6. 返回能力页确认开关已落稳开启，分层展示「本机桌面权限」缺项卡（指名 `Mac mini` 与 `CuaDriver` 辅助功能）；点击「重新检测」发出真实 `GET /im/v1/agents/sim%2Dzen/settings?refresh=1` 后刷新为绿色「本机桌面权限已就绪」。
 
 ## 问题与关闭
 
-Round 1 独立代码审查提出 3 项 Critical、4 项 Important、2 项 Minor，全部在 `ef776d164` 关闭并通过 Round 2 复审（`pass`）：
+Round 1 独立代码审查提出 3 项 Critical、4 项 Important、2 项 Minor，全部关闭并通过 Round 2 复审（`pass`）；后续补充 iOS 模拟器真实交互验收时额外发现并修复 1 项 iOS 后台轻提示命名体验问题：
 
 - **C1（macOS `desktop_permissions` 状态反转与守护进程不可用）**：Web 与 iOS 改为独立判断 `accessibility === false` / `screen_recording === false`，明确区分 `available === false`（CuaDriver 服务未就绪）为琥珀警告态，并统一指名 `CuaDriver`。
 - **C2（后台 `rejected` 或 `reason: "applying"` 导致前端假锁定）**：Web 与 iOS 统一追踪 `waiting_idle` 与 `applying` 两类在途态，后台 `rejected` 或 `profile_version` 未推进时解除锁定、回退草稿并原位提示失败原因。
 - **C3（`gateway.ts` Channel A 与正常回复竞态）**：新增 `lastLateReplyRequestId` 严格限定仅迟到回复触发 `scheduleSettledConfigApply`，消除与正常同步回复的竞态。
 - **I4（冷缓存 pending 读取描述对齐）**：`design.md` 与 `docs/specs/im/agents-nodes.md` 已与缓存优先 + 快照回退 + `?refresh=1` 实时探测的实现精确对齐。
-- **I5（iOS Tools/Skills 子页状态与后台结算轻提示）**：补齐子页基于 `pendingOperation` 的状态推导、`ActiveAgentConfigScreen` 活跃页防回声守卫与 `RootTabs` 顶部非阻塞结算轻提示。
+- **I5（iOS Tools/Skills 子页状态与后台结算轻提示）**：补齐子页基于 `pendingOperation` 的状态推导、`ActiveAgentConfigScreen` 活跃页防回声守卫与 `RootTabs` 顶部非阻塞结算轻提示；并在模拟器截图验收中进一步优化名称缓存与特性摘要，使其与 Web 一致显示友好助手名与特性名。
 - **I6（重复挂载状态广播订阅）**：`agent-config-toast-host.tsx` 改为仅直接订阅 `agent.config.updated`。
 - **I7（`localCapBusy` 期间切 tab 重置乐观开关）**：`agent-detail-page.tsx` 切 tab 时保护进行中的能力乐观态。
 - **M8 / M9**：`packages/personal-assistant/src/configuration.ts` 同步预占 `executing` 并让 `recover()` 禁用快返；`commitCapabilityChange` 早退时回退乐观草稿字段。
