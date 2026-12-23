@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { createChangeGate } from '../src/change-gate.js';
 
 import type { AgentConfiguration, SessionBinding } from '@nano/product-contracts';
 import { InboxStore, KnowledgeUpdates, NodeStore } from '@nano/personal-assistant';
@@ -440,4 +441,90 @@ it('does not mark ordinary dormant when suspend() fails during reclaimDormantOrd
   expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(false);
   expect(runtime.isDormant('ordinary')).toBe(false);
   expect(errors).toHaveLength(1);
+});
+
+async function changeFixture() {
+  const { runtime, ordinary, pa } = fixture();
+  await runtime.start();
+  ordinary.result['update.prepare'] = pa.result['update.prepare'] = { ready: true };
+  const events = { pauseAll: vi.fn(async () => {}), resumeAll: vi.fn(async () => {}) };
+  const busy = vi.fn(() => false);
+  const stopping = vi.fn(() => false);
+  const recover = vi.fn(async () => {});
+  const gate = createChangeGate({
+    runtime, busy, stopping, events, recover,
+    resumeRecovery: vi.fn(),
+    admitted: action => action(),
+  });
+  return { ...gate, ordinary, pa, events, busy, stopping, recover };
+}
+
+it.each(['ordinary', 'pa'] as const)('releases the surviving partition when %s exits during a change', async offline => {
+  const gate = await changeFixture();
+  const survivor = offline === 'pa' ? gate.ordinary : gate.pa;
+  expect(await gate.prepareChange('update')).toBe(true);
+  expect(gate.events.pauseAll).toHaveBeenCalledOnce();
+  await gate[offline].shutdown();
+  await gate.resumeChange('update');
+  expect(survivor.calls.at(-1)).toEqual({ method: 'update.release', params: { operationId: 'update' } });
+  expect(gate[offline].calls.at(-1)?.method).toBe('update.prepare');
+  expect(gate.updating()).toBe(false);
+  expect(gate.events.resumeAll).toHaveBeenCalledOnce();
+  expect(gate.recover).not.toHaveBeenCalled();
+  expect(await gate.prepareChange('offline')).toBe(false);
+  await gate.resumeChange('offline');
+
+  await gate[offline].start();
+  expect(await gate.prepareChange('move')).toBe(true);
+  const previousCalls = survivor.calls.length;
+  await gate.resumeChange('update');
+  expect(survivor.calls).toHaveLength(previousCalls);
+  expect(gate.updating()).toBe(true);
+  expect(await gate.prepareChange('other')).toBe(false);
+  await gate.resumeChange('move');
+  for (const host of [gate.ordinary, gate.pa])
+    expect(host.calls.at(-1)).toEqual({ method: 'update.release', params: { operationId: 'move' } });
+  expect(gate.recover).toHaveBeenCalledOnce();
+  expect(gate.events.resumeAll).toHaveBeenCalledTimes(3);
+});
+
+it('keeps the busy checks before and after preparation and never resumes sources during shutdown', async () => {
+  const gate = await changeFixture();
+  gate.busy.mockReturnValueOnce(true);
+  expect(await gate.prepareChange('busy')).toBe(false);
+  expect(gate.ordinary.calls.some(call => call.method === 'update.prepare')).toBe(false);
+  gate.busy.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  expect(await gate.prepareChange('busy')).toBe(false);
+  expect(gate.events.pauseAll).not.toHaveBeenCalled();
+  gate.stopping.mockReturnValue(true);
+  await gate.resumeChange('busy');
+  expect(gate.ordinary.calls.at(-1)?.method).toBe('update.release');
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+});
+
+it('propagates a live release failure without reporting recovery', async () => {
+  const gate = await changeFixture();
+  expect(await gate.prepareChange('move')).toBe(true);
+  vi.spyOn(gate.ordinary, 'request').mockRejectedValueOnce(new Error('release failed'));
+  await expect(gate.resumeChange('move')).rejects.toThrow('release failed');
+  expect(gate.pa.calls.at(-1)?.method).toBe('update.release');
+  expect(gate.updating()).toBe(false);
+  expect(gate.recover).not.toHaveBeenCalled();
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+});
+
+it('does not clear a newer hold when an earlier release finishes after reconnection', async () => {
+  const gate = await changeFixture();
+  await gate.pa.shutdown();
+  const release = Promise.withResolvers<{ released: boolean }>();
+  vi.spyOn(gate.ordinary, 'request').mockReturnValueOnce(release.promise);
+  const earlier = gate.resumeChange('old');
+  await gate.pa.start();
+  expect(await gate.prepareChange('new')).toBe(true);
+  release.resolve({ released: false });
+  await earlier;
+  expect(gate.updating()).toBe(true);
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+  await gate.resumeChange('new');
+  expect(gate.events.resumeAll).toHaveBeenCalledOnce();
 });
