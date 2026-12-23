@@ -302,7 +302,23 @@ export function installWorkerCatalog(options: WorkerOptions) {
     void fanOutWorkerCatalog().catch(reportError);
   };
 
+  function warmOnStartup(stopping: () => boolean) {
+    void workerModelCatalog
+      .snapshot()
+      .then((items) => {
+        const needsWarm = items.some(
+          (item) =>
+            item.runtime !== 'dsh' &&
+            item.available &&
+            (item.model_probe_status === 'unprobed' || item.model_probe_status === 'cached'),
+        );
+        if (needsWarm && !stopping())
+          return refreshWorkerCatalogAndBroadcast('if-changed', items, { forceAuth: false });
+      })
+      .catch(reportError);
+  }
   return {
+    warmOnStartup,
     capabilityRequests,
     fanOutWorkerCatalog,
     notifyImCapabilitiesChanged,

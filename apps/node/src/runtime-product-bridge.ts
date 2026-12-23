@@ -451,5 +451,24 @@ export function createNodeClock(options: ClockOptions) {
     if (method === 'heartbeat.subscription') heartbeat.subscription(value.agentId, value.enabled);
   });
 
-  return { heartbeat, logicalClock };
+  function startDreamingWatch() {
+    const cliDreamingWatch = setInterval(() => {
+      if (logicalClock || options.updating() || options.stopping()) return;
+      const nowMs = Date.now();
+      for (const agent of agents) {
+        if (
+          agent.mainRuntime &&
+          agent.mainRuntime !== 'dsh' &&
+          store.lifecycle.allowed(agent.agentId) &&
+          !cliDegradedAgents.has(agent.agentId)
+        ) {
+          void cliDreamingRunner.tick(agent.agentId, nowMs).catch(reportError);
+        }
+      }
+    }, 10 * 60_000);
+    cliDreamingWatch.unref();
+
+    return cliDreamingWatch;
+  }
+  return { heartbeat, logicalClock, startDreamingWatch };
 }
