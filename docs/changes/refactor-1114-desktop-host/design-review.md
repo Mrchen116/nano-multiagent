@@ -45,3 +45,43 @@ Approved — 0 CRITICAL / 0 WARNING
 
 - R1-R1 accepted。daily 模板只预置一位测试主人，按 docs/development/worktree-runtime.md 在隔离实例追加普通成员。Runbook 已明确产品邀请、单独会话和双人私聊。
 - 作者复核发现两处运行前提需修正。scripts/e2e-up.sh:124 用 cd 解析 --wt，故先创建 daily 目录。apps/node/src/solo-bridge.ts:80–94 在同一安装根寻找 solo-local 配置。按 apps/desktop/src/config.rs:404–426 使用同一宿主隔离根，从 Solo 进入远端并连接本机节点。只修订验收路径，交由原审查者复核。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/host_design_review（原独立 Gate 2 reviewer）
+- target: codex/refactor-1114-desktop-host @ f20cfe793，相对 7d2dcd583 的 Runbook 修订与 R1-R1 处理
+- review_mode: delta
+- mode_reason: 本轮更改验收现场拓扑和登录、导入路径，超出原建议中的账号消歧。行为目标、生产接口与 M1 分批均未改变。
+- started_at: 2026-12-23T10:33:43+09:00
+- completed_at: 2026-12-23T10:34:34+09:00
+- duration: 51s
+
+### Verdict
+
+Approved — 0 CRITICAL / 0 WARNING
+
+本轮批准修订后的验收方案。未启动产品、执行测试、安装依赖或验证实际账号，实施前置条件保持不变。
+
+### Coverage 与证据
+
+- **retained_from: Round 1**。核对两版 Git 差异，仅 design.md:156–168 的验收安排与既有审查记录变化。沿用首轮的职责、生产路径、测试迁出、盘点与反例、平台及契约判断。原报告关于不同宿主根的描述由本轮现场判断取代。
+- **启动及回收（S1、S2、S6）。** scripts/e2e-up.sh:124 用 cd 解析目录，新增 mkdir 在其前。脚本 233–236、256–258、452–465 生成独立回环地址、Gateway 标识和端口文件。host_server.rs:738–861 在无历史配置、预设或启动覆盖时可从支持 Solo 的同版构建进入本机。去掉首次远端强制参数后，通过窗口添加 daily 地址可覆盖真实切换。重开及停止使用同一隔离根，宿主先于 daily 停止。
+- **跨团队资产与节点（S3、S5–S7）。** apps/desktop/src/config.rs:404–426、572–598 在同一安装根下分隔 solo-local 和远端目录。local_node.rs:1466–1512 传入来源、owner 和安装根，apps/node/src/solo-bridge.ts:80–97 从该根读取 Solo 配置。host_server.rs:3386–3540、3767–3811 要求在其他团队进行导入并按当前身份接入节点。修订后的同根切换、独立绑定和按节点 ID、owner、团队核验能区分 daily Gateway 和受管电脑，满足导入取证条件。
+
+### 历史问题闭环
+
+- **R1-R1 — closed**。Author Resolution 为接受并补充第二位成员来源。docs/development/worktree-runtime.md 的固定模板允许当前副本追加账号。src/IM/frontend/src/features/settings/company/company-invites-card.tsx:115–145 提供邀请，features/auth/register-page.tsx:38–52 接收邀请。design.md:168 指定独立浏览器会话发起双人私聊并在受审桌面核验附件、重开与隔离，保留原主人身份和绑定，覆盖 S3–S4。
+
+### Issues
+
+无。
+
+### Recommendations
+
+- R2-R1 建议执行者在启动 Desktop 的终端仅带入所需地址与构建变量。scripts/e2e-up.sh:452–465 的端口文件还会导出 IM_JWT_SECRET，local_im.rs:1918–1954 创建 Solo 子进程时继承环境，apps/im-server/src/server.ts:279–291、367 优先采用环境值。若已加载该文件，可用 `env -u IM_JWT_SECRET "$BIN" ...` 启动，避免两个临时服务共用签名配置。此建议不改变受审产品或验收目标。
+
+### Author Resolutions
+
+- R2-R1 accepted。已核对 scripts/e2e-up.sh:458 的导出。执行时在独立的 Desktop 终端仅传入本轮构建与路径变量，启动命令使用 `env -u IM_JWT_SECRET "$BIN" --isolated-root "$ROOT/host" --dev-repo-root "$PWD"`。地址供产品登录使用，不传入 daily 的签名配置。此为隔离现场操作提示，沿用受审版本 f20cfe793 的目标、设计和验收范围。
