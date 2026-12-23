@@ -24,6 +24,7 @@ jobs:
     outputs:
       repo_contracts: ${{ steps.scope.outputs.repo_contracts }}
       backend_tests: ${{ steps.scope.outputs.backend_tests }}
+      windows_smoke: ${{ steps.scope.outputs.windows_smoke }}
       eval_tests: ${{ steps.scope.outputs.eval_tests }}
       frontend: ${{ steps.scope.outputs.frontend }}
       desktop: ${{ steps.scope.outputs.desktop }}
@@ -63,6 +64,19 @@ jobs:
           GITHUB_BASE_REF: ${{ github.base_ref }}
           DEVELOP_BASE: ${{ steps.green.outputs.base }}
         run: python3 scripts/ci_change_scope.py --develop-base "$DEVELOP_BASE" --event-name "$GITHUB_EVENT_NAME" --base-ref "$GITHUB_BASE_REF" --github-output "$GITHUB_OUTPUT"
+
+  windows-smoke:
+    needs: changes
+    if: needs.changes.outputs.windows_smoke == 'true'
+    uses: ./.github/workflows/windows-regression.yml
+    with:
+      suite: smoke
+
+  windows-nightly:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/windows-regression.yml
+    with:
+      suite: nightly
 
   desktop-candidate:
     needs: changes
