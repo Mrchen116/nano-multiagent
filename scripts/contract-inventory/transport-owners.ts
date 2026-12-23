@@ -4,7 +4,7 @@ import type { SourceFinding } from './source.js';
 // Wrappers using an established transport inherit its operation checks.
 const owners = {
   websocket: [
-    'apps/desktop/src/host_server.rs', 'apps/desktop/src/network_proxy/mod.rs', 'apps/desktop/src/notifications.rs',
+    'apps/desktop/src/host_server/im_websocket.rs', 'apps/desktop/src/network_proxy/mod.rs', 'apps/desktop/src/notifications.rs',
     'apps/im-server/src/gateway.ts', 'apps/im-server/src/trajectory.ts',
     'apps/node/src/worker-catalog-service.ts',
     'apps/node/src/node-command-handlers.ts',
@@ -33,14 +33,14 @@ const owners = {
     'packages/cli-runtime/src/mcp/host-mcp-stdio.ts',
   ],
   'native-http': [
-    'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server.rs',
+    'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server/im_proxy.rs',
     'apps/desktop/src/updater.rs', 'apps/desktop/src/updater/installer_download.rs',
     'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',
   ],
   'host-bridge': [
     // Private telemetry worker pair; real worker lifecycle/consent/ingest covered by usage-http.test.ts.
     'apps/im-server/src/usage.ts', 'apps/im-server/src/usage-worker.ts',
-    'apps/desktop/src/host_server.rs', 'apps/desktop/src/tray.rs', 'apps/desktop/src/sidebar_browser/macos.rs', 'apps/im-server/src/server.ts',
+    'apps/desktop/src/host_server/boot_context.rs', 'apps/desktop/src/tray.rs', 'apps/desktop/src/sidebar_browser/macos.rs', 'apps/im-server/src/server.ts',
     'evals/ui/native.js', 'packages/dsh-trajectory-viewer/src/boot.jsx', 'packages/dsh-trajectory-viewer/src/transport.ts',
     'packages/product-contracts/src/window-bridge.ts', 'src/IM/frontend/src/desktop/desktop-context.ts',
     'src/IM/frontend/src/desktop/desktop-sidebar-stream.ts', 'src/IM/frontend/src/desktop/desktop-terminal-stream.ts',
