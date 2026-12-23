@@ -107,8 +107,8 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         }
         let livePayload = try makeThreadPageData(root: root, replies: replies)
         await transport.setThreadResponse(livePayload)
-        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
-        XCTAssertNotNil(store.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
+        _ = try await store.threads.readThreadPage(conversationID: "c1", rootID: "r1")
+        XCTAssertNotNil(store.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
 
         // Re-enter the thread while the network request is held mid-flight.
         await transport.resetRecordedRequests()
@@ -163,7 +163,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
                 try await repo.cacheTaskCards([try makeTaskCardSummary()])
             }
             await primingTransport.setThreadResponse(livePayload)
-            _ = try await primingStore.readThreadPage(conversationID: "c1", rootID: "r1")
+            _ = try await primingStore.threads.readThreadPage(conversationID: "c1", rootID: "r1")
             primingStore.stop()
         }
 
@@ -171,7 +171,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         let (coldStore, coldTransport) = try await makeStore(directory: rootDir)
         defer { coldStore.stop() }
         await coldStore.loadSeed()
-        XCTAssertNil(coldStore.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"),
+        XCTAssertNil(coldStore.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"),
                      "Cold launch must start with empty in-memory LRU")
 
         await coldTransport.hold("/im/v1/conversations/c1/threads/r1", result: .success(livePayload))
@@ -185,7 +185,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         XCTAssertTrue(diskPainted, "Cold-start online open MUST paint v13 SQLite cache immediately while HTTP is in flight")
         XCTAssertFalse(hasVisibleLoadingIndicator(in: host.view), "Must not show loading spinner once v13 disk cache loads")
         // Disk cache read should also warm the in-memory LRU immediately.
-        let warmed = try XCTUnwrap(coldStore.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
+        let warmed = try XCTUnwrap(coldStore.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
         XCTAssertEqual(warmed.replies.count, 5)
         XCTAssertEqual(warmed.replies.first?.interactive_summary?.title, "PA 怎么管理设置")
         XCTAssertEqual(warmed.replies.first?.attachments.map(\.file_name), ["feat-995-spec.md", "feat-995-design.md"])
@@ -222,7 +222,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
                 try await repo.cacheTaskCards([try makeTaskCardSummary()])
             }
             await primingTransport.setThreadResponse(livePayload)
-            _ = try await primingStore.readThreadPage(conversationID: "c1", rootID: "r1")
+            _ = try await primingStore.threads.readThreadPage(conversationID: "c1", rootID: "r1")
             primingStore.stop()
         }
 
@@ -298,7 +298,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         defer { store.stop() }
         try await seedConversation(store, conversation: convo, root: root)
         await transport.setThreadResponse(livePayload)
-        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
+        _ = try await store.threads.readThreadPage(conversationID: "c1", rootID: "r1")
 
         // While `.online`, a finished URLError(.timedOut) must NOT permanently hide the Retry banner.
         store.connection = .online
@@ -317,7 +317,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         defer { store.stop() }
         try await seedConversation(store, conversation: convo, root: root)
         await transport.setThreadResponse(try makeThreadPageData(root: root, replies: replies))
-        _ = try await store.readThreadPage(conversationID: "c1", rootID: "r1")
+        _ = try await store.threads.readThreadPage(conversationID: "c1", rootID: "r1")
         try await prepareFreshThread(transport, root: root, replies: replies)
         await transport.hold(threadPath, result: .failure(URLError(.timedOut)))
 
@@ -349,7 +349,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
     private func assertRefreshed(_ store: ChatStore, transport: ThreadViewStubTransport, expectedReads: Int = 1,
                                  file: StaticString = #filePath, line: UInt = #line) async {
         let applied = await waitUntil(timeout: 10) {
-            store.inMemoryThreadWindow(conversationID: "c1", rootID: "r1")?.replies.last?.content == self.freshContent
+            store.threads.inMemoryThreadWindow(conversationID: "c1", rootID: "r1")?.replies.last?.content == self.freshContent
         }
         let reads = await transport.recordedPaths().filter { $0 == self.threadPath }
         XCTAssertEqual(reads.count, expectedReads, "Unexpected thread request count after reconnect", file: file, line: line)
@@ -491,7 +491,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
             let (primingStore, primingTransport) = try await makeStore(directory: rootDir)
             try await seedConversation(primingStore, conversation: convo, root: root)
             await primingTransport.setThreadResponse(livePayload)
-            _ = try await primingStore.readThreadPage(conversationID: "c1", rootID: "r1")
+            _ = try await primingStore.threads.readThreadPage(conversationID: "c1", rootID: "r1")
             primingStore.stop()
         }
 
@@ -501,7 +501,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         await offlineStore.loadSeed()
         await offlineTransport.setThreadFailure(URLError(.notConnectedToInternet))
 
-        let loadedCached = await offlineStore.cachedThreadWindow(conversationID: "c1", rootID: "r1")
+        let loadedCached = await offlineStore.threads.cachedThreadWindow(conversationID: "c1", rootID: "r1")
         let cached = try XCTUnwrap(loadedCached)
         XCTAssertEqual(cached.replies.count, 3)
 

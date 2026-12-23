@@ -327,10 +327,10 @@ final class AgentStatusParityTests: XCTestCase {
         let directory = ContactDirectoryPages(allPages: true)
         await directory.reload(client, kind: "agent", search: "")
         let store = ChatStore(client: client, user: user)
-        await store.loadAgentHealthContacts()
+        await store.directory.loadAgentHealthContacts()
 
-        XCTAssertEqual(store.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.online)
-        XCTAssertEqual(store.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.online)
+        XCTAssertEqual(store.directory.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.online)
+        XCTAssertEqual(store.directory.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.online)
         XCTAssertEqual(directory.items.first?.displayStatus, .online)
 
         let stoppingEvent: JSONValue = .object([
@@ -340,10 +340,10 @@ final class AgentStatusParityTests: XCTestCase {
             "revision": .number(2),
             "applied_revision": .number(1),
         ])
-        store.applyAgentStatusEvent(stoppingEvent)
+        store.directory.applyAgentStatusEvent(stoppingEvent)
         directory.applyStatus(stoppingEvent)
-        XCTAssertEqual(store.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.stopping)
-        XCTAssertNil(store.agentAvatarDot(for: "ops-bot"))
+        XCTAssertEqual(store.directory.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.stopping)
+        XCTAssertNil(store.directory.agentAvatarDot(for: "ops-bot"))
         XCTAssertEqual(directory.items.first?.displayStatus, .stopping)
         XCTAssertNil(directory.items.first?.avatarDotStatus)
 
@@ -354,10 +354,10 @@ final class AgentStatusParityTests: XCTestCase {
             "revision": .number(2),
             "applied_revision": .number(2),
         ])
-        store.applyAgentStatusEvent(disabledEvent)
+        store.directory.applyAgentStatusEvent(disabledEvent)
         directory.applyStatus(disabledEvent)
-        XCTAssertEqual(store.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.disabled)
-        XCTAssertNil(store.agentAvatarDot(for: "ops-bot"))
+        XCTAssertEqual(store.directory.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.disabled)
+        XCTAssertNil(store.directory.agentAvatarDot(for: "ops-bot"))
         XCTAssertEqual(directory.items.first?.displayStatus, .disabled)
 
         let reenabledEvent: JSONValue = .object([
@@ -367,10 +367,10 @@ final class AgentStatusParityTests: XCTestCase {
             "revision": .number(3),
             "applied_revision": .number(3),
         ])
-        store.applyAgentStatusEvent(reenabledEvent)
+        store.directory.applyAgentStatusEvent(reenabledEvent)
         directory.applyStatus(reenabledEvent)
-        XCTAssertEqual(store.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.online)
-        XCTAssertEqual(store.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.online)
+        XCTAssertEqual(store.directory.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.online)
+        XCTAssertEqual(store.directory.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.online)
         XCTAssertEqual(directory.items.first?.displayStatus, .online)
 
         let degradedEvent: JSONValue = .object([
@@ -378,10 +378,10 @@ final class AgentStatusParityTests: XCTestCase {
             "status": .string("online"),
             "health": .object(["state": .string("degraded")]),
         ])
-        store.applyAgentStatusEvent(degradedEvent)
+        store.directory.applyAgentStatusEvent(degradedEvent)
         directory.applyStatus(degradedEvent)
-        XCTAssertEqual(store.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.degraded)
-        XCTAssertEqual(store.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.degraded)
+        XCTAssertEqual(store.directory.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.degraded)
+        XCTAssertEqual(store.directory.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.degraded)
         XCTAssertEqual(directory.items.first?.displayStatus, .degraded)
 
         let unavailableEvent: JSONValue = .object([
@@ -389,10 +389,10 @@ final class AgentStatusParityTests: XCTestCase {
             "status": .string("online"),
             "runtime_unavailable": .bool(true),
         ])
-        store.applyAgentStatusEvent(unavailableEvent)
+        store.directory.applyAgentStatusEvent(unavailableEvent)
         directory.applyStatus(unavailableEvent)
-        XCTAssertEqual(store.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.offline)
-        XCTAssertEqual(store.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.offline)
+        XCTAssertEqual(store.directory.agentDisplayStatus(for: "ops-bot"), AgentDisplayStatusContract.offline)
+        XCTAssertEqual(store.directory.agentAvatarDot(for: "ops-bot"), AgentPresenceDot.offline)
         XCTAssertEqual(directory.items.first?.displayStatus, .offline)
     }
 
