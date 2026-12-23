@@ -32,3 +32,7 @@ Approved，0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 核对职责、调用与验证范围，无待处理问题。
+
+### Retained
+
+归档自检补齐 design.md 的五端对齐矩阵，将已有范围和 M1 的验证方式按平台列示。未改变职责、协议、实现或退出标准，保留 Round 1。

@@ -35,3 +35,13 @@ no spec delta。docs/specs/im/desktop-client.md 的受管更新场景、HTTP 契
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
 | M1 | 拆分更新流程 | 无 | 串行 | updater.rs、updater/、直接引用路径的清单及测试 | [reviewer] 逐项核对 motivation 四场景行为不变。[worker] 原断言及桌面测试、契约扫描、函数对照与行数检查，保留签名摘要、路径、取消、超时、重试、任务保护、GC 与回滚证据。 |
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 受影响范围与理由 | 下游验证投影 |
+|---|---|---|---|
+| Web | platform-exempt | 未改浏览器界面与协议消费 | 契约扫描 |
+| Desktop (macOS) | native-sync | 共用桌面更新器，沿用 mac_update | M1 桌面测试与签名拒绝路径 |
+| Desktop (Windows) | native-sync | 共用桌面更新器，沿用 local_node 安装入口 | M1 平台判定、路径断言与适用原生 CI |
+| iOS | platform-exempt | 不调用桌面更新器，无共享事件改变 | 契约扫描 |
+| Node (macOS / Windows / Linux) | platform-exempt | CLI、节点运行时与请求格式不变 | 原生 HTTP 定位与隔离 IM 请求 |
