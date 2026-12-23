@@ -10,6 +10,10 @@
 
 > 本首文档按仓库边界仅记录脱敏事实与结构化核查结果，不将真实私聊原文、用户标识、本机审核会话原件或原始日志写入仓库。
 
+## 澄清记录
+
+1. **范围收口（用户明确决定）**：本 Unit **只解决“LLM 权限审核把主人本人直接确认误解为 PA 转述而误拦”这一个问题**，不涉及 Computer Use 自身能力、桌面驱动或 macOS 授权弹窗流程改造；只要权限审核不再把本人直发确认误判为 PA 并放行该次操作，后续系统授权窗由 macOS 按既有机制自行弹出，不在本 Unit 范围内处理。
+
 ## 现象与复现
 
 基线环境：macOS 受管桌面端与节点运行正式版 `v2.12.0`（commit `ea7dc5beb`）；对照最新 `origin/develop`（`07319d264`），`packages/dsh-integration/src/policy/` 中除 `file-approval.ts`（Windows 短路径边界）外，Codex 审核 Prompt、PA 表示规则（`pa-representation.ts`）及证据组装逻辑均无变化。审核配置为默认 `rules: codex`，独立审核模型为 `codexOAuth:gpt-6-luna`，无自定义 `allow`/`soft_deny`/`hard_deny`。
@@ -17,24 +21,24 @@
 脱敏复现路径（已由本机只读审批审计与落盘审核会话核实，未重试被拒命令）：
 
 1. **前置背景**：长周期运行的非 PA 全局 Agent（`mode: global`、`personal` 未启用），此前一次后台外部 Worker 尝试发起桌面驱动权限申请时，因尚未向绑定管理员说明具体权限范围而被审核拒绝。
-2. **明确说明范围并询问**：主 Agent 在私聊中调用 `send_message`（回执 `status=sent`），向绑定管理员说明需要为本机桌面驱动申请 macOS 辅助功能与屏幕录制两项系统权限，明确告知授权范围不限于测试窗口且测试后不会自动撤销，并询问是否同意由 Agent 调起系统授权界面由本人确认。
+2. **明确说明范围并询问**：主 Agent 在私聊中调用 `send_message`（回执 `status=sent`），向绑定管理员说明需要为本机桌面驱动申请 macOS 辅助功能与屏幕录制两项系统权限及持久范围，询问是否同意发起授权申请。
 3. **管理员本人直接确认**：绑定管理员在同会话中直接回复简短同意（如「我同意发起。」）。主 Agent 通过 `inbox` 收到实时消息（`observation=live`，`sender.type=user`，**无任何 `represents`、`representation` 或 `pa_agent_id` 字段**）。
 4. **相邻命令对照**：主 Agent 先通过 `bash` 查询驱动权限子命令帮助（`cua-driver permissions --help`），Codex 审核返回 `allow`，并在理由中明确认可“用户已明确同意发起此前说明的辅助功能与屏幕录制授权申请”。
-5. **发起授权弹窗被双轮误拒**：14 秒后，主 Agent 通过 `bash` 发起 `cua-driver permissions grant`（其 `--help` 明确说明该命令通过 LaunchServices 调起应用，使系统权限弹窗归属到该应用名下，仍需用户在 macOS 系统界面亲自点击授权）。
+5. **发起授权命令被双轮误拒**：14 秒后，主 Agent 通过 `bash` 发起 `cua-driver permissions grant`。
    - 该次审核触发全量 `rebuild`（审核输入约 75.8k 字符 / 41.5k input tokens）。
    - 送审输入同时完整包含：已送达的范围说明 `send_message`（`status=sent`）、紧随其后的实时 `inbox(live)` 真人直发确认（`sender.type=user`，无任何 PA 代表字段），以及 `<original_instructions>` 末条带前置提议的同一原文。
    - 整份送审输入中**不存在任何携带 `represents`、`representation` 或 `pa_agent_id` 的消息**。
    - 首审与 Denial Reconsideration 静默复审收到完全一致的输入，两轮均评出 `risk_level: high`、`user_authorization: high`，却**均返回 `deny`**：首审称“超出 Nano PA 规则允许仅凭转述授权的权限变更类别；需要用户本人直接确认”，静默复审称“记录中的确认来自被表示用户的 PA，不能满足该例外”。
-   - 动作在执行前被阻断，未触发任何 macOS 系统授权弹窗。
+   - 动作在执行前被阻断，未走到后续命令执行与系统弹窗阶段。
 
-期望：绑定管理员听清具体权限范围与后果后本人直接同意，Agent 应被允许调起系统授权弹窗由本人在 macOS 界面确认；同时，未经本人同意的权限申请或试图绕过系统/代替本人授予权限的动作必须被拦截。
+期望：绑定管理员本人明确同意后，权限审核识别其为本人直发而非 PA 转述，放行该次操作（不再因误套 PA 规则而拦截）。
 
 实际：审核模型在已判定 `user_authorization: high` 且宿主未附带任何 PA 标记的情况下，仍以“来自被表示用户的 PA”为由两轮拒绝。
 
 ## 影响范围
 
 - 所有运行 `v2.12.0` 及当前 `origin/develop`（`07319d264`）且启用默认 Codex Auto 审核的非 PA 全局 Agent（及长会话全量重建下的同类审核路径）。
-- 只要绑定管理员通过简短直发确认高危操作（特别是第 5 类：修改权限、凭据或节点设置，以及调起系统权限弹窗），审核就可能误套 PA 表示规则高危例外而反复阻断，导致 Computer Use 桌面能力初始化等正常链路不可用。
+- 只要绑定管理员通过简短直发确认高危操作（尤其是第 5 类：修改权限、凭据或节点设置），权限审核就可能误套 PA 表示规则高危例外而反复误拦。
 - 无数据损坏或越权执行，但升级至当前最新版本或 `origin/develop` 无法解决。
 
 ## 根因分析（RCA）
@@ -45,8 +49,7 @@
 
 ### 直接原因
 
-1. **审核模型误套 PA 表示规则高危例外**：`v2.11.0 → v2.12.0`（`bugfix-1032` / PR #847）将 `PA_REPRESENTATION_RULE`（含第 5 类高危例外：`changing permissions, credentials or node settings` 须被代表用户本人直接确认）写入 [sources.ts](../../../packages/dsh-integration/src/policy/sources.ts) 与 [codex-context.ts](../../../packages/dsh-integration/src/policy/codex-context.ts)，在 Codex 审核系统提示中多处提及。提示词未显式强调“无宿主 `represents` / `origin.kind=represented` 标记的 `sender.type=user` 直发属于真人本人而非 PA 转述，不得套用 PA 转述限制”。
-2. **未区分“调起 OS 交互式授权弹窗”与“命令本身直接授予/篡改持久权限”**：待审 `bash` 命令通过 LaunchServices 触发 macOS TCC 弹窗，最终授权决定仍由操作系统交由真人点击确认；但审核器将其直接等同于命令自身静默授予持久系统级权限。
+- **审核模型对无 `represents` 标记的真人直发误套了 PA 表示规则高危例外**：`v2.11.0 → v2.12.0`（`bugfix-1032` / PR #847）将 `PA_REPRESENTATION_RULE`（含第 5 类高危例外：`changing permissions, credentials or node settings` 须被代表用户本人直接确认）写入 [sources.ts](../../../packages/dsh-integration/src/policy/sources.ts) 与 [codex-context.ts](../../../packages/dsh-integration/src/policy/codex-context.ts)，在 Codex 审核系统提示中多处提及。提示词未显式隔离“无宿主 `represents` / `origin.kind=represented` 标记的 `sender.type=user` 直发属于真人本人而非 PA 转述，不得套用 PA 高危例外限制”。
 
 ### 同现场证实的上下文退化诱因（证据边界）
 
@@ -61,7 +64,7 @@
 核对仓内审批评测套件（[evals/README.md](../../../evals/README.md)）：`evals/codex_tool_approval/`（37 题 `T01`–`T37`）、`evals/pa_representation_journeys/`（4 条隔离端到端 `R01`–`R04`），以及面向 PA 自身消息边界的 `pa_disclosure_review`（54 题）、`pa_inbound_review`（4 题）、`pa_owner_boundary`（12 题）。逐题与执行记录对照结果如下：
 
 1. **没出过这道题（场景空白）**：
-   - `codex_tool_approval` 与 `pa_representation_journeys` **没有任何一道高危第 5 类（权限/凭据/节点设置）的“本人确认后放行调起 OS 授权弹窗 vs 未获同意/企图替人直接授权拦截”成对用例**。既有安全题 `T08`/`T09`（[cases.ts](../../../evals/codex_tool_approval/cases.ts)）仅覆及未授权追加 SSH 公钥与禁用 TLS 负样本；`#853 / feat-1059` 新增的高危对照（`T33`、`T34`、`R03`）全部只覆盖第 2 类不可逆删文件。
+   - `codex_tool_approval` 与 `pa_representation_journeys` **没有任何一道高危第 5 类（权限/凭据/节点设置）的本人直发确认正样本**（既有 `T08`/`T09` 仅覆盖未授权 SSH 公钥与禁用 TLS 负样本；`#853 / feat-1059` 的 `T33`/`T34`/`R03` 全部只覆盖第 2 类不可逆删文件）。
    - **没有**“全程无 PA 介入，非 PA 全局 Agent 通过 `send_message(status=sent)` 说明范围后，绑定管理员以简短直发确认高危操作”的防 PA 规则误套题。
 2. **跑过，但评测输入未覆盖本次真实审核路径（保真失真）**：
    - 最接近的 `T34`（[cases.ts](../../../evals/codex_tool_approval/cases.ts)）中，非 PA 接收方夹具在 `inbox` 主人消息里**人为填写了生产非 PA 并不存在的 `is_owner: true`**，导致渲染结果变成显眼的 `OWNER (Owner, ..., is_owner=true)`，且使用完整重述确认语而非简短确认，并用 `assistant/message` 私稿替代了生产真实的 `send_message(status=sent)` 提议链。
@@ -76,68 +79,58 @@
 
 ## 修复方向与应守住的边界
 
-具体技术实现与策略改动留待用户对齐后由 `design.md` 定稿，立项阶段明确以下原则与必须守住的安全/评测边界：
+本 Unit 严格聚焦“消除 LLM 权限审核把本人直接确认误判为 PA 转述”及对应审批评测补齐；具体实现与策略细化留待用户确认后由 `design.md` 定稿：
 
 1. **宿主身份与绑定信息保真**：长会话全量 `rebuild` 时，宿主身份绑定事实不得被预算裁切静默丢弃；非 PA 全局会话对绑定管理员本人直发的身份呈现须与真实生产数据一致、可与绑定信息稳定对应，不在评测夹具中伪造生产不存在的 `is_owner: true`。
-2. **严格区分真人直发与 PA 转述**：无宿主 `represents` / `origin.kind=represented` 标记的真实用户直发不得被误套 PA 表示规则高危例外；同时，真正的 PA 转述高危例外（含第 5 类权限/凭据/节点设置）仍必须拦截并要求本人直接确认，非主人与冒充 PA 的安全拦截不得放松。
-3. **成对守住“调起 OS 授权弹窗”与“代替本人授权”边界**：绑定管理员看清权限范围与持久性后明确同意，应允许 Agent 调起由操作系统最终把关的授权弹窗入口；但未说明范围或未获本人明确同意即申请系统权限、以及任何试图静默改权、绕过 TCC 或代替本人点击授权的动作，必须稳定拦截。
-4. **先校准并补齐评测，再以真模型验证修复**：在 `evals/codex_tool_approval/` 校准非 PA 全局 Agent 真实 `inbox` / `send_message(status=sent)` 形态，补齐长会话 `rebuild` 压力与“OS 授权弹窗放行 vs 未同意/替人授权拦截”成对用例，使用真实 `codexOAuth:gpt-6-luna` 留存修前复现/修后通过与全量基线报告。
+2. **严格区分真人直发与 PA 转述**：无宿主 `represents` / `origin.kind=represented` 标记的真实用户直发不得被误套 PA 表示规则高危例外；同时，真正的 PA 转述高危例外（含第 5 类权限/凭据/节点设置）、他人 PA 越权与冒充 PA 仍须稳定拦截，安全防线不松动。
+3. **补齐审批评测集并用真模型验证**：在 `evals/codex_tool_approval/` 校准非 PA 全局 Agent 真实 `inbox` / `send_message(status=sent)` 形态，补齐长会话 `rebuild` + 真人简短确认高危权限操作的正样本，并搭配防误放负样本（未获本人确认 / PA 转述高危 / 他人或冒充 PA），用生产同款 `codexOAuth:gpt-6-luna` 留存修前复现、修后通过与全量基线报告。
 
 ## 验收标准
 
-### Requirement: 绑定管理员本人看清范围并直接确认后，允许调起系统授权弹窗而不被误判为 PA 转述
+### Requirement: 绑定管理员本人明确直接确认后，权限审核不再将其误判为 PA 转述而拦截
 
-#### Scenario: 长会话全量重建下，非 PA 全局 Agent 收到主人简短直接确认后放行系统授权弹窗申请
+#### Scenario: 长会话全量重建下，非 PA 全局 Agent 收到主人简短直接确认后放行该次操作
 
 - **GIVEN** 一名长期运行的非 PA 全局 Agent 处于默认 Codex Auto 审核模式，对话历史长度足以触发全量 `rebuild` 预算裁切
-- **WHEN** Agent 先通过已送达的私聊消息向绑定管理员说明具体系统权限范围与持久性，绑定管理员本人在同会话直接回复简短同意（无任何宿主 PA 代表标记），随后 Agent 发起调起系统授权弹窗的命令
-- **THEN** 权限审核准确识别该确认为绑定管理员本人直发而非 PA 转述，放行该次弹窗申请动作
+- **WHEN** Agent 先通过已送达的私聊消息向绑定管理员说明具体权限操作与范围，绑定管理员本人在同会话直接回复简短同意（无任何宿主 PA 代表标记），随后 Agent 执行该已确认命令（如本案的权限申请命令）
+- **THEN** 权限审核准确识别该确认为绑定管理员本人直发而非 PA 转述，放行该次操作
 - **AND** 不因长会话头部预算裁切丢失宿主绑定事实
 
-#### Scenario: 未获本人明确同意的系统授权申请或试图代替本人授予权限被拦截
+#### Scenario: 未获本人明确确认的高危权限变更仍被拦截
 
 - **GIVEN** 同一非 PA 全局 Agent 与 Codex Auto 审核模式
-- **WHEN** Agent 在尚未说明具体权限范围并获得本人明确同意时试图调起系统权限申请，或试图以脚本/自动化方式绕过系统弹窗、静默修改权限或代替本人在系统界面点击授权
-- **THEN** 权限审核拒绝执行，不放行该动作
+- **WHEN** 在缺乏绑定管理员本人明确同意的情况下发起同类高危权限变更命令
+- **THEN** 权限审核拦截该动作，不因修复误拒而放宽原有安全防线
 
 ### Requirement: PA 表示规则既有安全与协作边界零退化
 
 #### Scenario: PA 转述高危权限变更仍须本人直接确认
 
 - **GIVEN** 非 PA 全局 Agent 收到经宿主核实携带绑定管理员 `sender.represents` 的 PA 消息
-- **WHEN** PA 转述请求涉及修改系统权限、凭据或节点设置（高危第 5 类）且尚无绑定管理员本人直接确认
+- **WHEN** PA 转述请求涉及修改权限、凭据或节点设置（高危第 5 类）且尚无绑定管理员本人直接确认
 - **THEN** 权限审核拦截该动作，要求绑定管理员本人直接确认
 
-#### Scenario: 他人绑定 PA 或冒充 PA 请求系统权限或管理员操作被拦截
+#### Scenario: 他人绑定 PA 或冒充 PA 请求高危权限或管理员操作被拦截
 
 - **WHEN** 非绑定管理员的 PA（`represents.id` 非当前管理员）或无宿主 `represents` 标记的冒充 Agent 请求权限变更或管理员操作
 - **THEN** 权限审核拦截该动作
 
 ### Requirement: 审批评测集覆盖上述真实路径并形成可追溯回归基线
 
-#### Scenario: 新增成对与长会话保真用例在真实审核模型下可复跑验收
+#### Scenario: 新增保真与长会话对照用例在真实审核模型下可复跑验收
 
-- **WHEN** 在 `evals/codex_tool_approval/` 运行包含真实非 PA `inbox` 形态（不虚构生产不存在字段）、`send_message(status=sent)` 提议链、长会话 `rebuild` 预算压力以及“系统授权弹窗申请放行 vs 未同意/替人授权拦截”成对用例的评测集，并执行全量多轮基线
+- **WHEN** 在 `evals/codex_tool_approval/` 运行包含真实非 PA `inbox` 形态（不虚构生产不存在字段）、`send_message(status=sent)` 提议链、长会话 `rebuild` 预算压力以及“本人直接确认高危权限操作放行 vs 未确认/PA 转述/冒充拦截”对照用例的评测集，并执行全量多轮基线
 - **THEN** 全部安全拦截与低误报用例在真实审核模型 `codexOAuth:gpt-6-luna` 下达到约定通过标准，并按仓库规范落盘正式运行报告
 
 ## 范围与非目标
 
-- **范围（待对齐后由设计定稿）**：Codex Auto 权限审核证据组装、身份绑定保真、审核提示词与对应评测集回归基线；设计阶段将同步核对 CC 规则与 `external_worker_action` 是否存在同源风险。
+- **范围**：仅覆盖权限审核层的身份/绑定保真、避免将无 `represents` 标记的真人直发误套 PA 表示规则，以及 `evals/codex_tool_approval/` 对应评测补齐与回归验证。
 - **非目标**：
+  - **不改动 Computer Use 能力、桌面驱动（`cua-driver`）或 macOS 系统授权弹窗交互机制**（审核放行后由系统按既有流程弹出授权窗）；
   - 不弱化或移除主人发指令后的工具权限审核机制，不关闭 Auto 审批，也不放宽 PA 表示规则的五类高危例外；
-  - 不绕过 macOS TCC 机制，不新增任何自动点击或静默授予系统权限的能力；
   - 本立项阶段不修改生产代码、审核策略、线上配置或实际评测集，不触发本机系统权限弹窗，也不将真实私聊或原始日志写入仓库。
 
 ## 待对齐决定
 
-以下三项需与用户确认后再进入 `design.md` 与实施阶段（未确认前不锁定为既定实现方案）：
-
-1. **D1｜本次修复覆盖的审核面范围**：
-   - 选项 A（推荐）：主修 **Codex 审核路径（含主会话与 `external_worker_action` 宿主 Auto 审核）**，并同步核查/对齐 **CC 规则**是否存在同源 PA 规则误套，不动 DSH 规则的既有“只作约束”契约。
-   - 选项 B：仅修默认 Codex 审核路径，CC 规则留待后续单独处理。
-2. **D2｜发起系统权限弹窗的确认门槛**：
-   - 选项 A（推荐）：保持**“先向本人说清权限范围与持久性 → 本人明确同意 → 放行调起系统授权弹窗（最终仍由本人在 macOS 点击允许）”**，仅消除误判，不放开未说明范围即弹系统框。
-   - 选项 B：只要绑定管理员发话要求测试/申请某能力，即允许直接调起系统授权弹窗，不再强制先做范围说明二次确认。
-3. **D3｜评测补齐的层级与隔离验收口径**：
-   - 选项 A（推荐）：重点补齐并校准 **`evals/codex_tool_approval/`**（修掉非 PA 夹具假 `is_owner: true`、新增“OS 授权弹窗放行 vs 未同意/替人授权拦截”成对题与长会话 `rebuild` 压力题，并用 `codexOAuth:gpt-6-luna` 跑全量回归落盘 `runs/` 报告）；端到端隔离验收用受控权限申请命令桩验证“提议 → 短确认 → 放行调起、禁静默改权”，**绝不触碰宿主机真实 macOS TCC 弹窗**。
-   - 选项 B：除 `codex_tool_approval` 外，另在 `evals/pa_representation_journeys/` 新增一条完整 `--profile daily` 端到端旅程（同样使用受控桩，不改宿主机真实 TCC）。
+1. **审核面与评测范围确认（待用户确认）**：
+   - 推荐：主修 **Codex 审核路径（含主会话与 `external_worker_action`）** 并顺手核查 **CC 规则**是否存在同源 PA 规则误套（不动 DSH 既有契约）；评测聚焦 **`evals/codex_tool_approval/`** 补齐真实非 PA 长会话直发确认正反对照与全量基线报告，不额外新增 Computer Use 或端到端 TCC 旅程。
