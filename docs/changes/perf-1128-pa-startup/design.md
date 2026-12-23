@@ -1,0 +1,13 @@
+# 并行加载个人运行时
+
+## 方案
+仅在 ordinary 冷启动（dormant 或共享的首次 starting）时，start 对已有非空个人分区、startAgent 对目标个人分区提前调用 startPartition。沿用 starting 单飞。Relay 仍按 ordinary、cli-main 顺序完成前置项，个人初始化等待对应前置 Promise，定向入口仅依赖 ordinary。其他启动、重连、恢复走原路径。预启动结果立即接住，Relay 隔离个人失败，定向入口传播，普通失败等待清理并向调用者抛出。避免重复遍历时重启失败分区。
+
+在节点侧保存仅本次启动的依赖，runtime-hosts 在启动回调入口捕获，记录 pid 后、launching 前等待。等待 ordinary 的完整启动任务（包括 onReady），不可用时拒绝，随后沿用 snapshot、sync、冻结计划、生命周期、initialize 与恢复。失败交给现有 supervisor 的首次 launch 清理，不进 recover；不把等待前置项的 PA 登记为待恢复快照依赖，避免反向等待。既有 snapshot 请求失败仍走 resumeModelDependents。保留 ROLE 初建保护，不在普通恢复中无条件等待自身。无新增调度器或 DSH 修改。
+
+## 合约与验收
+no spec delta。gateway/service-lifecycle 的按需启动和停用、personal-agent 的绑定隔离及模型输入均不变。无 UI、安装包、迁移或新用户旅程，无需画面录制。独立代码审查合并并发正确性、性能和回归证据审查，核对真实双子进程日志及节点测试，Windows 整机联验由委派方执行。
+
+| ID | 依赖 | 并行组 | 文件 | 退出标准 |
+|---|---|---|---|---|
+| M1-overlap | 无 | 单组 | apps/node/src/runtime-{partitions,hosts}.ts 与节点测试 | [worker] 两入口并发单次加载，普通失败回收、重试、ROLE、注销回归与真实进程时序。[reviewer] 重开保留就绪和停用边界，零需求不唤醒。 |
