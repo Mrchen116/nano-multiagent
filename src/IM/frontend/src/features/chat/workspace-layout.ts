@@ -1,0 +1,326 @@
+/**
+ * Pure four-pane desktop workspace layout solver & persistence contract.
+ *
+ * Manages the four workspace panes to the right of the fixed 88px primary rail:
+ *   1. Conversation List (`list`)
+ *   2. Main Chat (`main`, flex remainder)
+ *   3. Thread Column (`thread`)
+ *   4. Side Workspace / Artifact Panel (`side`)
+ *
+ * Strictly separates user-preferred widths & explicit collapse state from
+ * temporary responsive yielding and focus modes.
+ */
+
+export const RAIL_WIDTH_PX = 88;
+export const DESKTOP_FOUR_PANE_MIN_VIEWPORT_PX = 1024;
+export const TASKS_RAIL_WIDTH_PX = 384;
+
+export const MIN_PANE_WIDTHS = {
+  list: 216,
+  main: 340,
+  thread: 360,
+  side: 360,
+} as const;
+
+export const MAX_LIST_WIDTH_PX = 380;
+export const MAX_THREAD_OR_SIDE_WIDTH_PX = 1200;
+
+export const DEFAULT_PANE_WIDTHS = {
+  list: 280,
+  thread: 460,
+  side: 480,
+  pairSideRatio: 0.48,
+} as const;
+
+/** Dragging S1 left below this pixel threshold collapses List live during drag. */
+export const SNAP_COLLAPSE_THRESHOLD_PX = 152;
+/** Dragging back right past threshold + hysteresis reopens List live before mouseup. */
+export const SNAP_REOPEN_HYSTERESIS_PX = 24;
+
+export const WORKSPACE_LAYOUT_STORAGE_KEY = "crewden:workspace-layout:v1";
+const LEGACY_ARTIFACT_WIDTH_KEY = "crewden:artifact-panel-width:v1";
+
+export type WorkspaceFocusMode = "normal" | "thread-focus" | "thread-side" | "side-focus";
+export type WorkspaceDiscussionPane = "main" | "thread";
+export type WorkspaceSplitterKind = "s1" | "s2" | "s3";
+
+export interface WorkspacePreferredWidths {
+  list: number;
+  thread: number;
+  side: number;
+  /** Independent split ratio for `side` in `thread-side` pair mode (0.25..0.75). */
+  pairSideRatio: number;
+}
+
+export interface SolveWorkspaceLayoutInput {
+  /** Available width of `.chat-workspace` in CSS px (excluding the 88px primary rail). */
+  workspaceWidth: number;
+  /** Whether a conversation is currently selected (welcome screen disallows collapsing List). */
+  hasConversation: boolean;
+  /** Explicit user collapse state for the conversation list (never mutated by auto-yielding). */
+  userCollapsedList: boolean;
+  /** Whether a thread is open in the active conversation. */
+  threadOpen: boolean;
+  /** Whether the inline desktop side panel (Artifact / Browser / Terminal / Work) is open. */
+  sideOpen: boolean;
+  /** Whether the right-hand desktop conversation tasks rail is open (mutually exclusive with thread/side). */
+  tasksRailOpen?: boolean;
+  /** Width reserved for the conversation tasks rail when open (defaults to TASKS_RAIL_WIDTH_PX). */
+  tasksRailWidth?: number;
+  /** Current user-intent focus mode. */
+  focusMode: WorkspaceFocusMode;
+  /** Which discussion pane owns user focus when space forces one chat pane to yield. */
+  activeDiscussion: WorkspaceDiscussionPane;
+  /** Persisted user-preferred pane widths. */
+  prefWidths: WorkspacePreferredWidths;
+}
+
+export interface SolvedWorkspaceLayout {
+  visible: {
+    list: boolean;
+    main: boolean;
+    thread: boolean;
+    side: boolean;
+  };
+  widths: {
+    list: number;
+    main: number;
+    thread: number;
+    side: number;
+  };
+  yielded: {
+    list: boolean;
+    main: boolean;
+    thread: boolean;
+  };
+  /** Normalized effective focus mode given current open states. */
+  effectiveFocusMode: WorkspaceFocusMode;
+  /** Available width after subtracting splitter hairlines & open tasks rail. */
+  availableWidth: number;
+}
+
+export function clampNumber(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+/**
+ * Compute deterministic visibility, pixel widths, and auto-yielding flags for the
+ * four desktop workspace panes given the current workspace width and user intent.
+ */
+export function solveWorkspaceLayout(input: SolveWorkspaceLayoutInput): SolvedWorkspaceLayout {
+  const {
+    workspaceWidth,
+    hasConversation,
+    userCollapsedList,
+    threadOpen,
+    sideOpen,
+    tasksRailOpen = false,
+    tasksRailWidth = TASKS_RAIL_WIDTH_PX,
+    activeDiscussion,
+    prefWidths,
+  } = input;
+
+  const effectiveCollapsedList = hasConversation && userCollapsedList;
+  const effectiveTasksWidth = tasksRailOpen && !threadOpen && !sideOpen ? Math.max(0, tasksRailWidth) : 0;
+
+  let effectiveFocusMode: WorkspaceFocusMode = input.focusMode;
+  if (effectiveFocusMode === "thread-focus" && !threadOpen) {
+    effectiveFocusMode = "normal";
+  } else if (effectiveFocusMode === "thread-side" && (!threadOpen || !sideOpen)) {
+    effectiveFocusMode = threadOpen ? "thread-focus" : "normal";
+  } else if (effectiveFocusMode === "side-focus" && !sideOpen) {
+    effectiveFocusMode = "normal";
+  }
+
+  let wantList = !effectiveCollapsedList;
+  let wantMain = true;
+  let wantThread = threadOpen;
+  let wantSide = sideOpen;
+
+  if (effectiveFocusMode === "thread-focus") {
+    wantList = false;
+    wantMain = false;
+    wantThread = true;
+    wantSide = false;
+  } else if (effectiveFocusMode === "thread-side") {
+    wantList = false;
+    wantMain = false;
+    wantThread = true;
+    wantSide = true;
+  } else if (effectiveFocusMode === "side-focus") {
+    wantList = false;
+    wantMain = false;
+    wantThread = false;
+    wantSide = true;
+  }
+
+  const yielded = { list: false, main: false, thread: false };
+  const usableW = Math.max(0, Math.floor(workspaceWidth) - effectiveTasksWidth);
+
+  const minRequired = (l: boolean, m: boolean, t: boolean, s: boolean): number => {
+    const count = Number(l) + Number(m) + Number(t) + Number(s);
+    const splitters = Math.max(0, count - 1);
+    return (
+      (l ? MIN_PANE_WIDTHS.list : 0) +
+      (m ? MIN_PANE_WIDTHS.main : 0) +
+      (t ? MIN_PANE_WIDTHS.thread : 0) +
+      (s ? MIN_PANE_WIDTHS.side : 0) +
+      splitters
+    );
+  };
+
+  // Priority yield step 1: Conversation List yields first when a conversation is active.
+  if (hasConversation && wantList && minRequired(wantList, wantMain, wantThread, wantSide) > usableW) {
+    wantList = false;
+    yielded.list = true;
+  }
+
+  // Priority yield step 2: Non-anchor chat pane yields next so active discussion + side stay paired.
+  if (minRequired(wantList, wantMain, wantThread, wantSide) > usableW) {
+    if (wantSide && wantMain && wantThread) {
+      if (activeDiscussion === "thread") {
+        wantMain = false;
+        yielded.main = true;
+      } else {
+        wantThread = false;
+        yielded.thread = true;
+      }
+    } else if (!wantSide && wantMain && wantThread) {
+      if (activeDiscussion === "thread") {
+        wantMain = false;
+        yielded.main = true;
+      } else {
+        wantThread = false;
+        yielded.thread = true;
+      }
+    }
+  }
+
+  const visible = { list: wantList, main: wantMain, thread: wantThread, side: wantSide };
+  const visibleCount = Number(wantList) + Number(wantMain) + Number(wantThread) + Number(wantSide);
+  const splitterSpace = Math.max(0, visibleCount - 1);
+  const availableWidth = Math.max(240, usableW - splitterSpace);
+  const widths = { list: 0, main: 0, thread: 0, side: 0 };
+
+  if (visibleCount === 1) {
+    if (wantList) widths.list = availableWidth;
+    if (wantMain) widths.main = availableWidth;
+    if (wantThread) widths.thread = availableWidth;
+    if (wantSide) widths.side = availableWidth;
+  } else if (wantThread && wantSide && !wantMain && !wantList) {
+    // Paired Thread + Side (intentional `thread-side` or narrow-yielded pair).
+    const ratio = clampNumber(prefWidths.pairSideRatio, 0.25, 0.75);
+    const desiredSide = Math.round(availableWidth * ratio);
+    const sideW = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, availableWidth - MIN_PANE_WIDTHS.thread);
+    widths.side = sideW;
+    widths.thread = Math.max(MIN_PANE_WIDTHS.thread, availableWidth - sideW);
+  } else if (wantMain && wantSide && !wantThread && !wantList) {
+    const sideW = clampNumber(
+      Math.round(prefWidths.side),
+      MIN_PANE_WIDTHS.side,
+      availableWidth - MIN_PANE_WIDTHS.main,
+    );
+    widths.side = sideW;
+    widths.main = Math.max(MIN_PANE_WIDTHS.main, availableWidth - sideW);
+  } else {
+    // 2-, 3-, or 4-pane split with Main Chat absorbing flexible remainder.
+    let listW = wantList ? clampNumber(Math.round(prefWidths.list), MIN_PANE_WIDTHS.list, MAX_LIST_WIDTH_PX) : 0;
+    let threadW = wantThread
+      ? clampNumber(Math.round(prefWidths.thread), MIN_PANE_WIDTHS.thread, MAX_THREAD_OR_SIDE_WIDTH_PX)
+      : 0;
+    let sideW = wantSide
+      ? clampNumber(Math.round(prefWidths.side), MIN_PANE_WIDTHS.side, MAX_THREAD_OR_SIDE_WIDTH_PX)
+      : 0;
+    const mainMin = wantMain ? MIN_PANE_WIDTHS.main : 0;
+
+    let overflow = listW + mainMin + threadW + sideW - availableWidth;
+    if (overflow > 0) {
+      if (wantList && listW > MIN_PANE_WIDTHS.list) {
+        const cut = Math.min(overflow, listW - MIN_PANE_WIDTHS.list);
+        listW -= cut;
+        overflow -= cut;
+      }
+      const flexSide = wantSide ? Math.max(0, sideW - MIN_PANE_WIDTHS.side) : 0;
+      const flexThread = wantThread ? Math.max(0, threadW - MIN_PANE_WIDTHS.thread) : 0;
+      const totalFlex = flexSide + flexThread;
+      if (overflow > 0 && totalFlex > 0) {
+        const shrinkRatio = Math.min(1, overflow / totalFlex);
+        if (wantSide) sideW = Math.max(MIN_PANE_WIDTHS.side, Math.round(sideW - flexSide * shrinkRatio));
+        if (wantThread) threadW = Math.max(MIN_PANE_WIDTHS.thread, Math.round(threadW - flexThread * shrinkRatio));
+      }
+    }
+
+    widths.list = listW;
+    widths.thread = threadW;
+    widths.side = sideW;
+    widths.main = wantMain ? Math.max(MIN_PANE_WIDTHS.main, availableWidth - listW - threadW - sideW) : 0;
+  }
+
+  return {
+    visible,
+    widths,
+    yielded,
+    effectiveFocusMode,
+    availableWidth,
+  };
+}
+
+/** Load persisted per-device preferred pane widths with legacy artifact-width fallback. */
+export function loadWorkspaceLayoutPrefs(): WorkspacePreferredWidths {
+  const defaults: WorkspacePreferredWidths = { ...DEFAULT_PANE_WIDTHS };
+  if (typeof window === "undefined") return defaults;
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WorkspacePreferredWidths>;
+      return {
+        list:
+          typeof parsed.list === "number" && Number.isFinite(parsed.list)
+            ? clampNumber(Math.round(parsed.list), MIN_PANE_WIDTHS.list, MAX_LIST_WIDTH_PX)
+            : defaults.list,
+        thread:
+          typeof parsed.thread === "number" && Number.isFinite(parsed.thread)
+            ? clampNumber(Math.round(parsed.thread), MIN_PANE_WIDTHS.thread, MAX_THREAD_OR_SIDE_WIDTH_PX)
+            : defaults.thread,
+        side:
+          typeof parsed.side === "number" && Number.isFinite(parsed.side)
+            ? clampNumber(Math.round(parsed.side), MIN_PANE_WIDTHS.side, MAX_THREAD_OR_SIDE_WIDTH_PX)
+            : defaults.side,
+        pairSideRatio:
+          typeof parsed.pairSideRatio === "number" && Number.isFinite(parsed.pairSideRatio)
+            ? clampNumber(parsed.pairSideRatio, 0.25, 0.75)
+            : defaults.pairSideRatio,
+      };
+    }
+    // Migrate existing persisted ArtifactPanel width if present.
+    const legacyRaw = window.localStorage.getItem(LEGACY_ARTIFACT_WIDTH_KEY);
+    if (legacyRaw) {
+      const parsed = Number.parseInt(legacyRaw, 10);
+      if (Number.isFinite(parsed) && parsed >= MIN_PANE_WIDTHS.side && parsed <= MAX_THREAD_OR_SIDE_WIDTH_PX) {
+        defaults.side = parsed;
+      }
+    }
+  } catch {
+    // Ignore restricted storage environments.
+  }
+  return defaults;
+}
+
+/** Persist user-manually-adjusted pane width preferences (never called for yielded/focus widths). */
+export function saveWorkspaceLayoutPrefs(prefs: WorkspacePreferredWidths): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      WORKSPACE_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        list: Math.round(prefs.list),
+        thread: Math.round(prefs.thread),
+        side: Math.round(prefs.side),
+        pairSideRatio: Number(prefs.pairSideRatio.toFixed(4)),
+      }),
+    );
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}

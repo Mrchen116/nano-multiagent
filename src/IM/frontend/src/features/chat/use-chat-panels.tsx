@@ -7,9 +7,11 @@ import {
   type ConversationTaskFilter
 } from "../tasks/conversation-tasks-prefs";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type CSSProperties, type RefObject } from "react";
 import { useArtifactWorkspace } from "./artifacts/artifact-context";
 import type { Conversation } from "./chat-types";
+import { WorkspaceLayoutProvider, useOptionalWorkspaceLayout } from "./use-workspace-layout";
+import { RAIL_WIDTH_PX } from "./workspace-layout";
 
 interface ChatPanelsOptions {
   conversationId: string | undefined;
@@ -110,9 +112,8 @@ export function useChatPanels({
         ? 236
         : 300
       : 0;
-  const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : 64));
+  const effectiveWorkspaceWidth = workspaceWidth > 0 ? workspaceWidth : Math.max(0, viewportWidth - (isMobile ? 0 : RAIL_WIDTH_PX));
   const availableArtifactRowWidth = Math.max(0, effectiveWorkspaceWidth - sidebarWidthEstimate);
-
 
   const tasksPanel = (
     <>
@@ -136,29 +137,26 @@ export function useChatPanels({
   );
 
   return {
-    desktopTasksOpen, setHasOpenThread, viewportWidth, isGroupKind,
+    desktopTasksOpen, setHasOpenThread, viewportWidth, workspaceWidth, isGroupKind,
     supportsConversationTasks, isTasksRailVisible, updateDesktopTasksOpen,
     toggleConversationTasks, threadIsOpen, artifactAsDrawer,
     availableArtifactRowWidth, tasksPanel
   };
 }
 
-export function ChatWorkspaceShell({
+function ChatWorkspaceShellInner({
   chatRootRef,
   artifactAsDrawer,
   tasksRailOpen,
-  threadOpen,
-  viewportWidth,
   children,
 }: {
   chatRootRef: React.RefObject<HTMLDivElement | null>;
   artifactAsDrawer: boolean;
   tasksRailOpen: boolean;
-  threadOpen: boolean;
-  viewportWidth: number;
   children: React.ReactNode;
 }) {
   const { isOpen, isExpanded, closePanel } = useArtifactWorkspace();
+  const layout = useOptionalWorkspaceLayout();
 
   // Keep right-hand Tasks rail and inline Artifact Panel mutually exclusive on desktop.
   useEffect(() => {
@@ -168,22 +166,87 @@ export function ChatWorkspaceShell({
   }, [tasksRailOpen, isOpen, artifactAsDrawer, closePanel]);
 
   const inlineOpen = isOpen && !artifactAsDrawer;
-  const threadCollapseSidebar = inlineOpen && !isExpanded && threadOpen && viewportWidth >= 1180 && viewportWidth < 1480;
-  const threadFocusArtifact = inlineOpen && !isExpanded && threadOpen && viewportWidth >= 1024 && viewportWidth < 1180;
+  const desktopFourPane = Boolean(layout?.isDesktopFourPane);
+  const visible = layout?.solved.visible;
+  const widths = layout?.solved.widths;
+  const focusMode = layout?.focusMode ?? "normal";
 
   const className = [
     "chat-workspace",
     inlineOpen ? "chat-workspace--with-artifact" : "",
-    inlineOpen && isExpanded ? "chat-workspace--artifact-expanded" : "",
-    threadCollapseSidebar ? "chat-workspace--thread-collapse-sidebar" : "",
-    threadFocusArtifact ? "chat-workspace--thread-focus-artifact" : "",
+    inlineOpen && (isExpanded || focusMode === "side-focus") ? "chat-workspace--artifact-expanded" : "",
+    desktopFourPane ? "chat-workspace--four-pane" : "",
+    desktopFourPane && visible && !visible.list ? "chat-workspace--list-hidden" : "",
+    desktopFourPane && visible && !visible.main ? "chat-workspace--main-hidden" : "",
+    desktopFourPane && visible && !visible.thread ? "chat-workspace--thread-hidden" : "",
+    desktopFourPane && visible && visible.thread && !visible.main && !visible.side ? "chat-workspace--thread-solo" : "",
+    desktopFourPane && visible && visible.thread && visible.side && !visible.main ? "chat-workspace--thread-side-pair" : "",
+    desktopFourPane && layout?.isDraggingResize ? "chat-workspace--resizing" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
+  const style: CSSProperties | undefined =
+    desktopFourPane && widths
+      ? ({
+          "--ws-list-width": `${widths.list}px`,
+          "--ws-thread-width": `${widths.thread}px`,
+          "--ws-side-width": `${widths.side}px`,
+        } as CSSProperties)
+      : undefined;
+
   return (
-    <div className={className} ref={chatRootRef}>
+    <div
+      className={className}
+      style={style}
+      ref={chatRootRef}
+      data-focus-mode={desktopFourPane ? focusMode : undefined}
+    >
       {children}
     </div>
+  );
+}
+
+export function ChatWorkspaceShell({
+  chatRootRef,
+  conversationId,
+  showFirstUseWelcome = false,
+  isMobile = false,
+  artifactAsDrawer,
+  tasksRailOpen,
+  threadOpen,
+  viewportWidth,
+  workspaceWidth = 0,
+  children,
+}: {
+  chatRootRef: React.RefObject<HTMLDivElement | null>;
+  conversationId?: string;
+  showFirstUseWelcome?: boolean;
+  isMobile?: boolean;
+  artifactAsDrawer: boolean;
+  tasksRailOpen: boolean;
+  threadOpen: boolean;
+  viewportWidth: number;
+  workspaceWidth?: number;
+  children: React.ReactNode;
+}) {
+  return (
+    <WorkspaceLayoutProvider
+      conversationId={conversationId}
+      showFirstUseWelcome={showFirstUseWelcome}
+      isMobile={isMobile}
+      viewportWidth={viewportWidth}
+      workspaceWidth={workspaceWidth}
+      threadOpen={threadOpen}
+      tasksRailOpen={tasksRailOpen}
+    >
+      <ChatWorkspaceShellInner
+        chatRootRef={chatRootRef}
+        artifactAsDrawer={artifactAsDrawer}
+        tasksRailOpen={tasksRailOpen}
+      >
+        {children}
+      </ChatWorkspaceShellInner>
+    </WorkspaceLayoutProvider>
   );
 }

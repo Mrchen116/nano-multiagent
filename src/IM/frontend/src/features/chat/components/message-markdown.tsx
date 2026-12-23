@@ -3,8 +3,9 @@ import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { DesktopMailLink } from "./desktop-mail-link";
-import { PanelRight } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { Maximize2, PanelRight } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import type { Components } from "react-markdown";
 import { getDesktopImOrigin, isDesktopClient } from "../../../desktop/desktop-context";
 import { DesktopWorkspaceFileLink } from "../../../desktop/workspace-path-actions";
@@ -35,10 +36,71 @@ const MD_REMARK_PLUGINS = [
   remarkMention,
   remarkBreaks,
 ];
+export type MarkdownSurface = "default" | "thread";
+export const MarkdownSurfaceContext = createContext<MarkdownSurface>("default");
+
+function MarkdownTable({ children, ...tableProps }: React.ComponentPropsWithoutRef<"table">) {
+  const surface = useContext(MarkdownSurfaceContext);
+  const workspaceLayout = useOptionalWorkspaceLayout();
+  const { t } = useTranslation();
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  const [scrolledEnd, setScrolledEnd] = useState(false);
+
+  const measureOverflow = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const isOverflow = el.scrollWidth > el.clientWidth + 4;
+    const isAtEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 4;
+    setOverflowing(isOverflow);
+    setScrolledEnd(isAtEnd);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    measureOverflow();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(measureOverflow);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [measureOverflow]);
+
+  const showExpandMicro = Boolean(
+    overflowing &&
+    surface === "thread" &&
+    workspaceLayout?.isDesktopFourPane &&
+    workspaceLayout.focusMode !== "thread-focus",
+  );
+
+  return (
+    <div
+      className={`im-md-table-wrap${overflowing ? " is-overflowing" : ""}${scrolledEnd ? " is-scrolled-end" : ""}`}
+    >
+      {showExpandMicro && (
+        <button
+          type="button"
+          className="im-md-table-expand-btn"
+          data-clipboard-exclude
+          data-testid="table-expand-thread-btn"
+          aria-label={t("chat.workspaceLayout.expandWideTable")}
+          title={t("chat.workspaceLayout.expandWideTable")}
+          onClick={() => workspaceLayout?.toggleThreadFocus()}
+        >
+          <Maximize2 size={12} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      <div className="im-md-table-scroller" ref={scrollerRef} onScroll={measureOverflow}>
+        <table {...tableProps} className="im-md-table">
+          {children}
+        </table>
+      </div>
+    </div>
+  );
+}
+
 const MD_TABLE_COMPONENTS: Pick<Components, "table" | "th" | "td"> = {
-  table: ({ node: _node, ...props }) => (
-    <table {...props} className="im-md-table" />
-  ),
+  table: ({ node: _node, ...props }) => <MarkdownTable {...props} />,
   th: ({ node: _node, ...props }) => <th {...props} />,
   td: ({ node: _node, ...props }) => <td {...props} />,
 };

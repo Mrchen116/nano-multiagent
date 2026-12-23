@@ -181,6 +181,13 @@ export function MessagePaneHeader({
           ) : (
             <Files size={19} strokeWidth={1.7} aria-hidden="true" />
           )}
+          {!artifactWorkspace.isOpen && artifactWorkspace.tabs.length > 0 && (
+            <span
+              className="chat-header-alive-dot"
+              data-testid="chat-header-artifacts-alive-dot"
+              aria-hidden="true"
+            />
+          )}
         </button>
       )}
       {onOpenTasks && (

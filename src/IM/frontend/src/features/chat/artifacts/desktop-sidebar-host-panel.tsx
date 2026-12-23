@@ -17,6 +17,7 @@ import {
 import { useTranslation } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import { useArtifactWorkspace } from "./artifact-context";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import { ArtifactPanel, type ArtifactPanelProps } from "./artifact-panel";
 import type { ArtifactTab } from "./artifact-types";
 import {
@@ -123,6 +124,8 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
   const [downloadsByTab, setDownloadsByTab] = useState<Record<string, SidebarBrowserDownloadState>>({});
   const [findByTab, setFindByTab] = useState<Record<string, SidebarBrowserFindState>>({});
   const [resizeDragging, setResizeDragging] = useState(false);
+  const workspaceLayout = useOptionalWorkspaceLayout();
+  const effectiveResizeDragging = resizeDragging || Boolean(workspaceLayout?.isDraggingResize);
   const [focusAddressNonce, setFocusAddressNonce] = useState(0);
   const [toggleFindNonce, setToggleFindNonce] = useState(0);
   const [reloadNonceByTab, setReloadNonceByTab] = useState<Record<string, number>>({});
@@ -641,7 +644,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
           notice={noticesByTab[tabId] ?? null}
           download={downloadsByTab[tabId] ?? null}
           findState={findByTab[tabId] ?? { active: 0, total: 0 }}
-          resizeDragging={resizeDragging}
+          resizeDragging={effectiveResizeDragging}
           focusAddressNonce={focusAddressNonce}
           toggleFindNonce={toggleFindNonce}
           reloadNonce={reloadNonceByTab[tabId] ?? 0}
@@ -677,7 +680,7 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
       noticesByTab,
       recentUrls,
       reloadNonceByTab,
-      resizeDragging,
+      effectiveResizeDragging,
       toggleFindNonce,
       updateBrowserTabById,
     ],
