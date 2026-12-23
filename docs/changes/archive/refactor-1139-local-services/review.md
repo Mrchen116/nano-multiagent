@@ -4,7 +4,7 @@
 
 - executed_base 为 a9c3dffe02d5506c811586d23cefcb83a5324e25。
 - 初审 bc77f0f506a5933e02cf66a0a52ab8a66fadb242，复审核对节点就绪等待和补充测试。
-- validated_at 与 effective_through 均为 da497e744bc935c8e48ba0b80ab2bc8767012a64。实际测试源码 c01a25819353fc93402d25a8a5e8050fb7f732e7，此后只改编号、文档矩阵与归档。effective_base 同执行基线。
+- validated_at: da497e744bc935c8e48ba0b80ab2bc8767012a64。实际测试源码 c01a25819353fc93402d25a8a5e8050fb7f732e7，此后只改编号、文档矩阵与归档。effective_base 同执行基线。
 - 审查范围见 motivation.md 和 design.md 的 M1-node 与 M2-im。
 
 ## 审查结果
