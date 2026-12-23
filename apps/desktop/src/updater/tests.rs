@@ -9,7 +9,9 @@ use super::gc::{
     prune_stale_desktop_artifacts_on_startup, prune_stale_update_cache,
     record_direct_child_name_for_os,
 };
-use super::installer::{manual_install_error, open_downloaded_installer, open_installer_with};
+#[cfg(target_os = "macos")]
+use super::installer::manual_install_error;
+use super::installer::{open_downloaded_installer, open_installer_with};
 use super::online::{
     begin_node_update, obtain_im_access_token, request_node_cancellation,
     spawn_online_node_update_poller,

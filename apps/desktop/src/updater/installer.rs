@@ -4,7 +4,10 @@ use super::{
 };
 use crate::config::append_host_log;
 use crate::host_server::HostSharedState;
-use crate::local_node::{file_sha256, launch_platform_installer, verify_downloaded_installer};
+#[cfg(target_os = "macos")]
+use crate::local_node::file_sha256;
+use crate::local_node::{launch_platform_installer, verify_downloaded_installer};
+#[cfg(target_os = "macos")]
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
