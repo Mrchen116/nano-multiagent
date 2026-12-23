@@ -122,3 +122,29 @@ apps/node/src/update-worker.ts:360–364 对版本锁未覆盖 stale 参数。�
 ### Issues 与 Recommendations
 
 无新增问题或建议。
+
+## Round 6
+
+- reviewer target 为 /root/design，2c8581cfe
+- review_mode 为 delta，mode_reason 为代码审查复现同名锁替换，只复核 M1 接手锁对象的边界
+- started_at 2026-12-23T17:33:36+09:00
+- completed_at 2026-12-23T17:33:59+09:00，duration 23s
+
+### Verdict
+
+Issues Found，0 CRITICAL / 1 WARNING。
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 5。其余场景及过期阈值未变。R5 对齐了 Node 的过期规则，未考虑检查后同名锁替换。Windows 新方案使用拒绝删除共享的句柄，在同一句柄上重新判定普通目录、过期及删除，能避免按旧观察删除新锁。实测交错来自代码审查交接，本轮未复跑。
+
+### Issues
+
+- R6-W1 · 锁接手补充的 macOS 分支。交换空目录虽保持名称存在，交换期间新持有者按路径看到的是另一份 mtime。本机 proper-lockfile/lib/mtime-precision.js:5–31 在取得锁时按路径探测 mtime，lib/lockfile.js:112–140 续约时按路径比较，发现不同会报 ECOMPROMISED，默认回调抛错。若同名新锁正在探测，交换期间读到替身时间，复原后下次续约仍会失败。请避免在 macOS 临时替换 Node 已取得的锁。按本次 Windows 范围可只在 Windows 接手过期锁，macOS 保持已有锁时返回忙，由原 Node 协议回收。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+R6-W1 accepted。取消交换方案，仅 Windows 按句柄接手。macOS 已有过期租约由原 Node 发布入口处理。
