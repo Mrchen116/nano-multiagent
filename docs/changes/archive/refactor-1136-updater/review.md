@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - executed_base / effective_base 为 a9c3dffe02d5506c811586d23cefcb83a5324e25。
-- validated_at: `08680281921fcf23ee0891eabec6388bab391a60`。后续仅补齐五端矩阵、记录证据与归档。
+- validated_at: `65d606cc371e5811097a84b1f2aa2e7537d6b1d7`。独立全量审查至 08680281921fcf23ee0891eabec6388bab391a60，增量审查覆盖测试拆分。后续只记录验证。
 - 整体结论 Approved。独立 change-code-review 由 code 执行，覆盖完整 diff 及末次平台导入调整。
 
 ## 审查结果
@@ -27,6 +27,12 @@
 - 同版本构建 product-contracts、IM 与相关 workspace 依赖后，完整 inventory:contracts 通过，54 条具体 IM 请求均有挂载。vitest run apps/im-server/tests/contract-inventory-native.test.ts 两项通过。最终平台导入变化不涉及传输和请求。
 
 - 冻结版本 086802819 以相同双线程参数复跑 cargo test --locked --manifest-path apps/desktop/Cargo.toml，171 通过、0 失败、3 默认忽略。另跑隔离 IM 更新请求、注册登录刷新与退出各 1 通过。Node CLI/WebView 联调留给 CI。
+
+## PR #926 增量审查
+
+首轮 CI 51380582693 的源码行数检查阻断了 1456 行的 tests.rs。65d606cc3 保留 tests.rs 的清单、请求、下载与清理测试（479 行），将激活与回滚移到 tests/activation.rs（673 行），将检查代次、退避与超时移到 tests/polling.rs（309 行）。
+
+独立审查者 code 增量裁决 Approved。13 个测试与 sample_manifest 属性、签名、正文和断言不变，另 4 个安装包下载测试未改。测试函数名不变，5 个测试的完整路径增加场景模块名。生产源码与 086802819 相同，保留全套结论。重新执行 updater:: 筛选 16 通过、1 默认忽略，另跑被忽略的隔离 IM 请求 1 通过。Python 3.12 执行 scripts/check_source_size.py --base origin/develop --head HEAD 扫描 1178 份，阻断 0。未调整门禁或豁免。
 
 ## 流程收口
 

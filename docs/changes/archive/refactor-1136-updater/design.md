@@ -15,7 +15,7 @@ apps/desktop/src/updater.rs 同时持有 DesktopUpdaterController、检查代次
 perf-1049 已调整更新 I/O，保留阻塞操作调度位置与等待顺序。
 
 ## 架构总览
-从单文件改为 updater 根持有状态、快照、切服和检查决策。子模块按操作边界拆分，测试移至 tests.rs 保留测试名与断言。
+从单文件改为 updater 根持有状态、快照、切服和检查决策。子模块按操作边界拆分，测试由 tests.rs 加载，激活回滚与检查轮询按场景进入子模块，保留函数名与断言。
 - release 校验可信配置、清单和目标协议。download 管理 HTTP 重定向和制品下载，staging 解包与原子发布，gc 独立计算保留集合。
 - activation 管理 UI 启动、晋升备份和回滚。apply 统一分派及取消，solo 负责暂停、排空与切换，online 负责令牌、节点请求与轮询，installer 负责打开安装器及失败恢复。
 
