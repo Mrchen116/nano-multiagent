@@ -39,3 +39,9 @@
 另加独立 workflow_dispatch，不接入旧工作流和发布。固定 windows-2022 和 runner.environment 为 github-hosted，CLI 仅额外接受 GitHub Actions 托管环境和本仓指定工作流标记。普通账号拒绝不变。输入只支持审查过的候选 SHA 清单，首项为负责人核准 51335556564 / 17665376568 / 0e1e2b987f486d64128a4706e418cb9b6a1e0653，锁 ZIP SHA256 b744dd5eb6f235df3fa234467687be1e4bc86d08ffd7bcd46d2fc62d5615ea9f。新增样本通过受审清单扩充，不接受输入 URL、脚本、令牌或任意分支。只读权限，下载步骤独享短期令牌，验证 ZIP、内部 manifest 和安装包后在空白 VM 静默安装，复制宿主与 seed 到临时目录，真实随包六轮。仅上传 JSON，VM 销毁清除安装及任务。独立审查核验来源与报告。
 
 默认分支尚未注册新 workflow。按授权在专用临时验证分支仅替换触发器为该分支 push，使用同份步骤与锁定默认 SHA，记录 run 与验证提交，结束精确删除。保持 #929 原 CI 直到完成，避免推送取消。
+
+## M1 R4 取代 R3 的固定快照入口
+
+仅选择本仓正式稳定发行路径。手动工作流限本仓 main/develop，输入 X.Y.Z 和完整小写 SHA，用 Node 调用 gh 固定本仓 releases/tags/vX.Y.Z 及 git/ref/tags，核验正式非草稿、发布和上传主体为官方 Actions bot、tag commit 与 target 及预期一致。只按同一发行的数字资产 ID 获取 manifest.desktop-win32-x64.json 与 Crewden-Desktop-Setup-x64.exe，校验 GitHub 摘要、manifest 的版本、来源、平台、安装包摘要与大小。下载步骤独享短期只读令牌，后续无 token 安装运行。无用户 URL、分支或 PR 产物入口。共享 CLI 和旧候选测量保持不变。
+
+增加正反例与实际官方版本下载校验，沿用 R3 真实托管宿主的六轮证据。核对新旧安装执行段及独立增量审查，手动注册留给默认分支。当前 v2.12.0 的正式清单、标签与发布结构符合该入口。后续同发布协议的稳定版本不改脚本。
