@@ -213,6 +213,18 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     await createPreview('draft-a','private-a');
     expect(health.inspections).toEqual([]);
 
+    const entered = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<never>();
+    inspect.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
+    const firstDraft = createPreview('draft-a','private-a');
+    await entered.promise;
+    await createPreview('draft-b','private-b');
+    pending.reject(new InspectionError('catalog_timeout','late draft failure'));
+    await firstDraft;
+    expect(health.inspections).toEqual([{operation:'preview',reason:'timeout'}]);
+    await createPreview('draft-a','private-a');
+    expect(health.inspections).toEqual([]);
+
     const late = health.begin('validation','a1')!;
     health.begin('validation','a1')!('catalog_timeout');
     late();

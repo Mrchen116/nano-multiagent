@@ -220,11 +220,11 @@ export class CapabilityRequests {
       try {
         result = await inspect(controller.signal,deadline);
         controller.signal.throwIfAborted();
-        if (result && typeof result === 'object' && !('error_code' in result)) finish?.();
+        finish?.(result && typeof result === 'object' && 'error_code' in result ? result.error_code : undefined);
       } catch (error) {
         const failure = controller.signal.aborted ? controller.signal.reason : error;
-        if (failure instanceof InspectionError && failure.code === 'catalog_cancelled') return;
         finish?.(diagnosticCode(failure) ?? 'catalog_failed');
+        if (failure instanceof InspectionError && failure.code === 'catalog_cancelled') return;
         result = {error_code:failure instanceof InspectionError?failure.code:'catalog_failed',message:'Capability inspection could not be completed. Retry shortly.'};
       }
       await reply(result);

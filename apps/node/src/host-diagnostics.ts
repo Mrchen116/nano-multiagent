@@ -10,6 +10,7 @@ export class HostHealth {
   private disconnectedAt?: number;
   private connection?: RelayState;
   // Replacing/removing an agent retires the old configuration's readers, even for reused ids.
+  private readonly previewRequests = new Map<string, Check>();
   private readonly checks = new WeakMap<object, Map<Inspection['operation'], Check>>();
 
   constructor(private readonly configuration: NodeConfiguration) {}
@@ -39,15 +40,18 @@ export class HostHealth {
     if (!target) return;
     const checks = this.checks.get(target) ?? new Map<Inspection['operation'], Check>();
     this.checks.set(target, checks);
-    // Remember just the last failed creation preview, never publish a draft path or hint.
+    // Each draft has an independent in-flight generation. Keep only the last failure after settlement.
     const current: Check = {...checks.get(operation)};
-    checks.set(operation, current);
+    if (draft !== undefined) this.previewRequests.set(draft, current);
+    else checks.set(operation, current);
     return (code?: unknown) => {
-      if (checks.get(operation) !== current) return;
+      if (draft !== undefined) {
+        if (this.previewRequests.get(draft) !== current) return;
+        this.previewRequests.delete(draft);
+      } else if (checks.get(operation) !== current) return;
       if (code === 'catalog_timeout' || code === 'catalog_busy') {
-        current.reason = code === 'catalog_timeout' ? 'timeout' : 'busy';
-        current.draft = draft;
-      } else if (code === undefined && current.draft === draft) checks.delete(operation);
+        checks.set(operation, {draft, reason:code === 'catalog_timeout' ? 'timeout' : 'busy'});
+      } else if (code === undefined && checks.get(operation)?.draft === draft) checks.delete(operation);
     };
   }
 
