@@ -32,7 +32,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
     [updater, 'im-http', 'POST /im/v1/nodes/:node_id/update', 'desktop_http::NODE_UPDATE'],
     ['apps/desktop/src/host_server/auth_routes.rs', 'im-http', 'POST /im/v1/auth/login', 'desktop_http::AUTH_LOGIN'],
     [host, 'desktop-local-cli', 'local-admin browser', 'invoke_local_admin'],
-    [host, 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
+    ['apps/desktop/src/host_server/local_bridge.rs', 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
     [host, 'desktop-local-cli', 'local-admin inspect supervision', 'run_local_admin_sync'],
     ['apps/desktop/src/host_server/boot_context.rs', 'host-bridge', '__CREWDEN_DESKTOP__', '<script>'],
     [bridge, 'host-bridge', 'intelligentUI', 'addScriptMessageHandler'],

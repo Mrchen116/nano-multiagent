@@ -32,7 +32,7 @@ it('identifies a missing Node subcommand, Rust IPC sender, or boot writer indepe
     writeFileSync(join(root,cli),readFileSync(cli,'utf8').replace("config: handle('config'", "config: handle('unregistered-action'"));
     expect(inspect()).toEqual(expect.arrayContaining([expect.stringContaining('missing provider local-admin config'),expect.stringContaining('undeclared desktop-local-cli local-admin unregistered-action')]));
     writeFileSync(join(root,cli),readFileSync(cli));
-    const ping = host;
+    const ping = 'apps/desktop/src/host_server/local_bridge.rs';
     const boot = 'apps/desktop/src/host_server/boot_context.rs';
     const mutate = (file: string, from: string, to: string) => {
       const target = join(root, file);
