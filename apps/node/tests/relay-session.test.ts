@@ -78,6 +78,34 @@ function fixture(lan = false) {
   return { session, state, start, connected, journalRead, revoke, revokeSources, errors };
 }
 
+it('tracks a continuous outage through registration and ignores late recovery on a revoked socket', async () => {
+  const f = fixture();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(200);
+  const blocked = Promise.withResolvers<void>();
+  try {
+    await f.state('reconnecting');
+    clock.mockReturnValue(10_199);
+    await f.state('reconnecting');
+    expect(f.session.health.relay).toBeUndefined();
+    clock.mockReturnValue(10_200);
+    expect(f.session.health.relay).toBe('retrying');
+    f.start.mockReturnValueOnce(blocked.promise);
+    const first = f.state('ready');
+    expect(f.session.health.relay).toBe('recovering');
+    await f.state('revoked');
+    blocked.resolve();
+    await first;
+    expect(f.session.health.relay).toBe('rejected');
+    await f.state('ready');
+    expect(f.session.health.relay).toBeUndefined();
+    await transport.options!.onState!('upgrade_required');
+    expect(f.session.health.relay).toBe('upgrade_required');
+  } finally {
+    clock.mockRestore();
+    f.session.progressPublisher.stop();
+  }
+});
+
 it('discards a late runtime start even if the replacement socket is already ready', async () => {
   const f = fixture();
   const blocked = Promise.withResolvers<void>();

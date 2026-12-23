@@ -1,3 +1,4 @@
+import { HostHealth } from './host-diagnostics.js';
 import { RecoveryRetry } from './recovery-retry.js';
 import { nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
 import { type AgentSignatures } from './agent-signatures.js';
@@ -76,6 +77,7 @@ export function createRelaySession(options: SessionOptions) {
       if (!relay.ready || signal.aborted) throw new Error('LAN IM unavailable');
       return signal;
     });
+  const health = new HostHealth(configuration);
   const relay = new WebRelayConnection({
     direct: !!lan,
     url: config.im_service.url,
@@ -126,6 +128,7 @@ export function createRelaySession(options: SessionOptions) {
     onFrame: options.onFrame,
     onState: async (state) => {
       registrationRetry?.cancel();
+      health.connecting(state);
       if (state !== 'ready') {
         if (lan && state !== 'connecting' && state !== 'registering') {
           lan.disconnect();
@@ -197,6 +200,7 @@ export function createRelaySession(options: SessionOptions) {
             if (current()) await options.recoverWakeups();
           });
           if (current()) await lifecycle.connected(true);
+          if (current()) health.recovered();
         } catch (error) {
           reportError(error);
           // The transport reports callback failures but keeps the connection. Retry
@@ -274,6 +278,7 @@ export function createRelaySession(options: SessionOptions) {
   });
 
   return {
+    health,
     relay,
     trajectory,
     im,

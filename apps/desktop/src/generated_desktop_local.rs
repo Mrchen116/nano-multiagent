@@ -346,6 +346,15 @@ fn admin_inspect_output(v: &Value) -> bool {
         obj.get("code").is_some_and(|v| v.is_string())
         && obj.get("message").is_some_and(|v| v.is_string())
         && obj.get("config_path").is_none_or(|v| v.is_string())))
+        && obj.get("diagnostics").is_none_or(|v| v.as_object().is_some_and(|obj|
+        obj.get("pid").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
+        && obj.get("quarantined").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
+        && obj.get("relay").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "recovering" | "rejected" | "upgrade_required")))
+        && obj.get("work").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "waiting" | "paused")))
+        && obj.get("inspections").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
+        obj.get("operation").is_some_and(|v| matches!(v.as_str(), Some("catalog" | "preview" | "validation")))
+        && obj.get("reason").is_some_and(|v| matches!(v.as_str(), Some("timeout" | "busy")))
+        && obj.get("agent_id").is_none_or(|v| v.is_string())))))))
         && obj.get("worker_runtime").is_none_or(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))
         && obj.get("worker_runtimes").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| matches!(v.as_str(), Some("dsh" | "codex" | "claude" | "antigravity")) || v.as_str().is_some_and(|s| s.strip_prefix("acp:").is_some_and(|slug| { let b = slug.as_bytes(); !b.is_empty() && b.len() <= 64 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')) })))))
         && obj.get("workers").is_none_or(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|

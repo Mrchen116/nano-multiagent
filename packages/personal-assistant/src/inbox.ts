@@ -1881,6 +1881,11 @@ export class InboxStore {
       return { quarantined, journalId, retainedCount: valid.length };
     });
   }
+  /** Count retained quarantines without reading private event bodies. */
+  get quarantinedCount(): number {
+    return Number(this.db.prepare('SELECT COUNT(*) AS n FROM work_journal_quarantine').get()!.n);
+  }
+
   /** Read quarantined journal rows for diagnostics and audit tests. */
   quarantinedJournalEvents(): QuarantinedWorkJournalEntry[] {
     return this.db

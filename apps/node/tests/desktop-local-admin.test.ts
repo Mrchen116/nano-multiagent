@@ -989,6 +989,21 @@ it('Desktop broker overrides legacy config.yaml proxy keys, exposes desktop_prox
     });
     expect(inspected.ownership).toBe('managed_online');
     expect(inspected.desktop_proxy_generation).toBe('boot-gen-42');
+    expect(inspected).not.toHaveProperty('diagnostics');
+    const bridge = new LocalNodeBridge({
+      configPath, nodeId:'n1', ownerId:()=> 'owner-1', nodeEpoch:()=>1, ready:()=>true, connected:()=>true,
+      bindings:()=>[], runtime:{request:async()=>({})},
+      diagnostics:()=>({pid:process.pid,work:'paused',quarantined:2,inspections:[]}),
+    });
+    await bridge.start();
+    try {
+      const read = {origin:'https://im.example.com',ownerId:'owner-1',configPath};
+      expect((await inspectLocalNode(read)).diagnostics).toEqual({pid:process.pid,work:'paused',quarantined:2,inspections:[]});
+      expect(await inspectLocalNode({...read,supervisionOnly:true})).not.toHaveProperty('diagnostics');
+      expect(await inspectLocalNode({...read,ownerId:'other'})).not.toHaveProperty('diagnostics');
+    } finally {
+      await bridge.close();
+    }
   } finally {
     for (const key of Object.keys(process.env)) {
       if (!(key in savedEnv)) delete process.env[key];

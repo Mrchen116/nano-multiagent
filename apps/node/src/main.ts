@@ -265,6 +265,7 @@ const connection: RelaySession = createRelaySession({
 });
 const { relay, trajectory, authorizeLan, im, workSync, progressPublisher, localWorkHub } = connection;
 const workers = installWorkerCatalog({
+  health: connection.health,
   catalog,
   configuration,
   agents,
@@ -426,6 +427,7 @@ const recovery: RuntimeRecovery = createRuntimeRecovery({
 });
 const { knowledge, workflows } = recovery;
 const { operations, recoverAssistant, isRecovering, restorePending } = createAgentConfiguration({
+  health: connection.health,
   home,
   configuration,
   store,

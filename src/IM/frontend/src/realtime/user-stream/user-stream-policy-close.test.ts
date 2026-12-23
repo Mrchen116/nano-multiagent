@@ -136,6 +136,7 @@ describe("user-stream Close(1008) policy rejection backoff and diagnostics", () 
     fourth.open();
     fourth.onclose?.({ code: 1008 });
     expect(statuses.at(-1)?.kind).toBe("cooldown");
+    expect(statuses.at(-1)).toMatchObject({policyRejected:true});
     expect(String(errors.at(-1))).toContain("attempt 4");
 
     // Manual retryNow / online / visibilitychange cannot bypass policy cooldown.
@@ -160,6 +161,7 @@ describe("user-stream Close(1008) policy rejection backoff and diagnostics", () 
     const nextCooldown = statuses.at(-1);
     expect(nextCooldown).toEqual({
       kind: "cooldown",
+      policyRejected: true,
       retryAt: fifthClosedAt + Math.min(MAX_POLICY_CLOSE_COOLDOWN_MS, POLICY_CLOSE_COOLDOWN_BASE_MS * 2),
     });
     await vi.advanceTimersByTimeAsync(59_999);

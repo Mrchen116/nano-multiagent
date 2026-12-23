@@ -2566,6 +2566,7 @@
   "realtime": {
     "agentReadOnly": "Agent settings are temporarily read-only.",
     "reconnecting": "Reconnecting to live updates.",
+    "policyRejected": "The server repeatedly declined the live connection. We’ll retry automatically after a pause.",
     "cooldown": "Live updates are busy. We’ll retry shortly.",
     "replaced": "Live updates paused while another window or device is active.",
     "retrying": "Reconnecting…",
