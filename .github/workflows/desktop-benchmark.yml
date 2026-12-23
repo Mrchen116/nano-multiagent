@@ -1,0 +1,71 @@
+name: Desktop benchmark
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Approved candidate source commit (40 hex digits)
+        type: string
+        required: true
+        default: '0e1e2b987f486d64128a4706e418cb9b6a1e0653'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  benchmark:
+    if: github.repository == 'Mrchen116/nano-multiagent'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+    steps:
+      - name: Require disposable machine and approved source
+        env:
+          HOSTING: ${{ runner.environment }}
+        run: |
+          if ($env:HOSTING -ne 'github-hosted') { throw 'Disposable GitHub runner required' }
+          if ($env:SOURCE_SHA -cne '0e1e2b987f486d64128a4706e418cb9b6a1e0653') { throw 'Unapproved source' }
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Prepare WebSocket driver
+        run: npm install --prefix "$env:RUNNER_TEMP/driver" --ignore-scripts --no-audit --no-fund ws@8.20.0
+      # The approved PR merge SHA is different from the run's branch head.
+      - name: Download immutable artifact from CI 51335556564
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/Mrchen116/nano-multiagent/actions/artifacts/17665376568/zip > candidate.zip
+          if ($LASTEXITCODE) { throw 'Download failed' }
+          if ((Get-FileHash candidate.zip).Hash -ne 'b744dd5eb6f235df3fa234467687be1e4bc86d08ffd7bcd46d2fc62d5615ea9f') {
+            throw 'Unexpected candidate ZIP'
+          }
+      - name: Verify and stage the packaged desktop on the disposable machine
+        run: |
+          Expand-Archive candidate.zip -DestinationPath candidate
+          $manifest = Get-Content -Raw candidate/manifest.desktop-win32-x64.json | ConvertFrom-Json
+          $installer = 'candidate/Crewden-Desktop-Setup-x64.exe'
+          if ($manifest.source_commit -cne $env:SOURCE_SHA -or (Get-FileHash $installer).Hash -ne $manifest.installer.sha256) {
+            throw 'Unexpected installer'
+          }
+          $p = Start-Process $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+          if ($p.ExitCode) { throw 'Install failed' }
+          Copy-Item "$env:LOCALAPPDATA/CrewdenDesktop/bin" "$env:TEMP/bench-package" -Recurse
+      - name: Run the shared six rounds
+        run: |
+          $env:NODE_PATH = "$env:RUNNER_TEMP/driver/node_modules"
+          node tests/integration/desktop-benchmark.mjs "$env:TEMP/bench-package/CrewdenDesktop.exe" "$env:SOURCE_SHA" report.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:DESKTOP_BENCH_REPORT = "$pwd/report.json"
+          node --test tests/integration/desktop-benchmark.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: report.json
+          retention-days: 14
+          if-no-files-found: error

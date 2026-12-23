@@ -45,7 +45,7 @@ test('reject non-host files, redact failure data and protect prior output',{
   const file = join(dir,'private-marker');
   writeFileSync(file,'private-marker');
   const run = () => spawnSync(process.execPath,['tests/integration/desktop-benchmark.mjs',file,'a'.repeat(40),output],
-    {encoding:'utf8',env:{...process.env,OPENAI_API_KEY:'private-marker'}});
+    {encoding:'utf8',env:{...process.env,RUNNER_ENVIRONMENT:'self-hosted',OPENAI_API_KEY:'private-marker'}});
   const result = run();
   assert.equal(result.status,1);
   const raw = readFileSync(output,'utf8');

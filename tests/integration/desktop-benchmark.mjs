@@ -64,8 +64,11 @@ async function run(input,sourceSha,output) {
   try {
     if (win) {
       report.stage = 'requires-disposable-windows-sandbox';
-      if (userInfo().username !== 'WDAGUtilityAccount') throw Error('sandbox required');
-      report.discardWindowsSandboxAfterRun = true;
+      const hosted = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+        process.env.GITHUB_WORKFLOW_REF?.startsWith('Mrchen116/nano-multiagent/.github/workflows/desktop-benchmark.yml@');
+      if (!hosted && userInfo().username !== 'WDAGUtilityAccount') throw Error('disposable machine required');
+      report.windowsIsolation = hosted ? 'github-hosted' : 'sandbox';
+      report.discardWindowsSandboxAfterRun = !hosted;
       report.stage = 'candidate';
     }
     const {exe,manifest,digest} = await candidate(input,sourceSha);
