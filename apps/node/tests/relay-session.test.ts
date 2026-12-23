@@ -1,0 +1,146 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { RegistrationAck, WebRelayOptions } from '@nano/channels';
+import { createRelaySession } from '../src/relay-session.js';
+import { createRelayInbound } from '../src/relay-inbound.js';
+
+// Control the time between registration, durable recovery and a new connection.
+// The release and scale tests separately run these callbacks over real sockets.
+const transport = vi.hoisted(() => ({
+  options: undefined as WebRelayOptions | undefined,
+  registration: undefined as RegistrationAck | undefined,
+  request: vi.fn(async () => ({})),
+}));
+vi.mock('@nano/channels', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@nano/channels')>()),
+  WebRelayConnection: class {
+    constructor(options: WebRelayOptions) {
+      transport.options = options;
+    }
+    get registration() {
+      return transport.registration;
+    }
+    get ready() {
+      return Boolean(this.registration);
+    }
+    request = transport.request;
+  },
+}));
+
+afterEach(() => {
+  vi.clearAllMocks();
+  transport.registration = undefined;
+  transport.options = undefined;
+});
+
+function fixture(lan = false) {
+  const connected = vi.fn();
+  const start = vi.fn(async () => {});
+  const revoke = vi.fn(),
+    revokeSources = vi.fn();
+  const journalRead = vi.fn();
+  const offline = new Error('fixture reached the HTTP journal');
+  const errors: unknown[] = [];
+  const session = createRelaySession({
+    configuration: {
+      value: {
+        node: { node_id: 'n' },
+        im_service: {
+          url: 'http://127.0.0.1:9',
+          ...(lan ? { lan_im_id: 'team' } : {}),
+        },
+      },
+    },
+    runtime: { partitions: new Map(), start },
+    lifecycle: { connected },
+    agentLifecycle: { synchronize: async () => {} },
+    managed: { revoke },
+    managedEventSources: { revoke: revokeSources },
+    cancelInspections: vi.fn(),
+    recoverAfterReady: vi.fn(),
+    stopping: () => false,
+    inbox: {
+      onJournalAppended: vi.fn(),
+      // Observe WorkSync's first durable read and stop before any external I/O.
+      get throughSeq() {
+        journalRead();
+        throw offline;
+      },
+    },
+    reportError: (error: unknown) => {
+      if (error !== offline) errors.push(error);
+    },
+  } as unknown as Parameters<typeof createRelaySession>[0]);
+  async function state(next: 'ready' | 'reconnecting' | 'revoked') {
+    transport.registration = next === 'ready' ? { agent_lifecycles: [] } : undefined;
+    await transport.options!.onState!(next);
+  }
+  return { session, state, start, connected, journalRead, revoke, revokeSources, errors };
+}
+
+it('discards a late runtime start even if the replacement socket is already ready', async () => {
+  const f = fixture();
+  const blocked = Promise.withResolvers<void>();
+  f.start.mockReturnValueOnce(blocked.promise);
+  const progress = vi.spyOn(f.session.progressPublisher, 'reconnect');
+  const first = f.state('ready');
+  await f.state('reconnecting');
+  await f.state('ready');
+  blocked.resolve();
+  await first;
+  expect(f.errors).toEqual([]);
+  expect(f.connected.mock.calls).toEqual([[false], [true]]);
+  expect(progress).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])('keeps HTTP distinct from progress and revocation (LAN=%s)', async (lan) => {
+  const f = fixture(lan);
+  await f.state('ready');
+  await f.state('reconnecting');
+  try {
+    f.session.progressPublisher.update('a', {
+      session_id: 's',
+      turn_id: '1',
+      native_turn: 1,
+      since_ms: 1,
+      phase: 'retrying',
+      retry: { segment_id: 'r', started_ms: 1, last_retry_ms: 2, retry_count: 1, reason: 'timeout' },
+    });
+    expect(transport.request).not.toHaveBeenCalled();
+    f.session.workSync.start();
+    expect(f.journalRead).toHaveBeenCalledTimes(lan ? 0 : 1);
+    expect(f.revoke).not.toHaveBeenCalled();
+    await f.session.workSync.stop();
+    await f.state('revoked');
+    f.journalRead.mockClear();
+    f.session.workSync.start();
+    expect(f.journalRead).not.toHaveBeenCalled();
+    expect(f.revoke).toHaveBeenCalledOnce();
+    expect(f.revokeSources).toHaveBeenCalledOnce();
+    expect(f.errors).toEqual([]);
+  } finally {
+    await f.session.workSync.stop();
+    f.session.progressPublisher.stop();
+  }
+});
+
+it('keeps permission answers and read-only Work available while holding ordinary dispatch for an update', async () => {
+  const dispatch = vi.fn(),
+    answer = vi.fn(async () => true);
+  const trackAdmission = vi.fn((task: () => Promise<void>) => task());
+  const inbound = createRelayInbound({
+    connection: { lifecycleSync: Promise.resolve() },
+    paRuntime: {},
+    workerApprovals: { answer },
+    dispatch,
+    trackAdmission,
+    updating: () => true,
+    stopping: () => false,
+  } as unknown as Parameters<typeof createRelayInbound>[0]);
+  await inbound.onFrame({ type: 'node.cron.delete.request', payload: {} });
+  await inbound.onFrame({ type: 'node.work.query', payload: { request_id: 'query' } });
+  const payload = { kind: 'permission_response', request_id: 'answer' };
+  await inbound.onFrame({ type: 'node.streaming_delta', payload });
+  expect(dispatch.mock.calls).toEqual([['node.work.query', { request_id: 'query' }]]);
+  expect(answer).toHaveBeenCalledWith(payload);
+  expect(trackAdmission).toHaveBeenCalledOnce();
+});
