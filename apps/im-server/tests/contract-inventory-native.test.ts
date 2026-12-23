@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 it('locates both Swift member actions, session modes, the desktop router, IPC, host bridges and the install command', () => {
   const host = 'apps/desktop/src/host_server.rs';
+  const hostFiles = [host, ...globSync('apps/desktop/src/host_server/*.rs', {cwd: root}).map(file => file.replaceAll('\\', '/'))];
   const routes = 'apps/desktop/src/generated_desktop_http.rs';
   const tray = 'apps/desktop/src/tray.rs';
   const updater = 'apps/desktop/src/updater.rs';
@@ -19,7 +20,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
   const member = 'src/IM/ios/NanoIM/Features/Me/SettingsModels.swift';
   const auth = 'src/IM/ios/NanoIM/Client/Session.swift';
   const bridge = 'src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift';
-  const rows = discoverNative(root, [host, routes, tray, updater, desktopNode, installer, member, auth, bridge, tunnel, build]);
+  const rows = discoverNative(root, [...hostFiles, routes, tray, updater, desktopNode, installer, member, auth, bridge, tunnel, build]);
   for (const [file, boundary, operation, marker] of [
     [member, 'im-http', 'POST /im/v1/company/members/{param}/approve', 'approve ?'],
     [member, 'im-http', 'POST /im/v1/company/members/{param}/suspend', 'approve ?'],
@@ -29,11 +30,11 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
     [routes, 'desktop-http', 'ANY /im/*path', '.route('],
     [tray, 'desktop-http', 'GET /desktop/bootstrap', 'desktop_http::BOOTSTRAP.path'],
     [updater, 'im-http', 'POST /im/v1/nodes/:node_id/update', 'desktop_http::NODE_UPDATE'],
-    [host, 'im-http', 'POST /im/v1/auth/login', 'desktop_http::AUTH_LOGIN'],
-    [host, 'desktop-local-cli', 'local-admin browser', 'invoke_local_admin'],
-    [host, 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
-    [host, 'desktop-local-cli', 'local-admin inspect supervision', 'run_local_admin_sync'],
-    [host, 'host-bridge', '__CREWDEN_DESKTOP__', '<script>'],
+    ['apps/desktop/src/host_server/auth_routes.rs', 'im-http', 'POST /im/v1/auth/login', 'desktop_http::AUTH_LOGIN'],
+    ['apps/desktop/src/host_server/node_admin.rs', 'desktop-local-cli', 'local-admin browser', 'invoke_local_admin'],
+    ['apps/desktop/src/host_server/local_bridge.rs', 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
+    ['apps/desktop/src/host_server/node_lifecycle.rs', 'desktop-local-cli', 'local-admin inspect supervision', 'run_local_admin_sync'],
+    ['apps/desktop/src/host_server/boot_context.rs', 'host-bridge', '__CREWDEN_DESKTOP__', '<script>'],
     [bridge, 'host-bridge', 'intelligentUI', 'addScriptMessageHandler'],
     [installer, 'im-http', 'GET /install/manifest.json', 'fetch'],
     [installer, 'script-http', 'GET <dynamic: "$NANO_DOWNLOAD_URL">', 'fetch_package'],
@@ -44,7 +45,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
     expect(row, file + ' ' + operation).toBeDefined();
     expect(readFileSync(join(root, file), 'utf8').split('\n')[row!.line - 1]).toContain(marker);
   }
-  expect(rows.some(row => row.file === host && row.role === 'provider' && row.operation === 'GET /im/v1/auth/me')).toBe(false);
+  expect(rows.some(row => hostFiles.includes(row.file) && row.role === 'provider' && row.operation === 'GET /im/v1/auth/me')).toBe(false);
 });
 
 it('finds new callers and chained methods while keeping helpers unresolved and test fixtures out', () => {
