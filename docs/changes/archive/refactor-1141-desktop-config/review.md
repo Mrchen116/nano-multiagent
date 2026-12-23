@@ -2,8 +2,8 @@
 
 ## 范围与版本
 
-- M1 配置拆分与宿主发布测试。executed_base 和 effective_base 为 a9c3dffe02d5506c811586d23cefcb83a5324e25。
-- validated_at 和 effective_through 为 387c4afc22e72706349dca902c975127783db627。后续仅添加记录与归档。
+- M1 配置拆分与宿主发布测试。executed_base: a9c3dffe02d5506c811586d23cefcb83a5324e25。
+- validated_at: 387c4afc22e72706349dca902c975127783db627。后续仅添加记录与归档。
 - 整体结论 Approved。
 
 ## 审查结果
