@@ -79,13 +79,13 @@ final class ChatPhaseTests: XCTestCase {
         let user = AuthUser(id: "user", username: "user", display_name: "User", owner_id: "user", locale: "en",
                             membership_status: "active", is_company_admin: false, owned_node_ids: [], created_at: "now")
         let store = ChatStore(client: IMClient(baseURL: URL(string: "https://im.example.test")!), user: user)
-        store.listPhase = .loaded
+        store.inbox.listPhase = .loaded
         store.connection = .online
-        store.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"a","title":"A","participants":[],"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
+        store.inbox.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"a","title":"A","participants":[],"participant_ids":[],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
         store.resetProjection()
-        XCTAssertEqual(store.listPhase, .loadingFirst, "purge returns the content phase, not `empty`")
+        XCTAssertEqual(store.inbox.listPhase, .loadingFirst, "purge returns the content phase, not `empty`")
         XCTAssertEqual(store.connection, .starting)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
         guard case .opening = store.storage else {
             return XCTFail("storage state is owned by the controller and is not reset here")
         }

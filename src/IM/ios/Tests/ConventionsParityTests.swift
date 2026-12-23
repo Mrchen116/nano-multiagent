@@ -153,7 +153,7 @@ final class ConventionsParityTests: XCTestCase {
 
         let store = ChatStore(client: IMClient(baseURL: URL(string: "https://im.example.test")!), user: user)
         defer { store.resetProjection() }
-        store.conversations = [
+        store.inbox.conversations = [
             Conversation(
                 id: "chat-open", title: "Open Room", participants: [], participant_ids: ["owner"],
                 type: "group", owner_id: "owner", creator_id: "owner", is_pinned: false,
@@ -165,7 +165,7 @@ final class ConventionsParityTests: XCTestCase {
                 is_muted: true, unread_count: 5, created_at: "now"
             )
         ]
-        XCTAssertEqual(Conversation.totalUnreadBadge(store.conversations), 1)
+        XCTAssertEqual(Conversation.totalUnreadBadge(store.inbox.conversations), 1)
 
         // 1. Ordinary human `message.created` with `notification_hint` raises banner without leaking body
         let humanFrame = Data(#"""
@@ -176,7 +176,7 @@ final class ConventionsParityTests: XCTestCase {
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: humanFrame))
         XCTAssertEqual(store.banner?.conversationID, "chat-open")
         XCTAssertFalse(store.banner?.summaryLabel.contains("secret") ?? true)
-        XCTAssertEqual(Conversation.totalUnreadBadge(store.conversations), 2)
+        XCTAssertEqual(Conversation.totalUnreadBadge(store.inbox.conversations), 2)
         store.banner = nil
 
         // 2. Owner's own external Feishu/WeChat mirror (`eligible: false`) does NOT trigger banner
@@ -232,7 +232,7 @@ final class ConventionsParityTests: XCTestCase {
          "data":{"conversation_id":"chat-open","unread_count":0,"is_muted":false}}
         """#.utf8)
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: readFrame))
-        XCTAssertEqual(Conversation.totalUnreadBadge(store.conversations), 0)
+        XCTAssertEqual(Conversation.totalUnreadBadge(store.inbox.conversations), 0)
 
         // 7. Read-only observer PA direct categorizes as `network` and suppresses both hint & fallback banners
         let obsPA = Conversation(
@@ -251,7 +251,7 @@ final class ConventionsParityTests: XCTestCase {
             is_observer: true
         )
         XCTAssertEqual(obsPA.category, "network")
-        store.conversations.append(obsPA)
+        store.inbox.conversations.append(obsPA)
 
         let obsHint = Data(#"""
         {"op":"event","event_type":"message.created","event_id":6,"conversation_id":"bob-pa",
@@ -420,7 +420,7 @@ final class ConventionsParityTests: XCTestCase {
         _ = try await session.login(username: "owner", password: "pw")
         let store = ChatStore(client: IMClient(baseURL: session.baseURL, session: session), user: user)
         defer { store.resetProjection() }
-        store.conversations = [conv]
+        store.inbox.conversations = [conv]
         store.unreadThreads["chat-v10"] = [
             UnreadThreadSummary(root_message_id: "root-1", unread_count: 3, root_created_at: "2026-10-20T00:01:00Z", latest_reply_at: "2026-10-20T00:05:00Z")
         ]
@@ -436,9 +436,9 @@ final class ConventionsParityTests: XCTestCase {
         let readEvent = try JSONDecoder().decode(UserEvent.self, from: readEventData)
         await store.consume(readEvent)
 
-        XCTAssertEqual(store.conversations.first?.unread_count, 2)
-        XCTAssertEqual(store.conversations.first?.main_unread_count, 2)
-        XCTAssertEqual(store.conversations.first?.unread_thread_count, 0)
+        XCTAssertEqual(store.inbox.conversations.first?.unread_count, 2)
+        XCTAssertEqual(store.inbox.conversations.first?.main_unread_count, 2)
+        XCTAssertEqual(store.inbox.conversations.first?.unread_thread_count, 0)
         XCTAssertEqual(store.unreadThreads["chat-v10"] ?? [], [])
         XCTAssertEqual(store.history.timelines["chat-v10"]?.first?.message?.thread?.unread_count, 0)
     }

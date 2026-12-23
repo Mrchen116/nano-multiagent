@@ -224,7 +224,7 @@ final class OptimisticSendTests: XCTestCase {
             store.drafts["chat"] = "bye"
             await store.send("chat")
             XCTAssertTrue(store.optimisticMessages.isEmpty)
-            XCTAssertFalse(store.revokedChats.contains("chat"))
+            XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
 
@@ -236,7 +236,7 @@ final class OptimisticSendTests: XCTestCase {
             store.drafts["chat"] = "hi"
             await store.send("chat")
             XCTAssertTrue(store.optimisticMessages.isEmpty)
-            XCTAssertFalse(store.revokedChats.contains("chat"))
+            XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
 
@@ -248,7 +248,7 @@ final class OptimisticSendTests: XCTestCase {
             _ = store.enqueueThreadSend("chat", rootID: "gone-root", text: "reply")
             try await waitUntil { store.unavailableThreadRoots.contains("gone-root") }
             XCTAssertTrue(store.optimisticTail(conversationID: "chat", threadRootID: "gone-root").isEmpty)
-            XCTAssertFalse(store.revokedChats.contains("chat"))
+            XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
 
@@ -426,7 +426,7 @@ final class OptimisticSendTests: XCTestCase {
             await transport.releasePost(forContent: "t1", status: 503)
 
             let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-            restored.conversations = store.conversations
+            restored.inbox.conversations = store.inbox.conversations
             await restored.restoreAttempts()
             XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: nil).map(\.key), [k1, k2, k3])
             XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: "root-1").map(\.key), [kt1, kt2, kt3])
@@ -453,7 +453,7 @@ final class OptimisticSendTests: XCTestCase {
             let sqlStore = ChatStore(client: IMClient(baseURL: origin, session: session), user: user, controller: controller)
             let repo = try XCTUnwrap(sqlStore.repository)
             let ctx = try await repo.writeContext()
-            _ = try await repo.applySnapshot(store.conversations, maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
+            _ = try await repo.applySnapshot(store.inbox.conversations, maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
             await sqlStore.loadSeed()
 
             sqlStore.drafts["chat"] = "sql-1"
@@ -490,7 +490,7 @@ final class OptimisticSendTests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
         let store = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-        store.conversations = [
+        store.inbox.conversations = [
             Conversation(
                 id: "chat",
                 title: "Chat",

@@ -74,7 +74,7 @@ extension ChatLocalFirstTests {
         let (store, _) = try await seededStore(conversations: ["g1", "g2"], messages: 0)
         var inspected = try conversation("g1")
         inspected.title = "张三、李四、王五"
-        store.inspectedConversation = inspected
+        store.inbox.inspectedConversation = inspected
 
         let preview1 = MessagePreviewItem(
             conversation_id: "g1", message_id: "m1", status: "available",
@@ -98,8 +98,8 @@ extension ChatLocalFirstTests {
         let frame = #"{"op":"event","event_type":"conversation.updated","data":{"conversation_id":"g1","title":"张三、李小明、王五"}}"#
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(frame.utf8)))
 
-        XCTAssertEqual(store.conversations.first { $0.id == "g1" }?.title, "张三、李小明、王五")
-        XCTAssertEqual(store.inspectedConversation?.title, "张三、李小明、王五")
+        XCTAssertEqual(store.inbox.conversations.first { $0.id == "g1" }?.title, "张三、李小明、王五")
+        XCTAssertEqual(store.inbox.inspectedConversation?.title, "张三、李小明、王五")
         XCTAssertNil(store.previews.cachedMessagePreview(conversationID: "g1", messageID: "m1"), "Updated group must invalidate cached previews for that conversation")
         XCTAssertNotNil(store.previews.cachedMessagePreview(conversationID: "g2", messageID: "m2"), "Other conversations' cached previews must remain intact")
         store.resetProjection()

@@ -184,12 +184,12 @@ struct ThreadView: View {
     }
     private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
     private var liveConversation: Conversation {
-        (store.inspectedConversation?.id == conversation.id ? store.inspectedConversation : store.conversations.first { $0.id == conversation.id }) ?? conversation
+        (store.inbox.inspectedConversation?.id == conversation.id ? store.inbox.inspectedConversation : store.inbox.conversations.first { $0.id == conversation.id }) ?? conversation
     }
     private var cleanup: Int { store.threadCleanupRevision(conversation.id) }
     private var threadScopeKey: String { ChatStore.threadScopeKey(conversationID: conversation.id, rootMessageID: root.id) }
     private var unavailable: Bool {
-        denied || store.connection.requiresSignOut || store.revokedChats.contains(conversation.id) || store.checkingAccess.contains(conversation.id)
+        denied || store.connection.requiresSignOut || store.access.revokedChats.contains(conversation.id) || store.access.checkingAccess.contains(conversation.id)
             || store.isThreadMessageDiscarded(root.id) || store.unavailableThreadRoots.contains(root.id)
     }
     private var offline: Bool {
@@ -297,7 +297,7 @@ struct ThreadView: View {
                         }
                     }.padding(10)
                 }
-                if store.checkingAccess.contains(conversation.id) {
+                if store.access.checkingAccess.contains(conversation.id) {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if unavailable {
                     Text(L("这个话题已不可访问。", "This thread is no longer available."))
@@ -324,7 +324,7 @@ struct ThreadView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if canCompose {
                 composer
-            } else if !unavailable && !store.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
+            } else if !unavailable && !store.access.checkingAccess.contains(conversation.id) && liveConversation.can_write == false {
                 readOnlyFooter
             }
         }
@@ -450,8 +450,8 @@ struct ThreadView: View {
             cardPresentations.clear()
             if store.openThreadRoot == root.id { store.openThreadRoot = nil }
         }
-        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.checkingAccess.contains(conversation.id))) {
-            if !store.checkingAccess.contains(conversation.id) { await load() }
+        .task(id: Load(revision: store.threadRevision, cleanup: cleanup, checkingAccess: store.access.checkingAccess.contains(conversation.id))) {
+            if !store.access.checkingAccess.contains(conversation.id) { await load() }
         }
     }
 
@@ -642,7 +642,7 @@ struct ThreadView: View {
 
     private func contactForMention(_ actor: ActorRef) -> Contact? {
         if actor.type == "agent" {
-            return store.agentContacts[actor.id]
+            return store.directory.agentContacts[actor.id]
                 ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
         }
         let uid = actor.user_id ?? actor.id

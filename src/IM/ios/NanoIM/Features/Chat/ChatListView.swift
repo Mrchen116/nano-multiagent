@@ -11,7 +11,7 @@ struct ChatListView: View {
     @State private var personal: NativePersonalAgentState?
     private var personalID: String? {
         if let personal { return personal.creation == nil ? personal.binding?.conversation_id : nil }
-        return store.conversations.first {
+        return store.inbox.conversations.first {
             $0.type == "direct" && $0.peerAgent?.role == "personal" && $0.participants.contains { $0.type == "user" && $0.id == store.user.id }
         }?.id
     }
@@ -93,7 +93,7 @@ struct ChatListView: View {
     }
     var filtered: [Conversation] {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.conversations.filter {
+        return store.inbox.conversations.filter {
             if category == "all" && trimmed.isEmpty && $0.is_observer == true { return false }
             return (category == "all" || $0.category == category)
                 && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) || (preview($0) ?? "").localizedCaseInsensitiveContains(trimmed))
@@ -135,9 +135,9 @@ struct ChatListView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }.listRowSeparator(.hidden)
             }
-            if store.listPhase == .failed || (store.listPhase == .loadingFirst && store.listError != nil) {
+            if store.inbox.listPhase == .failed || (store.inbox.listPhase == .loadingFirst && store.inbox.listError != nil) {
                 loadFailure
-            } else if store.listPhase == .loadingFirst {
+            } else if store.inbox.listPhase == .loadingFirst {
                 // A5: the count above is the whole story before the first successful sync; a
                 // placeholder conversation row would be a row that cannot be opened.
                 if store.pendingCount > 0 {
@@ -147,7 +147,7 @@ struct ChatListView: View {
                     }.listRowSeparator(.hidden)
                 } else { ProgressView(L("正在加载聊天…", "Loading conversations…")) }
             }
-            if let error = store.listError, store.listPhase == .loaded || store.listPhase == .empty {
+            if let error = store.inbox.listError, store.inbox.listPhase == .loaded || store.inbox.listPhase == .empty {
                 CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
                     Task { await store.retryListError() }
                 }
@@ -155,7 +155,7 @@ struct ChatListView: View {
                 .listRowSeparator(.hidden)
             }
             if showPersonalRow {
-                if let chat = store.conversations.first(where: { $0.id == personalID }) {
+                if let chat = store.inbox.conversations.first(where: { $0.id == personalID }) {
                     let paStatus = personalDisplayStatus(agentID: personal?.binding?.agent_id ?? chat.peerAgent?.id)
                     personalRow(
                         chat: chat,
@@ -185,7 +185,7 @@ struct ChatListView: View {
             let trimmedQuery = search.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedQuery.isEmpty {
                 ChatMessageSearch(store: store, query: trimmedQuery, category: category, open: open)
-            } else if filtered.isEmpty, [.empty, .loaded].contains(store.listPhase), personalID == nil || !showPersonalRow {
+            } else if filtered.isEmpty, [.empty, .loaded].contains(store.inbox.listPhase), personalID == nil || !showPersonalRow {
                 VStack(spacing: 10) {
                     Text(category == "all" ? L("还没有聊天", "No conversations yet") : L("这里还没有会话", "No conversations here yet"))
                         .font(.headline)
@@ -219,7 +219,7 @@ struct ChatListView: View {
             .refreshable {
                 await store.loadConversations()
                 await readPersonal()
-                await store.loadAgentHealthContacts()
+                await store.directory.loadAgentHealthContacts()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -307,7 +307,7 @@ struct ChatListView: View {
 
     private func personalDisplayStatus(agentID: String?) -> AgentDisplayStatusContract? {
         let bindingUnavailable = personal?.binding?.status == "unavailable"
-        if let agentID, let contact = store.agentContacts[agentID] {
+        if let agentID, let contact = store.directory.agentContacts[agentID] {
             let unavailable = contact.runtime_unavailable ?? bindingUnavailable
             return resolveAgentDisplayStatus(
                 nodeStatus: contact.status,
@@ -385,8 +385,8 @@ struct ChatListView: View {
     private func conversationRow(_ chat: Conversation) -> some View {
         let directAgentID: String? = (chat.category == "agent" && chat.is_observer != true && chat.direct_kind != "agent-agent")
             ? chat.peerAgent?.id : nil
-        let rowStatus = store.agentDisplayStatus(for: directAgentID)
-        let rowPresence = store.agentAvatarDot(for: directAgentID)
+        let rowStatus = store.directory.agentDisplayStatus(for: directAgentID)
+        let rowPresence = store.directory.agentAvatarDot(for: directAgentID)
         return Button { open(chat.id) } label: {
             HStack(spacing: 12) {
                 AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42, presence: rowPresence)
@@ -541,7 +541,7 @@ struct DistillView: View {
     @State private var scope = "agent"
     @State private var error: String?
     @State private var busy = false
-    private var candidates: [Conversation] { store.conversations.filter { $0.category == "agent" && $0.source_agent_id != nil && $0.source_node_id != nil && $0.run_state != "running" } }
+    private var candidates: [Conversation] { store.inbox.conversations.filter { $0.category == "agent" && $0.source_agent_id != nil && $0.source_node_id != nil && $0.run_state != "running" } }
     var body: some View {
         NavigationStack {
             CrewdenFormPage {

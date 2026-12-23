@@ -71,7 +71,7 @@ extension ChatStore {
     func timelinePhase(_ id: String) -> ChatTimelinePhase {
         if (history.timelines[id] ?? []).contains(where: { $0.message != nil }) { return .loaded }
         if history.receivedTimelineResults.contains(id) { return .empty }
-        if let failure = continuity.readFailures[.timeline(id)] {
+        if let failure = transport.continuity.readFailures[.timeline(id)] {
             return failure.isTemporary ? .needsConnection : .failed
         }
         switch connection {
@@ -83,7 +83,7 @@ extension ChatStore {
     /// Entering a cached chat never waits for the detail request (including its timeout).
     func openConversation(_ id: String) async {
         selectedID = id
-        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+        guard access.canRead(id) else { return }
         await loadLocalTimeline(id)
         async let detail: Void = inspectConversation(id)
         async let messages: Void = loadChat(id)
@@ -95,7 +95,7 @@ extension ChatStore {
         let owner = sendEpoch
         func checkLocation() throws {
             guard !Task.isCancelled, owner == sendEpoch, messageLocation == location else { throw CancellationError() }
-            if revokedChats.contains(id) || checkingAccess.contains(id) {
+            if access.revokedChats.contains(id) || access.checkingAccess.contains(id) {
                 throw APIError(status: 403, detail: L("无法访问原文。", "The original message is unavailable."))
             }
         }
@@ -141,14 +141,14 @@ extension ChatStore {
             if owner == sendEpoch && !Task.isCancelled { await inspectConversation(id) }
             throw error
         }
-        guard owner == sendEpoch, !Task.isCancelled, !checkingAccess.contains(id), !revokedChats.contains(id),
+        guard owner == sendEpoch, !Task.isCancelled, access.canRead(id),
               page.execution_cleanup_revision >= (history.executionCleanupRevisions[id] ?? 0) else { throw CancellationError() }
         observeExecutionCleanup(id, revision: page.execution_cleanup_revision)
         return page
     }
 
     func canDisplayContext(_ page: MessageContextPage, in id: String) -> Bool {
-        !checkingAccess.contains(id) && !revokedChats.contains(id)
+        access.canRead(id)
             && page.execution_cleanup_revision == (history.executionCleanupRevisions[id] ?? 0)
     }
 
@@ -162,7 +162,7 @@ extension ChatStore {
     }
 
     func loadChat(_ id: String, older: Bool = false) async {
-        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+        guard access.canRead(id) else { return }
         let scope: ChatReadScope = older ? .earlier(id) : .timeline(id)
         let token = epoch
         // Local first: an open conversation paints from disk before the request completes.
@@ -170,11 +170,11 @@ extension ChatStore {
         guard token == epoch, !Task.isCancelled else { return }
         if older, history.before[id] == nil { return }
         guard let request = try? await readRequest() else { return }
-        threadReads[request.sequence] = (id, [:])
-        defer { threadReads[request.sequence] = nil }
+        receipts.begin(request, in: id)
+        defer { receipts.end(request) }
         do {
             var page = try await client.messages(id, before: older ? history.before[id] : nil)
-            guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+            guard token == epoch, !Task.isCancelled, access.canRead(id) else { return }
             let revision = page.execution_cleanup_revision ?? 0
             let advanced = observeExecutionCleanup(id, revision: revision)
             guard revision == (history.executionCleanupRevisions[id] ?? 0) else { return }
@@ -183,7 +183,7 @@ extension ChatStore {
                 if let repository = request.repository, let context = request.context {
                     _ = try await repository.applyPage(id, items: [], executionCleanupRevision: revision, write: context)
                 }
-                dirtyChats.insert(id); scheduleRefresh()
+                journal.dirtyChats.insert(id); scheduleRefresh()
                 return
             }
             let anchor = history.pendingReadingPositions[id]
@@ -197,12 +197,12 @@ extension ChatStore {
                       let next = page.next_before_message_id {
                     bridgedPages += 1
                     let previous = try await client.messages(id, before: next)
-                    guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+                    guard token == epoch, !Task.isCancelled, access.canRead(id) else { return }
                     if observeExecutionCleanup(id, revision: previous.execution_cleanup_revision ?? 0) {
                         if let repository = request.repository, let context = request.context {
                             _ = try await repository.applyPage(id, items: [], executionCleanupRevision: previous.execution_cleanup_revision ?? 0, write: context)
                         }
-                        dirtyChats.insert(id); scheduleRefresh()
+                        journal.dirtyChats.insert(id); scheduleRefresh()
                         return
                     }
                     guard revision == (history.executionCleanupRevisions[id] ?? 0), (previous.execution_cleanup_revision ?? 0) == revision else { return }
@@ -218,19 +218,19 @@ extension ChatStore {
             guard await isCurrent(request), revision == (history.executionCleanupRevisions[id] ?? 0) else { return }
             let waiting = try await applyNetworkPage(id, page: page, older: older, replaceWindow: replaceWindow, request: request)
             guard await isCurrent(request), revision == (history.executionCleanupRevisions[id] ?? 0) else { return }
-            confirmMessageDelivery(page.items.compactMap(\.message).filter {
+            receipts.confirmMessageDelivery(page.items.compactMap(\.message).filter {
                 $0.receipts_requested == true && $0.sender_user_id != user.id
-            }.map(\.id))
+            }.map(\.id), client: client)
             if older || replaceWindow || history.before[id] == nil { history.before[id] = page.next_before_message_id }
             if !older, let serverUnreadThreads = page.unread_threads {
-                unreadThreads[id] = applyingThreadReads(serverUnreadThreads, request: request)
+                unreadThreads[id] = receipts.applyingThreadReads(serverUnreadThreads, request: request)
             }
             if !older, let anchor, history.pendingReadingPositions[id] == anchor {
                 history.pendingReadingPositions[id] = nil
                 if page.items.contains(where: { $0.id == anchor }) { history.restoreReadingPositions[id] = anchor }
             }
             readSucceeded(scope, request: request)
-            if !older, selectedID == id, latestReadResult[scope] == request.sequence {
+            if !older, selectedID == id, transport.latestReadResult[scope] == request.sequence {
                 currentWait = waiting.map { ($0.messageID, $0.wait, Date()) }
             }
             await recoverPending(id)
@@ -266,10 +266,10 @@ extension ChatStore {
     /// Merge the durable window into the rendered projection. `TimelineMerge` supplies the
     /// same `(created_at, id)` order the network merge uses, so a correction cannot reorder rows.
     func loadLocalTimeline(_ id: String) async {
-        guard !revokedChats.contains(id), !checkingAccess.contains(id),
+        guard access.canRead(id),
               let request = try? await readRequest(), let repository = request.repository,
               let page = try? await repository.timeline(id), await isCurrent(request),
-              !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
+              access.canRead(id) else { return }
         guard page.executionCleanupRevision >= (history.executionCleanupRevisions[id] ?? 0) else { return }
         observeExecutionCleanup(id, revision: page.executionCleanupRevision)
         if !page.items.isEmpty {
@@ -297,7 +297,7 @@ extension ChatStore {
             observeExecutionCleanup(id, revision: revision)
             history.merge(page.items, into: id, older: older, replaceWindow: replaceWindow)
         }
-        if let counts = threadReads[request.sequence]?.counts, !counts.isEmpty, var items = history.timelines[id] {
+        if let counts = receipts.counts(for: request), !counts.isEmpty, var items = history.timelines[id] {
             for index in items.indices {
                 if let remaining = counts[items[index].id] { items[index].message?.thread?.unread_count = remaining }
             }

@@ -33,7 +33,7 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testGroupConflictKeepsLocalEditUntilExplicitlyLoadingLatest() async throws {
         let (runtime, transport) = try await makeRuntime()
-        runtime.chat.conversations = [Conversation(
+        runtime.chat.inbox.conversations = [Conversation(
             id: "chat", title: "Chat", participants: [], participant_ids: ["viewer"], type: "group",
             owner_id: "viewer", creator_id: "viewer", is_pinned: false, is_muted: false,
             unread_count: 0, created_at: "now"
@@ -427,7 +427,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertNotEqual(runtime.presentationLease, firstLease)
         let reads = await transport.draftReads
         XCTAssertEqual(reads, 1)
-        runtime.chat.checkingAccess.insert(runtime.message.conversation_id)
+        runtime.chat.access.checkingAccess.insert(runtime.message.conversation_id)
         XCTAssertFalse(runtime.acceptsPresentation(generation))
         XCTAssertNil(entry.webView())
         cache.clear()
@@ -520,9 +520,9 @@ final class InteractiveRuntimeTests: XCTestCase {
     func testReplacingAGroupCardKeepsTheConflictOnTheOriginalDraft() async throws {
         let (initial, transport) = try await makeRuntime(catalog: "nano-iui-1")
         await initial.chat.inspectConversation("chat")
-        var group = try XCTUnwrap(initial.chat.inspectedConversation)
+        var group = try XCTUnwrap(initial.chat.inbox.inspectedConversation)
         group.type = "group"
-        initial.chat.inspectedConversation = group
+        initial.chat.inbox.inspectedConversation = group
         await initial.load()
         let edit: JSONValue = .object(["type": .string("state"), "touched": .bool(true), "sequence": .number(1),
                                        "state": .object(["choice": .string("local")])])

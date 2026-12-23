@@ -7,8 +7,8 @@ extension ChatLocalFirstTests {
         let (store, _) = try await seededStore(conversations: ["a", "b"], messages: 0)
         let preference = #"{"op":"event","event_type":"conversation.preference_updated","data":{"conversation_id":"a","is_pinned":true,"is_muted":true}}"#
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(preference.utf8)))
-        let target = try XCTUnwrap(store.conversations.first { $0.id == "a" })
-        let other = try XCTUnwrap(store.conversations.first { $0.id == "b" })
+        let target = try XCTUnwrap(store.inbox.conversations.first { $0.id == "a" })
+        let other = try XCTUnwrap(store.inbox.conversations.first { $0.id == "b" })
         XCTAssertTrue(target.is_pinned && target.is_muted)
         XCTAssertFalse(other.is_pinned || other.is_muted)
         let ordinary = #"{"op":"event","event_type":"message.completed","event_id":5,"data":{"conversation_id":"a","message_id":"m"},"notification_hint":{"eligible":true,"dedupe_key":"message:m","is_muted":false,"mentions_viewer":false,"target_route":"/chat/a"}}"#
@@ -24,27 +24,27 @@ extension ChatLocalFirstTests {
             let row = try wireFixture(try conversation("a"))
             await stub.setDetail(nil, status: 503)
             await store.updateConversationPreference("a", key: key, value: true)
-            XCTAssertNotNil(store.listError)
+            XCTAssertNotNil(store.inbox.listError)
             await stub.setDetail(row)
             await store.retryListError()
-            XCTAssertNil(store.listError, "The notice must retry and consume this preference's own failure")
+            XCTAssertNil(store.inbox.listError, "The notice must retry and consume this preference's own failure")
 
             await stub.setDetail(nil, status: 503)
             await store.updateConversationPreference("a", key: key, value: true)
             let otherKey = key == "is_pinned" ? "is_muted" : "is_pinned"
             await stub.setDetail(row)
             await store.updateConversationPreference("a", key: otherKey, value: true)
-            XCTAssertNotNil(store.listError, "A successful Mute is not recovery of a failed Pin, or vice versa")
+            XCTAssertNotNil(store.inbox.listError, "A successful Mute is not recovery of a failed Pin, or vice versa")
             await store.updateConversationPreference("a", key: key, value: true)
-            XCTAssertNil(store.listError)
+            XCTAssertNil(store.inbox.listError)
 
             await stub.hold("/im/v1/conversations/a", body: row)
             let inFlight = Task { await store.updateConversationPreference("a", key: key, value: false) }
             await stub.waitUntilHeld()
-            store.listError = "unrelated local draft could not be saved"
+            store.inbox.listError = "unrelated local draft could not be saved"
             await stub.release()
             await inFlight.value
-            XCTAssertEqual(store.listError, "unrelated local draft could not be saved", "An older action completing must not consume another operation's failure")
+            XCTAssertEqual(store.inbox.listError, "unrelated local draft could not be saved", "An older action completing must not consume another operation's failure")
             store.resetProjection()
             try await store.repository?.close()
         }
@@ -66,7 +66,7 @@ extension ChatLocalFirstTests {
         unreadConv.unread_count = 3
         unreadConv.main_unread_count = 1
         unreadConv.unread_thread_count = 1
-        store.conversations = store.conversations.map { $0.id == "a" ? unreadConv : $0 }
+        store.inbox.conversations = store.inbox.conversations.map { $0.id == "a" ? unreadConv : $0 }
 
         var clearedConv = unreadConv
         clearedConv.unread_count = 0
@@ -93,7 +93,7 @@ extension ChatLocalFirstTests {
 
         let payloads = await stub.readPayloads()
         XCTAssertEqual(payloads, ["m-main-tail", "m-thread-tail"])
-        let updated = try XCTUnwrap(store.conversations.first { $0.id == "a" })
+        let updated = try XCTUnwrap(store.inbox.conversations.first { $0.id == "a" })
         XCTAssertEqual(updated.unread_count, 0)
         XCTAssertEqual(updated.unread_thread_count, 0)
 
@@ -107,7 +107,7 @@ extension ChatLocalFirstTests {
         unreadConv.unread_count = 2
         unreadConv.main_unread_count = 0
         unreadConv.unread_thread_count = 1
-        store.conversations = [unreadConv]
+        store.inbox.conversations = [unreadConv]
 
         let rootMsgJSON = """
         {"id":"root-1","conversation_id":"a","sender_user_id":"u_peer","sender_type":"user","delivery_status":"completed","permission_requests":[],"sender":{"type":"user","id":"u_peer","display_name":"Peer"},"content":"root","attachments":[],"created_at":"2026-12-16T00:00:00Z","thread":{"root_message_id":"root-1","reply_count":2,"unread_count":2,"latest_at":"2026-12-16T01:05:00Z","latest_preview":"reply","participants":[]}}
@@ -127,7 +127,7 @@ extension ChatLocalFirstTests {
         // First attempt fails on POST /read -> surfaces error in `listError`.
         await stub.setDetail(nil, status: 503)
         await store.markConversationAllRead("a")
-        XCTAssertNotNil(store.listError)
+        XCTAssertNotNil(store.inbox.listError)
         XCTAssertEqual(store.history.timelines["a"]?.first?.message?.thread?.unread_count, 2)
 
         // Retry succeeds -> clears `listError` and zeros cached timeline root `thread?.unread_count`.
@@ -136,7 +136,7 @@ extension ChatLocalFirstTests {
         clearedConv.unread_thread_count = 0
         await stub.setDetail(try wireFixture(clearedConv))
         await store.retryListError()
-        XCTAssertNil(store.listError)
+        XCTAssertNil(store.inbox.listError)
         XCTAssertEqual(store.history.timelines["a"]?.first?.message?.thread?.unread_count, 0)
 
         store.resetProjection()
@@ -146,9 +146,9 @@ extension ChatLocalFirstTests {
     func testConversationUpdatedPatchesListInspectedConversationAndRepositoryInPlace() async throws {
         let (store, _) = try await seededStore(conversations: ["a", "b"], messages: 0)
         store.selectedID = "a"
-        store.inspectedConversation = store.conversations.first { $0.id == "a" }
+        store.inbox.inspectedConversation = store.inbox.conversations.first { $0.id == "a" }
 
-        let originalBTitle = store.conversations.first { $0.id == "b" }?.title
+        let originalBTitle = store.inbox.conversations.first { $0.id == "b" }?.title
         let renameFrame = #"{"op":"event","event_type":"conversation.updated","conversation_id":"a","data":{"conversation_id":"a","title":"Renamed Group"}}"#
         let resyncFrame = #"{"op":"resync_required","reason":"cursor_ahead_of_event_store"}"#
         _ = try IMNativeValidator.shared.userFrame(renameFrame, outgoing: false)
@@ -158,10 +158,10 @@ extension ChatLocalFirstTests {
         // Give the fire-and-forget persistConversation Task a brief turn to write to SQLite.
         try await Task.sleep(nanoseconds: 50_000_000)
 
-        XCTAssertEqual(store.conversations.first { $0.id == "a" }?.title, "Renamed Group")
-        XCTAssertEqual(store.inspectedConversation?.title, "Renamed Group")
-        XCTAssertEqual(store.conversations.first { $0.id == "b" }?.title, originalBTitle)
-        XCTAssertFalse(store.checkingAccess.contains("a"))
+        XCTAssertEqual(store.inbox.conversations.first { $0.id == "a" }?.title, "Renamed Group")
+        XCTAssertEqual(store.inbox.inspectedConversation?.title, "Renamed Group")
+        XCTAssertEqual(store.inbox.conversations.first { $0.id == "b" }?.title, originalBTitle)
+        XCTAssertFalse(store.access.checkingAccess.contains("a"))
         let stored = try await store.repository?.conversations()
         XCTAssertEqual(stored?.first { $0.id == "a" }?.title, "Renamed Group")
 

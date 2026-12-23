@@ -734,7 +734,7 @@ struct ForwardMessageSheet: View {
     }
 
     private var writableConversations: [Conversation] {
-        Self.writableConversations(from: store.conversations, search: search, viewerUserID: store.user.id)
+        Self.writableConversations(from: store.inbox.conversations, search: search, viewerUserID: store.user.id)
     }
 
     private var selectedConversation: Conversation? {

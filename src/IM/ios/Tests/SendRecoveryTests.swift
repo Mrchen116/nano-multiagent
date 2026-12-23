@@ -16,7 +16,7 @@ final class SendRecoveryTests: XCTestCase {
     func testNewSessionAndStoreReadFrozenMentionAndAttachmentsBeforeExplicitRetry() async throws {
         let (first, transport, vault) = try await makeStore()
         await first.loadConversations()
-        first.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")]
+        first.inbox.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")]
         first.drafts["chat"] = "@Before original"
         first.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")]
         await first.send("chat")
@@ -32,7 +32,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(restored.pending["chat"]?.key, key)
         XCTAssertEqual(restored.pending["chat"]?.attachments.first?.file_name, "kept.png")
         await restored.loadConversations()
-        restored.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")]
+        restored.inbox.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")]
         restored.drafts["chat"] = "new work"
         let newAttachment = ChatAttachment(url: "/im/v1/uploads/new", content_type: "image/png", file_name: "new.png")
         restored.attachments["chat", default: []].append(newAttachment)

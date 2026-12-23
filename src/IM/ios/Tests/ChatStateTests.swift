@@ -95,10 +95,10 @@ final class ChatStateTests: XCTestCase {
         await store.consume(try event("message.sent", 4, kind: "agent"))
         await store.consume(try event("message.sent", 5, sender: "user"))
         XCTAssertNil(store.banner)
-        store.conversations[0].is_muted = true
+        store.inbox.conversations[0].is_muted = true
         await store.consume(try event("message.sent", 6))
         XCTAssertNil(store.banner)
-        store.conversations[0].is_muted = false; store.selectedID = "chat"
+        store.inbox.conversations[0].is_muted = false; store.selectedID = "chat"
         await store.consume(try event("message.sent", 7))
         XCTAssertNil(store.banner)
         store.selectedID = nil
@@ -149,7 +149,7 @@ final class ChatStateTests: XCTestCase {
         await store.loadConversations()
         XCTAssertEqual(store.drafts["chat"], "keep this draft")
         XCTAssertEqual(store.attachments["chat"]?.count, 1)
-        XCTAssertEqual(store.conversations.first?.title, "Renamed")
+        XCTAssertEqual(store.inbox.conversations.first?.title, "Renamed")
         await store.loadChat("chat")
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         store.resetProjection()
@@ -166,12 +166,12 @@ final class ChatStateTests: XCTestCase {
             let store = try await authenticatedStore(transport)
             store.selectedID = "chat"
             await store.loadConversations(); await store.loadChat("chat")
-            XCTAssertTrue(store.conversations.isEmpty)
-            XCTAssertEqual(store.inspectedConversation?.can_write, false)
+            XCTAssertTrue(store.inbox.conversations.isEmpty)
+            XCTAssertEqual(store.inbox.inspectedConversation?.can_write, false)
             XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
             await transport.revokeDetail()
             await store.loadConversations()
-            XCTAssertNil(store.inspectedConversation)
+            XCTAssertNil(store.inbox.inspectedConversation)
             XCTAssertNil(store.history.timelines["chat"])
             store.resetProjection()
         }
@@ -183,7 +183,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(chat.is_observer, true)
         XCTAssertEqual(chat.category, "network")
         let store = try await makeStore()
-        store.conversations = [chat]
+        store.inbox.conversations = [chat]
         store.drafts["chat"] = "must not send"
         await store.send("chat")
         XCTAssertNil(store.pending["chat"])
@@ -401,7 +401,7 @@ final class ChatStateTests: XCTestCase {
         await transport.revokeDetail()
         await store.retryAccess("chat")
         await transport.releaseUnread()
-        XCTAssertTrue(store.revokedChats.contains("chat"))
+        XCTAssertTrue(store.access.revokedChats.contains("chat"))
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertNil(store.unreadThreads["chat"])
         XCTAssertNil(store.history.timelines["chat"])
@@ -563,7 +563,7 @@ final class ChatStateTests: XCTestCase {
         await task.value
         XCTAssertTrue(store.attachments.isEmpty)
         XCTAssertTrue(store.uploadDrafts.isEmpty)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
     }
 
     func testUploadCompletesWhenRealtimeStopsForBackground() async throws {
@@ -1041,7 +1041,7 @@ extension ChatStateTests {
         defer { store.stop() }
         store.selectedID = "chat"
         store.connection = .online
-        store.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
+        store.inbox.conversations = [try JSONDecoder().decode(Conversation.self, from: Data(#"{"id":"chat","title":"Chat","participants":[],"participant_ids":["user"],"type":"direct","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}"#.utf8))]
         let message = #""id":"m1","conversation_id":"chat","sender":{"type":"user","id":"user"},"sender_user_id":"user","sender_type":"user","content":"hello","attachments":[],"delivery_status":"sent","created_at":"now","permission_requests":[],"agent_handling":"thinking""#
         let event = UserEvent(op: "event", event_type: "message.receipts_changed", data: .object(["conversation_id": .string("chat")]))
         for (index, wait) in [#","agent_wait":{"kind":"quiet","since_ms":1000,"server_ms":62000}"#, ""].enumerated() {
@@ -1085,7 +1085,7 @@ extension ChatStateTests {
             Task { try? await repository.close() }
         }
         store.storage = .ready(repository)
-        store.conversations = [chat]
+        store.inbox.conversations = [chat]
         await store.loadChat("chat")
 
         let cursors = await transport.cursors

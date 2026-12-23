@@ -28,8 +28,8 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertTrue(model.ready)
         XCTAssertEqual(model.user?.id, "alice")
         let chat = try XCTUnwrap(model.chat)
-        XCTAssertEqual(chat.conversations.map(\.id), ["cached"])
-        XCTAssertEqual(chat.listPhase, .loaded)
+        XCTAssertEqual(chat.inbox.conversations.map(\.id), ["cached"])
+        XCTAssertEqual(chat.inbox.listPhase, .loaded)
         XCTAssertEqual(chat.connection, .localOnly)
         let requests = await transport.requests
         XCTAssertEqual(requests, 0, "the entire first-paint stage is local, even when every HTTP request could hang")
@@ -45,7 +45,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertTrue(model.chat === displayed, "publishing fresh account metadata must not create a temporary replacement")
         XCTAssertEqual(displayed.drafts["cached"], "unsaved UI state survives an unrelated parent redraw")
         await model.storage.purge(reason: .signedOut)
-        XCTAssertTrue(displayed.conversations.isEmpty, "the controller still addresses the store the screen retained")
+        XCTAssertTrue(displayed.inbox.conversations.isEmpty, "the controller still addresses the store the screen retained")
         XCTAssertNil(displayed.repository)
         displayed.stop()
     }
@@ -155,7 +155,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertTrue(rows.isEmpty, "returning to the original origin must finish accepted cleanup before any seed")
         XCTAssertTrue(pending.isEmpty)
         XCTAssertNil(draft)
-        XCTAssertTrue(model.chat?.conversations.isEmpty ?? false)
+        XCTAssertTrue(model.chat?.inbox.conversations.isEmpty ?? false)
         XCTAssertNotNil(try reopened.attemptPersistence.policy().purgeGeneration)
         try await reopened.close()
     }
@@ -201,7 +201,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         models.append(model)
         await model.bootstrapLocal()
         XCTAssertEqual(model.user?.id, "alice")
-        XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
+        XCTAssertEqual(model.chat?.inbox.conversations.map(\.id), ["cached-team"])
 
         // 1. Cross-server `crewden://pair` deep link MUST stage confirmation before switching or redeeming!
         let badLink = try XCTUnwrap(URL(string: "crewden://pair?im=http%3A%2F%2F192.168.1.20%3A18011&code=CRWD-EXPIRED-0000"))
@@ -220,7 +220,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertEqual(failedCalls, 1)
         XCTAssertEqual(model.client.baseURL, origin)
         XCTAssertEqual(model.user?.id, "alice")
-        XCTAssertEqual(model.chat?.conversations.map(\.id), ["cached-team"])
+        XCTAssertEqual(model.chat?.inbox.conversations.map(\.id), ["cached-team"])
         XCTAssertNotNil(try initialVault.load())
         XCTAssertNotNil(model.pairAlertError)
         XCTAssertNotEqual(model.pairAlertError, "pairing code has expired")
@@ -285,7 +285,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         model.pendingInviteSwitch = nil
         XCTAssertTrue(model.chat === displayed)
         XCTAssertEqual(displayed.drafts["cached"], "keep this draft")
-        XCTAssertEqual(displayed.conversations.map(\.id), ["cached"])
+        XCTAssertEqual(displayed.inbox.conversations.map(\.id), ["cached"])
         let requests = await transport.requests
         XCTAssertEqual(requests, 0, "An unconfirmed invitation must not send credentials or disturb the existing session")
         displayed.stop()

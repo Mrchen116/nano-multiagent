@@ -41,7 +41,7 @@ struct ConversationView: View {
     private var headerContact: Contact? {
         if let peer { return peer }
         guard let id = conversation?.directActivityAgentID else { return nil }
-        return directContact ?? store.agentContacts[id]
+        return directContact ?? store.directory.agentContacts[id]
     }
 
     private var headerAction: (() -> Void)? {
@@ -144,10 +144,10 @@ struct ConversationView: View {
             visibleRootIDs: visibleRootIDs
         )
     }
-    private var conversation: Conversation? { store.inspectedConversation?.id == conversationID ? store.inspectedConversation : store.conversations.first { $0.id == conversationID } }
+    private var conversation: Conversation? { store.inbox.inspectedConversation?.id == conversationID ? store.inbox.inspectedConversation : store.inbox.conversations.first { $0.id == conversationID } }
     private var items: [TimelineItem] {
         // A visitor's cached window can be retained during authority verification.
-        guard !store.checkingAccess.contains(conversationID) else { return [] }
+        guard !store.access.checkingAccess.contains(conversationID) else { return [] }
         let source = history.flatMap { store.visibleContext($0, in: conversationID) } ?? store.history.timelines[conversationID] ?? []
         let timeline = source.filter { $0.message?.thread_root_message_id == nil }
         guard timeline.contains(where: { $0.message == nil }) else { return timeline }
@@ -155,10 +155,10 @@ struct ConversationView: View {
         return timeline.filter { $0.message != nil || messageIDs.contains($0.before_message_id ?? "") }
     }
     private func handlingLabel(_ items: [TimelineItem], agentID: String) -> (text: String, waiting: Bool)? {
-        let agentStatus = store.agentDisplayStatus(for: agentID)
+        let agentStatus = store.directory.agentDisplayStatus(for: agentID)
         let isUnavailable = agentStatus == .disabled || agentStatus == .stopping || agentStatus == .deleted
         guard history == nil, store.connection == .online else { return nil }
-        let isOffline = agentStatus == .offline || store.agentContacts[agentID]?.status == "offline"
+        let isOffline = agentStatus == .offline || store.directory.agentContacts[agentID]?.status == "offline"
         guard let state = ChatTimelinePresentation.directAgentHandling(
             in: items,
             selfUserID: store.user.id,
@@ -226,11 +226,11 @@ struct ConversationView: View {
             timelineScrollView(items: items, timestampIDs: timestampIDs, timelinePhase: timelinePhase)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.revokedChats.contains(conversationID) {
+            if store.access.revokedChats.contains(conversationID) {
                 Text(L("此聊天已不可访问。", "This conversation is no longer accessible.")).font(.caption).foregroundStyle(.secondary).padding().frame(maxWidth: .infinity).background(.bar)
-            } else if store.checkingAccess.contains(conversationID) {
+            } else if store.access.checkingAccess.contains(conversationID) {
                 VStack {
-                    if store.continuity.readFailures[.access(conversationID)] != nil {
+                    if store.transport.continuity.readFailures[.access(conversationID)] != nil {
                         Text(L("无法确认聊天权限", "Could not confirm conversation access"))
                         Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
                         Button(L("重试", "Retry")) { Task { await store.retryAccess(conversationID) } }
@@ -275,7 +275,7 @@ struct ConversationView: View {
         .background(NanoTheme.surface)
         .overlay(alignment: .top) { topFeedbackOverlay }
         .navigationDestination(isPresented: Binding(get: { threadRoot != nil }, set: { if !$0 { threadRoot = nil; targetReply = nil } })) {
-            if let root = threadRoot, let conversation, !store.checkingAccess.contains(conversationID), !store.revokedChats.contains(conversationID) {
+            if let root = threadRoot, let conversation, !store.access.checkingAccess.contains(conversationID), !store.access.revokedChats.contains(conversationID) {
                 ThreadView(store: store, conversation: conversation, root: root, targetReply: targetReply, openChat: openChat)
                     .id(root.id)
             }
@@ -579,8 +579,8 @@ struct ConversationView: View {
         LazyVStack(alignment: .leading, spacing: ChatScrollEndpoint.rowSpacing) {
             // A confirmed access loss is not a missing cache or a connection
             // problem; the dedicated revocation notice below owns that state.
-            if items.isEmpty && optimisticTail.isEmpty && !store.revokedChats.contains(conversationID)
-                && !store.checkingAccess.contains(conversationID) {
+            if items.isEmpty && optimisticTail.isEmpty && !store.access.revokedChats.contains(conversationID)
+                && !store.access.checkingAccess.contains(conversationID) {
                 if timelinePhase == .needsConnection || timelinePhase == .failed {
                     VStack(spacing: 8) {
                         Label(timelinePhase == .needsConnection ? L("需要连接后才能读取内容", "A connection is needed to read this conversation") : L("无法读取聊天内容", "Could not load this conversation"), systemImage: timelinePhase == .needsConnection ? "antenna.radiowaves.left.and.right" : "exclamationmark.circle")
@@ -600,12 +600,12 @@ struct ConversationView: View {
                     ProgressView(L("正在加载聊天…", "Loading conversation…")).frame(maxWidth: .infinity).padding(.vertical, 24)
                 }
             }
-            if history == nil && !store.checkingAccess.contains(conversationID) && store.history.olderNeedsNetwork.contains(conversationID) {
+            if history == nil && !store.access.checkingAccess.contains(conversationID) && store.history.olderNeedsNetwork.contains(conversationID) {
                 // B2: the local window was trimmed; offline scrolling must not be
                 // mistaken for "this is the beginning of the conversation".
                 Text(L("更早消息需要连接后才能读取", "Earlier messages need a connection")).font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
-            if !store.checkingAccess.contains(conversationID) && (history == nil ? store.history.before[conversationID] != nil : history?.previous_cursor != nil) {
+            if !store.access.checkingAccess.contains(conversationID) && (history == nil ? store.history.before[conversationID] != nil : history?.previous_cursor != nil) {
                 Button(L("更早的消息", "Earlier messages")) {
                     Task { await loadEarlier() }
                 }.buttonStyle(.crewdenChip).disabled(loadingHistory).frame(maxWidth: .infinity)
@@ -930,7 +930,7 @@ struct ConversationView: View {
             loadingHistory = true
             await store.loadChat(conversationID, older: true)
             loadingHistory = false
-            if store.continuity.readFailures[.earlier(conversationID)] != nil {
+            if store.transport.continuity.readFailures[.earlier(conversationID)] != nil {
                 jumpStatus = .failed(rootID)
                 scrollState.endLocation(rootID, revision: revision, found: false)
                 return
@@ -1300,7 +1300,7 @@ private struct ConversationComposerSection: View {
 
     private func contactForMention(_ actor: ActorRef) -> Contact? {
         if actor.type == "agent" {
-            return store.agentContacts[actor.id]
+            return store.directory.agentContacts[actor.id]
                 ?? mentionDirectory.items.first { $0.kind == "agent" && $0.agent_id == actor.id }
         }
         let uid = actor.user_id ?? actor.id

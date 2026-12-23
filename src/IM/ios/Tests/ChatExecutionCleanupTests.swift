@@ -111,8 +111,8 @@ extension ChatLocalFirstTests {
         await store.loadSeed()
         await stub.setDetail(try wireFixture(late))
         await store.inspectConversation("b")
-        XCTAssertEqual(store.inspectedConversation?.participants.first?.is_deleted, true)
-        XCTAssertEqual(store.conversations.first { $0.id == "b" }?.participants.first?.is_deleted, true)
+        XCTAssertEqual(store.inbox.inspectedConversation?.participants.first?.is_deleted, true)
+        XCTAssertEqual(store.inbox.conversations.first { $0.id == "b" }?.participants.first?.is_deleted, true)
         let restored = try await repo.conversation("a")
         XCTAssertEqual(restored?.participants.first?.is_deleted, true)
         store.resetProjection()
@@ -160,8 +160,8 @@ extension ChatLocalFirstTests {
         changed.participants = [ActorRef(type: "agent", id: "deleted-agent", is_deleted: true)]
         await stub.setList(try listData(changed))
         await store.loadConversations()
-        XCTAssertEqual(store.inspectedConversation?.participants.first?.is_deleted, true)
-        XCTAssertEqual(store.conversations.first { $0.id == "b" }?.participants.first?.is_deleted, true)
+        XCTAssertEqual(store.inbox.inspectedConversation?.participants.first?.is_deleted, true)
+        XCTAssertEqual(store.inbox.conversations.first { $0.id == "b" }?.participants.first?.is_deleted, true)
         let persisted = try await repo.conversation("b")
         XCTAssertEqual(persisted?.participants.first?.is_deleted, true)
         store.resetProjection()
@@ -182,10 +182,10 @@ extension ChatLocalFirstTests {
         late.participants = [ActorRef(type: "agent", id: "deleted-agent", is_deleted: false)]
         await stub.setList(try listData(late))
         await store.loadConversations()
-        XCTAssertEqual(store.conversations.first?.participants.first?.is_deleted, true)
+        XCTAssertEqual(store.inbox.conversations.first?.participants.first?.is_deleted, true)
         store.resetProjection()
         await store.loadConversations()
-        XCTAssertEqual(store.conversations.first?.participants.first?.is_deleted, false, "a different owner must not inherit another owner's deletion facts")
+        XCTAssertEqual(store.inbox.conversations.first?.participants.first?.is_deleted, false, "a different owner must not inherit another owner's deletion facts")
         store.resetProjection()
         try await repo.close()
     }
@@ -213,8 +213,8 @@ extension ChatLocalFirstTests {
                 await store.consume(event)
                 await stub.release()
                 await request.value
-                XCTAssertNotEqual(store.conversations.first?.last_message_preview, "discarded server preview")
-                XCTAssertNotEqual(store.inspectedConversation?.last_message_preview, "discarded server preview")
+                XCTAssertNotEqual(store.inbox.conversations.first?.last_message_preview, "discarded server preview")
+                XCTAssertNotEqual(store.inbox.inspectedConversation?.last_message_preview, "discarded server preview")
                 store.resetProjection()
                 try await repo.close()
             }

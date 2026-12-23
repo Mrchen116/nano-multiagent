@@ -236,7 +236,7 @@ final class InteractionDraftLifecycleTests: XCTestCase {
 
     func testGroupDraftFailureCannotBlockOrAttachToAnOrdinaryMessage() async throws {
         let (runtime, transport) = try await fixture()
-        runtime.chat.conversations[0].type = "group"
+        runtime.chat.inbox.conversations[0].type = "group"
         await transport.setStatus(503)
         try await edit(runtime, "fri"); _ = await runtime.flush()
         runtime.chat.drafts["chat"] = "public text only"

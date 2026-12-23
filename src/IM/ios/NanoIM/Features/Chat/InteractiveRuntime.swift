@@ -63,8 +63,8 @@ final class InteractiveRuntime {
     var usesWebRenderer: Bool { message.interactive?.catalog_version == "nano-iui-1" }
     var webID: UUID { rendererGeneration }
     var canPresent: Bool {
-        isCurrentStore && !chat.revokedChats.contains(message.conversation_id)
-            && !chat.checkingAccess.contains(message.conversation_id)
+        isCurrentStore && !chat.access.revokedChats.contains(message.conversation_id)
+            && !chat.access.checkingAccess.contains(message.conversation_id)
     }
     func acceptsPresentation(_ token: UUID) -> Bool {
         canPresent && presentationLease != nil && !left && token == rendererGeneration
