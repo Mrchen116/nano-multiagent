@@ -1,3 +1,4 @@
+import { maintenanceRuntimeCases } from '../../../tests/maintenance-runtime-cases.js';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { connect } from 'node:net';
@@ -70,7 +71,7 @@ it('rechecks live retirement and workspace ownership on the same local Work conn
   }
 });
 
-it('pages local combined history through IPC after reopening a link-only projection', async () => {
+it.each(maintenanceRuntimeCases)('pages local combined history through IPC after reopening a link-only projection $old to $current ($parent/$child)', async ({old, current, parent, child, expected}) => {
   const { InboxStore } = await import('@nano/personal-assistant');
   const { DatabaseSync } = await import('node:sqlite');
   const home = await mkdtemp(join(tmpdir(), 'nano-local-dream-'));
@@ -88,11 +89,11 @@ it('pages local combined history through IPC after reopening a link-only project
     append(child, 'turn_started', {origin:'dreaming'},child);
     append(child, 'message', {role:'assistant',text:'saved '+child},child);
   }
-  append('old','session_registered',{scope:'global_main',runtime:'codex'});
+  append('old','session_registered',{scope:'global_main',runtime:old});
   append('old','turn_started',{origin:'inbox'},'excluded');
   dream('old');
   append('old','session_registered',{scope:'global_main',retired:true,retired_reason:'runtime_switch'});
-  append('new','session_registered',{scope:'global_main',runtime:'dsh',supersedes_session_id:'old'});
+  append('new','session_registered',{scope:'global_main',runtime:current,supersedes_session_id:'old'});
   dream('new');
   for (let i=0;i<19;i++) append('new','turn_started',{origin:'inbox'},'turn-'+i);
   inbox.close();
@@ -100,6 +101,10 @@ it('pages local combined history through IPC after reopening a link-only project
   db.exec("DELETE FROM node_work_sessions WHERE session_id='old-dream'; DELETE FROM metadata WHERE key='dreaming_links_v1'");
   db.close();
   inbox = new InboxStore(path);
+  const history = new DatabaseSync(path);
+  if (parent !== old) history.prepare("UPDATE node_work_sessions SET runtime=? WHERE session_id='old'").run(parent);
+  if (child) history.prepare("UPDATE node_work_sessions SET runtime=? WHERE session_id='old-dream'").run(child);
+  history.close();
   const bridge = createLocalNodeService({
     home, configPath:join(home,'config.yaml'), agents:[{agentId:'a',mode:'global'}],
     configuration:{value:{node:{node_id:'node',user_id:'alice'}}},
@@ -122,9 +127,9 @@ it('pages local combined history through IPC after reopening a link-only project
       expect(snapshot.timeline).toBe('combined');
       expect(snapshot.turns).toHaveLength(20);
       expect(snapshot.other_executions.map((s: { session_id: string }) => s.session_id)).toEqual(['old']);
-      expect(snapshot.turns.at(-1)).toMatchObject({session_id:'new-dream',native_trajectory_supported:true});
+      expect(snapshot.turns.at(-1)).toMatchObject({session_id:'new-dream',native_trajectory_supported:current === 'dsh'});
       const {value} = await send({method:'local.work.request',action:'turns',sessionId:'new',requestId:'more',beforeSeq:Number(snapshot.next_cursor)});
-      expect(value.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:false}]);
+      expect(value.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:expected === 'dsh'}]);
       expect(JSON.stringify(value.turns[0].items)).toContain('saved old-dream');
       expect(value.next_cursor).toBeNull();
     } finally { socket.destroy(); }
