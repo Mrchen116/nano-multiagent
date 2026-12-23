@@ -1,5 +1,7 @@
+use super::assets::seed_manifest_filename;
+use super::seed::ensure_seed_bundle_installed_inner;
 use super::*;
-use crate::config::{sha256_hex, DesktopCliOptions};
+use crate::config::{sha256_hex, write_private_json, DesktopCliOptions};
 use crate::host_server::{start_host_server_full, RunningHostServer};
 use crate::notifications::NoopUiBridge;
 use std::sync::Arc;
