@@ -79,3 +79,25 @@ retained_from: Round 2。M2、契约、隔离副本与实机交接不变，R1-C2
 
 ### Author Resolutions
 R3-C1 accepted。635261527 增补存活语义和 Node 临时目录保护。另据委托方实机补证，设计明确普通空目录恢复边界。
+
+## Round 4
+
+- reviewer target 为 /root/design，5e8df1ae9
+- review_mode 为 delta，mode_reason 为 R3-C1 闭环及 M1 同一故障新增普通空目录恢复条件
+- started_at 2026-12-23T17:26:46+09:00
+- completed_at 2026-12-23T17:26:59+09:00，duration 13s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。判定仅限设计。
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 3。五端处置、M2、M3、契约与实机验收安排不变。首轮已关闭项未受影响。
+
+- R3-C1 closed。作者采纳，635261527 补充 Windows 句柄拒删、Unix 持续刷新 mtime，覆盖 Node 的 10 秒过期机制。GC 见锁跳过整轮，排除 update-worker.ts:369–372 两类无 SHA 的临时目录，逐 SHA 清理前也竞争同一把锁，避免扫描后与发布并发。M1 并发测试应按这些边界核实。
+- 5e8df1ae9 的 incident 补充为委托方在 409d87fdd 上观察的 Win10 故障，未独立运行。普通空目录无清单，原认领规则会拒绝恢复。设计末段限定已校验包对应的 64 位 SHA 直属普通目录，在锁内确认空后移出保留，沿用新 stage 校验及不推进失败指针约束。非空陌生目录和 junction 未纳入例外。该分支复用既有里程碑，无需新增契约。委托方仍需复验同一空目录条件下的 Solo 启动及版本就绪。
+
+### Issues 与 Recommendations
+
+无新增问题或建议。
