@@ -25,17 +25,17 @@ final class ChatLocalFirstTests: XCTestCase {
         store.resetProjection()
         // The next launch has no process state; only the partition is available.
         await store.loadSeed()
-        XCTAssertEqual(store.conversations.map(\.id).sorted(), ["a", "b"])
-        XCTAssertEqual(store.listPhase, .loaded, "content comes from the store, not from a request")
+        XCTAssertEqual(store.inbox.conversations.map(\.id).sorted(), ["a", "b"])
+        XCTAssertEqual(store.inbox.listPhase, .loaded, "content comes from the store, not from a request")
         XCTAssertEqual(store.connection, .localOnly)
         XCTAssertFalse(store.connectionText.isEmpty, "an offline launch must say so")
 
         await stub.failList(URLError(.notConnectedToInternet))
-        await store.loadConversations()
-        XCTAssertEqual(store.conversations.count, 2, "a failed request keeps the local content")
-        XCTAssertEqual(store.listPhase, .loaded, "and must not fall back to a full-screen loader")
-        XCTAssertNil(store.listError, "a correction failure does not reuse business-operation errors")
-        XCTAssertNotNil(store.continuity.readFailures[.list])
+        await store.conversationUpdates.loadConversations()
+        XCTAssertEqual(store.inbox.conversations.count, 2, "a failed request keeps the local content")
+        XCTAssertEqual(store.inbox.listPhase, .loaded, "and must not fall back to a full-screen loader")
+        XCTAssertNil(store.inbox.listError, "a correction failure does not reuse business-operation errors")
+        XCTAssertNotNil(store.transport.continuity.readFailures[.list])
         store.stop()
     }
 
@@ -55,25 +55,25 @@ final class ChatLocalFirstTests: XCTestCase {
             "following": true, "next_before": NSNull(),
         ])
         await stub.hold("/im/v1/conversations/a/threads/m0", body: body)
-        let delayed = Task { try await store.readThreadPage(conversationID: "a", rootID: "m0") }
+        let delayed = Task { try await store.threads.readThreadPage(conversationID: "a", rootID: "m0") }
         await stub.waitUntilHeld()
         await stub.setDetail(nil, status: 404)
-        do { _ = try await store.readThreadPage(conversationID: "a", rootID: "m0"); XCTFail("deleted root was accepted") }
+        do { _ = try await store.threads.readThreadPage(conversationID: "a", rootID: "m0"); XCTFail("deleted root was accepted") }
         catch let error as APIError { XCTAssertTrue(error.isThreadUnavailable) }
         await stub.release()
         do { _ = try await delayed.value; XCTFail("delayed response restored the deleted thread") }
         catch is CancellationError {}
-        let deleted = await store.cachedThreadWindow(conversationID: "a", rootID: "m0")
-        let other = await store.cachedThreadWindow(conversationID: "a", rootID: "other")
+        let deleted = await store.threads.cachedThreadWindow(conversationID: "a", rootID: "m0")
+        let other = await store.threads.cachedThreadWindow(conversationID: "a", rootID: "other")
         XCTAssertNil(deleted)
-        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
+        XCTAssertNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
         XCTAssertEqual(other?.replies.map(\.id), ["m1"])
 
         await stub.setDetail(nil, status: 403)
-        do { _ = try await store.readThreadPage(conversationID: "a", rootID: "other"); XCTFail("room denial was accepted") }
+        do { _ = try await store.threads.readThreadPage(conversationID: "a", rootID: "other"); XCTFail("room denial was accepted") }
         catch let error as APIError { XCTAssertTrue(error.isThreadUnavailable) }
-        XCTAssertTrue(store.revokedChats.contains("a"))
-        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "other"))
+        XCTAssertTrue(store.access.revokedChats.contains("a"))
+        XCTAssertNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "other"))
         let denied = try await repo.cachedThreadWindow("a", rootID: "other")
         XCTAssertNil(denied)
     }
@@ -95,10 +95,10 @@ final class ChatLocalFirstTests: XCTestCase {
             "following": true, "next_before": NSNull(),
         ])
         await stub.setDetail(fullBody)
-        _ = try await store.readThreadPage(conversationID: "a", rootID: "m0")
+        _ = try await store.threads.readThreadPage(conversationID: "a", rootID: "m0")
 
         // Synchronous memory hit returns sanitized display structure without raw interactive source.
-        let memHit = try XCTUnwrap(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
+        let memHit = try XCTUnwrap(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
         XCTAssertEqual(memHit.replies.map(\.id), ["m1"])
         XCTAssertEqual(memHit.replies.first?.interactive_summary?.title, "PA 怎么管理设置")
         XCTAssertEqual(memHit.replies.first?.task_cards, [TaskCardRef(graph_id: "g1", node_id: "n1")])
@@ -111,19 +111,19 @@ final class ChatLocalFirstTests: XCTestCase {
             "following": true, "next_before": NSNull(),
         ])
         await stub.setDetail(shortBody)
-        _ = try await store.readThreadPage(conversationID: "a", rootID: "m0", fromCursor: "c1")
-        XCTAssertEqual(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0")?.replies.map(\.id), ["m1"])
+        _ = try await store.threads.readThreadPage(conversationID: "a", rootID: "m0", fromCursor: "c1")
+        XCTAssertEqual(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m0")?.replies.map(\.id), ["m1"])
 
         // Discard event removes the discarded reply from memory cache immediately.
         let discardEvent = try JSONDecoder().decode(UserEvent.self, from: Data("""
             {"op":"event","event_id":99,"event_type":"message.discarded","data":{"conversation_id":"a","message_id":"m1"}}
             """.utf8))
         await store.consume(discardEvent)
-        XCTAssertEqual(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0")?.replies.count, 0)
+        XCTAssertEqual(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m0")?.replies.count, 0)
 
         // Logout / resetProjection wipes all in-memory thread windows.
         store.resetProjection()
-        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
+        XCTAssertNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m0"))
         store.stop()
     }
 
@@ -142,7 +142,7 @@ final class ChatLocalFirstTests: XCTestCase {
             "following": true, "next_before": NSNull(),
         ])
         await stub.hold("/im/v1/conversations/a/threads/m0", body: page0)
-        let inFlight = Task { try await store.readThreadPage(conversationID: "a", rootID: "m0") }
+        let inFlight = Task { try await store.threads.readThreadPage(conversationID: "a", rootID: "m0") }
         await stub.waitUntilHeld()
         let ctx = try await repo.writeContext()
         _ = try await repo.applySnapshot([try conversation("a")], maxEventID: 10, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
@@ -151,7 +151,7 @@ final class ChatLocalFirstTests: XCTestCase {
             _ = try await inFlight.value
             XCTFail("Expected staleWrite to reject in-flight readThreadPage with CancellationError")
         } catch is CancellationError {}
-        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m0"),
+        XCTAssertNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m0"),
                      "Rejected staleWrite must not leak into in-memory thread LRU")
 
         // 2. Bounded 16-window in-memory LRU evicts the oldest window when the 17th thread is cached.
@@ -165,12 +165,12 @@ final class ChatLocalFirstTests: XCTestCase {
                 "following": true, "next_before": NSNull(),
             ])
             await stub.setDetail(body)
-            _ = try await store.readThreadPage(conversationID: "a", rootID: r.id)
+            _ = try await store.threads.readThreadPage(conversationID: "a", rootID: r.id)
         }
-        XCTAssertNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m10"),
+        XCTAssertNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m10"),
                      "Oldest 1st window must be evicted once 17th window enters the 16-entry LRU")
-        XCTAssertNotNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m20"))
-        XCTAssertNotNil(store.inMemoryThreadWindow(conversationID: "a", rootID: "m170"))
+        XCTAssertNotNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m20"))
+        XCTAssertNotNil(store.threads.inMemoryThreadWindow(conversationID: "a", rootID: "m170"))
         store.stop()
     }
 
@@ -180,9 +180,9 @@ final class ChatLocalFirstTests: XCTestCase {
         // A real list response is `{"items": [...]}`; encode the row instead of inventing a page type.
         let row = try JSONSerialization.jsonObject(with: wireFixture(try conversation("a")))
         await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [row]]))
-        await store.loadConversations()
-        XCTAssertEqual(store.conversations.map(\.id).sorted(), ["a", "b"])
-        XCTAssertTrue(store.revokedChats.isEmpty)
+        await store.conversationUpdates.loadConversations()
+        XCTAssertEqual(store.inbox.conversations.map(\.id).sorted(), ["a", "b"])
+        XCTAssertTrue(store.access.revokedChats.isEmpty)
     }
 
     func testColdStartNeverResendsAPendingAttempt() async throws {
@@ -192,27 +192,27 @@ final class ChatLocalFirstTests: XCTestCase {
         let posts = await stub.postPaths()
         XCTAssertTrue(posts.isEmpty, "a restored attempt is only looked up, never re-POSTed")
         XCTAssertNotNil(store.errors["a"], "the attempt stays unconfirmed and visible")
-        XCTAssertNotNil(store.pending["a"])
-        XCTAssertEqual(store.pendingCount, 1)
+        XCTAssertNotNil(store.outbox.pending["a"])
+        XCTAssertEqual(store.outbox.pendingCount, 1)
     }
 
     func testMembershipRenameRechecksWithoutClearingTheTimeline() async throws {
         let (store, stub) = try await seededStore(conversations: ["chat"], messages: 3)
         await stub.setDetail(try wireFixture(try conversation("chat", title: "Original")))
         await store.openConversation("chat")
-        XCTAssertEqual(store.inspectedConversation?.title, "Original", "Exercise the detail projection used by the open conversation view")
-        XCTAssertEqual(store.timelines["chat"]?.count, 3)
+        XCTAssertEqual(store.inbox.inspectedConversation?.title, "Original", "Exercise the detail projection used by the open conversation view")
+        XCTAssertEqual(store.history.timelines["chat"]?.count, 3)
         // A read acknowledgement can carry metadata captured before the rename.
         await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(try conversation("chat", title: "Original")))
-        let read = Task { await store.markRead("chat", messageID: "m3") }
+        let read = Task { await store.readStatus.markRead("chat", messageID: "m3") }
         await stub.waitUntilHeld()
         await stub.setDetail(try wireFixture(try conversation("chat", title: "Renamed")))
 
         await store.consume(try membershipEvent("chat"))
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2", "m3"], "a rename must not empty the timeline")
-        XCTAssertEqual(store.conversations.first?.title, "Renamed")
-        XCTAssertEqual(store.inspectedConversation?.title, "Renamed", "The visible detail must not override the updated list with its stale title")
-        XCTAssertTrue(store.revokedChats.isEmpty)
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1", "m2", "m3"], "a rename must not empty the timeline")
+        XCTAssertEqual(store.inbox.conversations.first?.title, "Renamed")
+        XCTAssertEqual(store.inbox.inspectedConversation?.title, "Renamed", "The visible detail must not override the updated list with its stale title")
+        XCTAssertTrue(store.access.revokedChats.isEmpty)
 
         let reads = await stub.messageReadCount()
         XCTAssertEqual(reads, 1, "opening the conversation was the only message read")
@@ -222,7 +222,7 @@ final class ChatLocalFirstTests: XCTestCase {
 
         await stub.release()
         await read.value
-        XCTAssertEqual(store.inspectedConversation?.title, "Renamed", "A late read acknowledgement must not roll back the authoritative visible detail")
+        XCTAssertEqual(store.inbox.inspectedConversation?.title, "Renamed", "A late read acknowledgement must not roll back the authoritative visible detail")
         let fixture = try DatabaseQueue(path: repository.location.databaseURL.path)
         let boundary = try await fixture.read { db in
             try String.fetchOne(db, sql: "SELECT last_read_message_id FROM read_state WHERE conversation_id = ?", arguments: ["chat"])
@@ -234,13 +234,13 @@ final class ChatLocalFirstTests: XCTestCase {
         let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
         await stub.setDetail(try wireFixture(try conversation("chat")))
         await store.openConversation("chat")
-        let value = try XCTUnwrap(store.conversations.first)
+        let value = try XCTUnwrap(store.inbox.conversations.first)
         await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(value))
-        let read = Task { await store.markRead("chat", messageID: "m1") }
+        let read = Task { await store.readStatus.markRead("chat", messageID: "m1") }
         await stub.waitUntilHeld()
         withObservationTracking {
-            _ = store.conversations
-            _ = store.inspectedConversation
+            _ = store.inbox.conversations
+            _ = store.inbox.inspectedConversation
         } onChange: {
             XCTFail("An unchanged acknowledgement must not invalidate the visible conversation metadata")
         }
@@ -263,10 +263,10 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.setDetail(nil, status: 403)
 
         await store.consume(try membershipEvent("chat"))
-        XCTAssertTrue(store.revokedChats.contains("chat"))
-        XCTAssertNil(store.timelines["chat"])
-        XCTAssertNil(store.pending["chat"])
-        XCTAssertFalse(store.conversations.contains { $0.id == "chat" })
+        XCTAssertTrue(store.access.revokedChats.contains("chat"))
+        XCTAssertNil(store.history.timelines["chat"])
+        XCTAssertNil(store.outbox.pending["chat"])
+        XCTAssertFalse(store.inbox.conversations.contains { $0.id == "chat" })
 
         let repository = try XCTUnwrap(store.repository)
         let actual = try await repository.conversations().isEmpty
@@ -282,9 +282,9 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.failDetail(URLError(.timedOut))
 
         await store.consume(try membershipEvent("chat"))
-        XCTAssertFalse(store.revokedChats.contains("chat"), "a transport failure is not a revocation")
+        XCTAssertFalse(store.access.revokedChats.contains("chat"), "a transport failure is not a revocation")
         XCTAssertEqual(store.connection, .localOnly, "a read failure cannot change real-time transport health")
-        XCTAssertNotNil(store.continuity.readFailures[.access("chat")])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.access("chat")])
         let repository = try XCTUnwrap(store.repository)
         let actual = try await repository.conversations().map(\.id)
         XCTAssertEqual(actual, ["chat"])
@@ -299,8 +299,8 @@ final class ChatLocalFirstTests: XCTestCase {
             let body = path.hasSuffix("/chat") ? row : Data("{\"items\":[\(String(decoding: row, as: UTF8.self))]}".utf8)
             await stub.hold(path, body: body)
             let request = Task {
-                if path.hasSuffix("/chat") { await store.inspectConversation("chat") }
-                else { await store.loadConversations() }
+                if path.hasSuffix("/chat") { await store.conversationUpdates.inspectConversation("chat") }
+                else { await store.conversationUpdates.loadConversations() }
             }
             await stub.waitUntilHeld()
             let repository = try XCTUnwrap(store.repository)
@@ -309,13 +309,13 @@ final class ChatLocalFirstTests: XCTestCase {
             await store.loadSeed()
             await stub.release()
             await request.value
-            XCTAssertTrue(store.conversations.isEmpty, "late \(path) must not repaint revoked content")
-            XCTAssertNil(store.inspectedConversation)
+            XCTAssertTrue(store.inbox.conversations.isEmpty, "late \(path) must not repaint revoked content")
+            XCTAssertNil(store.inbox.inspectedConversation)
             let revoked = try await repository.revokedConversations()
             XCTAssertTrue(revoked.contains("chat"))
             store.resetProjection()
             await store.loadSeed()
-            XCTAssertTrue(store.conversations.isEmpty, "offline restart cannot revive the row")
+            XCTAssertTrue(store.inbox.conversations.isEmpty, "offline restart cannot revive the row")
             try await repository.purge()
         }
     }
@@ -330,7 +330,7 @@ final class ChatLocalFirstTests: XCTestCase {
         try await repository.purge()
         await stub.release()
         await request.value
-        XCTAssertTrue(store.timelines["chat"]?.isEmpty ?? true, "failed durable write is not permission to paint raw network data")
+        XCTAssertTrue(store.history.timelines["chat"]?.isEmpty ?? true, "failed durable write is not permission to paint raw network data")
     }
 
     func testDiscardSurvivesProjectionResetAndRepositoryReopen() async throws {
@@ -351,7 +351,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.hold("/im/v1/conversations/chat", body: try wireFixture(try conversation("chat")))
         let entry = Task { await store.openConversation("chat") }
         await stub.waitUntilHeld()
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2"], "detail timeouts must not gate local history")
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1", "m2"], "detail timeouts must not gate local history")
         await stub.release()
         await entry.value
     }
@@ -360,11 +360,11 @@ final class ChatLocalFirstTests: XCTestCase {
         let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
         await stub.setDetail(nil, status: 503)
         await store.consume(try membershipEvent("chat"))
-        XCTAssertTrue(store.checkingAccess.contains("chat"))
+        XCTAssertTrue(store.access.checkingAccess.contains("chat"))
         await stub.setDetail(try wireFixture(try conversation("chat")))
-        await store.retryAccess("chat")
-        XCTAssertFalse(store.checkingAccess.contains("chat"))
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
+        await store.conversationUpdates.retryAccess("chat")
+        XCTAssertFalse(store.access.checkingAccess.contains("chat"))
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         store.stop()
     }
 
@@ -372,7 +372,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let (store, stub) = try await seededStore(conversations: ["chat"], messages: 1)
         store.selectedID = "chat"
         store.connection = .offline(attempt: 2, nextRetryAt: nil)
-        let transportSince = store.continuity.transportSince
+        let transportSince = store.transport.continuity.transportSince
         await stub.failMessages(URLError(.timedOut))
         await store.loadChat("chat")
         await stub.setDetail(nil, status: 503)
@@ -380,21 +380,21 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.hold("/im/v1/sync", body: try JSONSerialization.data(withJSONObject: ["items": [row], "max_event_id": 20]))
         await store.consume(try membershipEvent("chat"))
         await stub.waitUntilHeld()
-        XCTAssertTrue(store.checkingAccess.contains("chat"))
+        XCTAssertTrue(store.access.checkingAccess.contains("chat"))
         let recovered = expectation(description: "the full-sync result releases the access placeholder")
         let pageRestored = expectation(description: "the selected local page is projected again")
-        withObservationTracking { _ = store.checkingAccess } onChange: { recovered.fulfill() }
-        withObservationTracking { _ = store.timelines["chat"] } onChange: { pageRestored.fulfill() }
+        withObservationTracking { _ = store.access.checkingAccess } onChange: { recovered.fulfill() }
+        withObservationTracking { _ = store.history.timelines["chat"] } onChange: { pageRestored.fulfill() }
         await stub.release()
         await fulfillment(of: [recovered, pageRestored], timeout: 3)
-        XCTAssertFalse(store.checkingAccess.contains("chat"))
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
+        XCTAssertFalse(store.access.checkingAccess.contains("chat"))
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         let reads = await stub.messageReadCount()
         XCTAssertEqual(reads, 1, "only the deliberately failed timeline correction read history")
         XCTAssertEqual(store.connection, .offline(attempt: 2, nextRetryAt: nil), "access recovery cannot heal the real-time transport")
-        XCTAssertEqual(store.continuity.transportSince, transportSince)
-        XCTAssertNil(store.continuity.readFailures[.access("chat")])
-        XCTAssertNotNil(store.continuity.readFailures[.timeline("chat")], "full sync did not correct the failed timeline read")
+        XCTAssertEqual(store.transport.continuity.transportSince, transportSince)
+        XCTAssertNil(store.transport.continuity.readFailures[.access("chat")])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("chat")], "full sync did not correct the failed timeline read")
         store.stop()
     }
 
@@ -407,7 +407,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let run = Task { await store.run() }
         await stub.waitUntilHeld()
         XCTAssertNotEqual(store.connection, .online, "HTTP success does not prove real-time recovery")
-        XCTAssertEqual(store.conversations.map(\.id), ["chat"])
+        XCTAssertEqual(store.inbox.conversations.map(\.id), ["chat"])
         run.cancel(); store.stop()
         await stub.release()
         await run.value
@@ -452,7 +452,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await fulfillment(of: [degraded], timeout: 3)
         run.cancel()
         await run.value
-        XCTAssertTrue(store.conversations.isEmpty, "known revoked content is hidden even though local cleanup failed")
+        XCTAssertTrue(store.inbox.conversations.isEmpty, "known revoked content is hidden even though local cleanup failed")
         XCTAssertNil(store.repository)
         XCTAssertNotNil(store.storageDegradedReason)
         try await fixture.write { db in try db.execute(sql: "DROP TRIGGER fail_cleanup") }
@@ -462,7 +462,7 @@ final class ChatLocalFirstTests: XCTestCase {
         let rows = try await retried.conversations()
         let revoked = try await retried.revokedConversations()
         XCTAssertTrue(rows.isEmpty)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
         XCTAssertEqual(Set(revoked), ["a", "b"], "the first failure cannot lose later intents from the same authority result")
     }
 
@@ -482,10 +482,10 @@ final class ChatLocalFirstTests: XCTestCase {
                                   draft: PendingSend(key: "new", content: "new writer", attachments: [], requestBody: Data("{}".utf8)))
         let context = try await repository.writeContext()
         try await repository.upsertPending(request, write: context)
-        store.pending["a"] = request.draft
+        store.outbox.pending["a"] = request.draft
         await gate.release()
         await reload.value
-        XCTAssertEqual(store.pending["a"]?.key, "new", "an empty earlier snapshot cannot erase the later writer")
+        XCTAssertEqual(store.outbox.pending["a"]?.key, "new", "an empty earlier snapshot cannot erase the later writer")
         let posts = await stub.postPaths()
         XCTAssertTrue(posts.isEmpty)
     }
@@ -504,13 +504,13 @@ final class ChatLocalFirstTests: XCTestCase {
         }
         await gate.waitUntilEntered()
         let repository = try XCTUnwrap(store.repository)
-        let attempt = SendAttempt(conversationID: "a", sourceMessageID: nil, draft: try XCTUnwrap(store.pending["a"]))
+        let attempt = SendAttempt(conversationID: "a", sourceMessageID: nil, draft: try XCTUnwrap(store.outbox.pending["a"]))
         let context = try await repository.writeContext()
         try await repository.removePending(attempt, write: context)
-        store.pending["a"] = nil
+        store.outbox.pending["a"] = nil
         await gate.release()
         await reload.value
-        XCTAssertNil(store.pending["a"], "a late projection read cannot undo resolution")
+        XCTAssertNil(store.outbox.pending["a"], "a late projection read cannot undo resolution")
     }
 
     func testOverlappingDraftFlushesKeepTheNewerConversationSnapshot() async throws {
@@ -581,14 +581,14 @@ final class ChatLocalFirstTests: XCTestCase {
         store.setDraft("a", "")
         await store.flushDrafts()
         XCTAssertNotNil(store.storageDegradedReason, "a failed flush is not a working local cache")
-        XCTAssertEqual(store.drafts["a"], "", "the user's cleared text stays authoritative in memory")
+        XCTAssertEqual(store.composer.drafts["a"], "", "the user's cleared text stays authoritative in memory")
         try await fixture.write { db in try db.execute(sql: "DROP TRIGGER fail_draft") }
         try fixture.close()
         await store.retryStorage()
         let retried = try XCTUnwrap(store.repository)
         let saved = try await retried.draft("a")
         XCTAssertNil(saved, "retry must persist the retained clear instead of restoring the older seed")
-        XCTAssertEqual(store.drafts["a"], "")
+        XCTAssertEqual(store.composer.drafts["a"], "")
         XCTAssertNil(store.storageDegradedReason)
         try await retried.close()
     }
@@ -603,7 +603,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.release()
         await loading.value
         XCTAssertEqual(store.timelinePhase("a"), .empty, "the view must show No messages yet, not Loading conversation")
-        XCTAssertTrue(store.timelines["a"]?.isEmpty ?? true)
+        XCTAssertTrue(store.history.timelines["a"]?.isEmpty ?? true)
         XCTAssertNil(store.errors["a"])
         let repository = try XCTUnwrap(store.repository)
         store.resetProjection()
@@ -620,15 +620,15 @@ final class ChatLocalFirstTests: XCTestCase {
         let items = try (1...2).map { TimelineItem(type: "message", message: try message($0, conversation: "a")) }
         await stub.setMessages(try wireFixture(MessagePage(items: items, next_before_message_id: "m1")))
         await store.loadChat("a")
-        XCTAssertEqual(store.timelines["a"]?.count, 2)
-        XCTAssertEqual(store.before["a"], "m1")
+        XCTAssertEqual(store.history.timelines["a"]?.count, 2)
+        XCTAssertEqual(store.history.before["a"], "m1")
         store.resetProjection()
         await store.loadSeed()
         await stub.failMessages(URLError(.notConnectedToInternet))
         await store.loadChat("a")
-        XCTAssertNil(store.before["a"], "the offline hint must not depend on a volatile network cursor")
-        XCTAssertTrue(store.olderNeedsNetwork.contains("a"))
-        XCTAssertEqual(store.timelines["a"]?.count, 2)
+        XCTAssertNil(store.history.before["a"], "the offline hint must not depend on a volatile network cursor")
+        XCTAssertTrue(store.history.olderNeedsNetwork.contains("a"))
+        XCTAssertEqual(store.history.timelines["a"]?.count, 2)
         try await store.repository?.close()
     }
 

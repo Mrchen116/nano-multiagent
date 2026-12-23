@@ -470,14 +470,14 @@ struct MessageReferenceCardsView: View {
                 cardView(for: ref)
             }
         }
-        .task(id: "\(chat.messagePreviewRevision.uuidString)|\(references.map(\.id).joined(separator: ","))") {
-            await chat.ensureMessagePreviews(references)
+        .task(id: "\(chat.previews.messagePreviewRevision.uuidString)|\(references.map(\.id).joined(separator: ","))") {
+            await chat.previews.ensureMessagePreviews(references, client: chat.client)
         }
     }
 
     @ViewBuilder
     private func cardView(for ref: MessageReferenceParser.ExtractedReference) -> some View {
-        if let cached = chat.cachedMessagePreview(conversationID: ref.conversationID, messageID: ref.messageID) {
+        if let cached = chat.previews.cachedMessagePreview(conversationID: ref.conversationID, messageID: ref.messageID) {
             switch cached.status {
             case "available":
                 availableCard(item: cached, fallbackRef: ref)
@@ -734,7 +734,7 @@ struct ForwardMessageSheet: View {
     }
 
     private var writableConversations: [Conversation] {
-        Self.writableConversations(from: store.conversations, search: search, viewerUserID: store.user.id)
+        Self.writableConversations(from: store.inbox.conversations, search: search, viewerUserID: store.user.id)
     }
 
     private var selectedConversation: Conversation? {

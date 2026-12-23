@@ -11,7 +11,7 @@ struct ChatListView: View {
     @State private var personal: NativePersonalAgentState?
     private var personalID: String? {
         if let personal { return personal.creation == nil ? personal.binding?.conversation_id : nil }
-        return store.conversations.first {
+        return store.inbox.conversations.first {
             $0.type == "direct" && $0.peerAgent?.role == "personal" && $0.participants.contains { $0.type == "user" && $0.id == store.user.id }
         }?.id
     }
@@ -45,15 +45,15 @@ struct ChatListView: View {
     @ViewBuilder
     private func rowPreview(conversationID: String?, fallback: String, lineLimit: Int, color: Color) -> some View {
         let isSearching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let readyAttachments = conversationID.flatMap { store.attachments[$0] } ?? []
-        let activeUploads = conversationID.flatMap { store.uploadDrafts[$0] } ?? []
+        let readyAttachments = conversationID.flatMap { store.uploads.attachments[$0] } ?? []
+        let activeUploads = conversationID.flatMap { store.uploads.uploadDrafts[$0] } ?? []
         let videoCount = readyAttachments.filter(\.isPlayableVideo).count
             + activeUploads.filter { ChatAttachment.canonicalVideoMime(fileName: $0.fileName, contentType: $0.contentType) != nil }.count
         if !isSearching,
            let conversationID,
            let draft = Self.draftSummary(
-               text: store.draftPreviewText(conversationID),
-               photoCount: store.draftPhotos[conversationID]?.count ?? 0,
+               text: store.composer.draftPreviewText(conversationID),
+               photoCount: store.uploads.draftPhotos[conversationID]?.count ?? 0,
                fileCount: readyAttachments.count + activeUploads.count,
                videoCount: videoCount
            ) {
@@ -93,7 +93,7 @@ struct ChatListView: View {
     }
     var filtered: [Conversation] {
         let trimmed = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return store.conversations.filter {
+        return store.inbox.conversations.filter {
             if category == "all" && trimmed.isEmpty && $0.is_observer == true { return false }
             return (category == "all" || $0.category == category)
                 && (trimmed.isEmpty || $0.title.localizedCaseInsensitiveContains(trimmed) || (preview($0) ?? "").localizedCaseInsensitiveContains(trimmed))
@@ -127,35 +127,35 @@ struct ChatListView: View {
                         .buttonStyle(.crewdenChipAccent)
                 }.listRowSeparator(.hidden)
             }
-            if store.pendingCount > 0 {
+            if store.outbox.pendingCount > 0 {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L("\(store.pendingCount) 条未确认的发送", "\(store.pendingCount) unconfirmed sends")).font(.callout.weight(.semibold))
+                    Text(L("\(store.outbox.pendingCount) 条未确认的发送", "\(store.outbox.pendingCount) unconfirmed sends")).font(.callout.weight(.semibold))
                     Text(L("连接后会核对：仍在的会话可在其中查看，已无权访问的会被清除。",
                            "Checked once connected: sends in conversations you can still access stay visible, the rest are cleared."))
                         .font(.caption).foregroundStyle(.secondary)
                 }.listRowSeparator(.hidden)
             }
-            if store.listPhase == .failed || (store.listPhase == .loadingFirst && store.listError != nil) {
+            if store.inbox.listPhase == .failed || (store.inbox.listPhase == .loadingFirst && store.inbox.listError != nil) {
                 loadFailure
-            } else if store.listPhase == .loadingFirst {
+            } else if store.inbox.listPhase == .loadingFirst {
                 // A5: the count above is the whole story before the first successful sync; a
                 // placeholder conversation row would be a row that cannot be opened.
-                if store.pendingCount > 0 {
+                if store.outbox.pendingCount > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L("本地还没有可显示的会话", "No conversations saved locally yet")).font(.callout)
                         Text(L("正在从服务器读取上次的会话列表…", "Reading your conversation list from the server…")).font(.caption).foregroundStyle(.secondary)
                     }.listRowSeparator(.hidden)
                 } else { ProgressView(L("正在加载聊天…", "Loading conversations…")) }
             }
-            if let error = store.listError, store.listPhase == .loaded || store.listPhase == .empty {
+            if let error = store.inbox.listError, store.inbox.listPhase == .loaded || store.inbox.listPhase == .empty {
                 CrewdenFeedbackBanner(error: error, retryTitle: L("重试", "Retry")) {
-                    Task { await store.retryListError() }
+                    Task { await store.conversationUpdates.retryListError() }
                 }
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
                 .listRowSeparator(.hidden)
             }
             if showPersonalRow {
-                if let chat = store.conversations.first(where: { $0.id == personalID }) {
+                if let chat = store.inbox.conversations.first(where: { $0.id == personalID }) {
                     let paStatus = personalDisplayStatus(agentID: personal?.binding?.agent_id ?? chat.peerAgent?.id)
                     personalRow(
                         chat: chat,
@@ -185,7 +185,7 @@ struct ChatListView: View {
             let trimmedQuery = search.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedQuery.isEmpty {
                 ChatMessageSearch(store: store, query: trimmedQuery, category: category, open: open)
-            } else if filtered.isEmpty, [.empty, .loaded].contains(store.listPhase), personalID == nil || !showPersonalRow {
+            } else if filtered.isEmpty, [.empty, .loaded].contains(store.inbox.listPhase), personalID == nil || !showPersonalRow {
                 VStack(spacing: 10) {
                     Text(category == "all" ? L("还没有聊天", "No conversations yet") : L("这里还没有会话", "No conversations here yet"))
                         .font(.headline)
@@ -217,9 +217,9 @@ struct ChatListView: View {
                 Task { await readPersonal() }
             }
             .refreshable {
-                await store.loadConversations()
+                await store.conversationUpdates.loadConversations()
                 await readPersonal()
-                await store.loadAgentHealthContacts()
+                await store.directory.loadAgentHealthContacts()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -241,7 +241,7 @@ struct ChatListView: View {
                     }
                 }
             }
-            .sheet(isPresented: $newChat) { NewChatView(client: store.client, user: store.user) { chat in newChat = false; Task { await store.loadConversations() }; open(chat.id) } }
+            .sheet(isPresented: $newChat) { NewChatView(client: store.client, user: store.user) { chat in newChat = false; Task { await store.conversationUpdates.loadConversations() }; open(chat.id) } }
             .sheet(isPresented: $distill) { DistillView(store: store) { id, text in store.setDraft(id, text); distill = false; open(id) } }
     }
     private var showPersonalRow: Bool { search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (category == "all" || category == "agent") }
@@ -307,7 +307,7 @@ struct ChatListView: View {
 
     private func personalDisplayStatus(agentID: String?) -> AgentDisplayStatusContract? {
         let bindingUnavailable = personal?.binding?.status == "unavailable"
-        if let agentID, let contact = store.agentContacts[agentID] {
+        if let agentID, let contact = store.directory.agentContacts[agentID] {
             let unavailable = contact.runtime_unavailable ?? bindingUnavailable
             return resolveAgentDisplayStatus(
                 nodeStatus: contact.status,
@@ -346,7 +346,7 @@ struct ChatListView: View {
                         if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let rowID, store.hasFailedSends(rowID) { FailedSendBadgeView() }
+                        if let rowID, store.outbox.hasFailedSends(rowID) { FailedSendBadgeView() }
                         rowPreview(
                             conversationID: rowID,
                             fallback: chat.flatMap(preview) ?? emptyPrompt,
@@ -385,8 +385,8 @@ struct ChatListView: View {
     private func conversationRow(_ chat: Conversation) -> some View {
         let directAgentID: String? = (chat.category == "agent" && chat.is_observer != true && chat.direct_kind != "agent-agent")
             ? chat.peerAgent?.id : nil
-        let rowStatus = store.agentDisplayStatus(for: directAgentID)
-        let rowPresence = store.agentAvatarDot(for: directAgentID)
+        let rowStatus = store.directory.agentDisplayStatus(for: directAgentID)
+        let rowPresence = store.directory.agentAvatarDot(for: directAgentID)
         return Button { open(chat.id) } label: {
             HStack(spacing: 12) {
                 AvatarView(id: .conversation(chat, selfID: store.user.id), size: 42, presence: rowPresence)
@@ -403,7 +403,7 @@ struct ChatListView: View {
                         if let time = chat.last_message_at { NanoTimestamp(value: time) }
                     }
                     HStack(spacing: 6) {
-                        if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
+                        if store.outbox.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                         rowPreview(
                             conversationID: chat.id,
@@ -469,7 +469,7 @@ struct ChatListView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(L("无法加载聊天", "Could not load chats"), systemImage: "cloud").font(.callout.weight(.semibold))
             Text(store.readFailureBody(.list)).font(.caption).foregroundStyle(.secondary)
-            Button(L("重试", "Retry")) { Task { await store.loadConversations() } }
+            Button(L("重试", "Retry")) { Task { await store.conversationUpdates.loadConversations() } }
                 .buttonStyle(.crewdenSecondary)
         }.listRowSeparator(.hidden)
     }
@@ -483,10 +483,10 @@ struct ChatListView: View {
         }.buttonStyle(.plain).accessibilityAddTraits(category == value ? .isSelected : [])
     }
     private func patch(_ chat: Conversation, _ key: String, _ value: Bool) {
-        Task { await store.updateConversationPreference(chat.id, key: key, value: value) }
+        Task { await store.conversationUpdates.updateConversationPreference(chat.id, key: key, value: value) }
     }
     private func markAllRead(_ chat: Conversation) {
-        Task { await store.markConversationAllRead(chat.id) }
+        Task { await store.readStatus.markConversationAllRead(chat.id) }
     }
 }
 
@@ -541,7 +541,7 @@ struct DistillView: View {
     @State private var scope = "agent"
     @State private var error: String?
     @State private var busy = false
-    private var candidates: [Conversation] { store.conversations.filter { $0.category == "agent" && $0.source_agent_id != nil && $0.source_node_id != nil && $0.run_state != "running" } }
+    private var candidates: [Conversation] { store.inbox.conversations.filter { $0.category == "agent" && $0.source_agent_id != nil && $0.source_node_id != nil && $0.run_state != "running" } }
     var body: some View {
         NavigationStack {
             CrewdenFormPage {
@@ -654,7 +654,7 @@ struct DistillView: View {
                 return
             }
             let response: Result = try await store.client.send("/im/v1/conversations/distill-prompt", body: Body(sources: sources.map { Source(conversation_id: $0.id, source_agent_id: $0.source_agent_id!) }, execution_agent_id: execution, target_scope: scope))
-            await store.loadConversations()
+            await store.conversationUpdates.loadConversations()
             completed(response.conversation.id, response.prompt)
         } catch let failure as APIError where ["source session binding is unavailable", "source session file is unavailable"].contains(failure.detail) {
             error = L("来源会话暂无可整理的执行记录。请选择已有 Agent 回复的会话，或先在该会话完成一轮对话。", "No execution history is available for this source. Select a conversation with an Agent reply, or complete a turn there first.")
