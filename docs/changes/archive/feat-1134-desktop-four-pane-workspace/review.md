@@ -42,7 +42,7 @@
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 快捷键 | macOS WKWebView | 实测 | `5435863f1` | 点击子网页正文，列表收起时按 ⌘K 并键入 beta，连续各按两次 ⌘⇧S、⌘⇧E，网页输入框实按 ⌘S、⌘E、Esc、⌘C、⌘V（另于前序 `948b25490` 实测主聊/Thread/群设置 ⌘⇧S、⌘⇧E、⌘K、Esc 与 S1-S3 跨子网页拖拽） | 搜索展开并命中 Beta，列表收放、话题并排聚焦及四栏还原各一次，子网页未收到这三种组合键；普通按键、复制和粘贴各收到一次，跨子网页拖拽与主界面按键全过 | M1-four-pane-layout/evidence.md#3-macos-原生-wkwebview-实测948b25490与子-webview-快捷键修复验证5435863f1（原始截图位于 `/tmp/crewden-feat1134-mac-evidence-r2/03-K-typed.png`、`05-S-first.png`、`06-S-second.png`、`08-E-first.png`、`09-E-second.png`、`10-native.png`、`11-clipboard.png` 与 `probe.jsonl`） |
+| 快捷键 | macOS WKWebView | 实测 | `5435863f1` | 用户提供的原生复测：点击子网页正文，列表收起时按 ⌘K 并键入 beta，连续各按两次 ⌘⇧S、⌘⇧E，网页输入框实按 ⌘S、⌘E、Esc、⌘C、⌘V（另于前序 `948b25490` 用户提供的原生实测覆盖主聊/Thread/群设置 ⌘⇧S、⌘⇧E、⌘K、Esc 与 S1-S3 跨子网页拖拽） | 搜索展开并命中 Beta，列表收放、话题并排聚焦及四栏还原各一次，子网页未收到这三种组合键；普通按键、复制和粘贴各收到一次，跨子网页拖拽与主界面按键全过 | M1-four-pane-layout/evidence.md#3-macos-原生-wkwebview-实测948b25490与子-webview-快捷键修复验证5435863f1（用户提供并已核验可读的截图与探针位于 `/tmp/crewden-feat1134-mac-evidence-r2/03-K-typed.png`、`05-S-first.png`、`06-S-second.png`、`08-E-first.png`、`09-E-second.png`、`10-native.png`、`11-clipboard.png` 与 `probe.jsonl`） |
 | 快捷键 | Windows WebView2 | 缺口 | `5435863f1` | 未在 Windows WebView2 桌面客户端执行系统按键 | 待 Windows 桌面打包验收 | 本次同步补齐 `apps/desktop/src/sidebar_browser/windows.rs` 的 `Ctrl+Shift+S`/`Ctrl+Shift+E` 子 WebView 转发与共享前端修复；当前为 macOS 开发机无 Windows WebView2 运行环境，显式记录为桌面原生验收缺口 |
 
 ## 流程收口
