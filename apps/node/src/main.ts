@@ -1,13 +1,10 @@
-import { decodeRelayInput,nodeNotices,nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
+import { decodeRelayInput, nodeNotices, nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
-import {isCurrentSkillUsage,isNodeCommand,nodeCommands,type NodeHandlers,type NodeParams,type NodeReply} from '@nano/product-contracts/node-rpc';
-import {AgentSignatures} from './agent-signatures.js';
-import {dispatchNodeCommand} from './node-rpc.js';
-import {definitionsForRole, effectiveFeatures, validateCapabilities} from '@nano/product-contracts/capabilities';
+import { isNodeCommand, nodeCommands, type NodeParams } from '@nano/product-contracts/node-rpc';
+import { AgentSignatures } from './agent-signatures.js';
+import { definitionsForRole, effectiveFeatures, validateCapabilities } from '@nano/product-contracts/capabilities';
 import { parseEnv } from 'node:util';
-import { windowsHost } from './windows-platform.js';
 import { createInterface } from 'node:readline';
-import { execFileSync } from 'node:child_process';
 import { AgentDeletionLedger, NodeAgentDeletions, startWorkWithPendingDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
 import { requestIm, type ImRequestOptions } from './im-http.js';
@@ -19,45 +16,31 @@ import { RuntimePartitions, type RuntimePartition } from './runtime-partitions.j
 import { acpWorkerSecretsPath, NodeConfiguration } from './configuration.js';
 import { installedPackageManager, loadNodeRelease } from './release.js';
 import { NodeUpdater, updatePath } from './node-updater.js';
-import {applyGatewayEnvironment,browserPairingFile,shouldKeepGatewayReadyOnOrdinaryUnavailable} from './lifecycle.js';
-import {BrowserPairingRequestError,handleNodeBrowserRequest} from './browser-pairing.js';
+import { applyGatewayEnvironment, browserPairingFile, shouldKeepGatewayReadyOnOrdinaryUnavailable } from './lifecycle.js';
 import { providerProfiles } from './providers.js';
-import {RuntimeVerification} from './runtime-verification.js';
+import { RuntimeVerification } from './runtime-verification.js';
 import { ModelSetup } from './model-setup.js';
-import {CapabilityRequests} from './capability-requests.js';
 import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
 import { LocalWorkHub } from './local-work-hub.js';
 import { stitchLocalLongTurnItems } from './local-work-projection.js';
-import type { WorkItem, WorkTurnPage, WorkView } from '@nano/product-contracts/im-work-http';
+import { type WorkItem, type WorkTurnPage, type WorkView } from '@nano/product-contracts/im-work-http';
 import { createDaemonModelImporter } from './solo-bridge.js';
-import { probeDesktopWorkers } from './local-admin.js';
-import { configuredWorkerPath } from './service-path.js';
-import { registeredDshModelDescriptors, WorkerModelCatalogManager } from './worker-models.js';
+import { registeredDshModelDescriptors } from './worker-models.js';
 import { LanIdentity } from './lan-identity.js';
 import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
 import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
-import {ProgressPublisher} from './work-progress.js';
+import { ProgressPublisher } from './work-progress.js';
 import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
-import {defaultWorkerRuntimeFor, inspectionTimeouts, type AgentConfiguration, type CustomAcpWorkerRuntime, type CustomAcpWorkerUpsertInput, type GmailEventSourceConfig, type ProactiveSyncObservationsInput, type ResolvedAcpWorkerLaunchConfig, type WorkerRuntime} from '@nano/product-contracts';
+import { inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput } from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector, InspectionError, RpcError } from '@nano/dsh-integration/client';
-import {
-  applyNodeInternals, nativeCliEnvironment,
-  CliDreamingRunner,
-  CliMainRuntime,
-  HostComputerService,
-  HostCredentialVault,
-  HostDynamicMcpProxy,
-  HostScheduler,
-  NodeSurfaceLockCoordinator,
-  RuntimeHandoffStore,
-  SecretRedactionCore,
-} from '@nano/cli-runtime';
+import { applyNodeInternals, CliDreamingRunner, CliMainRuntime, HostComputerService, HostCredentialVault, HostDynamicMcpProxy, HostScheduler, NodeSurfaceLockCoordinator, RuntimeHandoffStore, SecretRedactionCore } from '@nano/cli-runtime';
 import { LocalEventPluginRuntime } from './event-plugin-host.js';
 import { LogicalClockController } from './logical-clock.js';
 import { migrateAgentHomes } from './agent-home-migration.js';
-import { handleNodeAgentRoleRequest } from './agent-role.js';
+import { createNodeCommands } from './node-command-handlers.js';
+import { prepareWorkerCatalog, installWorkerCatalog } from './worker-catalog-service.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1]) throw new Error('Usage: node apps/node/lib/main.js --config <gateway.yaml>');
@@ -74,12 +57,16 @@ const release = await loadNodeRelease();
 let stopping = false;
 let updateHolding: string | undefined;
 let relayRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
+
 let admissions = 0;
+async function trackAdmission<T>(action: () => Promise<T>): Promise<T> {
+  admissions++;
+  try { return await action(); } finally { admissions--; }
+}
 async function admitted<T>(action: () => Promise<T>): Promise<T> {
   if (stopping) throw new Error('Node is stopping');
   if (updateHolding) throw new Error('Computer is preparing to update');
-  admissions++;
-  try { return await action(); } finally { admissions--; }
+  return trackAdmission(action);
 }
 applyGatewayEnvironment(config);
 applyNodeInternals({
@@ -92,214 +79,9 @@ if (!config.node.user_id || !config.im_service.token) throw new Error('Bind this
 const home = join(dirname(configPath), '.dsh-runtime', config.node.node_id);
 await mkdir(home, { recursive: true });
 const { providers, env } = providerProfiles(config.llm);
-const workerPath = configuredWorkerPath(config.gateway?.environment);
 const workerProbes = new AbortController();
-const workerModelCatalog = new WorkerModelCatalogManager(
-  () => configuration.ownerRoot,
-  () => config,
-  async () => probeDesktopWorkers(workerPath, await configuration.resolveAcpWorkerLaunchConfigs()),
-  nativeCliEnvironment,
-  { resolveAcpLaunches: () => configuration.resolveAcpWorkerLaunchConfigs(), signal: workerProbes.signal },
-);
-let latestAcpLaunches: ResolvedAcpWorkerLaunchConfig[] = await configuration.resolveAcpWorkerLaunchConfigs();
-function syncAcpLaunches(launches: ResolvedAcpWorkerLaunchConfig[]): void {
-  latestAcpLaunches = launches;
-  const secretValues: string[] = [];
-  for (const launch of launches) {
-    for (const value of Object.values(launch.env)) {
-      if (value) secretValues.push(value);
-    }
-  }
-  if (secretValues.length > 0 && typeof nodeRedaction !== 'undefined') {
-    nodeRedaction.registerValues(secretValues);
-  }
-  cliMainRuntime?.setAcpWorkers(launches);
-}
-async function fanOutWorkerCatalog(
-  catalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
-  workerRuntimes?: WorkerRuntime[],
-) {
-  const [resolvedCatalog, acpWorkers] = await Promise.all([
-    catalog ? Promise.resolve(catalog) : workerModelCatalog.snapshot(),
-    configuration.resolveAcpWorkerLaunchConfigs(),
-  ]);
-  syncAcpLaunches(acpWorkers);
-  const registeredDshModels = registeredDshModelDescriptors(config);
-  await Promise.all(
-    [...runtime.partitions.values()].map(partition =>
-      partition.runtime.available
-        ? partition.runtime.request('runtime.workers.catalog.updated', {
-            workerCatalog: resolvedCatalog,
-            registeredDshModels,
-            acpWorkers,
-            ...(workerRuntimes && workerRuntimes.length > 0 ? { workerRuntimes } : {}),
-          }).catch(reportError)
-        : Promise.resolve(),
-    ),
-  );
-  return resolvedCatalog;
-}
-function workerCatalogChangeFingerprint(catalog: readonly Awaited<ReturnType<typeof workerModelCatalog.snapshot>>[number][]): string {
-  return JSON.stringify(
-    catalog.map(item => ({
-      runtime: item.runtime,
-      display_name: item.display_name ?? null,
-      enabled: item.enabled,
-      available: item.available,
-      resolved_path: item.resolved_path,
-      detail: item.detail,
-      model_probe_status: item.model_probe_status,
-      default_model: item.default_model,
-      models: item.models,
-      acp: item.acp ?? null,
-    })),
-  );
-}
-async function refreshWorkerCatalogAndBroadcast(
-  notifyMode: 'always' | 'if-changed' | 'never' = 'never',
-  previousCatalog?: Awaited<ReturnType<typeof workerModelCatalog.snapshot>>,
-  options?: { forceAuth?: boolean },
-) {
-  const beforeFingerprint = notifyMode === 'if-changed' && previousCatalog
-    ? workerCatalogChangeFingerprint(previousCatalog)
-    : null;
-  const catalog = await workerModelCatalog.refresh(undefined, undefined, options);
-  await fanOutWorkerCatalog(catalog);
-  if (notifyMode === 'always' || (notifyMode === 'if-changed' && beforeFingerprint !== workerCatalogChangeFingerprint(catalog))) {
-    // worker_runtimes is merged outside ConfigurationInspector; notify IM without aborting in-flight tool/skill inspections.
-    notifyImCapabilitiesChanged();
-  }
-  return catalog;
-}
-async function applyNodeRuntimeSettings(patch: {
-  worker_runtimes?: WorkerRuntime[];
-  tool_approval_model?: string | null;
-}) {
-  if (updateHolding) {
-    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
-  }
-  admissions++;
-  try {
-    const applied = await configuration.persistRuntimeSettings(patch);
-    const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
-    const allProjectedAgents = new Set<AgentConfiguration>([
-      ...agents,
-      ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
-    ]);
-    for (const agentCfg of allProjectedAgents) {
-      if (applied.workerRuntimesChanged) {
-        agentCfg.workerRuntimes = [...applied.workerRuntimes];
-        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
-      }
-      if (applied.approvalModelChanged && agentCfg.approval) {
-        if (applied.approvalReviewer) {
-          agentCfg.approval.reviewer = { ...applied.approvalReviewer };
-        } else {
-          delete agentCfg.approval.reviewer;
-        }
-      }
-    }
-    const catalog = await workerModelCatalog.snapshot();
-    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
-    if (applied.approvalModelChanged) {
-      await Promise.all(
-        [...runtime.partitions.values()].map(partition =>
-          partition.runtime.available
-            ? partition.runtime.request('runtime.approval.reviewer.updated', {
-                reviewer: applied.approvalReviewer,
-              }).catch(reportError)
-            : Promise.resolve(),
-        ),
-      );
-    }
-    if (applied.workerRuntimesChanged || applied.approvalModelChanged) {
-      publishCatalogChange();
-    }
-    const needsBackgroundProbe = applied.newlyEnabledRuntimes.some(rt => {
-      if (rt === 'dsh') return false;
-      const item = catalog.find(entry => entry.runtime === rt);
-      return Boolean(item?.available && item.model_probe_status === 'unprobed');
-    });
-    if (needsBackgroundProbe) {
-      void refreshWorkerCatalogAndBroadcast('always').catch(reportError);
-    }
-    return {
-      worker_runtimes: catalog,
-      tool_approval_model: applied.approvalModel,
-    };
-  } finally {
-    admissions--;
-  }
-}
-async function applyNodeAcpWorkerUpsert(
-  runtimeId: CustomAcpWorkerRuntime,
-  input: CustomAcpWorkerUpsertInput,
-) {
-  if (updateHolding) {
-    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
-  }
-  admissions++;
-  try {
-    const applied = await configuration.upsertAcpWorker(runtimeId, input);
-    const allProjectedAgents = new Set<AgentConfiguration>([
-      ...agents,
-      ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
-    ]);
-    for (const agentCfg of allProjectedAgents) {
-      if (agentCfg.mainRuntime === applied.runtimeId) {
-        agentCfg.mainRuntimeDisplayName = applied.launchConfig.display_name;
-      }
-      if (applied.workerRuntimesChanged) {
-        agentCfg.workerRuntimes = [...applied.workerRuntimes];
-        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? defaultWorkerRuntimeFor(applied.workerRuntimes);
-      }
-    }
-    const catalog = await workerModelCatalog.refresh(undefined, [applied.runtimeId]);
-    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
-    notifyImCapabilitiesChanged();
-    const catalogItem = catalog.find(item => item.runtime === applied.runtimeId);
-    if (!catalogItem) {
-      throw Object.assign(new Error('Saved custom ACP worker missing from catalog'), {
-        error_code: 'acp_worker_upsert_failed',
-      });
-    }
-    return {
-      worker_runtimes: catalog,
-      catalog_item: catalogItem,
-    };
-  } finally {
-    admissions--;
-  }
-}
-async function applyNodeAcpWorkerDelete(runtimeId: CustomAcpWorkerRuntime) {
-  if (updateHolding) {
-    throw Object.assign(new Error('Node update is currently in progress'), { error_code: 'node_updating' });
-  }
-  admissions++;
-  try {
-    const applied = await configuration.deleteAcpWorker(runtimeId);
-    if (applied.workerRuntimesChanged) {
-      const nextDefaultRuntime = defaultWorkerRuntimeFor(applied.workerRuntimes);
-      const allProjectedAgents = new Set<AgentConfiguration>([
-        ...agents,
-        ...[...runtime.partitions.values()].flatMap(partition => partition.agents),
-      ]);
-      for (const agentCfg of allProjectedAgents) {
-        agentCfg.workerRuntimes = [...applied.workerRuntimes];
-        agentCfg.workerRuntime = agentCfg.workerPolicy?.default_runtime ?? nextDefaultRuntime;
-      }
-    }
-    await workerModelCatalog.removeRuntime(applied.runtimeId);
-    const catalog = await workerModelCatalog.snapshot();
-    await fanOutWorkerCatalog(catalog, applied.workerRuntimesChanged ? applied.workerRuntimes : undefined);
-    notifyImCapabilitiesChanged();
-    return {
-      worker_runtimes: catalog,
-    };
-  } finally {
-    admissions--;
-  }
-}
+const catalog = await prepareWorkerCatalog(configuration,workerProbes.signal);
+const workerModelCatalog = catalog.manager;
 const modelEnvironment = await readFile(join(home, '.env'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
 Object.assign(env, parseEnv(modelEnvironment));
 const inspector = new ConfigurationInspector({root:join(home,'.configuration-inspections'),env,onLog:text=>process.stderr.write(text)});
@@ -363,7 +145,7 @@ const cliDegradedAgents = new Set<string>();
 const recoveringRoots = new Map<string,string>();
 const cliMainInstanceId = randomUUID();
 let cliMainRuntime: CliMainRuntime | undefined;
-syncAcpLaunches(latestAcpLaunches);
+catalog.syncAcpLaunches(catalog.launches, nodeRedaction, cliMainRuntime);
 function reportCliHealthToIm(event: {
   agentId: string;
   sessionId?: string;
@@ -420,7 +202,7 @@ const cliDreamingRunner = new CliDreamingRunner({
   },
   resolveRootSessionId: agentId =>
     store.bindingFor(agentId, `global:${agentId}`)?.sessionId ?? store.bindings(agentId)[0]?.sessionId,
-  resolveAcpLaunch: rt => latestAcpLaunches.find(item => item.id === rt),
+  resolveAcpLaunch: rt => catalog.launches.find(item => item.id === rt),
   redact: text => nodeRedaction.redactText(text),
   isAgentPaused: agentId => !store.lifecycle.allowed(agentId) || cliDegradedAgents.has(agentId),
   onDreamingProgress: (agentId, review) => {
@@ -572,7 +354,7 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
     if (partition.key === 'cli-main') {
       const cliRt = new CliMainRuntime({
         agents: partition.agents,
-        acpWorkers: latestAcpLaunches,
+        acpWorkers: catalog.launches,
         credentials: hostCredentialVault,
         dynamicMcp: hostDynamicMcp,
         computer: hostComputer,
@@ -740,8 +522,8 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
             .observe(value.runtime, value.models, value.defaultModel, value.resolvedPath)
             .then(async changed => {
               if (changed) {
-                await fanOutWorkerCatalog();
-                notifyImCapabilitiesChanged();
+                await workers.fanOutWorkerCatalog();
+                workers.notifyImCapabilitiesChanged();
               }
             })
             .catch(reportError);
@@ -765,7 +547,7 @@ let wechatLogin: WeChatLoginCoordinator;
 const modelSetup = new ModelSetup(configuration, runtime, undefined, {
   snapshot: () => workerModelCatalog.snapshot(),
   cachedSnapshot: () => workerModelCatalog.cachedSnapshot(),
-  refresh: () => refreshWorkerCatalogAndBroadcast('always'),
+  refresh: () => workers.refreshWorkerCatalogAndBroadcast('always'),
 });
 const verification = new RuntimeVerification(configuration,runtime,modelSetup);
 const signatures = new AgentSignatures(agents,
@@ -1007,250 +789,11 @@ const relay = new WebRelayConnection({
   onError: error => reportError(error),
   onDiagnostic: event => { process.stderr.write(`${JSON.stringify({ ...event, node_id: config.node.node_id, component: 'im_relay' })}\n`); },
 });
-const capabilityRequests = new CapabilityRequests({
-  configuration,
-  inspector,
-  packageManager: installedPackageManager(release),
-  workerCatalogSnapshot: () => workerModelCatalog.snapshot(),
-  residentCatalog: async params => {
-    const partition = runtime.partitions.get(RuntimePartitions.key(params.config));
-    if (!partition || !partition.runtime.available) return undefined;
-    return await partition.runtime.request('configuration.catalog', params) as Parameters<typeof import('./capabilities.js').projectCapabilities>[0];
-  },
+const workers = installWorkerCatalog({
+  catalog, configuration, agents, runtime, relay, inspector, release, nodeRedaction,
+  cli: () => cliMainRuntime, updating: () => Boolean(updateHolding), trackAdmission, reportError,
 });
-workerModelCatalog.setOnAuthChanged(() => {
-  void fanOutWorkerCatalog().catch(reportError);
-  notifyImCapabilitiesChanged();
-});
-function handleConfiguration(kind:'create'|'apply',input:NodeParams<'agent.create'>) {
-  return operations.handle(kind,input).catch(error=>{reportError(error);return operations.status(input.operation_id);});
-}
-function workspaceAgent(input:NodeParams<'node.cron.jobs.request'>) {
-  const agent = agents.find(agent=>agent.agentId===input.agent_id || !input.agent_id && agent.workspace===input.workspace_root);
-  if (!agent) throw new Error('Request has no Agent on this node');
-  return agent;
-}
-function scheduleJobs(agentId:string) {
-  return runtime.product.request('schedule.command',{agentId,action:'jobs'});
-}
-const handlers:NodeHandlers = {
-  'node.runtime.verify':input=>verification.handle(input),
-  'agent.runtime.restart':(input,context)=>recoverAssistant(input,context.deadlineAt),
-  'agent.runtime.reconnect':(input,context)=>recoverAssistant(input,context.deadlineAt),
-  'agent.create':input=>handleConfiguration('create',input),
-  'agent.config.apply':input=>handleConfiguration('apply',input),
-  'agent.config.operation.status':input=>operations.status(input.operation_id),
-  'agent.config.get':input=>({agent_id:input.agent_id,agent:configuration.current(input.agent_id) ?? null}),
-  'agent.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
-  'node.capabilities.resolve':(input,context,reply)=>capabilityRequests.catalog(input,context,reply),
-  'node.models.catalog':async ()=>{
-    try {
-      return await capabilityRequests.modelCatalog();
-    } catch (error) {
-      reportError(error);
-      return { error_code: 'model_catalog_unavailable', message: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  'node.workers.refresh':async()=>{
-    try {
-      return { worker_runtimes: await refreshWorkerCatalogAndBroadcast() };
-    } catch (error) {
-      return { error_code: 'worker_refresh_failed', message: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  'node.runtime_settings.update':async input=>{
-    try {
-      return await applyNodeRuntimeSettings(input);
-    } catch (error) {
-      const errorCode =
-        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
-          ? (error as { error_code: string }).error_code
-          : 'runtime_settings_update_failed';
-      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  'node.acp_workers.upsert':async input=>{
-    try {
-      return await applyNodeAcpWorkerUpsert(input.runtime_id, {
-        display_name: input.display_name,
-        command: input.command,
-        args: input.args,
-        mode: input.mode,
-        env_updates: input.env_updates,
-        enable: input.enable,
-      });
-    } catch (error) {
-      const errorCode =
-        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
-          ? (error as { error_code: string }).error_code
-          : 'acp_worker_upsert_failed';
-      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  'node.acp_workers.delete':async input=>{
-    try {
-      return await applyNodeAcpWorkerDelete(input.runtime_id);
-    } catch (error) {
-      const errorCode =
-        error && typeof error === 'object' && 'error_code' in error && typeof (error as { error_code?: unknown }).error_code === 'string'
-          ? (error as { error_code: string }).error_code
-          : 'acp_worker_delete_failed';
-      return { error_code: errorCode, message: error instanceof Error ? error.message : String(error) };
-    }
-  },
-  'agent.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
-  'node.prompt.preview.request':(input,context,reply)=>capabilityRequests.preview(input,context,reply),
-  'node.approval.resolve':input=>({inherited_approval_rules:configuration.inheritedApproval(resolve(input.workspace_root)).rules}),
-  'node.plugins.request':async input=>{
-    try {
-      if (!config.agents.some(agent=>agent.agent_id===input.agent_id)) throw new Error('Plugin request has no Agent on this node');
-      const plugins = await runtime.request('plugins.manage',{agentId:input.agent_id,action:input.action,
-        target:'target' in input ? input.target : undefined,enabled:'enabled' in input ? input.enabled : undefined}) as NonNullable<NodeReply<'node.plugins.request'>['plugins']>;
-      if (input.action !== 'list_bundles' && !plugins.pending) publishCatalogChange({ agentId: input.agent_id });
-      return {plugins};
-    } catch (error) {return {error:String(error)};}
-  },
-  'node.skills.usage.request':async input=>{
-    const usage = await runtime.request('knowledge.usage',{agentId:input.agent_id});
-    if (!isCurrentSkillUsage(usage)) throw new Error('Invalid skill usage result');
-    return {usage:{agent_id:input.agent_id,node_id:config.node.node_id,...usage}};
-  },
-  'agent.capability-usage.request':async input=>{
-    try {
-      const usage = await runtime.request('configuration.usage',{agentId:input.agent_id}) as NonNullable<NodeReply<'agent.capability-usage.request'>['usage']>;
-      if (heartbeat.busyFor(input.agent_id)) usage.busy.push({kind:'feature',name:'heartbeat'});
-      if (proactiveCoordinator.busyFor(input.agent_id)) usage.busy.push({kind:'feature',name:'proactive_planning'});
-      return {agent_id:input.agent_id,usage};
-    } catch {return {agent_id:input.agent_id,error:{code:'capability_usage_unavailable',message:'Unable to confirm capability usage'}};}
-  },
-  'node.heartbeat.md.request':async input=>{
-    const targetAgent = workspaceAgent(input);
-    const agentHome = targetAgent.agentHome ?? configuration.agentHome(targetAgent.agentId);
-    const content = await readFile(join(agentHome, 'HEARTBEAT.md'),'utf8')
-      .catch(error=>{if(error.code==='ENOENT') return '';throw error;});
-    return {content};
-  },
-  'node.agent.signature.request':input=>signatures.generate(input),
-  'node.agent.role.request':input=>handleNodeAgentRoleRequest(input,agentId=>configuration.roleHome(agentId)),
-  'node.cron.jobs.request':async input=>({jobs:await scheduleJobs(workspaceAgent(input).agentId)}),
-  'node.cron.delete.request':async input=>{
-    const {agentId} = workspaceAgent(input);
-    const job = (await scheduleJobs(agentId)).find(job=>job.id===input.job_id);
-    const result = job && await scheduleDeletions.delete({agentId,scheduleId:job.id,operationId:input.operation_id,actor:{kind:'user',id:input.actor_user_id}});
-    return {deleted:result?.deleted===true};
-  },
-  'node.setup.request':input=>modelSetup.handle(input).catch(()=>({error_code:'setup_invalid',message:'Model setup is unavailable'})),
-  'node.browser.request':async input=>{
-    try {
-      return await handleNodeBrowserRequest(browserPairingFile(configPath,config.node),input);
-    } catch (err) {
-      if (err instanceof BrowserPairingRequestError) return {error:{code:err.code,message:err.message}};
-      return {error_code:'browser_unavailable',message:'Browser pairing is unavailable'};
-    }
-  },
-  'node.wechat.setup.request':async input=>{
-    if (!agents.some(agent=>agent.agentId===input.agent_id)) {
-      return {state:'failed' as const,error_code:'agent_not_found',message:'Agent does not exist on this node'};
-    }
-    return wechatLogin.handle(input).catch(error=>({
-      state:'failed' as const,
-      error_code:'wechat_setup_failed',
-      message:error instanceof Error ? error.message : 'WeChat QR setup failed',
-    }));
-  },
-  'node.distill.prompt.request':input=>history.distill(input).catch(error=>({error_code:'runtime_unavailable',message:String(error)})),
-  'session.fork.request':input=>history.fork(input),
-  'agent.work.stop':input=>tasks.stopWork(input).catch(()=>({status:'pending' as const})),
-  'agent.work.cancel':input=>tasks.cancelActiveWork(input).catch(()=>({status:'pending' as const})),
-  'node.work.query':async input=>{
-    if (input.owner_id !== config.node.user_id) return { ok: false as const, error: 'unauthorized' as const };
-    try {
-      return inbox.workStore.query(input);
-    } catch {
-      return { ok: false as const, error: 'unavailable' as const };
-    }
-  },
-  'agent.work.permission':()=>({ok:false,error:'request_ended'}),
-  'agent.deletion.preview':async input=>{
-    const workspace = await configuration.deletionWorkspace(input.agent_id,operations.pending().map(row=>row.candidate));
-    return workspace ? {workspace} : {};
-  },
-  'task.execution.state':async input=>{
-    const result = await runtime.request('task.execution.state',{agentId:input.agent_id}).catch(()=>({state:'unknown'}));
-    return nodeCommands['task.execution.state'].result.parse(result);
-  },
-  'task.wait.validate':input=>paRuntime.validateTaskWait(input).catch(error=>({error:String(error)})),
-  'node.event_source.retry':input=>managedEventSources.retry(input.agent_id,input.source_id),
-  'node.credential.handoff':async input=>{
-    if (!runtime.availableFor(input.agent_id)) {
-      return {
-        status: 'unknown' as const,
-        error_code: 'runtime_unavailable',
-        message: 'Target agent runtime is not ready on this node.',
-      };
-    }
-    if (input.action === 'status') {
-      return (await runtime.request('credential.handoff.status', {
-        agentId: input.agent_id,
-        consumer_id: input.consumer_id,
-        credential_slot: input.credential_slot,
-        submit_attempt_id: input.submit_attempt_id,
-        card_seq: input.card_seq,
-        attempt_seq: input.attempt_seq,
-      })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
-    }
-    if (input.action === 'clear') {
-      return (await runtime.request('credential.handoff.clear', {
-        agentId: input.agent_id,
-        consumer_id: input.consumer_id,
-        credential_slot: input.credential_slot,
-        clear_seq: input.clear_seq,
-        cleared_through_card_seq: input.cleared_through_card_seq,
-      })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
-    }
-    let values: Record<string, string>;
-    try {
-      values = channelKey.openCredentialHandoff(
-        input.envelope,
-        {
-          owner_id: input.owner_id,
-          node_id: input.node_id,
-          agent_id: input.agent_id,
-          consumer_id: input.consumer_id,
-          credential_slot: input.credential_slot,
-          request_id: input.request_id,
-        },
-        input.credential_key_id,
-      );
-    } catch (error) {
-      const code = (error as { code?: string })?.code === 'credential_key_rotated'
-        ? 'credential_key_rotated'
-        : 'credential_envelope_invalid';
-      return {
-        status: 'failed' as const,
-        error_code: code,
-        message: code === 'credential_key_rotated'
-          ? 'Node credential key rotated; please refresh and re-submit.'
-          : 'Unable to decrypt credential envelope on this node.',
-      };
-    }
-    return (await runtime.request('credential.handoff.submit_and_verify', {
-      agentId: input.agent_id,
-      consumer_id: input.consumer_id,
-      credential_slot: input.credential_slot,
-      request_id: input.request_id,
-      submit_attempt_id: input.submit_attempt_id,
-      card_seq: input.card_seq,
-      attempt_seq: input.attempt_seq,
-      delivery_mode: input.delivery_mode,
-      target_display: input.target_display,
-      target_binding: input.target_binding,
-      ...(input.mount_spec ? { mount_spec: input.mount_spec } : {}),
-      fields: input.fields,
-      values,
-    })) as import('@nano/product-contracts/node-rpc').NodeReply<'node.credential.handoff'>;
-  },
-};
+const { capabilityRequests, publishCatalogChange } = workers;
 const ordinaryWakeupPullInFlight = new Set<string>();
 async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise<void> {
   if (!relay.ready) return;
@@ -1312,32 +855,6 @@ async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise
     }
   }
 }
-function dispatch(command:keyof NodeHandlers,payload:Record<string,unknown>):Promise<void> {
-  return dispatchNodeCommand(command,payload,handlers,config.node.node_id,(type,result)=>relay.request(type,result));
-}
-function notifyImCapabilitiesChanged(options?: { modelRevision?: string; agentId?: string }) {
-  if (relay.ready) void relay.request('node.capabilities.changed', {
-    node_id: config.node.node_id,
-    ...(options?.modelRevision ? { model_revision: options.modelRevision } : {}),
-    ...(options?.agentId ? { agent_id: options.agentId } : {}),
-  }).catch(reportError);
-}
-function publishCatalogChange(options?: string | { modelRevision?: string; agentId?: string }) {
-  const normalized = typeof options === 'string' ? { modelRevision: options } : options;
-  if (normalized?.agentId) {
-    const workspace = config.agents.find(agent => agent.agent_id === normalized.agentId)?.workspace_root;
-    inspector.invalidate({ agentId: normalized.agentId, ...(workspace ? { workspace } : {}) });
-    notifyImCapabilitiesChanged({ agentId: normalized.agentId });
-    return;
-  }
-  if (normalized?.modelRevision) capabilityRequests.invalidateModelReasoning();
-  inspector.invalidate();
-  notifyImCapabilitiesChanged(normalized);
-}
-configuration.onModelsChanged = modelRevision => {
-  publishCatalogChange(modelRevision);
-  void fanOutWorkerCatalog().catch(reportError);
-};
 trajectory = new NodeTrajectory({ direct: !!lan, imUrl: config.im_service.url, runtime, valid: scope => {
   const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
   const agent = agents.find(item => item.agentId === scope.rootAgentId);
@@ -2240,9 +1757,9 @@ const localBridge = new LocalNodeBridge({
   bindings: () => store.bindings(),
   runtime,
   workerSnapshot: () => workerModelCatalog.snapshot(),
-  refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
+  refreshWorkers: () => workers.refreshWorkerCatalogAndBroadcast('always'),
   updateHolding: () => Boolean(updateHolding),
-  updateRuntimeSettings: applyNodeRuntimeSettings,
+  updateRuntimeSettings: workers.applyNodeRuntimeSettings,
   importModels: async input => {
     if (updateHolding || modelSetup.busy) {
       throw Object.assign(new Error('节点正在执行模型变更或更新，请稍后重试'), { error_code: 'node_busy' });
@@ -2262,8 +1779,8 @@ const localBridge = new LocalNodeBridge({
     if (live) Object.assign(live, next);
     return { synced: true };
   },
-  upsertAcpWorker: applyNodeAcpWorkerUpsert,
-  deleteAcpWorker: applyNodeAcpWorkerDelete,
+  upsertAcpWorker: workers.applyNodeAcpWorkerUpsert,
+  deleteAcpWorker: workers.applyNodeAcpWorkerDelete,
   work: {
     check: (agentId, ownerId) => {
       if (ownerId !== config.node.user_id || deletionLedger.read(agentId) || inbox.isDeletedAgent(agentId)) {
@@ -2413,6 +1930,11 @@ const localBridge = new LocalNodeBridge({
     );
   },
 });
+const dispatch = createNodeCommands({
+  configPath, configuration, agents, runtime, relay, signatures, verification, operations, workers,
+  recoverAssistant, heartbeat, paRuntime, scheduleDeletions, modelSetup, wechatLogin, history,
+  inbox, managedEventSources, channelKey, reportError,
+});
 await localBridge.start();
 await updater.start();
 await managed.start();
@@ -2434,7 +1956,7 @@ void workerModelCatalog.snapshot().then(items => {
       item.available &&
       (item.model_probe_status === 'unprobed' || item.model_probe_status === 'cached'),
   );
-  if (needsWarm && !stopping) return refreshWorkerCatalogAndBroadcast('if-changed', items, { forceAuth: false });
+  if (needsWarm && !stopping) return workers.refreshWorkerCatalogAndBroadcast('if-changed', items, { forceAuth: false });
 }).catch(reportError);
 void relay.start().catch(reportError);
 paRuntime.startWatchers(reportError);

@@ -6,7 +6,10 @@ const owners = {
   websocket: [
     'apps/desktop/src/host_server.rs', 'apps/desktop/src/network_proxy/mod.rs', 'apps/desktop/src/notifications.rs',
     'apps/im-server/src/gateway.ts', 'apps/im-server/src/trajectory.ts',
-    'apps/node/src/main.ts', 'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
+    'apps/node/src/main.ts',
+    'apps/node/src/worker-catalog-service.ts',
+    'apps/node/src/node-command-handlers.ts',
+    'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
     'packages/personal-assistant/src/external-task-cards.ts', 'packages/personal-assistant/src/single-thread.ts',
     'src/IM/frontend/src/desktop/desktop-history-reader.ts',
     'src/IM/frontend/src/desktop/desktop-sidebar-stream.ts',
