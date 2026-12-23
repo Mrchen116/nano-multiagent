@@ -67,3 +67,31 @@ Approved，0 CRITICAL / 0 WARNING
 - R1-R1 accepted，motivation 已更正为 0.627–0.641 秒且注明含解包，closed。
 - R1-R2 accepted，tests/integration/windows/desktop.mjs 位于既有选路范围，closed。
 - 实施审查 W1 accepted，隔离与回收前置在设计层面 closed。实际拒绝和报告仍由代码复审验证。无新增问题。
+
+## Round 3
+
+### Metadata
+
+- reviewer: Codex /root/design
+- target: refactor-1137-desktop-perf @ 941606e1f，motivation 追加需求与 design M1 托管 Windows 增量
+- review_mode: delta
+- mode_reason: Windows 增加一个受限执行环境和独立手动入口，原基准、产品与其他平台范围不变
+- started_at: 2026-12-24T01:29:13+09:00
+- completed_at: 2026-12-24T01:30:00+09:00
+- duration: 47s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1、Round 2。六轮与隔离要求、Mac 实包、无产品变更和旧工作流保留。R2 仅 Sandbox 的限制按新授权扩展到一次性 GitHub 托管 VM。其余 Windows 环境仍拒绝。仅新增测试交付路径，无产品 delta、前端或模型语义变化。
+- 独立只读核对 GitHub API。成功的 PR run 51335556564 下未过期的 artifact 17665376568 名为 desktop-win32-x64-0e1e2b987f486d64128a4706e418cb9b6a1e0653，ZIP 摘要 b744dd5eb6f235df3fa234467687be1e4bc86d08ffd7bcd46d2fc62d5615ea9f。该合并提交的第二父提交为 run head 3baf070c9。该 head 下 ci.yml:84–88 传入 github.sha，desktop-candidate.yml:147、215 按此 checkout 并命名。来源链与锁定清单一致。
+- 清单以完整 SHA 查找固定产物，在静默安装前核验 ZIP、manifest 及安装包，可复用 packaging/desktop/windows/smoke.ps1:7–19 的大小、摘要和静默参数。托管机限定、只读授权、下载步骤隔离凭据、仅上传 JSON 与销毁 VM 覆盖安装和计划任务残留。环境标记仅用于防误用，受信任的托管调度与清单才是实际前置。
+- 常规入口仅 workflow_dispatch。专用临时分支的限定 push 不匹配 ci.yml:7–8 的主干分支和 docker-im.yml 的版本标签。仅更换触发器、锁定同一输入、核对验证提交及 run 再精确删分支，符合一次性授权。保持原有选路和运行中检查。
+- 按 product-journey-review 核对新增实测计划，M1 独立复审须读取托管 run、真实指定候选的原始六轮 JSON、报告来源与拒绝路径证据。临时 push 证明同份步骤执行，不能证明默认分支已注册手动入口。托管样本仅限相同采样条件分析。
+
+### 历史问题闭环与 Issues
+
+R2 记录的问题保持关闭。无新增问题。
