@@ -34,3 +34,7 @@ c4b8ce3fc 在创建临时 home 的位置登记直接挂载方式，把是否构�
 - 临时在构建副本关闭调度等待，同一用例在完整 JSON 比较处失败，schedule 工具和 computer_use 顺序变化。恢复并重建后验证。断言不依赖耗时阈值。
 - 生成客户端契约通过。首次只安装并构建局部依赖，架构与清单检查缺少轨迹包和其他包入口。补齐锁定依赖和构建后，运行时依赖契约 16 项通过，inventory:contracts 通过。
 - 串行运行 fresh-workspace-catalog、resident-catalog-parity、resident-catalog-isolation、resident-prompt-preview、configuration-inspector、configuration-inspection-deadlines、configuration-inspection-prewarm、workspace-tools、bugfix-994-settings-save-isolation，9 文件 48 项通过。
+
+## 组合验证追加根因
+
+主线程在组合树 61ace4c1fa44c90dfc6564d5573342d3e7faf47d 再现了完整目录比较失败。声明扩展场景四对样本中，原候选两对、首次修复组合一对出现 schedule 四个工具与 computer_use 交换位置。前述移除等待的实验也可能命中相同竞态，不能证明等待本身能确定顺序。注册预设已触发挂载，之后才启用调度，两者竞速。必须在目录预设挂载前完成调度服务就绪，并保留提示词预览原有顺序与异常清理。
