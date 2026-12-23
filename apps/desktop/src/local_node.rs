@@ -429,19 +429,73 @@ fn seed_version_root(paths: &DesktopPaths, sha: &str) -> Result<PathBuf, String>
     Ok(paths.desktop_home.join("versions").join(sha))
 }
 
+// Node's update-worker uses proper-lockfile on this directory. Never take over
+// an existing lease, even when a different process appears to be stalled.
+pub(crate) struct PublicationLock {
+    #[cfg(windows)]
+    _directory: fs::File,
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(unix)]
+    _heartbeat: std::sync::mpsc::Sender<()>,
+}
+
+impl PublicationLock {
+    pub(crate) fn acquire(target: &Path) -> io::Result<Self> {
+        let path = target.with_added_extension("publish-lock");
+        fs::create_dir(&path)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE};
+            // Deny deletion during long verification and release on process exit.
+            let file = fs::File::options().read(true).share_mode(3)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE).0)
+                .open(&path).inspect_err(|_| { let _ = fs::remove_dir(&path); })?;
+            Ok(Self { _directory: file })
+        }
+        #[cfg(unix)]
+        {
+            let dir = fs::File::open(&path).inspect_err(|_| { let _ = fs::remove_dir(&path); })?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError;
+                // Match proper-lockfile's default 5s refresh / 10s stale interval.
+                while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                    if dir.set_modified(SystemTime::now()).is_err() { break; }
+                }
+            });
+            Ok(Self { path, _heartbeat: tx })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+
 // Caller holds versions.lock through publication and final verification.
-pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths) -> Result<(), String> {
+pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths) -> Result<PublicationLock, String> {
     if !stage.join(node_rel_path()).is_file() || !stage.join("ui/frontend/index.html").is_file() {
         return Err("Staged version bundle is missing ui/frontend/index.html or runtime".into());
     }
+    let lock = PublicationLock::acquire(target)
+        .map_err(|e| format!("Cannot lock version {}: {e}", target.display()))?;
     if let Some(meta) = plain_metadata(target).map_err(|e| e.to_string())? {
         let manifest = target.join(".release-manifest.json");
         let sha = target.file_name().and_then(|s| s.to_str()).unwrap_or_default();
         if !meta.is_dir() || seed_version_root(paths, sha)? != target
             || verify_ready_ui_version_root(target)
-            || !plain_metadata(&manifest).map_err(|e| e.to_string())?.is_some_and(|m| m.is_file())
+        {
+            return Err(format!("Refusing to replace version {}", target.display()));
+        }
+        let empty = fs::read_dir(target).map_err(|e| e.to_string())?.next().is_none();
+        if !empty && (!plain_metadata(&manifest).map_err(|e| e.to_string())?.is_some_and(|m| m.is_file())
             || fs::read(&manifest).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-                .is_none_or(|m| m["sha256"] != sha)
+                .is_none_or(|m| m["sha256"] != sha))
         {
             return Err(format!("Refusing to replace version {}", target.display()));
         }
@@ -449,7 +503,8 @@ pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths)
         let saved = paths.desktop_home.join(format!(".incomplete-{}", uuid::Uuid::new_v4()));
         publish_seed_directory(target, &saved)?;
     }
-    publish_seed_directory(stage, target)
+    publish_seed_directory(stage, target)?;
+    Ok(lock)
 }
 
 /// Verify that a staged or active version root contains `.ready`, Node runtime, and SPA `ui/frontend/index.html`.
@@ -619,6 +674,11 @@ fn advance_managed_active_pointers_to_seed(
 /// Reconcile `seed-current.json` and `.desktop-active.json` immediately when the bundled seed `.ready` already exists
 /// and differs from `seed-current.json` (e.g. re-installing or switching installers while keeping OTA updates untouched).
 pub fn reconcile_ready_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Option<&Path>) -> Result<(), String> {
+    let _lock = lock_versions(paths, false)?;
+    reconcile_ready_seed_locked(paths, seed_archives_dir)
+}
+
+fn reconcile_ready_seed_locked(paths: &DesktopPaths, seed_archives_dir: Option<&Path>) -> Result<(), String> {
     let Some(seed_dir) = default_seed_archives_dir(seed_archives_dir) else {
         return Ok(());
     };
@@ -1104,6 +1164,7 @@ pub(crate) fn prepare_installer_seed(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
 ) -> Result<(), String> {
+    let _lock = lock_versions(paths, false)?;
     let version_root = ensure_seed_bundle_installed_inner(paths, seed_archives_dir, None, cfg!(windows))
         .map_err(annotate_seed_error)?
         .ok_or_else(|| "Installer seed bundle missing".to_string())?;
@@ -1122,6 +1183,7 @@ pub(crate) fn ensure_seed_bundle_installed_with_available_bytes(
     seed_archives_dir: Option<&Path>,
     override_available_bytes: Option<u64>,
 ) -> Result<Option<PathBuf>, String> {
+    let _lock = lock_versions(paths, false)?;
     ensure_seed_bundle_installed_inner(paths, seed_archives_dir, override_available_bytes, false)
         .map_err(annotate_seed_error)
 }
@@ -1143,7 +1205,6 @@ fn ensure_seed_bundle_installed_inner(
     let manifest_raw = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("Read seed {}: {e}", manifest_path.display()))?;
     let manifest: Value = serde_json::from_str(&manifest_raw).map_err(|e| e.to_string())?;
-    let _lock = lock_versions(paths, false)?;
     let pkg_name = manifest["package"]
         .as_str()
         .ok_or_else(|| "Seed manifest missing package".to_string())?;
@@ -1154,7 +1215,7 @@ fn ensure_seed_bundle_installed_inner(
 
     let final_version_root = seed_version_root(paths, target_sha)?;
     if verify_ready_ui_version_root(&final_version_root) {
-        reconcile_ready_seed_bundle(paths, Some(&seed_dir))?;
+        reconcile_ready_seed_locked(paths, Some(&seed_dir))?;
         return Ok(Some(final_version_root));
     }
 
@@ -1278,7 +1339,7 @@ fn ensure_seed_bundle_installed_inner(
 
     write_private_json(&version_stage.join(".release-manifest.json"), &manifest)?;
     mark_seed_ready(&version_stage, format!("{target_sha}\n").as_bytes())?;
-    publish_version(&version_stage, &final_version_root, paths)?;
+    let _publication = publish_version(&version_stage, &final_version_root, paths)?;
     if !verify_ready_ui_version_root(&final_version_root) {
         return Err("Installed version failed readiness check".into());
     }

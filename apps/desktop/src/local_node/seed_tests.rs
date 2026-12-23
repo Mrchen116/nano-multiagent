@@ -499,6 +499,30 @@ fn installer_preparation_uses_packaged_layout_tools_when_reusing_a_runtime() {
 
     // OTA crashed after publication, before the readiness marker.
     fs::copy(root.join(seed_manifest_filename()), version.join(".release-manifest.json")).unwrap();
+    // Hold the same proper-lockfile lease used by prepareDesktopUpdate.
+    let mut publisher = Command::new("node")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../node"))
+        .args(["-e", r#"
+            const slot = process.argv[1];
+            const release = require('proper-lockfile').lockSync(require('node:path').dirname(slot), {
+              lockfilePath: slot + '.publish-lock', realpath: false
+            });
+            console.log('locked');
+            process.stdin.resume().on('end', release);
+        "#])
+        .arg(&version).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut ack = String::new();
+    use std::io::BufRead;
+    std::io::BufReader::new(publisher.stdout.take().unwrap()).read_line(&mut ack).unwrap();
+    assert_eq!(ack.trim(), "locked");
+    let node_stage = version.parent().unwrap().join(".version-stage-live");
+    fs::create_dir(&node_stage).unwrap();
+    crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
+    assert!(node_stage.exists());
+    assert!(install().is_err());
+    assert_eq!(fs::read(version.join("preserve")).unwrap(), b"old");
+    assert!(!paths.seed_marker_path().exists());
+    assert!(publisher.wait().unwrap().success());
     install().unwrap();
     crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
     assert!(fs::read_dir(&paths.desktop_home).unwrap().flatten().any(|entry|
@@ -510,6 +534,12 @@ fn installer_preparation_uses_packaged_layout_tools_when_reusing_a_runtime() {
         "new version"
     );
     assert!(version.join(".ready").is_file());
+
+    // Windows over-installation can also encounter a completely empty SHA slot.
+    fs::rename(&version, root.join("previous")).unwrap();
+    fs::create_dir(&version).unwrap();
+    install().unwrap();
+    assert!(verify_ready_ui_version_root(&version));
 }
 
 #[test]

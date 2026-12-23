@@ -882,7 +882,7 @@ fn unpack_staged_hot_bundle_blocking(
         // Node's release parser distinguishes an absent optional field from JSON null.
         manifest_json.as_object_mut().unwrap().retain(|_, value| !value.is_null());
         write_private_json(&version_stage.join(".release-manifest.json"), &manifest_json)?;
-        publish_version(&version_stage, &final_version_root, paths)?;
+        let _publication = publish_version(&version_stage, &final_version_root, paths)?;
         // Workspace links resolve against the published path. Keep a failed tree
         // unready so the next verified stage can recover it.
         if layout.is_file() && final_version_root.join("workspaces.json").is_file() {
@@ -1164,6 +1164,11 @@ fn prune_stale_update_cache_inner(
     clean_stale_temps: bool,
 ) {
     let Ok(_lock) = lock_versions(paths, true) else { return };
+    let versions_dir = paths.desktop_home.join("versions");
+    if fs::read_dir(&versions_dir).is_ok_and(|mut entries| entries.any(|e|
+        e.is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "publish-lock")))) {
+        return;
+    }
     let mut keep_shas: HashSet<String> = extra_keep_shas
         .iter()
         .filter(|s| !s.is_empty())
@@ -1185,7 +1190,6 @@ fn prune_stale_update_cache_inner(
         }
     }
 
-    let versions_dir = paths.desktop_home.join("versions");
     let runtimes_dir = paths.desktop_home.join("runtimes");
     let cache_dir = paths.desktop_home.join("cache");
 
@@ -1343,6 +1347,13 @@ fn prune_stale_update_cache_inner(
             if (name.starts_with(".seed-") || name.starts_with(".ota-")) && !clean_stale_temps {
                 continue;
             }
+            if name.ends_with(".publish-lock") || name.starts_with(".version-stage-") || name.starts_with(".app-extract-") {
+                continue;
+            }
+            let _publication = if is_hex_len(name, 64) {
+                let Ok(lock) = crate::local_node::PublicationLock::acquire(&path) else { continue };
+                Some(lock)
+            } else { None };
             let _ = crate::file_io::remove_dir_all_with_retry(&path);
         }
     }

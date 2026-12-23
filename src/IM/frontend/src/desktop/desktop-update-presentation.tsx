@@ -20,6 +20,7 @@ export function updateFacts(snap: DesktopUpdaterSnapshot) {
     targetVer: target?.version ?? "",
     hotAvailable: mode === "hot_bundle" && phase === "available",
     hotReady: mode === "hot_bundle" && phase === "ready_to_switch",
+    installing: mode === "installer" && phase === "switching",
     waiting: phase === "waiting_for_tasks" || phase === "switching",
     installerNotice: mode === "installer" && (
       phase === "available" || phase === "downloading_installer" || phase === "installer_ready"
@@ -119,7 +120,7 @@ export function AutoUpdateSwitch({ enabled, updater, label, testId }: {
   );
 }
 
-export function localizeUpdaterError(errorCode: string | null | undefined, zh: boolean): string {
+export function localizeUpdaterError({ error_code: errorCode, platform }: DesktopUpdaterSnapshot, zh: boolean): string {
   switch (errorCode) {
     case "switch_rolled_back":
       return zh
@@ -146,6 +147,7 @@ export function localizeUpdaterError(errorCode: string | null | undefined, zh: b
     case "installer_write_failed":
       return zh ? "无法保存或读取安装包。请检查磁盘空间和文件夹权限，然后重试。" : "Crewden could not save or read the installer. Check available disk space and folder permissions, then retry.";
     case "installer_launch_failed":
+      if (platform === "win32-x64") return zh ? "安装未完成。请重试，或从当前 IM 的下载页重新安装。" : "Installation did not finish. Retry or reinstall from this IM server’s download page.";
       return zh ? "未能启动安装程序。请检查系统安装权限，或从当前 IM 的下载页重新安装。" : "The installer could not start. Check installation permissions or reinstall from this IM server’s download page.";
     case "disk_or_unpack_failed":
       return zh
