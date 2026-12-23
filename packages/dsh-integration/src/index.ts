@@ -440,6 +440,12 @@ export default class NanoRuntime {
       const cfg = configurationService.forAgent(agent);
       return bound?.ownerRef ?? cfg?.personal?.ownerId ?? bound?.ownerId;
     };
+    const boundOwnerIdsOf = (agent: Agent): readonly string[] => {
+      const rootId = boundRoot(agent.id) ?? agent.id;
+      const bound = this.bindings.get(rootId);
+      const cfg = configurationService.forAgent(agent);
+      return [...new Set([bound?.ownerRef, cfg?.personal?.ownerId, bound?.ownerId].filter((v): v is string => typeof v === 'string' && v.trim().length > 0))];
+    };
     ctx.plugin(CcApproval);
     ctx.plugin(CodexApproval, {
       boundRoot: sessionId => {
@@ -447,6 +453,7 @@ export default class NanoRuntime {
         return root ? ctx.agents.get(SessionId(root)) : undefined;
       },
       boundOwnerOf,
+      boundOwnerIdsOf,
       recordOwner: deletion ? (parent, child) => deletion.rememberReviewer(parent, child) : undefined,
     });
     const codex = new Promise<CodexApproval>(resolve => { ctx.inject(['codexApproval'], child => { resolve(child.codexApproval); }); });
