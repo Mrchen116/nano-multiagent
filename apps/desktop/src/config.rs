@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+mod bridge;
 mod defaults;
 mod diagnostics;
 mod origin;
@@ -11,6 +12,7 @@ mod paths;
 mod storage;
 mod workspace;
 
+pub use bridge::{local_node_bridge_endpoint, local_node_bridge_endpoint_for_platform};
 pub use defaults::{
     resolve_default_im_origin, resolve_preset_default_im_origin, resolve_usage_distribution,
     DesktopDefaultsFile,
@@ -26,9 +28,7 @@ pub use origin::{
     classify_deep_link_connect, classify_im_origin, normalize_im_origin, parse_deep_link_origin,
     DeepLinkConnectOutcome, ImOriginSecurity, OFFICIAL_IM_ORIGIN,
 };
-pub use paths::{
-    home_dir, local_node_bridge_endpoint, local_node_bridge_endpoint_for_platform, DesktopPaths,
-};
+pub use paths::{home_dir, DesktopPaths};
 pub(crate) use paths::{prev_log_path, strip_windows_verbatim_prefix};
 pub use storage::{
     append_private_jsonl, cleanup_stale_temp_files, write_private_json, InstanceLock,
