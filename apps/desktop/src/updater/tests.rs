@@ -1,17 +1,22 @@
+use super::activation::{
+    advertised_manifest_path, clear_startup_promotion_backup, finish_ui_boot,
+    on_internal_reload_assets, parse_node_owner_id_from_config, remember_served_ui,
+    rollback_startup_promotion_if_needed, try_promote_staged_update_on_startup,
+};
 use super::download::{download_verified_file, validate_https_redirect_hop};
+use super::gc::{
+    prune_stale_desktop_artifacts_on_startup, prune_stale_update_cache,
+    record_direct_child_name_for_os,
+};
 use super::release::{
     classify_target_release, parse_desktop_release_manifest, TrustedReleaseConfig,
 };
 use super::{
-    advertised_manifest_path, apply_desktop_update, begin_node_update, build_updater_snapshot,
-    check_for_updates, clear_startup_promotion_backup, dismiss_updater_notice,
-    execute_solo_hot_bundle_switch, finish_ui_boot, manual_install_error, next_poller_interval,
-    obtain_im_access_token, on_internal_reload_assets, open_downloaded_installer,
-    open_installer_with, parse_node_owner_id_from_config, prune_stale_desktop_artifacts_on_startup,
-    prune_stale_update_cache, read_ui_active_file, read_updater_prefs,
-    record_direct_child_name_for_os, remember_served_ui, request_node_cancellation,
-    rollback_startup_promotion_if_needed, spawn_online_node_update_poller,
-    try_promote_staged_update_on_startup, write_ui_active_file, write_updater_prefs,
+    apply_desktop_update, begin_node_update, build_updater_snapshot, check_for_updates,
+    dismiss_updater_notice, execute_solo_hot_bundle_switch, manual_install_error,
+    next_poller_interval, obtain_im_access_token, open_downloaded_installer, open_installer_with,
+    read_ui_active_file, read_updater_prefs, request_node_cancellation,
+    spawn_online_node_update_poller, write_ui_active_file, write_updater_prefs,
     OriginUpdaterRuntime, UpdaterMode, VerifiedDesktopManifest, VerifiedPlatformInstaller,
     CURRENT_DATA_EPOCH, CURRENT_DESKTOP_SHELL_PROTOCOL, CURRENT_UPDATER_PROTOCOL,
     POLLER_INITIAL_INTERVAL, POLLER_MAX_INTERVAL,
