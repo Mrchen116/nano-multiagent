@@ -125,6 +125,7 @@ TDD 过程里产生两种东西，去向不同：
 ## 7) 结构与上限
 
 - AAA 结构(Arrange-Act-Assert)，一个测试一个清晰主题。
+- 在仓库根目录运行 [`python3 scripts/check_source_size.py`](../../scripts/check_source_size.py) 检查手写 TS、TSX、Rust、Swift 生产文件，新增和已达标文件上限 800 物理行，历史超限仅提示（`--report-all` 查看全部），请按独立职责拆分、明确接口并补回归，勿压行或删注释。
 - 新增测试文件不得超过 **400 行**，超出时按行为拆分；扩展既有超长文件时，不继续向其中堆积新的独立行为。
 - MUST NOT 用无条件 `skip`/`xfail` 蒙混过关。测试该绿就让它绿，该删就删。第 5 节的 `importorskip` 和已有的环境能力门禁用于“依赖/能力确实不可用”的场景，不是隐藏产品失败。**唯一合规的产品 xfail 例外**：已知产品回归（测试正确、产品有 bug）可打 `@pytest.mark.xfail(strict=True, reason="<现象>; tracked in #<N>")`，条件：① 必须附 issue 编号；② `strict=True`（修好后转 xpass 自动报错，强制摘标）；③ 该测试不得删除（删除=掩盖 bug）。无 issue 编号的 xfail 视同蒙混，审查拒绝。
 - 复用现有 fixture/helper，不重复造。
