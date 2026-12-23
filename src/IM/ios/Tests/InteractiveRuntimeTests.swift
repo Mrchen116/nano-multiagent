@@ -33,11 +33,11 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testGroupConflictKeepsLocalEditUntilExplicitlyLoadingLatest() async throws {
         let (runtime, transport) = try await makeRuntime()
-        runtime.chat.conversations = [Conversation(
+        runtime.chat.inbox.projectList([Conversation(
             id: "chat", title: "Chat", participants: [], participant_ids: ["viewer"], type: "group",
             owner_id: "viewer", creator_id: "viewer", is_pinned: false, is_muted: false,
             unread_count: 0, created_at: "now"
-        )]
+        )])
         await runtime.load()
         await transport.setConflict(true)
         runtime.edit(try XCTUnwrap(find("Input", runtime.root)), form: nil, value: .string("45"))
@@ -89,28 +89,28 @@ final class InteractiveRuntimeTests: XCTestCase {
         let source = "$draft = \"Initial\"\nroot = Stack([TextArea(\"body\", \"\", 4, null, $draft), Button(\"Adopt\", @ComposeMessage(\"chat\", $draft))])"
         let (runtime, transport) = try await makeRuntime(source: source)
         await runtime.load()
-        runtime.chat.drafts["chat"] = "Existing"
-        runtime.chat.attachments["chat"] = [ChatAttachment(url: "/old.png")]
+        runtime.chat.composer.drafts["chat"] = "Existing"
+        runtime.chat.uploads.attachments["chat"] = [ChatAttachment(url: "/old.png")]
         runtime.edit(try XCTUnwrap(find("TextArea", runtime.root)), form: nil, value: .string("Edited"))
         runtime.activate(try XCTUnwrap(find("Button", runtime.root)), form: nil)
         for _ in 0..<100 where runtime.busy { try await Task.sleep(for: .milliseconds(10)) }
         let request = try XCTUnwrap(runtime.pendingCompose, runtime.error ?? "Expected replacement choice")
-        XCTAssertEqual(runtime.chat.drafts["chat"], "Existing")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "Existing")
         XCTAssertEqual(runtime.state["$draft"], .string("Edited"))
         // Cancel retains both sides; a second click can explicitly replace.
         runtime.pendingCompose = nil
-        XCTAssertEqual(runtime.chat.attachments["chat"]?.count, 1)
+        XCTAssertEqual(runtime.chat.uploads.attachments["chat"]?.count, 1)
         try await runtime.compose(request.target, text: request.text)
         await runtime.replaceCompose(try XCTUnwrap(runtime.pendingCompose))
-        XCTAssertEqual(runtime.chat.drafts["chat"], "Edited")
-        XCTAssertEqual(runtime.chat.attachments["chat"], [])
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "Edited")
+        XCTAssertEqual(runtime.chat.uploads.attachments["chat"], [])
         XCTAssertEqual(runtime.chat.composeRequest?.target, "chat")
         XCTAssertFalse(runtime.submitted)
         let sends = await transport.sends
         XCTAssertTrue(sends.isEmpty)
         await transport.setCanInteract(false)
         do { try await runtime.compose("chat", text: "Rejected"); XCTFail("Expired source accepted") } catch {}
-        XCTAssertEqual(runtime.chat.drafts["chat"], "Edited")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "Edited")
         await transport.setCanInteract(true)
         await transport.setTargetWritable(false)
         do { try await runtime.compose("chat", text: "Denied"); XCTFail("Read-only target accepted") } catch {}
@@ -313,7 +313,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         let rows = try await runtime.webRequest(.object(["type": .string("tool"), "name": .string("conversation_messages"), "args": .object([:])]), generation: generation)
         XCTAssertEqual(rows, .array([]))
         _ = try await runtime.webRequest(.object(["type": .string("action"), "event": .object(["type": .string("ComposeMessage"), "params": .object(["target": .string("chat"), "text": .string("会议草稿")])])]), generation: generation)
-        XCTAssertEqual(runtime.chat.drafts["chat"], "会议草稿")
+        XCTAssertEqual(runtime.chat.composer.drafts["chat"], "会议草稿")
         var sends = await transport.sends
         XCTAssertTrue(sends.isEmpty)
         _ = try await runtime.webRequest(.object(["type": .string("tool"), "name": .string("continue_conversation"), "args": .object(["message": .string("安排评审"), "context": .object(["kind": .string("meeting")])])]), generation: generation)
@@ -427,7 +427,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertNotEqual(runtime.presentationLease, firstLease)
         let reads = await transport.draftReads
         XCTAssertEqual(reads, 1)
-        runtime.chat.checkingAccess.insert(runtime.message.conversation_id)
+        runtime.chat.access.beginChecking(runtime.message.conversation_id)
         XCTAssertFalse(runtime.acceptsPresentation(generation))
         XCTAssertNil(entry.webView())
         cache.clear()
@@ -519,10 +519,10 @@ final class InteractiveRuntimeTests: XCTestCase {
 
     func testReplacingAGroupCardKeepsTheConflictOnTheOriginalDraft() async throws {
         let (initial, transport) = try await makeRuntime(catalog: "nano-iui-1")
-        await initial.chat.inspectConversation("chat")
-        var group = try XCTUnwrap(initial.chat.inspectedConversation)
+        await initial.chat.conversationUpdates.inspectConversation("chat")
+        var group = try XCTUnwrap(initial.chat.inbox.inspectedConversation)
         group.type = "group"
-        initial.chat.inspectedConversation = group
+        initial.chat.inbox.showDetail(group)
         await initial.load()
         let edit: JSONValue = .object(["type": .string("state"), "touched": .bool(true), "sequence": .number(1),
                                        "state": .object(["choice": .string("local")])])

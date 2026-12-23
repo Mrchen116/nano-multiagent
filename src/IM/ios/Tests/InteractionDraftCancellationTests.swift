@@ -28,7 +28,7 @@ extension InteractionDraftLifecycleTests {
         catch { XCTAssertTrue(error is CancellationError) }
         let posts = await transport.posts
         XCTAssertTrue(posts.isEmpty)
-        XCTAssertTrue(runtime.chat.interactionPending.isEmpty)
+        XCTAssertTrue(runtime.chat.outbox.interactionPending.isEmpty)
         XCTAssertTrue(try runtime.client.session.sendAttempts.load(origin: runtime.client.baseURL, userID: "viewer").isEmpty)
     }
 }

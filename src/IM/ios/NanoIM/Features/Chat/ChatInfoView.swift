@@ -31,11 +31,11 @@ struct ChatInfoView: View {
     @State private var pendingMemberTap: ActorRef?
     private var dirtyTitle: Bool { chat != nil && title != chat?.title }
     private var syncedStoreTitle: String? {
-        if let listed = store.conversations.first(where: { $0.id == conversationID })?.title {
+        if let listed = store.inbox.conversations.first(where: { $0.id == conversationID })?.title {
             return listed
         }
-        if store.inspectedConversation?.id == conversationID {
-            return store.inspectedConversation?.title
+        if store.inbox.inspectedConversation?.id == conversationID {
+            return store.inbox.inspectedConversation?.title
         }
         return nil
     }
@@ -107,7 +107,7 @@ struct ChatInfoView: View {
                         }
                     }
                     if chat.is_observer != true {
-                        let preferences = store.conversations.first { $0.id == chat.id } ?? chat
+                        let preferences = store.inbox.conversations.first { $0.id == chat.id } ?? chat
                         VStack(spacing: 0) {
                             Toggle(isOn: Binding(get: { preferences.is_pinned }, set: { mutate(["is_pinned": .bool($0)]) })) {
                                 Label(L("置顶聊天", "Pin chat"), systemImage: "pin")
@@ -313,7 +313,7 @@ struct ChatInfoView: View {
             if let contact = resolvedContact(for: actor) {
                 return contact.avatarDotStatus
             }
-            return store.agentAvatarDot(for: actor.id)
+            return store.directory.agentAvatarDot(for: actor.id)
         }()
         return AvatarView(id: .actor(actor), size: size, presence: presence)
     }
@@ -350,7 +350,7 @@ struct ChatInfoView: View {
     private func resolvedContact(for actor: ActorRef) -> Contact? {
         if actor.type == "agent" {
             return contacts.first { $0.kind == "agent" && $0.agent_id == actor.id }
-                ?? store.agentContacts[actor.id]
+                ?? store.directory.agentContacts[actor.id]
         }
         let uid = actor.user_id ?? actor.id
         return contacts.first { $0.kind == "human" && $0.user_id == uid }
@@ -383,7 +383,7 @@ struct ChatInfoView: View {
             let roleFallback = personal?.agent_id == actor.id
                 ? L("我的个人助手", "My personal assistant")
                 : (actor.role == "personal" ? L("个人助手", "Personal assistant") : L("数字员工", "Agent"))
-            if let status = store.agentDisplayStatus(for: actor.id) {
+            if let status = store.directory.agentDisplayStatus(for: actor.id) {
                 return "\(agentDisplayStatusLabel(status)) · \(roleFallback)"
             }
             return roleFallback
@@ -458,12 +458,12 @@ struct ChatInfoView: View {
                         editingName = false
                         title = chat?.title ?? ""
                         await load()
-                        await store.loadConversations()
+                        await store.conversationUpdates.loadConversations()
                         return
                     }
                 }
                 let value: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)", method: "PATCH", body: patch)
-                chat = value; if patch["title"] != nil { title = value.title; editingName = false }; error = nil; renameError = nil; await store.loadConversations()
+                chat = value; if patch["title"] != nil { title = value.title; editingName = false }; error = nil; renameError = nil; await store.conversationUpdates.loadConversations()
             }
             catch {
                 if isRename { renameError = error.localizedDescription }
@@ -500,14 +500,14 @@ struct ChatInfoView: View {
         busy = true; defer { busy = false }
         do {
             let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)/participants/\(store.user.id.pathComponent)")
-            await store.loadConversations()
+            await store.conversationUpdates.loadConversations()
             openInbox()
         } catch { self.error = error.localizedDescription }
     }
     private func deleteGroup() async {
         guard !busy else { return }
         busy = true; defer { busy = false }
-        do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)"); await store.loadConversations(); dismiss() }
+        do { let _: EmptyResponse = try await store.client.delete("/im/v1/conversations/\(conversationID.pathComponent)"); await store.conversationUpdates.loadConversations(); dismiss() }
         catch { self.error = error.localizedDescription }
     }
 }

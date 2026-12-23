@@ -52,28 +52,28 @@ extension ChatLocalFirstTests {
         let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         store.connection = .online
         store.errors["a"] = "unsent business operation"
-        store.listError = "failed pin operation"
+        store.inbox.listError = "failed pin operation"
         await stub.setMessages(Data("{}".utf8))
         await stub.setList(Data("{}".utf8))
         await store.loadChat("a")
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         XCTAssertEqual(store.timelinePhase("a"), .failed, "A malformed successful response is a completed failed read, not an endless spinner or network diagnosis")
-        XCTAssertEqual(store.continuity.readFailures[.timeline("a")]?.isTemporary, false)
-        XCTAssertNotNil(store.continuity.readFailures[.timeline("a")])
-        XCTAssertNotNil(store.continuity.readFailures[.list])
+        XCTAssertEqual(store.transport.continuity.readFailures[.timeline("a")]?.isTemporary, false)
+        XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("a")])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.list])
         XCTAssertEqual(store.connection, .online)
         XCTAssertEqual(store.errors["a"], "unsent business operation")
-        XCTAssertEqual(store.listError, "failed pin operation")
+        XCTAssertEqual(store.inbox.listError, "failed pin operation")
         let chat = try conversation("a")
         await stub.setList(try JSONSerialization.data(withJSONObject: ["items": [JSONSerialization.jsonObject(with: wireFixture(chat))]]))
         await stub.setMessages(Data(#"{"items":[],"next_before_message_id":null}"#.utf8))
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         await store.loadChat("a")
-        XCTAssertNil(store.continuity.readFailures[.list])
-        XCTAssertNil(store.continuity.readFailures[.timeline("a")])
+        XCTAssertNil(store.transport.continuity.readFailures[.list])
+        XCTAssertNil(store.transport.continuity.readFailures[.timeline("a")])
         XCTAssertEqual(store.timelinePhase("a"), .empty)
         XCTAssertEqual(store.errors["a"], "unsent business operation")
-        XCTAssertEqual(store.listError, "failed pin operation")
+        XCTAssertEqual(store.inbox.listError, "failed pin operation")
         store.resetProjection()
         try await store.repository?.close()
     }
@@ -84,21 +84,21 @@ extension ChatLocalFirstTests {
         store.errors["a"] = "unsent business operation"
         await stub.failList(URLError(.timedOut))
         await stub.failMessages(URLError(.timedOut))
-        await store.loadConversations()
+        await store.conversationUpdates.loadConversations()
         await store.loadChat("a")
         XCTAssertEqual(store.connection, .online)
-        XCTAssertNil(store.listError)
+        XCTAssertNil(store.inbox.listError)
         XCTAssertEqual(store.errors["a"], "unsent business operation")
-        XCTAssertNotNil(store.continuity.readFailures[.list])
-        XCTAssertNotNil(store.continuity.readFailures[.timeline("a")])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.list])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("a")])
         await stub.failList(nil)
-        await store.loadConversations()
-        XCTAssertNil(store.continuity.readFailures[.list])
-        XCTAssertNotNil(store.continuity.readFailures[.timeline("a")])
+        await store.conversationUpdates.loadConversations()
+        XCTAssertNil(store.transport.continuity.readFailures[.list])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.timeline("a")])
         await stub.failMessages(nil)
         await store.loadChat("a")
         XCTAssertEqual(store.connection, .online)
-        XCTAssertNil(store.continuity.readFailures[.timeline("a")])
+        XCTAssertNil(store.transport.continuity.readFailures[.timeline("a")])
         XCTAssertEqual(store.errors["a"], "unsent business operation", "a successful read must not consume a send failure")
         store.resetProjection()
         try await store.repository?.close()
@@ -117,11 +117,11 @@ extension ChatLocalFirstTests {
         await stub.setMessages(Data("{}".utf8), before: latest.id)
         await store.loadChat("a", older: true)
         await store.loadChat("a")
-        XCTAssertEqual(store.continuity.readFailures.count, 1)
+        XCTAssertEqual(store.transport.continuity.readFailures.count, 1)
         await stub.setMessages(try wireFixture(MessagePage(items: [earlier], next_before_message_id: nil)), before: latest.id)
         await store.retryConnectionReads(.conversation("a"))
-        XCTAssertEqual(store.timelines["a"]?.map(\.id), [earlier.id, latest.id])
-        XCTAssertTrue(store.continuity.readFailures.isEmpty)
+        XCTAssertEqual(store.history.timelines["a"]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertTrue(store.transport.continuity.readFailures.isEmpty)
         store.resetProjection()
         try await store.repository?.close()
     }
@@ -133,13 +133,13 @@ extension ChatLocalFirstTests {
         await store.loadChat("a")
         await stub.setDetail(nil, status: 503)
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"a"}}"#.utf8)))
-        XCTAssertTrue(store.checkingAccess.contains("a"))
+        XCTAssertTrue(store.access.checkingAccess.contains("a"))
         await stub.failMessages(nil)
         await stub.setDetail(try wireFixture(try conversation("a")))
         await store.retryConnectionReads(.conversation("a"))
-        XCTAssertFalse(store.checkingAccess.contains("a"))
-        XCTAssertNil(store.continuity.readFailures[.access("a")])
-        XCTAssertNil(store.continuity.readFailures[.timeline("a")])
+        XCTAssertFalse(store.access.checkingAccess.contains("a"))
+        XCTAssertNil(store.transport.continuity.readFailures[.access("a")])
+        XCTAssertNil(store.transport.continuity.readFailures[.timeline("a")])
         XCTAssertEqual(store.connection, .online)
         store.resetProjection()
         try await store.repository?.close()
@@ -148,15 +148,15 @@ extension ChatLocalFirstTests {
     func testOldReadCannotClearNewOwnersFailure() async throws {
         let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         await stub.hold("/im/v1/conversations", body: Data(#"{"items":[]}"#.utf8))
-        let old = Task { await store.loadConversations() }
+        let old = Task { await store.conversationUpdates.loadConversations() }
         await stub.waitUntilHeld()
         store.resetProjection()
         await stub.failList(URLError(.timedOut))
-        await store.loadConversations()
-        XCTAssertNotNil(store.continuity.readFailures[.list])
+        await store.conversationUpdates.loadConversations()
+        XCTAssertNotNil(store.transport.continuity.readFailures[.list])
         await stub.release()
         await old.value
-        XCTAssertNotNil(store.continuity.readFailures[.list])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.list])
         store.resetProjection()
         try await store.repository?.close()
     }
@@ -171,7 +171,7 @@ extension ChatLocalFirstTests {
         await stub.release()
         await old.value
         XCTAssertEqual(store.timelinePhase("a"), .empty)
-        XCTAssertNil(store.continuity.readFailures[.timeline("a")])
+        XCTAssertNil(store.transport.continuity.readFailures[.timeline("a")])
         store.resetProjection()
         try await store.repository?.close()
     }
@@ -191,7 +191,7 @@ extension ChatLocalFirstTests {
         await gate.release(0)
         await fulfillment(of: [online], timeout: 3)
         XCTAssertEqual(store.connection, .online)
-        XCTAssertTrue(store.continuity.readFailures.isEmpty)
+        XCTAssertTrue(store.transport.continuity.readFailures.isEmpty)
         run.cancel(); store.stop()
         await run.value
         await stream.stop()
@@ -210,15 +210,15 @@ extension ChatLocalFirstTests {
                               reconnectSleep: { try await gate.sleep($0) })
         let run = Task { await store.run() }
         await gate.waitFor(1)
-        XCTAssertEqual(store.continuity.transportSince, now)
-        XCTAssertNil(store.continuity.readFailures[.list], "WS failure is not a failed list read")
+        XCTAssertEqual(store.transport.continuity.transportSince, now)
+        XCTAssertNil(store.transport.continuity.readFailures[.list], "WS failure is not a failed list read")
         XCTAssertNotNil(store.lastFullAt, "HTTP sync still records successful content correction")
         await gate.release(1)
         await gate.waitFor(2)
-        XCTAssertEqual(store.continuity.transportSince, now)
+        XCTAssertEqual(store.transport.continuity.transportSince, now)
         await gate.release(2)
         await gate.waitFor(4)
-        XCTAssertEqual(store.continuity.transportSince, now)
+        XCTAssertEqual(store.transport.continuity.transportSince, now)
         let delays = await gate.delays
         XCTAssertEqual(delays.filter { $0 != 5 }, [1, 2, 4], "HTTP-only recovery never resets retry attempt")
         run.cancel(); store.stop()
@@ -248,14 +248,14 @@ extension ChatLocalFirstTests {
         let run = Task { await store.run() }
         await gate.waitFor(30)
         XCTAssertEqual(store.connection, .unavailable(status: 503))
-        XCTAssertEqual(store.continuity.transportSince, now)
+        XCTAssertEqual(store.transport.continuity.transportSince, now)
         await gate.release(30)
         let deadline = ContinuousClock.now + .seconds(3)
         while store.connection != .online && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(store.connection, .online)
-        XCTAssertNil(store.continuity.transportSince)
+        XCTAssertNil(store.transport.continuity.transportSince)
         run.cancel(); store.stop()
         await gate.releaseAll()
         await run.value
@@ -348,12 +348,12 @@ extension ChatLocalFirstTests {
             await ping.release(0)
             await fulfillment(of: [changed], timeout: 3)
             XCTAssertEqual(store.connection == .online, handshakeSucceeds)
-            XCTAssertNil(store.timelines[chat.id])
+            XCTAssertNil(store.history.timelines[chat.id])
             let loaded = expectation(description: "selected chat renders after releasing its HTTP response")
-            withObservationTracking { _ = store.timelines } onChange: { loaded.fulfill() }
+            withObservationTracking { _ = store.history.timelines } onChange: { loaded.fulfill() }
             await stub.release()
             await fulfillment(of: [loaded], timeout: 3)
-            XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [row.id])
+            XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [row.id])
             XCTAssertEqual(store.connection == .online, handshakeSucceeds)
             run.cancel(); store.stop()
             await retry.releaseAll()
@@ -374,8 +374,8 @@ extension ChatLocalFirstTests {
         store.selectedID = chat.id
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
-        store.timelines[chat.id] = [earlier, latest]
-        store.before[chat.id] = earlier.id
+        store.history.replaceWindow([earlier, latest], in: chat.id)
+        store.history.before[chat.id] = earlier.id
         await stub.setDetail(nil, status: 503)
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         await stub.hold("/im/v1/conversations/visitor", body: Data(), status: 503)
@@ -383,19 +383,19 @@ extension ChatLocalFirstTests {
         await stub.waitUntilHeld()
         await stub.release()
         let deadline = ContinuousClock.now + .seconds(3)
-        while store.continuity.readFailures[.access(chat.id)] == nil && ContinuousClock.now < deadline {
+        while store.transport.continuity.readFailures[.access(chat.id)] == nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertNotNil(store.continuity.readFailures[.access(chat.id)])
-        await store.loadConversations()
-        XCTAssertTrue(store.checkingAccess.contains(chat.id))
-        XCTAssertFalse(store.revokedChats.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertNotNil(store.transport.continuity.readFailures[.access(chat.id)])
+        await store.conversationUpdates.loadConversations()
+        XCTAssertTrue(store.access.checkingAccess.contains(chat.id))
+        XCTAssertFalse(store.access.revokedChats.contains(chat.id))
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
         await stub.setDetail(try wireFixture(chat))
-        await store.retryAccess(chat.id)
-        XCTAssertFalse(store.checkingAccess.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
-        XCTAssertEqual(store.before[chat.id], earlier.id)
+        await store.conversationUpdates.retryAccess(chat.id)
+        XCTAssertFalse(store.access.checkingAccess.contains(chat.id))
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.before[chat.id], earlier.id)
         run.cancel(); store.stop()
         await run.value
         await stream.stop()
@@ -413,14 +413,14 @@ extension ChatLocalFirstTests {
         store.selectedID = chat.id
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
-        store.timelines[chat.id] = [earlier, latest]
-        store.before[chat.id] = earlier.id
+        store.history.replaceWindow([earlier, latest], in: chat.id)
+        store.history.before[chat.id] = earlier.id
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         let messageReads = await stub.messageReadCount()
         await stub.hold("/im/v1/conversations/visitor", body: try wireFixture(chat))
         let run = Task { await store.run() }
         await stub.waitUntilHeld()
-        XCTAssertTrue(store.checkingAccess.contains(chat.id))
+        XCTAssertTrue(store.access.checkingAccess.contains(chat.id))
         let ready = expectation(description: "socket starts while the visitor's detail is held")
         let observePing = Task { await ping.waitFor(0); ready.fulfill() }
         await fulfillment(of: [ready], timeout: 3)
@@ -429,16 +429,16 @@ extension ChatLocalFirstTests {
         await ping.release(0)
         await fulfillment(of: [connectionChanged], timeout: 3)
         XCTAssertTrue(store.connection.isOnline)
-        XCTAssertTrue(store.checkingAccess.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertTrue(store.access.checkingAccess.contains(chat.id))
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
         let checked = expectation(description: "the detail response resolves visitor access")
-        withObservationTracking { _ = store.checkingAccess } onChange: { checked.fulfill() }
+        withObservationTracking { _ = store.access.checkingAccess } onChange: { checked.fulfill() }
         await stub.release()
         await fulfillment(of: [checked], timeout: 3)
-        XCTAssertFalse(store.checkingAccess.contains(chat.id))
-        XCTAssertFalse(store.revokedChats.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
-        XCTAssertEqual(store.before[chat.id], earlier.id)
+        XCTAssertFalse(store.access.checkingAccess.contains(chat.id))
+        XCTAssertFalse(store.access.revokedChats.contains(chat.id))
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.before[chat.id], earlier.id)
         for _ in 0..<100 {
             if await stub.messageReadCount() > messageReads { break }
             await Task.yield()
@@ -459,7 +459,7 @@ extension ChatLocalFirstTests {
         let gate = ContinuityGate()
         let store = ChatStore(client: fixture.client, user: fixture.user,
                               continuityTiming: ChatContinuityTiming(now: { clock.now }, sleep: { try await gate.sleep($0) }))
-        store.listPhase = .loaded
+        store.inbox.listPhase = .loaded
         store.connection = .syncing
         await gate.waitFor(5)
         XCTAssertNil(store.connectionPresentation(.list))
@@ -469,7 +469,7 @@ extension ChatLocalFirstTests {
         await gate.release(5)
         await fulfillment(of: [visible], timeout: 3)
         XCTAssertEqual(store.connectionPresentation(.list), .transport)
-        XCTAssertNil(store.continuityDeadline, "no repeated tick after feedback is visible")
+        XCTAssertNil(store.transport.continuityDeadline, "no repeated tick after feedback is visible")
         store.resetProjection(); fixture.resetProjection()
         try await fixture.repository?.close()
     }
@@ -482,15 +482,15 @@ extension ChatLocalFirstTests {
         let socket = ControlledUserSocket(handshake: { try await gate.sleep(0) })
         let stream = UserStream(client: fixture.client, makeSocket: { _ in socket })
         let store = ChatStore(client: fixture.client, user: fixture.user, continuityTiming: timing, stream: stream)
-        store.listPhase = .loaded
+        store.inbox.listPhase = .loaded
         store.connection = .syncing
         await gate.waitFor(5)
-        XCTAssertNotNil(store.continuityDeadline)
+        XCTAssertNotNil(store.transport.continuityDeadline)
         store.stop()
-        XCTAssertNil(store.continuityDeadline)
+        XCTAssertNil(store.transport.continuityDeadline)
         let run = Task { await store.run() }
         await gate.waitFor(0)
-        XCTAssertEqual(store.continuityDeadline, clock.now.addingTimeInterval(5), "new run re-registers the still relevant deadline")
+        XCTAssertEqual(store.transport.continuityDeadline, clock.now.addingTimeInterval(5), "new run re-registers the still relevant deadline")
         run.cancel(); store.resetProjection()
         let staleWake = expectation(description: "old timer cannot publish into reset owner")
         staleWake.isInverted = true
@@ -500,9 +500,9 @@ extension ChatLocalFirstTests {
         await run.value
         await stream.stop()
         await fulfillment(of: [staleWake], timeout: 0.1)
-        XCTAssertTrue(store.continuity.readFailures.isEmpty)
-        XCTAssertNil(store.continuity.transportSince)
-        XCTAssertNil(store.continuityDeadline)
+        XCTAssertTrue(store.transport.continuity.readFailures.isEmpty)
+        XCTAssertNil(store.transport.continuity.transportSince)
+        XCTAssertNil(store.transport.continuityDeadline)
         XCTAssertNil(store.connectionPresentation(.list))
         fixture.resetProjection()
         try await fixture.repository?.close()
