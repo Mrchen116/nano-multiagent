@@ -1,0 +1,21 @@
+# 桌面基准设计
+
+## 调用与边界
+
+沿用 desktop-client 的 Solo 就绪与身份规则。no spec delta，仅测试驱动变化，无产品、模型信息、安装或部署变化，无 UI 录屏。
+
+从 windows-e2e-smoke 抽出 desktop 会话，共用 start/create/chat/history 和 probes 的本地模型、WS。保留 Windows 旧调用与故障演练，安装升级首条仍使用 pong。新增手动 Node CLI 仅接收独立解包的桌面可执行文件、完整包 SHA 和新 JSON 路径。平台差异限环境、随包 Node 布局。白名单环境、临时 HOME/配置/自启动、isolated-root、headless-host，无 dev 参数和外部模型。检查版本目录、随包 Node 和真实 Solo 就绪、bootstrap、刷新用户及在线节点。全新自动注册计入启动，另计模型配置至绑定和角色读取。正常 --stop 等退出再同根重启，复核用户及原五个 binding 字段和历史。
+
+每段三轮顺序，真实 inbox 读随机输入后 send_message。单调时钟从 POST 前至匹配 WS 收帧、独立历史读回、message_sent 所属回合完成观察，各自记录，按 ID、内容和发送者验唯一。首条与连续样本分列。保留原有超时和 SQL。失败记录阶段和已得样本，非零退出，关闭连接、进程、桩并回收自建目录，不输出令牌或原始异常。JSON 记录 OS、硬件、时间、版本、二进制摘要、采样条件。仅同机同条件分组比较，非首窗，无 CI 门限或工作流调整。
+
+## M1
+
+|ID|依赖|并行组|范围|退出|
+|---|---|---|---|---|
+|M1|无|串行|tests/integration、相关合同与测试说明|[reviewer] 独立检查六轮身份、时序、失败、清理与旧调用。[worker] 合同、真实 Mac CI 解包候选 JSON、失败路径和命令。|
+
+## 审查与 Runbook
+
+独立 change-code-review 合并 product-journey-review 观察手动 CLI，使用本机 CI 51335556564 产物 0e1e2b987 的真实宿主与随包运行时、受控本机模型及真实工具。共享 /private/tmp/nano1137-art 下原始 JSON 与控制台，核对六轮和清理。Windows 由负责人另行实机复测，本次只核对参数布局和回归合同。无新增产品交付载体。
+
+## Changelog
