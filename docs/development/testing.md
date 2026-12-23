@@ -175,3 +175,20 @@ Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 
 首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。主账号在安装目录的 bridge-ip 中设置本机 Bridge IPv4 地址。控制器领取前及执行中检查两项 /health，启动前异常或中途连续两次超时（单次 500 ms）或非 200 时回退。另设连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
+
+## 桌面候选包六轮基准
+
+手动复测，常规 PR 和周度 RC 均不触发此命令。在仓库根使用 Node 24.22.1（含 node:sqlite）和 apps/im-server 的 ws 8.20.0。已有依赖可直接用，最小独立 checkout 可在该目录的 node_modules 放置 ws，或按仓库锁文件安装依赖。无需构建 Rust、前端、IM 或配置模型。
+
+只用可信包，先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。Windows 使用已独立解包的完整目录，放在系统临时目录下，传 bin/CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
+
+```sh
+node tests/integration/desktop-benchmark.mjs "<临时宿主绝对路径>" "<40位源码提交>" "<新报告.json>"
+node --test tests/integration/desktop-benchmark.test.mjs
+```
+
+第二条跑轻量合同。额外设置环境变量 DESKTOP_BENCH_REPORT 指向首条报告可断言六轮结构。基准创建全新隔离目录和 Solo 用户，仅用回环模型驱动真实 inbox 和 send_message。每段三条，完成后再发，正常退出后同根重开，复核绑定、身份及所有消息。结束自动回收运行目录，候选副本和报告由调用方保管。失败保留 stage、已取得的样本和清理结果，退出非零。只统计 ok 与 cleanup 都为 true 的完整样本，另列失败数与阶段。
+
+- freshReadyMs 含随包运行时解包、Solo 自动注册、认证与在线，reopenReadyMs 为重开至同一用户的节点上线。setupMs 包括本地模型验证保存、能力查询、绑定和角色读取。restoreMs 为重开后的绑定与历史核验。
+- 逐轮从提交输入前计时。wsMs 在匹配 WS 帧抵达时记录，persistedMs 为独立 SQLite 连接每 25 ms 读到同一回复的时间，包含调度与轮询误差，不能推断物理刷盘顺序。completedMs 是轮询观察到对应回合完成的时间。控制台 wait 日志有 300 ms 轮询误差，以 JSON 为准。
+- 在同机、同电源模式、相近负载、相同驱动版本下交替跑基线和候选，先各一次，出现差异再各跑至少三次。分别比较启动、绑定、第 1 和第 4 条及其余四条的中位数和范围，保留每次 JSON、驱动提交、机器标签与负载记录。headless-host 不测首窗、界面绘制或外部推理，跨机单点不设门限。
