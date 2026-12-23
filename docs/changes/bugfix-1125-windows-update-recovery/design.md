@@ -33,3 +33,4 @@
 ### 实施复核
 M1 与 apps/node/src/update-worker.ts 共用每 SHA 的 .publish-lock 目录，忙时明确失败，清理跳过该锁和被锁版本。Windows 在句柄关闭时清理本次锁；seed 准备与指针收尾共用版本锁。
 M3 继续使用既有 switching 和 installer_launch_failed，不增加交互。桌面四个更新入口对安装过程省略热切换专属承诺，Windows 安装失败统一提示未完成和重试。通过现有组件渲染测试核对。
+Windows 发布锁句柄拒绝删除并在关闭时删除，Unix 定时更新目录修改时间，避免 proper-lockfile 10 秒回收运行中的发布。GC 发现 Node 发布锁则跳过该轮，不回收 Node 自管的 .version-stage-*、.app-extract-*，清理 SHA 时也先获取对应发布锁。遇已有发布锁不擅自移除。
