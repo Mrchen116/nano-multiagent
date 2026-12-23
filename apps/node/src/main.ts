@@ -459,17 +459,7 @@ const { operations, recoverAssistant, isRecovering, restorePending } = createAge
   },
   reportError,
   pendingGraceMs: 2_500,
-  onConfigSettled: (result) => {
-    if (result.status !== 'applied' && result.status !== 'rejected') return;
-    if (!connection.relay.ready) return;
-    void connection.relay
-      .request('agent.config.apply.result', {
-        ...result,
-        request_id: `settled:${result.operation_id}:${randomUUID()}`,
-        node_id: config.node.node_id,
-      })
-      .catch(() => {});
-  },
+  onConfigSettled: (result) => connection.reportConfigApplyResult(result),
 });
 await restorePending();
 const history = new ConversationHistory({
