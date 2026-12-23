@@ -399,7 +399,7 @@ final class ChatStateTests: XCTestCase {
         await store.consume(try topicEvent(1))
         await fulfillment(of: [held], timeout: 5)
         await transport.revokeDetail()
-        await store.retryAccess("chat")
+        await store.conversationUpdates.retryAccess("chat")
         await transport.releaseUnread()
         XCTAssertTrue(store.access.revokedChats.contains("chat"))
         try await Task.sleep(for: .milliseconds(20))
