@@ -146,7 +146,7 @@ export function createLocalNodeService(options: LocalOptions) {
         );
         const otherExecutions: WorkView['other_executions'] = inbox.workStore
           .allRegisteredSessions()
-          .filter((s) => s.root_agent_id === agentId && s.session_id !== mainSessionId)
+          .filter((s) => s.root_agent_id === agentId && s.session_id !== mainSessionId && JSON.parse(s.payload).maintenance_kind !== 'dreaming')
           .map((s) => {
             const parsed = JSON.parse(s.payload) as Record<string, unknown>;
             return {

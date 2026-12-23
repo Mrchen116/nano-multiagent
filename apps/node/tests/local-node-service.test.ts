@@ -121,6 +121,7 @@ it('pages local combined history through IPC after reopening a link-only project
       const {snapshot} = await send({method:'local.work.prepare',agentId:'a',ownerId:'alice'});
       expect(snapshot.timeline).toBe('combined');
       expect(snapshot.turns).toHaveLength(20);
+      expect(snapshot.other_executions.map((s: { session_id: string }) => s.session_id)).toEqual(['old']);
       expect(snapshot.turns.at(-1)).toMatchObject({session_id:'new-dream',native_trajectory_supported:true});
       const {value} = await send({method:'local.work.request',action:'turns',sessionId:'new',requestId:'more',beforeSeq:Number(snapshot.next_cursor)});
       expect(value.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:false}]);

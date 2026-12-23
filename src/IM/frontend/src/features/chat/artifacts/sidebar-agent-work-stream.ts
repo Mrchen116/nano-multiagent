@@ -485,6 +485,7 @@ export function useSidebarAgentWork(params: {
       return;
     }
     let cancelled = false;
+    let combinedMain: string | null = null;
     let handle: DesktopLocalWorkStreamHandle | null = null;
     setTransport("connecting");
 
@@ -531,6 +532,7 @@ export function useSidebarAgentWork(params: {
               cachedCatalogSessionsRef.current.set(s.session_id, s);
             }
             const mainId = snapshot.main_session_id;
+            combinedMain = snapshot.timeline === "combined" ? mainId : null;
             if (mainId) {
               hydratedSessionsRef.current.add(mainId);
               setTurnsBySession(prev => ({
@@ -589,6 +591,14 @@ export function useSidebarAgentWork(params: {
             }
             if (event.kind === "journal") {
               for (const je of event.events) {
+                // Only the node snapshot knows which predecessors are still readable.
+                if (je.type === "session_linked" && je.payload.maintenance_kind === "dreaming") continue;
+                if ((je.type === "session_registered" && je.payload.scope === "global_main" && !je.payload.retired &&
+                     je.payload.supersedes_session_id && je.session_id !== combinedMain) ||
+                    ((je.type === "turn_started" || je.type === "turn_start") && je.payload.origin === "dreaming")) {
+                  setRefreshNonce(n => n + 1);
+                  return;
+                }
                 if (je.type === "session_registered") {
                   const sp = je.payload as Record<string, unknown>;
                   if (sp.scope === "global_main" && !sp.retired) {
@@ -632,10 +642,13 @@ export function useSidebarAgentWork(params: {
                   });
                 }
                 if (je.turn_id) {
-                  setTurnsBySession(prev => ({
-                    ...prev,
-                    [je.session_id]: applyJournalEventToTurns(prev[je.session_id] ?? [], je),
-                  }));
+                  const main = combinedMain;
+                  setTurnsBySession(prev => {
+                    const confirmed = main && prev[main]?.some(t =>
+                      t.origin === "dreaming" && t.session_id === je.session_id && t.turn_id === je.turn_id);
+                    const key = main && confirmed ? main : je.session_id;
+                    return { ...prev, [key]: applyJournalEventToTurns(prev[key] ?? [], je) };
+                  });
                   if (je.type === "turn_started" || je.type === "turn_start") {
                     setView(prev =>
                       prev && prev.main_session_id === je.session_id
