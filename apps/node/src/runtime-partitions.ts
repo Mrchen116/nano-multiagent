@@ -31,7 +31,7 @@ interface Options {
   retired?(agentId: string): boolean;
   recovering?(agentId:string):boolean;
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
-  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents exist (zero-API nodes). */
+  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents or pending recovery need it. */
   lazyOrdinaryDsh?: () => boolean;
   /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
   beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
@@ -251,11 +251,8 @@ export class RuntimePartitions {
       p => p.key !== 'cli-main' && p.agents.length > 0,
     );
     const keepOrdinaryDormant = this.options.lazyOrdinaryDsh?.() === true && !hasDshAgents;
-    if (!keepOrdinaryDormant) {
-      await this.startPartition(ordinary);
-    } else {
-      ordinary.state = 'dormant';
-    }
+    // Reconnect must neither wake an unused host nor hide an active model test or worker.
+    if (!keepOrdinaryDormant || ordinary.state !== 'dormant') await this.startPartition(ordinary);
     const cliMain = this.partitions.get('cli-main');
     if (cliMain) {
       await this.startPartition(cliMain);
@@ -266,6 +263,12 @@ export class RuntimePartitions {
         .filter(p => p.key !== 'ordinary' && p.key !== 'cli-main')
         .map(p => this.startPartition(p).catch(this.options.onError)),
     );
+  }
+  /** Wake the ordinary host for scoped maintenance even when the current Agent runs on CLI. */
+  async startOrdinary(): Promise<PartitionRuntime> {
+    const ordinary = this.partitions.get('ordinary')!;
+    await this.startPartition(ordinary);
+    return ordinary.runtime;
   }
   async startAgent(agentId: string) {
     this.started = true;

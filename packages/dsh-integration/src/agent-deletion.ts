@@ -180,7 +180,8 @@ export class SessionDeletion {
       safeId.parse(id);
       const binding = bindings.get(id), header = headers.get(id);
       const otherOwner = header?.agentPreset && foreignPreset(header.agentPreset);
-      if ((binding && binding.agentId !== agentId) || (otherOwner && otherOwner !== agentId))
+      if ((binding && binding.agentId !== agentId) || (otherOwner && otherOwner !== agentId) ||
+        (header?.agentPreset?.startsWith('nano:') && !ownsPreset(header.agentPreset)))
         throw new Error(`Conflicting Agent ownership for session ${id}`);
       if (binding && header && (header.agentPreset !== `nano:${agentId}:${binding.revision}` || header.cwd !== binding.cwd))
         throw new Error(`Persisted session identity conflicts with binding: ${id}`);

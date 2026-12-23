@@ -111,7 +111,7 @@ export const hostControl = {
   'schedule.deleted.notify':rpc(input({...agent,...session,inputId:id,content:z.array(part)}),z.object({durable:z.literal(true)})),
   'agent.deletion.plan':rpc(input({...agent,revision:count,knownSessionIds:ids.optional()}),deletionPlan),
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
-  'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
+  'agent.disable':rpc(input({...agent,revision:count,historicalBindings:z.array(boundSession).optional()}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
   'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),restart:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text,interruptedTurn:z.object({turn:count,channel:id}).optional()})),
   'configuration.features':rpc(dataObject,z.never()),

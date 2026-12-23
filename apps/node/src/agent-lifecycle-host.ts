@@ -17,7 +17,7 @@ import {
   type ProactiveCoordinator,
 } from '@nano/personal-assistant';
 import { type AgentConfiguration } from '@nano/product-contracts';
-import { type HostScheduler } from '@nano/cli-runtime';
+import { HostEventLedger, type HostScheduler } from '@nano/cli-runtime';
 import { type RelaySession } from './relay-session.js';
 import { type RuntimeHosts, type HostTools } from './runtime-hosts.js';
 
@@ -98,59 +98,62 @@ export function createAgentLifecycle(options: LifecycleOptions) {
         if (current?.path !== workspace.path || current.witness !== workspace.witness)
           throw new Error('Workspace is no longer exclusive');
       }
-      const knownSessionIds = [
-        ...new Set([
-          ...store
-            .bindings()
-            .filter((row) => row.agentId === intent.agent_id)
-            .map((row) => row.sessionId),
-          ...inbox.deletionSessionIds(intent.agent_id),
-          ...(hosts.cliMainRuntime?.listAgentSessions(intent.agent_id).map((s) => s.sessionId) ?? []),
-        ]),
-      ];
-      const ordinarySup = supervisors.get('ordinary');
-      if (ordinarySup?.available) {
-        const result = (await ordinarySup.request('agent.deletion.plan', {
-          agentId: intent.agent_id,
-          revision: intent.revision,
-          knownSessionIds,
-        })) as { sessionIds: string[] };
-        return { ...result, sessionIds: [...new Set([...knownSessionIds, ...result.sessionIds])] };
+      const agentId = intent.agent_id;
+      const agent = agents.find((item) => item.agentId === agentId)!;
+      const cliMain = (agent.mainRuntime ?? 'dsh') !== 'dsh';
+      const bindings = store.bindings();
+      const owned = bindings.filter((row) => row.agentId === agentId);
+      const foreign = new Set(bindings.filter((row) => row.agentId !== agentId).map((row) => row.sessionId));
+      const cli = new Set(HostEventLedger.deletionSessionIds(configuration.agentHome(agentId), agentId));
+      for (const row of inbox.workStore.allRegisteredSessions()) {
+        if (row.root_agent_id !== agentId) foreign.add(row.session_id);
+        else if (row.runtime && row.runtime !== 'dsh') cli.add(row.session_id);
+        else if (row.runtime === 'dsh' && cli.has(row.session_id)) throw new Error('Conflicting session engines');
       }
-      return {
-        version: 1,
-        agentId: intent.agent_id,
-        revision: intent.revision,
-        sessionIds: knownSessionIds,
-        entries: [],
-      };
+      const all = new Set([...owned.map((row) => row.sessionId), ...inbox.deletionSessionIds(agentId), ...cli]);
+      if ([...all].some((id) => foreign.has(id))) throw new Error('Conflicting Agent ownership');
+      const knownSessionIds = [...all].filter((id) => !cli.has(id));
+      let dsh = null;
+      if (!cliMain || knownSessionIds.length) {
+        const ordinary = await runtime.startOrdinary();
+        const identity = { agentId, revision: intent.revision };
+        if (cliMain) {
+          const historicalBindings = owned
+            .filter((row) => !cli.has(row.sessionId))
+            .map(({ conversationId: _, ...binding }) => binding);
+          const stop = (await ordinary.request('agent.disable', { ...identity, historicalBindings })) as {
+            confirmed: boolean;
+          };
+          if (!stop.confirmed) throw new Error('Historical Agent stop has not been confirmed');
+        }
+        dsh = (await ordinary.request('agent.deletion.plan', { ...identity, knownSessionIds })) as {
+          sessionIds: string[];
+        };
+        for (const id of dsh.sessionIds) {
+          if (foreign.has(id) || cli.has(id)) throw new Error('Conflicting session ownership');
+          all.add(id);
+        }
+      }
+      return { sessionIds: [...all], dsh, cli: [...cli] };
     },
     purge: async (intent, plan) => {
-      localWorkHub.revokeAgent(intent.agent_id, 'deleted');
-      // Always purge CLI-side host state & ledgers (never touching external CLI global config dirs).
-      if (hosts.cliMainRuntime) {
-        await hosts.cliMainRuntime
-          .request('agent.deletion.purge', {
-            agentId: intent.agent_id,
-            revision: intent.revision,
-            operationId: intent.operation_id,
-            knownSessionIds: plan.sessionIds,
-          })
-          .catch(reportError);
+      const agentId = intent.agent_id;
+      localWorkHub.revokeAgent(agentId, 'deleted');
+      if (!('dsh' in plan)) throw new Error('Legacy deletion requires verified engine ownership');
+      const identity = { agentId, revision: intent.revision, operationId: intent.operation_id };
+      if (plan.dsh) {
+        const ordinary = await runtime.startOrdinary();
+        await ordinary.request('agent.deletion.purge', { ...identity, plan: plan.dsh });
       }
-      hostScheduler.purgeAgent(intent.agent_id);
-      handoffStore.purgeAgent(intent.agent_id);
-      hostCredentialVault.purgeAgent(intent.agent_id);
-      await hostDynamicMcp.closeAgent(intent.agent_id).catch(reportError);
-      const ordinarySup = supervisors.get('ordinary');
-      if (ordinarySup?.available) {
-        await ordinarySup.request('agent.deletion.purge', {
-          agentId: intent.agent_id,
-          revision: intent.revision,
-          operationId: intent.operation_id,
-          plan,
-        });
-      }
+      await hosts.cliMainRuntime?.request('agent.deletion.purge', {
+        ...identity,
+        knownSessionIds: plan.cli,
+        detachHome: true,
+      });
+      hostScheduler.purgeAgent(agentId);
+      handoffStore.purgeAgent(agentId);
+      hostCredentialVault.purgeAgent(agentId);
+      await hostDynamicMcp.closeAgent(agentId);
     },
     finalize: async (intent, plan) => {
       const agentId = intent.agent_id;
@@ -184,9 +187,7 @@ export function createAgentLifecycle(options: LifecycleOptions) {
       runtime.removeAgent(agentId);
       const index = agents.findIndex((agent) => agent.agentId === agentId);
       if (index !== -1) agents.splice(index, 1);
-      if (config.llm.providers.length === 0 || agents.length > 0) {
-        await reclaimDormantOrdinary().catch(reportError);
-      }
+      await reclaimDormantOrdinary().catch(reportError);
     },
     report: async (intent, state, errorDetail) => {
       await relay.request(
