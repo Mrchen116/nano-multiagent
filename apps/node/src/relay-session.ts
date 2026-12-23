@@ -1,3 +1,4 @@
+import { RecoveryRetry } from './recovery-retry.js';
 import { nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
 import { type AgentSignatures } from './agent-signatures.js';
 import { type NodeAgentDeletions, startWorkWithPendingDeletions } from './agent-deletion.js';
@@ -63,7 +64,7 @@ export function createRelaySession(options: SessionOptions) {
     reportError,
   } = options;
   const config = configuration.value;
-  let relayRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  let registrationRetry: RecoveryRetry | undefined;
   let lifecycleSync: Promise<void> = Promise.resolve();
   let registrationGeneration = 0;
   const lan = config.im_service.lan_im_id === undefined ? undefined : new LanIdentity(config.im_service, configPath);
@@ -124,7 +125,7 @@ export function createRelaySession(options: SessionOptions) {
 
     onFrame: options.onFrame,
     onState: async (state) => {
-      clearTimeout(relayRecoveryTimer);
+      registrationRetry?.cancel();
       if (state !== 'ready') {
         if (lan && state !== 'connecting' && state !== 'registering') {
           lan.disconnect();
@@ -148,7 +149,8 @@ export function createRelaySession(options: SessionOptions) {
         .map((partition) => ({ partition, runtimeGeneration: partition.generation }));
       const current = () => !options.stopping() && relay.ready && relay.registration === registration;
       let initialized = false;
-      let delay = 1000;
+      const retry = new RecoveryRetry();
+      registrationRetry = retry;
       const recover = async () => {
         if (!current()) return;
         try {
@@ -199,13 +201,7 @@ export function createRelaySession(options: SessionOptions) {
           reportError(error);
           // The transport reports callback failures but keeps the connection. Retry
           // the durable cut on this registration before reporting it recovered.
-          if (current()) {
-            relayRecoveryTimer = setTimeout(() => {
-              void recover();
-            }, delay);
-            relayRecoveryTimer.unref();
-            delay = Math.min(delay * 2, 30_000);
-          }
+          if (current()) retry.schedule(() => void recover());
         }
       };
       await recover();
@@ -293,7 +289,7 @@ export function createRelaySession(options: SessionOptions) {
       return lifecycleSync;
     },
     cancelRecovery() {
-      clearTimeout(relayRecoveryTimer);
+      registrationRetry?.cancel();
     },
   };
 }
