@@ -3,8 +3,10 @@
 ## 范围与版本
 
 - 覆盖 motivation.md 的 S1–S7 与 design.md 的 M1，整体结论 Approved。
-- executed_base / effective_base 为 f37fc36b3be7afbd14012343e6e134e6771dd1c4。
-- validated_at / effective_through 为 d54c6c94f04965fee2d6b0a36bfaa79fb9c28562。
+- executed_base: f37fc36b3be7afbd14012343e6e134e6771dd1c4
+- effective_base: f37fc36b3be7afbd14012343e6e134e6771dd1c4
+- validated_at: d54c6c94f04965fee2d6b0a36bfaa79fb9c28562
+- effective_through: d54c6c94f04965fee2d6b0a36bfaa79fb9c28562
 - 设计时的 2dba889a3 到实施基线 5db464017 增加了 Windows source smoke、夜间升级混沌及租约测试。两者之间未改宿主和盘点源码。同步 #902 时核对其隧道路由、恢复流程与测试，仅影响生产隧道监督。本单不消费这些状态，未改代理路由策略。最终同树重跑 inventory，保留全部适用检查。
 - 独立审查者为 host_acceptance。宿主二进制 SHA-256 为 a96823b74a392c767340bc7b9b19ccf97abfbc784af450912204ec79a0659137。macOS 临时应用壳装载同一二进制，仅供隔离 WKWebView 观察，无系统 URL 注册。原始证据下文路径相对于实施工作树旁的 evidence 目录，临时认证信息和数据库未入库。
 
