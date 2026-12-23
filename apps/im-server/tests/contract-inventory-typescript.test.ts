@@ -78,6 +78,7 @@ it('finds both ends of actual HTML/iOS bridges, socket registration, local IPC a
   contains(files[6],'provider','runtime-rpc','trajectory.prepare');
   contains(files[7],'consumer','runtime-rpc','trajectory.prepare');
   contains(files[8],'provider','websocket','/im/ws/gateway');
+  contains(files[8],'provider','websocket','/im/ws/user');
   contains(files[9],'provider','desktop-local-ipc','local.ping');
   contains(files[10],'consumer','desktop-local-ipc','local.ping');
 }, 120_000); // Resolves real producer and consumer symbols through their installed dependency trees.
