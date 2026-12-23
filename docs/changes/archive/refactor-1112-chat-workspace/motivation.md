@@ -3,7 +3,7 @@
 ## Relations
 
 - Depends on: [#882](https://github.com/Mrchen116/nano-multiagent/pull/882) 合入及主线程正式实施指令。此条件只约束实施。
-- Related: [滚动回弹](../archive/bugfix-1079-chat-scroll-to-bottom-bounce/fix.md)、[历史渲染开销](../archive/bugfix-1083-chat-message-list-render-perf/fix.md)。
+- Related: [滚动回弹](../bugfix-1079-chat-scroll-to-bottom-bounce/fix.md)、[历史渲染开销](../bugfix-1083-chat-message-list-render-perf/fix.md)。
 
 ## 原始诉求
 
@@ -33,7 +33,7 @@
 
 ## 用户侧验收标准（不变性）
 
-以[聊天体验](../../specs/im/web-chat-ux.md)和[桌面客户端](../../specs/im/desktop-client.md)为回归基线。下列场景同时适用于浏览器和共享桌面聊天，窄屏与原生交互按实际入口验收。
+以[聊天体验](../../../specs/im/web-chat-ux.md)和[桌面客户端](../../../specs/im/desktop-client.md)为回归基线。下列场景同时适用于浏览器和共享桌面聊天，窄屏与原生交互按实际入口验收。
 
 ### Requirement: R1 阅读历史与跟随最新消息互不干扰
 

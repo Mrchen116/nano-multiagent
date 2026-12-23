@@ -138,11 +138,11 @@ sequenceDiagram
 | 结构与实现 | S1–S9 的状态、调用链和测试是否完整，是否制造新的透传和重复权威 | change-design-reviewer 设计阶段，change-code-review 实施后独立审查 | 从 router 追至 Page、Pane、主区和话题，核对各段 diff、最终源码、物理行数、断言及扫描覆盖，复核竞态与计数测试确能抓住退化。 |
 | 真实体验与性能 | 阅读、发送、恢复、系统交互及耗时是否保持 | frontend-experience-review、product-journey-review、performance-review，设计期检查方案，实施后同组独立实测 | 复用同一轮隔离 IM、受审客户端、版本清单与原始测量。真实 UI 操作至另一账号收件和重开确认，记录平台差异；结果与证据定位写 review.md。 |
 
-**关键旅程录屏**：原有界面与流程不变，不另做功能演示。为判断瞬时回弹与切换残影，同场录 S1–S2、S6 短前后对照，Web 1280×800、390×844，桌面两端使用相同可用窗口并记实际尺寸。性能采样另轮关闭录屏。按 [录屏规范](../../development/journey-recording.md) 仓外保存脱敏画面。
+**关键旅程录屏**：原有界面与流程不变，不另做功能演示。为判断瞬时回弹与切换残影，同场录 S1–S2、S6 短前后对照，Web 1280×800、390×844，桌面两端使用相同可用窗口并记实际尺寸。性能采样另轮关闭录屏。按 [录屏规范](../../../development/journey-recording.md) 仓外保存脱敏画面。
 
 ## 契约层增量 (delta-spec)
 
-- IM：no spec delta。[聊天体验](../../specs/im/web-chat-ux.md) 的分页、恢复、草稿、定位、Markdown 和事件连续性，[会话与消息](../../specs/im/conversations-messages.md) 的权限、已读与话题，以及[桌面客户端](../../specs/im/desktop-client.md) 的本地已读文字与身份隔离保证均不变。内部状态划分不增加消费者承诺。
+- IM：no spec delta。[聊天体验](../../../specs/im/web-chat-ux.md) 的分页、恢复、草稿、定位、Markdown 和事件连续性，[会话与消息](../../../specs/im/conversations-messages.md) 的权限、已读与话题，以及[桌面客户端](../../../specs/im/desktop-client.md) 的本地已读文字与身份隔离保证均不变。内部状态划分不增加消费者承诺。
 
 ## 风险与回退
 
@@ -175,12 +175,12 @@ curl -fsS "$IM_URL/health" >/dev/null
 "$DESKTOP_BIN" --isolated-root "$WT_ROOT/desktop-test" --im-origin "$IM_URL" --dev-repo-root "$PWD"
 ~~~
 
-浏览器打开 UI_URL。DESKTOP_BIN 指向对应平台真实宿主，Mac 取 app 内 Contents/MacOS/crewden-desktop，Windows 用真实 exe 与同样的三个参数、独立本地目录和该机对应的构建目录。隔离 IM 仅监听宿主回环，在获分配的 Windows 交互机上通过已有授权 SSH 通道将独立回环端口转发到测试宿主 127.0.0.1 的 IM_PORT，先从 Windows 核对转发地址的 /health，再将该回环 URL 用作 --im-origin，结束时关闭本轮转发，不对局域网开放监听。桌面重开仅复用同版本同场景根。若借用现场，启动方保持 shell 存活，所有独立观察结束后退出客户端、关浏览器、执行 ./scripts/e2e-down.sh --wt "$WT_ROOT"，核对端口释放并清理独占数据。按[运行隔离](../../development/worktree-runtime.md)保留必要证据。
+浏览器打开 UI_URL。DESKTOP_BIN 指向对应平台真实宿主，Mac 取 app 内 Contents/MacOS/crewden-desktop，Windows 用真实 exe 与同样的三个参数、独立本地目录和该机对应的构建目录。隔离 IM 仅监听宿主回环，在获分配的 Windows 交互机上通过已有授权 SSH 通道将独立回环端口转发到测试宿主 127.0.0.1 的 IM_PORT，先从 Windows 核对转发地址的 /health，再将该回环 URL 用作 --im-origin，结束时关闭本轮转发，不对局域网开放监听。桌面重开仅复用同版本同场景根。若借用现场，启动方保持 shell 存活，所有独立观察结束后退出客户端、关浏览器、执行 ./scripts/e2e-down.sh --wt "$WT_ROOT"，核对端口释放并清理独占数据。按[运行隔离](../../../development/worktree-runtime.md)保留必要证据。
 
 ### 真实旅程与对照
 
 1. 隔离双账号准备长群聊（至少 500 条，含代码、图片、头像、引用及话题），另有短私聊、空会话及只读入口。按 S1–S4 观察上翻两页、近远回底、上翻中断、补拉中发送、定位与返回。记录首行 ID/偏移、尾距、请求次数和另一会话的未读。用单独延迟旧页的诊断样本重现竞态，正常网络也必须走完整旅程。
-2. S5–S9 先真实发送、另一账号收件，再切换草稿、外部消息追加、断网重连、桌面重开已读主区与话题、撤权与切号。用现有 daily 助手真实回复观察流式正文，记录组设置、只读、任务、作品、提炼和派生入口的结果。浏览器宽窄屏走全组，原生两端复查共享滚动、读写、导航、恢复和受影响系统入口。按[桌面原生验收表](../../development/frontend-experience.md)逐项核对快捷键、右键、剪贴板、外链与实际受影响附件操作。文件收件可用已包含候选 UI 的宿主运行 node apps/desktop/tests/file-journey.mjs "$DESKTOP_BIN" "$PDF_SAMPLE" "$DOCX_SAMPLE"。核实接收方文件与归属。
+2. S5–S9 先真实发送、另一账号收件，再切换草稿、外部消息追加、断网重连、桌面重开已读主区与话题、撤权与切号。用现有 daily 助手真实回复观察流式正文，记录组设置、只读、任务、作品、提炼和派生入口的结果。浏览器宽窄屏走全组，原生两端复查共享滚动、读写、导航、恢复和受影响系统入口。按[桌面原生验收表](../../../development/frontend-experience.md)逐项核对快捷键、右键、剪贴板、外链与实际受影响附件操作。文件收件可用已包含候选 UI 的宿主运行 node apps/desktop/tests/file-journey.mjs "$DESKTOP_BIN" "$PDF_SAMPLE" "$DOCX_SAMPLE"。核实接收方文件与归属。
 3. 同平台前后交替，冷开以全新客户端首次可见目标消息为止，热切换从点击到目标正文可见，翻页按发起到首行稳定，打字按输入到可见字符，流式按增量到正文更新。分开记录网络和渲染，每项每版本至少 10 次有效观察，列原始样本、样本数、中位数、P95 和最大值。Chromium trace 比较超过 50ms 的主线程任务、布局和绘制，桌面按可用原生工具或逐帧录像记录交互延迟与抖动，明确精度。分离录屏观察和无录屏计时，不把助手生成耗时计作渲染。不得用 Chromium 内核测试代替桌面。若同平台中位数、尾部或长任务恶化，复测相同输入并用 trace 或渲染次数定位，可重复归因于拆分的退化须修复。
 4. 保留原有性能断言。50 条旧气泡前插 10 条并追加 1 条，未变旧项零额外渲染，保留头像计数并用测试侧正文渲染计数独立观察旧消息 ID，避免仅靠头像缓存掩盖旧正文重建；引用可用性变化只更新关联行，头像只通知变化项；代码块挂载无逐块同步测高，打字与增量不重建历史正文。将真实与受控观察分开。缺平台或无法确认版本时写明缺口、资源原因和待补范围，通知主线程，不能宣称该端通过。
 
