@@ -144,6 +144,10 @@ struct OriginUpdaterRuntime {
     last_checked_at: Option<String>,
     dismissed_version: Option<String>,
     installer_path: Option<PathBuf>,
+    // Observe this origin's launch without extending the shared task lock's lifetime.
+    installer_launch: std::sync::Weak<tokio::sync::OwnedMutexGuard<()>>,
+    #[cfg(test)]
+    verification_gate: Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     node_operation_id: Option<String>,
     node_id: Option<String>,
     cancel_tx: Option<watch::Sender<bool>>,
@@ -427,7 +431,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     let my_generation = {
         let mut map = state.updater.by_origin.lock().unwrap();
         let rt = map.entry(storage_key.clone()).or_default();
-        if matches!(
+        if rt.installer_launch.strong_count() != 0 || matches!(
             rt.phase.as_str(),
             "preparing" | "downloading_installer" | "waiting_for_tasks" | "switching"
         ) {
