@@ -2165,13 +2165,7 @@
       return;
     }
 
-    // High-impact first-time confirmation for Computer Use ON
-    if (key === "computer_use" && nextVal === true) {
-      state.modal = { target: sourcePlatform, type: "confirm_cu", agentId };
-      render();
-      return;
-    }
-
+    // All capability switches commit directly with zero modal friction (unified commercial UX)
     commitFeatureToggle(agentId, key, nextVal, sourcePlatform);
   }
 
@@ -2459,15 +2453,7 @@
     const managedList = agentsArr.filter(a => !a.personal);
 
     function renderAgentRow(a) {
-      const issues = countAgentIssues(a);
       const isActive = a.id === state.activeAgentId;
-      const dotHtml = issues.err
-        ? '<span class="row-mini-dot err" title="有设置未生效"></span>'
-        : issues.pending
-        ? '<span class="row-mini-dot wait" title="有设置等待生效"></span>'
-        : issues.warn
-        ? '<span class="row-mini-dot warn" title="有权限待处理"></span>'
-        : "";
       const subText =
         state.macNav === "chat"
           ? a.messages[a.messages.length - 1]?.text || a.tagline
@@ -2477,7 +2463,6 @@
         <span class="agent-row-meta">
           <span class="agent-row-top">
             <span class="agent-row-name">${a.name}</span>
-            ${dotHtml}
           </span>
           <div class="agent-row-sub">${subText}</div>
         </span>
@@ -2538,15 +2523,6 @@
     }
 
     // Agent Detail Header + Tabs
-    const issues = countAgentIssues(agent);
-    const abilitiesDot = issues.err
-      ? '<span class="tab-dot err"></span>'
-      : issues.pending
-      ? '<span class="tab-dot wait"></span>'
-      : issues.warn
-      ? '<span class="tab-dot warn"></span>'
-      : "";
-
     const headerHtml = `<header class="agent-header">
       <div class="agent-header-top">
         <span class="agent-avatar agent-avatar-lg">${avatarSVG(agent.color, 44)}<span class="presence-dot ${agent.online ? "" : "is-offline"}"></span></span>
@@ -2571,7 +2547,7 @@
       <nav class="primary-tabs" aria-label="智能体页面">
         <button type="button" class="tab-pill ${state.macTab === "overview" ? "is-active" : ""}" data-mac-tab="overview">概览</button>
         <button type="button" class="tab-pill ${state.macTab === "work" ? "is-active" : ""}" data-mac-tab="work">工作</button>
-        <button type="button" class="tab-pill ${state.macTab === "abilities" ? "is-active" : ""}" data-mac-tab="abilities">能力${abilitiesDot}</button>
+        <button type="button" class="tab-pill ${state.macTab === "abilities" ? "is-active" : ""}" data-mac-tab="abilities">能力</button>
         <button type="button" class="tab-pill ${state.macTab === "automation" ? "is-active" : ""}" data-mac-tab="automation">自动化</button>
         <button type="button" class="tab-trailing" disabled>管理 ⌄</button>
       </nav>
