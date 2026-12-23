@@ -143,6 +143,7 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
   agentId?: string,
   personal = false,
   page?: string,
+  onCommit?: (next: CapabilityDraft, actions: CapabilityAction[]) => void,
 ) {
   const { t, i18n } = useTranslation();
   const latest = useRef(draft); latest.current = draft;
@@ -241,6 +242,14 @@ export function useCapabilityEditor<T extends CapabilityDraft | null>(
     // Preserve text/model edits made while the usage request was in flight.
     setDraft(current => current ? { ...current, features: next.features, tool_allowlist: next.tool_allowlist, skills: next.skills, skills_selection_mode: next.skills_selection_mode } as T : current);
     if (blocks.length) show(blocks, anchor);
+    const sanitizedPrevTools = sanitizeStaticToolAllowlist(previous.tool_allowlist ?? [], previous.work_mode, role, workspaceNames);
+    const capabilityChanged =
+      JSON.stringify(previous.features ?? {}) !== JSON.stringify(next.features ?? {}) ||
+      JSON.stringify(sanitizedPrevTools) !== JSON.stringify(next.tool_allowlist ?? []) ||
+      JSON.stringify(previous.skills ?? []) !== JSON.stringify(next.skills ?? []);
+    if (onCommit && actions.length > 0 && capabilityChanged) {
+      onCommit(next, actions);
+    }
   }
   function toggleTool(name: string, enabled: boolean) {
     if (!latest.current) return;

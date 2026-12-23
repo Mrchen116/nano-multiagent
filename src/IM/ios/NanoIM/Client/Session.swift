@@ -749,11 +749,17 @@ actor Session {
             let detail = payload?["detail"].stringValue ?? payload?["detail"]["message"].stringValue
                 ?? payload?["error"]["message"].stringValue ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode)
             let credEnvelope = try? JSONDecoder().decode(CredentialErrorEnvelope.self, from: data)
+            let detailObj = payload?["detail"]
+            let changedKeys: [String] = detailObj?["changed_keys"].arrayValue?.compactMap(\.stringValue) ?? []
             throw APIError(status: response.statusCode, detail: detail,
                            retryAfter: Double(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 0,
-                           code: payload?["code"].stringValue ?? payload?["detail"]["code"].stringValue,
+                           code: payload?["code"].stringValue ?? detailObj?["code"].stringValue,
                            blocks: (try? JSONDecoder().decode(CapabilityErrorEnvelope.self, from: data))?.detail.blocks ?? [],
-                           credentialRequest: credEnvelope?.detail?.credential_request ?? credEnvelope?.credential_request)
+                           credentialRequest: credEnvelope?.detail?.credential_request ?? credEnvelope?.credential_request,
+                           operationId: detailObj?["operation_id"].stringValue,
+                           changedKeys: changedKeys,
+                           reason: detailObj?["reason"].stringValue,
+                           startedAt: detailObj?["started_at"].stringValue)
         }
         return (data, response)
     }

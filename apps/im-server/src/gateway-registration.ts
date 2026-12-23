@@ -3,6 +3,7 @@ import { captureContactChanges } from './contact-changes.js';
 import { captureDynamicGroupTitles } from './conversation-name.js';
 import { nodeRegistration } from '@nano/product-contracts/im-chat-http';
 import { publishCollaborationScopeTransitionEffects, type ScopeTransitionEffects } from './collaboration.js';
+import { configurationOperations } from './configuration-assembly.js';
 import { convergeAgentProfileFromNode } from './control.js';
 import { readAgentProfile } from './configuration-records.js';
 import { catalogReads } from './catalog-reads.js';
@@ -358,4 +359,18 @@ export function resumeAfterRegistration(ctx: ImContext, c: Connection) {
   ctx.messaging.workerPermissions.expire();
   g.replaySubmittedPermissions(c);
   ctx.messaging.delivery.drain(c.node_id);
+  const pendingOps = all(
+    ctx.db,
+    "SELECT DISTINCT agent_id, owner_id FROM agent_config_operations WHERE node_id=? AND owner_id=? AND status IN ('pending','gateway_applied')",
+    c.node_id,
+    c.owner_id,
+  );
+  if (pendingOps.length) {
+    const ops = configurationOperations(ctx);
+    for (const op of pendingOps) {
+      const agentId = String(op.agent_id);
+      const ownerId = String(op.owner_id);
+      void ops.serialized(agentId, () => ops.recover(agentId, ownerId)).catch(() => undefined);
+    }
+  }
 }

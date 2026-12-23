@@ -12,7 +12,9 @@ import {
 import { canAgentAccessConversation, canDeliverRelayToNode } from './collaboration.js';
 import { registerWorkRedactions } from './work-sync.js';
 import { NodeRpc } from './node-rpc.js';
-import { isRecord } from './node-rpc-values.js';
+import { decodeNodeResult, isRecord } from './node-rpc-values.js';
+import { configurationOperations } from './configuration-assembly.js';
+import type { AgentConfigUpdatedEvent } from './control.js';
 import { reportAgentDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
@@ -73,12 +75,14 @@ export class Gateway {
     }
     return active;
   }
+  private lastLateReplyRequestId: string | null = null;
   private readonly rpc = new NodeRpc<Connection>({
     current: (nodeId) => this.nodes.get(nodeId),
     windows: (nodeId) => this.nodes.get(nodeId)?.managedWindows === true,
     send: (nodeId, frame) => this.send(nodeId, frame),
     updating: (nodeId) => !!this.ctx.updates?.gate(nodeId),
     onLateReply: (event) => {
+      this.lastLateReplyRequestId = event.requestId;
       nodeProcess.stderr.write(
         `[im-gateway] node=${event.nodeId} late_reply command=${event.command} type=${event.responseType} request_id=${event.requestId} reason=${event.reason} timeout_ms=${event.timeoutMs} late_by_ms=${event.ageMs}\n`,
       );
@@ -291,6 +295,48 @@ export class Gateway {
   publishPersonalRuntimeAvailability(agentId: string, nodeId: string, available: boolean) {
     this.events.sendAgentStatuses({ kind: 'runtime', agentId, nodeId, runtimeUnavailable: !available });
   }
+  /** Broadcast committed/rejected configuration results so remote settings/chat views converge without polling. */
+  publishAgentConfigUpdated(event: AgentConfigUpdatedEvent) {
+    this.broadcast([event.ownerId], {
+      op: 'event',
+      event_type: 'agent.config.updated',
+      data: {
+        agent_id: event.agentId,
+        ...(event.displayName !== undefined ? { display_name: event.displayName } : {}),
+        ...(event.profileVersion !== undefined ? { profile_version: event.profileVersion } : {}),
+        operation_id: event.operationId,
+        status: event.status,
+        ...(event.changedKeys?.length ? { changed_keys: event.changedKeys } : {}),
+        ...(event.errorCode ? { error_code: event.errorCode } : {}),
+        ...(event.message ? { message: event.message } : {}),
+      },
+    });
+  }
+  private scheduleSettledConfigApply(c: Connection, p: Row): boolean {
+    const operationId = typeof p.operation_id === 'string' && p.operation_id.trim() ? p.operation_id.trim() : null;
+    if (!operationId || (p.status !== 'applied' && p.status !== 'rejected')) return false;
+    const row = one(
+      this.ctx.db,
+      'SELECT operation_id, agent_id, owner_id, status FROM agent_config_operations WHERE operation_id=? AND node_id=? AND owner_id=?',
+      operationId,
+      c.node_id,
+      c.owner_id,
+    );
+    if (!row) return false;
+    if (row.status === 'pending' || row.status === 'gateway_applied') {
+      let decoded: import('@nano/product-contracts').ConfigurationResult | undefined;
+      try {
+        decoded = decodeNodeResult('agent.config.apply', p);
+      } catch {
+        decoded = undefined;
+      }
+      const ops = configurationOperations(this.ctx);
+      const agentId = String(row.agent_id);
+      const ownerId = String(row.owner_id);
+      void ops.serialized(agentId, () => ops.recover(agentId, ownerId, decoded)).catch(() => undefined);
+    }
+    return true;
+  }
 
   revokeNode(id: string) {
     const connection = this.nodes.get(id);
@@ -430,7 +476,21 @@ export class Gateway {
       this.registration.capabilitiesChanged(c, p);
       return ack();
     }
-    if (this.rpc.accept(c, type, p)) return ack({ request_id: p.request_id });
+    this.lastLateReplyRequestId = null;
+    if (this.rpc.accept(c, type, p)) {
+      const wasLateReply = typeof p.request_id === 'string' && this.lastLateReplyRequestId === p.request_id;
+      this.lastLateReplyRequestId = null;
+      // Channel A: ONLY timed-out late replies absorbed by NodeRpc need background DB commit;
+      // normal in-time replies are already being committed by the awaiting caller.
+      if (wasLateReply && (type === 'agent.config.apply.result' || type === 'agent.create.result')) {
+        this.scheduleSettledConfigApply(c, p);
+      }
+      return ack({ request_id: p.request_id });
+    }
+    // Channel B: async settlement frame sent by the node after fast-returning `status: 'pending'`.
+    if (type === 'agent.config.apply.result' && this.scheduleSettledConfigApply(c, p)) {
+      return ack({ request_id: p.request_id });
+    }
     if (type.startsWith('pa.')) {
       try {
         return {

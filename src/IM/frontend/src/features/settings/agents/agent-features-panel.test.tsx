@@ -105,6 +105,7 @@ function renderDetail(view: "config" | "abilities" | "automation" = "abilities")
 }
 
 beforeEach(() => {
+  apiMocks.updateAgentConfig.mockReset();
   apiMocks.getAgentCapabilityUsage.mockResolvedValue({ checked_at: "now", active_tasks: 0, active_schedules: 0, busy: [] });
   apiMocks.listNodes.mockResolvedValue([]);
   apiMocks.listAgentSummaries.mockResolvedValue([
@@ -162,9 +163,11 @@ describe("agent feature settings", () => {
     await waitFor(() => expect(apiMocks.navigate).toHaveBeenCalledWith("/chat/calendar-chat"));
   });
 
-  it("keeps unsaved scheduling changes out of overview and the list out of config", async () => {
+  it("commits scheduling toggle immediately and keeps the list out of config", async () => {
     const user = userEvent.setup();
-    apiMocks.getAgentDetailState.mockResolvedValue(agentState(CRON));
+    const state = agentState(CRON);
+    apiMocks.getAgentDetailState.mockResolvedValue(state);
+    apiMocks.updateAgentConfig.mockImplementation(async (_id, payload) => ({ ...state.config, ...payload, profile_version: 2 }));
 
     renderDetail("config");
     await screen.findByRole("heading", { name: "Settings Agent" });
@@ -177,12 +180,12 @@ describe("agent feature settings", () => {
       document.querySelector<HTMLInputElement>('[data-feature-key="cron_scheduling"]')!,
     );
 
+    await waitFor(() => expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith("agent-1", expect.objectContaining({
+      features: expect.objectContaining({ cron_scheduling: true }),
+    })));
     expect(screen.getByTestId("cron-jobs-list")).toBeVisible();
-    expect(screen.queryByRole("button", {name:"Schedule in chat"})).toBeNull();
     await user.click(screen.getByRole("button", {name: "Overview"}));
-    expect(screen.getByRole("dialog")).toHaveTextContent("Automation");
-    await user.click(screen.getByRole("button", {name: "Leave without saving"}));
-    expect(screen.queryByTestId("cron-jobs-list")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
@@ -203,7 +206,7 @@ it("saves a single Goal tool without a feature or selecting its siblings", async
   await user.click(pill('get_goal'));
   expect(pill('create_goal')).toHaveAttribute('aria-pressed', 'false');
   expect(pill('update_goal')).toHaveAttribute('aria-pressed', 'false');
-  await user.click(screen.getByRole('button', {name:/^Save Agent$/i}));
+  expect(screen.queryByRole('button', {name:/^Save Agent$/i})).toBeNull();
   await waitFor(() => expect(apiMocks.updateAgentConfig).toHaveBeenCalledWith('agent-1', expect.objectContaining({features:{},tool_allowlist:['get_goal']})));
 });
 
@@ -299,14 +302,13 @@ it("restores a rejected capability and retains other edits on the same page", as
   const state = agentState(HEARTBEAT);
   state.config.features = { heartbeat: true };
   apiMocks.getAgentDetailState.mockResolvedValue(state);
-  apiMocks.updateAgentConfig.mockRejectedValue(new AgentConfigRequestError({status: 409, method: "PATCH", path: "/config", detail: "busy", blocks: [{ code: "capability_busy", target: {kind: "feature", name: "heartbeat"} }] }));
+  apiMocks.updateAgentConfig.mockRejectedValueOnce(new AgentConfigRequestError({status: 409, method: "PATCH", path: "/config", detail: "busy", blocks: [{ code: "capability_busy", target: {kind: "feature", name: "heartbeat"} }] }));
   renderDetail("automation");
   await screen.findByRole("heading", { name: "Settings Agent" });
   fireEvent.change(document.getElementById("heartbeat-every")!, {target:{value:"2"}});
   const toggle = document.querySelector<HTMLInputElement>('[data-feature-key="heartbeat"]')!;
   await userEvent.click(toggle);
-  await waitFor(() => expect(toggle).not.toBeChecked());
-  await userEvent.click(screen.getByRole("button", { name: /^Save Agent$/i }));
+  await waitFor(() => expect(apiMocks.updateAgentConfig).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(toggle).toBeChecked());
   expect(screen.getByRole("status")).toBeInTheDocument();
   expect(document.getElementById("heartbeat-every")).toHaveValue(2);

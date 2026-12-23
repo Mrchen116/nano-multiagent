@@ -768,6 +768,14 @@ private struct RootTabs: View {
     @State private var taskNavigationID = UUID()
     @State private var agentLinkTask: Task<Void, Never>?
     @State private var sheetPresentationTask: Task<Void, Never>?
+    private struct ConfigSettlementBanner: Equatable, Identifiable {
+        let id: String
+        let text: String
+        let detail: String?
+        let isError: Bool
+    }
+    @State private var configSettlementBanner: ConfigSettlementBanner?
+    @State private var configBannerDismissTask: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     init(client: IMClient, user: AuthUser, soloMode: Bool, chat: ChatStore, avatarImages: AvatarImageStore, accountUpdated: @escaping () -> Void, joinTeam: @escaping (String) -> Void, signOut: @escaping () -> Void) {
         self.client = client; self.user = user; self.soloMode = soloMode; self.chat = chat; self.avatarImages = avatarImages
@@ -929,9 +937,50 @@ private struct RootTabs: View {
                     if value.translation.height < -16 { withAnimation(.easeOut(duration: 0.18)) { chat.banner = nil } }
                 })
                 .task(id: banner.id) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled, chat.banner?.id == banner.id { withAnimation(.easeOut(duration: 0.2)) { chat.banner = nil } } }
+            } else if let toast = configSettlementBanner {
+                HStack(spacing: 8) {
+                    Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.callout)
+                        .foregroundStyle(toast.isError ? NanoTheme.dangerText : NanoTheme.successText)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(toast.text)
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(NanoTheme.ink)
+                            .lineLimit(1)
+                        if let detail = toast.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(NanoTheme.muted)
+                                .lineLimit(2)
+                        }
+                    }
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { configSettlementBanner = nil }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(NanoTheme.muted)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder((toast.isError ? NanoTheme.dangerText : NanoTheme.border).opacity(0.6), lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                    if value.translation.height < -16 { withAnimation(.easeOut(duration: 0.18)) { configSettlementBanner = nil } }
+                })
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: chat.banner?.id)
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: configSettlementBanner?.id)
         .environment(\.avatarDirectory, avatarDirectory)
         .environment(\.avatarImageStore, avatarImages)
         .environment(\.localMediaImageStore, chat.uploads.localMediaImages)
@@ -957,6 +1006,43 @@ private struct RootTabs: View {
                 avatarContacts.removeAll()
             }
             avatarImages.resetFailures()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentConfigUpdated)) { event in
+            guard event.object as? IMClient === client,
+                  let data = event.userInfo?["data"] as? JSONValue,
+                  let agentID = data["agent_id"].stringValue, !agentID.isEmpty,
+                  let status = data["status"].stringValue, status == "committed" || status == "rejected" else { return }
+            if ActiveAgentConfigScreen.activeAgentID == agentID { return }
+            let agentName = inAppLinkDirectory.agentNames[agentID] ?? agentID
+            let keys = data["changed_keys"].arrayValue?.compactMap(\.stringValue) ?? []
+            let summary = Self.formatConfigChangedSummary(keys)
+            let isError = status == "rejected"
+            let headline: String
+            if let summary, !summary.isEmpty {
+                headline = isError
+                    ? L("\(agentName) · \(summary)未生效", "\(agentName) · \(summary) did not apply")
+                    : L("\(agentName) · \(summary)已生效", "\(agentName) · \(summary) applied")
+            } else {
+                headline = isError
+                    ? L("\(agentName) · 设置未生效", "\(agentName) · Settings did not apply")
+                    : L("\(agentName) · 设置已生效", "\(agentName) · Settings applied")
+            }
+            let detail = isError ? data["message"].stringValue : nil
+            let opID = data["operation_id"].stringValue ?? UUID().uuidString
+            configBannerDismissTask?.cancel()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                configSettlementBanner = ConfigSettlementBanner(id: "\(opID)-\(status)", text: headline, detail: detail, isError: isError)
+            }
+            let delaySeconds: Double = isError ? 6.0 : 4.0
+            configBannerDismissTask = Task {
+                try? await Task.sleep(for: .seconds(delaySeconds))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    if configSettlementBanner?.id == "\(opID)-\(status)" {
+                        withAnimation(.easeOut(duration: 0.2)) { configSettlementBanner = nil }
+                    }
+                }
+            }
         }
         .environment(\.teamDiscoveryEnabled, teamDiscoveryEnabled)
         .onChange(of: teamDiscoveryEnabled) { _, enabled in
@@ -988,12 +1074,40 @@ private struct RootTabs: View {
             agentLinkTask = nil
             sheetPresentationTask?.cancel()
             sheetPresentationTask = nil
+            configBannerDismissTask?.cancel()
+            configBannerDismissTask = nil
             chat.stop()
         }
         .onOpenURL { url in
             if PairDeepLink.isPairURL(url) || url.path == "/register" { return }
             _ = handleInAppURL(url)
         }
+    }
+
+    private static func formatConfigChangedSummary(_ keys: [String]) -> String? {
+        guard let first = keys.first else { return nil }
+        let label: String
+        switch first {
+        case "feature:computer_use": label = L("电脑操作", "Computer Use")
+        case "feature:dreaming": label = L("记忆整理", "Dreaming")
+        case "feature:intelligent_ui": label = L("智能界面", "Intelligent UI")
+        case "feature:task_graph": label = L("任务图", "Task Graph")
+        case "feature:heartbeat": label = L("定时巡检", "Heartbeat")
+        default:
+            if first.hasPrefix("tool:") {
+                let name = String(first.dropFirst("tool:".count))
+                label = L("工具 \(name)", "Tool \(name)")
+            } else if first.hasPrefix("skill:") {
+                let name = String(first.dropFirst("skill:".count))
+                label = L("技能 \(name)", "Skill \(name)")
+            } else {
+                return nil
+            }
+        }
+        if keys.count > 1 {
+            return L("\(label)等 \(keys.count) 项", "\(label) +\(keys.count - 1)")
+        }
+        return label
     }
 
     @ViewBuilder

@@ -37,20 +37,25 @@ export function useAgentSettingsState(agentId: string) {
     staleTime: 0,
     retry: false,
   });
+  const lastLiveCaps = useRef<AgentDetailState["capabilities"] | null>(null);
   const query = useQuery({
     queryKey: key,
     queryFn: async ({signal}) => {
       const started = generation.current;
       const result = await getAgentDetailState(agentId, signal);
       if (signal.aborted || generation.current !== started) throw new DOMException("Superseded settings read", "AbortError");
+      if (result.liveCapabilities) {
+        lastLiveCaps.current = result.capabilities;
+      }
       return result;
     },
     staleTime: 0,
     retry: false,
-    refetchInterval: state => state.state.data?.pendingOperation ? 1000
+    refetchInterval: state => state.state.data?.pendingOperation ? 5_000
       : state.state.data?.config.signature_source === "auto" && streamReady ? 30_000 : false,
   });
   useEffect(() => {
+    lastLiveCaps.current = null;
     setTimeoutRetryCount(0);
     setTimeoutRetryScheduled(false);
   }, [agentId]);
@@ -105,6 +110,15 @@ export function useAgentSettingsState(agentId: string) {
   const mergedData = useMemo<AgentDetailState | undefined>(() => {
     if (!rawData) return undefined;
     if (rawData.liveCapabilities) return rawData;
+    // Preserve last confirmed live capabilities while a pending config op is settling on an online node.
+    if (rawData.pendingOperation && rawData.config.node_status === "online" && lastLiveCaps.current) {
+      return {
+        ...rawData,
+        liveCapabilities: true,
+        liveModelsReady: true,
+        capabilities: lastLiveCaps.current,
+      };
+    }
     const modelSource = (query.data?.liveModelsReady ? query.data : undefined)
       ?? (models.data?.liveModelsReady ? models.data : undefined)
       ?? (saved.data?.liveModelsReady ? saved.data : undefined);
@@ -161,16 +175,30 @@ export function useAgentSettingsState(agentId: string) {
     void client.invalidateQueries({queryKey: ["settings", "agents", agentId]});
   }, [agentId, client]);
 
+  const [refreshingPermissions, setRefreshingPermissions] = useState(false);
+  const refreshCapabilitiesNow = useCallback(async () => {
+    setRefreshingPermissions(true);
+    try {
+      const fresh = await getAgentDetailState(agentId, undefined, false, true);
+      if (fresh.liveCapabilities) {
+        lastLiveCaps.current = fresh.capabilities;
+      }
+      client.setQueryData<AgentDetailState>(["settings", "agents", agentId, "detail-state"], fresh);
+    } finally {
+      setRefreshingPermissions(false);
+    }
+  }, [agentId, client]);
+
   const savedDraftCurrent = !!saved.data && initialRead.current && saved.isFetchedAfterMount && !saved.isFetching &&
     !saved.data?.display.error && saved.data?.config.profile_version === mergedData?.config.profile_version;
   const denied = [401,403,404].includes((query.error as {status?:number}|null)?.status ?? 0);
   const basicReadOnly = denied || connectionReadOnly || !!mergedData?.pendingOperation;
-  const capabilitiesReadOnly = basicReadOnly || !mergedData?.ready || query.isFetching;
+  const capabilitiesReadOnly = denied || connectionReadOnly || (!mergedData?.ready && !mergedData?.liveCapabilities);
   const liveModelsReady = Boolean(mergedData?.liveModelsReady);
   // Keep legacy `readOnly` aligned with basicReadOnly when online with live models or saved draft,
   // while capability-dependent controls explicitly enforce `capabilitiesReadOnly`.
   const readOnly = basicReadOnly || (!mergedData?.ready && !liveModelsReady && !savedDraftCurrent);
-  const capabilityStatus: CapabilityCatalogStatus = mergedData?.ready
+  const capabilityStatus: CapabilityCatalogStatus = mergedData?.ready || (mergedData?.liveCapabilities && !!mergedData?.pendingOperation)
     ? "current"
     : isCatalogTimeout && (timeoutRetryScheduled || (query.isFetching && timeoutRetryCount > 0))
       ? "timeout_retrying"
@@ -179,11 +207,12 @@ export function useAgentSettingsState(agentId: string) {
         : isCatalogTimeout
           ? "timeout_exhausted"
           : "failed";
-  // Top page banner only reports full-page blockers (offline, unknown, pending, denied, or full read failure when models are also unavailable).
+  // Top page banner only reports full-page blockers (offline, unknown, denied, or full read failure).
+  // An active pendingOperation with liveCapabilities is surfaced inline on the specific control instead.
   const allLiveReadsFailed = !query.isFetching && !models.isFetching && !mergedData?.ready && !liveModelsReady;
   const reason = nodeState === "offline" ? "offline"
     : nodeState !== "online" ? "unknown"
-    : mergedData?.pendingOperation ? "pending"
+    : mergedData?.pendingOperation && !mergedData?.liveCapabilities ? "pending"
     : denied ? "failed"
     : allLiveReadsFailed ? "failed"
     : (!mergedData?.ready && !liveModelsReady && !savedDraftCurrent)
@@ -199,6 +228,8 @@ export function useAgentSettingsState(agentId: string) {
     liveModelsReady,
     capabilityStatus,
     retryCapabilities,
+    refreshCapabilitiesNow,
+    refreshingPermissions,
     readOnly,
     reason,
   };

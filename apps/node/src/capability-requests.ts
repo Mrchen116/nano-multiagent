@@ -1,10 +1,10 @@
 /** Transient capability reads do not wait behind execution or lifecycle recovery. */
 import {inspectionTimeouts, type WorkerRuntimeCatalogItem} from '@nano/product-contracts';
-import type {NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
+import type {DesktopPermissions, NodeParams,NodeReply,NodeRequestContext} from '@nano/product-contracts/node-rpc';
 import {mkdir} from 'node:fs/promises';
 import {ConfigurationInspector, InspectionError, RpcError} from '@nano/dsh-integration/client';
 import type {AgentConfiguration} from '@nano/product-contracts';
-import {CliCatalogInspector} from '@nano/cli-runtime';
+import {CliCatalogInspector, desktopStatus} from '@nano/cli-runtime';
 import {NodeConfiguration} from './configuration.js';
 import {projectCapabilities, projectModelCatalog} from './capabilities.js';
 import {providerProfiles, type RuntimeModelReasoningFallback} from './providers.js';
@@ -105,11 +105,47 @@ export class CapabilityRequests {
         if (candidate.extensions) delete candidate.extensions.agent;
         if (candidate.skillRoots) candidate.skillRoots = candidate.skillRoots.filter(root => root.source !== 'agent');
       }
-      // Probe worker runtime availability/auth concurrently with DSH catalog inspection so
-      // cold auth probes do not stack serially onto the inspection deadline.
+      // Probe worker runtime availability/auth and local desktop permissions concurrently with DSH catalog inspection so
+      // probes never stack serially onto the inspection deadline.
       const workerCatalogPromise = this.options.workerCatalogSnapshot
         ? this.options.workerCatalogSnapshot().catch(() => undefined)
         : Promise.resolve(undefined);
+      const desktopPermissionsPromise: Promise<DesktopPermissions> = (async () => {
+        const platform: DesktopPermissions['platform'] =
+          process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux'
+            ? process.platform
+            : 'other';
+        if (platform !== 'darwin') return { platform, available: false };
+        const probeController = new AbortController();
+        const forwardAbort = () => probeController.abort(signal.reason);
+        signal.addEventListener('abort', forwardAbort, { once: true });
+        const timer = setTimeout(() => probeController.abort(new Error('desktop status probe timeout')), 1500);
+        timer.unref?.();
+        try {
+          const result = await desktopStatus(probeController.signal);
+          return {
+            platform,
+            available: result.available === true,
+            ...(result.available
+              ? {
+                  accessibility: result.accessibility === true,
+                  screen_recording: result.screen_recording === true,
+                }
+              : result.message
+                ? { message: result.message }
+                : {}),
+          };
+        } catch (error) {
+          return {
+            platform,
+            available: false,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', forwardAbort);
+        }
+      })();
       let catalog:Parameters<typeof projectCapabilities>[0] = {tools:[],skills:[]};
       if (candidate) {
         const allocated = await mkdir(workspace,{recursive:true});
@@ -176,9 +212,9 @@ export class CapabilityRequests {
           }
         }
       }
-      const workerRuntimesCatalog = await workerCatalogPromise;
+      const [workerRuntimesCatalog, desktopPermissions] = await Promise.all([workerCatalogPromise, desktopPermissionsPromise]);
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
-        ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
+        ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog,desktopPermissions),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
     },nodeCatalog,this.options.health?.begin('catalog', input.agent_id));
   }

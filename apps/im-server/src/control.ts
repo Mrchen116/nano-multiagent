@@ -17,6 +17,18 @@ import {readAgentProfile, activeConfigOperation, readConfigOperation, configurat
   type AgentProfileRecord, type ConfigOperationRecord} from './configuration-records.js';
 import {storedConfigurationCandidate, type ConfigurationCandidate} from './configuration-input.js';
 
+export interface AgentConfigUpdatedEvent {
+  ownerId: string;
+  agentId: string;
+  displayName?: string;
+  profileVersion?: number;
+  operationId: string;
+  status: 'committed' | 'rejected';
+  changedKeys?: string[];
+  errorCode?: string;
+  message?: string;
+}
+
 export interface ConfigurationDependencies {
   db: DatabaseSync;
   request: ConfigurationRequest;
@@ -27,6 +39,7 @@ export interface ConfigurationDependencies {
   captureDynamicGroupTitles?(agentId: string): () => void;
   queueTaskNotice?(message:ChatMessage): void;
   publishScopeTransition?(agentId: string, operationId: string, effects: ScopeTransitionEffects): void;
+  publishConfigUpdated?(event: AgentConfigUpdatedEvent): void;
 }
 export const optionalText = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
 export const stringList = (v: unknown) =>
@@ -474,10 +487,90 @@ export function convergeAgentProfileFromNode(
     ...(scopeEffects ? { scopeEffects } : {}),
   };
 }
-function pending(): never {
+/** Compute user-facing changed capability/section keys between previous and candidate config JSON. */
+export function diffPendingConfigKeys(previousJson: string | null | undefined, candidateJson: string): string[] {
+  let prev: Record<string, unknown> | null = null;
+  let next: Record<string, unknown> | null = null;
+  try { next = JSON.parse(candidateJson) as Record<string, unknown>; } catch { return []; }
+  if (previousJson) {
+    try { prev = JSON.parse(previousJson) as Record<string, unknown>; } catch { prev = null; }
+  }
+  if (!next || typeof next !== 'object') return [];
+  if (!prev || typeof prev !== 'object') return [];
+  const keys: string[] = [];
+  const prevFeatures = (prev.features && typeof prev.features === 'object' ? prev.features : {}) as Record<string, unknown>;
+  const nextFeatures = (next.features && typeof next.features === 'object' ? next.features : {}) as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(prevFeatures), ...Object.keys(nextFeatures)])) {
+    if (Boolean(prevFeatures[key]) !== Boolean(nextFeatures[key])) {
+      keys.push(`feature:${key}`);
+    }
+  }
+  const prevTools = new Set(Array.isArray(prev.tool_allowlist) ? prev.tool_allowlist.map(String) : []);
+  const nextTools = new Set(Array.isArray(next.tool_allowlist) ? next.tool_allowlist.map(String) : []);
+  for (const name of new Set([...prevTools, ...nextTools])) {
+    if (prevTools.has(name) !== nextTools.has(name)) {
+      keys.push(`tool:${name}`);
+    }
+  }
+  const prevSkills = new Set(Array.isArray(prev.skills) ? prev.skills.map(String) : []);
+  const nextSkills = new Set(Array.isArray(next.skills) ? next.skills.map(String) : []);
+  for (const name of new Set([...prevSkills, ...nextSkills])) {
+    if (prevSkills.has(name) !== nextSkills.has(name)) {
+      keys.push(`skill:${name}`);
+    }
+  }
+  const modelChanged =
+    (prev.default_model ?? null) !== (next.default_model ?? null) ||
+    (prev.main_runtime ?? 'dsh') !== (next.main_runtime ?? 'dsh') ||
+    (prev.execution_mode ?? 'super') !== (next.execution_mode ?? 'super') ||
+    (prev.reasoning_effort ?? null) !== (next.reasoning_effort ?? null) ||
+    JSON.stringify(prev.model_fallbacks ?? []) !== JSON.stringify(next.model_fallbacks ?? []) ||
+    JSON.stringify(prev.worker_policy ?? null) !== JSON.stringify(next.worker_policy ?? null);
+  if (modelChanged) keys.push('model');
+  const profileChanged =
+    (prev.display_name ?? '') !== (next.display_name ?? '') ||
+    (prev.description ?? '') !== (next.description ?? '') ||
+    (prev.collaboration_scope ?? 'team') !== (next.collaboration_scope ?? 'team') ||
+    (prev.heartbeat_json ?? null) !== (next.heartbeat_json ?? null);
+  if (profileChanged) keys.push('profile');
+  return keys;
+}
+
+function readPendingReason(gatewayResultJson: string | null | undefined): 'applying' | 'waiting_idle' | undefined {
+  if (!gatewayResultJson) return undefined;
+  try {
+    const parsed = JSON.parse(gatewayResultJson) as { reason?: unknown };
+    if (parsed?.reason === 'waiting_idle' || parsed?.reason === 'applying') return parsed.reason;
+  } catch { /* ignore malformed historical rows */ }
+  return undefined;
+}
+
+/** Build the public `pending_operation` descriptor exposed by `GET /settings` and `503 config_apply_pending`. */
+export function describePendingOperation(op: Pick<ConfigOperationRecord, 'operation_id' | 'status' | 'candidate_json' | 'previous_candidate_json' | 'created_at' | 'gateway_result_json'>, overrideReason?: 'applying' | 'waiting_idle') {
+  const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
+  const reason = overrideReason ?? readPendingReason(op.gateway_result_json) ?? 'applying';
+  return {
+    operation_id: op.operation_id,
+    status: op.status,
+    ...(changedKeys.length ? { changed_keys: changedKeys } : {}),
+    reason,
+    ...(op.created_at ? { started_at: op.created_at } : {}),
+  };
+}
+
+function pending(op?: ConfigOperationRecord, reason?: 'applying' | 'waiting_idle'): never {
+  const meta = op ? describePendingOperation(op, reason) : undefined;
   fail(503, {
     code: "config_apply_pending",
     message: "Configuration application is still being confirmed.",
+    ...(meta
+      ? {
+          operation_id: meta.operation_id,
+          ...(meta.changed_keys ? { changed_keys: meta.changed_keys } : {}),
+          ...(meta.reason ? { reason: meta.reason } : {}),
+          ...(meta.started_at ? { started_at: meta.started_at } : {}),
+        }
+      : {}),
   });
 }
 const safeRejections = new Set([
@@ -553,10 +646,10 @@ export class ConfigOperations {
     }
     const id = (write.kind === 'create' ? write.id : undefined) ?? randomUUID().replaceAll("-", ""),
       hash = candidateFingerprint(candidate);
-    if (
-      this.dependencies.db.prepare("SELECT 1 FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied')").get(candidate.agent_id)
-    )
-      pending();
+    const existingPending = this.dependencies.db
+      .prepare("SELECT * FROM agent_config_operations WHERE agent_id=? AND status IN ('pending','gateway_applied') ORDER BY rowid DESC LIMIT 1")
+      .get(candidate.agent_id) as ConfigOperationRecord | undefined;
+    if (existingPending) pending(existingPending);
     this.dependencies.db
       .prepare(
         "INSERT INTO agent_config_operations(operation_id,root_operation_id,agent_id,owner_id,node_id,operation_kind,status,candidate_json,candidate_fingerprint,previous_candidate_json,expected_previous_fingerprint,expected_profile_version,created_at,updated_at) VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)",
@@ -598,29 +691,52 @@ export class ConfigOperations {
       },
     );
   }
+  private persistPendingReason(op: ConfigOperationRecord, reason?: 'applying' | 'waiting_idle'): void {
+    if (!reason || op.status !== 'pending') return;
+    this.dependencies.db
+      .prepare("UPDATE agent_config_operations SET gateway_result_json=?,updated_at=? WHERE operation_id=? AND status='pending'")
+      .run(JSON.stringify({ status: 'pending', reason }), now(), op.operation_id);
+  }
   private async resolve(op: ConfigOperationRecord, initial?: ConfigurationResult | null): Promise<ConfigurationResult> {
     let result = initial;
-    if (op.status === "gateway_applied") result = decodeNodeResult('agent.config.operation.status', JSON.parse(op.gateway_result_json!));
-    else if (!result || result.status === "pending") {
+    if (op.status === "gateway_applied") {
+      result = decodeNodeResult('agent.config.operation.status', JSON.parse(op.gateway_result_json!));
+    } else if (result?.status === "pending") {
+      // Fresh fast-return from the node: do not re-send a second apply behind the active chain.
+      const reason = result.reason === 'waiting_idle' || result.reason === 'applying' ? result.reason : 'waiting_idle';
+      this.persistPendingReason(op, reason);
+      pending(op, reason);
+    } else if (!result) {
       result = await requestConfiguration(this.dependencies.request, op.node_id, "agent.config.operation.status", {
         operation_id: op.operation_id,
       });
-      if (result?.status === "pending") result = await this.request(op);
+      if (result?.status === "pending") {
+        if (result.reason === 'waiting_idle' || result.reason === 'applying') {
+          this.persistPendingReason(op, result.reason);
+          pending(op, result.reason);
+        }
+        result = await this.request(op);
+        if (result?.status === "pending") {
+          const reason = result.reason === 'waiting_idle' || result.reason === 'applying' ? result.reason : 'applying';
+          this.persistPendingReason(op, reason);
+          pending(op, reason);
+        }
+      }
     }
     this.authorize(op.owner_id, op.node_id, op.agent_id);
-    if (!result || (result.status !== "applied" && result.status !== "rejected")) pending();
+    if (!result || (result.status !== "applied" && result.status !== "rejected")) pending(op);
     if (
       result.operation_id !== op.operation_id ||
       result.candidate_fingerprint !== op.candidate_fingerprint
     )
-      pending();
+      pending(op);
     if (
       result.status === "applied" &&
       (!result.agent || typeof result.agent !== "object" || Array.isArray(result.agent))
     )
-      pending();
+      pending(op);
     if (result.status === "rejected") {
-      if (op.operation_kind === "compensation") pending();
+      if (op.operation_kind === "compensation") pending(op);
       const code = result.error_code && safeRejections.has(result.error_code)
         ? result.error_code
         : "invalid_agent_config";
@@ -629,6 +745,19 @@ export class ConfigOperations {
           "UPDATE agent_config_operations SET status='rejected',gateway_result_json=?,error_code=?,error_message=?,updated_at=? WHERE operation_id=?",
         )
         .run(JSON.stringify(result), code, result.message ?? null, now(), op.operation_id);
+      const currentForNotice = readAgentProfile(this.dependencies.db, op.agent_id, op.owner_id);
+      const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
+      this.dependencies.publishConfigUpdated?.({
+        ownerId: op.owner_id,
+        agentId: op.agent_id,
+        displayName: currentForNotice?.display_name,
+        profileVersion: currentForNotice?.profile_version,
+        operationId: op.operation_id,
+        status: 'rejected',
+        ...(changedKeys.length ? { changedKeys } : {}),
+        errorCode: code,
+        message: result.message ?? code,
+      });
       if (code === 'operation_conflict' && op.operation_kind === 'apply' && this.dependencies.readLiveConfig) {
         // Best-effort mirror refresh after a rejected conflict so refreshing Settings
         // surfaces the node's authoritative config instead of repeating 409.
@@ -679,10 +808,11 @@ export class ConfigOperations {
   private async confirm(op: ConfigOperationRecord, initial?: ConfigurationResult | null): Promise<AgentProfileView> {
     return this.commit(op, await this.resolve(op, initial));
   }
-  async recover(agent: string, owner: string) {
+  async recover(agent: string, owner: string, initial?: ConfigurationResult | null) {
     const op = activeConfigOperation(this.dependencies.db, agent, owner);
     if (!op) return null;
-    return this.confirm(op);
+    const matchedInitial = initial && initial.operation_id === op.operation_id ? initial : undefined;
+    return this.confirm(op, matchedInitial);
   }
   /** Finish an interrupted edit before admitting another writer. Only its own retry inherits the outcome. */
   async recoverEdit(agent: string, owner: string, version: number | undefined, candidateFor: (profile: AgentProfileRecord) => ConfigurationCandidate) {
@@ -880,6 +1010,17 @@ export class ConfigOperations {
     publishDynamicTitles?.();
     this.dependencies.deliverLifecycle(op.agent_id);
     this.dependencies.observeCommitted?.(op.agent_id, op.operation_kind === "create",op.created_at);
-    return profileResponse(readAgentProfile(db, op.agent_id)!);
+    const committedProfile = readAgentProfile(db, op.agent_id)!;
+    const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
+    this.dependencies.publishConfigUpdated?.({
+      ownerId: op.owner_id,
+      agentId: op.agent_id,
+      displayName: committedProfile.display_name,
+      profileVersion: committedProfile.profile_version,
+      operationId: op.operation_id,
+      status: 'committed',
+      ...(changedKeys.length ? { changedKeys } : {}),
+    });
+    return profileResponse(committedProfile);
   }
 }

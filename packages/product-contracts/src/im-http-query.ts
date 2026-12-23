@@ -57,7 +57,7 @@ export const imHttpQueries = {
   'GET /im/v1/nodes': fields([], ['include']),
   'GET /im/v1/nodes/:node_id/approval': {...fields(['workspace_root'], []), missingStatus:422},
   'GET /im/v1/agents/:agent_id/config': fields([], ['source']),
-  'GET /im/v1/agents/:agent_id/settings': fields([], ['view']),
+  'GET /im/v1/agents/:agent_id/settings': fields([], ['view','refresh']),
   'DELETE /im/v1/agents/:agent_id/channels/:channel_id': fields(['channel_revision'], []),
   [`GET ${work}`]: fields([], ['view','timeline','catalog','before_seq','before_turn','message_id','limit']),
   [`GET ${work}/activity`]: fields([], ['after_session','limit']),
