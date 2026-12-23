@@ -58,6 +58,7 @@ export async function prepareWorkerCatalog(configuration: NodeConfiguration, sig
   };
 }
 interface WorkerOptions {
+  health: import('./host-diagnostics.js').HostHealth;
   catalog: Awaited<ReturnType<typeof prepareWorkerCatalog>>;
   configuration: NodeConfiguration;
   agents: AgentConfiguration[];
@@ -259,6 +260,7 @@ export function installWorkerCatalog(options: WorkerOptions) {
     });
   }
   const capabilityRequests = new CapabilityRequests({
+    health: options.health,
     configuration,
     inspector,
     packageManager: installedPackageManager(release),

@@ -192,6 +192,34 @@ async function pingBridgeActiveTasks(configPath: string): Promise<number> {
   });
 }
 
+/** An older or unavailable daemon must not block the rest of local inspection. */
+function readDiagnostics(configPath: string, ownerId: string, nodeId: string, pid: number) {
+  return new Promise<DesktopLocalInspectResponse['diagnostics']>(resolve => {
+    const socket = net.connect(localNodeBridgeEndpoint(configPath));
+    const timer = setTimeout(() => socket.destroy(), 1000);
+    const id = 'diagnostics';
+    socket.on('error', () => socket.destroy());
+    socket.once('close', () => { clearTimeout(timer); resolve(undefined); });
+    socket.once('connect', () => {
+      socket.write(JSON.stringify({id, method:localBridgeRequests.diagnostics.shape.method.value, ownerId, nodeId, pid}) + '\n');
+    });
+    let buffer = '';
+    socket.setEncoding('utf8').on('data', chunk => {
+      buffer += chunk;
+      if (buffer.length > 65536) return socket.destroy();
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) return;
+      try {
+        const reply = localBridgeReplies.diagnostics.parse(JSON.parse(buffer.slice(0,newline)));
+        if (reply.id === id && reply.result.pid === pid) resolve(reply.result);
+      } catch {
+        // Unknown/invalid snapshots are not evidence of recovery.
+      }
+      socket.destroy();
+    });
+  });
+}
+
 async function requestBridgeWorkerSnapshot(
   configPath: string,
   ownerId: string,
@@ -1009,12 +1037,13 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
   const activeTasks = live ? await pingBridgeActiveTasks(configPath) : 0;
   const { proxy, userEnvironment } = extractDesktopProxySettings(value.gateway?.environment);
   const acpLaunches = await config.resolveAcpWorkerLaunchConfigs();
-  const [liveCatalog, rawWorkers, cache, browser, logs] = await Promise.all([
+  const [liveCatalog, rawWorkers, cache, browser, logs, diagnostics] = await Promise.all([
     live ? requestBridgeWorkerSnapshot(configPath, input.ownerId) : Promise.resolve(null),
     probeDesktopWorkers(workerPath, acpLaunches),
     readWorkerModelsCache(config.ownerRoot),
     inspectDailyBrowserStatus(browserPairingFile(configPath, value.node), undefined, input.browserDeps),
     readLogTail(configPath, input.logQuery),
+    live && desktopManaged && rawState ? readDiagnostics(configPath, input.ownerId, value.node.node_id, rawState.pid) : undefined,
   ]);
   const workerRuntimesList = config.enabledWorkerRuntimes();
   const workers = liveCatalog
@@ -1022,6 +1051,7 @@ export async function inspectConfiguredLocalNode(input: LocalInspectInput, confi
     : catalogToDesktopProbeItems(buildWorkerRuntimeCatalog(value, rawWorkers, cache, new Set(), new Set(), acpLaunches));
   return {
     ...loginStatus,
+    ...(diagnostics ? {diagnostics} : {}),
     node_id: value.node.node_id,
     owner_id: value.node.user_id,
     desktop_managed: desktopManaged,

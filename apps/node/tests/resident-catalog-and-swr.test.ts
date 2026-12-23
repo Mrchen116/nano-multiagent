@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InspectionError, RpcError, type ConfigurationInspector } from '@nano/dsh-integration/client';
 import { inspectionTimeouts, type DesktopWorkerProbeItem } from '@nano/product-contracts';
+import { createAgentConfiguration } from '../src/agent-configuration-service.js';
+import { HostHealth } from '../src/host-diagnostics.js';
 import { CapabilityRequests } from '../src/capability-requests.js';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
 import {
@@ -43,6 +45,37 @@ async function makeNodeConfig(dir: string) {
   return NodeConfiguration.read(configPath);
 }
 
+it('observes structured and thrown configuration.prepare failures, then clears on successful validation', async () => {
+  const home = await mkdtemp(join(tmpdir(),'nano-validate-'));
+  temps.push(home);
+  const configuration = await makeNodeConfig(home);
+  const health = new HostHealth(configuration);
+  const request = vi.fn()
+    .mockResolvedValueOnce({ready:false,error_code:'catalog_timeout',message:'private'})
+    .mockRejectedValueOnce(new RpcError(-32000,'private',{diagnostic_code:'catalog_busy'}))
+    .mockResolvedValueOnce({ready:true});
+  const {operations} = createAgentConfiguration({
+    home,configuration,health,agents:[],hosts:{runtime:{request}},recovery:{},
+    store:{lifecycle:{snapshot:()=>undefined}},heartbeat:{release:vi.fn()},
+    paRuntime:{proactive:{release:vi.fn()}},reportError:vi.fn(),
+  } as unknown as Parameters<typeof createAgentConfiguration>[0]);
+  // Exercise the service's real validation callback without committing a new configuration.
+  const prepare = operations['options'].prepare!;
+  const agent = configuration.current('a1')!;
+  const check = (id:string)=>prepare(agent,{operation_id:id,agent,candidate_fingerprint:'test',expected_previous_fingerprint:'prev'});
+  try {
+    await expect(check('first')).resolves.toMatchObject({ready:false,error_code:'catalog_timeout'});
+    expect(health.inspections).toEqual([{operation:'validation',reason:'timeout',agent_id:'a1'}]);
+    await expect(check('second')).resolves.toMatchObject({ready:false,error_code:'catalog_busy'});
+    expect(health.inspections).toEqual([{operation:'validation',reason:'busy',agent_id:'a1'}]);
+    await expect(check('third')).resolves.toMatchObject({ready:true});
+    expect(request.mock.calls.map(([method])=>method)).toEqual(Array(3).fill('configuration.prepare'));
+    expect(health.inspections).toEqual([]);
+  } finally {
+    await operations.close();
+  }
+});
+
 describe('refactor-1019 CapabilityRequests resident fast path & strict fallback discipline', () => {
   it('prefers residentCatalog, populates modelReasoningCache, and falls back only on ineligible/unavailable errors', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nano-node-1019-cap-'));
@@ -62,8 +95,9 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     });
     const inspector = { inspect } as unknown as ConfigurationInspector;
 
+    const health = new HostHealth(configuration);
     const requests = new CapabilityRequests({
-      configuration,
+      health, configuration,
       inspector,
       residentCatalog,
       packageManager: undefined as never,
@@ -123,6 +157,7 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     );
     expect(inspect).toHaveBeenCalledTimes(2);
 
+    expect(health.inspections).toEqual([]);
     // 4) Must NOT fall back on catalog_cancelled / catalog_timeout / catalog_busy / catalog_cleanup_failed
     //    (both InspectionError and RpcError with diagnostic_code).
     for (const code of ['catalog_cancelled', 'catalog_timeout', 'catalog_busy', 'catalog_cleanup_failed'] as const) {
@@ -139,8 +174,12 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
         );
         if (code === 'catalog_cancelled') {
           expect(errReply).toBeUndefined();
+          expect(health.inspections).toEqual([]);
         } else {
           expect(errReply).toMatchObject({ error_code: code });
+          if (code === 'catalog_busy' || code === 'catalog_timeout') {
+            expect(health.inspections).toEqual([{operation:'catalog',agent_id:'a1',reason:code.slice(8)}]);
+          }
         }
       }
     }
@@ -157,6 +196,43 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     expect(inspect).toHaveBeenCalledTimes(3);
     expect(inspect.mock.calls[2]?.[0]).toMatchObject({ method: 'preview', requestId: 'req-preview' });
     expect(previewReply).toMatchObject({ preview: { prompt: 'system prompt text', section_count: 3 } });
+    expect(health.inspections).toEqual([{operation:'catalog',agent_id:'a1',reason:'busy'}]);
+    await requests.catalog({agent_id:'a1'}, {requestId:'recheck'}, async () => {});
+    expect(health.inspections).toEqual([]);
+
+    // A creation preview has no persisted agent. A different draft is not a retry.
+    const createPreview = async (hint:string, workspace:string) => requests.preview(
+      {agent_id_hint:hint,workspace_root:join(dir,workspace)},
+      {requestId:'preview-' + hint}, async () => {},
+    );
+    inspect.mockRejectedValueOnce(new InspectionError('catalog_timeout','private preview error'));
+    await createPreview('draft-a','private-a');
+    await createPreview('draft-b','private-b');
+    await createPreview('draft-a','private-b');
+    expect(health.inspections).toEqual([{operation:'preview',reason:'timeout'}]);
+    await createPreview('draft-a','private-a');
+    expect(health.inspections).toEqual([]);
+
+    const entered = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<never>();
+    inspect.mockImplementationOnce(() => { entered.resolve(); return pending.promise; });
+    const firstDraft = createPreview('draft-a','private-a');
+    await entered.promise;
+    await createPreview('draft-b','private-b');
+    pending.reject(new InspectionError('catalog_timeout','late draft failure'));
+    await firstDraft;
+    expect(health.inspections).toEqual([{operation:'preview',reason:'timeout'}]);
+    await createPreview('draft-a','private-a');
+    expect(health.inspections).toEqual([]);
+
+    const late = health.begin('validation','a1')!;
+    health.begin('validation','a1')!('catalog_timeout');
+    late();
+    health.begin('validation')!();
+    expect(health.inspections).toEqual([{operation:'validation',agent_id:'a1',reason:'timeout'}]);
+    configuration.value.agents = configuration.value.agents.map(a=>({...a}));
+    expect(health.inspections).toEqual([]);
+    expect(health.begin('validation','unknown')).toBeUndefined();
   });
 
   it('fails fast with catalog_timeout when residentCatalog exceeds the tightened resident timeout budget', async () => {

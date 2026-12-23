@@ -42,6 +42,12 @@
   background: #21927d;
 }
 
+.desktop-diagnostic-link {
+  color: var(--im-accent, #6b43d8);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .desktop-btn {
   min-height: 36px;
   padding: 7px 13px;

@@ -115,6 +115,7 @@ export function NodesPage() {
         aliasError={mutation.isError}
         onResetAliasError={mutation.reset}
         onOpenRecovery={id => open('recovery', id)}
+        onOpenDetails={id => open('detail', id)}
         defaultPairBrowserOpen={Boolean(localNodeId && localPairTarget === localNodeId)}
       />
     )}

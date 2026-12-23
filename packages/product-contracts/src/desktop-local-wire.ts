@@ -55,12 +55,22 @@ const stateConflict = z.object({
   message: str,
   config_path: str.optional(),
 });
+const diagnostics = z.object({
+  pid:int, quarantined:int.nonnegative(),
+  relay:z.enum(['retrying','recovering','rejected','upgrade_required']).optional(),
+  work:z.enum(['retrying','waiting','paused']).optional(),
+  inspections:z.array(z.object({
+    operation:z.enum(['catalog','preview','validation']),
+    reason:z.enum(['timeout','busy']), agent_id:str.optional(),
+  })),
+});
+export type HostDiagnostics = z.output<typeof diagnostics>;
 const inspect = z.object({
   ownership, node_name:str, node_id:str.optional(), owner_id:str.optional(), desktop_managed:bool.optional(),
   desktop_proxy_generation:str.optional(),
   running:bool.optional(), ready:bool.optional(), connected:bool.optional(), pid:int.optional(), runtime_pid:int.optional(),
   active_tasks:int.optional(), version:str.optional(), autostart:bool.optional(), scheduled_at_login:bool.optional(),
-  state_conflict:stateConflict.optional(),
+  state_conflict:stateConflict.optional(), diagnostics:diagnostics.optional(),
   worker_runtime:workerRuntimeSchema.optional(), worker_runtimes:runtimes.optional(), workers:z.array(worker).optional(), browser:browser.optional(),
   proxy:proxyInspect.optional(), tool_approval_model:str.nullable().optional(),
   registered_models:z.array(z.object({name:str,display_name:str})).optional(), environment:environment.optional(),
@@ -226,6 +236,7 @@ export const desktopBridgeRequests = {
   workClose:localRequest('local.work.close', {observerId}),
 };
 export const nodeAdminBridgeRequests = {
+  diagnostics:localRequest('local.diagnostics', {ownerId:str.min(1), nodeId:str.min(1), pid:int}),
   workerSnapshot:localRequest('local.workers.snapshot', {ownerId:str}),
   refreshWorkers:localRequest('local.workers.refresh', {ownerId:str}),
   updateRuntimeSettings:localRequest('local.runtime_settings.update', {ownerId:str, worker_runtimes:runtimes.optional(), tool_approval_model:str.nullish()}),
@@ -263,6 +274,7 @@ export const desktopBridgeReplies = {
 
 export const localBridgeReplies = {
   ...desktopBridgeReplies,
+  diagnostics:z.object({id, ok, result:diagnostics}),
   workerSnapshot:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   refreshWorkers:z.object({id, ok, result:z.object({worker_runtimes:catalog})}),
   updateRuntimeSettings:z.object({id, ok, result:z.object({worker_runtimes:catalog, tool_approval_model:str.nullable()})}),

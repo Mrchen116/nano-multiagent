@@ -32,13 +32,13 @@ function makeContextPayload(localNodeError: { code: string; message: string; con
   };
 }
 
-function renderCard() {
-  const qc = createTestQueryClient();
+function renderCard(qc = createTestQueryClient(), onOpenRecovery?: (id:string)=>void) {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter>
         <DesktopLocalComputerCard
           nodes={[]}
+          onOpenRecovery={onOpenRecovery}
           onSaveAlias={async () => {}}
           aliasSaving={false}
           aliasError={false}
@@ -72,6 +72,104 @@ describe("DesktopLocalComputerCard gateway config mismatch UX", () => {
     setDesktopBootContextForTest(undefined);
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
+  });
+
+  it("shows scoped live issues, never raw errors, and clears them on a matching read", async () => {
+    const user = userEvent.setup();
+    let pid = 83;
+    let owner = "legacy-owner";
+    useAuthStore.setState({user:{...TEST_AUTH_USER,owner_id:owner}});
+    const diagnostics = {
+      pid:83, relay:"retrying", work:"paused", quarantined:2,
+      inspections:[{operation:"preview", reason:"timeout", agent_id:"agent-one"}], debug:"DO_NOT_RENDER"
+    };
+    globalThis.fetch = vi.fn(async (input) => {
+      const path = new URL(String(input), window.location.origin).pathname;
+      if (path === "/desktop/v1/context") return Response.json(makeContextPayload(null));
+      return Response.json({
+        ownership:"managed_online", running:true, ready:true, connected:false,
+        node_name:"Mac", node_id:"n1", owner_id:owner, pid, diagnostics,
+        agents:[{agent_id:"agent-one",display_name:"Alice",workspace_root:"/private"}],
+      });
+    }) as typeof fetch;
+    renderCard();
+    const banner = await screen.findByTestId("desktop-node-diagnostics");
+    expect(banner).toHaveTextContent("正在自动重连");
+    expect(banner).toHaveTextContent("同步已暂停");
+    expect(banner).toHaveTextContent("已隔离 2 条");
+    expect(banner).toHaveTextContent("预览超时");
+    expect(banner).not.toHaveTextContent("DO_NOT_RENDER");
+    expect(screen.getByRole("link",{name:/Alice/})).toHaveAttribute("href","/settings/agents/agent-one");
+    pid++;
+    await user.click(screen.getByRole("button",{name:"重新检查"}));
+    await waitFor(()=>expect(screen.queryByTestId("desktop-node-diagnostics")).toBeNull());
+    owner="elsewhere"; pid--;
+    await act(async()=>{window.dispatchEvent(new CustomEvent(desktopWindowEvents.context));});
+    await waitFor(()=>expect(globalThis.fetch).toHaveBeenCalledTimes(5));
+    expect(screen.queryByTestId("desktop-node-diagnostics")).toBeNull();
+  });
+
+  it("rechecks a supervisor conflict without starting the stopped node or trusting a failed read", async () => {
+    let failed = false;
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    const client = createTestQueryClient();
+    globalThis.fetch = vi.fn(async (input) => {
+      const path = new URL(String(input), window.location.origin).pathname;
+      calls.push(path);
+      if (path === "/desktop/v1/context") {
+        return Response.json(makeContextPayload({code:"gateway_config_mismatch",message:"old conflict"}));
+      }
+      if (failed) return Response.json({detail:"unavailable"}, {status:500});
+      return Response.json({ownership:"managed_stopped", node_id:"n", node_name:"Mac", running:false});
+    }) as typeof fetch;
+    const card = renderCard(client);
+    const button = await screen.findByRole("button",{name:"重新检查"});
+    failed = true;
+    await user.click(button);
+    await waitFor(()=>expect(button).toBeEnabled());
+    expect(screen.getByTestId("desktop-local-node-error")).toBeInTheDocument();
+    failed = false;
+    await user.click(button);
+    await waitFor(()=>expect(screen.queryByTestId("desktop-local-node-error")).toBeNull());
+    expect(screen.getByText("已停止运行")).toBeInTheDocument();
+    expect(calls.filter(p=>p.endsWith("/inspect"))).toHaveLength(3);
+    expect(calls.some(p=>p.endsWith("/lifecycle"))).toBe(false);
+    // The supervisor can still be in backoff on the next visit.
+    card.unmount();
+    renderCard(client);
+    await waitFor(()=>expect(calls.filter(p=>p.endsWith("/context"))).toHaveLength(2));
+    await act(async()=>{window.dispatchEvent(new CustomEvent(desktopWindowEvents.context));});
+    await waitFor(()=>expect(calls.filter(p=>p.endsWith("/context"))).toHaveLength(3));
+    expect(screen.queryByTestId("desktop-local-node-error")).toBeNull();
+  });
+
+  it("retires a visible snapshot immediately on a workspace epoch change", async () => {
+    globalThis.fetch = vi.fn(async input => {
+      if (String(input).endsWith("/context")) return Response.json(makeContextPayload(null));
+      return Response.json({ownership:"managed_online", node_name:"Mac", node_id:"n1", running:true,
+        owner_id:TEST_AUTH_USER.owner_id, pid:2, diagnostics:{pid:2,work:"paused",quarantined:0,inspections:[]}});
+    }) as typeof fetch;
+    renderCard();
+    expect(await screen.findByTestId("desktop-node-diagnostics")).toBeInTheDocument();
+    act(() => setDesktopBootContextForTest({
+      imOrigin:"https://im.example.com", storageKey:"https://im.example.com", contextEpoch:2,platform:"darwin-arm64",
+    }));
+    expect(screen.queryByTestId("desktop-node-diagnostics")).toBeNull();
+  });
+
+  it("opens the guide without a listing for a revoked node and routes a creation preview to its computer", async () => {
+    const open = vi.fn();
+    globalThis.fetch = vi.fn(async input => {
+      if (String(input).endsWith("/context")) return Response.json(makeContextPayload(null));
+      return Response.json({ownership:"managed_online",node_name:"Mac",node_id:"revoked",running:true,
+        owner_id:TEST_AUTH_USER.owner_id,pid:2,diagnostics:{pid:2,relay:"rejected",quarantined:0,
+        inspections:[{operation:"preview",reason:"timeout"}]}});
+    }) as typeof fetch;
+    renderCard(createTestQueryClient(), open);
+    await userEvent.click(await screen.findByRole("button",{name:"查看接入指引"}));
+    expect(open).toHaveBeenCalledWith("revoked");
+    expect(screen.getByRole("link",{name:"返回新建助手页"})).toHaveAttribute("href","/settings/nodes/revoked/agents/new");
   });
 
   it("renders actionable Chinese conflict alert when inspect reports state_conflict instead of plain stopped", async () => {
@@ -188,5 +286,8 @@ describe("DesktopLocalComputerCard gateway config mismatch UX", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("检测到另一份配置的本地节点仍在运行，无法启动当前配置节点");
     expect(alert).not.toHaveTextContent("Gateway state belongs to another config");
+    await user.click(screen.getByRole("button",{name:"重新检查"}));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByText("已停止运行")).toBeInTheDocument();
   });
 });

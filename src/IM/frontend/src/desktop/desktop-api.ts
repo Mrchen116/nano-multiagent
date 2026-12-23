@@ -332,10 +332,19 @@ export async function actOnDesktopAttachment(downloadId: string, action: "open" 
   await systemAction((context_epoch) => desktopRequest("attachmentAction", { download_id: downloadId, action, context_epoch }));
 }
 
+/** Bind cached observations to the workspace and login that requested them. */
+export function localInspectionScope() {
+  const boot = getDesktopBootContext();
+  const {revision, user} = useAuthStore.getState();
+  return JSON.stringify([boot?.storageKey, boot?.imOrigin, boot?.contextEpoch, revision, user?.id, user?.owner_id]);
+}
+
 /** Inspect local node ownership, live status, proxy/env config, workers, and logs. */
-export function inspectDesktopLocalNode(logQuery?: string) {
+export async function inspectDesktopLocalNode(logQuery?: string): Promise<DesktopReply<'localInspect'> & {inspectionScope?: string}> {
+  const inspectionScope = localInspectionScope();
   const request = desktopRequest('localInspect');
-  return authedDesktopJson({ ...request, path: desktopQueryPath("localInspect", {log_query: logQuery?.trim() || undefined}) });
+  const result = await authedDesktopJson({ ...request, path: desktopQueryPath("localInspect", {log_query: logQuery?.trim() || undefined}) });
+  return { ...result, inspectionScope };
 }
 
 /** Probe DSH / Codex CLI / Claude Code / Antigravity CLI availability against candidate `PATH`. */

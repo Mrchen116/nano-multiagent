@@ -9,9 +9,10 @@ import {
   type WorkerRuntime,
 } from "@nano/product-contracts/worker-runtimes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
-import { useAuthStore } from "../features/auth/auth-store";
+import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
+import { ownerIdForUser } from "../features/settings/agents/agent-ownership";
 import type { NodeSettingsProfile } from "../features/settings/im-settings-api";
 import { BrowserPairingSection } from "../features/settings/nodes/browser-pairing-section";
 import { CustomAcpWorkerModal } from "../features/settings/nodes/custom-acp-worker-modal";
@@ -25,13 +26,15 @@ import {
   DesktopApiError,
   getDesktopContext,
   inspectDesktopLocalNode,
+  localInspectionScope,
   probeDesktopWorkers,
   refreshDesktopWorkers,
   saveDesktopLocalNodeConfig,
   upsertDesktopAcpWorker,
   type DesktopHostContextResponse,
 } from "./desktop-api";
-import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient } from "./desktop-context";
+import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient, subscribeDesktopBootContext } from "./desktop-context";
+import { DesktopNodeDiagnostics, hasLocalIssues } from "./desktop-node-diagnostics";
 import { DesktopNetworkProxyEditor } from "./desktop-network-proxy-dialog";
 import {
   localizeProxyErrorCode,
@@ -135,6 +138,8 @@ export function DesktopLocalComputerCard({
   aliasSaving,
   aliasError,
   onResetAliasError,
+  onOpenRecovery,
+  onOpenDetails,
   defaultPairBrowserOpen,
 }: {
   nodes: NodeSettingsProfile[];
@@ -143,12 +148,15 @@ export function DesktopLocalComputerCard({
   aliasError: boolean;
   onResetAliasError(): void;
   onOpenRecovery?(nodeId: string): void;
+  onOpenDetails?(nodeId: string): void;
   defaultPairBrowserOpen?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
-  const userId = useAuthStore((s) => s.user?.id);
+  const user = useAuthStore(s => s.user);
+  const userId = user?.id;
+  const ownerId = ownerIdForUser(user);
   const client = useQueryClient();
 
   const inspectQuery = useQuery({
@@ -158,7 +166,11 @@ export function DesktopLocalComputerCard({
     refetchInterval: 10_000,
   });
 
-  const activeStorageKey = getDesktopStorageKey();
+  const inspectionScope = useSyncExternalStore(subscribeDesktopBootContext, localInspectionScope);
+  const conflictKey = ["desktop", "resolved-conflict", inspectionScope];
+  const sessionMode = useAuthStore(s => s.sessionMode);
+  const revision = useAuthStore(s => s.revision);
+  const contextSequence = useRef(0);
   const [contextError, setContextError] = useState<NonNullable<DesktopHostContextResponse["local_node_error"]> | null>(null);
 
   useEffect(() => {
@@ -167,15 +179,18 @@ export function DesktopLocalComputerCard({
       return;
     }
     let cancelled = false;
-    let seq = 0;
     const syncContextError = () => {
-      const currentSeq = ++seq;
+      const currentSeq = ++contextSequence.current;
       void getDesktopContext()
         .then((ctx) => {
-          if (cancelled || currentSeq !== seq) return;
+          if (cancelled || currentSeq !== contextSequence.current) return;
           const activeKey = getDesktopStorageKey();
           if (activeKey && ctx.storage_key !== activeKey) return;
-          setContextError(ctx.local_node_error ?? null);
+          const error = ctx.local_node_error;
+          // A workspace supervisor in backoff can repeat the previous conflict after remount.
+          if (error?.code !== "gateway_config_mismatch") client.removeQueries({queryKey: conflictKey});
+          const resolved = client.getQueryData<string>(conflictKey);
+          setContextError(error?.code === "gateway_config_mismatch" && resolved === (error.config_path ?? "") ? null : error ?? null);
         })
         .catch(() => {});
     };
@@ -191,7 +206,7 @@ export function DesktopLocalComputerCard({
       window.removeEventListener(desktopWindowEvents.autostart, refresh);
       window.removeEventListener(desktopWindowEvents.context, refresh);
     };
-  }, [client, userId, activeStorageKey]);
+  }, [client, userId, inspectionScope, revision]);
 
   const inspect = inspectQuery.data;
   const matchedNode = inspect?.node_id ? nodes.find((n) => n.node_id === inspect.node_id) : undefined;
@@ -273,12 +288,13 @@ export function DesktopLocalComputerCard({
   const lifecycleMutation = useMutation({
     mutationFn: controlDesktopLocalNode,
     onSuccess: async (next) => {
+      await client.cancelQueries({ queryKey:["desktop", "local-node", userId] });
       if (next.running) {
         setContextError(null);
       }
       client.setQueryData<DesktopLocalInspectResponse>(
         ["desktop", "local-node", userId],
-        (prev) => (prev ? { ...prev, ...next, state_conflict: next.state_conflict } : next),
+        (prev) => (prev ? { ...prev, ...next, state_conflict: next.state_conflict, diagnostics: undefined } : next),
       );
       await Promise.all([
         client.invalidateQueries({ queryKey: ["settings", "nodes"] }),
@@ -433,7 +449,7 @@ export function DesktopLocalComputerCard({
     },
   });
 
-  if (!isDesktopClient() || !inspect) return null;
+  if (!isDesktopClient() || !inspect || (inspect.inspectionScope && inspect.inspectionScope !== inspectionScope)) return null;
 
   if (
     inspect.ownership === "unbound" ||
@@ -456,6 +472,10 @@ export function DesktopLocalComputerCard({
     return savedEnv.some((item, idx) => item.key !== draftEnv[idx]?.key || item.value !== draftEnv[idx]?.value);
   })();
   const requiresRestart = running && envChanged;
+  const diagnostics = running && inspect.ownership === "managed_online" && !inspectQuery.isError &&
+    accountEnabled(user) && ownerId && inspect.owner_id === ownerId && inspect.node_id && inspect.pid && inspect.diagnostics?.pid === inspect.pid &&
+    inspect.inspectionScope === inspectionScope ? inspect.diagnostics : undefined;
+  const hasIssues = hasLocalIssues(diagnostics);
   const activeNodeError = running
     ? null
     : (inspect.state_conflict ?? contextError ?? null);
@@ -471,6 +491,21 @@ export function DesktopLocalComputerCard({
       ? formatLocalNodeError(mutationErrorObj, zh)
       : null;
   const isConfigMismatch = activeNodeError?.code === "gateway_config_mismatch";
+  const recheck = async () => {
+    const scope = localInspectionScope();
+    const sequence = contextSequence.current;
+    const {data, isSuccess} = await inspectQuery.refetch();
+    // A fresh, matching read supersedes an older supervisor error even while stopped.
+    if (!isSuccess || !data || data.inspectionScope !== scope || localInspectionScope() !== scope ||
+        sequence !== contextSequence.current || data.state_conflict ||
+        (data.owner_id && data.owner_id !== ownerId) || data.node_id !== inspect.node_id ||
+        !["managed_online", "managed_stopped"].includes(data.ownership)) return;
+    if (!isConfigMismatch && mutationErrorObj?.code !== "gateway_config_mismatch") return;
+    contextSequence.current++;
+    client.setQueryData(conflictKey, activeNodeError?.config_path ?? "");
+    if (contextError?.code === "gateway_config_mismatch") setContextError(null);
+    if (mutationErrorObj?.code === "gateway_config_mismatch") lifecycleMutation.reset();
+  };
   const online = running && inspect.ready && inspect.connected && matchedNode?.status === "online";
   const localStatusLabel = !running
     ? isConfigMismatch
@@ -480,8 +515,9 @@ export function DesktopLocalComputerCard({
         : text("已停止运行", "Stopped")
     : !inspect.ready ? text("正在启动运行环境", "Starting runtime")
     : !online ? text("尚未连接到 IM", "Not connected to IM")
-    : text("在线 · 运行正常", "Online · Ready");
-  const statusChipClass = online ? "online" : !running && activeNodeError ? "warn" : "muted";
+    : hasIssues ? text("在线 · 有运行提示", "Online · Needs attention")
+    : diagnostics ? text("在线 · 运行正常", "Online · Ready") : text("在线", "Online");
+  const statusChipClass = hasIssues ? "warn" : online ? "online" : !running && activeNodeError ? "warn" : "muted";
   const canManageRemote =
     Boolean(matchedNode) &&
     matchedNode!.status === "online" &&
@@ -634,6 +670,11 @@ export function DesktopLocalComputerCard({
         </div>
       </div>
 
+      {diagnostics && hasIssues && <DesktopNodeDiagnostics status={diagnostics} nodeId={inspect.node_id!} agents={inspect.agents} text={text}
+        online={sessionMode === "online"} busy={inspectQuery.isFetching || lifecycleMutation.isPending} refresh={recheck}
+        onDetails={matchedNode && onOpenDetails ? () => onOpenDetails(matchedNode.node_id) : undefined}
+        onGuide={onOpenRecovery ? () => onOpenRecovery(inspect.node_id!) : undefined} />}
+
       {formattedNodeError && (
         <div
           className="desktop-server-callout warn"
@@ -661,6 +702,13 @@ export function DesktopLocalComputerCard({
             {formattedMutationError.guidance}
           </div>
         </div>
+      )}
+
+      {(isConfigMismatch || mutationErrorObj?.code === "gateway_config_mismatch") && (
+        <button type="button" className="desktop-btn compact" style={{margin:"0 22px 12px"}}
+          disabled={inspectQuery.isFetching || lifecycleMutation.isPending} onClick={recheck}>
+          {text("重新检查", "Check again")}
+        </button>
       )}
 
       <div className="local-quick-strip">

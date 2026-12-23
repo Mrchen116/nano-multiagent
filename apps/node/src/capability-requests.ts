@@ -21,6 +21,7 @@ export interface ResidentCatalogParams {
 }
 
 interface Options {
+  health?: import('./host-diagnostics.js').HostHealth;
   configuration:NodeConfiguration;
   inspector:ConfigurationInspector;
   packageManager:ReturnType<typeof installedPackageManager>;
@@ -179,7 +180,7 @@ export class CapabilityRequests {
       return {...(agent?{agent_id:input.agent_id,workspace_root:workspace}:{}),capabilities:{
         ...projectCapabilities(catalog,config,agent?candidate:undefined,workerRuntimesCatalog),inherited_approval_rules:this.options.configuration.inheritedApproval(workspace).rules,
         ...(!agent?{default_workspace_template:this.options.configuration.defaultWorkspace('{agent_id}')}:{})}};
-    },nodeCatalog);
+    },nodeCatalog,this.options.health?.begin('catalog', input.agent_id));
   }
 
   preview(input:Preview,context:NodeRequestContext,reply:Reply<NodeReply<'node.prompt.preview.request'>>) {
@@ -205,10 +206,11 @@ export class CapabilityRequests {
       const preview = await this.options.inspector.inspect({method:'preview',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
         packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt},signal) as {prompt:string;section_count:number};
       return {preview:{prompt:preview.prompt,section_count:preview.section_count}};
-    });
+    },false,this.options.health?.begin('preview', input.agent_id,
+      input.agent_id ? undefined : JSON.stringify([input.agent_id_hint, input.workspace_root])));
   }
 
-  private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>,nodeCatalog=false) {
+  private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>,nodeCatalog=false,finish?:(code?:unknown)=>void) {
     const controller = new AbortController();
     this.requests.set(context.requestId,controller);
     const deadline = Math.min(context.deadlineAt ?? Infinity,Date.now()+inspectionTimeouts(process.platform === 'win32',nodeCatalog).nodeMs);
@@ -218,8 +220,10 @@ export class CapabilityRequests {
       try {
         result = await inspect(controller.signal,deadline);
         controller.signal.throwIfAborted();
+        finish?.(result && typeof result === 'object' && 'error_code' in result ? result.error_code : undefined);
       } catch (error) {
         const failure = controller.signal.aborted ? controller.signal.reason : error;
+        finish?.(diagnosticCode(failure) ?? 'catalog_failed');
         if (failure instanceof InspectionError && failure.code === 'catalog_cancelled') return;
         result = {error_code:failure instanceof InspectionError?failure.code:'catalog_failed',message:'Capability inspection could not be completed. Retry shortly.'};
       }
