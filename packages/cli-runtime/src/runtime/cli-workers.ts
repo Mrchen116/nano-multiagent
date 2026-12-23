@@ -29,6 +29,10 @@ import {
   type WorkerWarmPoolPolicy,
   type WorkerWarmTier,
 } from './worker-warm-pool.js';
+import {
+  CliWorkerWorkRecorder,
+  type CliWorkerWorkEvent,
+} from './cli-worker-work.js';
 
 interface WorkerRuntimeFingerprint {
   hasThread: boolean;
@@ -62,7 +66,7 @@ interface ManagedWorkerHandle {
   cliSessionId?: string;
   lastSummary: string;
   reports: Array<{ id: string; time: number; text: string }>;
-  events: Array<{ seq: number; time: number; type: string; data: Record<string, unknown> }>;
+  events: CliWorkerWorkEvent[];
   driver?: Awaited<ReturnType<typeof openCliWorker>>;
   bridge?: Awaited<ReturnType<typeof workerReportBridge>>;
   runtimeFingerprint?: WorkerRuntimeFingerprint;
@@ -108,11 +112,19 @@ export interface LocalCliWorkersOptions {
 export class LocalCliWorkers {
   private readonly workers = new Map<string, ManagedWorkerHandle>();
   private readonly warmPool: WorkerWarmPool;
+  private readonly workRecorder: CliWorkerWorkRecorder;
 
   constructor(private readonly options: LocalCliWorkersOptions) {
     this.warmPool = options.warmPool ?? new WorkerWarmPool({
       policy: options.warmPoolPolicy,
       nowMs: options.nowMs,
+    });
+    this.workRecorder = new CliWorkerWorkRecorder({
+      rootSessionId: options.rootSessionId,
+      ledger: options.ledger,
+      onWorkChanged: options.onWorkChanged,
+      redact: options.redact,
+      redactJson: options.redactJson,
     });
   }
 
@@ -539,7 +551,7 @@ export class LocalCliWorkers {
     const bridge = await workerReportBridge(
       async (reportId, message) => {
         handle.reports.push({ id: reportId, time: Date.now(), text: message });
-        this.appendWorkerEvent(handle, 'assistant/message', {
+        this.workRecorder.appendEvent(handle, 'assistant/message', {
           turn: 1,
           message: { id: reportId, content: [{ type: 'text', text: message }] },
         });
@@ -593,7 +605,7 @@ export class LocalCliWorkers {
           this.options.onWorkChanged(this.options.rootSessionId);
         },
         onDetail: async (_id, detail: RuntimeWorkerDetail) => {
-          this.recordWorkerDetail(handle, detail, handle.activeCallId);
+          this.workRecorder.recordDetail(handle, detail, handle.activeCallId);
         },
         onEnd: async (_id, state, text, usage) => this.finish(handle, state, text, usage, driverRef, bridge),
         onActivity: () => {
@@ -702,35 +714,11 @@ export class LocalCliWorkers {
   }
 
   listWorkChildren(): RuntimeWorkCatalog {
-    return {
-      children: [...this.workers.values()].map(w => ({
-        kind: 'child',
-        nativeWorker: true,
-        id: w.workerId,
-        parentId: w.rootSessionId,
-        label: w.label,
-        mode: w.runtime,
-        depth: 1,
-        activity: w.state,
-        throughSeq: w.events.length,
-        modelVersion: '0:0',
-      })),
-    };
+    return this.workRecorder.listWorkChildren(this.workers.values());
   }
 
   workChildPage(childId: string, afterSeq = -1): RuntimeWorkPage {
-    const w = this.workers.get(childId);
-    const normalized = Math.max(-1, afterSeq);
-    const events = w ? w.events.filter(e => e.seq > normalized) : [];
-    const throughSeq = events.length > 0 ? events.at(-1)!.seq : normalized;
-    return {
-      durable: true,
-      events,
-      modelRuns: [],
-      modelVersion: '0:0',
-      throughSeq,
-      more: false,
-    };
+    return this.workRecorder.workChildPage(this.workers.get(childId), afterSeq);
   }
 
   hasActiveWorkers(): boolean {
@@ -748,46 +736,6 @@ export class LocalCliWorkers {
     await Promise.allSettled(list.map(w => this.closeWorkerRuntime(w)));
   }
 
-  private appendWorkerEvent(worker: ManagedWorkerHandle, type: string, data: Record<string, unknown>): void {
-    const seq = worker.events.length;
-    worker.events.push({ seq, time: Date.now(), type, data });
-  }
-
-  private sanitizeStructured<T>(value: T): T {
-    if (this.options.redactJson) return this.options.redactJson(value);
-    const redact = this.options.redact;
-    if (!redact) return value;
-    const walk = (item: unknown): unknown => {
-      if (typeof item === 'string') return redact(item);
-      if (Array.isArray(item)) return item.map(walk);
-      if (item && typeof item === 'object') {
-        return Object.fromEntries(Object.entries(item as Record<string, unknown>).map(([k, v]) => [k, walk(v)]));
-      }
-      return item;
-    };
-    return walk(value) as T;
-  }
-
-  private recordWorkerDetail(worker: ManagedWorkerHandle, rawDetail: RuntimeWorkerDetail, callId: string): void {
-    const detail = this.sanitizeStructured(rawDetail);
-    const fact = detail.fact;
-    if (fact.type === 'turn_started' && detail.turnId && !worker.launchedTurns.has(detail.turnId)) {
-      worker.launchedTurns.add(detail.turnId);
-      this.emitWorkerChange(worker, callId, undefined, undefined, { callId, turnId: detail.turnId });
-    }
-    if (fact.type === 'message' && typeof fact.payload.text === 'string') {
-      const role = fact.payload.role === 'user' ? 'user/message' : 'assistant/message';
-      this.appendWorkerEvent(
-        worker,
-        role,
-        role === 'user/message'
-          ? { id: randomUUID(), source: { kind: 'system' }, content: [{ type: 'text', text: fact.payload.text }] }
-          : { turn: 1, message: { id: randomUUID(), content: [{ type: 'text', text: fact.payload.text }] } },
-      );
-    }
-    this.emitWorkerChange(worker, callId, detail as unknown as Record<string, unknown>);
-  }
-
   private emitWorkerChange(
     worker: ManagedWorkerHandle,
     callId: string,
@@ -795,20 +743,6 @@ export class LocalCliWorkers {
     turnUsage?: { id: string; totalTokens: number | null },
     launch?: { callId: string; turnId: string },
   ): void {
-    this.options.ledger.recordWorkerChange(this.options.rootSessionId, {
-      id: randomUUID(),
-      time: Date.now(),
-      workerId: worker.workerId,
-      rootId: worker.rootSessionId,
-      callId,
-      label: worker.label,
-      runtime: worker.runtime,
-      ...(worker.runtimeDisplayName ? { runtimeDisplayName: worker.runtimeDisplayName } : {}),
-      state: worker.state,
-      ...(detail ? { detail } : {}),
-      ...(turnUsage ? { turnUsage } : {}),
-      ...(launch ? { launch } : {}),
-    });
-    this.options.onWorkChanged(this.options.rootSessionId);
+    this.workRecorder.emitChange(worker, callId, detail, turnUsage, launch);
   }
 }

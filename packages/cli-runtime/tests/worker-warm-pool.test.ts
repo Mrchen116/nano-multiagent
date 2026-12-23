@@ -10,8 +10,10 @@ import {
   resolveWorkerIdleTimeoutMs,
   resolveWorkerWarmPoolPolicy,
   WorkerWarmPool,
+  type HostEventLedger,
   type WorkerWarmEvictionReason,
 } from '../src/index.js';
+import { CliWorkerWorkRecorder, type CliWorkerWorkHandle } from '../src/runtime/cli-worker-work.js';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -143,5 +145,48 @@ describe('WorkerWarmPool policy and priority LRU behavior', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(evicted).toEqual([{ id: 'bg', reason: 'idle_timeout' }]);
     pool.dispose();
+  });
+});
+
+describe('CliWorkerWorkRecorder sanitization, deduplicated launch recording, and work projection', () => {
+  it('redacts detail payloads, deduplicates turn launches, and projects catalog/pages', () => {
+    const changes: Array<Record<string, unknown>> = [];
+    const onWorkChanged = vi.fn();
+    const recorder = new CliWorkerWorkRecorder({
+      rootSessionId: 'root-1',
+      ledger: {
+        recordWorkerChange: (_sid: string, entry: Record<string, unknown>) => changes.push(entry),
+      } as unknown as HostEventLedger,
+      onWorkChanged,
+      redact: text => text.replaceAll('SECRET_VAL', '[redacted]'),
+    });
+    const handle: CliWorkerWorkHandle = {
+      workerId: 'w-1',
+      rootSessionId: 'root-1',
+      label: 'Test Worker',
+      runtime: 'codex',
+      state: 'running',
+      launchedTurns: new Set(),
+      events: [],
+    };
+
+    recorder.recordDetail(handle, { turnId: 't-1', fact: { type: 'turn_started', payload: {} } }, 'call-1');
+    recorder.recordDetail(handle, { turnId: 't-1', fact: { type: 'turn_started', payload: {} } }, 'call-1');
+    recorder.recordDetail(
+      handle,
+      { turnId: 't-1', fact: { type: 'message', payload: { role: 'assistant', text: 'token=SECRET_VAL' } } },
+      'call-1',
+    );
+
+    expect(changes.filter(c => c.launch !== undefined)).toHaveLength(1);
+    expect(recorder.listWorkChildren([handle]).children).toEqual([
+      expect.objectContaining({ id: 'w-1', throughSeq: 1, activity: 'running' }),
+    ]);
+    const page = recorder.workChildPage(handle, -1);
+    expect(page.events).toHaveLength(1);
+    expect(JSON.stringify(page.events[0])).not.toContain('SECRET_VAL');
+    expect(JSON.stringify(page.events[0])).toContain('[redacted]');
+    expect(recorder.workChildPage(handle, 0).events).toEqual([]);
+    expect(onWorkChanged).toHaveBeenCalled();
   });
 });
