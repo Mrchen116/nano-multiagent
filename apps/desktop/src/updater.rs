@@ -8,7 +8,7 @@ use crate::config::{
 };
 use crate::host_server::{desktop_http, refresh_stored_session_serialized, HostSharedState};
 use crate::local_node::{
-    extract_tar_gz, file_sha256, launch_verified_installer, run_bundle_layout, RuntimeArchive,
+    extract_tar_gz, file_sha256, launch_platform_installer, verify_downloaded_installer, run_bundle_layout, RuntimeArchive,
     lock_versions, publish_version, resolve_active_bundle, resolve_active_ui_bundle,
     standalone_node_rel_path, verify_ready_ui_version_root,
 };
@@ -133,7 +133,7 @@ struct OriginUpdaterRuntime {
 
 pub struct DesktopUpdaterController {
     by_origin: Mutex<HashMap<String, OriginUpdaterRuntime>>,
-    task_lock: tokio::sync::Mutex<()>,
+    task_lock: Arc<tokio::sync::Mutex<()>>,
     pub reload_generation: AtomicU64,
     startup_backups: Mutex<HashMap<String, StartupPromotionBackup>>,
 }
@@ -142,7 +142,7 @@ impl Default for DesktopUpdaterController {
     fn default() -> Self {
         Self {
             by_origin: Mutex::new(HashMap::new()),
-            task_lock: tokio::sync::Mutex::new(()),
+            task_lock: Arc::default(),
             reload_generation: AtomicU64::new(1),
             startup_backups: Mutex::new(HashMap::new()),
         }
@@ -3126,7 +3126,14 @@ fn manual_install_error(path: &Path) -> Option<String> {
 
 /// Install the verified package without blocking the UI or the host server.
 pub async fn open_downloaded_installer(state: Arc<HostSharedState>) -> Result<DesktopUpdaterSnapshot, String> {
-    let guard = state.updater.task_lock.try_lock().map_err(|_| "Update already in progress")?;
+    open_installer_with(state, launch_platform_installer).await
+}
+
+async fn open_installer_with(
+    state: Arc<HostSharedState>,
+    launch: fn(&Path) -> Result<Option<std::process::Child>, String>,
+) -> Result<DesktopUpdaterSnapshot, String> {
+    let guard = state.updater.task_lock.clone().try_lock_owned().map_err(|_| "Update already in progress")?;
     let cfg = state.host_config.read().unwrap().clone();
     let storage_key = cfg.storage_key();
     let (path, target, manual) = {
@@ -3138,7 +3145,7 @@ pub async fn open_downloaded_installer(state: Arc<HostSharedState>) -> Result<De
         }
         (rt.installer_path.clone().ok_or("No installer path")?, target, rt.error_code.is_some())
     };
-    let expected_sha = target.installer.sha256.clone();
+    let expected = target.clone();
     let worker = state.clone();
     let result = tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
@@ -3169,27 +3176,48 @@ pub async fn open_downloaded_installer(state: Arc<HostSharedState>) -> Result<De
             return Ok(());
         }
         let _ = manual;
-        launch_verified_installer(&worker.paths, &path, &target.installer.sha256)
-    }).await.map_err(|e| e.to_string())?;
-    drop(guard);
-    if let Err(detail) = result {
-        append_host_log(Some(&state.paths), "WARN", &format!("Installer launch failed: {detail}"));
-        let mut map = state.updater.by_origin.lock().unwrap();
-        if let Some(rt) = map.get_mut(&storage_key) {
-            if rt.mode == Some(UpdaterMode::Installer) && rt.phase == "installer_ready"
-                && rt.target.as_ref().is_some_and(|target| target.installer.sha256 == expected_sha)
-            {
-                rt.phase = "failed".into();
-                rt.error_code = Some("installer_launch_failed".into());
-                rt.installer_path = None;
-            }
+        verify_downloaded_installer(&worker.paths, &path, &target.installer.sha256)?;
+        let key = cfg.storage_key();
+        let active = worker.host_config.read().unwrap();
+        let mut map = worker.updater.by_origin.lock().unwrap();
+        let rt = map.get_mut(&key).filter(|rt| active.context_epoch == cfg.context_epoch
+            && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
+            .ok_or("Update target changed")?;
+        if let Some(mut helper) = launch(&path)? {
+            rt.phase = "switching".into();
+            rt.error_code = None;
+            drop(map);
+            drop(active);
+            // Setup asks this host to stop. A Tokio blocking worker waiting for
+            // Setup would keep the runtime alive during shutdown.
+            std::thread::spawn(move || {
+                let _guard = guard;
+                let result = helper.wait();
+                if !matches!(&result, Ok(status) if status.success()) {
+                    installer_failed(&worker, &key, &target, "switching", &format!("Setup: {result:?}"));
+                }
+            });
         }
-        drop(map);
-        notify_ui_updater_changed(&state, &storage_key);
+        Ok(())
+    }).await.map_err(|e| e.to_string())?;
+    if let Err(detail) = result {
+        installer_failed(&state, &storage_key, &expected, "installer_ready", &detail);
         return Err(detail);
     }
     notify_ui_updater_changed(&state, &storage_key);
     Ok(build_updater_snapshot(&state))
+}
+
+fn installer_failed(state: &HostSharedState, key: &str, target: &VerifiedDesktopManifest, phase: &str, detail: &str) {
+    append_host_log(Some(&state.paths), "WARN", &format!("Installer launch failed: {detail}"));
+    let mut map = state.updater.by_origin.lock().unwrap();
+    let Some(rt) = map.get_mut(key).filter(|rt| rt.mode == Some(UpdaterMode::Installer)
+        && rt.phase == phase && rt.target.as_ref() == Some(target)) else { return };
+    rt.phase = "failed".into();
+    rt.error_code = Some("installer_launch_failed".into());
+    rt.installer_path = None;
+    drop(map);
+    notify_ui_updater_changed(state, key);
 }
 
 pub fn spawn_updater_daemon(state: Arc<HostSharedState>) {
@@ -3711,6 +3739,29 @@ mod tests {
         let actions_raw = fs::read_to_string(paths.open_actions_log_path()).unwrap();
         assert!(actions_raw.contains("launch_installer"));
         assert!(actions_raw.contains(&fake_installer_sha));
+
+        // Simulate Setup acknowledging launch and returning 4 while the host is still alive.
+        let installing = open_installer_with(server.state.clone(), |_| {
+            std::process::Command::new("node")
+                .args(["-e", "setTimeout(() => process.exit(4), 400)"])
+                .spawn().map(Some).map_err(|e| e.to_string())
+        }).await.unwrap();
+        assert_eq!(installing.phase, "switching");
+        assert!(open_downloaded_installer(server.state.clone()).await.is_err());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while build_updater_snapshot(&server.state).phase == "switching" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
+        let failed = build_updater_snapshot(&server.state);
+        assert_eq!(failed.phase, "failed");
+        assert_eq!(failed.error_code.as_deref(), Some("installer_launch_failed"));
+        apply_desktop_update(server.state.clone(), None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while build_updater_snapshot(&server.state).phase != "installer_ready" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }).await.unwrap();
 
         // The file may disappear between verification and the user's install click.
         fs::remove_file(paths.desktop_home.join("cache/installers").join(format!("{fake_installer_sha}-{inst_name}"))).unwrap();

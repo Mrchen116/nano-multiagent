@@ -2058,8 +2058,8 @@ exit $setup.ExitCode
     Ok(helper)
 }
 
-/// Re-verify SHA-256 of a downloaded Desktop platform installer (`.dmg` or `.exe`) and launch/open it safely.
-pub fn launch_verified_installer(
+/// Re-verify SHA-256 of a downloaded Desktop platform installer (`.dmg` or `.exe`) before opening it.
+pub(crate) fn verify_downloaded_installer(
     paths: &DesktopPaths,
     installer_path: &Path,
     expected_sha256: &str,
@@ -2080,8 +2080,12 @@ pub fn launch_verified_installer(
             "sha256": expected_sha256,
         }),
     );
+    Ok(())
+}
+
+pub(crate) fn launch_platform_installer(installer_path: &Path) -> Result<Option<std::process::Child>, String> {
     if std::env::var("CREWDEN_SUPPRESS_OS_OPEN").as_deref() == Ok("1") {
-        return Ok(());
+        return Ok(None);
     }
 
     #[cfg(target_os = "macos")]
@@ -2091,18 +2095,17 @@ pub fn launch_verified_installer(
             .status()
             .map_err(|e| format!("Failed to open disk image: {e}"))?;
         if !status.success() { return Err("Could not open installer".into()); }
-        return Ok(());
+        return Ok(None);
     }
 
     #[cfg(target_os = "windows")]
     {
         let desktop = std::env::current_exe().map_err(|e| e.to_string())?;
-        start_windows_upgrade(installer_path, &desktop)?;
-        return Ok(());
+        return start_windows_upgrade(installer_path, &desktop).map(Some);
     }
 
     #[allow(unreachable_code)]
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
