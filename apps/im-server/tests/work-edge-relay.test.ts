@@ -335,3 +335,30 @@ describe('M3 Gateway node.work.query online proxy, multi-node routing & offline 
     expect(res.body.turns[0].items[0].item_id).toBe('permission:p1');
   }, 20_000);
 });
+
+test('online combined Work carries historical Dreaming capabilities across the node RPC', async () => {
+  const center = await start();
+  const inbox = new InboxStore(':memory:');
+  cleanups.push(() => inbox.close());
+  const node = await registerEdgeRelayNode(center, 'edge-dream', ['global'], payload => inbox.workStore.query(payload as any));
+  await node.frames.send('agent.session.ensure', {
+    node_id:node.node,agent_id:'global',session_id:'current',request_id:'ensure',
+  });
+  const common = {root_agent_id:'global', observed_at:new Date().toISOString()};
+  for (const session_id of ['previous','current']) {
+    const child = session_id+'-dream';
+    inbox.append({...common, session_id, event_id:session_id, type:'session_registered', payload:{
+      scope:'global_main', ...(session_id === 'previous' ? {runtime:'dsh',retired:true,retired_reason:'runtime_switch'} :
+        {runtime:'codex',supersedes_session_id:'previous'}),
+    }});
+    inbox.append({...common, session_id, event_id:'link-'+child, type:'session_linked', payload:{
+      parent_session_id:session_id,child_session_id:child,maintenance_kind:'dreaming',maintenance_stage:'extract',
+    }});
+    inbox.append({...common, session_id:child, event_id:child, turn_id:child, type:'turn_started', payload:{origin:'dreaming'}});
+  }
+  const response = await center.http('GET','/im/v1/agents/global/work?view=summary&catalog=separate&timeline=combined',undefined,center.tokens.alice);
+  expect(response.body).toMatchObject({detail_source:'node',turns:[
+    {session_id:'current-dream',native_trajectory_supported:false},
+    {session_id:'previous-dream',native_trajectory_supported:true},
+  ]});
+});

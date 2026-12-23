@@ -230,6 +230,7 @@ async fn forward_local_work(ws_socket: &mut WebSocket, ticket: LocalWorkTicket) 
                         if let Some(v) = req_val["sessionId"].as_str() { rpc["sessionId"] = json!(v); }
                         if let Some(v) = req_val["turnId"].as_str() { rpc["turnId"] = json!(v); }
                         if let Some(v) = req_val["itemId"].as_str() { rpc["itemId"] = json!(v); }
+                        if let Some(v) = req_val["beforeSeq"].as_u64() { rpc["beforeSeq"] = json!(v); }
                         if let Some(v) = req_val["beforeTurn"].as_str() { rpc["beforeTurn"] = json!(v); }
                         if let Some(v) = req_val["limit"].as_i64() { rpc["limit"] = json!(v); }
                         if write_local_bridge(&mut ipc_write, LocalBridgeMethod::WorkRequest, rpc).await.is_err() {

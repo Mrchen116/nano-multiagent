@@ -231,7 +231,7 @@ export const desktopBridgeRequests = {
   workRequest:localRequest('local.work.request', {
     observerId, requestId:str.min(1), action:z.enum(['turns','item']),
     sessionId:str.optional(), turnId:str.optional(), itemId:str.optional(),
-    beforeTurn:str.optional(), limit:int.optional(),
+    beforeTurn:str.optional(), beforeSeq:int.optional(), limit:int.optional(),
   }),
   workClose:localRequest('local.work.close', {observerId}),
 };

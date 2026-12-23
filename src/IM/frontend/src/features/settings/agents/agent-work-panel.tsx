@@ -533,7 +533,7 @@ export function AgentWorkPanel({ agentId, agentName, agentStatus }: { agentId: s
       && view.progress?.session_id === turn.session_id && view.progress.turn_id === turn.turn_id ? view.progress : undefined;
     return <Turn progress={progress} agentName={agentName} key={`${turn.session_id}:${turn.turn_id}`} turn={turn} agentId={agentId} online={online} separate={separate}
       sessions={sessions} expanded={saved.expanded} expand={expand} onChild={selectChild} refresh={refresh} onNative={showNative}
-      nativeTrajectorySupported={view?.native_trajectory_supported === true}
+      nativeTrajectorySupported={turn.native_trajectory_supported === true}
       activity={active} executionLinksRevision={view?.execution_links_revision} workerRecordsRevision={view?.worker_records_revision} preview={continuous ? loadPreview : undefined} visible={!nativeMode && !graphMode} headUpdate={nativeMode || graphMode ? 0 : main ? viewQuery.dataUpdatedAt : childQuery.dataUpdatedAt}
       focusToken={!nativeMode && saved.selected === turn.session_id && focusedTurnId === turn.turn_id ? JSON.stringify(executionFocus) : !nativeMode && focus?.session_id === turn.session_id && focus?.turn_id === turn.turn_id ? replyFocusToken : undefined} />;
   };
