@@ -3166,7 +3166,7 @@ async fn open_installer_with(
     };
     let expected = target.clone();
     let worker = state.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
         #[cfg(target_os = "macos")]
         if !manual && std::env::var("CREWDEN_SUPPRESS_OS_OPEN").as_deref() != Ok("1") {
             if file_sha256(&path).ok().as_deref() != Some(&target.installer.sha256) {
