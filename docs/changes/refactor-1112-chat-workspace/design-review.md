@@ -49,3 +49,41 @@
 - R1-W3 accepted。scripts/e2e-up.sh:233、340、352 和 apps/im-server/src/server.ts:390–405 确认回环监听、健康检查和回退开关读取时点。Runbook 改为启动 IM 前导出开关、探测 /health，并明确 Windows 回环转发及回收。
 - R1-R1 accepted。原性能测试以 Avatar 调用为信号。Runbook 第 4 项与 M1 要求补独立正文渲染计数，保留原断言。
 - R1-R2 accepted。已有 components/message-actions.tsx 属于操作展示。D 段明确使用独立控制 hook，避免重名和转移负担。
+
+## Round 2
+
+### Metadata
+
+- reviewer target: /root/chat_design_review（独立 change-design-reviewer，Gate 2）
+- review_mode: delta
+- mode_reason: 对比 b1603c133 与 d18896df451a08917e713077dcd9f3ce9af25b90，除 R1 报告和答复外仅设计有变。新增长期保留的监听职责、恢复与正文计数验证、Windows 转发步骤影响 D/E/F 和 M1 退出证据，需核实其实际影响。M1 范围、拓扑和交付依赖未变。
+- started_at: 2026-12-23T10:35:06+09:00
+- completed_at: 2026-12-23T10:35:38+09:00
+- duration: 32s
+
+### Verdict
+
+**Approved**，0 CRITICAL / 0 WARNING。三项问题关闭，两项建议已吸收。仅通过设计审查。实施仍需 #882 合入且收到主线程正式指令。
+
+### Coverage 与证据
+
+- retained_from: Round 1。motivation.md、里程碑骨架和产品基线未变。保留首轮对实际装配、S1–S9、滚动和阅读时序、模块方向、五端投影、无需原型、无契约增量及无迁移的判断。设计仍以职责拆分、独立验证和原有 CI 保障为前提，生产文件各 ≤800 行目标与新增测试各 <400 行约束不变。
+- design.md:76、114–122、170–185、197 的变化将风险放回对应提交和验收范围。新增观察共用真实隔离客户端，保留浏览器和双桌面实际旅程、同平台前后性能证据及独立复核。仅设计取证，未占用 Windows 现场、核验远端通道、运行产品或测试。实施时仍需核实授权通道可用性、实际加载版本和各端原始结果。
+
+### 历史问题闭环
+
+| ID | Author Resolution | 本轮证据与判断 | 状态 |
+|---|---|---|---|
+| R1-W1 | accepted，拆开普通刷新和流恢复 | design.md:114–116、197 与 Page:1460–1490、1719–1760、1773–1789 一致。恢复先取消旧页保留资格，再复核当前访问，区别暂时失败与明确拒绝。使用同一旧页对照普通刷新、漏收撤回及暂时失败后恢复。 | closed |
+| R1-W2 | accepted，原地保留窗口监听，补固定集验证 | design.md:76、121、197 保留 Pane:681–686 的真实监听、保存和清理，明确重载主区及话题草稿验证。apps/im-server/tests/window-bridge-inventory.test.ts:17–30 所需 provider 仍在复制集内，根 vitest.config.ts:4 覆盖该测试，D 段单独执行，未削减断言。 | closed |
+| R1-W3 | accepted，调整变量顺序、探活及回环链路 | design.md:170–178 启动前导出开关，可经 scripts/e2e-up.sh:340 传给 apps/im-server/src/server.ts:400。/health 与 scripts/e2e-up.sh:352 和 packages/product-contracts/src/im-service-http.ts:25 一致。Windows 独立回环转发有地址校验及回收步骤。 | closed |
+| R1-R1 | accepted，独立观测正文 | design.md:185、197 保留原有头像计数并增加按旧消息 ID 的正文渲染观测，覆盖 components/message-list-render-perf.test.tsx:76–112 间接计数的盲点。 | closed |
+| R1-R2 | accepted，菜单控制与展示分开 | design.md:76 用 useMessageActions 管复制与反馈归属，既有 components/message-actions.tsx:29、210 保留按钮和手势责任，未引入第二套展示。 | closed |
+
+### Issues
+
+无新增或未闭环问题。
+
+### Recommendations
+
+无新增建议。
