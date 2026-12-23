@@ -1,0 +1,48 @@
+name: Linux lease evidence 1110
+on:
+  push:
+    branches: [unit/bugfix-1110-posix-lease-witness]
+permissions:
+  contents: read
+jobs:
+  lease:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.7.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter '@nano/dsh-integration...' -r --workspace-concurrency=1 build
+      - name: Real Inspector and untouched POSIX recovery
+        run: |
+          export TMPDIR=$(mktemp -d)
+          pnpm exec vitest run --maxWorkers=1 --reporter=verbose packages/dsh-integration/tests/{configuration-inspector,configuration-inspector-recovery}.test.ts
+          test -z "$(find "$TMPDIR" -name 'nano-inspection-*' -print -quit)"
+      - name: Record real lease times and test the equality boundary
+        run: |
+          set -eu
+          export TMPDIR=$(mktemp -d)
+          cat > "$RUNNER_TEMP/evidence.config.mjs" <<'JS'
+          export default {plugins:[{name:'lease-evidence',enforce:'pre',transform(s,id) {
+            if(!id.endsWith('/lib/configuration-inspector.js')) return;
+            const op='start > Math.max(file.birthtimeMs, file.mtimeMs)';
+            if(!s.includes(op)) throw Error('missing comparison');
+            const out=s.replace('const start = info.startMs;', 'const start = info.startMs; console.log("real-lease",lease.pid, start, file.birthtimeMs, file.mtimeMs, marked, info.children);');
+            return process.env.MUTATE_BOUNDARY ? out.replace(op,'start >= Math.max(file.birthtimeMs, file.mtimeMs)') : out;
+          }}]}
+          JS
+          run_case() { pnpm exec vitest run --config "$RUNNER_TEMP/evidence.config.mjs" --maxWorkers=1 --reporter=verbose packages/dsh-integration/tests/configuration-inspector-recovery.test.ts -t 'POSIX lease'; }
+          run_case
+          if MUTATE_BOUNDARY=1 run_case > "$RUNNER_TEMP/negative.txt" 2>&1; then echo 'mutation survived'; exit 1; fi
+          cat "$RUNNER_TEMP/negative.txt"
+          grep -F 'promise resolved "undefined" instead of rejecting' "$RUNNER_TEMP/negative.txt"
+          grep -F 'uncertain.initialize()' "$RUNNER_TEMP/negative.txt"
+          test -z "$(find "$TMPDIR" -name 'nano-inspection-*' -print -quit)"
