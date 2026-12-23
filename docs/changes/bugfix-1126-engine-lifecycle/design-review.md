@@ -20,3 +20,18 @@
 
 ### Author Resolutions
 R1-C1、R1-W1 accepted。IM 删除状态对用户可见，已在审查安排、Runbook 与 M1 补足管理入口与录屏。
+
+## Round 2
+
+- reviewer: /root/design，target: 2dd57977c，review_mode: closure，mode_reason: 仅补验收安排及对应退出标准，技术方案与范围未变
+- started_at: 2026-12-23T17:14:59+09:00，completed_at: 2026-12-23T17:15:12+09:00，duration: 0:00:13
+
+### Coverage 与历史问题闭环
+
+- retained_from: Round 1。核对 5f5cfd03a 到 2dd57977c 的设计差异，技术边界、依赖、契约与单组实施范围沿用前轮证据。
+- R1-C1，Author Resolution accepted，closed。「本次审查安排」加入 product-journey-review，从隔离 Web 管理入口经 IM、Relay 删除合成停用对象，同时核对终态、目录、邻居和外部哨兵。Runbook 明确管理删除与重试验收，故障注入作补充，M1 纳入管理端终态。
+- R1-W1，Author Resolution accepted，closed。同表明确 Web 1280×800 修前失败及修后同路径短录屏，仅后台计数不录，符合可见影响。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。仅通过设计，未执行删除或产品验收。
