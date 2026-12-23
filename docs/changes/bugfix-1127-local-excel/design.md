@@ -16,15 +16,15 @@ ArtifactContentView 在桌面为 excel 调 readDownloadedPreview。下载助手�
 ## 本次审查安排
 | 审查编组 | 必须回答的问题 | 能力与使用阶段 | 方法 |
 |---|---|---|---|
-| 桌面预览 | 本地是否显示单元格、无正文请求且保持隔离、失效回源及限额 | change-code-review 实施后 | 独立复跑真实 React 面板和工作簿，核对 Rust 受保护读取及回归 |
-关键旅程录屏不另录。此次只改变已有预览的数据来源，画面不能证明请求来源，使用单元格及请求记录联合验证。Windows 实机由交接方单独负责。
+| 桌面预览 | 本地是否显示单元格、无正文请求且保持隔离、失效回源及限额 | change-code-review + product-journey-review 实施后 | 独立复跑真实 React 面板和工作簿，核对 Rust 受保护读取及回归 |
+关键旅程录屏在 macOS 隔离桌面宿主页面 1440×900 录修前修后同一步骤，并以请求记录联合验证。Windows 实机由交接方单独负责。
 ## 契约层增量 (delta-spec)
 no spec delta，恢复 desktop-client.md 保存与定位受保护的聊天文件条款。
 ## 风险与回退
 误按文本读取会截断工作簿。明确使用二进制类型，回退可整体撤销本次变更。无需迁移。
 ## Runbook for Reviewer
-在 src/IM/frontend 运行 pnpm exec vitest run artifact-desktop-download，检查真实表格内容、503 请求计数、无效副本与超限。核对 apps/desktop 宿主测试和会话边界。Windows 联验从已下载卡片进入工作台，保持会话有效，仅中断附件正文服务并查看单元格。
+独立审查者复核 macOS 构建的桌面二进制（headless-host）服务真实前端构建产物的录屏及请求日志。用隔离测试账号从原聊天保存工作簿，正文服务返回 503 时重开卡片，核对单元格与零正文请求，移走副本后恢复在线预览。该现场验证宿主和页面，不覆盖系统窗口。另在 src/IM/frontend 运行 pnpm exec vitest run artifact-desktop-download，检查真实表格内容、503 请求计数、无效副本与超限。核对 apps/desktop 宿主测试和会话边界。Windows 联验从已下载卡片进入工作台，保持会话有效，仅中断附件正文服务并查看单元格。
 ## Milestones
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1-fix | 已下载 Excel | 无 | A | frontend、product-contracts、desktop | [reviewer] 服务异常仍展示本地内容，失效回源，超限提示正确。[worker] 真实工作簿红绿测试、宿主边界及相关回归。 |
+| M1-fix | 已下载 Excel | 无 | A | frontend、product-contracts、desktop | [reviewer] 独立确认桌面宿主真实旅程和前后录屏，服务异常仍展示本地内容，失效回源，超限提示正确。[worker] 真实工作簿红绿测试、宿主边界及相关回归。 |
