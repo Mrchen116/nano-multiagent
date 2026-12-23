@@ -1,0 +1,235 @@
+use super::{deliver_os_notification, ActiveDaemonSession, DesktopNotificationRecord, SessionCursorTracker};
+use crate::host_server::desktop_http;
+use serde_json::Value;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct JoinRequestTracker {
+    initialized: bool,
+    seen_ids: HashSet<String>,
+}
+
+impl JoinRequestTracker {
+    fn observe(&mut self, members: &[Value], focused: bool, locale: &str) -> Vec<DesktopNotificationRecord> {
+        let mut notifications = Vec::new();
+        for member in members {
+            let Some(id) = member["id"].as_str().filter(|id| !id.is_empty()) else { continue; };
+            if member["membership_status"].as_str() != Some("pending") { continue; }
+            if self.seen_ids.insert(id.to_owned()) && self.initialized && !focused {
+                let name = member["display_name"].as_str().filter(|name| !name.trim().is_empty())
+                    .or_else(|| member["username"].as_str()).unwrap_or("");
+                let zh = locale.starts_with("zh");
+                notifications.push(DesktopNotificationRecord {
+                    kind: "join_request".to_string(),
+                    title: if zh { "新的团队加入申请" } else { "New crew join request" }.to_string(),
+                    body: if zh { format!("{name} 申请加入团队") } else { format!("{name} requested to join your crew") },
+                    target_route: "/chat?join_requests=1".to_string(),
+                });
+            }
+        }
+        // Initial snapshots are a baseline, including after switching accounts.
+        self.initialized = true;
+        notifications
+    }
+}
+
+// A failed upgrade consumes a ticket, not the access token. Recheck the role
+// on each attempt without rotating the persisted session on every network error.
+pub(super) async fn stream_credentials(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    retry_token: Option<String>,
+) -> Option<(String, Value)> {
+    crate::host_server::lan::check(host, &active.storage_key, &active.im_origin).await.ok()?;
+    if let Some(token) = retry_token {
+        if let Ok(response) = desktop_http::IM_ME.request(&host.im_api_client(&active.storage_key), &active.im_origin)
+            .bearer_auth(&token).send().await
+        {
+            if response.status().is_success() {
+                if let Ok(user) = response.json::<Value>().await {
+                    return (user["id"] == active.session.user_id).then_some((token, user));
+                }
+            }
+        }
+        // A failed profile lookup must not consume the whole reconnect attempt.
+    }
+    let session = crate::host_server::refresh_stored_session_serialized(host, &active.storage_key).await.ok()?;
+    if session["user"]["id"] != active.session.user_id { return None; }
+    Some((session["access_token"].as_str()?.to_owned(), session["user"].clone()))
+}
+
+// Resident streams outlive access tokens. Retry a rejected read once through
+// the same serialized rotation as the WebView, then keep the new credential.
+pub(super) async fn stream_read(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    token: &mut String,
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<reqwest::Response, String> {
+    crate::host_server::lan::check(host, &active.storage_key,&active.im_origin).await?;
+    let response = request().bearer_auth(&*token).send().await.map_err(|e|e.to_string())?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if let Some((fresh, _)) = stream_credentials(host, active, None).await {
+            *token = fresh;
+            return request().bearer_auth(&*token).send().await.map_err(|e|e.to_string());
+        }
+    }
+    Ok(response)
+}
+
+async fn pending_join_requests(
+    host: &Arc<crate::host_server::HostSharedState>,
+    active: &ActiveDaemonSession,
+    token: &mut String,
+) -> Option<Vec<Value>> {
+    let mut members = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let response = stream_read(host, active, token, || {
+            desktop_http::TEAM_MEMBERS.request(&host.im_api_client(&active.storage_key), &active.im_origin)
+                .query(&[("status", "pending"), ("cursor", cursor.as_str())])
+        }).await.ok()?;
+        if !response.status().is_success() { return None; }
+        let page = response.json::<Value>().await.ok()?;
+        members.extend(page["members"].as_array()?.iter().cloned());
+        match page["next_cursor"].as_str().filter(|value| !value.is_empty()) {
+            Some(next) if next != cursor => cursor = next.to_owned(),
+            Some(_) => return None,
+            None => return Some(members),
+        }
+    }
+}
+
+pub(super) async fn sync_join_requests(host: &Arc<crate::host_server::HostSharedState>, active: &ActiveDaemonSession,
+    tracker: &mut SessionCursorTracker, token: &mut String) {
+    if let Some(members) = pending_join_requests(host, active, token).await {
+        let attention = host.ui_bridge.window_attention();
+        let notifications = tracker.join_requests.observe(&members, attention.visible_and_focused, &tracker.locale);
+        for notification in notifications {
+            deliver_os_notification(host, active, &notification);
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notifications::{
+        isolated_session, run_single_session_stream, sync_conversations_and_cursor, StreamRetry,
+    };
+    use std::collections::{HashMap, VecDeque};
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn notification_reads_refresh_expired_access_and_reuse_the_rotation() {
+        use axum::{http::HeaderMap, routing::{get, post}, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = rotations.clone();
+        let tickets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let requests = tickets.clone();
+        let app = Router::new()
+            .route("/im/v1/auth/ws-ticket", post(move || {
+                requests.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::TOO_MANY_REQUESTS, [("retry-after", "30")]) }
+            }))
+            .route("/im/v1/auth/me", get(|headers: HeaderMap| async move {
+                if headers["authorization"] == "Bearer unavailable" {
+                    return (axum::http::StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"id":"owner","team_role":"admin"})))
+            }))
+            .route("/im/v1/auth/refresh", post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { Json(json!({
+                "access_token":"fresh", "refresh_token":"rotated", "user":{
+                    "id":"owner", "owner_id":"owner", "username":"owner", "display_name":"Owner",
+                    "locale":"en", "membership_status":"active", "team_role":"owner", "is_company_admin":true,
+                    "default_entry_node_id":null, "owned_node_ids":[], "created_at":"2026-12-12T00:00:00Z"
+                }
+            })) } }))
+            .route("/im/v1/sync", get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"items":[], "max_event_id":42})))
+            }))
+            .route("/im/v1/company/members", get(|headers: HeaderMap| async move {
+                if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bearer fresh") {
+                    return (axum::http::StatusCode::UNAUTHORIZED, Json(json!({"detail":"expired"})));
+                }
+                (axum::http::StatusCode::OK, Json(json!({"members":[{"id":"new-request","membership_status":"pending"}],"next_cursor":null})))
+            }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let mut tracker = SessionCursorTracker {storage_key:active.storage_key.clone(),user_id:"owner".into(),locale:"en".into(),cursor:None,notified_completed_messages:VecDeque::new(),notified_dedupe_keys:VecDeque::new(),join_requests:JoinRequestTracker::default()};
+        let mut token = "expired".to_string();
+        assert_eq!(sync_conversations_and_cursor(&host.state, &active, &mut token).await, (Some(42), true));
+        assert_eq!(token, "fresh");
+        sync_join_requests(&host.state, &active, &mut tracker, &mut token).await;
+        assert!(tracker.join_requests.seen_ids.contains("new-request"));
+        let (_, user) = stream_credentials(&host.state, &active, Some(token)).await.unwrap();
+        assert_eq!(user["team_role"], "admin");
+        assert_eq!(rotations.load(Ordering::SeqCst), 1);
+        let mut expired = "expired".to_owned();
+        sync_join_requests(&host.state, &active, &mut tracker, &mut expired).await;
+        assert_eq!(expired, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 2);
+        let (renewed, _) = stream_credentials(&host.state, &active, Some("unavailable".into())).await.unwrap();
+        assert_eq!(renewed, "fresh");
+        assert_eq!(rotations.load(Ordering::SeqCst), 3);
+        let mut retry = StreamRetry { token: Some(renewed), ..Default::default() };
+        for _ in 0..2 {
+            tracker.cursor = None;
+            run_single_session_stream(&host.state, &active, &mut tracker, &mut retry).await;
+            assert_eq!(tracker.cursor, Some(42));
+        }
+        assert_eq!(tickets.load(Ordering::SeqCst), 1);
+        assert_eq!(host.state.sessions.read().unwrap().by_origin[&active.storage_key].refresh_token,"rotated");
+        server.abort();
+    }
+
+    #[test]
+    fn join_requests_notify_only_new_unfocused_ids_and_do_not_replay_after_reconnect() {
+        let pending = |id: &str| json!({"id":id,"username":id,"display_name":id,"membership_status":"pending"});
+        let mut tracker = JoinRequestTracker::default();
+        assert!(tracker.observe(&[pending("old")], false, "zh-CN").is_empty());
+        let notifications = tracker.observe(&[pending("old"), pending("new")], false, "zh-CN");
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].body, "new 申请加入团队");
+        assert_eq!(notifications[0].target_route, "/chat?join_requests=1");
+        assert!(tracker.observe(&[pending("old"), pending("new")], false, "zh-CN").is_empty());
+        assert!(tracker.observe(&[pending("focused")], true, "en").is_empty());
+        assert!(tracker.observe(&[pending("focused")], false, "en").is_empty());
+        assert!(tracker.observe(&[], false, "en").is_empty());
+        assert!(tracker.observe(&[pending("new")], false, "en").is_empty());
+        let mut other_principal = JoinRequestTracker::default();
+        assert!(other_principal.observe(&[pending("new")], false, "en").is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_request_snapshot_reads_every_pending_page_and_rejects_forbidden_reads() {
+        use axum::{extract::Query, http::HeaderMap, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/im/v1/company/members", get(|headers: HeaderMap, Query(query): Query<HashMap<String,String>>| async move {
+            if headers.get("authorization").and_then(|value| value.to_str().ok()) != Some("Bearer admin") {
+                return (axum::http::StatusCode::FORBIDDEN, Json(json!({"detail":"forbidden"})));
+            }
+            assert_eq!(query.get("status").map(String::as_str), Some("pending"));
+            let (id, next) = if query.get("cursor").is_some_and(|cursor| cursor == "next") { ("second", Value::Null) } else { ("first", json!("next")) };
+            (axum::http::StatusCode::OK, Json(json!({"members":[{"id":id,"membership_status":"pending"}],"next_cursor":next})))
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let (_tmp, host, active) = isolated_session(origin).await;
+        let members = pending_join_requests(&host.state, &active, &mut "admin".to_string()).await.unwrap();
+        assert_eq!(members.iter().map(|member| member["id"].as_str().unwrap()).collect::<Vec<_>>(), vec!["first","second"]);
+        assert!(pending_join_requests(&host.state, &active, &mut "ordinary-member".to_string()).await.is_none());
+        server.abort();
+    }
+
+}
