@@ -153,18 +153,19 @@ cargo build --manifest-path apps/desktop/Cargo.toml
 export CREWDEN_NODE_BIN="$(node -p 'process.execPath')"
 BIN="$PWD/apps/desktop/target/debug/crewden-desktop"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/crewden-host.XXXXXX")"
+mkdir -p "$ROOT/daily"
 ```
 
 | 服务 | 停止命令 | 启动命令 | 健康检查 |
 |---|---|---|---|
 | 隔离验收依赖 IM 与 Gateway | `./scripts/e2e-down.sh --wt "$ROOT/daily"` | `./scripts/e2e-up.sh --profile daily --wt "$ROOT/daily" && source "$ROOT/daily/.e2e-ports.env"` | `curl -fsS "$IM_URL/openapi.json" >/dev/null` 并核验 daily 就绪身份 |
-| 被审 Desktop 与自管子进程 | `"$BIN" --isolated-root "$ROOT/host" --dev-repo-root "$PWD" --stop` | `"$BIN" --isolated-root "$ROOT/host" --dev-repo-root "$PWD" --im-origin "$IM_URL"` | 核对 host/desktop/host-state.json 当前 PID 和端口，窗口完成 bootstrap、登录及消息收取 |
+| 被审 Desktop 与自管子进程（首次 Solo） | `"$BIN" --isolated-root "$ROOT/host" --dev-repo-root "$PWD" --stop` | `"$BIN" --isolated-root "$ROOT/host" --dev-repo-root "$PWD"` | 核对 host/desktop/host-state.json 当前 PID 和端口，窗口完成 bootstrap 并进入本机团队 |
 
-按[隔离运行规则](../../development/worktree-runtime.md)在受控独立终端运行，保留同一组变量。首次 Solo 独立使用 "$ROOT/solo" 作为 isolated-root，去掉 --im-origin，停止也使用该独立根。失败同样先停本轮宿主，再停 daily，确认端口、受管进程和临时文件已回收。需交接时待独立观察结束再回收，不提交任何本地证据原件。
+按[隔离运行规则](../../development/worktree-runtime.md)在受控独立终端运行，保留同一组变量。本机团队和远端团队在同一独占的 "$ROOT/host" 下使用不同连接目录。先在本机团队配置合成普通助手并重开验证，随后通过团队切换入口添加 "$IM_URL"、登录并连接此台电脑作为独立受管节点。核对其团队、节点标识、在线状态和拥有者，不能把 daily 预置的 Gateway 当成桌面托管节点。失败同样先停本轮宿主，再停 daily，确认端口、受管进程和临时文件已回收。需交接时待独立观察结束再回收，不提交任何本地证据原件。
 
 **Review 驱动方式**
 
-- 在 macOS 同版真实桌面窗口从本机团队首次进入、重开，再通过产品入口登录隔离远端团队。用另一隔离客户端向测试账号发一条带文件的消息，核对实时到达、下载内容、重开会话和切换后原内容隔离。实际查看节点状态，打开工作台终端执行无副作用命令后退出。用本机团队合成普通助手和已接入的目标测试节点走导入，核对目标助手和配置回执。共享使用现有账号和产品接入流程，禁止使用内部接口代替以上决定性用户操作。
+- 在 macOS 同版真实桌面窗口从本机团队首次进入、重开，再通过产品入口登录隔离远端团队。由 daily 主人通过产品邀请在隔离团队注册第二位普通成员，用该成员在独立浏览器会话与主人建立双人私聊并发送合成文件，避免唤醒助手，核对实时到达、下载内容、重开会话和切换后原内容隔离。实际查看节点状态，打开工作台终端执行无副作用命令后退出。用本机团队合成普通助手和已接入的目标测试节点走导入，核对目标助手和配置回执。共享使用现有账号和产品接入流程，禁止使用内部接口代替以上决定性用户操作。
 - 对 S1–S7 的其他分支结合实际宿主回环、原 VM、受控断流与撤销、临时文件、克隆失败、导出及平台测试，逐项注明证据和边界。按[原生验收表](../../development/frontend-experience.md)核对外链与协议等实际命中，逐端记录。系统交互未改变时说明调用链依据，缺少必要观察记为缺口。CI、无窗口程序和浏览器均不能证明 WebView2 或 WKWebView 原生交互。
 - 每批在当前平台执行以下第一组检查和相关集成测试，每个提交都应独立通过。迁移前后按平台比较收集清单与 ignored 项，记录具体操作和断言对应关系。最终在同一受审树执行第二组及当前 CI 全部适用检查。跨平台使用对应原生作业，不能用其他平台数字代替。测试进程自建临时根目录。
 
