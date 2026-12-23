@@ -148,3 +148,18 @@ retained_from: Round 5。其余场景及过期阈值未变。R5 对齐了 Node �
 
 ### Author Resolutions
 R6-W1 accepted。取消交换方案，仅 Windows 按句柄接手。macOS 已有过期租约由原 Node 发布入口处理。
+
+## Round 7
+
+- reviewer target 为 /root/design，b4a86b8b8
+- review_mode 为 closure，mode_reason 为仅核对 R6-W1 的平台边界修订
+- started_at 2026-12-23T17:34:18+09:00
+- completed_at 2026-12-23T17:34:27+09:00，duration 9s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。仅批准设计。
+
+### 历史问题闭环
+
+R6-W1 closed。作者采纳。与 2c8581cfe 对照，锁接手补充明确 macOS 遇已存在锁即失败，交由 Node 原机制处理，取消目录交换，避免干扰持有者按路径探测与续约。Windows 保留按同一拒绝删除共享的句柄复核年龄与关闭时删除，未扩大接手范围。其余证据沿用 Round 6。

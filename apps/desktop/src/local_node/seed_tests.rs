@@ -533,6 +533,16 @@ fn installer_preparation_uses_packaged_layout_tools_when_reusing_a_runtime() {
     crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
     assert!(!orphan.exists());
     assert!(version.join("preserve").is_file());
+    #[cfg(unix)]
+    {
+        // Only Windows has a deny-delete handle. Elsewhere the existing
+        // proper-lockfile owner reclaims its stale lease.
+        assert!(install().is_err());
+        assert!(Command::new("node")
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../node"))
+            .args(["-e", "require('proper-lockfile').lockSync(process.argv[1], { lockfilePath: process.argv[2], realpath: false })()"])
+            .arg(version.parent().unwrap()).arg(&lease).status().unwrap().success());
+    }
     install().unwrap();
     assert!(!lease.exists());
     crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);

@@ -432,7 +432,12 @@ fn seed_version_root(paths: &DesktopPaths, sha: &str) -> Result<PathBuf, String>
 // Match the proper-lockfile lease used by Node's prepareDesktopUpdate.
 pub(crate) fn publication_expired(path: &Path) -> io::Result<bool> {
     let Some(meta) = plain_metadata(path)? else { return Ok(false) };
-    Ok(meta.is_dir() && meta.modified()?.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(10)))
+    expired_directory(&meta)
+}
+
+fn expired_directory(meta: &fs::Metadata) -> io::Result<bool> {
+    Ok(meta.is_dir() && !crate::file_io::is_symlink_or_junction(meta)
+        && meta.modified()?.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(10)))
 }
 
 pub(crate) struct PublicationLock {
@@ -447,26 +452,43 @@ pub(crate) struct PublicationLock {
 impl PublicationLock {
     pub(crate) fn acquire(target: &Path) -> io::Result<Self> {
         let path = target.with_added_extension("publish-lock");
-        if let Err(e) = fs::create_dir(&path) {
-            if e.kind() != io::ErrorKind::AlreadyExists || !publication_expired(&path)? {
-                return Err(e);
-            }
-            // Only rmdir an empty, expired lease. A competing mkdir wins normally.
-            fs::remove_dir(&path)?;
-            fs::create_dir(&path)?;
-        }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE};
-            // Deny deletion during long verification and release on process exit.
-            let file = fs::File::options().read(true).share_mode(3)
-                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE).0)
-                .open(&path).inspect_err(|_| { let _ = fs::remove_dir(&path); })?;
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+                DELETE, FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            }};
+            let created = match fs::create_dir(&path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(e) => return Err(e),
+            };
+            // Deny rename/delete and inspect the exact directory we acquired.
+            // A stale pathname check followed by rmdir can remove a successor.
+            let file = fs::File::options()
+                .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+                .share_mode(3)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(&path)?;
+            let meta = file.metadata()?;
+            if !meta.is_dir() || crate::file_io::is_symlink_or_junction(&meta)
+                || (!created && !expired_directory(&meta)?)
+            {
+                return Err(io::Error::other("Version publication already in progress"));
+            }
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // NTFS accepts this only for an empty directory, and releases it
+            // even if Setup terminates the host before Drop.
+            unsafe {
+                SetFileInformationByHandle(HANDLE(file.as_raw_handle()), FileDispositionInfo,
+                    std::ptr::from_ref(&info).cast(), std::mem::size_of_val(&info) as u32)
+            }.map_err(|_| io::Error::last_os_error())?;
             Ok(Self { _directory: file })
         }
         #[cfg(unix)]
         {
+            fs::create_dir(&path)?;
             let dir = fs::File::open(&path).inspect_err(|_| { let _ = fs::remove_dir(&path); })?;
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
