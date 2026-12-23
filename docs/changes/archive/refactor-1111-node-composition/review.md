@@ -3,8 +3,11 @@
 ## 范围与版本
 
 - 整体结论为 Approved。覆盖 motivation.md 的行为不变性与 design.md 的四个阶段，由独立审查者 /root/node_acceptance 执行 change-code-review 和 product-journey-review。实施者归集。设计审查者为 /root/node_gate2。
-- executed_base 与 effective_base 为 f37fc36b3be7afbd14012343e6e134e6771dd1c4。
-- validated_at 与 effective_through 为 0a8fcd74374bf12054b67f83c57ba94391b91bbe。此后本单仅补证据和归档，未再改受审代码或测试。原始记录位于本机 /private/tmp/refactor-1111-evidence，按各里程碑 evidence.md 定位。
+- executed_base: `f37fc36b3be7afbd14012343e6e134e6771dd1c4`
+- effective_base: `f37fc36b3be7afbd14012343e6e134e6771dd1c4`
+- validated_at: `0a8fcd74374bf12054b67f83c57ba94391b91bbe`
+- effective_through: `0a8fcd74374bf12054b67f83c57ba94391b91bbe`
+- 此后本单仅补证据和归档，未再改受审代码或测试。原始记录位于本机 /private/tmp/refactor-1111-evidence，按各里程碑 evidence.md 定位。
 
 ## 审查结果
 
