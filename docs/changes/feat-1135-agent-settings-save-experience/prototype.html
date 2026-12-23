@@ -2189,12 +2189,12 @@
     const now = Date.now();
     const initialReasonZh =
       mode === "busy_auto" || mode === "busy_hold"
-        ? "已提交 · 等当前回复结束后自动生效（可先离开）"
-        : `正在同步到 ${agent.computer}…`;
+        ? "当前回复结束后生效，可先离开"
+        : "正在生效…";
     const initialReasonEn =
       mode === "busy_auto" || mode === "busy_hold"
-        ? "Submitted · Applies after current reply (safe to leave)"
-        : `Syncing to ${agent.computer}…`;
+        ? "Applies after current reply · Safe to leave"
+        : "Applying…";
 
     agent.itemStates[key] = {
       status: "pending",
@@ -2216,8 +2216,8 @@
           status: "error",
           targetVal: nextVal,
           prevVal,
-          reasonZh: `未能同步：${agent.computer} 当前离线或无响应`,
-          reasonEn: `Couldn't apply: ${agent.computer} is offline`,
+          reasonZh: `${agent.computer} 当前离线`,
+          reasonEn: `${agent.computer} is offline`,
           sourcePlatform
         };
         render();
@@ -2766,8 +2766,9 @@
       : "";
 
     let pillHtml = "";
+    const isBusyWait = isPending && (st.mode === "busy_auto" || st.mode === "busy_hold");
     if (isPending) {
-      pillHtml = '<span class="state-pill wait"><span class="spinner"></span>等待生效</span>';
+      pillHtml = `<span class="state-pill wait"><span class="spinner"></span>${isBusyWait ? "等待生效" : "生效中"}</span>`;
     } else if (isError) {
       pillHtml = '<span class="state-pill err">未生效</span>';
     } else if (isCuWarn) {
@@ -2777,7 +2778,7 @@
     }
 
     let statusLineHtml = '<span class="status-msg is-idle">·</span>';
-    if (isPending) {
+    if (isBusyWait) {
       const suffix = st.elapsedSec >= 2 ? ` · 已等 ${st.elapsedSec}s` : "";
       statusLineHtml = `
         <span class="status-msg is-wait" data-elapsed-agent="${agent.id}" data-elapsed-key="${f.key}" data-elapsed-lang="zh">${st.reasonZh}${suffix}</span>
@@ -2795,7 +2796,7 @@
         <span class="status-msg is-warn">已开启，下方需补全 ${agent.computer} 本机权限</span>
       `;
     } else if (isOk) {
-      statusLineHtml = `<span class="status-msg is-ok">已同步到 ${agent.computer}</span>`;
+      statusLineHtml = '<span class="status-msg is-idle">·</span>';
     }
 
     return `<div class="feature-card ${cardCls}" data-feature-card="${f.key}">
@@ -3218,7 +3219,7 @@
         macCard.innerHTML = `
           <div class="modal-head"><h3>基本设置尚未保存</h3></div>
           <div class="modal-body">
-            <p style="margin:0">你修改了「模型与推理」或「基本资料」，但还没点保存。离开后会放弃这些未保存的修改（已提交的能力开关不受影响）。</p>
+            <p style="margin:0">你修改了「模型与推理」或「基本资料」，但还没点保存。离开后会放弃这些未保存的修改（能力页的开关修改不受影响）。</p>
           </div>
           <div class="modal-foot">
             <button type="button" class="btn-ghost" id="modalCancelBtn">继续编辑</button>
