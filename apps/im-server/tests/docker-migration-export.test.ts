@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { expect, it } from "vitest";
-import { expectPrivateFile } from './helpers/private-file.js';
+import { expectPrivateFile, grantInheritedGuestRead, expectInheritedGuestRead } from './helpers/private-file.js';
 import { openDatabase } from "../src/db.js";
 import {
   DockerMigrationExportError,
@@ -232,6 +232,37 @@ it("validates inputs, cleans stale .staging-* dirs, and maps ENOSPC to 507 disk_
   } finally {
     seeded.db.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === 'win32')('protects staged seeds and the published migration archive from inherited readers', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'im 迁移 '));
+  const seeded = await seedSoloWorkspace(root);
+  try {
+    const outputDir = join(root, 'exports');
+    await mkdir(outputDir);
+    grantInheritedGuestRead(outputDir);
+    const control = join(outputDir, 'control');
+    await writeFile(control, 'control');
+    let checked = false;
+    const result = await exportDockerMigrationArchive({
+      sourceDbPath: seeded.dbPath, outputDir,
+      adminUsername: 'founder', adminPassword: 'StrongPassword123!', publicUrl: 'https://crew.example.com',
+      async onBeforeArchive() {
+        const staging = (await readdir(outputDir)).find(name => name.startsWith('.staging-'))!;
+        const seed = join(outputDir, staging, 'crewden-im-migration', 'seed-data');
+        expectPrivateFile(join(seed, 'im_service.sqlite3'));
+        expectPrivateFile(join(seed, '.im_jwt_secret'));
+        checked = true;
+      },
+    });
+    expect(checked).toBe(true);
+    expectPrivateFile(result.archive_path);
+    expectInheritedGuestRead(control);
+    expect((await readdir(outputDir)).sort()).toEqual(['control', result.file_name].sort());
+  } finally {
+    seeded.db.close();
+    await rm(root, {recursive:true,force:true});
   }
 });
 

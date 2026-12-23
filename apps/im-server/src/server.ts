@@ -17,7 +17,7 @@ import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import { buildHtmlPreviewCsp } from './html-preview-bridge.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
-import { createWindowsSecret } from './windows-secret.js';
+import { createWindowsSecret } from './windows-private.js';
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";

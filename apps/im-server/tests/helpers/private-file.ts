@@ -24,3 +24,22 @@ export function expectPrivateFile(path: string) {
   expect(grants).toContain('current');
   expect(grants.filter(sid => !['current','S-1-5-18','S-1-5-32-544'].includes(sid))).toEqual([]);
 }
+
+/** Grant read access only on descendants of a fresh, synthetic test directory. */
+export function grantInheritedGuestRead(dir: string) {
+  execFileSync('icacls.exe', [dir, '/grant', '*S-1-5-32-546:(OI)(CI)(IO)R']);
+}
+
+/** Prove that a control file really inherited the extra grant. */
+export function expectInheritedGuestRead(path: string) {
+  const grants = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command', `
+        $ErrorActionPreference = 'Stop'
+        $acl = [IO.File]::GetAccessControl($env:IM_TEST_CONTROL)
+        $acl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
+          Where-Object { $_.IdentityReference.Value -eq 'S-1-5-32-546' -and $_.AccessControlType -eq 'Allow' } |
+          ForEach-Object { 'inherited' }
+      `,
+  ], { encoding: 'utf8', env: { ...process.env, IM_TEST_CONTROL: path } }).trim();
+  expect(grants).toContain('inherited');
+}

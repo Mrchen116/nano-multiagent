@@ -70,8 +70,8 @@ jobs:
           workspaces: ${{ env.CHECKOUT }}/apps/desktop
       - run: pnpm install --frozen-lockfile --config.package-import-method=copy
       - run: pnpm --filter "@nano/node..." --filter "@nano/im-server..." -r --if-present build
-      - name: Verify IM signing key isolation and restart on Windows
-        run: pnpm exec vitest run apps/im-server/tests/selfhost-bootstrap.test.ts -t "resolveSecret"
+      - name: Verify IM signing key and migration archive isolation on Windows
+        run: pnpm exec vitest run apps/im-server/tests/selfhost-bootstrap.test.ts apps/im-server/tests/docker-migration-export.test.ts -t "resolveSecret|protects staged seeds|exports online Solo DB"
       - run: npm --prefix src/IM/frontend ci
       - run: npm --prefix src/IM/frontend run build
       - name: Compile debug host and native process helpers

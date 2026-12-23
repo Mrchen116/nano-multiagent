@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { expectPrivateFile } from './helpers/private-file.js';
+import { expectPrivateFile, grantInheritedGuestRead, expectInheritedGuestRead } from './helpers/private-file.js';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -83,20 +83,10 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     const dir = temporaryDirectory('im 密钥 ');
     const db = join(dir, 'im.db');
     const secret = join(dir, '.im_jwt_secret');
-    // Give local Guests read access to child files only, within this disposable fixture.
-    execFileSync('icacls.exe', [dir, '/grant', '*S-1-5-32-546:(OI)(IO)R']);
-    const inheritedGuests = (path: string) => execFileSync('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-Command', `
-        $ErrorActionPreference = 'Stop'
-        $acl = [IO.File]::GetAccessControl($env:IM_TEST_CONTROL)
-        $acl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
-          Where-Object { $_.IdentityReference.Value -eq 'S-1-5-32-546' -and $_.AccessControlType -eq 'Allow' } |
-          ForEach-Object { 'inherited' }
-      `,
-    ], { encoding: 'utf8', env: { ...process.env, IM_TEST_CONTROL: path } }).trim();
+    grantInheritedGuestRead(dir);
     const control = join(dir, 'control');
     writeFileSync(control, 'control');
-    expect(inheritedGuests(control)).toContain('inherited');
+    expectInheritedGuestRead(control);
     expect(resolveSecret(db)).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expectPrivateFile(secret);
 
@@ -107,7 +97,7 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     writeFileSync(existingPath, fixture);
     expect(resolveSecret(join(existing, 'im.db'))).toBe(fixture);
     expect(readFileSync(existingPath, 'utf8')).toBe(fixture);
-    expect(inheritedGuests(existingPath)).toContain('inherited');
+    expectInheritedGuestRead(existingPath);
   });
 
   it('keeps explicit env precedence, public-mode enforcement, :memory: isolation, and corrupted secret failure', () => {
