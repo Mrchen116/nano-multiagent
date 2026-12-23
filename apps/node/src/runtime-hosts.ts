@@ -187,7 +187,7 @@ export function createRuntimeHosts(options: HostOptions) {
     recovering: (agentId) => options.recovering(agentId),
     execution: (agentId, action, revision) => store.lifecycle.run(agentId, revision, action),
     // Pending configuration receipts are recovered by ordinary.onReady, even on an empty node.
-    lazyOrdinaryDsh: () => !options.operations?.pending().length && !options.modelSetup?.busy,
+    lazyOrdinaryDsh: () => !options.operations?.pending().length && !options.modelSetup?.needsRecovery,
     beforeDshSubmit: (sessionId, params) => {
       const binding = store.bindingForSession(sessionId);
       if (!binding) return params;
@@ -445,7 +445,7 @@ export function createRuntimeHosts(options: HostOptions) {
               shouldKeepGatewayReadyOnOrdinaryUnavailable({
                 stopping: options.stopping(),
                 reclaimingDormantOrdinary,
-                ordinaryDormant: runtime.isDormant('ordinary'),
+                ordinaryDormant: runtime.isDormant('ordinary') || runtime.ordinaryOptional(),
                 hasDshAgents: [...runtime.partitions.values()].some((p) => p.key !== 'cli-main' && p.agents.length > 0),
                 cliMainAvailable: runtime.partitions.get('cli-main')?.runtime.available === true,
                 providerCount: config.llm.providers.length,

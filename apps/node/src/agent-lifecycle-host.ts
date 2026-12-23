@@ -110,17 +110,28 @@ export function createAgentLifecycle(options: LifecycleOptions) {
         else if (row.runtime && row.runtime !== 'dsh') cli.add(row.session_id);
         else if (row.runtime === 'dsh' && cli.has(row.session_id)) throw new Error('Conflicting session engines');
       }
-      const all = new Set([...owned.map((row) => row.sessionId), ...inbox.deletionSessionIds(agentId), ...cli]);
+      const work = inbox.deletionSessionIds(agentId);
+      const all = new Set([...owned.map((row) => row.sessionId), ...work, ...cli]);
       if ([...all].some((id) => foreign.has(id))) throw new Error('Conflicting Agent ownership');
-      const knownSessionIds = [...all].filter((id) => !cli.has(id));
+      // /new and engine rotation reserve IDs before session.ensure. Absence from CLI is not native proof.
+      const candidates = owned
+        .filter((row) => !cli.has(row.sessionId))
+        .map(({ conversationId: _, ...binding }) => binding);
+      const native = new Set(work.filter((id) => !cli.has(id)));
+      if (candidates.length) {
+        const ordinary = await runtime.startOrdinary();
+        const history = (await ordinary.request('agent.deletion.history', { agentId, bindings: candidates })) as {
+          sessionIds: string[];
+        };
+        for (const id of history.sessionIds) native.add(id);
+      }
+      const knownSessionIds = [...native];
       let dsh = null;
       if (!cliMain || knownSessionIds.length) {
         const ordinary = await runtime.startOrdinary();
         const identity = { agentId, revision: intent.revision };
         if (cliMain) {
-          const historicalBindings = owned
-            .filter((row) => !cli.has(row.sessionId))
-            .map(({ conversationId: _, ...binding }) => binding);
+          const historicalBindings = candidates.filter((row) => native.has(row.sessionId));
           const stop = (await ordinary.request('agent.disable', { ...identity, historicalBindings })) as {
             confirmed: boolean;
           };

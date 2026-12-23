@@ -109,6 +109,7 @@ export const hostControl = {
   'task.execution.state':rpc(input(agent),z.object({state:id})),
   'pa.evidence':rpc(input({...agent,...session}),z.object({sessionId:id,rootSessionId:id,messages:z.array(dataObject),system:text,contexts:text,ancestors:z.array(dataObject)})),
   'schedule.deleted.notify':rpc(input({...agent,...session,inputId:id,content:z.array(part)}),z.object({durable:z.literal(true)})),
+  'agent.deletion.history':rpc(input({...agent,bindings:z.array(boundSession)}),z.object({sessionIds:ids})),
   'agent.deletion.plan':rpc(input({...agent,revision:count,knownSessionIds:ids.optional()}),deletionPlan),
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
   'agent.disable':rpc(input({...agent,revision:count,historicalBindings:z.array(boundSession).optional()}),z.object({confirmed:bool})),

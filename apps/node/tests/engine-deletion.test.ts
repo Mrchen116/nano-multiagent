@@ -6,13 +6,13 @@ import { HostEventLedger } from '@nano/cli-runtime';
 import { AgentDeletionLedger } from '../src/agent-deletion.js';
 import { createAgentLifecycle } from '../src/agent-lifecycle-host.js';
 
-it.each(['cli', 'cli-after-dsh', 'dsh-after-cli', 'conflict'])(
+it.each(['cli', 'cli-after-dsh', 'dsh-after-cli', 'conflict', 'reserved'])(
   'keeps native and host deletion manifests separate and retries CLI failure (%s)',
   async (kind) => {
     const home = mkdtempSync(join(tmpdir(), 'nano-engine-deletion-'));
     const deletionLedger = new AgentDeletionLedger(join(home, 'receipt.db'));
     const ledger = new HostEventLedger(home);
-    const mixed = kind !== 'cli';
+    const mixed = kind !== 'cli' && kind !== 'reserved';
     const currentDsh = kind === 'dsh-after-cli';
     const target = { agentId: 'a', mainRuntime: currentDsh ? 'dsh' : 'codex', agentHome: home };
     const agents = [target, { agentId: 'b', mainRuntime: 'dsh' }];
@@ -21,11 +21,13 @@ it.each(['cli', 'cli-after-dsh', 'dsh-after-cli', 'conflict'])(
     const ordinary = {
       available: !mixed,
       request: vi.fn(async (method: string) =>
-        method === 'agent.disable'
-          ? { confirmed: true }
-          : method === 'agent.deletion.plan'
-            ? native
-            : { purged: true, sessionIds: ['native'] },
+        method === 'agent.deletion.history'
+          ? { sessionIds: mixed ? ['native'] : [] }
+          : method === 'agent.disable'
+            ? { confirmed: true }
+            : method === 'agent.deletion.plan'
+              ? native
+              : { purged: true, sessionIds: ['native'] },
       ),
     };
     const cli = {
@@ -75,7 +77,12 @@ it.each(['cli', 'cli-after-dsh', 'dsh-after-cli', 'conflict'])(
         lifecycle: {
           snapshot: () => ({ revision: 2, applied_revision: 2, desired: 'disabled', observed: 'disabled' }),
         },
-        bindings: () => [binding('cli'), ...(mixed ? [binding('native')] : []), { ...binding('other'), agentId: 'b' }],
+        bindings: () => [
+          binding('cli'),
+          ...(kind === 'reserved' ? [binding('new-cli')] : []),
+          ...(mixed ? [binding('native')] : []),
+          { ...binding('other'), agentId: 'b' },
+        ],
       },
       inbox: {
         ...cleanup,
@@ -141,6 +148,8 @@ it.each(['cli', 'cli-after-dsh', 'dsh-after-cli', 'conflict'])(
           'agent.deletion.purge',
           expect.objectContaining({ plan: native }),
         );
+      } else if (kind === 'reserved') {
+        expect(ordinary.request.mock.calls.map(([method]) => method)).toEqual(['agent.deletion.history']);
       } else expect(ordinary.request).not.toHaveBeenCalled();
       expect(agents.map((a) => a.agentId)).toEqual(['b']);
     } finally {

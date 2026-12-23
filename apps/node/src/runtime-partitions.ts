@@ -244,13 +244,15 @@ export class RuntimePartitions {
     }));
   }
 
+  /** Whether startup and recovery can proceed without any ordinary execution host. */
+  ordinaryOptional(): boolean {
+    return this.options.lazyOrdinaryDsh?.() === true &&
+      ![...this.partitions.values()].some(p => p.key !== 'cli-main' && p.agents.length > 0);
+  }
   async start(): Promise<void> {
     this.started = true;
     const ordinary = this.partitions.get('ordinary')!;
-    const hasDshAgents = [...this.partitions.values()].some(
-      p => p.key !== 'cli-main' && p.agents.length > 0,
-    );
-    const keepOrdinaryDormant = this.options.lazyOrdinaryDsh?.() === true && !hasDshAgents;
+    const keepOrdinaryDormant = this.ordinaryOptional();
     // Reconnect must neither wake an unused host nor hide an active model test or worker.
     if (!keepOrdinaryDormant || ordinary.state !== 'dormant') await this.startPartition(ordinary);
     const cliMain = this.partitions.get('cli-main');
@@ -297,7 +299,11 @@ export class RuntimePartitions {
     partition.state = 'starting';
     const task = partition.runtime.start()
       .then(() => { partition.state = partition.runtime.available ? 'available' : 'degraded'; })
-      .catch(error => { partition.state = 'degraded'; throw error; })
+      .catch(error => {
+        partition.state = partition.key === 'ordinary' && !partition.runtime.available && this.ordinaryOptional()
+          ? 'dormant' : 'degraded';
+        throw error;
+      })
       .finally(() => this.starting.delete(partition.key));
     this.starting.set(partition.key, task); return task;
   }

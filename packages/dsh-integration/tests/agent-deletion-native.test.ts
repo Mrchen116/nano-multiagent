@@ -174,6 +174,8 @@ it('requires native history and a confirmed stop for an Agent now hosted by CLI,
     await original.request('session.ensure', binding);
     await original.request('session.export', {sessionId:binding.sessionId});
     const cold = await start(false);
+    await expect(cold.request('agent.deletion.history', {agentId:'old', bindings:[binding,{...binding,sessionId:'unused'}]}))
+      .resolves.toEqual({sessionIds:[binding.sessionId]});
     await expect(cold.request('agent.deletion.plan', operation)).rejects.toThrow('Unknown');
     await expect(cold.request('agent.disable', {...operation, historicalBindings:[{...binding,cwd:'wrong'}]})).rejects.toThrow();
     await expect(cold.request('agent.disable', {...operation, historicalBindings:[binding]})).resolves.toMatchObject({confirmed:true});

@@ -464,6 +464,13 @@ it.each([false,true])('keeps provider-configured production hosts lazy through r
   expect(starts).toBe(0);
   await runtime.request('update.release',{});
   expect(ordinary.calls).toEqual([]);
+  const wake = ordinary.start;
+  ordinary.start = async()=>{throw new Error('optional startup failed');};
+  await expect(runtime.request('model.setup.test',{})).rejects.toThrow('optional startup failed');
+  expect(runtime.available).toBe(true);
+  expect(runtime.isDormant('ordinary')).toBe(true);
+  await runtime.start();
+  ordinary.start = wake;
   await runtime.request('model.setup.test',{});
   expect(starts).toBe(1);
   hosts.runningSessionsByPartition.get('ordinary')!.add('worker');

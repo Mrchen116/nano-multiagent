@@ -2050,6 +2050,11 @@ export default class NanoRuntime {
         return {purged: true, sessionIds};
       } finally { deleting.delete(agentId); }
     };
+    this.peer.handle('agent.deletion.history', async value => {
+      if (!this.accepting || !deletion) throw new Error('Scoped Agent deletion is unavailable');
+      const {agentId, bindings} = value as {agentId:string; bindings:SessionBinding[]};
+      return {sessionIds:await deletion.history(agentId, bindings)};
+    });
     this.peer.handle('agent.deletion.plan', value => removeAgentExecution(value, false));
     this.peer.handle('agent.deletion.purge', value => removeAgentExecution(value, true));
     handle('credential.handoff.submit_and_verify', async value => {
@@ -2122,16 +2127,11 @@ export default class NanoRuntime {
       if (historicalBindings?.length) {
         if (!this.accepting || !deletion || registered?.personal) throw new Error('Scoped Agent deletion is unavailable');
         // A CLI switch retires the product binding. Re-establish only witnessed native roots for stop/drain.
-        const roots: SessionBinding[] = [];
-        for (const binding of historicalBindings) {
+        const witnessed = new Set(await deletion.history(agentId, historicalBindings));
+        const roots = historicalBindings.filter(binding => witnessed.has(binding.sessionId));
+        for (const binding of roots) {
           const existing = this.bindings.get(binding.sessionId) ?? this.historicalBindings.get(binding.sessionId);
-          if (binding.agentId !== agentId || (existing && existing.agentId !== agentId))
-            throw new Error('Conflicting Agent ownership');
-          const header = (await ctx.sessionPersistence.stat(SessionId(binding.sessionId)))?.header;
-          if (!header) continue;
-          if (header.agentPreset !== `nano:${agentId}:${binding.revision}` || header.cwd !== binding.cwd)
-            throw new Error('Historical session identity conflicts with binding');
-          roots.push(binding);
+          if (existing && existing.agentId !== agentId) throw new Error('Conflicting Agent ownership');
         }
         if (!roots.length && !registered) throw new Error('Unknown historical product Agent');
         if (revision < lifecycle.current(agentId).revision) throw new Error('stale_lifecycle');
