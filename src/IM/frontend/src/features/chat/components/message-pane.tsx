@@ -377,8 +377,20 @@ export function MessagePane({
         isMobile={isMobile}
         onBack={onBack}
         onOpenConfig={onOpenConfig}
-        onOpenTasks={onOpenTasks}
-        tasksOpen={tasksOpen}
+        onOpenTasks={
+          onOpenTasks
+            ? () => {
+                if (tasksOpen && workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread) {
+                  workspaceLayout.setActiveDiscussion("thread");
+                  return;
+                }
+                onOpenTasks();
+              }
+            : undefined
+        }
+        tasksOpen={Boolean(
+          tasksOpen && !(workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread),
+        )}
         onRename={onRename}
         configLabel={configLabel}
         onPreferenceChange={onPreferenceChange}

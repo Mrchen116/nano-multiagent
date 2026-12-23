@@ -308,7 +308,8 @@ export function ChatWorkspacePage() {
   } = useChatGroups({
     conversationId, isMobile, showGroupSettings, setShowGroupSettings, selfUserId,
     isPersonalConversation, activeConversation, contactsQuery, publicAgents, visibleHumansById,
-    isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat
+    isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat,
+    getConversationTargetUrl,
   });
   const handleArtifactPanelOpen = useCallback(() => {
     setShowGroupSettings(false);
@@ -541,7 +542,7 @@ export function ChatWorkspacePage() {
             onCloseLocatedThread={handleCloseThread}
             cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && paging.hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
-              ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
+              ? <button type="button" onClick={()=>navigate(getConversationTargetUrl(personalBinding.conversation_id))}>{t('pa.return','← 返回个人助手')}</button>
               : typeof location.state?.sourceReturnUrl==='string' && /^\/chat\/[^/?#]+(?:\?[^#]*)?$/.test(location.state.sourceReturnUrl)
                 ? <button type="button" onClick={()=>navigate(location.state.sourceReturnUrl)}>{t('pa.returnSource','← 返回刚才的聊天')}</button>
                 : undefined}

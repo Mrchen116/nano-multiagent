@@ -40,12 +40,14 @@ interface ChatGroupsOptions {
   manageableWorkAgentIds: string[];
   soloState: ReturnType<typeof useSoloWorkspaceState>;
   setShowNewChat: Dispatch<SetStateAction<boolean>>;
+  getConversationTargetUrl?: (conversationId: string) => string;
 }
 
 export function useChatGroups({
   conversationId, isMobile, showGroupSettings, setShowGroupSettings, selfUserId,
   isPersonalConversation, activeConversation, contactsQuery, publicAgents, visibleHumansById,
-  isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat
+  isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat,
+  getConversationTargetUrl,
 }: ChatGroupsOptions) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -245,8 +247,8 @@ export function useChatGroups({
     setShowNewChat(false);
     setShowGroupSettings(false);
     setGroupIdentityAnchor(null);
-    navigate(`/chat/${chat.id}`);
-  }, [navigate, queryClient]);
+    navigate(getConversationTargetUrl ? getConversationTargetUrl(chat.id) : `/chat/${chat.id}`);
+  }, [navigate, queryClient, getConversationTargetUrl]);
 
 
   const newGroupDialog = (

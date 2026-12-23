@@ -2839,6 +2839,7 @@ body {
 }
 
 .chat-workspace--four-pane.chat-workspace--thread-solo .chat-thread-column,
+.chat-workspace--four-pane.chat-workspace--thread-solo > .conv-tasks-panel:not(.conv-tasks-panel--mobile),
 .chat-workspace--four-pane.chat-workspace--thread-side-pair .chat-thread-column,
 .chat-workspace--four-pane.chat-workspace--thread-side-pair > .conv-tasks-panel:not(.conv-tasks-panel--mobile) {
   flex: 1 1 auto;

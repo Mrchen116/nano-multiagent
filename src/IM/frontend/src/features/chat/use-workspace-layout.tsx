@@ -134,7 +134,7 @@ export function WorkspaceLayoutProvider({
   const [userCollapsedList, setUserCollapsedList] = useState(false);
   const [focusMode, setFocusMode] = useState<WorkspaceFocusMode>("normal");
   const [activeDiscussion, setActiveDiscussionState] = useState<WorkspaceDiscussionPane>(
-    threadOpen ? "thread" : "main",
+    threadOpen || tasksRailOpen ? "thread" : "main",
   );
   const [isDraggingResize, setIsDraggingResize] = useState(false);
 

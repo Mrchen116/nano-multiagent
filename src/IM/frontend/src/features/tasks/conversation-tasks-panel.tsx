@@ -257,6 +257,7 @@ export function ConversationTasksPanel({
       aria-label={t("tasks.conversationPanel.heading")}
       data-testid="conversation-tasks-panel"
       onPointerDownCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
+      onFocusCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
     >
       <header className="conv-tasks-header">
         <div className="conv-tasks-header-lead">
@@ -290,7 +291,7 @@ export function ConversationTasksPanel({
                     className="chat-thread-breadcrumb-parent"
                     data-testid="tasks-breadcrumb-parent"
                     onClick={() => workspaceLayout?.returnFromThreadBreadcrumb()}
-                    title={t("chat.workspaceLayout.returnToChat")}
+                    title={t("chat.workspaceLayout.backToMainChat")}
                   >
                     {conversationTitle}
                   </button>

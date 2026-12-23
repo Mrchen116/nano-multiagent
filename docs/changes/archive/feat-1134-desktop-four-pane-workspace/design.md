@@ -62,7 +62,7 @@ WorkspaceLayoutProvider (use-workspace-layout.tsx)
 2. **三条分隔线真实 DOM 归属、直操物理与镜像高斯曲线拉手**
    - **DOM 归属**：
      - `S1`（`list | main`）：渲染于 `ChatWorkspacePage` 中 `ConversationSidebar` 右侧（仅当 `visible.list && (visible.main || visible.thread || visible.side)` 时显示）；
-     - `S2`（`main | thread`）：渲染于 `MessagePane` 中 `.chat-pane-main` 与 `<ThreadColumn>` 之间（仅当 `visible.main && visible.thread` 时显示）；
+     - `S2`（`main | slot3`）：打开话题时渲染于 `MessagePane` 中 `.chat-pane-main` 与 `<ThreadColumn>` 之间，打开本会话任务时渲染于 `ChatWorkspacePage` 中 `<ConversationTasksPanel>` 左侧（二者严格互斥，同帧至多挂载一条，仅当 `visible.main && visible.thread` 时显示）；
      - `S3`（`thread/main | side`）：渲染于 `ChatWorkspacePage` 中 `DesktopSidebarHostPanel` 左侧（携带 `data-testid="artifact-resize-handle"`，仅当桌面非聚焦态 `visible.side && (visible.thread || visible.main)` 时显示）；`ArtifactPanel` 通过 `useOptionalWorkspaceLayout()` 检测到存在外部布局上下文时不再渲染自身重复的 `.artifact-resize-handle`，独立渲染（如单元测试）时完整保留自身拖拽手柄与原行为。
    - **拖拽与键盘交互**：静止 `1px`，热区 `11px`，支持 `role="separator"`、`tabIndex={0}`、`aria-orientation="vertical"`、`aria-valuenow` 与左右方向键（`16px` / `Shift` `48px`）、双击恢复对应栏默认宽。`S2` 左拖优先压主聊天至 `340px`，触底后顺推可见列表至 `216px`。
    - **镜像高斯曲线拉手与实时磁吸**：
@@ -84,11 +84,11 @@ WorkspaceLayoutProvider (use-workspace-layout.tsx)
        - 展开 → 记录 `prevModeBeforeSideFocus` 并进入 `side-focus`（同步隐藏 `.chat-sidebar`、`.chat-pane-main` 与 `.chat-thread-column`，修复既有展开仍残留列表的缺陷）；
        - 还原 → 回到 `prevModeBeforeSideFocus`；在 `side-focus` 关闭侧边栏 → 回到 `prevModeBeforeSideFocus === "thread-side" ? "thread-focus" : "normal"`。
      - 关闭话题（`×`）时若处于 `thread-focus` / `thread-side` → 自动复位为 `normal` 并清除该会话记住的话题态；切换会话时自动退出全宽聚焦态回 `normal`，并按会话独立恢复目标会话记住的话题、本会话任务栏与侧边栏标签；在第三栏从话题切换至本会话任务栏时自动退出 `thread-focus` / `thread-side` 回 `normal`，保留第四栏侧边栏并排共存。
-   - **`activeDiscussion` 追踪**：打开话题设 `"thread"`，关闭话题设 `"main"`，点击/聚焦 `.chat-pane-main` 设 `"main"`，点击/聚焦 `.chat-thread-column` 设 `"thread"`。
+   - **`activeDiscussion` 追踪**：打开话题或本会话任务设 `"thread"`（初始化时亦纳入 `tasksRailOpen`），关闭第三栏设 `"main"`，点击/聚焦 `.chat-pane-main` 设 `"main"`，点击/聚焦 `.chat-thread-column` 或 `.conv-tasks-panel` 设 `"thread"`。
    - **无冗余顶栏与面包屑**：
      - `.chat-pane-header` 桌面左内边距统一对齐 `.chat-pane-messages`（`20px`，`< 768px` 移动端保持现有返回按钮布局不变），确保主聊天顶栏头像与消息流头像严格左对齐；
      - `MessagePaneHeader` 的 `chat-header-artifacts-toggle` 与 `ThreadColumn` 隐藏主聊天时的快捷侧栏按钮在「侧栏收起且当前会话存在存活标签」时均呈现轻量紫色存活指示点；
-     - 主聊天被隐藏（`thread-focus` / `thread-side` / 窄窗退让主聊天）时，`ThreadColumn` 保持 `<aside aria-label={t("chat.messagePane.threadTitle")}>` 不变，标题左侧展示无边框面包屑 `{conversation.title} › 话题`：处于聚焦态点击 `{conversation.title}` 退出聚焦还原分栏，处于窄窗自动退让主聊天态点击 `{conversation.title}` 将 `activeDiscussion` 切回 `"main"` 切回主聊天；
+     - 主聊天被隐藏（`thread-focus` / `thread-side` / 窄窗退让主聊天）时，`ThreadColumn` 保持 `<aside aria-label={t("chat.messagePane.threadTitle")}>` 不变，与 `ConversationTasksPanel` 一样在标题左侧展示无边框面包屑 `{conversation.title} › 话题 / 本会话任务`：处于聚焦态点击 `{conversation.title}` 退出聚焦还原分栏，处于窄窗自动退让主聊天态点击 `{conversation.title}` 将 `activeDiscussion` 切回 `"main"` 切回主聊天；
      - 所有新增文案（中/英）统一写入 `src/IM/frontend/src/i18n/{zh,en}.json` 并通过 `i18n.test.ts` 校验。
 
 4. **确定性 `Escape` 优先级链**

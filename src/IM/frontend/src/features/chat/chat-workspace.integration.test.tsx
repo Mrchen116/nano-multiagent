@@ -199,6 +199,7 @@ function mockFetch(opts: {
   }
   const fn = httpFixture(async (url, init): Promise<Response> => {
     if (url.endsWith("/im/v1/auth/me")) return jsonResponse(useAuthStore.getState().user);
+    if (url.endsWith("/task-activity")) return jsonResponse({ items: [] });
     if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: FIXTURES.agents.map(a => ({ kind:"agent", user_id:a.user_id, agent_id:a.agent_id, display_name:a.display_name, owner_id:"u-self", owner_display_name:"You", node_name:"laptop-prod", status:"online", work_mode:"single_thread" })), next_cursor:null });
     if (url.endsWith("/commands")) { const state = opts.dynamicAgentState?.(); return jsonResponse({items: FIXTURES.agents.filter(a => conversations.find(c => c.id === url.split("/")[4])?.participants.some(p => p.type === "agent" && p.id === a.agent_id)).map(a => ({agent_id:a.agent_id,display_name:a.display_name,status:"available",skills:[],commands:state?.commands ?? []}))}); }
     if (url.endsWith("/read")) { const id=url.split("/")[4]; return jsonResponse(conversations.find(c => c.id===id)); }
@@ -2788,6 +2789,12 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(within(sidebar).getByRole("button", { name: /Research Squad/i }));
     await screen.findByRole("region", { name: "Research Squad" });
     expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+
+    // Revocation event immediately closes desktop Tasks and purges persisted companion state!
+    act(() => {
+      window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "c2" }));
+    });
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
   });
 
   it("feat-438: group ⚙ opens Group settings (does not navigate to an agent config)", async () => {

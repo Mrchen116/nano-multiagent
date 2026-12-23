@@ -1,3 +1,5 @@
+import { getDesktopBootContext } from "../../desktop/desktop-context";
+
 /**
  * Per-conversation Slot 3 companion state ("Thread OR Conversation Tasks").
  *
@@ -23,12 +25,13 @@ const STORAGE_PREFIX = "crewden:conversation-companion:v1:";
 const MAX_STORED_CONVERSATIONS = 60;
 
 function storageKey(userId: string): string {
-  return `${STORAGE_PREFIX}${userId}`;
+  const desktopKey = getDesktopBootContext()?.storageKey ?? "";
+  return desktopKey ? `${STORAGE_PREFIX}${userId}:${desktopKey}` : `${STORAGE_PREFIX}${userId}`;
 }
 
 export const NONE_COMPANION: ConversationCompanionState = { kind: "none" };
 
-/** Read account-isolated per-conversation companion states (Thread or Tasks). */
+/** Read account- and desktop-workspace-isolated per-conversation companion states (Thread or Tasks). */
 export function loadConversationCompanions(
   userId: string | null | undefined,
 ): Record<string, ConversationCompanionState> {
@@ -53,31 +56,38 @@ export function loadConversationCompanions(
   }
 }
 
-/** Persist account-isolated per-conversation companion states with LRU cap. */
+/** Persist account-isolated per-conversation companion states with true LRU cap. */
 export function saveConversationCompanions(
   userId: string | null | undefined,
   map: Record<string, ConversationCompanionState>,
+  touchedConversationId?: string,
 ): void {
   if (!userId || typeof window === "undefined") return;
   try {
     const now = Date.now();
     const existingRaw = window.localStorage.getItem(storageKey(userId));
-    let existingTimestamps: Record<string, number> = {};
+    let existingEntries: Record<string, StoredCompanionEntry> = {};
     if (existingRaw) {
       try {
         const prev = JSON.parse(existingRaw) as Record<string, StoredCompanionEntry>;
-        for (const [k, v] of Object.entries(prev)) {
-          if (v && typeof v.updatedAt === "number") existingTimestamps[k] = v.updatedAt;
-        }
+        if (prev && typeof prev === "object") existingEntries = prev;
       } catch {
-        existingTimestamps = {};
+        existingEntries = {};
       }
     }
 
     const entries: Array<[string, StoredCompanionEntry]> = [];
     for (const [convId, state] of Object.entries(map)) {
       if (!convId || !state || state.kind === "none") continue;
-      const updatedAt = existingTimestamps[convId] ?? now;
+      const prevEntry = existingEntries[convId];
+      const changed =
+        !prevEntry ||
+        prevEntry.kind !== state.kind ||
+        (state.kind === "thread" && prevEntry.threadRootId !== state.threadRootId);
+      const updatedAt =
+        convId === touchedConversationId || changed || typeof prevEntry?.updatedAt !== "number"
+          ? now
+          : prevEntry.updatedAt;
       if (state.kind === "tasks") {
         entries.push([convId, { kind: "tasks", updatedAt }]);
       } else if (state.kind === "thread" && state.threadRootId.trim()) {

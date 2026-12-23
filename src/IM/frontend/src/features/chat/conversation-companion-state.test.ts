@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   getConversationCompanion,
   loadConversationCompanions,
@@ -39,5 +39,32 @@ describe("conversation-companion-state (per-conversation Slot 3 memory)", () => 
     map = setConversationCompanion(map, "conv-1", { kind: "none" });
     expect(getConversationCompanion(map, "conv-1")).toEqual(NONE_COMPANION);
     expect("conv-1" in map).toBe(false);
+  });
+
+  it("evicts least-recently-updated conversations (true LRU) rather than oldest-created (FIFO)", () => {
+    const nowSpy = vi.spyOn(Date, "now");
+    try {
+      let map: Record<string, ReturnType<typeof getConversationCompanion>> = {};
+      for (let i = 0; i < 60; i += 1) {
+        nowSpy.mockReturnValue(1000 + i);
+        map = setConversationCompanion(map, `conv-${i}`, { kind: "tasks" });
+        saveConversationCompanions("user-lru", map, `conv-${i}`);
+      }
+      // Touch conv-0 (oldest created) by switching it to a thread -> must NOT be evicted when conv-60 is added!
+      nowSpy.mockReturnValue(2000);
+      map = setConversationCompanion(map, "conv-0", { kind: "thread", threadRootId: "m-fresh" });
+      saveConversationCompanions("user-lru", map, "conv-0");
+
+      nowSpy.mockReturnValue(2001);
+      map = setConversationCompanion(map, "conv-60", { kind: "tasks" });
+      saveConversationCompanions("user-lru", map, "conv-60");
+
+      const loaded = loadConversationCompanions("user-lru");
+      expect(getConversationCompanion(loaded, "conv-0")).toEqual({ kind: "thread", threadRootId: "m-fresh" });
+      expect(getConversationCompanion(loaded, "conv-60")).toEqual({ kind: "tasks" });
+      expect(getConversationCompanion(loaded, "conv-1")).toEqual(NONE_COMPANION);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

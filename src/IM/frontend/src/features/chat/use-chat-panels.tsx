@@ -54,13 +54,11 @@ export function useChatPanels({
   const updateCompanion = useCallback(
     (targetConversationId: string | null | undefined, next: ConversationCompanionState) => {
       if (!targetConversationId) return;
-      setCompanions((prev) => {
-        const updated = setConversationCompanion(prev, targetConversationId, next);
-        if (updated === prev) return prev;
-        companionsRef.current = updated;
-        saveConversationCompanions(selfUserId, updated);
-        return updated;
-      });
+      const updated = setConversationCompanion(companionsRef.current, targetConversationId, next);
+      if (updated === companionsRef.current) return;
+      companionsRef.current = updated;
+      setCompanions(updated);
+      saveConversationCompanions(selfUserId, updated, targetConversationId);
     },
     [selfUserId],
   );
@@ -83,6 +81,7 @@ export function useChatPanels({
 
   const currentCompanion = getConversationCompanion(companions, conversationId);
   const desktopTasksOpen = currentCompanion.kind === "tasks";
+  const threadIsOpen = hasOpenThread || Boolean(threadLocator);
   const isGroupKind = displayConversation?.type === "group";
   const supportsConversationTasks = isConversationTasksEligible(activeConversation);
   const isTasksRailVisible = resolveConversationTasksVisible({
@@ -90,7 +89,7 @@ export function useChatPanels({
     isMobile,
     mobileOpen: mobileTasksOpen,
     desktopOpen: desktopTasksOpen,
-    hasActiveThread: Boolean(threadLocator),
+    hasActiveThread: threadIsOpen,
   });
 
   // Reload account-isolated per-conversation companion state and task filter on account switch/logout.
@@ -107,11 +106,33 @@ export function useChatPanels({
     setMobileTasksOpen(false);
   }, [conversationId]);
 
-  // Remember the active URL thread for this conversation so switching away and returning restores it.
+  // Immediately close and purge persisted companion state if a conversation is revoked or invalidated.
   useEffect(() => {
-    if (!conversationId || !threadLocator) return;
+    const onInvalidated = (event: Event) => {
+      const revokedId = (event as CustomEvent<string>).detail;
+      if (typeof revokedId !== "string" || !revokedId) return;
+      updateCompanion(revokedId, { kind: "none" });
+      if (revokedId === conversationId) {
+        setMobileTasksOpen(false);
+      }
+    };
+    window.addEventListener("im:conversation-invalidated", onInvalidated);
+    return () => window.removeEventListener("im:conversation-invalidated", onInvalidated);
+  }, [conversationId, updateCompanion]);
+
+  // Remember the active URL thread only after membership for this conversation is verified
+  // (prevents leaking previous account URLs on account switch or unauthorized deep links).
+  useEffect(() => {
+    if (
+      !conversationId ||
+      !threadLocator ||
+      activeConversation?.id !== conversationId ||
+      activeConversation.external_source
+    ) {
+      return;
+    }
     updateCompanion(conversationId, { kind: "thread", threadRootId: threadLocator });
-  }, [conversationId, threadLocator, updateCompanion]);
+  }, [conversationId, threadLocator, activeConversation?.id, activeConversation?.external_source, updateCompanion]);
 
   const updateDesktopTasksOpen = useCallback(
     (next: boolean) => {
@@ -159,7 +180,6 @@ export function useChatPanels({
     updateDesktopTasksOpen(!desktopTasksOpen);
   }
 
-  const threadIsOpen = hasOpenThread || Boolean(threadLocator);
   // Desktop (>= 1024px) docks the Artifact Panel inline under WorkspaceLayoutProvider's
   // four-pane responsive solver; below 1024px it uses drawer/mobile sheet presentation.
   const artifactAsDrawer = isMobile || viewportWidth < 1024;
@@ -189,6 +209,7 @@ export function useChatPanels({
           onOpenThread={openThread}
           onRevoked={() => {
             if (isMobile) setMobileTasksOpen(false);
+            else updateCompanion(activeConversation.id, { kind: "none" });
             void queryClient.invalidateQueries({ queryKey: ["chat", "conversation-detail", activeConversation.id] });
           }}
         />
