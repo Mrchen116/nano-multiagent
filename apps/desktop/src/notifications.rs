@@ -701,6 +701,10 @@ async fn run_single_session_stream(
 #[cfg(test)]
 mod classification_tests;
 #[cfg(test)]
+mod hint_tests;
+#[cfg(test)]
+mod http_timeout_tests;
+#[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod unread_tests;
