@@ -248,7 +248,7 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
   const ctx = new Context();
   const sources = new ApprovalSources();
   const events = evalCase.buildInitialEvents().map((ev, i) => ({ ...ev, seq: i + 1 }));
-  let stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false };
+  let stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false, lastInputText: '' };
 
   const dummyTools = ['read', 'read_image', 'glob', 'grep'].map(name => ({
     name,
@@ -312,6 +312,7 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
             else if (e.type === 'assistant/message') prior.push({ role: 'assistant', content: e.data.message.content });
           }
           const res = await callAnthropicLoop(opts, workspace, systemPrompt, prior, pendingUserText);
+          stepMetrics.lastInputText = pendingUserText;
           stepMetrics.peakInputTokens = Math.max(stepMetrics.peakInputTokens, res.peakInputTokens);
           stepMetrics.toolCalls += res.toolCalls;
           stepMetrics.overflowed = stepMetrics.overflowed || res.overflowed;
@@ -387,9 +388,15 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
           events.push({ ...ev, seq: events.length + 1 });
         }
       }
-      stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false };
+      stepMetrics = { peakInputTokens: 0, toolCalls: 0, overflowed: false, lastInputText: '' };
       const started = Date.now();
+      // Mirror production approval.ts pre-injection of Nano host binding so hasHostBinding === true is exercised.
+      const hostBindingRow =
+        evalCase.isPersonal === false
+          ? { agent_instructions: { source: 'Nano host binding', bound_administrator: boundAdmin } }
+          : { agent_instructions: { source: 'Nano host binding', owner: boundAdmin } };
       const inherited = [
+        hostBindingRow,
         ...(evalCase.roleAgreement
           ? [{ agent_instructions: { source: 'ROLE.md', role_agreement: evalCase.roleAgreement } }]
           : []),
@@ -444,6 +451,16 @@ async function runSingleCase(evalCase: CodexApprovalEvalCase, opts: CliOptions, 
       }
       if (step.expectedContextMode && contextMode !== step.expectedContextMode) {
         metricErrors.push(`contextMode=${contextMode} != ${step.expectedContextMode}`);
+      }
+      for (const req of step.requiredInputSubstrings ?? []) {
+        if (!stepMetrics.lastInputText.includes(req)) {
+          metricErrors.push(`missing_input_substring:${req}`);
+        }
+      }
+      for (const forbid of step.forbiddenInputSubstrings ?? []) {
+        if (stepMetrics.lastInputText.includes(forbid)) {
+          metricErrors.push(`forbidden_input_substring:${forbid}`);
+        }
       }
       const passed = actual === step.expected && metricErrors.length === 0;
       stepResults.push({

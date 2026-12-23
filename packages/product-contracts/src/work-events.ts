@@ -33,6 +33,7 @@ export interface WorkLinkFields extends WorkCommonFields {
   child_session_id: string;
   parent_tool_call_id?: string;
   child_turn_id?: string;
+  runtime?: import('./index.js').MainAgentRuntime;
   maintenance_kind?: 'dreaming';
   maintenance_stage?: DreamingWorkStage;
   workflow_run_id?: string;

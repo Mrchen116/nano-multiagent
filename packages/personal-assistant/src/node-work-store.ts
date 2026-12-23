@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   decodeWorkEvent,
+  resolveMaintenanceRuntime,
   workRedactedType,
   type DecodedWorkEvent,
   type WorkJournalEvent,
@@ -159,6 +160,19 @@ export class NodeWorkStore {
       CREATE INDEX IF NOT EXISTS node_work_event_dedup_root ON node_work_event_dedup(root_agent_id);
     `);
     this.backfillFromJournalIfEmpty();
+    // Older projections discarded links arriving before child registration.
+    // Recover only surviving Dreaming turns whose original parent is still present.
+    if (!this.db.prepare("SELECT 1 FROM metadata WHERE key='dreaming_links_v1'").get()) {
+      this.db.exec(`INSERT OR IGNORE INTO node_work_sessions(session_id,root_agent_id,scope,parent_session_id,payload,updated_at)
+        SELECT t.session_id,t.root_agent_id,'subagent',p.session_id,json_extract(j.event,'$.payload'),p.updated_at
+        FROM journal j JOIN node_work_sessions p ON p.session_id=json_extract(j.event,'$.session_id')
+          AND p.root_agent_id=json_extract(j.event,'$.root_agent_id') AND p.scope='global_main'
+        JOIN node_work_turns t ON t.session_id=json_extract(j.event,'$.payload.child_session_id')
+          AND t.root_agent_id=p.root_agent_id AND t.origin='dreaming'
+        WHERE json_valid(j.event) AND json_extract(j.event,'$.type')='session_linked'
+          AND json_extract(j.event,'$.payload.parent_session_id')=p.session_id;
+        INSERT OR IGNORE INTO metadata VALUES('dreaming_links_v1','1')`);
+    }
   }
 
   /** Monotonic local projection sequence preserved across journal rollovers. */
@@ -248,6 +262,16 @@ export class NodeWorkStore {
 
     if (fact?.type === 'session_linked') {
       const childId = fact.payload.child_session_id;
+      if (fact.payload.maintenance_kind === 'dreaming') {
+        if (session !== fact.payload.parent_session_id) return;
+        this.db.prepare(`INSERT INTO node_work_sessions(session_id,root_agent_id,scope,parent_session_id,runtime,payload,updated_at)
+          VALUES(?,?,'subagent',?,?,?,?)
+          ON CONFLICT(session_id) DO UPDATE SET payload=json_patch(payload,excluded.payload),
+            runtime=coalesce(runtime,excluded.runtime),updated_at=excluded.updated_at
+          WHERE root_agent_id=excluded.root_agent_id AND scope='subagent' AND parent_session_id=excluded.parent_session_id`)
+          .run(childId, root, session, fact.payload.runtime ?? null, JSON.stringify(fact.payload), observedAt);
+        return;
+      }
       const existing = this.db.prepare('SELECT payload FROM node_work_sessions WHERE session_id=?').get(childId) as { payload: string } | undefined;
       if (existing) {
         const merged = { ...JSON.parse(existing.payload), parent_session_id: fact.payload.parent_session_id, ...(fact.payload.parent_tool_call_id ? { parent_tool_call_id: fact.payload.parent_tool_call_id } : {}), ...(fact.payload.title ? { title: fact.payload.title } : {}), ...(fact.payload.maintenance_kind ? { maintenance_kind: fact.payload.maintenance_kind } : {}), ...(fact.payload.maintenance_stage ? { maintenance_stage: fact.payload.maintenance_stage } : {}) };
@@ -488,6 +512,12 @@ export class NodeWorkStore {
       .run(session, turnId, itemId, root, itemSeq, localSeq, itemKind, e.observed_at ?? null, serializedItem, utf8Bytes(serializedItem));
   }
 
+  /** Resolve delayed maintenance links from the recorded main, even after a switch. */
+  mainRuntime(agentId: string, sessionId: string) {
+    return (this.db.prepare("SELECT runtime FROM node_work_sessions WHERE root_agent_id=? AND session_id=? AND scope='global_main'")
+      .get(agentId, sessionId) as {runtime: import('@nano/product-contracts').MainAgentRuntime | null} | undefined)?.runtime ?? undefined;
+  }
+
   /** Permanent predecessor lineage unaffected by 3-day journal pruning. */
   runtimePredecessors(sessionId: string): string[] {
     const result: string[] = [];
@@ -663,16 +693,19 @@ export class NodeWorkStore {
     const delta = Math.max(0, (request.im_seq_offset ?? 0) - this.seqBase());
     const toCanonical = (n: number) => n + delta;
     const toLocal = (n: number) => n - delta;
-    const sessionMetaCache = new Map<string, { scope: string; maintenance_title?: string; maintenance_stage?: string }>();
+    const sessionMetaCache = new Map<string, { scope: string; native_trajectory_supported?: boolean; maintenance_title?: string; maintenance_stage?: string }>();
     const sessionMeta = (sessionId: string) => {
       const cached = sessionMetaCache.get(sessionId);
       if (cached) return cached;
       const row = this.db
-        .prepare('SELECT scope, payload FROM node_work_sessions WHERE session_id=?')
-        .get(sessionId) as { scope: string; payload: string } | undefined;
+        .prepare(`SELECT s.scope,s.payload,s.runtime,p.runtime AS parent_runtime,p.session_id AS parent
+          FROM node_work_sessions s LEFT JOIN node_work_sessions p ON p.session_id=s.parent_session_id
+            AND p.root_agent_id=s.root_agent_id AND p.scope='global_main' WHERE s.session_id=? AND s.root_agent_id=?`)
+        .get(sessionId, agentId) as { scope: string; payload: string; runtime: string | null; parent_runtime: string | null; parent: string | null } | undefined;
       const parsed = row ? (JSON.parse(row.payload) as Record<string, unknown>) : {};
       const meta = {
         scope: row?.scope ?? 'global_main',
+        native_trajectory_supported: Boolean(row?.parent && resolveMaintenanceRuntime(row.runtime, row.parent_runtime).nativeTrajectorySupported),
         ...(typeof parsed.title === 'string' ? { maintenance_title: parsed.title.slice(0, 240) } : {}),
         ...(typeof parsed.maintenance_stage === 'string' ? { maintenance_stage: parsed.maintenance_stage } : {}),
       };
@@ -777,6 +810,7 @@ export class NodeWorkStore {
         status: row.status,
         usage: parsed.usage ?? null,
         source_refs: Array.isArray(parsed.source_refs) ? parsed.source_refs : [],
+        ...(row.origin === 'dreaming' ? {native_trajectory_supported: meta.native_trajectory_supported} : {}),
         ...(row.origin === 'dreaming' && meta.maintenance_title ? { maintenance_title: meta.maintenance_title } : {}),
         ...(row.origin === 'dreaming' && meta.maintenance_stage ? { maintenance_stage: meta.maintenance_stage } : {}),
       };
@@ -1066,13 +1100,19 @@ export class NodeWorkStore {
     if (combined) {
       const beforeLocalSeq = request.before_seq !== undefined ? toLocal(request.before_seq) : Number.MAX_SAFE_INTEGER;
       const rows = this.db
-        .prepare(`SELECT t.* FROM node_work_turns t
-          JOIN node_work_sessions s ON s.session_id=t.session_id
-          WHERE t.root_agent_id=? AND (t.session_id=? OR (s.parent_session_id=? AND t.origin='dreaming')) AND t.seq<?
+        .prepare(`WITH RECURSIVE lineage(session_id,supersedes_session_id) AS (
+            SELECT session_id,supersedes_session_id FROM node_work_sessions WHERE session_id=? AND scope='global_main' AND retired=0
+            UNION
+            SELECT p.session_id,p.supersedes_session_id FROM lineage l JOIN node_work_sessions p ON p.session_id=l.supersedes_session_id
+            WHERE p.root_agent_id=? AND p.scope='global_main' AND p.retired=1 AND json_extract(p.payload,'$.retired_reason')='runtime_switch'
+          )
+          SELECT t.* FROM node_work_turns t
+          JOIN node_work_sessions s ON s.session_id=t.session_id AND s.root_agent_id=t.root_agent_id
+          WHERE t.root_agent_id=? AND (t.session_id=? OR (s.scope='subagent' AND s.parent_session_id IN (SELECT session_id FROM lineage) AND t.origin='dreaming')) AND t.seq<?
           ORDER BY t.seq DESC LIMIT ?`)
-        .all(agentId, main.session_id, main.session_id, beforeLocalSeq, limit + 1) as TurnRow[];
+        .all(main.session_id, agentId, agentId, main.session_id, beforeLocalSeq, limit + 1) as TurnRow[];
       const compactions = standaloneCompactions(main.session_id, beforeLocalSeq, limit + 1);
-      mergedTurns = [...rows.map(r => formatTurn(r, true, true)), ...compactions].sort(
+      mergedTurns = [...rows.map(r => formatTurn(r, summaryOnly, separate)), ...compactions].sort(
         (a, b) => Number(b.seq) - Number(a.seq),
       );
     } else {

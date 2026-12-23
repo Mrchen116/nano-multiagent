@@ -75,6 +75,7 @@ export function validateWorkPayload(type: string, p: Record<string, unknown>): b
       case 'session_linked':
         if (!['parent_session_id', 'child_session_id'].every(key => typeof p[key] === 'string' && !!p[key])) throw new WorkEventError('invalid_event');
         fields(p, ['parent_session_id', 'child_session_id', 'parent_tool_call_id', 'child_turn_id', 'workflow_run_id', 'title', 'description'], text);
+        fields(p, ['runtime'], isWorkerRuntime);
         fields(p, ['maintenance_kind'], value => value === 'dreaming');
         fields(p, ['maintenance_stage'], value => value === 'extract' || value === 'consolidate'); break;
       case 'turn_started': case 'turn_start':

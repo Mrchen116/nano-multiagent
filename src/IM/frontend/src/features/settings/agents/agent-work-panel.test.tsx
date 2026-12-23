@@ -703,7 +703,7 @@ it("reads only visible Work previews and loads the exact tool body when expanded
     payload: {id: "send", name: "send_message", status: "completed", work_facts: [
       {type: "message_sent", conversation_id: "group-a", message_id: "committed"},
     ]}};
-  view = {...view, native_trajectory_supported: true, timeline: "combined", catalog: "separate", turns: [dreaming, main]};
+  view = {...view, native_trajectory_supported: false, timeline: "combined", catalog: "separate", turns: [{...dreaming, native_trajectory_supported: true}, main]};
   mocks.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(
     url === "/im/v1/conversations" ? {items: []}
     : url.includes("/items?") ? {items: [preview, sent], revision: 8, next_cursor: null}

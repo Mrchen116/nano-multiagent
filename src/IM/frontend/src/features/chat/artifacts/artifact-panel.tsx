@@ -28,6 +28,8 @@ import { FileTypeBadge } from "../attachments/attachment-chip";
 import { ArtifactContentView } from "./artifact-content-view";
 import { ArtifactHoverTooltip } from "./artifact-hover-tooltip";
 import { useArtifactWorkspace } from "./artifact-context";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { isImeComposing } from "../ime-guard";
 import type { ArtifactTab } from "./artifact-types";
 import { SidebarAgentWorkView } from "./sidebar-agent-work-view";
 import { SidebarLauncher } from "./sidebar-launcher";
@@ -137,6 +139,8 @@ export function ArtifactPanel({
   const zh = i18n.language.startsWith("zh");
   const desktop = isDesktopClient();
   const isMac = typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+  const workspaceLayout = useOptionalWorkspaceLayout();
+  const managedByFourPane = Boolean(!asDrawer && workspaceLayout?.isDesktopFourPane);
 
   const {
     isOpen,
@@ -250,7 +254,9 @@ export function ArtifactPanel({
       setTabContextMenu(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isImeComposing(event)) {
+        event.preventDefault();
+        event.stopPropagation();
         setOverflowMenuPos(null);
         setTabContextMenu(null);
       }
@@ -280,7 +286,9 @@ export function ArtifactPanel({
     return Math.max(MIN_ARTIFACT_WIDTH, availableRowWidth - MIN_CHAT_WIDTH);
   }, [availableRowWidth]);
 
-  const effectiveInlineWidth = Math.min(Math.max(panelWidth, MIN_ARTIFACT_WIDTH), maxInlineWidth);
+  const effectiveInlineWidth = managedByFourPane && workspaceLayout
+    ? Math.max(MIN_ARTIFACT_WIDTH, workspaceLayout.solved.widths.side || panelWidth)
+    : Math.min(Math.max(panelWidth, MIN_ARTIFACT_WIDTH), maxInlineWidth);
 
   const effectiveStripWidth = useMemo(() => {
     if (measuredStripWidth > 0) return measuredStripWidth;
@@ -392,12 +400,12 @@ export function ArtifactPanel({
     asDrawer ? "artifact-panel--drawer" : "artifact-panel--inline",
     isMobile ? "artifact-panel--mobile" : "",
     !asDrawer && isExpanded ? "artifact-panel--expanded" : "",
-    dragging ? "artifact-panel--dragging" : "",
+    dragging || workspaceLayout?.isDraggingResize ? "artifact-panel--dragging" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
-  const inlineStyle = !asDrawer && !isExpanded ? { width: `${effectiveInlineWidth}px` } : undefined;
+  const inlineStyle = !asDrawer && !isExpanded && !managedByFourPane ? { width: `${effectiveInlineWidth}px` } : undefined;
   const showingLauncherView = desktop && !isMobile && (view === "launcher" || (view !== "files" && !activeTab));
   const showingFilesView = !showingLauncherView && (view === "files" || !activeTab);
 
@@ -445,7 +453,7 @@ export function ArtifactPanel({
       data-testid="artifact-panel"
       data-mode={isMobile ? "mobile" : asDrawer ? "drawer" : isExpanded ? "expanded" : "inline"}
     >
-      {!asDrawer && !isExpanded && (
+      {!asDrawer && !isExpanded && !managedByFourPane && (
         <div
           className="artifact-resize-handle"
           role="separator"

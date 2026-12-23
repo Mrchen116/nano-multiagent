@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { authFetch } from "../../auth/auth-fetch";
 import { useSidebarAgentWork } from "./sidebar-agent-work-stream";
 
-const desktop = vi.hoisted(() => ({ socket: null as any }));
+const desktop = vi.hoisted(() => ({ socket: null as any, requestTurns: vi.fn(async () => ({ turns: [], next_cursor: null })) }));
 
 vi.mock("../../../desktop/desktop-context", () => ({
   isDesktopClient: () => true,
@@ -17,7 +17,7 @@ vi.mock("../../../desktop/desktop-work-stream", () => ({
     desktop.socket = opts;
     return {
       close: vi.fn(),
-      requestTurns: vi.fn(async () => ({ turns: [], next_cursor: null })),
+      requestTurns: desktop.requestTurns,
       requestItem: vi.fn(async () => null),
     };
   },
@@ -97,4 +97,36 @@ it("keeps streaming text isolated per session when multiple sessions interleave"
     result.current.openSubExecution("w");
   });
   expect(result.current.liveStream?.text).toBe("another session");
+});
+
+it("uses sequence cursors on the combined local Desktop timeline", async () => {
+  const result = await start();
+  act(() => desktop.socket.onReady({ ...base, timeline: "combined", next_cursor: "47" }));
+  await act(async () => { await result.current.loadEarlier(); });
+  expect(desktop.requestTurns).toHaveBeenCalledWith({ sessionId: "s", beforeSeq: 47, limit: 20 });
+});
+
+it.each([true, false])("reloads authorized Dreaming on live switch (new DSH: %s)", async (newDsh) => {
+  const result = await start();
+  const old = {session_id:"old-dream",turn_id:"1",seq:3,status:"completed",origin:"dreaming",items:[],native_trajectory_supported:!newDsh};
+  act(() => desktop.socket.onReady({...base,timeline:"combined",turns:[old]}));
+  const emit = (session_id:string,type:string,payload:object,turn_id?:string) =>
+    act(() => desktop.socket.onEvent({kind:"journal",events:[{session_id,type,payload,turn_id,seq:9,event_id:type}]}));
+  const previous = desktop.socket;
+  emit("new","session_registered",{scope:"global_main",supersedes_session_id:"s"});
+  await waitFor(() => expect(desktop.socket).not.toBe(previous));
+  const main = {session_id:"new",turn_id:"2",seq:7,status:"completed",origin:"inbox",items:[]};
+  const switched = {...base,main_session_id:"new",timeline:"combined",turns:[main,old]};
+  act(() => desktop.socket.onReady(switched));
+  const current = desktop.socket;
+  emit("new","session_linked",{maintenance_kind:"dreaming",child_session_id:"new-dream"});
+  expect(result.current.view?.other_executions).toEqual([]);
+  emit("new-dream","turn_started",{origin:"dreaming"},"3");
+  await waitFor(() => expect(desktop.socket).not.toBe(current));
+  const dream = {...old,session_id:"new-dream",turn_id:"3",seq:9,status:"running",native_trajectory_supported:newDsh};
+  act(() => desktop.socket.onReady({...switched,turns:[dream,main,old]}));
+  emit("new-dream","message",{role:"assistant",text:"done"},"3");
+  emit("new-dream","turn_end",{status:"completed"},"3");
+  expect(result.current.turns.map(t => t.session_id)).toEqual(["old-dream","new","new-dream"]);
+  expect(result.current.turns.at(-1)).toMatchObject({native_trajectory_supported:newDsh,status:"completed",items:[{payload:{text:"done"}}]});
 });

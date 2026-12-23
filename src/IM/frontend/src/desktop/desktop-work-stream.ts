@@ -25,7 +25,7 @@ export interface DesktopLocalWorkStreamOptions {
 }
 
 export interface DesktopLocalWorkStreamHandle {
-  requestTurns(params: { sessionId: string; beforeTurn?: string; limit?: number }): Promise<WorkTurnPage>;
+  requestTurns(params: { sessionId: string; beforeTurn?: string; beforeSeq?: number; limit?: number }): Promise<WorkTurnPage>;
   requestItem(params: { sessionId: string; turnId: string; itemId: string }): Promise<WorkItem>;
   close(): void;
 }
@@ -133,6 +133,7 @@ export function openDesktopLocalWorkStream(
       sendRequest<WorkTurnPage>({
         action: "turns",
         sessionId: params.sessionId,
+        ...(params.beforeSeq !== undefined ? { beforeSeq: params.beforeSeq } : {}),
         ...(params.beforeTurn ? { beforeTurn: params.beforeTurn } : {}),
         ...(typeof params.limit === "number" ? { limit: params.limit } : {}),
       }),

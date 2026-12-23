@@ -21,6 +21,7 @@ import {
   isDistillConversationEligible,
 } from "./distill-selection";
 import { hasSidebarContextActions, SidebarRowContextMenu } from "./sidebar-context-menu";
+import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
 
 interface SidebarAgent {
   agent_id: string;
@@ -174,6 +175,8 @@ const ChatRowSummary = memo(function ChatRowSummary({chat, selfUserId, agentStat
   />;
 });
 
+export const GLOBAL_CHAT_SEARCH_EVENT = "crewden:global-search";
+
 export function ConversationSidebar({
   conversations,
   searchConversations = conversations,
@@ -235,6 +238,7 @@ export function ConversationSidebar({
   const listFilter = useRef<FilterKey>(initialSearch?.listFilter ?? initialSearch?.filter ?? "all");
   const listRef = useRef<HTMLUListElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingSearchFocusRef = useRef(false);
   const restoreScroll = useRef<number | null>(initialSearch?.scrollTop ?? null);
   const [pendingContactId, setPendingContactId] = useState<string | null>(null);
   const [showAllContacts, setShowAllContacts] = useState(false);
@@ -244,6 +248,7 @@ export function ConversationSidebar({
     searchState.current = {...searchState.current, ...update};
     onSearchChange?.(searchState.current);
   };
+  const workspaceLayout = useOptionalWorkspaceLayout();
   const [contextMenu, setContextMenu] = useState<{ conversationId: string; x: number; y: number } | null>(null);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
 
@@ -252,23 +257,55 @@ export function ConversationSidebar({
     setActiveSearchIndex(0);
   }, [search, filter]);
 
+  const listVisibleInFourPane = workspaceLayout?.solved.visible.list ?? true;
   useEffect(() => {
-    function handleGlobalKeyDown(event: KeyboardEvent) {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
-      if (distillMode || !searchInputRef.current) return;
-      if (document.querySelector('[role="dialog"]')) return;
-      event.preventDefault();
+    if (!pendingSearchFocusRef.current || !listVisibleInFourPane) return;
+    pendingSearchFocusRef.current = false;
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, [listVisibleInFourPane]);
+
+  useEffect(() => {
+    function activateGlobalSearch() {
+      if (distillMode || !searchInputRef.current || hasBlockingOverlayOpen()) return false;
+      const shouldRevealList = Boolean(
+        workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.list,
+      );
       if (!searchActive && searchMessages) {
         listFilter.current = filter;
         saveSearch({ listFilter: filter });
         setSearchActive(true);
       }
-      searchInputRef.current.focus();
-      searchInputRef.current.select();
+      if (shouldRevealList) {
+        pendingSearchFocusRef.current = true;
+        workspaceLayout?.revealList();
+      } else {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+      return true;
     }
+
+    function handleGlobalKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
+      if (activateGlobalSearch()) {
+        event.preventDefault();
+      }
+    }
+
+    function handleGlobalSearchEvent(event: Event) {
+      // Chat sidebar owns global search while mounted; prevent fallback focus leaks during modal/distill blocks.
+      event.preventDefault();
+      activateGlobalSearch();
+    }
+
     window.addEventListener("keydown", handleGlobalKeyDown);
-    return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [distillMode, filter, searchActive, searchMessages]);
+    window.addEventListener(GLOBAL_CHAT_SEARCH_EVENT, handleGlobalSearchEvent);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+      window.removeEventListener(GLOBAL_CHAT_SEARCH_EVENT, handleGlobalSearchEvent);
+    };
+  }, [distillMode, filter, searchActive, searchMessages, workspaceLayout]);
 
   const directory = useMentionDirectory();
   // Fingerprint directory contents so periodic polling with identical contacts does not reset open

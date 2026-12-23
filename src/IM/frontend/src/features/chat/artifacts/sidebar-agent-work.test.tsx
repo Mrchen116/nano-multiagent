@@ -462,7 +462,7 @@ describe("Sidebar Agent Work & Popover integration", () => {
         main_runtime: "dsh",
         native_trajectory_supported: true,
         timeline: "combined",
-        turns: dreamingTurns,
+        turns: dreamingTurns.map(turn => ({...turn, native_trajectory_supported: turn.session_id === "dreaming-extract-1"})),
       })));
     });
     renderRouter({
@@ -483,7 +483,7 @@ describe("Sidebar Agent Work & Popover integration", () => {
     expect(screen.getByText("Dreaming failed after 3 repairs.")).toBeVisible();
     const traceLinks = screen.getAllByRole("link", { name: /查看 Dreaming 轨迹/ });
     expect(traceLinks[0]).toHaveAttribute("href", "/settings/agents/pa-1?view=work&work_view=trajectory&execution=dreaming-extract-1");
-    expect(traceLinks[1]).toHaveAttribute("href", "/settings/agents/pa-1?view=work&work_view=trajectory&execution=dreaming-consolidate-1");
+    expect(traceLinks).toHaveLength(1);
   });
 
   it("hides the Dreaming trace link in sidebar for external CLI agents while keeping inline details", async () => {

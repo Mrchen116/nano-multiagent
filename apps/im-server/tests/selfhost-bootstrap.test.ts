@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { expectPrivateFile } from './helpers/private-file.js';
+import { expectPrivateFile, grantInheritedGuestRead, expectInheritedGuestRead } from './helpers/private-file.js';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -75,6 +75,29 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     } finally {
       await app2.close();
     }
+  });
+
+  it.runIf(process.platform === 'win32')('isolates new secrets from inherited access and leaves existing files alone', () => {
+    delete process.env.IM_JWT_SECRET;
+    delete process.env.IM_PUBLIC_MODE;
+    const dir = temporaryDirectory('im 密钥 ');
+    const db = join(dir, 'im.db');
+    const secret = join(dir, '.im_jwt_secret');
+    grantInheritedGuestRead(dir);
+    const control = join(dir, 'control');
+    writeFileSync(control, 'control');
+    expectInheritedGuestRead(control);
+    expect(resolveSecret(db)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expectPrivateFile(secret);
+
+    const existing = join(dir, 'existing');
+    mkdirSync(existing);
+    const existingPath = join(existing, '.im_jwt_secret');
+    const fixture = 'synthetic-existing-secret-for-test-only';
+    writeFileSync(existingPath, fixture);
+    expect(resolveSecret(join(existing, 'im.db'))).toBe(fixture);
+    expect(readFileSync(existingPath, 'utf8')).toBe(fixture);
+    expectInheritedGuestRead(existingPath);
   });
 
   it('keeps explicit env precedence, public-mode enforcement, :memory: isolation, and corrupted secret failure', () => {

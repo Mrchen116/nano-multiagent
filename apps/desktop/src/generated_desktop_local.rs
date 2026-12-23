@@ -862,6 +862,7 @@ fn ipc_work_request(v: &Value) -> bool {
         && obj.get("turnId").is_none_or(|v| v.is_string())
         && obj.get("itemId").is_none_or(|v| v.is_string())
         && obj.get("beforeTurn").is_none_or(|v| v.is_string())
+        && obj.get("beforeSeq").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("limit").is_none_or(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991)))
 }
 

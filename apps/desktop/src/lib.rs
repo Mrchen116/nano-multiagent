@@ -981,11 +981,19 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let (published, live) = tokio::sync::watch::channel(false);
         let app = Router::new().route("/desktop/internal/shutdown", post(move |headers: HeaderMap| {
             let token = headers["x-crewden-reload-token"].clone();
             tx.send(token.clone()).unwrap();
+            let mut live = live.clone();
             async move {
-                if token == "live" { StatusCode::OK } else { StatusCode::FORBIDDEN }
+                if token == "live" {
+                    return StatusCode::OK;
+                }
+                // A retry can read the state as soon as the rejection reaches the client.
+                tokio::time::timeout(Duration::from_secs(1), live.wait_for(|ready| *ready))
+                    .await.expect("live state publication timed out").unwrap();
+                StatusCode::FORBIDDEN
             }
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -996,6 +1004,9 @@ mod tests {
                 "pid": std::process::id(), "port": port, "ready": true,
                 "im_origin": "", "reload_token": token, "boot_nonce": "test"
             })).unwrap();
+            if token == "live" {
+                published.send(true).unwrap();
+            }
             let received = tokio::time::timeout(Duration::from_secs(5), calls.recv()).await.unwrap();
             assert_eq!(received.unwrap(), token);
         }

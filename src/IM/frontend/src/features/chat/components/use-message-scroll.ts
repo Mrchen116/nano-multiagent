@@ -7,6 +7,8 @@ import type { OptimisticSendItem } from "../optimistic-send-store";
 import { listenForMessageBrowsing } from "./message-scroll-gestures";
 import { type HistoryScrollAnchor, historyAnchorAt, restoredScrollTop } from "./message-scroll-geometry";
 import { useMessageReadBoundary } from "./use-message-read-boundary";
+import { useReflowReadingAnchor } from "../hooks/use-reflow-reading-anchor";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 
 type ScrollMode = "following" | "browsing" | "jumping";
 
@@ -83,6 +85,7 @@ export function useMessageScroll({
   const oldestRequestedForReturn = useRef<string | undefined>(undefined);
   const lastMessageIdRef = useRef<string | null>(null);
   const forceScrollToBottomRef = useRef(false);
+  const workspaceLayout = useOptionalWorkspaceLayout();
   function messageRows(): HTMLElement[] {
     const el = messagesContainerRef.current;
     if (!el) return [];
@@ -126,6 +129,12 @@ export function useMessageScroll({
       recordScrollGeometry(el);
     }
   }
+
+  useReflowReadingAnchor(messagesContainerRef, {
+    isPinnedToBottom: () => scrollStateRef.current.mode === "following",
+    writeScrollTop,
+    registerCapture: (fn) => workspaceLayout?.registerAnchorCapture("main", fn),
+  });
 
   function jumpInstantToBottom(el: HTMLElement) {
     const beforeTop = el.scrollTop;

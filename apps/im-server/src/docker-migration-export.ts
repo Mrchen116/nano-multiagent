@@ -1,12 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import bcrypt from "bcryptjs";
 import { classifyOriginSecurity } from "@nano/product-contracts";
+import { createWindowsPrivate } from "./windows-private.js";
 import { openDatabase } from "./db.js";
 import { humanUserSql, isReservedUsername } from "./identity.js";
 
@@ -441,9 +442,12 @@ async function writeTarGzArchive(
   const entries: TarEntrySpec[] = [];
   await collectTarEntries(sourceBundleDir, bundleFolderName, entries);
   const mtime = Math.floor(Date.now() / 1000);
-  const tempPath = `${destinationTarGzPath}.${randomUUID()}.tmp`;
+  // Keep even the first gzip bytes under the private ACL, outside the tar input.
+  const tempPath = process.platform === "win32"
+    ? join(dirname(sourceBundleDir), "archive.tmp")
+    : `${destinationTarGzPath}.${randomUUID()}.tmp`;
   const gzip = createGzip({ level: 6 });
-  const outStream = createWriteStream(tempPath, { mode: 0o600 });
+  const outStream = createWriteStream(tempPath, { flags: process.platform === "win32" ? "r+" : "w", mode: 0o600 });
   const pipeDone = pipeline(gzip, outStream);
 
   const writeChunk = async (chunk: Buffer): Promise<void> => {
@@ -518,8 +522,14 @@ async function writeTarGzArchive(
     await writeChunk(Buffer.alloc(1024, 0));
     gzip.end();
     await pipeDone;
-    await chmod(tempPath, 0o600).catch(() => {});
-    await rename(tempPath, destinationTarGzPath);
+    if (process.platform === "win32") {
+      // Publish the same protected file without replacing an existing export.
+      // Staging cleanup removes its temporary name.
+      await link(tempPath, destinationTarGzPath);
+    } else {
+      await chmod(tempPath, 0o600).catch(() => {});
+      await rename(tempPath, destinationTarGzPath);
+    }
   } catch (error) {
     gzip.destroy();
     outStream.destroy();
@@ -561,6 +571,7 @@ export async function exportDockerMigrationArchive(
     const { origin: publicUrl, hostPort, isPrivateHttp } = validatePublicUrl(input.publicUrl);
 
     stagingDir = join(resolvedOutputDir, `.staging-${randomUUID()}`);
+    if (process.platform === "win32") createWindowsPrivate(stagingDir, "export");
     const bundleRoot = join(stagingDir, "crewden-im-migration");
     const seedDataDir = join(bundleRoot, "seed-data");
     await mkdir(seedDataDir, { recursive: true, mode: 0o700 });

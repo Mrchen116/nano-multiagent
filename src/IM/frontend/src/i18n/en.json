@@ -1494,6 +1494,24 @@
     }
   },
   "chat": {
+    "workspaceLayout": {
+      "resizeList": "Resize conversation list (double-click to reset)",
+      "resizeThread": "Resize thread panel (double-click to reset)",
+      "resizeSidebar": "Resize side workspace (double-click to reset)",
+      "collapseList": "Collapse conversation list",
+      "collapseListShortcut": "Collapse list (⌘⇧S)",
+      "expandList": "Expand conversation list",
+      "expandListShortcut": "Expand list (⌘⇧S)",
+      "pullRestoreSplit": "Restore split panes",
+      "expandThread": "Expand thread",
+      "expandThreadShortcut": "Expand thread (⌘⇧E)",
+      "restoreSplit": "Restore split view",
+      "restoreSplitShortcut": "Restore split view (Esc)",
+      "backToMainChat": "Back to main chat",
+      "openSidebar": "Open side workspace",
+      "closeSidebar": "Close side workspace",
+      "expandWideTable": "Expand thread to view full table"
+    },
     "browserVersion": {
       "title": "Update your browser to open chat",
       "description": "Your browser version is too old to display chat. Update to Safari 16.4 or later, or open Crewden in the latest Chrome on your computer.",
