@@ -313,7 +313,7 @@ export function desktopAttachmentStatus(paths: string[]): Promise<DesktopReply<"
 
 /** Read a previously committed IM download by receipt without exposing a local path API. */
 export async function previewDesktopAttachment(
-  path: string, downloadId: string, kind: "text" | "pdf" | "html", signal: AbortSignal,
+  path: string, downloadId: string, kind: "text" | "pdf" | "html" | "excel", signal: AbortSignal,
 ): Promise<Response> {
   const request = desktopRequest("attachmentPreview", {
     context_epoch: await systemActionEpoch(), path, download_id: downloadId, kind,
