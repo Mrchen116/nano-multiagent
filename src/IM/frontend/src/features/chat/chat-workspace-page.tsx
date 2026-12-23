@@ -1,45 +1,51 @@
+import * as Dialog from "@radix-ui/react-dialog";
 import { LanEntry } from "../../desktop/desktop-lan";
 import { JoinRequestsEntry } from "./components/join-requests-entry";
-import { useDesktopHistoryPage, useCaptureDesktopText, useDesktopHistory, useWarmRecentDesktopChat } from "./desktop-history-view";
+import {
+  useDesktopHistoryPage,
+  useCaptureDesktopText,
+  useDesktopHistory,
+  useWarmRecentDesktopChat
+} from "./desktop-history-view";
 import { randomUuid } from "../../random-uuid";
 import { ArrowLeft } from "lucide-react";
-import { WorkspaceWelcome } from './components/workspace-welcome';
-import { AgentLifecycleChatNotice } from '../settings/agents/agent-lifecycle';
-import { personalAgentRefetchInterval } from '../settings/agents/personal-agent-entry';
-import { PersonalAgentDialog } from '../personal-agent/personal-agent-dialog';
-import { FirstUseWelcome } from '../onboarding/first-use-welcome';
-import { directAgentStatus, PersonalAgentCollaboration } from '../personal-agent/personal-agent-collaboration';
-import { getPersonalAgent, renamePersonalAgent } from '../personal-agent/personal-agent-api';
+import { WorkspaceWelcome } from "./components/workspace-welcome";
+import { AgentLifecycleChatNotice } from "../settings/agents/agent-lifecycle";
+import { personalAgentRefetchInterval } from "../settings/agents/personal-agent-entry";
+import { PersonalAgentDialog } from "../personal-agent/personal-agent-dialog";
+import { FirstUseWelcome } from "../onboarding/first-use-welcome";
+import { directAgentStatus, PersonalAgentCollaboration } from "../personal-agent/personal-agent-collaboration";
+import { getPersonalAgent, renamePersonalAgent } from "../personal-agent/personal-agent-api";
 import { ConversationTasksPanel } from "../tasks/conversation-tasks-panel";
 import {
   isConversationTasksEligible,
   readConversationTaskPrefs,
   resolveConversationTasksVisible,
   writeConversationTaskPrefs,
-  type ConversationTaskFilter,
+  type ConversationTaskFilter
 } from "../tasks/conversation-tasks-prefs";
-import { listNodes as fetchNodes, type NodeUpdateView } from '../settings/im-settings-api';
-import { nodeUpdateActive } from '../settings/nodes/node-update-panel';
+import { listNodes as fetchNodes, type NodeUpdateView } from "../settings/im-settings-api";
+import { nodeUpdateActive } from "../settings/nodes/node-update-panel";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import * as Dialog from "@radix-ui/react-dialog";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
 import { actOnDesktopSidebarBrowser, closeDesktopSidebarTerminal } from "../../desktop/desktop-api";
 import { isDesktopClient, isDesktopSoloMode } from "../../desktop/desktop-context";
 import { useDesktopLocalAgentMap } from "../../desktop/use-desktop-local-agents";
-import {
-  retryDesktopSoloStartupNow,
-  useDesktopSoloStartupStore,
-} from "../../desktop/desktop-solo-startup";
+import { retryDesktopSoloStartupNow, useDesktopSoloStartupStore } from "../../desktop/desktop-solo-startup";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopWorkspaceSwitchDialog } from "../../desktop/desktop-workspace-switch-dialog";
 import { ArtifactWorkspaceProvider, useArtifactWorkspace } from "./artifacts/artifact-context";
 import type { ArtifactTab, SidebarWorkCandidate } from "./artifacts/artifact-types";
 import { extractConversationArtifacts } from "./artifacts/artifact-inventory";
 import { DesktopSidebarHostPanel } from "./artifacts/desktop-sidebar-host-panel";
-
-import { InAppToast } from "./components/in-app-toast";
-
 import { useIsMobile } from "../../hooks/use-is-mobile";
 import { useTranslation } from "../../i18n";
 import { AvatarIdentities, contactPresenceStatus } from "./components/avatar";
@@ -49,7 +55,7 @@ import {
   isAgentUnavailableForHandling,
   resolveAgentStatus,
   resolveContactStatus,
-  type AgentDisplayStatus,
+  type AgentDisplayStatus
 } from "./agent-presence";
 import { applyRealtimeStatusEvent } from "./agent-status-cache";
 import {
@@ -76,87 +82,90 @@ import {
   updateConversation,
   type AgentRow
 } from "./chat-api";
+import { toChatWsEvent } from "./chat-stream-reducer";
 import {
-  applyWsEvent,
-  mergeTimelineItems,
-  emptyConversationState,
-  toChatWsEvent,
-  type ConversationState
-} from "./chat-stream-reducer";
-import { createDeltaBatcher, type DeltaBatcher } from "./delta-batcher";
-import { createThreadRefresh, patchPendingChatReads, refreshChatQueries, scheduleChatList, updateUnreadThreads } from "./chat-event-refresh";
+  patchPendingChatReads,
+  refreshChatQueries,
+  scheduleChatList,
+  updateUnreadThreads
+} from "./chat-event-refresh";
 import { invalidateMessagePreviews } from "./message-preview-cache";
-import { pruneContextMessage, pruneDiscardedHistory, retireChatReadCache } from "./chat-read-cache";
-import { listAgentSummaries } from "../settings/agents/im-agent-config-api";
+import { retireChatReadCache } from "./chat-read-cache";
+import {
+  listAgentSummaries,
+  getAgentCapabilities,
+  getAgentConfig,
+  normalizeAllowlistOptions
+} from "../settings/agents/im-agent-config-api";
 import { useAuthStore } from "../auth/auth-store";
-import { discardOnLeave, forgetInteractionBackground, loadWatermarks, resumeConversation, retryPendingDiscards, retryPrivateDrafts } from "./interaction-background";
+import {
+  discardOnLeave,
+  forgetInteractionBackground,
+  loadWatermarks,
+  resumeConversation,
+  retryPendingDiscards,
+  retryPrivateDrafts
+} from "./interaction-background";
 import { subscribeUserStream } from "../../realtime/user-stream";
 import { clearLocalUnreadFeedback, useLocalUnreadFeedback } from "../notifications/local-unread-feedback";
-import type { UnreadThreadJumpOutcome } from "./components/thread-unread-jump-pill";
 import {
   classifyConversationKind,
   type AgentHealthSummary,
   type Attachment,
   type Actor,
-  type BackgroundReturn,
   type Conversation,
   type Message,
-  type PermissionRequest,
-  type TimelineItem,
-  type UnreadThreadSummary,
-  type WsEvent
+  type TimelineItem
 } from "./chat-types";
-import {
-  getAgentCapabilities,
-  getAgentConfig,
-  normalizeAllowlistOptions,
-} from "../settings/agents/im-agent-config-api";
-import {
-  buildSlashCommands,
-  buildSlashSkills,
-  resolveEnabledSkills,
-
-} from "./components/slash-candidates";
+import { buildSlashCommands, buildSlashSkills, resolveEnabledSkills } from "./components/slash-candidates";
 import { ConversationSidebar } from "./components/conversation-sidebar";
 import { PersonalAgentEntry } from "./components/personal-agent-entry";
 import {
   hydrateOptimisticSends,
   reconcileConfirmedMessages,
   registerOptimisticCallbacks,
-  useFailedSendConversationIds,
+  useFailedSendConversationIds
 } from "./optimistic-send-store";
 import { DISTILL_ENTRY_ENABLED, isDistillConversationEligible } from "./components/distill-selection";
-import {
-  GroupSettings,
-  type GroupSettingsAgentOption,
-  type GroupSettingsMember
-} from "./components/group-settings";
+import { GroupSettings, type GroupSettingsAgentOption, type GroupSettingsMember } from "./components/group-settings";
 import {
   IdentityCardPopover,
   formatAgentOwnershipSubtitle,
   resolveIdentitySubject,
-  type IdentityCardAnchor,
+  type IdentityCardAnchor
 } from "./components/identity-card-popover";
 import { PendingConversationPane } from "./components/pending-conversation-pane";
+import {
+  clearMessageTargetHighlight,
+  flashMessageTarget,
+  notifyMessageScrollerNavigation
+} from "./components/message-navigation";
 import { MessagePane } from "./components/message-pane";
-import { clearMessageTargetHighlight, flashMessageTarget, notifyMessageScrollerNavigation } from "./components/message-navigation";
 import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
 import { NewChatModal } from "./components/new-chat-modal";
-import { clearComposerConversationDraft, composerStoreFor, readingPositionStoreFor, writeComposerSnapshot, EMPTY_COMPOSER_SNAPSHOT, forgetComposerConversation, restoreComposerMembership, useComposerDraftPreviews, type ComposerSnapshot } from "./components/composer-draft-store";
+import {
+  clearComposerConversationDraft,
+  composerStoreFor,
+  readingPositionStoreFor,
+  writeComposerSnapshot,
+  EMPTY_COMPOSER_SNAPSHOT,
+  forgetComposerConversation,
+  restoreComposerMembership,
+  useComposerDraftPreviews,
+  type ComposerSnapshot
+} from "./components/composer-draft-store";
 import { NewGroupModal } from "./components/new-group-modal";
-
 import { InteractionSubmissionError } from "./interactive/submission-error";
 import { retryOfflineSessionNow } from "../auth/auth-session";
 import {
   getChatCacheGeneration,
   loadChatListCache,
   saveConversationsCache,
-  savePersonalAgentCache,
+  savePersonalAgentCache
 } from "./chat-list-cache";
-
-const HISTORY_PAGE_SIZE = 50;
+import { useChatHistory, HISTORY_PAGE_SIZE } from "./use-chat-history";
 
 function isAccessDenied(error: unknown): boolean {
   // Only conversation-scoped revocation/deletion (403/404) closes a chat.
@@ -171,207 +180,7 @@ type ChatWorkspaceError = {
   submissionMessageId?: string;
 };
 
-function mergeBackgroundReturns(
-  fromServer: BackgroundReturn[] | undefined,
-  fromStream: BackgroundReturn[] | undefined,
-): BackgroundReturn[] {
-  const byTaskId = new Map<string, BackgroundReturn>();
-  for (const item of fromServer ?? []) byTaskId.set(item.task_id, item);
-  // A history response can lag the already-received live event. Preserve the
-  // live terminal projection for duplicate task ids while retaining any other
-  // durable history entries.
-  for (const item of fromStream ?? []) byTaskId.set(item.task_id, item);
-  return [...byTaskId.values()].sort((a, b) => {
-    const aSeq = typeof a.seq === "number" ? a.seq : Number.MAX_SAFE_INTEGER;
-    const bSeq = typeof b.seq === "number" ? b.seq : Number.MAX_SAFE_INTEGER;
-    return aSeq - bSeq;
-  });
-}
-
-export function mergeMessageWithExisting(message: Message, existing?: Message): Message {
-  let out = message;
-  if (message.process_summary && existing) {
-    out = { ...out, tool_calls: existing.tool_calls, thinking: existing.thinking };
-  }
-  if (!message.token_usage && existing?.token_usage) {
-    out = {
-      ...out,
-      token_usage: existing.token_usage,
-      delivery_status: existing.delivery_status
-    };
-  }
-  const permission_requests = mergePermissionRequests(
-    message.permission_requests,
-    existing?.permission_requests
-  );
-  if (
-    permission_requests.length > 0
-    || (message.permission_requests?.length ?? 0) > 0
-    || (existing?.permission_requests?.length ?? 0) > 0
-  ) {
-    out = { ...out, permission_requests };
-  }
-  const processById = new Map((message.reply_process ?? []).map(item => [item.item_id, item]));
-  for (const item of existing?.reply_process ?? []) {
-    const stored = processById.get(item.item_id);
-    if (!stored || stored.status === "running" || item.status !== "running") processById.set(item.item_id, item);
-  }
-  if (processById.size) {
-    out = {...out, reply_process: [...processById.values()].sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER))};
-    // Process-only terminal replies may have no token usage to preserve their state.
-    if (out.delivery_status === "running" && existing && existing.delivery_status !== "running") {
-      out = {...out, delivery_status: existing.delivery_status};
-    }
-  }
-  const background_returns = mergeBackgroundReturns(
-    message.background_returns,
-    existing?.background_returns,
-  );
-  if (
-    background_returns.length > 0
-    || (message.background_returns?.length ?? 0) > 0
-    || (existing?.background_returns?.length ?? 0) > 0
-  ) {
-    out = { ...out, background_returns };
-  }
-  return out;
-}
-
-function streamReducer(
-  state: ConversationState,
-  action:
-    | { type: "reset"; conversationId: string; timeline: TimelineItem[]; readThroughMessageId?: string; preserveMessageIds?: ReadonlySet<string>; discardedMessageIds?: ReadonlySet<string> }
-    | { type: "prepend_history"; timeline: TimelineItem[] }
-    | { type: "retire_history"; conversationId: string }
-    | { type: "event"; event: WsEvent; sendersById?: Record<string, string | undefined> }
-    | { type: "events"; events: WsEvent[]; sendersById?: Record<string, string | undefined> }
-    | { type: "append_optimistic"; message: Message }
-    | { type: "patch_thread_unread"; rootMessageId: string; unreadCount: number }
-    | { type: "patch_thread_root"; message: Message }
-    | { type: "converge_credential_request"; conversationId: string; messageId: string; credentialRequest: import("@nano/product-contracts").ChatCredentialRequest }
-): ConversationState {
-  if (action.type === "converge_credential_request") {
-    if (state.conversation_id !== action.conversationId) return state;
-    let changed = false;
-    const timeline = (state.timeline ?? []).map((item) => {
-      if (item.type !== "message" || item.message.id !== action.messageId || !item.message.credential_requests?.length) {
-        return item;
-      }
-      const nextCreds = item.message.credential_requests.map((c) => {
-        if (c.request_id !== action.credentialRequest.request_id) return c;
-        if (c.status !== "pending" && action.credentialRequest.status === "pending") return c;
-        changed = true;
-        return action.credentialRequest;
-      });
-      return { ...item, message: { ...item.message, credential_requests: nextCreds } };
-    });
-    if (!changed) return state;
-    return {
-      ...state,
-      timeline,
-      messages: timeline.flatMap((item) => (item.type === "message" ? [item.message] : [])),
-    };
-  }
-  if (action.type === "retire_history") return { ...emptyConversationState, conversation_id: action.conversationId };
-  if (action.type === "patch_thread_unread") {
-    let changed = false;
-    const timeline = (state.timeline ?? []).map((item) => {
-      if (item.type !== "message" || item.message.id !== action.rootMessageId || !item.message.thread) return item;
-      if ((item.message.thread.unread_count ?? 0) === action.unreadCount) return item;
-      changed = true;
-      return {
-        type: "message" as const,
-        message: { ...item.message, thread: { ...item.message.thread, unread_count: action.unreadCount } },
-      };
-    });
-    return changed
-      ? { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) }
-      : state;
-  }
-  if (action.type === "patch_thread_root") {
-    if (action.message.conversation_id !== state.conversation_id) return state;
-    let found = false;
-    const timeline = (state.timeline ?? []).map((item) => {
-      if (item.type !== "message" || item.message.id !== action.message.id) return item;
-      found = true;
-      return { type: "message" as const, message: mergeMessageWithExisting(action.message, item.message) };
-    });
-    return found
-      ? { ...state, timeline, messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []) }
-      : state;
-  }
-  if (action.type === "reset" || action.type === "prepend_history") {
-    const targetConversationId = action.type === "reset" ? action.conversationId : state.conversation_id;
-    if (targetConversationId === null) return state;
-    // REST does not carry live-only token usage. Preserve that projection while
-    // merging the typed union so a refetch cannot erase a boundary or token chip.
-    const existingById = state.conversation_id === targetConversationId
-      ? new Map(state.messages.map((m) => [m.id, m]))
-      : new Map<string, Message>();
-    const incoming = action.timeline.flatMap((rawItem): TimelineItem[] => {
-      // Query cache hydrated by an older client can retain bare messages. Keep
-      // that cache usable while normalizing the new REST union at this seam.
-      const item: TimelineItem = "type" in rawItem
-        ? rawItem
-        : { type: "message", message: rawItem as unknown as Message };
-      if (item.type !== "message") return [item];
-      if (action.type === "reset" && action.discardedMessageIds?.has(item.message.id)) return [];
-      const existing = existingById.get(item.message.id);
-      const message = action.type === "reset" && existing && action.preserveMessageIds?.has(item.message.id)
-        ? existing
-        : mergeMessageWithExisting(item.message, existing);
-      return [{ type: "message", message }];
-    });
-    const retained = action.type === "reset"
-      ? state.conversation_id === targetConversationId
-        ? [
-            ...(state.timeline?.filter((item) => item.type === "agent_config_changed") ?? []),
-            ...state.messages
-              .filter((message) => action.preserveMessageIds?.has(message.id))
-              .map((message) => ({ type: "message" as const, message }))
-          ]
-        : []
-      : state.timeline ?? state.messages.map((message) => ({ type: "message" as const, message }));
-    const merged = mergeTimelineItems(retained, incoming);
-    const messages = merged.flatMap((item) => item.type === "message" ? [item.message] : []);
-    const preserveBoundary = state.readThroughMessageId && action.type === "reset" && action.preserveMessageIds?.has(state.readThroughMessageId);
-    const readThroughMessageId = action.type === "prepend_history" || preserveBoundary
-      ? state.readThroughMessageId : action.readThroughMessageId;
-    return { conversation_id: targetConversationId, timeline: merged, messages, readThroughMessageId };
-  }
-  if (action.type === "append_optimistic") {
-    // feat-340-M18 R9-3: insert the user-authored bubble the moment the POST
-    // resolves so the main pane no longer waits on the WS echo (which only
-    // arrives for the agent reply path in some flows). Dedupe by id so the
-    // later WS message.created — if/when it comes — does not double-print.
-    if (action.message.conversation_id !== state.conversation_id) return state;
-    // The echo can precede POST completion and lacks the final relay wait.
-    // Merge the authoritative response by id without adding a second bubble.
-    // bugfix-419: sort the new list so a WS echo with a different created_at
-    // (e.g. server clock vs. client optimistic timestamp) lands in order.
-    const timeline = mergeTimelineItems(state.timeline ?? [], [{ type: "message", message: action.message }]);
-    return {
-      ...state,
-      ...(action.message.thread_root_message_id ? {} : { readThroughMessageId: action.message.id }),
-      timeline,
-      messages: timeline.flatMap((item) => item.type === "message" ? [item.message] : []),
-    };
-  }
-  if (action.type === "events") {
-    let next = state;
-    for (const ev of action.events) {
-      const updated = applyWsEvent(next, ev, { sendersById: action.sendersById });
-      next = updated !== next && ev.type === "message.created" && !ev.thread_root_message_id
-        ? { ...updated, readThroughMessageId: ev.message_id }
-        : updated;
-    }
-    return next;
-  }
-  const next = applyWsEvent(state, action.event, { sendersById: action.sendersById });
-  return next !== state && action.event.type === "message.created" && !action.event.thread_root_message_id
-    ? {...next, readThroughMessageId: action.event.message_id} : next;
-}
-
+export { mergeMessageWithExisting } from "./workspace-timeline";
 async function fetchAgents(signal: AbortSignal): Promise<AgentRow[]> {
   const agents = await listAgentSummaries(signal);
   return agents.map(agent => ({...agent, node_id:agent.node_id ?? undefined}));
@@ -394,43 +203,6 @@ function resolveEnabledTools(
 ): string[] {
   const allowed = new Set(allowlist);
   return capabilityTools.filter((tool) => allowed.has(tool.name)).map((tool) => tool.name);
-}
-
-/**
- * REST 历史与 WS 流式状态合并 permission_requests（对齐 token_usage 保留策略）。
- *
- * bugfix-367: 同泡多次 ask 后若 refetchOnWindowFocus 命中 React Query 缓存,
- * 服务端列表可能短暂落后于 WS reducer；合并时按 request_id 取并集,
- * resolved 优先于 pending, 避免 pending 卡被 reset 抹掉。
- */
-function mergePermissionRequests(
-  fromServer: PermissionRequest[] | undefined,
-  fromStream: PermissionRequest[] | undefined,
-): PermissionRequest[] {
-  const server = fromServer ?? [];
-  const stream = fromStream ?? [];
-  if (stream.length === 0) return server;
-  if (server.length === 0) return stream;
-
-  const byId = new Map<string, PermissionRequest>();
-  for (const req of server) byId.set(req.request_id, req);
-  for (const req of stream) {
-    const prev = byId.get(req.request_id);
-    if (!prev) {
-      byId.set(req.request_id, req);
-      continue;
-    }
-    const rank = { pending: 0, submitted: 1, resolved: 2, invalidated: 2 };
-    if (rank[req.status] >= rank[prev.status]) byId.set(req.request_id, req);
-  }
-  const order: string[] = [];
-  for (const req of server) {
-    if (!order.includes(req.request_id)) order.push(req.request_id);
-  }
-  for (const req of stream) {
-    if (!order.includes(req.request_id)) order.push(req.request_id);
-  }
-  return order.map((id) => byId.get(id)!);
 }
 
 /**
@@ -460,8 +232,6 @@ export function ChatWorkspacePage() {
   const workReturnUrl = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
   const [locatorNotice, setLocatorNotice] = useState("");
   const locatedRef = useRef("");
-  const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
-  const jumpAbortRef = useRef<AbortController | null>(null);
   const chatRootRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
@@ -695,10 +465,6 @@ export function ChatWorkspacePage() {
   const displayConversation = activeConversation ?? pendingConversation ?? provisionalSavedConversation;
   useWarmRecentDesktopChat(conversationId);
   useCaptureDesktopText(chatRootRef,conversationId,activeConversation?.title);
-  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
-  const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
-  const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-  const olderMessageIdsRef = useRef<Set<string> | null>(null);
   const conversationIdRef = useRef(conversationId);
   // Leaving a conversation clears the private background this browser had confirmed, and
   // only that: a device without a watermark sends nothing, so another device's unsent edit
@@ -728,15 +494,6 @@ export function ChatWorkspacePage() {
     if (previous && previous !== conversationId) void discardOnLeave(previous);
     previousConversationRef.current = conversationId ?? null;
   }, [conversationId]);
-  const historyRequestRef = useRef<{ conversationId: string; cursor: string; controller: AbortController } | null>(null);
-  const messagesQueryFetchingRef = useRef(false);
-  // M5: reset should converge to REST history, except for live rows accepted
-  // while that same history request is still in flight.
-  const pendingLiveMessageIdsRef = useRef(new Set<string>());
-  // Keep tombstones from the visible visit until its reducer has relinquished the page.
-  const visitDiscards = useRef(new Set<string>());
-  const pendingDiscardedMessageIdsRef = useRef(new Set<string>());
-
   const agentsQuery = useQuery({
     queryKey: ["chat", "agents"],
     queryFn: ({signal}) => fetchAgents(signal),
@@ -1111,17 +868,16 @@ export function ChatWorkspacePage() {
     setGroupIdentityAnchor(null);
   }, [conversationId]);
 
-  const [streamState, dispatch] = useReducer(streamReducer, emptyConversationState);
-  const deltaBatcherRef = useRef<DeltaBatcher<WsEvent> | null>(null);
-  if (!deltaBatcherRef.current) {
-    deltaBatcherRef.current = createDeltaBatcher<WsEvent>((events) => {
-      dispatch({ type: "events", events, sendersById: sendersByIdRef.current });
-    });
-  }
-  const [threadRefresh] = useState(() => createThreadRefresh(
-    message => dispatch({ type: "patch_thread_root", message }),
-    setUnreadThreads,
-  ));
+  const {
+    unreadThreads, setUnreadThreads, hasMoreHistory, isLoadingHistory, streamState, dispatch,
+    threadRefresh, observeExecutionCleanup, visibleReadingAnchor, handleJumpToUnreadThread,
+    loadOlderMessages, retireHistory, beginRecovery, applyStreamEvent, appendCreated,
+    isDiscarded, clearDeltas
+  } = useChatHistory({
+    conversationId, conversationIdRef, chatRootRef, selfUserId, deniedConversation,
+    activeConversation, messagesQuery, conversations: conversationsQuery.data, cleanupRevisions, setObservedCleanup,
+    setCleanupAnchor, sendersById
+  });
   const savedReadingPos = conversationId ? readingPositions.get(conversationId) : undefined;
   const canUseSavedReadingPos = Boolean(
     savedReadingPos &&
@@ -1194,66 +950,6 @@ export function ChatWorkspacePage() {
           ? stateReturnAnchor
           : null);
 
-  messagesQueryFetchingRef.current = messagesQuery.isFetching;
-
-  // Persistent cache for token_usage (and delivery_status) so that switching
-  // browser tabs — which triggers React Query refetchOnWindowFocus — does not
-  // wipe token chips.  REST history never carries token_usage; only WS
-  // message.completed provides it.  The cache survives across resets.
-  const tokenUsageCache = useRef(new Map<string, { conversationId: string; token_usage: NonNullable<Message["token_usage"]>; delivery_status: Message["delivery_status"] }>());
-
-  function visibleReadingAnchor() {
-    const viewport = chatRootRef.current?.querySelector(".chat-pane-messages");
-    if (!viewport || viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 80) return null;
-    const top = viewport.getBoundingClientRect().top;
-    return Array.from(viewport.querySelectorAll<HTMLElement>("[data-message-id]"))
-      .find(row => row.getBoundingClientRect().bottom > top)?.dataset.messageId ?? null;
-  }
-
-  function observeExecutionCleanup(id: string, revision = 0, priorAnchor?: string | null) {
-    if (!Number.isSafeInteger(revision) || revision <= (cleanupRevisions.current.get(id) ?? 0)) return false;
-    cleanupRevisions.current.set(id, revision);
-    setObservedCleanup(current => ({ ...current, [id]: revision }));
-    if (historyRequestRef.current?.conversationId === id) {
-      historyRequestRef.current.controller.abort();
-      historyRequestRef.current = null;
-    }
-    for (const [messageId, usage] of tokenUsageCache.current) {
-      if (usage.conversationId === id) tokenUsageCache.current.delete(messageId);
-    }
-    // Old query generations can never seed the active stream again.
-    retireChatReadCache(queryClient, id, revision);
-    if (conversationIdRef.current === id) {
-      threadRefresh.reset();
-      const messageId = priorAnchor ?? visibleReadingAnchor();
-      setCleanupAnchor(messageId ? { conversationId: id, messageId } : null);
-      pendingLiveMessageIdsRef.current.clear();
-      pendingDiscardedMessageIdsRef.current.clear();
-      olderMessageIdsRef.current = null;
-      setHistoryCursor(null);
-      setHasMoreHistory(null);
-      setIsLoadingHistory(false);
-      deltaBatcherRef.current?.clear();
-      dispatch({ type: "retire_history", conversationId: id });
-    }
-    return true;
-  }
-
-  // Whenever the stream receives a completed message with token_usage, write
-  // it into the persistent cache.
-  useEffect(() => {
-    for (const m of streamState.messages) {
-      if (m.token_usage && m.delivery_status === "completed") {
-        tokenUsageCache.current.set(m.id, { conversationId: m.conversation_id, token_usage: m.token_usage, delivery_status: m.delivery_status });
-      }
-    }
-  }, [streamState.messages]);
-
-  useEffect(() => {
-    for (const chat of conversationsQuery.data ?? []) observeExecutionCleanup(chat.id, chat.execution_cleanup_revision);
-    if (activeConversation) observeExecutionCleanup(activeConversation.id, activeConversation.execution_cleanup_revision);
-  }, [conversationsQuery.data, activeConversation]);
-
   const visibleTimeline = streamState.conversation_id === conversationId &&
     (activeConversation?.execution_cleanup_revision ?? 0) <= cleanupRevision &&
     (messagesQuery.data?.execution_cleanup_revision ?? 0) <= cleanupRevision
@@ -1264,7 +960,7 @@ export function ChatWorkspacePage() {
   // interval is displayed. Never splice these intervals across an unread gap.
   const contextTarget = explicitLocator && locatorMessageId === explicitLocator ? explicitLocator : null;
   const contextKey = ["chat", "message-context", conversationId, cleanupRevision, selfUserId, contextTarget, location.key];
-  const contextDiscarded = !!contextTarget && visitDiscards.current.has(contextTarget);
+  const contextDiscarded = !!contextTarget && isDiscarded(contextTarget);
   const targetInLiveTimeline = !!contextTarget && visibleTimeline.some(item => item.type === "message" && item.message.id === contextTarget);
   const contextEnabled = !!(contextTarget && activeConversation && !contextDiscarded && hasMoreHistory !== null &&
     streamState.conversation_id === conversationId && (!messagesQuery.isError || visibleTimeline.length > 0) &&
@@ -1309,7 +1005,7 @@ export function ChatWorkspacePage() {
     if (!hasContextWindow || !context.data) return [];
     const live = new Map(visibleTimeline.flatMap(item => item.type === "message" ? [[item.message.id, item] as const] : []));
     return context.data.pages.flatMap(page => page.items)
-      .filter(item => !visitDiscards.current.has(item.type === "message" ? item.message.id : item.before_message_id))
+      .filter(item => !isDiscarded(item.type === "message" ? item.message.id : item.before_message_id))
       .map(item => item.type === "message" ? live.get(item.message.id) ?? item : item);
   }, [hasContextWindow, context.data, visibleTimeline]);
   const displayedTimeline = hasContextWindow ? contextTimeline : visibleTimeline;
@@ -1422,192 +1118,6 @@ export function ChatWorkspacePage() {
     : isOnlineAuth && contextEnabled && context.isPending ? "正在加载原消息所在历史…" : locatorNotice);
 
   useEffect(() => {
-    historyRequestRef.current?.controller.abort();
-    jumpAbortRef.current?.abort();
-    jumpAbortRef.current = null;
-    clearMessageTargetHighlight(chatRootRef.current);
-    if (deniedConversation.current !== conversationId) deniedConversation.current = undefined;
-    conversationIdRef.current = conversationId;
-    olderMessageIdsRef.current = null;
-    setHistoryCursor(null);
-    setHasMoreHistory(null);
-    setIsLoadingHistory(false);
-    setUnreadThreads([]);
-    historyRequestRef.current = null;
-    pendingLiveMessageIdsRef.current.clear();
-    pendingDiscardedMessageIdsRef.current.clear();
-    deltaBatcherRef.current?.clear();
-    if (conversationId) {
-      dispatch({ type: "reset", conversationId, timeline: [] });
-    }
-    return () => {
-      deltaBatcherRef.current?.clear();
-      jumpAbortRef.current?.abort();
-      jumpAbortRef.current = null;
-      clearMessageTargetHighlight(chatRootRef.current);
-      threadRefresh.reset();
-      if (conversationId) pruneDiscardedHistory(queryClient, conversationId, visitDiscards.current);
-      visitDiscards.current.clear();
-    };
-  }, [conversationId, queryClient, selfUserId, threadRefresh]);
-
-  // Seed the reducer with REST history whenever the active conversation or its
-  // historical fetch changes.  Prefer the persistent cache, then fallback to
-  // the current reducer state.
-  useEffect(() => {
-    if (!conversationId || !activeConversation || !messagesQuery.data) return;
-    const pageRevision = messagesQuery.data.execution_cleanup_revision ?? 0;
-    if (observeExecutionCleanup(conversationId, pageRevision) || pageRevision !== (cleanupRevisions.current.get(conversationId) ?? 0)) return;
-    if (olderMessageIdsRef.current === null) {
-      setHistoryCursor(messagesQuery.data.next_before_message_id);
-      setHasMoreHistory(messagesQuery.data.next_before_message_id !== null);
-    }
-    const restored = messagesQuery.data.items.map((item): TimelineItem => {
-      if (item.type !== "message") return item;
-      const m = item.message;
-      const cached = tokenUsageCache.current.get(m.id);
-      if (cached) {
-        return { type: "message", message: { ...m, token_usage: cached.token_usage, delivery_status: cached.delivery_status } };
-      }
-      // Fallback to existing reducer state (legacy merge path)
-      if (m.token_usage) return item;
-      const existing = streamState.conversation_id === conversationId
-        ? streamState.messages.find((sm) => sm.id === m.id)
-        : undefined;
-      return existing?.token_usage
-        ? { type: "message", message: { ...m, token_usage: existing.token_usage, delivery_status: existing.delivery_status } }
-        : item;
-    });
-    const preserveMessageIds = new Set(pendingLiveMessageIdsRef.current);
-    const discardedMessageIds = new Set(pendingDiscardedMessageIdsRef.current);
-    if (olderMessageIdsRef.current) {
-      // A latest-page refresh must leave already paginated history in place.
-      const latestIds = new Set(restored.flatMap(item => item.type === "message" ? [item.message.id] : []));
-      for (const id of olderMessageIdsRef.current) {
-        if (!latestIds.has(id) && !discardedMessageIds.has(id)) preserveMessageIds.add(id);
-      }
-    }
-    deltaBatcherRef.current?.flush();
-    dispatch({ type: "reset", conversationId, timeline: restored, readThroughMessageId: messagesQuery.data.direct_read_through_message_id, preserveMessageIds, discardedMessageIds });
-    if (messagesQuery.data.unread_threads !== undefined) {
-      setUnreadThreads(messagesQuery.data.unread_threads);
-    }
-    pendingLiveMessageIdsRef.current.clear();
-    pendingDiscardedMessageIdsRef.current.clear();
-  }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
-
-  const historyCursorRef = useRef<string | null>(null);
-  historyCursorRef.current = historyCursor;
-  const hasMoreHistoryRef = useRef<boolean | null>(null);
-  hasMoreHistoryRef.current = hasMoreHistory;
-  const streamMessagesRef = useRef<Message[]>([]);
-  streamMessagesRef.current = streamState.messages;
-
-  const flashLocatedRoot = useCallback((rootId: string): boolean => {
-    const element = Array.from(chatRootRef.current?.querySelectorAll<HTMLElement>("[id^=chat-message-][data-message-id]") ?? []).find(
-      (node) => node.dataset.messageId === rootId
-    );
-    if (!element) return false;
-    notifyMessageScrollerNavigation(element);
-    element.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    flashMessageTarget(element, chatRootRef.current);
-    return true;
-  }, []);
-
-  const handleJumpToUnreadThread = useCallback(async (rootId: string): Promise<UnreadThreadJumpOutcome> => {
-    if (!conversationId || !activeConversation) return "failed";
-    if (streamMessagesRef.current.some((m) => m.id === rootId)) {
-      if (flashLocatedRoot(rootId)) return "located";
-    }
-    jumpAbortRef.current?.abort();
-    const controller = new AbortController();
-    jumpAbortRef.current = controller;
-    let cursor = historyCursorRef.current;
-    let hasMore = hasMoreHistoryRef.current === true;
-    const maxPages = 20;
-    try {
-      for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-        if (controller.signal.aborted || conversationIdRef.current !== conversationId) return "located";
-        if (!hasMore || !cursor) return "limit_exceeded";
-        const page = await listMessages(conversationId, {
-          limit: HISTORY_PAGE_SIZE,
-          beforeMessageId: cursor,
-          view: "summary",
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted || conversationIdRef.current !== conversationId) return "located";
-        const olderIds = olderMessageIdsRef.current ?? new Set<string>();
-        olderMessageIdsRef.current = olderIds;
-        let foundInPage = false;
-        for (const item of page.items) {
-          const messageId = item.type === "message" ? item.message.id : !("type" in item) ? (item as Message).id : null;
-          if (!messageId) continue;
-          olderIds.add(messageId);
-          if (messageId === rootId) foundInPage = true;
-        }
-        dispatch({ type: "prepend_history", timeline: page.items });
-        cursor = page.next_before_message_id;
-        hasMore = page.next_before_message_id !== null;
-        setHistoryCursor(cursor);
-        setHasMoreHistory(hasMore);
-        if (foundInPage) {
-          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-          if (!controller.signal.aborted && conversationIdRef.current === conversationId) {
-            flashLocatedRoot(rootId);
-          }
-          return "located";
-        }
-      }
-      return "limit_exceeded";
-    } catch {
-      if (controller.signal.aborted) return "located";
-      return "failed";
-    } finally {
-      if (jumpAbortRef.current === controller) jumpAbortRef.current = null;
-    }
-  }, [conversationId, Boolean(activeConversation), flashLocatedRoot]);
-
-  const loadOlderMessages = useCallback(async () => {
-    if (!conversationId || !activeConversation || !historyCursor || hasMoreHistory !== true || isLoadingHistory) return;
-    const request = historyRequestRef.current;
-    if (request?.conversationId === conversationId && request.cursor === historyCursor) return;
-    const controller = new AbortController();
-    historyRequestRef.current = { conversationId, cursor: historyCursor, controller };
-    setIsLoadingHistory(true);
-    try {
-      const page = await listMessages(conversationId, {
-        limit: HISTORY_PAGE_SIZE,
-        beforeMessageId: historyCursor,
-        view: "summary",
-        signal: controller.signal
-      });
-      if (conversationIdRef.current !== conversationId || controller.signal.aborted) return;
-      const pageRevision = page.execution_cleanup_revision ?? 0;
-      if (observeExecutionCleanup(conversationId, pageRevision) || pageRevision !== (cleanupRevisions.current.get(conversationId) ?? 0)) return;
-      const olderIds = olderMessageIdsRef.current ??= new Set();
-      for (const item of page.items) {
-        if (item.type === "message") olderIds.add(item.message.id);
-        else if (!("type" in item)) olderIds.add((item as Message).id);
-      }
-      dispatch({ type: "prepend_history", timeline: page.items });
-      setHistoryCursor(page.next_before_message_id);
-      setHasMoreHistory(page.next_before_message_id !== null);
-    } catch (error) {
-      if (!controller.signal.aborted) throw error;
-    } finally {
-      if (
-        historyRequestRef.current?.conversationId === conversationId
-        && historyRequestRef.current.cursor === historyCursor
-      ) {
-        historyRequestRef.current = null;
-      }
-      if (conversationIdRef.current === conversationId) {
-        setIsLoadingHistory(false);
-      }
-    }
-  }, [conversationId, Boolean(activeConversation), hasMoreHistory, historyCursor, isLoadingHistory, queryClient]);
-
-  useEffect(() => {
     locatedRef.current = "";
     setLocatorNotice("");
     clearMessageTargetHighlight(chatRootRef.current);
@@ -1654,11 +1164,6 @@ export function ChatWorkspacePage() {
     return () => cancelAnimationFrame(frame);
   }, [locatorMessageId, explicitLocator, conversationId, messagesQuery.isError, messagesQuery.isLoading, messagesQuery.data, conversationDetailQuery.isError, activeConversation, hasMoreHistory, isLoadingHistory, displayedTimeline, contextTarget, loadOlderMessages, location.key]);
 
-  // Captures the latest sendersById via a ref so a fresh agents fetch becomes
-  // visible to in-flight reducer dispatches without recreating the user stream.
-  const sendersByIdRef = useRef(sendersById);
-  sendersByIdRef.current = sendersById;
-
   function retireConversationReads(id: string) {
     if (conversationIdRef.current === id) {
       threadRefresh.reset();
@@ -1667,22 +1172,7 @@ export function ChatWorkspacePage() {
     queryClient.removeQueries({queryKey: ["chat", "thread", id]});
     readingPositions.delete(id);
     retireChatReadCache(queryClient, id);
-    if (historyRequestRef.current?.conversationId === id) {
-      historyRequestRef.current.controller.abort();
-      historyRequestRef.current = null;
-    }
-    for (const [messageId, usage] of tokenUsageCache.current) {
-      if (usage.conversationId === id) tokenUsageCache.current.delete(messageId);
-    }
-    if (conversationIdRef.current !== id) return;
-    pendingLiveMessageIdsRef.current.clear();
-    pendingDiscardedMessageIdsRef.current.clear();
-    olderMessageIdsRef.current = null;
-    setHistoryCursor(null);
-    setHasMoreHistory(null);
-    setIsLoadingHistory(false);
-    deltaBatcherRef.current?.clear();
-    dispatch({ type: "retire_history", conversationId: id });
+    retireHistory(id);
   }
 
   function closeDeniedConversation(id: string) {
@@ -1772,10 +1262,7 @@ export function ChatWorkspacePage() {
   useEffect(() => {
     const dispose = subscribeUserStream({
       onRecovery: async snapshot => {
-        threadRefresh.reset();
-        const priorAnchor = visibleReadingAnchor();
-        // Recovery can skip discards, so only an ordinary refresh retains older pages.
-        olderMessageIdsRef.current = null;
+        const priorAnchor = beginRecovery();
         for (const [id, revision] of Object.entries(snapshot?.executionCleanupRevisions ?? {})) {
           observeExecutionCleanup(id, revision, priorAnchor);
         }
@@ -1880,28 +1367,7 @@ export function ChatWorkspacePage() {
           };
           reconcileConfirmedMessages(useAuthStore.getState().user?.id, [wsMessage]);
         }
-        if (chatEvent?.type === "message.discarded") {
-          if (chatEvent.conversation_id === conversationIdRef.current) visitDiscards.current.add(chatEvent.message_id);
-          else pruneDiscardedHistory(queryClient, chatEvent.conversation_id, new Set([chatEvent.message_id]));
-          pruneContextMessage(queryClient, chatEvent.conversation_id, chatEvent.message_id);
-        }
-        if (chatEvent && chatEvent.conversation_id === conversationIdRef.current) {
-          if (messagesQueryFetchingRef.current && chatEvent.type !== "agent.config.changed") {
-            if (chatEvent.type === "message.discarded") {
-              pendingLiveMessageIdsRef.current.delete(chatEvent.message_id);
-              pendingDiscardedMessageIdsRef.current.add(chatEvent.message_id);
-            } else {
-              pendingDiscardedMessageIdsRef.current.delete(chatEvent.message_id);
-              pendingLiveMessageIdsRef.current.add(chatEvent.message_id);
-            }
-          }
-          if (chatEvent.type === "message.delta") {
-            deltaBatcherRef.current?.enqueue(chatEvent);
-          } else {
-            deltaBatcherRef.current?.flush();
-            dispatch({ type: "event", event: chatEvent, sendersById: sendersByIdRef.current });
-          }
-        }
+        applyStreamEvent(chatEvent);
         if (applyRealtimeStatusEvent(queryClient, event)) {
           return;
         }
@@ -1948,7 +1414,7 @@ export function ChatWorkspacePage() {
     window.addEventListener("offline", handleOffline);
     window.addEventListener("online", handleOnline);
     return () => {
-      deltaBatcherRef.current?.clear();
+      clearDeltas();
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
       dispose();
@@ -1968,14 +1434,7 @@ export function ChatWorkspacePage() {
     if (created.thread_root_message_id) {
       void queryClient.invalidateQueries({ queryKey: ["chat", "messages", created.conversation_id] });
     }
-    // HTTP success and attempt recovery share the message-id merge so either may
-    // arrive before or after the WS echo and an in-flight history response.
-    if (messagesQueryFetchingRef.current) {
-      pendingDiscardedMessageIdsRef.current.delete(created.id);
-      pendingLiveMessageIdsRef.current.add(created.id);
-    }
-    deltaBatcherRef.current?.flush();
-    dispatch({ type: "append_optimistic", message: created });
+    appendCreated(created);
     void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
   }
 
