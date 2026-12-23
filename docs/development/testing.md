@@ -197,12 +197,12 @@ Windows 候选在启动节点时会注册交互账号的计划任务，退出只
 
 ### 托管 Windows 复测
 
-独立的 [Desktop benchmark](../../.github/workflows/desktop-benchmark.yml) 只接受手动触发。工作流进入默认分支后，在 Actions 选择 Desktop benchmark → Run workflow，使用受信的分支，填入已核验候选的完整源码 SHA。等价命令如下。
+独立的 [Desktop benchmark](../../.github/workflows/desktop-benchmark.yml) 只接受手动触发。工作流进入默认分支后，在 Actions 选择 Desktop benchmark → Run workflow，选本仓 develop 或 main，输入正式版本号（不带 v）及对应标签的 40 位小写源码 SHA。也可在仓库根执行下列命令，后续版本只需更换两个参数。
 
 ```sh
-gh workflow run desktop-benchmark.yml --ref develop -f source_sha=0e1e2b987f486d64128a4706e418cb9b6a1e0653
+gh workflow run desktop-benchmark.yml --ref develop -f version=2.12.0 -f source_sha=ea7dc5beb5740723bcdbb65bd619e447987256c8
 ```
 
-首个受信样本固定为 CI 51335556564 的 17665376568。只允许清单中的源码和 ZIP 摘要，过期或不匹配即失败。换样本时通过审查同步更新默认 SHA、允许值、来源及 ZIP 摘要，不接受任意链接或访问令牌。源码取随包 manifest.source_commit，PR 构建使用临时合并提交，不能拿分支 head 代替。
+只接受本仓通过官方 Actions 发布的稳定版本。校验标签、发布目标、资产上传者、GitHub 资产 SHA-256、随包清单的版本和源码、安装包摘要及大小。拒绝草稿、预发行、任意链接与 PR 产物。下载步骤独享只读令牌。后续步骤在空白 GitHub 托管 Windows VM 内静默安装，再复制带 seed 的程序目录到临时区运行同一 CLI。未发布的受信候选可按上文在本地 Mac 或一次性 Windows Sandbox 运行。
 
-空白 GitHub 托管 Windows VM 校验包并静默安装，复制带 seed 的程序目录到临时区，运行上述 CLI。Runner 和工作流环境标记仅防误用，禁止在普通机器伪造。下载 Actions 产物 desktop-benchmark-<run>-<attempt> 中的 report.json，保留 14 天。计划任务随 VM 回收，不能用 hosted 与个人电脑作同机比较。
+Runner 和工作流标记仅防误用，禁止在普通机器伪造。下载 Actions 产物 desktop-benchmark-<run>-<attempt> 中的 report.json，保留 14 天。计划任务随 VM 回收。托管机与个人电脑的数据分开分析。
