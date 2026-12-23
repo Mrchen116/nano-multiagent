@@ -36,6 +36,18 @@ struct NativeChatFixture: Decodable {
         return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types))
     }
 
+    /// Sign-out moved behind the settings gear. The caller must verify the
+    /// fixture identity on Me before opening this destructive confirmation.
+    @MainActor
+    static func openSignOutConfirmation(in app: XCUIApplication) {
+        let settings = app.buttons["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let signOut = app.buttons["Sign out"]
+        XCTAssertTrue(signOut.waitForExistence(timeout: 5))
+        signOut.tap()
+    }
+
     static func required(_ key: String) throws -> String {
         guard let value = ProcessInfo.processInfo.environment[key], !value.isEmpty else {
             throw NSError(domain: "NativeChatFixture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing input: \(key)"])

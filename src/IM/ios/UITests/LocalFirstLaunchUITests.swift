@@ -790,7 +790,7 @@ final class LocalFirstLaunchUITests: XCTestCase {
         let expected = try ProcessInfo.processInfo.environment["NANO_UI_RESET_USERNAME"] ?? required("NANO_UI_USERNAME")
         let identity = app.staticTexts["@" + expected]
         try requireFixture(identity.waitForExistence(timeout: 10), "Do not sign out an unexpected account")
-        app.buttons["Sign out"].tap()
+        NativeChatFixture.openSignOutConfirmation(in: app)
         let confirmation = app.sheets.buttons["Sign out"]
         try requireFixture(confirmation.waitForExistence(timeout: 5), "The normal sign-out confirmation must be visible")
         confirmation.tap()
