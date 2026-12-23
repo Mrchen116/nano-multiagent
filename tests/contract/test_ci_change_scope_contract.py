@@ -438,6 +438,7 @@ def test_ci_workflow_wiring_concurrency_tooling_shards_and_caches() -> None:
         "package_mac",
         "package_win",
         "package_node",
+        "windows_smoke",
     }
 
     tooling = jobs["tooling"]
