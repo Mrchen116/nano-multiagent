@@ -19,3 +19,13 @@
 独立 change-code-review 合并 product-journey-review 观察手动 CLI，使用本机 CI 51335556564 产物 0e1e2b987 的真实宿主与随包运行时、受控本机模型及真实工具。共享 /private/tmp/nano1137-art 下原始 JSON 与控制台，核对六轮和清理。Windows 由负责人另行实机复测，本次只核对参数布局和回归合同。无新增产品交付载体。
 
 ## Changelog
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 验证投影 |
+|---|---|---|
+| Web | platform-exempt | 无浏览器变更 |
+| Desktop (macOS) | shared | 共享脚本，实包六轮 |
+| Desktop (Windows) | shared | 同脚本，布局合同，实机由负责人安排 |
+| iOS | platform-exempt | 无移动端变更 |
+| Node (macOS / Windows / Linux) | platform-exempt | 仅观察随包节点，无独立 CLI 变化 |
