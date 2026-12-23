@@ -347,13 +347,13 @@ export function WorkspaceLayoutProvider({
   }, [artifact.setExpanded, artifact.closePanel, sideOpen, captureAllAnchors]);
 
   const toggleList = useCallback(() => {
-    if (!hasConversation) return;
+    if (!isDesktopFourPane || !hasConversation) return;
     if (solvedRef.current.visible.list) {
       collapseList();
     } else {
       revealList();
     }
-  }, [hasConversation, collapseList, revealList]);
+  }, [isDesktopFourPane, hasConversation, collapseList, revealList]);
 
   const toggleThreadFocus = useCallback(() => {
     if (!isDesktopFourPane || !activeThreadOpen) return;

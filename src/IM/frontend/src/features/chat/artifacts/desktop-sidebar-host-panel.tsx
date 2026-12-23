@@ -17,7 +17,8 @@ import {
 import { useTranslation } from "../../../i18n";
 import { useAuthStore } from "../../auth/auth-store";
 import { useArtifactWorkspace } from "./artifact-context";
-import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { GLOBAL_CHAT_SEARCH_EVENT } from "../components/conversation-sidebar";
 import { ArtifactPanel, type ArtifactPanelProps } from "./artifact-panel";
 import type { ArtifactTab } from "./artifact-types";
 import {
@@ -125,6 +126,8 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
   const [findByTab, setFindByTab] = useState<Record<string, SidebarBrowserFindState>>({});
   const [resizeDragging, setResizeDragging] = useState(false);
   const workspaceLayout = useOptionalWorkspaceLayout();
+  const workspaceLayoutRef = useRef(workspaceLayout);
+  workspaceLayoutRef.current = workspaceLayout;
   const effectiveResizeDragging = resizeDragging || Boolean(workspaceLayout?.isDraggingResize);
   const [focusAddressNonce, setFocusAddressNonce] = useState(0);
   const [toggleFindNonce, setToggleFindNonce] = useState(0);
@@ -226,8 +229,16 @@ export function DesktopSidebarHostPanel(panelProps: DesktopSidebarHostPanelProps
         case "toggle_sidebar":
           togglePanel();
           return;
-        case "global_search":
-          focusGlobalChatSearch();
+        case "global_search": {
+          const handled = !window.dispatchEvent(new CustomEvent(GLOBAL_CHAT_SEARCH_EVENT, { cancelable: true }));
+          if (!handled && !hasBlockingOverlayOpen()) focusGlobalChatSearch();
+          return;
+        }
+        case "toggle_conversation_list":
+          if (!hasBlockingOverlayOpen() && workspaceLayoutRef.current?.isDesktopFourPane) workspaceLayoutRef.current.toggleList();
+          return;
+        case "toggle_thread_focus":
+          if (!hasBlockingOverlayOpen()) workspaceLayoutRef.current?.toggleThreadFocus();
           return;
         case "open_launcher":
           openLauncher();

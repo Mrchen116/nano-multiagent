@@ -13,6 +13,8 @@ export type DesktopSidebarShortcutAction =
   | "reopen_closed_tab"
   | "toggle_sidebar"
   | "global_search"
+  | "toggle_conversation_list"
+  | "toggle_thread_focus"
   | "back"
   | "forward"
   | "zoom_in"
