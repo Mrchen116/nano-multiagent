@@ -30,8 +30,6 @@ interface PresetScope { agentId: string; ctx: Context; features: Map<string, Fib
 interface AgentScope { agent: Agent; isWorkWorker: boolean; config: AgentConfiguration; workspace?: string; skills?: Fiber; delegation?: Fiber; disposeThreadTools?: () => void }
 declare module '@deepseek-ai/cordis' { interface Context { nanoConfiguration: ConfigurationScopes } }
 
-export type PreviewDirectContext = { contextBundleEnabled: boolean; catalogOnly: boolean };
-
 /** Keeps inherited tool contributions filterable and history configuration Agent-local. */
 export class ConfigurationScopes extends Service {
   static inject = ['tools', 'hmr'];
@@ -51,8 +49,8 @@ export class ConfigurationScopes extends Service {
   private readonly extensions: WorkspaceExtensions;
   readonly configurations: Map<string, AgentConfiguration>;
   private readonly beforeOwnerPlugin?: () => Promise<void>;
-  private readonly directContextOverride?: (agentId: string) => PreviewDirectContext | undefined;
-  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>; directContextOverride?: (agentId: string) => PreviewDirectContext | undefined}) {
+  private readonly directContextOverride?: (agentId: string) => { contextBundleEnabled: boolean } | undefined;
+  constructor(ctx: Context, options: {configurations: Map<string, AgentConfiguration>; changed: (agentId: string) => void; beforeOwnerPlugin?: () => Promise<void>; directContextOverride?: (agentId: string) => { contextBundleEnabled: boolean } | undefined}) {
     super(ctx, 'nanoConfiguration'); this.host = ctx; this.configurations = options.configurations;
     trackForkCreation(ctx);
     this.beforeOwnerPlugin = options.beforeOwnerPlugin;
@@ -282,14 +280,7 @@ export class ConfigurationScopes extends Service {
     await ctx.plugin(Cron, { agentId }).await();
     this.host.nanoComputer.register(ctx);
     await this.features(scope);
-    const directContext = this.directContextOverride?.(agentId);
-    if (directContext?.catalogOnly) {
-      // Catalogs enable the preview's schedule owner asynchronously. Let its
-      // tools register before the workspace contributions, as in a full mount.
-      const scheduled = ctx.isolate('nanoScheduleOwner', Cron.scheduleOwnerRealm(agentId));
-      await new Promise<void>(ready => scheduled.inject(['nanoScheduleOwner'], () => ready()));
-    }
-    await this.extensions.attach(ctx, config, directContext);
+    await this.extensions.attach(ctx, config, this.directContextOverride?.(agentId));
     if (this.host.get('nanoCredentials') && this.host.get('nanoDynamicMcp')) {
       registerCredentialAndMcpTools(ctx, agent => this.forAgent(agent));
       if (!process.env.NANO_CONFIGURATION_INSPECTION_ID) {

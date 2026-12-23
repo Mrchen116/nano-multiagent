@@ -96,6 +96,10 @@ export function apply(ctx) {
     expect(JSON.parse(await readFile(join(workspace, 'profiles.json'), 'utf8'))).toEqual([false]);
     const agentHome = join(home, 'real');
     const full = await inspector.inspect({...input, config: {...input.config, agentHome}});
+    const names = actual.tools.map(tool => tool.name);
+    expect(names.slice(names.indexOf('schedule_create'), names.indexOf('computer_use') + 1)).toEqual([
+      'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'computer_use',
+    ]);
     expect(JSON.stringify(actual)).toBe(JSON.stringify(full));
     expect(await readdir(join(agentHome, 'plugins'))).toContain('package.json');
   } finally { await inspector.close(); await rm(home, {recursive: true, force: true}); }
