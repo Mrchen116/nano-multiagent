@@ -166,7 +166,7 @@ describe("MessagePane", () => {
     });
   }
 
-  it("places actions below a top-clipped message and rechecks space on keyboard focus", () => {
+  it("keeps actions visible while scrolling a hovered message and on keyboard focus", () => {
     render(<MemoryRouter>{pane(DIRECT_CONV, { messages: [SAMPLE_MESSAGES[1]] })}</MemoryRouter>);
     const card = screen.getByTestId("message-bubble-m2");
     const toolbar = within(card).getByRole("toolbar");
@@ -177,7 +177,16 @@ describe("MessagePane", () => {
     fireEvent.mouseEnter(card);
     expect(card).toHaveAttribute("data-toolbar-below");
     position.mockReturnValue(new DOMRect(40, 150, 180, 48));
+    fireEvent.scroll(scroller);
+    expect(card).not.toHaveAttribute("data-toolbar-below");
+    fireEvent.mouseLeave(card);
+    position.mockReturnValue(new DOMRect(40, 100, 180, 48));
+    fireEvent.scroll(scroller);
+    expect(card).not.toHaveAttribute("data-toolbar-below");
     fireEvent.focus(within(toolbar).getAllByRole("button")[0]);
+    expect(card).toHaveAttribute("data-toolbar-below");
+    position.mockReturnValue(new DOMRect(40, 150, 180, 48));
+    fireEvent.scroll(scroller);
     expect(card).not.toHaveAttribute("data-toolbar-below");
   });
 

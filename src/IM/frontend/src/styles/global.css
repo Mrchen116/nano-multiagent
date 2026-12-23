@@ -2435,6 +2435,8 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  /* Keep the actions reachable across the rounded edge on a diagonal approach. */
+  transition: opacity 120ms, pointer-events 0s 120ms allow-discrete;
   opacity: 0;
   pointer-events: none;
   background: var(--im-surface);
@@ -2458,6 +2460,7 @@ body {
 .chat-bubble-card:hover .chat-message-toolbar,
 .chat-bubble-card:focus-within .chat-message-toolbar,
 .chat-message-toolbar:focus-within {
+  transition: none;
   opacity: 1;
   pointer-events: auto;
 }
@@ -2468,6 +2471,7 @@ body {
    suppress a focused toolbar: it remains reachable with the keyboard. */
 .chat-bubble-card:has(.chat-thread-entry:hover, .chat-thread-entry:focus) .chat-message-toolbar:not(:focus-within),
 .chat-bubble-card:has(.im-code-block:hover) .chat-message-toolbar:not(:focus-within) {
+  transition: none;
   opacity: 0;
   pointer-events: none;
 }
