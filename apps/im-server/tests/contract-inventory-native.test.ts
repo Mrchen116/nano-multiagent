@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 
 it('locates both Swift member actions, session modes, the desktop router, IPC, host bridges and the install command', () => {
   const host = 'apps/desktop/src/host_server.rs';
+  const hostFiles = [host, ...globSync('apps/desktop/src/host_server/*.rs', {cwd: root}).map(file => file.replaceAll('\\', '/'))];
   const routes = 'apps/desktop/src/generated_desktop_http.rs';
   const tray = 'apps/desktop/src/tray.rs';
   const updater = 'apps/desktop/src/updater.rs';
@@ -19,7 +20,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
   const member = 'src/IM/ios/NanoIM/Features/Me/SettingsModels.swift';
   const auth = 'src/IM/ios/NanoIM/Client/Session.swift';
   const bridge = 'src/IM/ios/NanoIM/Features/Chat/InteractiveWebView.swift';
-  const rows = discoverNative(root, [host, routes, tray, updater, desktopNode, installer, member, auth, bridge, tunnel, build]);
+  const rows = discoverNative(root, [...hostFiles, routes, tray, updater, desktopNode, installer, member, auth, bridge, tunnel, build]);
   for (const [file, boundary, operation, marker] of [
     [member, 'im-http', 'POST /im/v1/company/members/{param}/approve', 'approve ?'],
     [member, 'im-http', 'POST /im/v1/company/members/{param}/suspend', 'approve ?'],
@@ -44,7 +45,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
     expect(row, file + ' ' + operation).toBeDefined();
     expect(readFileSync(join(root, file), 'utf8').split('\n')[row!.line - 1]).toContain(marker);
   }
-  expect(rows.some(row => row.file === host && row.role === 'provider' && row.operation === 'GET /im/v1/auth/me')).toBe(false);
+  expect(rows.some(row => hostFiles.includes(row.file) && row.role === 'provider' && row.operation === 'GET /im/v1/auth/me')).toBe(false);
 });
 
 it('finds new callers and chained methods while keeping helpers unresolved and test fixtures out', () => {
