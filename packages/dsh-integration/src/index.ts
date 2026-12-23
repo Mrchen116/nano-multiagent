@@ -46,7 +46,7 @@ import { childToolLaunches, historicalToolLaunches, jsonBytes, workPage, workPag
 import { definitionsForRole, effectiveFeatures, type CapabilityTarget } from '@nano/product-contracts/capabilities';
 import { createSessionSchedule, CronOwners, deleteSessionSchedule, editSessionSchedule, listSessionSchedules, toScheduleSpec, viewSessionSchedule } from './cron-owners.js';
 import { LogicalCronClock } from './features/cron.js';
-import { ConfigurationScopes } from './agent-config.js';
+import { ConfigurationScopes, type PreviewDirectContext } from './agent-config.js';
 import { assembleAgentPrompt } from './prompt-assembly.js';
 import { TaskExecutionDriver } from './task-execution.js';
 import { TaskContextDriver } from './task-context.js';
@@ -177,7 +177,7 @@ export default class NanoRuntime {
     }});
     const liveAgents = new WeakSet<Agent>();
     const previewRoleHomes = new Map<string, string>();
-    const previewDirectContext = new Map<string, { contextBundleEnabled: boolean }>();
+    const previewDirectContext = new Map<string, PreviewDirectContext>();
     let workers!: LocalWorkers;
     ctx.on('agent/inbox/inserted', ({agent, message}) => {
       if (!liveAgents.has(agent)) return;
@@ -852,16 +852,15 @@ export default class NanoRuntime {
       if (!isolatedAgentHome && !catalogOnly && requested.agentHome) {
         previewRoleHomes.set(previewId, requested.agentHome);
       }
-      if (!catalogOnly) {
-        if (isolatedAgentHome) {
-          previewDirectContext.set(previewId, { contextBundleEnabled: true });
-        } else {
-          const previewAgentHome = resolveAgentHome(requested, cwd);
-          if (previewAgentHome) {
-            const pluginsCheck = await inspectAgentPluginsDirectory(join(previewAgentHome, 'plugins'));
-            if (pluginsCheck.kind === 'standard') {
-              previewDirectContext.set(previewId, { contextBundleEnabled: pluginsCheck.contextBundleEnabled });
-            }
+      if (isolatedAgentHome) {
+        // Only the disposable home is known empty. The cwd can still declare extensions.
+        previewDirectContext.set(previewId, { contextBundleEnabled: true, catalogOnly });
+      } else if (!catalogOnly) {
+        const previewAgentHome = resolveAgentHome(requested, cwd);
+        if (previewAgentHome) {
+          const pluginsCheck = await inspectAgentPluginsDirectory(join(previewAgentHome, 'plugins'));
+          if (pluginsCheck.kind === 'standard') {
+            previewDirectContext.set(previewId, { contextBundleEnabled: pluginsCheck.contextBundleEnabled, catalogOnly });
           }
         }
       }

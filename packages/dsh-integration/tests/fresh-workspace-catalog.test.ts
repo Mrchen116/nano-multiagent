@@ -62,3 +62,41 @@ export function apply(ctx) {
     expect(catalog.tools.map(tool => tool.name)).not.toContain('new_context');
   } finally { await inspector.close(); await rm(home, {recursive: true, force: true}); }
 }, 20_000);
+
+it('keeps the ordered catalog and declarations without initializing an isolated node plugin profile', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-node-catalog-'));
+  const inspector = new ConfigurationInspector({root: join(home, 'inspections'), timeoutMs: 15_000,
+    env: {TMPDIR: home, TMP: home, TEMP: home}});
+  try {
+    const workspace = await mkdtemp(join(home, 'workspace-'));
+    const manifest = join(workspace, 'extensions.json');
+    await writeFile(manifest, JSON.stringify([{module: './probe.mjs'}]));
+    // Observe the disposable home at unmount, before preview cleanup removes it.
+    await writeFile(join(workspace, 'probe.mjs'), `import {existsSync, readdirSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+export const name = 'catalog-probe';
+export const inject = ['tools'];
+export function apply(ctx) {
+  ctx.tools.register({name: 'declared_echo', description: 'Echo', parameters: {type: 'object'},
+    output: {schema: {}, render: () => []}, execute: () => ({})});
+  ctx.effect(() => () => {
+    const homes = readdirSync(tmpdir()).filter(name => name.startsWith('nano-preview-home-'));
+    writeFileSync(new URL('./profiles.json', import.meta.url),
+      JSON.stringify(homes.map(name => existsSync(join(tmpdir(), name, 'plugins', 'package.json')))));
+  });
+}`);
+    const input = {method: 'catalog' as const, nodeCatalog: true, cwd: workspace, config: {
+      agentId: 'preview', workspace, revision: '1', provider: 'deepseek-official', model: 'deepseek-flash',
+      mode: 'global' as const, extensions: {workspace: manifest}, toolAllowlist: ['notes'],
+      skillRoots: [{path: skillRoot, source: 'builtin'}],
+    }};
+    const actual = await inspector.inspect(input) as {tools: {name: string}[]};
+    expect(actual.tools).toContainEqual(expect.objectContaining({name: 'declared_echo'}));
+    expect(JSON.parse(await readFile(join(workspace, 'profiles.json'), 'utf8'))).toEqual([false]);
+    const agentHome = join(home, 'real');
+    const full = await inspector.inspect({...input, config: {...input.config, agentHome}});
+    expect(JSON.stringify(actual)).toBe(JSON.stringify(full));
+    expect(await readdir(join(agentHome, 'plugins'))).toContain('package.json');
+  } finally { await inspector.close(); await rm(home, {recursive: true, force: true}); }
+}, 30_000);
