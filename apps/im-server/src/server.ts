@@ -17,7 +17,7 @@ import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import { buildHtmlPreviewCsp } from './html-preview-bridge.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
-import { createWindowsSecret } from './windows-private.js';
+import { createWindowsPrivate } from './windows-private.js';
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -298,7 +298,7 @@ export function resolveSecret(dbPath?: string): string {
   }
   try {
     if (process.platform === "win32") {
-      if (!existsSync(secretPath)) createWindowsSecret(secretPath);
+      if (!existsSync(secretPath)) createWindowsPrivate(secretPath, "secret");
     } else {
       const generated = randomBytes(32).toString("base64url");
       const fd = openSync(secretPath, "wx", 0o600);

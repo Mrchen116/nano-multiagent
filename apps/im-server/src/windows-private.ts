@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 // Windows PowerShell 5.1 exposes the .NET Framework CreateNew overload with a
@@ -14,22 +14,36 @@ function Assert-PrivateAcl($actual, $inheritance) {
     throw 'Expected private IM ACL'
   }
 }
-`;
-
-const createPrivateSecret = `
+trap {
+  if (($_.Exception.GetBaseException().HResult -band 65535) -in 39,112) { exit 112 }
+  exit 1
+}
+$path = $env:IM_PRIVATE_PATH
+$exporting = $env:IM_PRIVATE_KIND -eq 'export'
+if ($exporting) {
+  $flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+  $acl = [Security.AccessControl.DirectorySecurity]::new()
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', $flags, 'None', 'Allow'))
+  $dir = [IO.Directory]::CreateDirectory($path, $acl)
+  Assert-PrivateAcl ($dir.GetAccessControl()) $flags
+  # Protect the published file from subsequent changes to its parent's ACL.
+  $path = [IO.Path]::Combine($path, 'archive.tmp')
+}
 $acl = [Security.AccessControl.FileSecurity]::new()
 $acl.SetAccessRuleProtection($true, $false)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
 try {
-  $file = [IO.FileStream]::new($env:IM_PRIVATE_PATH, 'CreateNew',
+  $file = [IO.FileStream]::new($path, 'CreateNew',
     [Security.AccessControl.FileSystemRights]::FullControl, 'None', 4096, 'None', $acl)
 } catch {
   # Only a competing creator may send us back to the existing-file read.
-  if (($_.Exception.GetBaseException().HResult -band 65535) -in 80,183) { exit 0 }
+  if (!$exporting -and ($_.Exception.GetBaseException().HResult -band 65535) -in 80,183) { exit 0 }
   throw
 }
 try {
   Assert-PrivateAcl ($file.GetAccessControl()) 'None'
+  if ($exporting) { return }
   $bytes = [byte[]]::new(32)
   $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
   try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
@@ -41,30 +55,13 @@ try {
 }
 `;
 
-/** Create a Windows signing key without passing its contents across the process boundary. */
-export function createWindowsSecret(path: string): void {
-  createPrivate(path, createPrivateSecret);
-}
-
-/** Create the export root before copying any private data into it. */
-export function createWindowsStagingDirectory(path: string): void {
-  createPrivate(path, `
-    $flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetAccessRuleProtection($true, $false)
-    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', $flags, 'None', 'Allow'))
-    $dir = [IO.Directory]::CreateDirectory($env:IM_PRIVATE_PATH, $acl)
-    Assert-PrivateAcl ($dir.GetAccessControl()) $flags
-  `);
-}
-
-function createPrivate(path: string, script: string): void {
+/** Create a signing key or prepare a private export directory and empty archive. */
+export function createWindowsPrivate(path: string, kind: 'secret' | 'export'): void {
   const powershell = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  try {
-    execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', privateAcl + script], {
-      env: { ...process.env, IM_PRIVATE_PATH: path }, stdio: 'ignore', windowsHide: true,
-    });
-  } catch {
-    throw Error('Windows private file creation failed');
-  }
+  const result = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', privateAcl], {
+    env: { ...process.env, IM_PRIVATE_PATH: path, IM_PRIVATE_KIND: kind },
+    stdio: 'ignore', windowsHide: true,
+  });
+  if (result.status === 112) throw Object.assign(Error('Windows disk full'), { code: 'ENOSPC' });
+  if (result.status !== 0) throw Error('Windows private file creation failed');
 }

@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import bcrypt from "bcryptjs";
 import { classifyOriginSecurity } from "@nano/product-contracts";
-import { createWindowsStagingDirectory } from "./windows-private.js";
+import { createWindowsPrivate } from "./windows-private.js";
 import { openDatabase } from "./db.js";
 import { humanUserSql, isReservedUsername } from "./identity.js";
 
@@ -447,7 +447,7 @@ async function writeTarGzArchive(
     ? join(dirname(sourceBundleDir), "archive.tmp")
     : `${destinationTarGzPath}.${randomUUID()}.tmp`;
   const gzip = createGzip({ level: 6 });
-  const outStream = createWriteStream(tempPath, { flags: "wx", mode: 0o600 });
+  const outStream = createWriteStream(tempPath, { flags: process.platform === "win32" ? "r+" : "w", mode: 0o600 });
   const pipeDone = pipeline(gzip, outStream);
 
   const writeChunk = async (chunk: Buffer): Promise<void> => {
@@ -571,7 +571,7 @@ export async function exportDockerMigrationArchive(
     const { origin: publicUrl, hostPort, isPrivateHttp } = validatePublicUrl(input.publicUrl);
 
     stagingDir = join(resolvedOutputDir, `.staging-${randomUUID()}`);
-    if (process.platform === "win32") createWindowsStagingDirectory(stagingDir);
+    if (process.platform === "win32") createWindowsPrivate(stagingDir, "export");
     const bundleRoot = join(stagingDir, "crewden-im-migration");
     const seedDataDir = join(bundleRoot, "seed-data");
     await mkdir(seedDataDir, { recursive: true, mode: 0o700 });

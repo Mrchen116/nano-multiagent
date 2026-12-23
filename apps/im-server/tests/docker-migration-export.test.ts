@@ -251,13 +251,14 @@ it.runIf(process.platform === 'win32')('protects staged seeds and the published 
       async onBeforeArchive() {
         const staging = (await readdir(outputDir)).find(name => name.startsWith('.staging-'))!;
         const seed = join(outputDir, staging, 'crewden-im-migration', 'seed-data');
+        expectPrivateFile(join(outputDir, staging, 'archive.tmp'), true);
         expectPrivateFile(join(seed, 'im_service.sqlite3'));
         expectPrivateFile(join(seed, '.im_jwt_secret'));
         checked = true;
       },
     });
     expect(checked).toBe(true);
-    expectPrivateFile(result.archive_path);
+    expectPrivateFile(result.archive_path, true);
     expectInheritedGuestRead(control);
     expect((await readdir(outputDir)).sort()).toEqual(['control', result.file_name].sort());
   } finally {
@@ -334,7 +335,7 @@ it("exports online Solo DB via stdin CLI without mutating source DB, writes uid=
       admin_username: "team_founder",
       public_url: "http://192.168.1.88:18088",
     });
-    expectPrivateFile(result.archive_path);
+    expectPrivateFile(result.archive_path, true);
 
     // 1. Live Solo DB MUST remain 100% untouched (owner username, sessions, pairing codes, online node, and existing team initialization).
     expect(
