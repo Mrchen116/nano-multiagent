@@ -15,7 +15,8 @@ export interface UserStreamEvent {
 }
 
 export type UserStreamConnectionStatus =
-  | { kind: "reconnecting" | "cooldown"; retryAt: number }
+  | { kind: "reconnecting"; retryAt: number }
+  | { kind: "cooldown"; retryAt: number; policyRejected?: true }
   | { kind: "replaced"; retryAt: number | null }
   | null;
 
@@ -587,7 +588,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
     scheduleReplacedVisibleBackoff();
   }
 
-  function scheduleReconnect(minimumDelay = 0, kind: "reconnecting" | "cooldown" = "reconnecting"): void {
+  function scheduleReconnect(minimumDelay = 0, kind: "reconnecting" | "cooldown" = "reconnecting", policyRejected = false): void {
     if (subscribers.size === 0) return;
     pausedReplaced = false;
     setReadContinuity(null);
@@ -602,7 +603,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         graceTimer = null;
       }
       disconnectedSince = null;
-      setConnectionStatus({ kind: "cooldown", retryAt });
+      setConnectionStatus({ kind: "cooldown", retryAt, ...(policyRejected ? { policyRejected: true } : {}) });
     } else {
       const now = Date.now();
       if (disconnectedSince === null) {
@@ -901,7 +902,7 @@ export function createUserStreamRuntime(dependencies: UserStreamRuntimeDependenc
         if (consecutivePolicyCloses >= POLICY_CLOSE_COOLDOWN_THRESHOLD) {
           const exponent = Math.min(consecutivePolicyCloses - POLICY_CLOSE_COOLDOWN_THRESHOLD, 4);
           const policyDelay = Math.min(MAX_POLICY_CLOSE_COOLDOWN_MS, POLICY_CLOSE_COOLDOWN_BASE_MS * 2 ** exponent);
-          scheduleReconnect(policyDelay, "cooldown");
+          scheduleReconnect(policyDelay, "cooldown", true);
           return;
         }
         scheduleReconnect(0, "reconnecting");

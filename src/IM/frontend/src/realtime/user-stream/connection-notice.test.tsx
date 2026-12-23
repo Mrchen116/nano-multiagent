@@ -79,6 +79,11 @@ describe("UserStreamConnectionNotice", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
 
+    expect(screen.getByRole("status")).not.toHaveTextContent(/拒绝|declined/i);
+    act(() => pushStatus?.({kind:"cooldown", retryAt: Date.now() + 25_000, policyRejected:true}));
+    expect(screen.getByRole("status")).toHaveTextContent(/拒绝|declined/i);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
     // Replaced (4009) status shows calm paused notice with a working Retry now button.
     const retrySpy = vi.spyOn(userStream, "retryUserStreamNow").mockImplementation(() => {});
     act(() => {

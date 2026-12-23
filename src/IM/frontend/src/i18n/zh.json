@@ -2544,6 +2544,7 @@
   "realtime": {
     "agentReadOnly": "助手设置暂时只读。",
     "reconnecting": "正在恢复实时更新。",
+    "policyRejected": "服务器连续拒绝实时连接，稍后将自动重试。",
     "cooldown": "实时更新繁忙，稍后自动重试。",
     "replaced": "已在其他设备或窗口连接，当前页面实时更新已暂停。",
     "retrying": "正在恢复连接…",
