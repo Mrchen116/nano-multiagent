@@ -11,9 +11,9 @@ struct MessageDetailEnvelope: IMHTTPReply {
 
 /// Projection of the local chat store plus the user's intents.
 ///
-/// The database is the durable truth; the arrays below are what the UI renders. Every write
-/// the user or the network produces goes through `ChatRepository` first and is re-projected
-/// from it, so a cold start can paint from disk before any request completes.
+/// One instance binds a signed-in user to a storage partition. A ready repository is
+/// the durable source for the first frame. Volatile progress, unfinished uploads and
+/// degraded-storage attempts retain their own lifetimes across stream restarts.
 @MainActor @Observable
 final class ChatStore {
     let client: IMClient
@@ -78,7 +78,7 @@ final class ChatStore {
     var storage: ChatStorageState = .opening
     var banner: ChatBanner?
     let access = ChatAccessRecovery()
-    var epoch = UUID()
+    private(set) var epoch = UUID()
     var projectionRevision = UUID()
     /// An authoritative discard retires reads, not unrelated frozen send ownership.
     var discardReadRevision = UUID()
@@ -113,14 +113,14 @@ final class ChatStore {
         }
         return !Task.isCancelled && request.epoch == epoch && request.revision == projectionRevision && request.discardRevision == discardReadRevision
     }
-    var sendEpoch = UUID()
+    private(set) var sendEpoch = UUID()
     private var ownerRevision: Int?
     static let maxReadingPositionBridgePages = 5
     @ObservationIgnored var threadRefresh: Task<Void, Never>?
     @ObservationIgnored var pendingThreadRoots: Set<String> = []
     let receipts = ChatReadReceipts()
     let recovery = ChatAttemptRecovery()
-    var storageController: ChatStorageController?
+    let storageController: ChatStorageController?
     /// First-paint read interval (design D2). `log stream`/Instruments read it in the field.
     private static let signposter = OSSignposter(subsystem: "com.nanoim.app", category: "ChatStore")
 

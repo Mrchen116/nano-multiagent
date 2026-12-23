@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+
 @MainActor @Observable
 final class ChatAccessRecovery {
     var checkingAccess: Set<String> = []

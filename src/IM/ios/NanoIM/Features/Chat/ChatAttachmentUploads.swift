@@ -1,6 +1,7 @@
 import UIKit
 import Foundation
 import Observation
+
 @MainActor @Observable
 final class ChatAttachmentUploads {
     var attachments: [String: [ChatAttachment]] = [:]

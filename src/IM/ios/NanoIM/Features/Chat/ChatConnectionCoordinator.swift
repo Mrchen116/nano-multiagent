@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+
 @MainActor @Observable
 final class ChatConnectionCoordinator {
     private(set) var continuity = ChatConnectionContinuity()

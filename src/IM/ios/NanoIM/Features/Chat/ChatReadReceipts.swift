@@ -1,4 +1,5 @@
 import Foundation
+
 @MainActor
 final class ChatReadReceipts {
     private var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]

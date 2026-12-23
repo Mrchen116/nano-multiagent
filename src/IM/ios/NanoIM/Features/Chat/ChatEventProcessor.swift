@@ -1,4 +1,5 @@
 import Foundation
+
 @MainActor
 final class ChatEventProcessor {
     var notifiedDedupeKeys: [String] = []

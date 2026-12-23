@@ -1,4 +1,5 @@
 import Observation
+import os
 import XCTest
 @testable import NanoIM
 
@@ -27,23 +28,16 @@ extension ChatLocalFirstTests {
         let (store, _) = try await seededStore(conversations: ["a"], messages: 1)
         defer { store.resetProjection() }
         await store.loadLocalTimeline("a")
-        let changed = expectation(description: "timeline observation")
-        changed.isInverted = true
+        let changed = OSAllocatedUnfairLock(initialState: false)
         withObservationTracking {
             _ = store.history.timelines["a"]
         } onChange: {
-            changed.fulfill()
+            changed.withLock { $0 = true }
         }
         store.setDraft("a", "writing")
-        await fulfillment(of: [changed], timeout: 0.05)
-        let removed = expectation(description: "actual timeline mutation")
-        withObservationTracking {
-            _ = store.history.timelines["a"]
-        } onChange: {
-            removed.fulfill()
-        }
+        XCTAssertFalse(changed.withLock { $0 })
         store.history.discard("m1", in: "a")
-        await fulfillment(of: [removed], timeout: 1)
+        XCTAssertTrue(changed.withLock { $0 })
         XCTAssertEqual(store.history.timelines["a"]?.count, 0)
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+
 @MainActor @Observable
 final class ChatOutbox {
     private let inbox: ChatConversationSync
@@ -9,11 +10,11 @@ final class ChatOutbox {
     }
 
     /// Ordered local optimistic/failed outbox covering both main chat and thread scopes.
-    var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
+    private(set) var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
     /// Confirmed thread replies delivered via HTTP 201 or WS echo pending consumption by ThreadView.
-    var liveThreadConfirmations: [String: [ChatMessage]] = [:]
+    private(set) var liveThreadConfirmations: [String: [ChatMessage]] = [:]
     /// Monotonic counter incremented on every thread confirmation (including HTTP 201 updates after WS echo).
-    var liveThreadConfirmationSeq: [String: Int] = [:]
+    private(set) var liveThreadConfirmationSeq: [String: Int] = [:]
     /// Thread roots known to have been deleted or become unavailable during a send.
     var unavailableThreadRoots: Set<String> = []
     /// Maps confirmed server message.id -> original client Idempotency-Key so SwiftUI keeps stable row identity.
@@ -93,10 +94,8 @@ final class ChatOutbox {
     func completePhoto(_ photoID: UUID, with attachment: ChatAttachment, in id: String) {
         guard let index = optimisticMessages.firstIndex(where: {
             $0.conversationID == id && $0.pendingPhotos.contains(where: { $0.id == photoID })
-        }), let photo = optimisticMessages[index].pendingPhotos.firstIndex(where: { $0.id == photoID }) else { return }
-        optimisticMessages[index].pendingPhotos[photo].uploaded = attachment
-        optimisticMessages[index].uploadingPhotoIDs.remove(photoID)
-        optimisticMessages[index].failedPhotoIDs.remove(photoID)
+        }) else { return }
+        finishPhoto(photoID, at: index, attachment: attachment)
     }
 
     func confirm(_ message: ChatMessage, in threadScope: String) {
@@ -110,7 +109,135 @@ final class ChatOutbox {
         liveThreadConfirmationSeq[threadScope, default: 0] += 1
     }
 
-    func syncLegacyPending() {
+    func restoreHandoff(_ attempts: [SendAttempt], unconfirmedText: String) {
+        for attempt in attempts {
+            if let source = attempt.sourceMessageID, interactionPending[source] != nil { continue }
+            adopt(attempt, unconfirmedText: unconfirmedText)
+        }
+        pendingCount = optimisticMessages.count + interactionPending.count
+    }
+
+    func restoreRepository(_ attempts: [SendAttempt], unconfirmedText: String) {
+        // Preserve both in-flight sends and unpersisted Phase 1 photo failures (requestBody == nil).
+        let retainedKeys = Set(optimisticMessages.filter {
+            $0.state.isInFlight || (!$0.pendingPhotos.isEmpty && $0.draft.requestBody == nil)
+        }.map(\.key))
+        optimisticMessages.removeAll { !retainedKeys.contains($0.key) }
+        interactionPending = [:]
+        for attempt in attempts { adopt(attempt, unconfirmedText: unconfirmedText) }
+        syncLegacyPending()
+    }
+
+    /// A restored attempt becomes a local outbox projection row only; nothing is submitted from here.
+    private func adopt(_ attempt: SendAttempt, unconfirmedText: String) {
+        if let source = attempt.sourceMessageID {
+            interactionPending[source] = attempt
+        } else {
+            guard !optimisticMessages.contains(where: { $0.key == attempt.draft.key }) else { return }
+            let isNonRetryable = attempt.draft.failureKind == "non_retryable"
+            let isDirect = !inbox.isGroupConversation(attempt.conversationID)
+            let item = OptimisticMessage(
+                conversationID: attempt.conversationID,
+                draft: attempt.draft,
+                state: isNonRetryable ? .failedNonRetryable : .failedRetryable,
+                startedAt: Date(timeIntervalSince1970: 0),
+                hasPosted: true,
+                needsCardFlush: attempt.draft.errorCode == "interaction_draft_save_failed"
+                    || attempt.draft.errorCode == "interaction_background_too_large",
+                isDirectChat: isDirect,
+                errorMessage: attempt.draft.lastError ?? (isNonRetryable ? nil : unconfirmedText),
+                errorCode: attempt.draft.errorCode,
+                errorDetail: nil
+            )
+            append(item)
+        }
+    }
+
+    func beginRecovery(_ key: String) -> Bool {
+        guard let index = optimisticMessages.firstIndex(where: { $0.key == key }) else { return false }
+        optimisticMessages[index].state = .recovering
+        return true
+    }
+
+    func unconfirmed(_ key: String, fallback: String) -> String? {
+        guard let index = optimisticMessages.firstIndex(where: { $0.key == key }) else { return nil }
+        optimisticMessages[index].state = .failedRetryable
+        let failure = optimisticMessages[index].errorMessage ?? fallback
+        optimisticMessages[index].errorMessage = failure
+        syncLegacyPending()
+        return failure
+    }
+
+    func remove(at index: Int) -> OptimisticMessage {
+        let removed = optimisticMessages.remove(at: index)
+        syncLegacyPending()
+        return removed
+    }
+
+    func clear(_ id: String, root: String? = nil) {
+        optimisticMessages.removeAll {
+            $0.conversationID == id && (root == nil || $0.threadRootMessageID == root)
+        }
+        syncLegacyPending()
+    }
+
+    func startPhoto(_ id: UUID, at index: Int) {
+        optimisticMessages[index].uploadingPhotoIDs.insert(id)
+    }
+
+    func finishPhoto(_ id: UUID, at index: Int, attachment: ChatAttachment? = nil) {
+        if let attachment, let photo = optimisticMessages[index].pendingPhotos.firstIndex(where: { $0.id == id }) {
+            optimisticMessages[index].pendingPhotos[photo].uploaded = attachment
+        }
+        optimisticMessages[index].uploadingPhotoIDs.remove(id)
+        optimisticMessages[index].failedPhotoIDs.remove(id)
+    }
+
+    func failPhoto(_ id: UUID, at index: Int) {
+        optimisticMessages[index].uploadingPhotoIDs.removeAll()
+        optimisticMessages[index].failedPhotoIDs.insert(id)
+    }
+
+    func attachPhotos(_ uploaded: [UUID: ChatAttachment], at index: Int) {
+        let ordered = optimisticMessages[index].pendingPhotos.compactMap { uploaded[$0.id] ?? $0.uploaded }
+        let existing = Set(optimisticMessages[index].draft.attachments.map(\.url))
+        optimisticMessages[index].draft.attachments.append(contentsOf: ordered.filter { !existing.contains($0.url) })
+        optimisticMessages[index].uploadingPhotoIDs.removeAll()
+        optimisticMessages[index].failedPhotoIDs.removeAll()
+        syncLegacyPending()
+    }
+
+    func freeze(_ draft: PendingSend, at index: Int) {
+        optimisticMessages[index].draft = draft
+        syncLegacyPending()
+    }
+
+    func beginSending(at index: Int) {
+        optimisticMessages[index].state = .sending
+    }
+
+    func requireCardFlush(_ required: Bool, at index: Int) {
+        optimisticMessages[index].needsCardFlush = required
+    }
+
+    func markPosted(at index: Int) {
+        optimisticMessages[index].hasPosted = true
+    }
+
+    func markFailed(at index: Int, kind: OptimisticSendState, message: String,
+                    code: String?, detail: String?, failureKind: String) -> OptimisticMessage {
+        optimisticMessages[index].state = kind
+        optimisticMessages[index].errorMessage = message
+        optimisticMessages[index].errorCode = code
+        optimisticMessages[index].errorDetail = detail
+        optimisticMessages[index].draft.failureKind = failureKind
+        optimisticMessages[index].draft.lastError = message
+        optimisticMessages[index].draft.errorCode = code
+        syncLegacyPending()
+        return optimisticMessages[index]
+    }
+
+    private func syncLegacyPending() {
         syncingPendingProjection = true
         defer { syncingPendingProjection = false }
         var map: [String: PendingSend] = [:]
@@ -443,9 +570,8 @@ extension ChatStore {
     func deleteOptimistic(_ key: String) {
         guard let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
         let inflightPersist = pipeline.cancelPreparation(key)
-        let removed = outbox.optimisticMessages.remove(at: idx)
+        let removed = outbox.remove(at: idx)
         pipeline.endDirectSend(key, in: removed.conversationID, drafts: interactionDrafts)
-        outbox.syncLegacyPending()
         if !outbox.hasFailedSends(removed.conversationID) {
             errors[removed.conversationID] = nil
         }
@@ -525,9 +651,9 @@ extension ChatStore {
         let inflightPersist = pipeline.cancelPreparation(key)
         var removedItem: OptimisticMessage?
         if let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) {
-            removedItem = outbox.optimisticMessages.remove(at: idx)
-            pipeline.endDirectSend(key, in: removedItem!.conversationID, drafts: interactionDrafts)
-            outbox.syncLegacyPending()
+            let item = outbox.remove(at: idx)
+            removedItem = item
+            pipeline.endDirectSend(key, in: item.conversationID, drafts: interactionDrafts)
         }
         if let removedItem {
             _ = await inflightPersist?.value
@@ -559,9 +685,8 @@ extension ChatStore {
             if let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == clientKey }) {
                 outbox.rememberKey(clientKey, for: message.id)
                 let inflightPersist = pipeline.cancelPreparation(clientKey)
-                let removed = outbox.optimisticMessages.remove(at: idx)
+                let removed = outbox.remove(at: idx)
                 pipeline.endDirectSend(clientKey, in: removed.conversationID, drafts: interactionDrafts)
-                outbox.syncLegacyPending()
                 var cleanupDraft = removed.draft
                 if cleanupDraft.requestBody == nil {
                     cleanupDraft.requestBody = Data("{}".utf8)
@@ -586,9 +711,8 @@ extension ChatStore {
             }
             pipeline.endDirectSend(item.key, in: id, drafts: interactionDrafts)
         }
-        outbox.optimisticMessages.removeAll { $0.conversationID == id }
+        outbox.clear(id)
         pipeline.cancelScopes(for: id)
-        outbox.syncLegacyPending()
         for (source, attempt) in outbox.interactionPending where attempt.conversationID == id {
             outbox.interactionPending[source] = nil; outbox.interactionSending.remove(source)
         }

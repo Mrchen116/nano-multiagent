@@ -1,4 +1,5 @@
 import Foundation
+
 @MainActor
 final class ChatAttemptRecovery {
     private(set) var attemptRestore: Task<Void, Never>?
@@ -49,42 +50,10 @@ extension ChatStore {
             guard !Task.isCancelled, token == epoch, revision == projectionRevision,
                   pendingVersion == outbox.pendingRevision, repository == nil else { return }
             let orderedAttempts = recovery.ordered(attempts)
-            for attempt in orderedAttempts {
-                if let source = attempt.sourceMessageID {
-                    if outbox.interactionPending[source] == nil { adopt(attempt) }
-                } else if !outbox.optimisticMessages.contains(where: { $0.key == attempt.draft.key }) {
-                    adopt(attempt)
-                }
-            }
-            outbox.pendingCount = outbox.optimisticMessages.count + outbox.interactionPending.count
+            outbox.restoreHandoff(orderedAttempts, unconfirmedText: unconfirmedText)
         } catch {
             guard token == epoch, revision == projectionRevision, !(error is CancellationError) else { return }
             inbox.listError = error.localizedDescription
-        }
-    }
-
-    /// A restored attempt becomes a local outbox projection row only; nothing is submitted from here.
-    private func adopt(_ attempt: SendAttempt) {
-        if let source = attempt.sourceMessageID {
-            outbox.interactionPending[source] = attempt
-        } else {
-            guard !outbox.optimisticMessages.contains(where: { $0.key == attempt.draft.key }) else { return }
-            let isNonRetryable = attempt.draft.failureKind == "non_retryable"
-            let isDirect = !inbox.isGroupConversation(attempt.conversationID)
-            let item = OptimisticMessage(
-                conversationID: attempt.conversationID,
-                draft: attempt.draft,
-                state: isNonRetryable ? .failedNonRetryable : .failedRetryable,
-                startedAt: Date(timeIntervalSince1970: 0),
-                hasPosted: true,
-                needsCardFlush: attempt.draft.errorCode == "interaction_draft_save_failed"
-                    || attempt.draft.errorCode == "interaction_background_too_large",
-                isDirectChat: isDirect,
-                errorMessage: attempt.draft.lastError ?? (isNonRetryable ? nil : unconfirmedText),
-                errorCode: attempt.draft.errorCode,
-                errorDetail: nil
-            )
-            outbox.append(item)
         }
     }
 
@@ -98,15 +67,7 @@ extension ChatStore {
         do {
             let attempts = try await read(repository)
             guard await isCurrent(request), pendingVersion == outbox.pendingRevision else { return }
-            // Preserve both in-flight sends and unpersisted Phase 1 photo failures (requestBody == nil).
-            let retainedKeys = Set(outbox.optimisticMessages.filter {
-                $0.state.isInFlight || (!$0.pendingPhotos.isEmpty && $0.draft.requestBody == nil)
-            }.map(\.key))
-            outbox.optimisticMessages.removeAll { !retainedKeys.contains($0.key) }
-            outbox.interactionPending = [:]
-            for attempt in attempts { adopt(attempt) }
-            outbox.syncLegacyPending()
-            outbox.pendingCount = outbox.optimisticMessages.count + outbox.interactionPending.count
+            outbox.restoreRepository(attempts, unconfirmedText: unconfirmedText)
         } catch {
             guard await isCurrent(request), !(error is CancellationError) else { return }
             // Preserve unresolved memory while its handoff cannot be imported; an empty DB
@@ -167,29 +128,18 @@ extension ChatStore {
             guard token == sendEpoch,
                   !access.revokedChats.contains(item.conversationID),
                   !access.checkingAccess.contains(item.conversationID) else { continue }
-            guard let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == item.key }) else { continue }
-            outbox.optimisticMessages[idx].state = .recovering
+            guard outbox.beginRecovery(item.key) else { continue }
             do {
                 if let committed = try await client.lookupMessageAttempt(item.conversationID, key: item.key) {
                     guard token == sendEpoch else { return }
                     let cleanupRev = (try? await repository?.executionCleanupRevision(item.conversationID)) ?? history.executionCleanupRevisions[item.conversationID] ?? 0
                     await convergeOptimistic(key: item.key, message: committed, cleanupRevision: cleanupRev)
-                } else if let curIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == item.key }) {
-                    outbox.optimisticMessages[curIdx].state = .failedRetryable
-                    if outbox.optimisticMessages[curIdx].errorMessage == nil {
-                        outbox.optimisticMessages[curIdx].errorMessage = unconfirmedText
-                    }
-                    errors[item.conversationID] = outbox.optimisticMessages[curIdx].errorMessage
-                    outbox.syncLegacyPending()
+                } else if let failure = outbox.unconfirmed(item.key, fallback: unconfirmedText) {
+                    errors[item.conversationID] = failure
                 }
             } catch {
-                if let curIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == item.key }) {
-                    outbox.optimisticMessages[curIdx].state = .failedRetryable
-                    if outbox.optimisticMessages[curIdx].errorMessage == nil {
-                        outbox.optimisticMessages[curIdx].errorMessage = unconfirmedText
-                    }
-                    errors[item.conversationID] = outbox.optimisticMessages[curIdx].errorMessage
-                    outbox.syncLegacyPending()
+                if let failure = outbox.unconfirmed(item.key, fallback: unconfirmedText) {
+                    errors[item.conversationID] = failure
                 }
             }
         }

@@ -1,4 +1,5 @@
 import Foundation
+
 @MainActor
 final class ChatSendPipeline {
     private var scopeTasks: [String: Task<Void, Never>] = [:]
@@ -109,7 +110,7 @@ extension ChatStore {
                 )
                 let photoIDs = outbox.optimisticMessages[idx].pendingPhotos.map(\.id)
                 for photo in outbox.optimisticMessages[idx].pendingPhotos where uploadedByID[photo.id] == nil {
-                    outbox.optimisticMessages[idx].uploadingPhotoIDs.insert(photo.id)
+                    outbox.startPhoto(photo.id, at: idx)
                     _ = ensurePhotoUploadTask(photo, conversationID: conversationID)
                 }
                 for photoID in photoIDs {
@@ -120,12 +121,11 @@ extension ChatStore {
                     }
                     if let already = photo.uploaded ?? uploadedByID[photo.id] {
                         uploadedByID[photo.id] = already
-                        outbox.optimisticMessages[liveIdx].uploadingPhotoIDs.remove(photo.id)
-                        outbox.optimisticMessages[liveIdx].failedPhotoIDs.remove(photo.id)
+                        outbox.finishPhoto(photo.id, at: liveIdx)
                         uploads.cacheLocalMedia(data: photo.data, url: already.url, conversationID: conversationID)
                         continue
                     }
-                    outbox.optimisticMessages[liveIdx].uploadingPhotoIDs.insert(photo.id)
+                    outbox.startPhoto(photo.id, at: liveIdx)
                     do {
                         let task = ensurePhotoUploadTask(photo, conversationID: conversationID)
                         let attachment = try await task.value
@@ -135,11 +135,7 @@ extension ChatStore {
                         }
                         uploadedByID[photo.id] = attachment
                         uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: conversationID)
-                        if let pIdx = outbox.optimisticMessages[curIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
-                            outbox.optimisticMessages[curIdx].pendingPhotos[pIdx].uploaded = attachment
-                        }
-                        outbox.optimisticMessages[curIdx].uploadingPhotoIDs.remove(photo.id)
-                        outbox.optimisticMessages[curIdx].failedPhotoIDs.remove(photo.id)
+                        outbox.finishPhoto(photo.id, at: curIdx, attachment: attachment)
                     } catch {
                         guard token == sendEpoch else { return false }
                         if error is CancellationError || Task.isCancelled || !outbox.optimisticMessages.contains(where: { $0.key == key }) {
@@ -153,8 +149,7 @@ extension ChatStore {
                             return false
                         }
                         if let curIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) {
-                            outbox.optimisticMessages[curIdx].uploadingPhotoIDs.removeAll()
-                            outbox.optimisticMessages[curIdx].failedPhotoIDs.insert(photo.id)
+                            outbox.failPhoto(photo.id, at: curIdx)
                         }
                         let classified = uploads.uploadFailureReason(for: error)
                         // Phase 1 has requestBody == nil; never persist an unfrozen SendAttempt.
@@ -174,13 +169,7 @@ extension ChatStore {
                       let mergeIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else {
                     return false
                 }
-                let orderedPhotoAttachments = outbox.optimisticMessages[mergeIdx].pendingPhotos.compactMap { uploadedByID[$0.id] ?? $0.uploaded }
-                let existingURLs = Set(outbox.optimisticMessages[mergeIdx].draft.attachments.map(\.url))
-                let appended = orderedPhotoAttachments.filter { !existingURLs.contains($0.url) }
-                outbox.optimisticMessages[mergeIdx].draft.attachments.append(contentsOf: appended)
-                outbox.optimisticMessages[mergeIdx].uploadingPhotoIDs.removeAll()
-                outbox.optimisticMessages[mergeIdx].failedPhotoIDs.removeAll()
-                outbox.syncLegacyPending()
+                outbox.attachPhotos(uploadedByID, at: mergeIdx)
             }
 
             guard !Task.isCancelled, token == sendEpoch,
@@ -189,12 +178,12 @@ extension ChatStore {
             }
             let chat = inbox.inspectedConversation?.id == conversationID ? inbox.inspectedConversation : inbox.conversations.first { $0.id == conversationID }
             if outbox.optimisticMessages[prepIdx].draft.requestBody == nil {
-                outbox.optimisticMessages[prepIdx].draft = try client.prepareMessage(
+                let frozen = try client.prepareMessage(
                     outbox.optimisticMessages[prepIdx].draft,
                     userID: user.id,
                     participants: chat?.participants ?? []
                 )
-                outbox.syncLegacyPending()
+                outbox.freeze(frozen, at: prepIdx)
             }
             let attempt = SendAttempt(conversationID: conversationID, sourceMessageID: nil, draft: outbox.optimisticMessages[prepIdx].draft)
             // Persist immediately on enqueue/upload completion so crashes/reloads never lose queued items.
@@ -237,7 +226,7 @@ extension ChatStore {
         guard let initialIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }),
               outbox.optimisticMessages[initialIdx].state == .queued,
               token == sendEpoch else { return }
-        outbox.optimisticMessages[initialIdx].state = .sending
+        outbox.beginSending(at: initialIdx)
         let conversationID = outbox.optimisticMessages[initialIdx].conversationID
         let threadRootID = outbox.optimisticMessages[initialIdx].threadRootMessageID
 
@@ -291,11 +280,11 @@ extension ChatStore {
                     )
                     return
                 }
-                outbox.optimisticMessages[afterFlushIdx].needsCardFlush = false
+                outbox.requireCardFlush(false, at: afterFlushIdx)
             }
 
             guard token == sendEpoch, let sendIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
-            outbox.optimisticMessages[sendIdx].hasPosted = true
+            outbox.markPosted(at: sendIdx)
             let frozenDraft = outbox.optimisticMessages[sendIdx].draft
 
             let created = try await client.sendMessage(conversationID, draft: frozenDraft, userID: user.id, participants: chat?.participants ?? [])
@@ -345,7 +334,7 @@ extension ChatStore {
                 // 4. DM interaction_background_too_large (422) -> retryable, keeps card edits, re-flushes on retry.
                 if api.status == 422 && api.code == "interaction_background_too_large" {
                     if let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) {
-                        outbox.optimisticMessages[idx].needsCardFlush = true
+                        outbox.requireCardFlush(true, at: idx)
                     }
                     await markOptimisticFailed(key: key, kind: .failedRetryable, message: api.detail, code: api.code, detail: api.detail, token: token)
                     return
@@ -432,17 +421,10 @@ extension ChatStore {
     ) async {
         guard token == sendEpoch, let idx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
         let failureKindStr = kind == .failedNonRetryable ? "non_retryable" : "retryable"
-        outbox.optimisticMessages[idx].state = kind
-        outbox.optimisticMessages[idx].errorMessage = message
-        outbox.optimisticMessages[idx].errorCode = code
-        outbox.optimisticMessages[idx].errorDetail = detail
-        outbox.optimisticMessages[idx].draft.failureKind = failureKindStr
-        outbox.optimisticMessages[idx].draft.lastError = message
-        outbox.optimisticMessages[idx].draft.errorCode = code
-        let item = outbox.optimisticMessages[idx]
+        let item = outbox.markFailed(at: idx, kind: kind, message: message, code: code,
+                                     detail: detail, failureKind: failureKindStr)
         pipeline.endDirectSend(key, in: item.conversationID, drafts: interactionDrafts)
         errors[item.conversationID] = message
-        outbox.syncLegacyPending()
         if persist, let revision = try? await sessionRevision() {
             guard token == sendEpoch, outbox.optimisticMessages.contains(where: { $0.key == key }) else { return }
             let attempt = SendAttempt(conversationID: item.conversationID, sourceMessageID: nil, draft: item.draft)
@@ -473,10 +455,7 @@ extension ChatStore {
             }
             pipeline.endDirectSend(item.key, in: conversationID, drafts: interactionDrafts)
         }
-        outbox.optimisticMessages.removeAll {
-            $0.conversationID == conversationID && (threadRootID == nil || $0.threadRootMessageID == threadRootID)
-        }
-        outbox.syncLegacyPending()
+        outbox.clear(conversationID, root: threadRootID)
         for persistTask in inflightPersists {
             _ = await persistTask.value
         }
