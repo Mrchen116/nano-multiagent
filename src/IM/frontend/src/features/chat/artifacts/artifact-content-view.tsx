@@ -858,16 +858,17 @@ export function ArtifactContentView({
         let localResponse: Response | null = null;
         if (
           isDesktopClient() &&
-          (kind === "pdf" || kind === "markdown" || kind === "csv" || kind === "json" || kind === "diff" || kind === "code")
+          (kind === "pdf" || kind === "excel" || kind === "markdown" || kind === "csv" || kind === "json" || kind === "diff" || kind === "code")
         ) {
           const candidate = await readDownloadedPreview(
             privateUrl,
-            kind === "pdf" ? "pdf" : "text",
+            kind === "pdf" || kind === "excel" ? kind : "text",
             controller.signal,
           ).catch(() => null);
           if (controller.signal.aborted) return;
           if (candidate?.status === 413) {
-            const limitBytes = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES;
+            const limitBytes = kind === "pdf" ? PDF_PREVIEW_MAX_BYTES
+              : kind === "excel" ? EXCEL_PREVIEW_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES;
             setState({ status: "too_large", totalBytes: null, limitBytes });
             return;
           }
