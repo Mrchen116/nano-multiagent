@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { authFetch } from "../../auth/auth-fetch";
 import { useSidebarAgentWork } from "./sidebar-agent-work-stream";
 
-const desktop = vi.hoisted(() => ({ socket: null as any }));
+const desktop = vi.hoisted(() => ({ socket: null as any, requestTurns: vi.fn(async () => ({ turns: [], next_cursor: null })) }));
 
 vi.mock("../../../desktop/desktop-context", () => ({
   isDesktopClient: () => true,
@@ -17,7 +17,7 @@ vi.mock("../../../desktop/desktop-work-stream", () => ({
     desktop.socket = opts;
     return {
       close: vi.fn(),
-      requestTurns: vi.fn(async () => ({ turns: [], next_cursor: null })),
+      requestTurns: desktop.requestTurns,
       requestItem: vi.fn(async () => null),
     };
   },
@@ -97,4 +97,11 @@ it("keeps streaming text isolated per session when multiple sessions interleave"
     result.current.openSubExecution("w");
   });
   expect(result.current.liveStream?.text).toBe("another session");
+});
+
+it("uses sequence cursors on the combined local Desktop timeline", async () => {
+  const result = await start();
+  act(() => desktop.socket.onReady({ ...base, timeline: "combined", next_cursor: "47" }));
+  await act(async () => { await result.current.loadEarlier(); });
+  expect(desktop.requestTurns).toHaveBeenCalledWith({ sessionId: "s", beforeSeq: 47, limit: 20 });
 });

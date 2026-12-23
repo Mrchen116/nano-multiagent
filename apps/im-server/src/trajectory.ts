@@ -64,21 +64,33 @@ export class TrajectoryObservers {
     }
   }
 
+  private requireNativeRuntime(agentId: string, sessionId: string, profile: Row) {
+    const row = one(this.ctx.db, 'SELECT * FROM agent_work_sessions WHERE root_agent_id=? AND session_id=?', agentId, sessionId);
+    const meta = row ? JSON.parse(row.payload) : {};
+    // Desktop can authorize an unsynced session. Never use today's profile for a known maintenance child.
+    let runtime = meta.runtime ?? (!row || (row.scope === 'global_main' && !meta.retired) ? profile.main_runtime ?? 'dsh' : 'dsh');
+    if (row?.scope === 'subagent' && (meta.maintenance_kind === 'dreaming' || one(this.ctx.db,
+      "SELECT 1 FROM agent_work_turns WHERE session_id=? AND json_extract(payload,'$.origin')='dreaming' LIMIT 1", sessionId))) {
+      const parent = one(this.ctx.db, "SELECT payload FROM agent_work_sessions WHERE root_agent_id=? AND node_id=? AND session_id=? AND scope='global_main'",
+        agentId, row.node_id, row.parent_session_id);
+      if (!parent || row.node_id !== profile.node_id) fail(404, '该执行不可访问');
+      runtime = meta.runtime ?? JSON.parse(parent.payload).runtime ?? 'dsh';
+    }
+    if (runtime !== 'dsh') fail(409, {
+      code: 'trajectory_unsupported_for_runtime',
+      runtime,
+      ...(meta.runtime_display_name ? { runtime_display_name: meta.runtime_display_name } : {}),
+      message: '当前执行使用本机外部引擎运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
+    });
+  }
+
   private create(auth: Row, agentId: string, sessionId: string): Observer {
     const viewer = this.ctx.identity.user(auth.user_id);
     rejectDeletedExecution(this.ctx, viewer ?? {}, agentId, 'session', sessionId);
     const profile = one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND is_stale=0 AND work_mode='global'", agentId);
     if (!profile || one(this.ctx.db,'SELECT 1 FROM agent_deletions WHERE agent_id=?',agentId) || !canViewAgentWork(this.ctx.db, viewer, profile)) throw new Error('该执行不可访问');
     const selected = this.ctx.gateway.work.session(agentId, sessionId);
-    const effectiveRuntime = selected.runtime ?? (selected.scope === 'global_main' && !selected.retired ? (profile.main_runtime ?? 'dsh') : 'dsh');
-    if (effectiveRuntime !== 'dsh') {
-      fail(409, {
-        code: 'trajectory_unsupported_for_runtime',
-        runtime: effectiveRuntime,
-        ...(selected.runtime_display_name ? { runtime_display_name: selected.runtime_display_name } : {}),
-        message: '当前执行使用本机外部引擎运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
-      });
-    }
+    this.requireNativeRuntime(agentId, sessionId, profile);
     let root = selected;
     while (root.parent_session_id) root = this.ctx.gateway.work.session(agentId, root.parent_session_id);
     if (root.scope !== 'global_main') throw new Error('该执行不可访问');
@@ -210,19 +222,7 @@ export class TrajectoryObservers {
     if (!profile || one(this.ctx.db, 'SELECT 1 FROM agent_deletions WHERE agent_id=?', agentId) || !canViewAgentWork(this.ctx.db, user, profile)) {
       fail(404, '该执行不可访问');
     }
-    const workRow = one(this.ctx.db, 'SELECT scope, payload FROM agent_work_sessions WHERE root_agent_id=? AND session_id=?', agentId, sessionId);
-    const workMeta = workRow ? (JSON.parse(String(workRow.payload)) as { runtime?: string; runtime_display_name?: string; retired?: boolean }) : null;
-    const sessionRuntime = workRow
-      ? (workMeta?.runtime ?? (workRow.scope === 'global_main' && !workMeta?.retired ? String(profile.main_runtime ?? 'dsh') : 'dsh'))
-      : String(profile.main_runtime ?? 'dsh');
-    if (sessionRuntime !== 'dsh') {
-      fail(409, {
-        code: 'trajectory_unsupported_for_runtime',
-        runtime: sessionRuntime,
-        ...(workMeta?.runtime_display_name ? { runtime_display_name: workMeta.runtime_display_name } : {}),
-        message: '当前执行使用本机外部引擎运行，不支持原生 DSH 轨迹视图，请查看工作记录。',
-      });
-    }
+    this.requireNativeRuntime(agentId, sessionId, profile);
     const binding = one(
       this.ctx.db,
       'SELECT b.node_id, b.owner_id, b.node_epoch FROM node_binding_state b JOIN nodes n ON n.node_id=b.node_id AND n.owner_id=b.owner_id WHERE b.node_id=? AND b.owner_id=?',

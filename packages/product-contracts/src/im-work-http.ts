@@ -24,7 +24,7 @@ const turn = z.looseObject({
   session_id:str,turn_id:str,seq:num,status:str,usage:usage.nullable(),items:z.array(item),next_items_cursor:str.nullable(),
   scope:str.optional(),job_id:text,run_id:text,description:text,origin:z.union([str,payload]).nullish(),trigger:payload.nullish(),
   model_id:text,started_at:text,finished_at:text,elapsed_ms:num.nullish(),error:z.unknown().optional(),
-  items_deferred:flag.optional(),tool_count:num.optional(),maintenance_stage:text,maintenance_title:text,model_request_state:text,
+  items_deferred:flag.optional(),tool_count:num.optional(),native_trajectory_supported:flag.optional(),maintenance_stage:text,maintenance_title:text,model_request_state:text,
   has_background_returns:flag.optional(),background_task_type:text,
 });
 const worker = {runtime:workerRuntimeSchema.optional(),runtime_display_name:text,has_work_records:flag.optional()};

@@ -130,6 +130,7 @@ export function createLocalNodeService(options: LocalOptions) {
           agent_id: agentId,
           owner_id: ownerId,
           action: 'view',
+          timeline: 'combined',
           view_mode: 'full',
           catalog: 'inline',
           limit: 20,
@@ -168,6 +169,7 @@ export function createLocalNodeService(options: LocalOptions) {
         return {
           root_agent_id: agentId,
           main_session_id: mainSessionId,
+          timeline: 'combined',
           main_runtime: agent.mainRuntime ?? 'dsh',
           main_execution: mainRunning ? 'running' : 'idle',
           node_connection_state: options.stopping() ? 'offline' : 'online',
@@ -192,8 +194,9 @@ export function createLocalNodeService(options: LocalOptions) {
         const res = inbox.workStore.query({
           agent_id: agentId,
           owner_id: ownerId,
-          action: 'turns',
-          session_id: params.sessionId,
+          ...(params.beforeSeq !== undefined
+            ? { action: 'view' as const, timeline: 'combined' as const, before_seq: params.beforeSeq }
+            : { action: 'turns' as const, session_id: params.sessionId }),
           ...(params.beforeTurn ? { before_turn: params.beforeTurn } : {}),
           limit: params.limit ?? 20,
           view_mode: 'full',

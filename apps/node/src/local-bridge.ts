@@ -25,7 +25,7 @@ export interface LocalBridgeWorkProvider {
   turns(
     agentId: string,
     ownerId: string,
-    params: { sessionId: string; beforeTurn?: string; limit?: number },
+    params: { sessionId: string; beforeTurn?: string; beforeSeq?: number; limit?: number },
   ): WorkTurnPage | null;
   item(
     agentId: string,
@@ -675,7 +675,7 @@ export class LocalNodeBridge {
     }
 
     if (msg.method === localBridgeRequests.workRequest.shape.method.value) {
-      const { observerId, requestId, action, sessionId, turnId, itemId, beforeTurn, limit } = msg;
+      const { observerId, requestId, action, sessionId, turnId, itemId, beforeTurn, beforeSeq, limit } = msg;
       const entry = activeWorkObservers.get(observerId);
       if (!entry || !this.options.work) {
         await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'invalid_observer', message: 'Work observer not active' }));
@@ -687,7 +687,7 @@ export class LocalNodeBridge {
             await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'invalid_params', message: 'sessionId is required' }));
             return;
           }
-          const value = this.options.work.turns(entry.agentId, entry.ownerId, { sessionId, beforeTurn, limit });
+          const value = this.options.work.turns(entry.agentId, entry.ownerId, { sessionId, beforeTurn, beforeSeq, limit });
           if (!value) {
             await sendFrame(localBridgeReply('workError', { type: 'work_error', observerId, requestId, code: 'not_found', message: '未找到对应执行记录' }));
             return;

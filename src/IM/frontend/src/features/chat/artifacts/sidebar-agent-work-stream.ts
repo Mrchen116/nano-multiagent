@@ -924,7 +924,8 @@ export function useSidebarAgentWork(params: {
       if (transport === "local_direct" && localHandleRef.current) {
         const page = await localHandleRef.current.requestTurns({
           sessionId: activeSessionId,
-          beforeTurn: cursor,
+          ...(view?.timeline === "combined" && activeSessionId === view.main_session_id
+            ? { beforeSeq: Number(cursor) } : { beforeTurn: cursor }),
           limit: 20,
         });
         setTurnsBySession(prev => ({

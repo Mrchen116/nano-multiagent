@@ -1742,6 +1742,7 @@ export class WorkRecords {
     const page = combined ? {
       turns: combined.rows.map(row => ({
         ...this.turnView(root, row.scope, row, true, true),
+        ...(row.execution_runtime ? {native_trajectory_supported: row.execution_runtime === 'dsh'} : {}),
         maintenance_title: row.maintenance_title ?? undefined,
         maintenance_stage: row.maintenance_stage ?? undefined,
       })),

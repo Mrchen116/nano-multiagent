@@ -69,3 +69,67 @@ it('rechecks live retirement and workspace ownership on the same local Work conn
     await rm(home, { recursive: true, force: true });
   }
 });
+
+it('pages local combined history through IPC after reopening a link-only projection', async () => {
+  const { InboxStore } = await import('@nano/personal-assistant');
+  const { DatabaseSync } = await import('node:sqlite');
+  const home = await mkdtemp(join(tmpdir(), 'nano-local-dream-'));
+  const path = join(home, 'inbox.db');
+  let inbox = new InboxStore(path);
+  const root_agent_id = 'a';
+  let n = 0;
+  function append(session_id: string, type: string, payload: object, turn_id?: string) {
+    inbox.append({root_agent_id, session_id, type, payload, turn_id, event_id: String(++n), observed_at: new Date().toISOString()} as Parameters<InboxStoreType['append']>[0]);
+  }
+  type InboxStoreType = typeof inbox;
+  function dream(parent: string) {
+    const child = parent + '-dream';
+    append(parent, 'session_linked', {parent_session_id:parent,child_session_id:child,maintenance_kind:'dreaming',maintenance_stage:'extract'});
+    append(child, 'turn_started', {origin:'dreaming'},child);
+    append(child, 'message', {role:'assistant',text:'saved '+child},child);
+  }
+  append('old','session_registered',{scope:'global_main',runtime:'codex'});
+  append('old','turn_started',{origin:'inbox'},'excluded');
+  dream('old');
+  append('old','session_registered',{scope:'global_main',retired:true,retired_reason:'runtime_switch'});
+  append('new','session_registered',{scope:'global_main',runtime:'dsh',supersedes_session_id:'old'});
+  dream('new');
+  for (let i=0;i<19;i++) append('new','turn_started',{origin:'inbox'},'turn-'+i);
+  inbox.close();
+  const db = new DatabaseSync(path);
+  db.exec("DELETE FROM node_work_sessions WHERE session_id='old-dream'; DELETE FROM metadata WHERE key='dreaming_links_v1'");
+  db.close();
+  inbox = new InboxStore(path);
+  const bridge = createLocalNodeService({
+    home, configPath:join(home,'config.yaml'), agents:[{agentId:'a',mode:'global'}],
+    configuration:{value:{node:{node_id:'node',user_id:'alice'}}},
+    connection:{relay:{},localWorkHub:{latestProgress:()=>null,subscribe:()=>()=>{}}},
+    workers:{},hosts:{runtime:{},cliDegradedAgents:new Set()},
+    store:{bindings:()=>[],lifecycle:{snapshot:()=>null}}, inbox,
+    deletionLedger:{read:()=>false},stopping:()=>false,
+  } as unknown as Parameters<typeof createLocalNodeService>[0]);
+  try {
+    await bridge.start();
+    const socket = connect(bridge.address);
+    try {
+      await once(socket,'connect');
+      const lines = createInterface({input:socket})[Symbol.asyncIterator]();
+      const send = async (request:object) => {
+        socket.write(JSON.stringify({id:'rpc',observerId:'obs',...request})+'\n');
+        return JSON.parse((await lines.next()).value);
+      };
+      const {snapshot} = await send({method:'local.work.prepare',agentId:'a',ownerId:'alice'});
+      expect(snapshot.timeline).toBe('combined');
+      expect(snapshot.turns).toHaveLength(20);
+      expect(snapshot.turns.at(-1)).toMatchObject({session_id:'new-dream',native_trajectory_supported:true});
+      const {value} = await send({method:'local.work.request',action:'turns',sessionId:'new',requestId:'more',beforeSeq:Number(snapshot.next_cursor)});
+      expect(value.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:false}]);
+      expect(JSON.stringify(value.turns[0].items)).toContain('saved old-dream');
+      expect(value.next_cursor).toBeNull();
+    } finally { socket.destroy(); }
+  } finally {
+    await bridge.close();
+    inbox.close();
+    await rm(home,{recursive:true,force:true});
+  }
+});
