@@ -24,3 +24,26 @@
 
 ### Author Resolutions
 R1-C1 accepted。设计补充配置恢复约束、回放测试和并发队列保护。
+
+## Round 2
+
+- reviewer target: /root/design，610388282
+- review_mode: delta
+- mode_reason: 仅增加配置回放约束与并发请求处理，复核 R1-C1 和受影响的 M1 验证
+- retained_from: Round 1，启动入口、职责、快照同步、用户约束及验收载体未变
+- started_at: 2026-12-23T17:40:04+09:00
+- completed_at: 2026-12-23T17:40:09+09:00
+- duration: 5s
+- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+R1-C1 · Author Resolution accepted · closed。configuration.ts:92,112–118 的 busy 同时包含持久 pending 和已入队操作，两个入口跳过预加载后，ordinary.onReady 可按基线按需启动 PA，不再等待依赖自身的任务。新增操作仅在等待前置条件时快速退出，避免 prepare/apply 加入该任务。M1 已要求回放 prepare、快照与单次启动验证。
+
+### Issues
+
+无。
+
+### Recommendations
+
+R2-R1 · 并发请求测试核对上层结果。agent-configuration-service.ts:375–404 将普通 prepare 异常映射为 capability_usage_unavailable，避免误将该结果描述成自动重试。
