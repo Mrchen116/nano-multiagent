@@ -336,7 +336,7 @@ export function registerTrajectorySockets(app: FastifyInstance, ctx: ImContext):
     return trajectoryHttp.workspace.response.parse(ctx.gateway.trajectory.authorizeWorkspaceOpen(user.id, params(request).agent_id));
   }});
   app.get(trajectoryHttp.browser.route.url, { websocket: true }, (socket, request) => {
-    if (!isTrustedBrowserOrigin(ctx, request.headers.origin)) { socket.close(1008); return; }
+    if (!isTrustedBrowserOrigin(ctx, request.headers.origin, request)) { socket.close(1008); return; }
     const input = query(request, trajectoryHttp.browser.route);
     ctx.gateway.trajectory.browser(socket, input.ticket, input.agent_id, input.session_id);
   });
