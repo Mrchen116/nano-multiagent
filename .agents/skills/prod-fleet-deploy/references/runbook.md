@@ -48,7 +48,7 @@ Mini 复用固定 detached `prod-main` 并安装锁定依赖。Air 的一次性�
 
 ## 更新 Mini 代码和前端
 
-需要更新公网 IM 或 Tunnel 运行服务时，在停服务前用 Mini 的 `~/.nanoassistant/runtime/tunnel-venv/bin/python ~/.nanoassistant/bin/prod-tunnel.py --ready` 检查已安装的路径。目标版本包含待更新 supervisor 时，先用 `git show <目标SHA>:scripts/prod_tunnel.py` 提取到本机临时文件，再用同一独立 Python 执行该临时文件的 `--ready`；这一步不切 live checkout，检查完成后移除临时文件。两项均通过后才允许停止服务和切换版本；目标版本未跟踪该脚本时保留已安装版本，不用未提交文件覆盖。脚本核对显式传输协议、IPv6、受管 metrics 地址和 Mini 的有线或 Wi-Fi 网卡路由；失败先恢复出口，不继续部署。当前路径与依赖以生产舰队的「源站与隧道」为准。
+需要更新公网 IM 或 Tunnel 运行服务时，在停服务前用 Mini 的 `~/.nanoassistant/runtime/tunnel-venv/bin/python ~/.nanoassistant/bin/prod-tunnel.py --ready` 检查已安装的路径。目标版本包含待更新 supervisor 时，先用 `git show <目标SHA>:scripts/prod_tunnel.py` 提取到本机临时文件，再用同一独立 Python 执行该临时文件的 `--ready`；这一步不切 live checkout，检查完成后移除临时文件。常规部署须两项均通过后才允许停止服务和切换版本。旧版仅识别有线、隧道已停时见[仅修复守护脚本](#tunnel-ipv6-路径与-supervisor)；目标版本未跟踪该脚本时保留已安装版本，不用未提交文件覆盖。脚本核对显式传输协议、IPv6、受管 metrics 地址和 Mini 的有线或 Wi-Fi 网卡路由；失败先恢复出口，不继续部署。当前路径与依赖以生产舰队的「源站与隧道」为准。
 
 以下为 Mini 版本更新顺序，由 Air SSH 发起。先确认目标 SHA、生产目录 clean/detached、迁移前提和回退点；准备阶段只 fetch，不切开发主仓。更新时先停 Gateway 与 IM，再切生产 checkout 并构建，不能在 live checkout 上边运行边覆盖产物。Tunnel 已有独立 Python，普通代码更新无需重启它。
 
@@ -120,16 +120,18 @@ ssh mini 'launchctl kickstart -k "gui/$(id -u)/io.github.mrchen116.nano-multiage
 
 复用原 Tunnel 身份和 LaunchAgent。变更前备份 Tunnel YAML 与 plist，权限和配置中的密钥不得入 Git。使用生产舰队记录的 HTTP2/IPv6 物理出口；QUIC/IPv6 只作明确授权的回退或对照；保持 `edge-ip-version` 为字符串。修改配置后先执行 ingress validate 和路径门禁，不能依赖系统代理设置、端口可连或未经验收的自动切换。常规部署不修改 Clash 配置。
 
+仅修复守护脚本的例外：若隧道已经中断，确认旧脚本只因硬编码 en0 拒绝 Wi-Fi，两个探测地址均经 Mini en1 且 IPv6 TCP 7844 可达，目标脚本在当前 HTTP2/IPv6 配置上通过 `--ready`，可备份并仅更新原 supervisor。保持 IM、Gateway、隧道身份和协议不变。恢复仍须通过下述 600 秒采样。其他失败先修出口。
+
 Mini 将本次已验证的 `scripts/prod_tunnel.py` 安装到 `~/.nanoassistant/bin/prod-tunnel.py`，原 Tunnel plist 的 `ProgramArguments` 使用独立 `~/.nanoassistant/runtime/tunnel-venv/bin/python`、该脚本、`--supervise`；保留原日志与 RunAtLoad/KeepAlive。用 SHA256 核对源文件与 runtime copy，更新脚本后重启原服务加载新代码。`bootout` 后需等原服务完全卸载，再 `bootstrap`；不能启动第二个长期 connector 来掩盖失败。
 
 ```bash
 # 仅需更新 Tunnel supervisor 时在 Mini 执行；先备份 runtime copy，只复制本次已审查版本。
 ~/.nanoassistant/runtime/tunnel-venv/bin/python scripts/prod_tunnel.py --ready
-install -m 600 scripts/prod_tunnel.py ~/.nanoassistant/bin/prod-tunnel.py
+install -m 700 scripts/prod_tunnel.py ~/.nanoassistant/bin/prod-tunnel.py
 shasum -a 256 scripts/prod_tunnel.py ~/.nanoassistant/bin/prod-tunnel.py
 # 核对既有 plist 已指向 supervisor 后，再按需要 kickstart 原 Tunnel 服务。
 launchctl kickstart -k "gui/$(id -u)/io.github.mrchen116.nano-multiagent.public-tunnel"
-~/.nanoassistant/runtime/tunnel-venv/bin/python scripts/prod_tunnel.py --seconds 600
+~/.nanoassistant/runtime/tunnel-venv/bin/python ~/.nanoassistant/bin/prod-tunnel.py --seconds 600
 ```
 
 supervisor 或恢复机制变更的恢复演练优先在隔离环境完成；生产部署不自动暂停或结束健康的 Tunnel 子进程。确需生产演练时，按[生产验证边界](#生产验证范围与停止条件)取得明确授权并限定窗口与次数，再验证 supervisor 自动替换不健康进程及退出后重建；演练应在上面的最终连续采样命令之前完成。出口、协议、cloudflared 版本变更及 Tunnel 故障恢复的采样要求见 [Tunnel 验收分级](../../../../docs/operations/prod-fleet.md#tunnel-验收分级)。清理自己的临时 connector 后开始验收，并复核双 Gateway 心跳。故障恢复时间包含每 5 秒的检查、30 秒不健康判定、最多 10 秒的终止等待与重新握手，不能把 30 秒当作可用性承诺。
