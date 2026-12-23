@@ -118,6 +118,11 @@ interface LiveSessionSlot {
   activeTurn?: ActiveTurnContext & { hasBackgroundInput: boolean };
   activeTurnNumber: number;
   activeTurnId?: string;
+  activeTurnPendingInboxIds?: Set<string>;
+  activeTurnSteerInboxIds?: Set<string>;
+  activeTurnSteerSends?: Promise<unknown>[];
+  activeTurnPromptSent?: boolean;
+  activeTurnHasModelOutput?: boolean;
   activeStreamChunkIndex?: number;
   activeStreamStarted?: boolean;
   lastPersistedAssistantText?: string;
@@ -157,6 +162,10 @@ function unsupportedForCliError(feature: string, runtime: string): Error {
     code: 'unsupported_for_main_runtime',
     runtime,
   });
+}
+
+function isInboxNotificationSource(source: Record<string, unknown> | undefined): boolean {
+  return source?.kind === 'system' && (source.channel === 'inbox' || source.channel === 'inbox-background');
 }
 
 /**
@@ -741,8 +750,9 @@ export class CliMainRuntime {
         const slot = this.sessions.get(sid);
         const afterSeq = Number(params.afterSeq ?? -1);
         if (!slot) return { rootSettled: true };
-        const head = this.ledgerFor(slot.agentId).headSeq(sid);
-        return { rootSettled: slot.state !== 'running' && head <= afterSeq };
+        const ledger = this.ledgerFor(slot.agentId);
+        const head = ledger.headSeq(sid);
+        return { rootSettled: slot.state !== 'running' && head <= afterSeq && !ledger.hasPendingInboxDelivered(sid) };
       }
 
       case 'session.work.root': {
@@ -875,7 +885,17 @@ export class CliMainRuntime {
       case 'worker.thread.deliver': {
         const slot = this.sessions.get(String(params.sessionId));
         if (!slot?.workers || slot.agentId !== params.agentId || this.recovering.get(slot.agentId)) return { delivered: false, state: 'missing' };
-        return slot.workers.deliverThread({ workerId: String(params.workerId), threadTarget: String(params.threadTarget), bindingCreatedAt: params.bindingCreatedAt as number | undefined, text: String(params.text ?? '') });
+        return slot.workers.deliverThread({
+          workerId: String(params.workerId),
+          threadTarget: String(params.threadTarget),
+          messageId: typeof params.messageId === 'string' ? params.messageId : undefined,
+          mode: params.mode === 'fallback_notice' ? 'fallback_notice' : 'user_message',
+          bindingCreatedAt: params.bindingCreatedAt as number | undefined,
+          text: String(params.text ?? ''),
+          images: Array.isArray(params.images)
+            ? (params.images as Array<{ mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string; name?: string }>)
+            : undefined,
+        });
       }
 
       case 'worker.thread.stop': {
@@ -1422,7 +1442,22 @@ export class CliMainRuntime {
         );
         ledger.recordInput({ inputId, sessionId, seq: ev.seq, turn: turnNumber, content });
         this.emit('session.work.changed', { sessionId, rootSessionId: sessionId, agentId: slot.agentId });
-        void slot.driver.send(textBody).catch(() => {});
+        const steerTurnId = slot.activeTurnId;
+        const steerSend = slot.driver.send(textBody);
+        if (isInboxNotificationSource(source)) {
+          // Track steered inbox wakes only after driver.send accepts them, so pre-steer output cannot confirm them.
+          const tracked = steerSend.then(
+            () => {
+              if (slot.activeTurnId === steerTurnId && slot.state === 'running') {
+                slot.activeTurnSteerInboxIds?.add(inputId);
+              }
+            },
+            () => {},
+          );
+          slot.activeTurnSteerSends?.push(tracked);
+        } else {
+          void steerSend.catch(() => {});
+        }
         return {
           accepted: true,
           pending: true,
@@ -1547,9 +1582,17 @@ export class CliMainRuntime {
     }
 
     const turnId = `turn_${turnInput.turnNumber}_${randomUUID().slice(0, 8)}`;
+    const inboxInputIds = (turnInput.initialMessages ?? [])
+      .filter(msg => isInboxNotificationSource(msg.source))
+      .map(msg => msg.inputId);
     slot.state = 'running';
     slot.lastActivityAt = this.nowMs();
     slot.activeTurnId = turnId;
+    slot.activeTurnPendingInboxIds = new Set(inboxInputIds);
+    slot.activeTurnSteerInboxIds = new Set();
+    slot.activeTurnSteerSends = [];
+    slot.activeTurnPromptSent = false;
+    slot.activeTurnHasModelOutput = false;
     slot.activeStreamChunkIndex = 0;
     slot.activeStreamStarted = false;
     slot.lastPersistedAssistantText = undefined;
@@ -1685,6 +1728,7 @@ export class CliMainRuntime {
       slot.memoryNotice = undefined;
 
       const composedPrompt = `${contextXml}\n\n${turnInput.text}`;
+      slot.activeTurnPromptSent = true;
       await slot.driver!.send(composedPrompt);
       if (pendingItems.length > 0) {
         ledger.removePendingContext(pendingItems.map(i => i.inputId));
@@ -1692,6 +1736,10 @@ export class CliMainRuntime {
       const outcome = await slot.activeTurnDone!.promise;
 
       if (outcome.state === 'completed') {
+        if (slot.activeTurnSteerSends?.length) {
+          await Promise.allSettled(slot.activeTurnSteerSends);
+        }
+        this.confirmTurnModelOutput(slot);
         const safeText = this.redaction.redactText(outcome.text);
         const normalizedUsage = normalizeTurnUsage(outcome.usage);
         const alreadyPersistedFinal =
@@ -1811,6 +1859,11 @@ export class CliMainRuntime {
       this.endActiveStream(slot);
       slot.state = 'degraded_paused';
       slot.activeTurn = undefined;
+      slot.activeTurnPendingInboxIds = undefined;
+      slot.activeTurnSteerInboxIds = undefined;
+      slot.activeTurnSteerSends = undefined;
+      slot.activeTurnPromptSent = false;
+      slot.activeTurnHasModelOutput = false;
       slot.activeMediaPaths.clear();
       await this.detachDriver(slot).catch(() => {});
       this.options.onHealthSignal?.({
@@ -1840,10 +1893,43 @@ export class CliMainRuntime {
     slot.activeStreamChunkIndex = 0;
   }
 
+  private confirmTurnModelOutput(slot: LiveSessionSlot): void {
+    if (!slot.activeTurn || !slot.activeTurnPromptSent) return;
+    const ledger = this.ledgerFor(slot.agentId);
+    const turnNum = slot.activeTurnNumber || 1;
+    let changed = false;
+    if (!slot.activeTurnHasModelOutput) {
+      slot.activeTurnHasModelOutput = true;
+      ledger.recordTurnModelOutput(slot.sessionId, turnNum);
+      changed = true;
+    }
+    const deliveredIds: string[] = [];
+    if (slot.activeTurnPendingInboxIds?.size) {
+      deliveredIds.push(...slot.activeTurnPendingInboxIds);
+      slot.activeTurnPendingInboxIds.clear();
+    }
+    if (slot.activeTurnSteerInboxIds?.size) {
+      deliveredIds.push(...slot.activeTurnSteerInboxIds);
+      slot.activeTurnSteerInboxIds.clear();
+    }
+    if (deliveredIds.length) {
+      ledger.recordInboxDelivered(slot.sessionId, deliveredIds);
+      changed = true;
+    }
+    if (changed) {
+      this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
+    }
+  }
+
   private finishTurnToIdleOrNext(slot: LiveSessionSlot): void {
     this.endActiveStream(slot);
     const ledger = this.ledgerFor(slot.agentId);
     slot.activeTurn = undefined;
+    slot.activeTurnPendingInboxIds = undefined;
+    slot.activeTurnSteerInboxIds = undefined;
+    slot.activeTurnSteerSends = undefined;
+    slot.activeTurnPromptSent = false;
+    slot.activeTurnHasModelOutput = false;
     slot.activeMediaPaths.clear();
     this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
 
@@ -1924,11 +2010,15 @@ export class CliMainRuntime {
       slot.workers = new LocalCliWorkers({
         agentId: slot.agentId,
         rootSessionId: slot.sessionId,
+        agentHome,
         getConfig: () => this.agents.get(slot.agentId) ?? cfg,
         ledger,
         onWorkChanged: sid => this.emit('session.work.changed', { sessionId: sid, rootSessionId: sid, agentId: slot.agentId }),
         onProductCall: (method, args, callId, signal) => this.invokeProductCall(slot, method, args, callId, signal),
         onThreadTerminated: event => this.emit('worker.thread.terminated', {
+          agentId: slot.agentId, sessionId: slot.sessionId, ...event,
+        }),
+        onThreadConsumed: event => this.emit('worker.thread.consumed', {
           agentId: slot.agentId, sessionId: slot.sessionId, ...event,
         }),
         onWorkerCallback: (workerId, label, state, text, handedBack) => {
@@ -1982,6 +2072,7 @@ export class CliMainRuntime {
         onToolTrace: trace => {
           if (!current() || !slot.activeTurn) return;
           onActivity();
+          if (trace.phase === 'start') this.confirmTurnModelOutput(slot);
           const turnNum = slot.activeTurnNumber || 1;
           if (trace.phase === 'start') {
             ledger.appendEvent(
@@ -2111,6 +2202,7 @@ export class CliMainRuntime {
         executableOverride: this.options.executableOverrides?.[runtime],
         onStreamDelta: (turnId, delta) => {
           if (!current() || !slot.activeTurn) return;
+          if (delta) this.confirmTurnModelOutput(slot);
           const clean = this.redaction.redactText(delta);
           const attemptId = slot.activeTurnId ?? turnId;
           if (!slot.activeStreamStarted) {
@@ -2129,7 +2221,9 @@ export class CliMainRuntime {
           });
         },
         onReasoningDelta: (turnId, delta) => {
-          if (!current() || !slot.activeTurn || cfg.mode !== 'global') return;
+          if (!current() || !slot.activeTurn) return;
+          if (delta) this.confirmTurnModelOutput(slot);
+          if (cfg.mode !== 'global') return;
           const clean = this.redaction.redactText(delta);
           if (!clean) return;
           const attemptId = slot.activeTurnId ?? turnId;
@@ -2166,6 +2260,7 @@ export class CliMainRuntime {
           const fact = detail.fact;
           const turnNum = slot.activeTurnNumber || 1;
           if (fact.type === 'tool_start') {
+            this.confirmTurnModelOutput(slot);
             const p = fact.payload as { call_id?: string; tool_name?: string; arguments?: unknown };
             const toolName = String(p.tool_name ?? '');
             const callId = String(p.call_id ?? randomUUID());
@@ -2217,7 +2312,7 @@ export class CliMainRuntime {
               this.nowMs(),
             );
             this.emit('session.work.changed', { sessionId: slot.sessionId, rootSessionId: slot.sessionId, agentId: slot.agentId });
-          } else if (fact.type === 'message' && cfg.mode === 'global') {
+          } else if (fact.type === 'message') {
             const p = fact.payload as {
               message_id?: string;
               role?: string;
@@ -2234,6 +2329,8 @@ export class CliMainRuntime {
             if (safeReasoning) content.push({ type: 'reasoning', text: safeReasoning });
             if (safeText) content.push({ type: 'text', text: safeText });
             if (content.length === 0) return;
+            this.confirmTurnModelOutput(slot);
+            if (cfg.mode !== 'global') return;
             ledger.appendEvent(
               slot.sessionId,
               turnNum,

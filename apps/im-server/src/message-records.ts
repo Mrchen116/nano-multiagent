@@ -733,6 +733,10 @@ export class MessageRecords {
       JOIN users u ON u.id=p.user_id
       LEFT JOIN agent_profiles a ON u.username='agent:'||a.agent_id
       WHERE c.id=? AND p.user_id<>?
+        AND (u.username NOT LIKE 'agent:%' OR (a.agent_id IS NOT NULL AND a.is_stale=0))
+        AND (a.agent_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM personal_agent_bindings pb JOIN pa_policies pp ON pp.binding_id=pb.binding_id
+          WHERE pb.agent_id=a.agent_id AND EXISTS (SELECT 1 FROM json_each(pp.excluded_json) ex WHERE ex.value=c.id)))
         AND (c.external_source IS NULL OR (
           c.type='direct' AND a.agent_id IS NOT NULL AND a.agent_id=c.config_agent_id
           AND EXISTS (SELECT 1 FROM owner_direct_agent_messages d WHERE d.message_id=? AND d.agent_id=a.agent_id)

@@ -113,7 +113,43 @@ struct ConversationView: View {
         guard let conversation else { return false }
         return conversation.is_observer != true && conversation.external_source == nil
     }
+    @State private var isAppeared = false
+    @State private var composerOccluding = false
+    @State private var visibilityTracker = ChatVisibleReceiptTracker()
+    @State private var lastWatermarkMessageID: String?
     @State private var visibleRootIDs: Set<String> = []
+    private struct ReadWatermarkTrigger: Equatable {
+        let conversationID: String
+        let messageID: String?
+        let canMark: Bool
+        let online: Bool
+        let unreadCount: Int
+    }
+    private var isOccluded: Bool {
+        !isAppeared
+            || threadRoot != nil
+            || waitDestination != nil
+            || work.activity != nil
+            || work.destination != nil
+            || work.failureDestination != nil
+            || card != nil
+            || forwardingMessage != nil
+            || showConversationTasks
+            || confirmFork != nil
+            || confirmReeditKey != nil
+            || composerOccluding
+            || store.activeMediaCoverCount > 0
+    }
+    private var canSendReadReceipts: Bool {
+        phase == .active
+            && !isOccluded
+            && location == nil
+            && store.selectedID == conversationID
+            && store.access.canRead(conversationID)
+            && conversation != nil
+            && conversation?.is_observer != true
+            && conversation?.is_member != false
+    }
     @State private var highlightedRootID: String?
     @State private var unseenCount = 0
     @State private var seenLiveMessageIDs: Set<String> = []
@@ -226,50 +262,59 @@ struct ConversationView: View {
             timelineScrollView(items: items, timestampIDs: timestampIDs, timelinePhase: timelinePhase)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if store.access.revokedChats.contains(conversationID) {
-                Text(L("此聊天已不可访问。", "This conversation is no longer accessible.")).font(.caption).foregroundStyle(.secondary).padding().frame(maxWidth: .infinity).background(.bar)
-            } else if store.access.checkingAccess.contains(conversationID) {
-                VStack {
-                    if store.transport.continuity.readFailures[.access(conversationID)] != nil {
-                        Text(L("无法确认聊天权限", "Could not confirm conversation access"))
-                        Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
-                        Button(L("重试", "Retry")) { Task { await store.conversationUpdates.retryAccess(conversationID) } }
-                            .buttonStyle(.crewdenSecondary)
-                    } else {
-                        ProgressView(L("正在确认聊天权限…", "Checking conversation access…"))
-                    }
-                }.padding().frame(maxWidth: .infinity).background(.bar)
-            } else if let conversation, conversation.can_write == false {
-                VStack {
-                    Text(conversation.is_observer == true
-                         ? L("Agent 协作 · 只读", "Agent collaboration · read only")
-                         : conversation.dissolved_at != nil
-                           ? L("已解散群历史 · 只读", "Dissolved group history · read only")
-                           : conversation.write_blocked_reason == "agent_private"
-                             ? L("该助手当前设为私有，暂不对外接收或发送消息", "This assistant is currently private and unavailable for external messages.")
-                             : conversation.write_blocked_reason == "agent_project_restricted"
-                               ? L("该助手仅面向同项目私密群成员开放，当前无法继续发送消息", "This assistant is open only to members sharing an active private project group and is currently read-only.")
-                               : L("公开群 · 加入后可参与", "Public group · join to participate")).font(.caption).foregroundStyle(.secondary)
-                    if conversation.is_observer == true { Text(L("你可以查看双方往来，不能发送消息。", "You can view this exchange, but cannot send messages.")).font(.caption).foregroundStyle(.secondary) }
-                    if conversation.is_observer != true && conversation.dissolved_at == nil && conversation.visibility == "public" && conversation.is_member == false {
-                        Button(L("加入群聊", "Join group")) { Task {
-                            do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.conversationUpdates.inspectConversation(conversationID); await store.conversationUpdates.loadConversations() }
-                            catch { store.errors[conversationID] = error.localizedDescription }
-                        } }.buttonStyle(.crewdenPrimary)
-                    }
-                }.padding().frame(maxWidth: .infinity).background(.bar)
-            } else {
-                ConversationComposerSection(
-                    store: store,
-                    conversationID: conversationID,
-                    conversation: conversation,
-                    commands: commands,
-                    mentionDirectory: mentionDirectory,
-                    editing: $composerEditing,
-                    externalCommand: $composerCommand,
-                    operationError: $operationError
-                )
-                .disabled(conversation == nil)
+            Group {
+                if store.access.revokedChats.contains(conversationID) {
+                    Text(L("此聊天已不可访问。", "This conversation is no longer accessible.")).font(.caption).foregroundStyle(.secondary).padding().frame(maxWidth: .infinity).background(.bar)
+                } else if store.access.checkingAccess.contains(conversationID) {
+                    VStack {
+                        if store.transport.continuity.readFailures[.access(conversationID)] != nil {
+                            Text(L("无法确认聊天权限", "Could not confirm conversation access"))
+                            Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
+                            Button(L("重试", "Retry")) { Task { await store.conversationUpdates.retryAccess(conversationID) } }
+                                .buttonStyle(.crewdenSecondary)
+                        } else {
+                            ProgressView(L("正在确认聊天权限…", "Checking conversation access…"))
+                        }
+                    }.padding().frame(maxWidth: .infinity).background(.bar)
+                } else if let conversation, conversation.can_write == false {
+                    VStack {
+                        Text(conversation.is_observer == true
+                             ? L("Agent 协作 · 只读", "Agent collaboration · read only")
+                             : conversation.dissolved_at != nil
+                               ? L("已解散群历史 · 只读", "Dissolved group history · read only")
+                               : conversation.write_blocked_reason == "agent_private"
+                                 ? L("该助手当前设为私有，暂不对外接收或发送消息", "This assistant is currently private and unavailable for external messages.")
+                                 : conversation.write_blocked_reason == "agent_project_restricted"
+                                   ? L("该助手仅面向同项目私密群成员开放，当前无法继续发送消息", "This assistant is open only to members sharing an active private project group and is currently read-only.")
+                                   : L("公开群 · 加入后可参与", "Public group · join to participate")).font(.caption).foregroundStyle(.secondary)
+                        if conversation.is_observer == true { Text(L("你可以查看双方往来，不能发送消息。", "You can view this exchange, but cannot send messages.")).font(.caption).foregroundStyle(.secondary) }
+                        if conversation.is_observer != true && conversation.dissolved_at == nil && conversation.visibility == "public" && conversation.is_member == false {
+                            Button(L("加入群聊", "Join group")) { Task {
+                                do { let _: Conversation = try await store.client.send("/im/v1/conversations/\(conversationID.pathComponent)/join", body: EmptyResponse()); await store.conversationUpdates.inspectConversation(conversationID); await store.conversationUpdates.loadConversations() }
+                                catch { store.errors[conversationID] = error.localizedDescription }
+                            } }.buttonStyle(.crewdenPrimary)
+                        }
+                    }.padding().frame(maxWidth: .infinity).background(.bar)
+                } else {
+                    ConversationComposerSection(
+                        store: store,
+                        conversationID: conversationID,
+                        conversation: conversation,
+                        commands: commands,
+                        mentionDirectory: mentionDirectory,
+                        editing: $composerEditing,
+                        externalCommand: $composerCommand,
+                        operationError: $operationError,
+                        isOccluding: $composerOccluding
+                    )
+                    .disabled(conversation == nil)
+                }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
+                visibilityTracker.updateBottomInset(frame)
+            }
+            .onDisappear {
+                visibilityTracker.updateBottomInset(.zero)
             }
         }
         .background(NanoTheme.surface)
@@ -407,7 +452,12 @@ struct ConversationView: View {
             composerCommand = ComposerExternalCommand(kind: .focusOffset((request.text as NSString).length))
             store.composeRequest = nil
         }
+        .onAppear {
+            isAppeared = true
+            if store.selectedID == nil { store.selectedID = conversationID }
+        }
         .onDisappear {
+            isAppeared = false
             if threadRoot == nil && store.selectedID == conversationID { store.selectedID = nil }
             cardPresentations.clear()
             // Leaving is a draft flush point: the next screen may be a different account.
@@ -474,9 +524,30 @@ struct ConversationView: View {
                 }
                 .onChange(of: conversationID) { _, _ in
                     resetUnseenTracking()
+                    lastWatermarkMessageID = nil
+                    visibleRootIDs = []
+                    visibilityTracker.reset()
                 }
-                .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, _ in
+                .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, ids in
                     trackUnseenIncomingMessages(items)
+                    visibilityTracker.prune(validIDs: Set(ids))
+                    submitVisibleReadReceipts(in: items)
+                }
+                .onChange(of: visibleRootIDs) { _, _ in
+                    submitVisibleReadReceipts(in: items)
+                }
+                .onChange(of: canSendReadReceipts) { _, active in
+                    if active {
+                        submitVisibleReadReceipts(in: items)
+                    }
+                }
+                .task(id: readWatermarkTrigger(in: items)) {
+                    let trigger = readWatermarkTrigger(in: items)
+                    guard trigger.canMark, let messageID = trigger.messageID else { return }
+                    if lastWatermarkMessageID == messageID && trigger.unreadCount == 0 { return }
+                    if await store.readStatus.markRead(conversationID, messageID: messageID, receiptMessageIDs: []) {
+                        lastWatermarkMessageID = messageID
+                    }
                 }
                 .onChange(of: conversationUnreadThreads.map(\.root_message_id)) { _, activeRootIDs in
                     let activeSet = Set(activeRootIDs)
@@ -508,6 +579,10 @@ struct ConversationView: View {
                 .onAppear {
                     // The coordinator lives in this view's state. Its callbacks must not retain that state.
                     updateReadingCallbacks(live: history == nil)
+                    visibilityTracker.onVisibleIDsChanged = { ids in
+                        visibleRootIDs = ids
+                    }
+                    visibleRootIDs = visibilityTracker.visibleIDs
                     scrollAttachment = scrollState.attachMessageScroller { id, anchor in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
@@ -516,8 +591,11 @@ struct ConversationView: View {
                             else { proxy.scrollTo(id, anchor: anchor) }
                         }
                     }
+                    submitVisibleReadReceipts(in: items)
                 }
                 .onDisappear {
+                    visibilityTracker.onVisibleIDsChanged = nil
+                    visibilityTracker.reset()
                     if let scrollAttachment { scrollState.detachMessageScroller(scrollAttachment) }
                     scrollAttachment = nil
                 }
@@ -540,6 +618,7 @@ struct ConversationView: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
             scrollState.viewportChanged(frame)
+            visibilityTracker.updateViewport(frame)
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, geometry in
             scrollState.geometryChanged(geometry)
@@ -733,6 +812,9 @@ struct ConversationView: View {
             guard historyVisit == visit, !Task.isCancelled, detail.execution_cleanup_revision == page.execution_cleanup_revision,
                   store.canDisplayContext(page, in: conversationID),
                   let index = history?.items.firstIndex(where: { $0.message?.id == id }) else { return }
+            if detail.message.requiresRecipientReceipt(for: store.user.id) {
+                store.receipts.confirmMessageDelivery([detail.message.id], client: store.client)
+            }
             history?.items[index].message = detail.message
             operationError = nil
         } catch {
@@ -806,25 +888,43 @@ struct ConversationView: View {
             .accessibilityActions { if !message.isSystemMessage { messageActions(message) } }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
                 scrollState.rowChanged(message.id, frame: frame)
+                visibilityTracker.rowChanged(message.id, frame: frame)
             }
             .onDisappear {
                 scrollState.rowDisappeared(message.id)
-                visibleRootIDs.remove(message.id)
-            }
-            .onGeometryChange(for: Bool.self) { geometry in
-                let frame = geometry.frame(in: .global)
-                let viewport = scrollState.viewport
-                return frame.intersection(viewport).height >= min(44, frame.height) && !viewport.isEmpty
-            } action: { _, visible in
-                if visible { visibleRootIDs.insert(message.id) }
-                else { visibleRootIDs.remove(message.id) }
-                if visible, location == nil, history == nil { Task { await store.readStatus.markRead(conversationID, messageID: message.id) } }
+                visibilityTracker.rowDisappeared(message.id)
             }
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(highlightedRootID == message.id ? NanoTheme.accent.opacity(0.14) : .clear)
             )
             .animation(.easeInOut(duration: 0.25), value: highlightedRootID == message.id)
+    }
+
+    private func submitVisibleReadReceipts(in items: [TimelineItem]) {
+        guard canSendReadReceipts else { return }
+        let ids = ChatVisibleReceiptTracker.receiptMessageIDs(
+            visibleIDs: visibleRootIDs,
+            in: items.compactMap(\.message),
+            selfUserID: store.user.id
+        )
+        if !ids.isEmpty {
+            store.receipts.confirmMessageRead(ids, client: store.client)
+        }
+    }
+
+    private func readWatermarkTrigger(in items: [TimelineItem]) -> ReadWatermarkTrigger {
+        let canMark = canSendReadReceipts && history == nil
+        let messageID = canMark
+            ? ChatVisibleReceiptTracker.latestVisibleMessageID(visibleIDs: visibleRootIDs, in: items.compactMap(\.message))
+            : nil
+        return ReadWatermarkTrigger(
+            conversationID: conversationID,
+            messageID: messageID,
+            canMark: canMark,
+            online: store.connection.isOnline,
+            unreadCount: conversation?.unread_count ?? 0
+        )
     }
 
     @ViewBuilder
@@ -1087,6 +1187,7 @@ private struct ConversationComposerSection: View {
     @Binding var editing: Bool
     @Binding var externalCommand: ComposerExternalCommand?
     @Binding var operationError: String?
+    @Binding var isOccluding: Bool
 
     @Environment(\.openURL) private var openURL
     @State private var voice = VoiceDraft()
@@ -1279,6 +1380,12 @@ private struct ConversationComposerSection: View {
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             Task { await uploadFiles(result) }
+        }
+        .onChange(of: pickingPhoto || showEmojiPicker || importing || previewDraftImage != nil, initial: true) { _, occluded in
+            isOccluding = occluded
+        }
+        .onDisappear {
+            isOccluding = false
         }
     }
 

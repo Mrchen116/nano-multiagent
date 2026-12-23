@@ -545,9 +545,15 @@ export function ChatWorkspacePage() {
                 state={isPersonalConversation ? personalAgent.data : undefined}
                 status={directCollaborationStatus}
               /> : undefined}
-            onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : (messageId) => {
-              if (activeConversation.is_member === false) return;
-              void markConversationRead(activeConversation.id, messageId).then(() => queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] })).catch(() => undefined);
+            onReadMessage={!activeConversation || !canTrackLiveReading ? undefined : async (messageId) => {
+              if (activeConversation.is_member === false || activeConversation.is_observer === true) return false;
+              try {
+                await markConversationRead(activeConversation.id, messageId, []);
+                void queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] });
+                return true;
+              } catch {
+                return false;
+              }
             }}
             onPreferenceChange={activeConversation && isOnlineAuth ? patch => updateConversation(activeConversation.id, patch).then(updated => {
               queryClient.setQueryData(["chat", "conversation-detail", activeConversation.id, selfUserId], updated);

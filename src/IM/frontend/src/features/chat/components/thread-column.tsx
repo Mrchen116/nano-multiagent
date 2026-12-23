@@ -9,6 +9,9 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bell, BellRing, FileText, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { authFetchJson } from "../../auth/auth-fetch";
+import { useAuthStore } from "../../auth/auth-store";
+import { confirmMessageDelivery } from "../../../realtime/user-stream/delivery-receipts";
+import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { createMessage } from "../chat-api";
 import type { Attachment, Conversation, Message, MessageSticker, MentionCandidate, ReplyReference, TimelineItem } from "../chat-types";
 import { isDesktopClient } from "../../../desktop/desktop-context";
@@ -107,7 +110,7 @@ interface ThreadColumnProps {
   threadInputRef?: RefObject<HTMLTextAreaElement | null>;
   activeMenuMessageId?: string | null;
   onDismissMenu?(): void;
-  onRead?(id: string): void;
+  onRead?(id: string): void | Promise<boolean | void>;
   onSent(message: Message): void;
   onClose(): void;
   onPickerOpenChange?(open: boolean): void;
@@ -342,8 +345,13 @@ export function ThreadColumn({
   const params = { conversation_id: conversation.id, root_id: rootId };
   const [cursors, setCursors] = useState<string[]>([]);
   async function readPage(signal: AbortSignal, before?: string, lower?: string): Promise<ThreadPage> {
+    const viewer = useAuthStore.getState().user?.id;
     const op = chatRelayHttp.thread.request({ params, query: { limit: lower ? 50 : 15, before, from_cursor: lower } });
-    return op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+    const page = op.decode(await authFetchJson(op.path, { ...op.init, signal, priority: "high" }, "readThread"));
+    if (viewer && useAuthStore.getState().user?.id === viewer && !signal.aborted) {
+      confirmMessageDelivery([page.root, ...page.items.map((item) => item.message)]);
+    }
+    return page;
   }
   const retry = (count: number, error: Error) => ![403, 404, 422].includes((error as { status?: number }).status ?? 0) && count < 3;
   const latest = useQuery({
@@ -462,6 +470,8 @@ export function ThreadColumn({
   const pendingTarget = quoteTarget && quoteTarget.route === targetId ? quoteTarget.id : targetId;
   const anchor = useRef<{ id: string; top: number; pageCount: number } | null>(null);
   const readRef = useRef<string | undefined>(undefined);
+  const inFlightReadRef = useRef<string | undefined>(undefined);
+  const readGenerationRef = useRef(0);
   const onSentRef = useRef(onSent);
   onSentRef.current = onSent;
   const refetchLatestRef = useRef(() => {
@@ -520,11 +530,49 @@ export function ThreadColumn({
   }, [composerVisible, isMobile, targetId, inputRef]);
 
   function markVisibleTail() {
-    if (stickRef.current && document.visibilityState !== "hidden" && lastId && readRef.current !== lastId) {
-      readRef.current = lastId;
-      onRead?.(lastId);
+    const focused = typeof document.hasFocus !== "function" || document.hasFocus();
+    if (
+      !onRead ||
+      !stickRef.current ||
+      document.visibilityState !== "visible" ||
+      !focused ||
+      !lastId ||
+      readRef.current === lastId ||
+      inFlightReadRef.current === lastId
+    ) {
+      return;
+    }
+    const generation = readGenerationRef.current;
+    inFlightReadRef.current = lastId;
+    const target = lastId;
+    const outcome = onRead(target);
+    if (outcome && typeof (outcome as Promise<boolean | void>).then === "function") {
+      void (outcome as Promise<boolean | void>).then(
+        ok => {
+          if (inFlightReadRef.current === target) inFlightReadRef.current = undefined;
+          if (readGenerationRef.current !== generation) return;
+          if (ok !== false) readRef.current = target;
+        },
+        () => {
+          if (inFlightReadRef.current === target) inFlightReadRef.current = undefined;
+        },
+      );
+    } else {
+      inFlightReadRef.current = undefined;
+      readRef.current = target;
     }
   }
+  const markVisibleTailRef = useRef(markVisibleTail);
+  markVisibleTailRef.current = markVisibleTail;
+  useLayoutEffect(() => {
+    readGenerationRef.current += 1;
+    inFlightReadRef.current = undefined;
+    readRef.current = undefined;
+    return () => {
+      readGenerationRef.current += 1;
+      inFlightReadRef.current = undefined;
+    };
+  }, [conversation.id, rootId]);
   useEffect(
     () => () => {
       if (highlightTimerRef.current !== null) {
@@ -613,8 +661,16 @@ export function ThreadColumn({
     }
   }, [latest.data, pageCount, pendingTarget, visitKey, nextCursor, fetchingOlder, latest.isFetching, olderError?.error, tailOptimistic.length]);
   useLayoutEffect(() => {
-    document.addEventListener("visibilitychange", markVisibleTail);
-    return () => document.removeEventListener("visibilitychange", markVisibleTail);
+    const check = () => markVisibleTailRef.current();
+    check();
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("online", check);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("online", check);
+    };
   }, [lastId, onRead]);
 
   // Unified attachment state machine matching MessagePane: project ready uploads into pending and count deduplicated total.
@@ -925,6 +981,12 @@ export function ThreadColumn({
     () => (data ? [data.root, ...data.items.map((item) => item.message)] : []),
     [data],
   );
+  useVisibleReadReceipts({
+    containerRef: scrollerRef,
+    messages: threadMessages,
+    enabled: !isOffline && !denied && conversation.is_member !== false && conversation.is_observer !== true,
+    occluded: Boolean(artifactWorkspace?.isExpanded) || Boolean(isMobile && artifactWorkspace?.isOpen),
+  });
   const availableMessageIds = useMemo(
     () => new Set(threadMessages.map((m) => m.id)),
     [threadMessages],

@@ -38,6 +38,7 @@ final class ChatStore: ChatReadSession, ChatSendSession, ChatThreadSession, Chat
     var openThreadRoot: String?
     var pendingThreadTarget: PendingThreadTarget?
     var threadRevision = 0
+    var activeMediaCoverCount = 0
     let journal = ChatEventProcessor()
     var taskCardsRevision = 0
     var joinRequestsRevision = 0
@@ -379,6 +380,9 @@ final class ChatStore: ChatReadSession, ChatSendSession, ChatThreadSession, Chat
         // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
         guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
         pendingThreadTarget = nil
+        if let loaded, loaded.requiresRecipientReceipt(for: user.id) {
+            receipts.confirmMessageDelivery([loaded.id], client: client)
+        }
         if loaded == nil {
             let key = ChatComposerDrafts.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
             if let fallbackRef = target.fallbackTaskReference {

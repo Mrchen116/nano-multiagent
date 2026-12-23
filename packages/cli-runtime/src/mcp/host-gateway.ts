@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { isRasterImageMime } from '@nano/product-contracts';
 import { representedPrincipal } from '@nano/product-contracts/pa-representation';
 import type { ProductCallMethod } from '@nano/product-contracts/runtime-rpc';
 import {
@@ -811,9 +812,58 @@ export class HostMcpGateway {
       signal.throwIfAborted();
       if (this.options.getActiveTurn() !== turn) throw new Error('CLI turn ended while awaiting approval.');
       const rawResult = await this.executeToolBody(toolName, args, callId, signal, turn);
-      const scrubbed = this.options.redaction.redactJson(rawResult).value;
-      const content = normalizeToolContent(scrubbed);
+      const redaction = this.options.redaction.redactJson(rawResult);
+      const scrubbed = redaction.value;
+      const didRedact = redaction.changed;
       const isError = toolResultFailed(toolName, scrubbed);
+      if (toolName === 'inbox' && args.action === 'read' && !isError) {
+        const textBlock = { type: 'text', text: JSON.stringify(scrubbed) };
+        const mcpContent: Array<Record<string, unknown>> = [textBlock];
+        const traceContent: Array<Record<string, unknown>> = [textBlock];
+        const body = rawResult as {
+          messages?: Array<{
+            id?: unknown;
+            content?: Array<{ type?: unknown; content_type?: unknown; url?: unknown; file_name?: unknown }>;
+          }>;
+        };
+        for (const message of body?.messages ?? []) {
+          if (typeof message?.id !== 'string' || !Array.isArray(message.content)) continue;
+          for (const part of message.content) {
+            if (!part || typeof part.content_type !== 'string' || !isRasterImageMime(part.content_type) || typeof part.url !== 'string') {
+              continue;
+            }
+            const image = await this.options.onProductCall(
+              'inbox.image',
+              { url: part.url, message_id: message.id },
+              callId,
+              signal,
+            ) as { data: string; source: { conversationId: string; messageId: string; url: string } };
+            const sha256 = createHash('sha256').update(image.data).digest('hex');
+            mcpContent.push({ type: 'image', data: image.data, mimeType: part.content_type });
+            traceContent.push({
+              type: 'image',
+              mediaType: part.content_type,
+              ...(typeof part.file_name === 'string' ? { name: part.file_name } : {}),
+              sha256,
+            });
+          }
+        }
+        await this.options.onProductCall(
+          'inbox.prepare',
+          { content: traceContent, redacted: didRedact },
+          callId,
+          signal,
+        );
+        if (this.options.getActiveTurn() === turn) {
+          this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content: traceContent, isError: false });
+        }
+        return { content: mcpContent };
+      }
+      const content = normalizeToolContent(scrubbed);
+      if (toolName === 'read_messages' && !isError && didRedact) {
+        // Align query_reads digest when secret redaction modified the projected JSON text.
+        await this.options.onProductCall('inbox.prepare', { content, redacted: true }, callId, signal).catch(() => {});
+      }
       if (this.options.getActiveTurn() === turn) this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content, isError });
       return { ...(isError ? { isError: true } : {}), content };
     } catch (error) {

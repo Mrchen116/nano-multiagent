@@ -42,6 +42,7 @@ import type { MessagePaneProps } from "./message-pane-props";
 import { useMessageTimeline } from "./use-message-timeline";
 import { useMessageIdentities } from "./use-message-identities";
 import { useMessageScroll } from "./use-message-scroll";
+import { useVisibleReadReceipts } from "./use-visible-read-receipts";
 import { MessagePaneComposerHost } from "./message-pane-composer";
 import { useMainComposer } from "./use-main-composer";
 import { useMessageActions } from "./use-message-actions";
@@ -196,6 +197,12 @@ export function MessagePane({
     conversation, focusMessageId, onExitContext, readingPositions, directReadThroughId,
     isMobile, sendError, selfUserId, hasMoreHistory, isLoadingHistory, onLoadOlder,
     onReadMessage, messages, hasSavedRows: rows.length > 0, tailOptimistic, openThreadId
+  });
+  useVisibleReadReceipts({
+    containerRef: messagesContainerRef,
+    messages,
+    enabled: !isOffline && conversation.is_member !== false && conversation.is_observer !== true,
+    occluded: Boolean(isMobile && openThreadId) || Boolean(artifactWorkspace?.isExpanded) || Boolean(isMobile && artifactWorkspace?.isOpen),
   });
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);

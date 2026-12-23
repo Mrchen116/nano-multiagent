@@ -1909,9 +1909,14 @@ describe("ChatWorkspacePage — integration", () => {
   it("re-fetches conversations after reading so the unread badge can clear", async () => {
     // 读消息走 mark_as_read=true 清零后端 unread；前端须重新拉会话列表角标才落地。
     // 没有这次刷新，/conversations 只会被 GET 一次（初次列表）。
-    renderAtRoute("/chat/c1");
-    await screen.findByText("Hi Planner");
-    await waitFor(() => expect(conversationGetCount(fetchSpy)).toBeGreaterThanOrEqual(2));
+    const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      renderAtRoute("/chat/c1");
+      await screen.findByText("Hi Planner");
+      await waitFor(() => expect(conversationGetCount(fetchSpy)).toBeGreaterThanOrEqual(2));
+    } finally {
+      focusSpy.mockRestore();
+    }
   });
 
   it("renders an incoming agent message + delta + completion via the WS stream", async () => {

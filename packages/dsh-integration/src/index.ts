@@ -113,7 +113,7 @@ type Submit = RuntimeInput<'session.submit'>;
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     schedule: { kind: 'schedule'; lifecycle_revision?: number; scheduleId?: string; triggerKind?: 'manual' };
-    'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
+    'nano-system': { kind: 'nano-system'; nanoTeamChat?:boolean; trackReceipt?: boolean; lifecycle_revision?: number; actorId: string; channel: string; messageId: string; senderSessionId?: string; conversationId?:string; humanTaskControl?:Record<string,unknown>; background_returns?: Record<string, unknown>[]; credentialResume?: import('@nano/product-contracts/runtime-rpc').CredentialResumeContext };
   }
 }
 
@@ -268,6 +268,18 @@ export default class NanoRuntime {
         threadTarget, bindingCreatedAt,
         state,
         reason,
+      });
+    };
+    workers.onThreadConsumed = ({ rootId, workerId, threadTarget, bindingCreatedAt, messageIds }) => {
+      const binding = this.bindings.get(rootId);
+      if (!binding || !messageIds.length) return;
+      this.peer.notify('worker.thread.consumed', {
+        agentId: binding.agentId,
+        sessionId: rootId,
+        workerId,
+        threadTarget,
+        bindingCreatedAt,
+        messageIds,
       });
     };
     workers.onThreadBindingChanged = (rootId, workerId) => {
@@ -1642,7 +1654,13 @@ export default class NanoRuntime {
         const evidence=(await models).fallback.evidence(agent, inputId);
         const event=evidence.consumedSeq === undefined ? undefined : agent.session.eventAt(SessionSeq(evidence.consumedSeq));
         const message=event?.type === 'user/message' ? event.data : [...agent.inbox.nextStep,...agent.inbox.nextTurn].find(m=>m.id===inputId);
-        return message && 'nanoTeamChat' in message.source && message.source.nanoTeamChat ?
+        const trackDelivery = Boolean(
+          message && (
+            ('nanoTeamChat' in message.source && message.source.nanoTeamChat === true) ||
+            ('trackReceipt' in message.source && message.source.trackReceipt === true)
+          ),
+        );
+        return trackDelivery ?
           {...evidence,providerDelivered:await this.chatScope.delivered(sessionId,inputId)} : evidence;
       },
       'session.work.check': async input => {

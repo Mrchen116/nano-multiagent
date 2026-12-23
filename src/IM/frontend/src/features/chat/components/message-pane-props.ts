@@ -106,7 +106,7 @@ export interface MessagePaneProps {
   onLoadOlder?(): void;
   /** Test seam: overrides the real upload helper so vitest can stub uploads. */
   uploadAttachment?(file: File): Promise<Attachment>;
-  onReadMessage?(messageId: string): void;
+  onReadMessage?(messageId: string): void | Promise<boolean | void>;
   configLabel?: string;
   onPreferenceChange?(patch: { is_pinned?: boolean; is_muted?: boolean }): Promise<unknown>;
   globalAgentIds?: string[];

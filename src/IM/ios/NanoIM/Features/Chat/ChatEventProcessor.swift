@@ -211,6 +211,7 @@ extension ChatStore {
         if event.event_type == "message.receipts_changed", event.event_id == nil {
             if let chat, chat == selectedID {
                 journal.dirtyChats.insert(chat)
+                threadRevision += 1
                 scheduleRefresh()
             }
             return
@@ -250,7 +251,8 @@ extension ChatStore {
         if ChatEventProcessor.shouldRefreshConversationList(for: event, hasLoadedList: hasLoadedList) {
             journal.needsList = true
         }
-        if !convergedOwnEchoInPlace, let root = data["thread_root_message_id"].stringValue, root == openThreadRoot {
+        let receiptsChangedForSelectedChat = event.event_type == "message.receipts_changed" && chat != nil && chat == selectedID
+        if receiptsChangedForSelectedChat || (!convergedOwnEchoInPlace && openThreadRoot != nil && data["thread_root_message_id"].stringValue == openThreadRoot) {
             threadRevision += 1
         }
         if let chat, chat == selectedID, let root = data["thread_root_message_id"].stringValue {
@@ -302,8 +304,9 @@ extension ChatStore {
             }
             await persistEvent(event)
         }
-        let isExternalPeer = event.notification_hint?.eligible == true && data["sender_type"].stringValue == "user"
-        if shouldNotify, event.event_type == "message.created", data["receipts_requested"].boolValue == true,
+        let isExternalPeer = (event.notification_hint?.eligible == true && data["sender_type"].stringValue == "user")
+            || data["sender"]["avatar_id"].stringValue?.hasPrefix("external:") == true
+        if event.event_type == "message.created", data["receipts_requested"].boolValue == true,
            (data["sender_user_id"].stringValue != user.id || isExternalPeer), let id = data["message_id"].stringValue {
             receipts.confirmMessageDelivery([id], client: client)
         }

@@ -80,7 +80,6 @@ export class HostEventLedger {
   readonly dbPath: string;
   private readonly db: DatabaseSync;
   private readonly pendingWorkerChanges = new Map<string, LedgerWorkerChange[]>();
-  private readonly pendingInboxDelivered = new Map<string, Set<string>>();
 
   constructor(readonly agentHome: string) {
     mkdirSync(agentHome, { recursive: true });
@@ -157,10 +156,25 @@ export class HostEventLedger {
         payload_json TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pending_inbox_delivered (
+        session_id TEXT NOT NULL,
+        input_id TEXT NOT NULL,
+        PRIMARY KEY (session_id, input_id)
+      );
+      CREATE TABLE IF NOT EXISTS turn_model_output (
+        session_id TEXT NOT NULL,
+        turn INTEGER NOT NULL,
+        last_output_seq INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, turn)
+      );
     `);
     const sessionColumns = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: unknown }>;
     if (!sessionColumns.some(col => col.name === 'owner_ref')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN owner_ref TEXT');
+    }
+    const outputColumns = this.db.prepare('PRAGMA table_info(turn_model_output)').all() as Array<{ name?: unknown }>;
+    if (!outputColumns.some(col => col.name === 'last_output_seq')) {
+      this.db.exec('ALTER TABLE turn_model_output ADD COLUMN last_output_seq INTEGER NOT NULL DEFAULT 0');
     }
   }
 
@@ -381,6 +395,29 @@ export class HostEventLedger {
     };
   }
 
+  /** Persist durable proof that the model produced valid output at or after the latest session event seq. */
+  recordTurnModelOutput(sessionId: string, turn: number): void {
+    this.db
+      .prepare(`
+        INSERT INTO turn_model_output (session_id, turn, last_output_seq)
+        VALUES (?, ?, COALESCE((SELECT MAX(seq) FROM events WHERE session_id = ?), 0))
+        ON CONFLICT(session_id, turn) DO UPDATE SET last_output_seq = MAX(last_output_seq, excluded.last_output_seq)
+      `)
+      .run(sessionId, turn, sessionId);
+  }
+
+  /** Check whether `(sessionId, turn)` observed valid model output at or after `minSeq`. */
+  hasTurnModelOutput(sessionId: string, turn: number, minSeq = 0): boolean {
+    const flagged = this.db
+      .prepare('SELECT 1 FROM turn_model_output WHERE session_id = ? AND turn = ? AND last_output_seq >= ? LIMIT 1')
+      .get(sessionId, turn, minSeq);
+    if (flagged) return true;
+    const eventRow = this.db
+      .prepare("SELECT 1 FROM events WHERE session_id = ? AND turn = ? AND seq > ? AND type IN ('assistant/message', 'tool/call') LIMIT 1")
+      .get(sessionId, turn, minSeq);
+    return Boolean(eventRow);
+  }
+
   lookupInput(sessionId: string, inputId: string): {
     accepted: boolean;
     pending: boolean;
@@ -398,6 +435,7 @@ export class HostEventLedger {
     if (!row || row.status !== 'accepted') return { accepted: false, pending: false };
     const seq = Number(row.seq);
     const turn = Number(row.turn);
+    const hasModelOutput = this.hasTurnModelOutput(sessionId, turn, seq);
     const endRow = this.db
       .prepare("SELECT payload_json FROM events WHERE session_id = ? AND turn = ? AND type = 'turn/end' ORDER BY seq DESC LIMIT 1")
       .get(sessionId, turn) as { payload_json: string } | undefined;
@@ -409,6 +447,7 @@ export class HostEventLedger {
         consumedSeq: seq,
         turn,
         turns: [turn],
+        providerDelivered: hasModelOutput,
       };
     }
     const parsed = JSON.parse(endRow.payload_json) as { reason?: { kind?: string } };
@@ -421,7 +460,7 @@ export class HostEventLedger {
       turn,
       turns: [turn],
       terminal: { kind },
-      providerDelivered: kind === 'completed',
+      providerDelivered: kind === 'completed' || hasModelOutput,
       ...(kind === 'interrupted' ? { hostInterrupted: true } : {}),
     };
   }
@@ -467,16 +506,33 @@ export class HostEventLedger {
 
   recordInboxDelivered(sessionId: string, inputIds: readonly string[]): void {
     if (!inputIds.length) return;
-    const set = this.pendingInboxDelivered.get(sessionId) ?? new Set<string>();
-    for (const id of inputIds) set.add(id);
-    this.pendingInboxDelivered.set(sessionId, set);
+    const stmt = this.db.prepare('INSERT OR IGNORE INTO pending_inbox_delivered (session_id, input_id) VALUES (?, ?)');
+    for (const id of inputIds) {
+      if (id) stmt.run(sessionId, id);
+    }
   }
 
   confirmInboxDelivered(sessionId: string, inputIds: readonly string[]): void {
-    const set = this.pendingInboxDelivered.get(sessionId);
-    if (!set) return;
-    for (const id of inputIds) set.delete(id);
-    if (set.size === 0) this.pendingInboxDelivered.delete(sessionId);
+    if (!inputIds.length) return;
+    const stmt = this.db.prepare('DELETE FROM pending_inbox_delivered WHERE session_id = ? AND input_id = ?');
+    for (const id of inputIds) {
+      if (id) stmt.run(sessionId, id);
+    }
+  }
+
+  /** List durable unconfirmed `inboxDelivered` input IDs for one session (bounded page). */
+  listPendingInboxDelivered(sessionId: string, limit = 256): string[] {
+    const rows = this.db
+      .prepare('SELECT input_id FROM pending_inbox_delivered WHERE session_id = ? ORDER BY rowid ASC LIMIT ?')
+      .all(sessionId, limit) as Array<{ input_id: string }>;
+    return rows.map(row => String(row.input_id));
+  }
+
+  /** Check whether a session still has unconfirmed `inboxDelivered` acknowledgements. */
+  hasPendingInboxDelivered(sessionId: string): boolean {
+    return Boolean(
+      this.db.prepare('SELECT 1 FROM pending_inbox_delivered WHERE session_id = ? LIMIT 1').get(sessionId),
+    );
   }
 
   /** Read events strictly after `afterSeq` (default -1 so 0-based seq=0 is returned on initial sync). */
@@ -502,7 +558,7 @@ export class HostEventLedger {
     const normalizedAfter = Math.max(-1, afterSeq);
     const { events, throughSeq, more } = this.readEvents(sessionId, normalizedAfter);
     const workerChanges = this.pendingWorkerChanges.get(sessionId);
-    const inboxDelivered = stoppedRevision === undefined ? [...(this.pendingInboxDelivered.get(sessionId) ?? [])] : [];
+    const inboxDelivered = stoppedRevision === undefined ? this.listPendingInboxDelivered(sessionId) : [];
     return {
       durable: true,
       events,
