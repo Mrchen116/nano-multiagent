@@ -362,7 +362,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await store.consume(try membershipEvent("chat"))
         XCTAssertTrue(store.access.checkingAccess.contains("chat"))
         await stub.setDetail(try wireFixture(try conversation("chat")))
-        await store.retryAccess("chat")
+        await store.conversationUpdates.retryAccess("chat")
         XCTAssertFalse(store.access.checkingAccess.contains("chat"))
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         store.stop()
