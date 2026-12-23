@@ -28,8 +28,10 @@ export function createChangeGate(options: {
         // Each surviving partition can still hold this operation's barrier.
         await options.runtime.request('update.release', { operationId });
       } finally {
-        holding = undefined;
+        if (holding === operationId) holding = undefined;
       }
+      // A stale release may have been in flight when a new operation started.
+      if (holding) return;
       options.resumeRecovery();
       if (options.stopping()) return;
       await options.admitted(async () => {

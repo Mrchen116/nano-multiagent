@@ -512,3 +512,19 @@ it('propagates a live release failure without reporting recovery', async () => {
   expect(gate.recover).not.toHaveBeenCalled();
   expect(gate.events.resumeAll).not.toHaveBeenCalled();
 });
+
+it('does not clear a newer hold when an earlier release finishes after reconnection', async () => {
+  const gate = await changeFixture();
+  await gate.pa.shutdown();
+  const release = Promise.withResolvers<{ released: boolean }>();
+  vi.spyOn(gate.ordinary, 'request').mockReturnValueOnce(release.promise);
+  const earlier = gate.resumeChange('old');
+  await gate.pa.start();
+  expect(await gate.prepareChange('new')).toBe(true);
+  release.resolve({ released: false });
+  await earlier;
+  expect(gate.updating()).toBe(true);
+  expect(gate.events.resumeAll).not.toHaveBeenCalled();
+  await gate.resumeChange('new');
+  expect(gate.events.resumeAll).toHaveBeenCalledOnce();
+});
