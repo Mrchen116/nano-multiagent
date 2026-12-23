@@ -24,3 +24,15 @@
 - 开放问题：无
 - 受审后仅补文档和归档。原始日志保存在本机 nano-evidence/bugfix-1143。实际系统替换未在本机执行。Windows 由 PR CI 验证。
 - 关键旅程录屏不适用。内部竞争顺序由同步通道和状态断言验证。
+
+## 同步 #926 后的集成审查
+
+原基线 2b6935980，原 PR f2ba171fd（39c73a51b 后仅归档）。本轮 effective_base 为 2178374a0，合并冲突处理后的 validated_at 与 effective_through 为 5e1378fac。#933 调整审批链路，不涉及安装状态。#926 将启动与回归测试从更新器根模块拆出。
+
+| 问题 | 执行者与模式 | 判断 | 证据与限制 |
+|---|---|---|---|
+| 两侧行为与断言 | integration_review 独立集成审查 | pass | 根模块保留按服务状态与检查准入，installer.rs 持有启动守卫并复核目标，tests/activation.rs 保留原断言并补同步场景。旧修复增删与迁入内容逐段一致。 |
+| 组合验证 | 作者实测 | pass | 2178374a0 加回归夹具在 activation.rs:307 报 Update target changed。5e1378fac 通过同源并发、换服往返和退出拒绝。macOS 隔离运行 cargo test 常规 172 项、单独运行 3 项配套集成测试及原生契约清单 2 项均通过。 |
+| 契约和发布范围 | 集成核对 | no spec delta | 只迁移原修复与测试。无版本、发布、CI 或跨端协议变化。 |
+
+原始证据在本机 nano-evidence/bugfix-1143/integration 下的 red、green3、desktop3、auth3、ignored3 和 inventory 日志。本机抑制系统安装，平台候选以新 head 的 CI 为准。
