@@ -260,14 +260,16 @@ export class RuntimePartitions {
       p => p.key !== 'cli-main' && p.agents.length > 0,
     );
     const keepOrdinaryDormant = this.options.lazyOrdinaryDsh?.() === true && !hasDshAgents;
-    const main = async () => {
-      if (!keepOrdinaryDormant) await (this.starting.get('ordinary') ?? this.startPartition(ordinary));
-      else ordinary.state = 'dormant';
-      const cliMain = this.partitions.get('cli-main');
-      if (cliMain) await this.startPartition(cliMain);
-    };
+    if (keepOrdinaryDormant) ordinary.state = 'dormant';
+    const main = keepOrdinaryDormant ? Promise.resolve() : this.starting.get('ordinary') ?? this.startPartition(ordinary);
+    const cliMain = this.partitions.get('cli-main');
+    if (cliMain) {
+      // Never attach Relay's CLI dependency to a concurrent targeted PA launch.
+      await main;
+      await this.startPartition(cliMain);
+    }
     const personal = [...this.partitions.values()].filter(p => p.key.startsWith('personal:') && p.agents.length);
-    await this.startPersonal(main(), personal);
+    await this.startPersonal(main, personal);
   }
   async startAgent(agentId: string) {
     this.started = true;

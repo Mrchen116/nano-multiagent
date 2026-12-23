@@ -491,3 +491,28 @@ it('lets ordinary replay pending PA configuration without waiting for its own re
   expect(launches).toBe(1);
   expect(pa.calls.map(call => call.method)).toEqual(['configuration.prepare']);
 });
+
+it.each(['relay', 'agent'])('keeps targeted PA startup independent of CLI failure (%s first)', async first => {
+  const runtime = new RuntimePartitions({
+    agents: [config('pa', true), {...config('cli'), mainRuntime: 'codex'}],
+    bindings: () => [], onError: error => {throw error;},
+    create: () => Object.assign(new Host(), {available: false}),
+  });
+  const pa = runtime.forAgent('pa');
+  let launches = 0;
+  pa.runtime.start = async () => {
+    launches++;
+    await runtime.waitForStartup(pa);
+    await runtime.personalModelSnapshot(pa);
+    (pa.runtime as Host).available = true;
+  };
+  runtime.forAgent('cli').runtime.start = async () => {throw new Error('CLI failed');};
+  const relay = () => runtime.start(), agent = () => runtime.startAgent('pa');
+  const calls = first === 'relay' ? [relay(), agent()] : [agent(), relay()];
+  const results = await Promise.allSettled(calls);
+  if (first === 'agent') results.reverse();
+  expect(results[0]).toMatchObject({status: 'rejected', reason: new Error('CLI failed')});
+  expect(results[1].status).toBe('fulfilled');
+  expect(runtime.availableFor('pa')).toBe(true);
+  expect(launches).toBe(1);
+});
