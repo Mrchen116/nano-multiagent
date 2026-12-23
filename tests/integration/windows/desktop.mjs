@@ -79,20 +79,22 @@ export async function desktop(dir, exe, installed, stub, benchmark) {
   }
   async function shutdown() {
     if (!host?.pid) return;
-    if (host.exitCode !== null || host.signalCode !== null) {
-      assert.equal(host.exitCode,0);
-      return;
-    }
     const exited = () => host.exitCode !== null || host.signalCode !== null;
+    const premature = exited();
     try {
-      stop();
+      // Even after host death, --stop acquires the lock and reaps detached Solo services.
+      execFileSync(exe,[...args,'--stop'],{env,timeout:90000,stdio:'ignore'});
       await wait('host exit',exited,15000);
-      assert.equal(host.exitCode,0);
-    } finally {
-      if (!exited()) {
+      const code = host.exitCode;
+      host = undefined;
+      assert(!premature);
+      assert.equal(code,0);
+    } catch (error) {
+      if (host && !exited()) {
         host.kill('SIGKILL');
         await wait('failed host exit',exited,5000);
       }
+      throw error;
     }
   }
   const personal = '/im/v1/personal-agent';

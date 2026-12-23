@@ -180,12 +180,14 @@ Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Use
 
 手动复测，常规 PR 和周度 RC 均不触发此命令。在仓库根使用 Node 24.22.1（含 node:sqlite）和 apps/im-server 的 ws 8.20.0。已有依赖可直接用，最小独立 checkout 可在该目录的 node_modules 放置 ws，或按仓库锁文件安装依赖。无需构建 Rust、前端、IM 或配置模型。
 
-只用可信包，先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。Windows 使用已独立解包的完整目录，放在系统临时目录下，传 bin/CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
+只用可信的通用 Solo 包，拒绝预设远程 IM 的候选。隔离目录内关闭自动更新。先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。Windows 只在新建的 Windows Sandbox 内执行。把完整解包目录放在沙盒自身的临时目录下，传与 seed-archives 同级的 CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
 
 ```sh
 node tests/integration/desktop-benchmark.mjs "<临时宿主绝对路径>" "<40位源码提交>" "<新报告.json>"
 node --test tests/integration/desktop-benchmark.test.mjs
 ```
+
+Windows 候选在启动节点时会注册交互账号的计划任务，退出只停止任务。禁止直接在日常系统运行。沙盒内不配置凭据，不映射用户目录，准备好 Node、ws 和脚本后只导出 JSON。脚本检查 OS 账号 WDAGUtilityAccount 以防误操作，账号名不能证明隔离。无论成功失败都要关闭并销毁沙盒，随之丢弃任务。cleanup 仅指宿主和运行目录，discardWindowsSandboxAfterRun 提醒销毁沙盒。同机对照使用相同沙盒配置。
 
 第二条跑轻量合同。额外设置环境变量 DESKTOP_BENCH_REPORT 指向首条报告可断言六轮结构。基准创建全新隔离目录和 Solo 用户，仅用回环模型驱动真实 inbox 和 send_message。每段三条，完成后再发，正常退出后同根重开，复核绑定、身份及所有消息。结束自动回收运行目录，候选副本和报告由调用方保管。失败保留 stage、已取得的样本和清理结果，退出非零。只统计 ok 与 cleanup 都为 true 的完整样本，另列失败数与阶段。
 

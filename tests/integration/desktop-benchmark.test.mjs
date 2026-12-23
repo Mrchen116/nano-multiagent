@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {tmpdir} from 'node:os';
+import {tmpdir,userInfo} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {stream} from './windows/probes.mjs';
@@ -51,7 +51,8 @@ test('reject non-host files, redact failure data and protect prior output',{
   const raw = readFileSync(output,'utf8');
   assert(![raw,result.stdout,result.stderr].join('').includes('private-marker'));
   const report = JSON.parse(raw);
-  assert.equal(report.stage,'candidate');
+  const ordinaryWindows = process.platform === 'win32' && userInfo().username !== 'WDAGUtilityAccount';
+  assert.equal(report.stage,ordinaryWindows ? 'requires-disposable-windows-sandbox' : 'candidate');
   assert.equal(report.ok,false);
   assert.equal(report.cleanup,true);
   assert.equal(run().status,1);

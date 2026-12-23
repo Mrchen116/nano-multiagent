@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createReadStream, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
-import {cpus, release, tmpdir, totalmem} from 'node:os';
-import {basename, join, sep} from 'node:path';
+import {createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {cpus, release, tmpdir, totalmem, userInfo} from 'node:os';
+import {basename, dirname, join, sep} from 'node:path';
 import {desktop} from './windows/desktop.mjs';
 import {model} from './windows/probes.mjs';
 
@@ -21,14 +21,20 @@ function environment(root) {
     PATH:[join(SystemRoot,'System32'),SystemRoot,join(SystemRoot,'System32/WindowsPowerShell/v1.0')].join(';')};
 }
 
-async function candidate(input) {
+async function candidate(input,sourceSha) {
   const exe = realpathSync(input);
   const roots = win ? [tmpdir()] : [tmpdir(),'/private/tmp'];
   assert(roots.some(dir => exe.startsWith(realpathSync(dir) + sep)));
   assert.equal(basename(exe),win ? 'CrewdenDesktop.exe' : 'crewden-desktop');
+  const seed = join(dirname(exe),win ? 'seed-archives' : '../Resources/seed-archives');
+  const defaults = join(seed,'desktop-defaults.json');
+  if (existsSync(defaults)) assert(!JSON.parse(readFileSync(defaults)).default_im_origin);
+  const platform = win ? 'win32-x64' : 'darwin-arm64';
+  const manifest = JSON.parse(readFileSync(join(seed,'manifest.desktop-' + platform + '.json')));
+  assert.equal(manifest.source_commit,sourceSha);
   const hash = createHash('sha256');
   for await (const bytes of createReadStream(exe)) hash.update(bytes);
-  return {exe,digest:hash.digest('hex')};
+  return {exe,manifest,digest:hash.digest('hex')};
 }
 
 function runtime(root) {
@@ -56,10 +62,18 @@ async function run(input,sourceSha,output) {
     return value;
   };
   try {
-    const {exe,digest} = await candidate(input);
+    if (win) {
+      report.stage = 'requires-disposable-windows-sandbox';
+      if (userInfo().username !== 'WDAGUtilityAccount') throw Error('sandbox required');
+      report.discardWindowsSandboxAfterRun = true;
+      report.stage = 'candidate';
+    }
+    const {exe,manifest,digest} = await candidate(input,sourceSha);
     report.exeSha256 = digest;
     // Keep the macOS IPC socket below the Unix path limit.
     root = realpathSync(mkdtempSync(join(win ? tmpdir() : '/private/tmp','crewden-bench-')));
+    mkdirSync(join(root,'desktop'));
+    writeFileSync(join(root,'desktop/updater-prefs.json'),'{"auto_update":false}');
     stub = await model();
     app = await desktop(root,exe,true,stub,{env:environment(root)});
     let binding;
@@ -68,7 +82,8 @@ async function run(input,sourceSha,output) {
       report.stage = 'runtime';
       if (phase === 'fresh') {
         report.bundle = runtime(root);
-        if (/^[0-9a-f]{40}$/.test(report.bundle.version)) assert.equal(report.bundle.version,sourceSha);
+        assert.equal(report.bundle.sha256,manifest.sha256);
+        assert.equal(report.bundle.version,manifest.version);
         binding = await measure('setupMs',app.create);
       } else {
         assert.deepEqual(runtime(root),report.bundle);
@@ -96,7 +111,7 @@ async function run(input,sourceSha,output) {
     try { await app?.shutdown(); } catch { report.cleanup = false; }
     stub?.close();
     try {
-      if (root) rmSync(root,{recursive:true,force:true,maxRetries:10});
+      if (root && report.cleanup) rmSync(root,{recursive:true,force:true,maxRetries:10});
     } catch { report.cleanup = false; }
     if (!report.cleanup || process.exitCode) {
       report.ok = false;
