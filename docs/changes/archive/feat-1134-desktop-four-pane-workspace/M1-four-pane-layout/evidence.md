@@ -2,7 +2,7 @@
 
 - **Unit**: `feat-1134-desktop-four-pane-workspace`
 - **Branch**: `unit/feat-1134-desktop-four-pane-workspace`
-- **Verified HEAD**: `948b25490`
+- **Verified HEAD**: `5435863f1`
 
 ## 1. 自动化构建与单测 / 集成测试
 
@@ -29,3 +29,12 @@
   - 方案 A 统一会话现场记忆与槽位 3 任务栏实测（16/16 断言通过，零页面错误，另增 2 张实机截图 `07-real-tasks-side-4pane.png` / `08-real-1040-tasks-side.png` 目视复核）：A 会话未关 Thread 切去 B 再回 A 自动恢复、点 `×` 留在 A 不跳回 B 且再切换保持关闭；`1440px` 下「消息 `216`｜主聊 `341`｜本会话任务 `393`｜侧边栏 `399`」四栏并排共存且 S2 可自由拖宽；A 的本会话任务不泄漏至 B，切回 A 自动恢复；`1040px` 下自动隐藏空 `.chat-pane` 呈现 `Tasks (495) + Side (456)` 与无边框面包屑（悬停提示「切回主聊天」），点击面包屑切回 `Main+Side` 后单击顶栏任务按钮一步重新拉出 `Tasks+Side`。
   - 停靠槽位 3 群设置实测（10/10 断言通过，零页面错误，新增真机截图 `09-real-group-settings-slot3-4pane.png` 目视复核）：打开本会话任务后再点 `⚙` 群设置无缝接管槽位 3（零遮罩、零半截任务栏露出），同时打开侧边栏呈现完整四栏（`216 / 341 / 393 / 399`）；按 `Esc` 精准关闭群设置并立即还原原任务栏或带草稿的原 Thread（仅挂载 1 条 `S2`、不触发陈旧 `⌘⇧E` 聚焦、不抢占主聊天 `@`/`/` 候选浮层 `Esc`）；切会话自动关闭瞬态群设置；`⚙` 顶栏按钮与 `☑` 统一展示激活浅紫态。
   - 全部 9 张主实测截图与 5 张独立审查截图均已目视复核。
+
+## 3. macOS 原生 `WKWebView` 实测（`948b25490`）与子 WebView 快捷键修复验证（`5435863f1`）
+
+- **前序 macOS 原生实测（Apple Silicon macOS 26.5.2，源码 `948b25490`）**：
+  - 隔离原生客户端 + 系统级 `CGEvent` 鼠标与键盘输入验证：**S1/S2/S3 跨原生子网页拖拽防吞指针、S1 实时磁吸回弹、主聊/Thread/群设置快捷键（`⌘⇧S` / `⌘⇧E` / `⌘K` / `Esc` 与 `@`/`/` 弹层 `Esc`）、子网页 `⌘W`/`⌘\`、五列宽表聚焦、方案 A 按会话记忆、群设置停靠槽位 3 与原生网页并排**均一次通过；暴露子网页聚焦态 3 项快捷键缺口（`⌘K` 未展开已折叠列表、`⌘⇧S` / `⌘⇧E` 未透传）。
+- **修复与自动化复验（`5435863f1`）**：
+  - `apps/desktop/src/sidebar_browser/macos.rs`（新增纯函数 `match_macos_sidebar_shortcut` 与单元测试）与 `windows.rs` 对齐透传 `Cmd/Ctrl+Shift+S`（`toggle_conversation_list`）和 `Cmd/Ctrl+Shift+E`（`toggle_thread_focus`），不拦截无 Shift 的 `Cmd/Ctrl+S`/`E` 与 `Esc`。
+  - `conversation-sidebar.tsx` 导出 `GLOBAL_CHAT_SEARCH_EVENT`，改用 `pendingSearchFocusRef` + 提交后 `useEffect` 聚焦搜索框，并统一复用 `hasBlockingOverlayOpen()`；`desktop-sidebar-host-panel.tsx` 使用 `workspaceLayoutRef` 避免 WS 重连并在 `<1024px` 守卫列表切换。
+  - **自动化验证**：`cargo test --manifest-path apps/desktop/Cargo.toml`（172 通过 / 0 失败 / 3 忽略）、前端核心 Vitest 5 文件 132 项全部通过（含新增 `desktop-sidebar-host-panel.test.tsx` 4 项子 WebView 转发/提交聚焦/守卫用例）、`tsc -b && vite build` 通过、`scripts/check_source_size.py` 0 阻断；待在 `5435863f1` 上执行 30 秒 macOS 原生复测确认 3 项子网页快捷键后转标 `实测`。

@@ -5,15 +5,15 @@
 - **Change Unit**: `feat-1134-desktop-four-pane-workspace`（Full unit）
 - **executed_base**: `origin/develop`（分支创建基线 `19c5d8090`）
 - **effective_base**: `origin/develop`
-- **validated_at**: `948b25490`
-- **effective_through**: `948b25490`
-- **整体结论**: **Approved**（全部独立代码审查、方案 A 与停靠槽位 3 群设置两轮增量独立复审、前端体验审查与真实产品旅程审查均通过，零遗留开放问题）
+- **validated_at**: `5435863f1`
+- **effective_through**: `5435863f1`
+- **整体结论**: **Approved**（全部独立代码审查、方案 A、停靠槽位 3 群设置及子 WebView 快捷键修复四轮增量独立复审、前端体验审查与真实产品旅程审查均通过，零遗留开放问题）
 
 ## 审查结果
 
 | 审查维度 | 能力 / 来源 | 审查范围 | 受审版本 | 判断 | 关键证据与说明 |
 |---|---|---|---|---|---|
-| 代码正确性与契约一致性 | `change-code-review`（独立 subagent，基础 + 方案 A + 停靠群设置三轮复审） | 全量 `origin/develop...948b25490` 代码 diff、布局求解器与拖拽顺推、4 态聚焦状态机、`Escape`/IME 优先级、WebView 指针护盾、方案 A 槽位 3（Thread / Tasks / 瞬态停靠群设置）与按会话独立记忆、账号/撤权隔离与 delta-spec 校对 | `948b25490` | pass | 停靠群设置 Round 2 增量复审确认全部 1 CRITICAL / 4 WARNING / NIT 均已闭环无回归，web-chat-ux 与 task-graphs 两份 delta-spec 判定 `aligned` |
+| 代码正确性与契约一致性 | `change-code-review`（独立 subagent，基础 + 方案 A + 停靠群设置 + 子 WebView 快捷键四轮复审） | 全量 `origin/develop...5435863f1` 代码 diff、布局求解器与拖拽顺推、4 态聚焦状态机、`Escape`/IME 优先级、WebView 指针护盾、子 WebView `⌘K`/`⌘⇧S`/`⌘⇧E`（macOS & Windows）转发与提交后聚焦、方案 A 槽位 3（Thread / Tasks / 瞬态停靠群设置）与按会话独立记忆、账号/撤权隔离与 delta-spec 校对 | `5435863f1` | pass | 子 WebView 快捷键 Round 2 增量复审确认全部 3 WARNING / 1 NIT 均已闭环无回归（`check_source_size` 0 阻断、Rust 172/172 + Vitest 132/132 通过），web-chat-ux 与 task-graphs 两份 delta-spec 判定 `aligned` |
 | 桌面端真实体验与视觉一致性 | `frontend-experience-review`（独立 subagent + 方案 A 与群设置截图复核） | 隔离真实构建 `http://127.0.0.1:18134` 下 14 张多视口真实截图与 DOM 坐标实测（`1440` / `1368` / `1280` / `1040` / `820` / `390`） | `948b25490` | pass | 主聊天顶栏与消息流头像展开/收起双态严格左对齐（`Δ=0px`），镜像高斯曲线拉手视觉克制自然，5 列宽表展开零横向滚动，1440px 四栏 Tasks+Side、GroupSettings+Side 与 1040px 面包屑均目视通过 |
 | 端到端用户旅程与恢复链路 | `product-journey-review`（独立 subagent + 方案 A 与群设置实机增量实测） | 真实登录与种子数据下逐项走通欢迎页守卫、三线拖拽/键盘微调/跨刷新持久化、S1 实时磁吸折叠回弹、宽表展开与 `Thread+Side` 并排对照、`side-focus` 关闭回退、分级 `Esc`、按会话独立恢复 Thread/Tasks 与不跨会话泄漏、瞬态群设置零遮挡接管与关闭自动还原原第三栏、1040px 单击恢复被让位栏与多断点让位自恢复 | `948b25490` | pass | 全链路实操断言全部通过，跨重排阅读行锚定误差 `< 0.5px`，双草稿与存活标签点无损，零未捕获控制台/页面错误 |
 
@@ -34,12 +34,16 @@
   - `Critical #1`（停靠群设置 `Escape` 监听抢占主聊天 `@`/`/` 候选浮层或在窄窗退让态误关）：`group-settings.tsx` `Escape` 监听增加 `!workspaceLayout.solved.visible.thread` 与 `.chat-mention-picker, .chat-slash-picker` 外部目标放行守卫，并优先取消行内确认与加人态。
   - `Warning #2–#5` 与 `NIT`：`MessagePane` 在 `slot3Superseded` 时不重复挂载 `S2` 分隔线（单测验证仅 1 条）、派生 `activeThreadOpen = threadOpen && !groupSettingsOpen` 防止陈旧 `⌘⇧E` 聚焦、独立追踪 `prevTasksRailOpenRef`/`prevGroupSettingsOpenRef` 保证 1040px 切换即刻晋升焦点、同步 `web-chat-ux.md`（桌面并排 vs 平板浮层）与 `design.md`，并在 `conversation-sidebar.tsx` `⌘K` 守卫排除 `.group-settings-drawer--docked`。
 
+- **macOS 原生实测发现与子 WebView 快捷键修复独立增量复审（`5435863f1`）**：
+  - 在 `948b25490` 实机 macOS `WKWebView` 验收中，S1/S2/S3 跨原生子网页拖拽防吞指针、S1 磁吸、主聊/Thread/群设置快捷键、子网页 `⌘W`/`⌘\`、五列宽表聚焦、方案 A 与停靠群设置均一次通过，并精准暴露 3 项子网页聚焦态快捷键问题（`⌘K` 未展开折叠列表、`⌘⇧S`/`⌘⇧E` 未透传）。
+  - `5435863f1` 在 `apps/desktop/src/sidebar_browser/{macos,windows}.rs`、`desktop-sidebar-stream.ts`、`desktop-sidebar-host-panel.tsx`、`conversation-sidebar.tsx` 与 `use-workspace-layout.tsx` 完成跨端修复，并在 Round 2 独立增量复审中闭环全部 3 WARNING（`pendingSearchFocusRef` 提交后聚焦消除 React 19 `MessageChannel` 与 `rAF` 竞态、`hasBlockingOverlayOpen()` 补齐 `[role="alertdialog"]` 守卫、`toggleList()` 补齐 `isDesktopFourPane` 守卫）与回归单测，结论 `Approved`。
+
 ## 桌面原生验收表
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 快捷键 | macOS WKWebView | 缺口 | `948b25490` | 未在原生 WKWebView 桌面客户端执行系统按键 | 待原生桌面打包验收 | 本次仅改动共享前端 DOM `keydown` 监听（`⌘⇧S` / `⌘⇧E` / `⌘K` 与分级 `Esc`），未修改 Rust/Tauri 原生菜单或全局快捷键；已在隔离真实构建的 Chromium 中完成全部按键验证，本机未编译运行原生 `WKWebView` 安装包，显式记录为桌面原生验收缺口 |
-| 快捷键 | Windows WebView2 | 缺口 | `948b25490` | 未在 Windows WebView2 桌面客户端执行系统按键 | 待 Windows 桌面打包验收 | 本次改动仅涉及共享前端 DOM `keydown` 监听（`Ctrl+Shift+S` / `Ctrl+Shift+E` / `Ctrl+K` 与分级 `Esc`），未修改 Windows 宿主层；当前为 macOS 开发机无 Windows WebView2 运行环境，显式记录为桌面原生验收缺口 |
+| 快捷键 | macOS WKWebView | 缺口 | `5435863f1` | 前序提交 `948b25490` 已在原生 macOS `WKWebView` 完成四栏拖拽与主界面/子网页快捷键实测 | `948b25490` 主聊/Thread/群设置快捷键与 S1-S3 跨子网页拖拽全过，暴露子网页 `⌘K`/`⌘⇧S`/`⌘⇧E` 3 项缺口；`5435863f1` 已完成全量修复并通过 Rust/前端单测，待在 `5435863f1` 原生 macOS 窗口复测该 3 项子网页快捷键后转标实测 | 待补录 `5435863f1` 子网页 3 项快捷键原生复测（前序实测见 `M1-four-pane-layout/evidence.md`） |
+| 快捷键 | Windows WebView2 | 缺口 | `5435863f1` | 未在 Windows WebView2 桌面客户端执行系统按键 | 待 Windows 桌面打包验收 | 本次同步补齐 `apps/desktop/src/sidebar_browser/windows.rs` 的 `Ctrl+Shift+S`/`Ctrl+Shift+E` 子 WebView 转发与共享前端修复；当前为 macOS 开发机无 Windows WebView2 运行环境，显式记录为桌面原生验收缺口 |
 
 ## 流程收口
 
