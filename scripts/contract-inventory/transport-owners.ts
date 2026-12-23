@@ -9,6 +9,8 @@ const owners = {
     'apps/node/src/main.ts',
     'apps/node/src/worker-catalog-service.ts',
     'apps/node/src/node-command-handlers.ts',
+    'apps/node/src/relay-session.ts',
+    'apps/node/src/relay-inbound.ts',
     'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
     'packages/personal-assistant/src/external-task-cards.ts', 'packages/personal-assistant/src/single-thread.ts',
     'src/IM/frontend/src/desktop/desktop-history-reader.ts',

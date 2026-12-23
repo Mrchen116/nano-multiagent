@@ -1,13 +1,11 @@
-import { decodeRelayInput, nodeNotices, nodeRegistrationAck } from '@nano/product-contracts/im-chat-http';
 import { typedRuntimeRequest } from '@nano/product-contracts/runtime-rpc';
-import { isNodeCommand, nodeCommands, type NodeParams } from '@nano/product-contracts/node-rpc';
+import { type NodeParams } from '@nano/product-contracts/node-rpc';
 import { AgentSignatures } from './agent-signatures.js';
 import { definitionsForRole, effectiveFeatures, validateCapabilities } from '@nano/product-contracts/capabilities';
 import { parseEnv } from 'node:util';
 import { createInterface } from 'node:readline';
-import { AgentDeletionLedger, NodeAgentDeletions, startWorkWithPendingDeletions } from './agent-deletion.js';
+import { AgentDeletionLedger, NodeAgentDeletions } from './agent-deletion.js';
 import { NodeAgentLifecycle } from './agent-lifecycle.js';
-import { requestIm, type ImRequestOptions } from './im-http.js';
 import { uploadAttachment, uploadScreenshot, downloadAttachment, fetchAuthorizedImageBase64 } from './file-transfer.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, mkdir, writeFile, rm } from 'node:fs/promises';
@@ -20,19 +18,15 @@ import { applyGatewayEnvironment, browserPairingFile, shouldKeepGatewayReadyOnOr
 import { providerProfiles } from './providers.js';
 import { RuntimeVerification } from './runtime-verification.js';
 import { ModelSetup } from './model-setup.js';
-import { NodeTrajectory } from './trajectory.js';
 import { LocalNodeBridge } from './local-bridge.js';
-import { LocalWorkHub } from './local-work-hub.js';
 import { stitchLocalLongTurnItems } from './local-work-projection.js';
 import { type WorkItem, type WorkTurnPage, type WorkView } from '@nano/product-contracts/im-work-http';
 import { createDaemonModelImporter } from './solo-bridge.js';
 import { registeredDshModelDescriptors } from './worker-models.js';
-import { LanIdentity } from './lan-identity.js';
 import { protectConnectionDirectory } from './local-connection.js';
 import { readMachineBootToken } from './platform-io.js';
-import { WebRelayConnection, FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
-import { ProgressPublisher } from './work-progress.js';
-import { WorkSync, NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
+import { FeishuConnection, WeChatConnection, WeChatLoginCoordinator, isWeChatChannelRevokedOnDisk, purgeWeChatChannelState, ChannelKey } from '@nano/channels';
+import { NodeStore, ScheduleDeletions, SingleThread, WorkerApprovals, InboxStore, EventInboxStore, ManagedEventSources, GmailEventSourceDriver, ConfigurationOperations, Heartbeat, assemblePersonalAssistantRuntime, isProactivePlanningEnabled, ExternalChannels, ManagedChannels, KnowledgeUpdates, WorkflowResults, ConversationHistory, syncBuiltinSkills, needsAttention, type GlobalAgent, type HeartbeatSettings, type PersonalAssistantRuntime, type ProactiveCoordinator, type ProductCall, type TaskContext, type TaskExecution } from '@nano/personal-assistant';
 import { inspectionTimeouts, type AgentConfiguration, type GmailEventSourceConfig, type ProactiveSyncObservationsInput } from '@nano/product-contracts';
 import { prepareProfile, RuntimeSupervisor, ConfigurationInspector, InspectionError, RpcError } from '@nano/dsh-integration/client';
 import { applyNodeInternals, CliDreamingRunner, CliMainRuntime, HostComputerService, HostCredentialVault, HostDynamicMcpProxy, HostScheduler, NodeSurfaceLockCoordinator, RuntimeHandoffStore, SecretRedactionCore } from '@nano/cli-runtime';
@@ -41,6 +35,8 @@ import { LogicalClockController } from './logical-clock.js';
 import { migrateAgentHomes } from './agent-home-migration.js';
 import { createNodeCommands } from './node-command-handlers.js';
 import { prepareWorkerCatalog, installWorkerCatalog } from './worker-catalog-service.js';
+import { createRelaySession } from './relay-session.js';
+import { createRelayInbound } from './relay-inbound.js';
 
 const configIndex = process.argv.indexOf('--config');
 if (configIndex < 0 || !process.argv[configIndex + 1]) throw new Error('Usage: node apps/node/lib/main.js --config <gateway.yaml>');
@@ -56,7 +52,6 @@ await protectConnectionDirectory(configPath, config.im_service.url, false, confi
 const release = await loadNodeRelease();
 let stopping = false;
 let updateHolding: string | undefined;
-let relayRecoveryTimer: ReturnType<typeof setTimeout> | undefined;
 
 let admissions = 0;
 async function trackAdmission<T>(action: () => Promise<T>): Promise<T> {
@@ -217,7 +212,6 @@ const inbox = new InboxStore(join(home, 'global.sqlite3'));
 inbox.attachToolReferences(store.toolReferences);
 const eventInbox = new EventInboxStore(join(home, 'event-inbox.sqlite3'));
 let agentLifecycle: NodeAgentLifecycle;
-let lifecycleSync: Promise<void> = Promise.resolve();
 let reclaimingDormantOrdinary = false;
 async function reclaimDormantOrdinary(): Promise<boolean> {
   reclaimingDormantOrdinary = true;
@@ -255,7 +249,6 @@ const workflowsByPartition = new Map<string, WorkflowResults>();
 const workflows = { get busy() { return [...workflowsByPartition.values()].some(item => item.busy); },
   recover: () => settlePartitions([...workflowsByPartition].filter(([key]) => runtime.partitions.get(key)?.runtime.available).map(([, item]) => item.recover())),
   stop: () => Promise.all([...workflowsByPartition.values()].map(item => item.stop())) };
-let trajectory: NodeTrajectory;
 const channelKey = await ChannelKey.load(join(dirname(configPath), 'channel-credentials-v1.pem'));
 const reportError = (error: unknown) => process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
 async function settlePartitions(tasks: Promise<unknown>[]): Promise<void> {
@@ -279,7 +272,6 @@ async function reportPersonalAvailability(partition: RuntimePartition, available
 type ReadyRecovery = {generation:string; timer?:ReturnType<typeof setTimeout>; resume?:()=>void};
 const readyRecovery = new Map<string,ReadyRecovery>();
 const readyRecoveryTasks = new Set<Promise<void>>();
-let registrationGeneration=0;
 function recoverAfterReady(key:string,generation:string,current:()=>boolean,restore:()=>Promise<void>): void {
   const previous=readyRecovery.get(key);
   if (!current() || previous?.generation===generation) return;
@@ -395,8 +387,8 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           if (runtime.isDormant('ordinary')) {
             await lifecycle.ready(process.pid);
           }
-          const generation = partition.generation, registration = registrationGeneration;
-          const current = () => !stopping && partition.generation === generation && registrationGeneration === registration && partition.runtime.available;
+          const generation = partition.generation, registration = connection.generation;
+          const current = () => !stopping && partition.generation === generation && connection.generation === registration && partition.runtime.available;
           schedulePartitionRecovery(partition, `${generation}:${registration}`, current);
         },
         resumeAfterDependency: needed => cliRt.resumeAfterDependency(needed),
@@ -485,8 +477,8 @@ const runtime = new RuntimePartitions({ agents, bindings: () => store.bindings()
           const current = () => !stopping && supervisor.available && supervisor.processInstanceId === instance;
           recoverAfterReady('personal-model-dependents', instance, current, () => runtime.resumeModelDependents(current));
         }
-        const generation=partition.generation,registration=registrationGeneration;
-        const current=()=>!stopping && partition.generation===generation && registrationGeneration===registration && partition.runtime.available;
+        const generation=partition.generation,registration=connection.generation;
+        const current=()=>!stopping && partition.generation===generation && connection.generation===registration && partition.runtime.available;
         schedulePartitionRecovery(partition,`${generation}:${registration}`,current);
       },
       onError: error => reportError(error),
@@ -555,315 +547,21 @@ const signatures = new AgentSignatures(agents,
   agentId => configuration.roleHome(agentId),
   prompt => runtime.request('configuration.signature',prompt) as Promise<{text:string}>,
 );
-const lan = config.im_service.lan_im_id === undefined ? undefined : new LanIdentity(config.im_service, configPath);
-const authorizeLan = lan && (async () => {
-  if (!relay.ready) throw new Error('LAN IM unavailable');
-  const signal = await lan.authorize();
-  if (!relay.ready || signal.aborted) throw new Error('LAN IM unavailable');
-  return signal;
+const connection = createRelaySession({
+ configPath,configuration,release,agents,channelKey,signatures,store,inbox,runtime,lifecycle,reportError,
+ stopping:()=>stopping, onFrame:frame=>inbound.onFrame(frame),
+ cancelInspections:()=>capabilityRequests.cancelAll(),
+ get agentLifecycle(){return agentLifecycle}, get deletions(){return deletions},
+ get managed(){return managed},get managedEventSources(){return managedEventSources},
+ recoverAfterReady, schedulePartitionRecovery, reportPersonalAvailability, syncRuntimeTimeZone,
+ recoverWakeups:()=>inbound.recoverOrdinaryCredentialWakeups(),
 });
-const relay = new WebRelayConnection({
-  direct: !!lan,
-  url: config.im_service.url,
-  requiredCapabilities:['relay_request_ids','work_sync_http','agent_lifecycle_v1'],
-  credentials: async () => {
-    if (lan) await lan.reconnect();
-    return { accessToken: config.im_service.token, registration: {
-      node_id: config.node.node_id, node_name: config.node.node_name ?? config.node.node_id, version: release.version, release,
-      agents: agents.map(agent => agent.agentId), user_id: config.node.user_id, model_revision: configuration.modelRevision,
-      agent_configurations: Object.fromEntries(config.agents.map(agent => [agent.agent_id, configuration.current(agent.agent_id)])),
-      agent_workspaces: Object.fromEntries(agents.map(agent => [agent.agentId, agent.workspace])),
-      agent_work_modes: Object.fromEntries(agents.map(agent => [agent.agentId, agent.mode])),
-      agent_skills: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.skills ?? []])),
-      agent_skills_selection_modes: Object.fromEntries(config.agents.map(agent => [agent.agent_id, 'explicit_denylist'])),
-      agent_tool_allowlist: Object.fromEntries(config.agents.map(agent => [agent.agent_id, agent.tool_allowlist ?? []])),
-      ...channelKey.registration, capabilities: { channel_bootstrap: true, model_setup: true, agent_lifecycle_v1: true, agent_deletion_v1: true, work_edge_relay: true },
-    } };
-  },
-  heartbeatPayload: () => ({ node_id: config.node.node_id, status: 'online', agent_count: agents.length, version: release.version, signature_roles: signatures.snapshot() }),
-  onFrame: async frame => {
-    if (stopping) return;
-    const payload = frame.payload;
-    if (frame.type === 'node.request.cancel') {capabilityRequests.cancel(payload.target_request_id);return;}
-    const command = isNodeCommand(frame.type) ? frame.type : undefined;
-    if (command && nodeCommands[command].inspection) {await admitted(()=>dispatch(command,payload));return;}
-    if (frame.type === 'agent.deletion.apply') {
-      void deletions.apply(nodeNotices['agent.deletion.apply'].parse(payload)).catch(reportError);
-      return;
-    }
-    if (command === 'agent.deletion.preview' || command === 'node.work.query') {await dispatch(command,payload);return;}
-    if (frame.type === 'agent.lifecycle.apply') { await agentLifecycle.apply(nodeNotices['agent.lifecycle.apply'].parse(payload)); return; }
-    if (frame.type === 'relay.message' && agentLifecycle.synchronized && typeof payload.agent_id === 'string')
-      await agentLifecycle.waitFor(payload.agent_id);
-    else await lifecycleSync;
-    if (stopping) return;
-    if (frame.type === 'pa.observations.available') { await globalProduct.recoverPersonalObservations(); return; }
-    if (frame.type === 'credential.handoff.resolved') {
-      const targetAgentId = typeof payload.agent_id === 'string' && payload.agent_id ? payload.agent_id : undefined;
-      await recoverOrdinaryCredentialWakeups(targetAgentId);
-      return;
-    }
-    if (frame.type === 'agent.conversation.externalized') {
-      const agentId = String(payload.agent_id), cid = String(payload.conversation_id);
-      globalProduct.externalizeConversation(agentId, cid);
-      product.externalizeConversation(agentId, cid);
-      return;
-    }
-    if (frame.type === 'agent.scope.revoked') {
-      const agentId = String(payload.agent_id);
-      const conversationIds = Array.isArray(payload.conversation_ids) ? payload.conversation_ids.map(String) : [];
-      const operationId = typeof payload.operation_id === 'string' && payload.operation_id ? payload.operation_id : randomUUID();
-      const changes = [...globalProduct.revokeConversations(agentId, conversationIds), ...product.revokeConversations(agentId, conversationIds)];
-      if (changes.length && runtime.availableFor(agentId)) {
-        const {withdrawn} = await runtime.request('configuration.restrictChat', {agentId, operationId, changes}) as {withdrawn:Array<{sessionId:string;inputId?:string;toolCallId?:string}>};
-        globalProduct.confirmRestricted(agentId, withdrawn);
-        product.confirmRestricted(withdrawn.filter((row): row is {sessionId:string;inputId:string} => !!row.inputId));
-      } else {
-        globalProduct.confirmRestricted(agentId, changes);
-        product.confirmRestricted(changes.filter((row): row is {sessionId:string;inputId:string} => !!row.inputId));
-      }
-      return;
-    }
-    if (frame.type === 'user.timezone') {
-      store.setOwnerTimezone(String(payload.timezone));
-      void syncRuntimeTimeZone();
-      return;
-    }
-    if (frame.type === 'node.update.request') { await updater.request(String(payload.operation_id)); return; }
-    const permission = frame.type === 'node.streaming_delta' && payload.kind === 'permission_response';
-    if (updateHolding && !permission) return; // Unacknowledged relays remain in IM and are replayed after release.
-    admissions++;
-    try {
-    if (command) {await dispatch(command,payload);return;}
-    if(frame.type==='task.execution.changed'){await paRuntime.handleTaskExecutionChanged(String(payload.agent_id));return;}
-    if (frame.type === 'trajectory.prepare') {
-      const {scope,ticket} = nodeNotices['trajectory.prepare'].parse(payload);
-      if (authorizeLan) (await authorizeLan()).throwIfAborted();
-      trajectory.prepare(scope,ticket); return;
-    }
-    if (frame.type === 'trajectory.close') { trajectory.close(String(payload.observer_id)); return; }
-    if (['channels.bootstrap.request', 'channel.reconcile', 'channel.reconnect'].includes(frame.type)) await managed.handle(frame);
-    if (frame.type === 'event_source.reconcile') {
-      await managedEventSources.reconcile(nodeNotices['event_source.reconcile'].parse(payload));
-      return;
-    }
-    if (frame.type === 'event.delivery') {
-      const delivery = nodeNotices['event.delivery'].parse(payload);
-      const state = store.lifecycle.snapshot(delivery.agent_id);
-      const allowed = Boolean(
-        agents.some(agent => agent.agentId === delivery.agent_id && agent.mode === 'global') &&
-        store.lifecycle.allowed(delivery.agent_id) &&
-        state &&
-        delivery.lifecycle_revision > (state.disabled_through_revision ?? 0),
-      );
-      if (!allowed) {
-        await relay.request('event.delivery.ack', {
-          node_id: config.node.node_id,
-          delivery_id: delivery.delivery_id,
-          source_id: delivery.source_id,
-          agent_id: delivery.agent_id,
-          external_event_id: delivery.external_event_id,
-          outcome: 'dropped_disabled',
-        });
-        return;
-      }
-      const sourceMeta = managedEventSources.sourceById(delivery.source_id);
-      const outcome = await globalProduct.ingestExternalEvent({
-        agent_id: delivery.agent_id,
-        source_id: delivery.source_id,
-        source_type: sourceMeta?.source_type ?? 'webhook',
-        source_name: sourceMeta?.display_name ?? 'Webhook',
-        external_event_id: delivery.external_event_id,
-        delivery_mode: delivery.delivery_mode,
-        title: delivery.title,
-        summary: delivery.summary ?? '',
-        payload: delivery.payload,
-        occurred_at: delivery.occurred_at,
-      });
-      if (outcome === 'inbox' || outcome === 'woken') {
-        managedEventSources.reportRecent({
-          source_id: delivery.source_id,
-          agent_id: delivery.agent_id,
-          external_event_id: delivery.external_event_id,
-          delivery_mode: delivery.delivery_mode,
-          title: delivery.title,
-          summary: delivery.summary,
-          outcome,
-          occurred_at: delivery.occurred_at,
-        });
-      }
-      await relay.request('event.delivery.ack', {
-        node_id: config.node.node_id,
-        delivery_id: delivery.delivery_id,
-        source_id: delivery.source_id,
-        agent_id: delivery.agent_id,
-        external_event_id: delivery.external_event_id,
-        outcome: outcome === 'deduped' ? 'deduped' : outcome === 'dropped_disabled' ? 'dropped_disabled' : 'accepted',
-      });
-      return;
-    }
-    if (frame.type === 'relay.message') {
-      const input = decodeRelayInput(frame.payload);
-      if(input.metadata.node_epoch !== undefined && input.metadata.node_epoch!==relay.registration?.node_epoch)throw new Error('Stale relay epoch');
-      if (!agents.some(agent=>agent.agentId===input.agent_id))throw new Error('Unknown relay target');
-      if (agents.find(agent => agent.agentId === input.agent_id)?.mode === 'global') await globalProduct.receive(input);
-      else await product.receive(input);
-    }
-    if (permission && !(await workerApprovals.answer(payload))) await product.permission(payload);
-    } finally { admissions--; }
-  },
-  onState: async state => {
-    clearTimeout(relayRecoveryTimer);
-    if (state !== 'ready') {
-      if (lan && state !== 'connecting' && state !== 'registering') {
-        lan.disconnect();
-        workAvailable = false;
-      }
-      capabilityRequests.cancelAll();
-      await lifecycle.connected(false);
-      trajectory?.closeAll();
-      if (state === 'revoked') { workAvailable=false; await managed.revoke(); await managedEventSources.revoke(); }
-      return;
-    }
-    const registration = relay.registration;
-    if (!registration) return;
-    const generation=++registrationGeneration;
-    const warmPartitions=[...runtime.partitions.values()].filter(partition=>partition.runtime.available)
-      .map(partition=>({partition,runtimeGeneration:partition.generation}));
-    const current = () => !stopping && relay.ready && relay.registration === registration;
-    let initialized = false;
-    let delay = 1000;
-    const recover = async () => {
-      if (!current()) return;
-      try {
-        if (!initialized) {
-          const snapshot=nodeRegistrationAck.runtime.parse(registration);
-          const transitions=agentLifecycle.synchronize(snapshot.agent_lifecycles);
-          lifecycleSync=transitions;
-          // Target-specific Relay dispatch can proceed as soon as its transition
-          // completes. Start Work transport before waiting on the rest of the node.
-          void transitions.catch(()=>{});
-          for(const {partition,runtimeGeneration} of warmPartitions) {
-            const runtimeCurrent=()=>current() && partition.generation===runtimeGeneration && partition.runtime.available;
-            schedulePartitionRecovery(partition,`${runtimeGeneration}:${generation}`,runtimeCurrent);
-          }
-          await runtime.start();
-          if (!current()) return;
-          const pendingDeletions = snapshot.agent_deletions ?? [];
-          const readyForInit = await startWorkWithPendingDeletions({
-            intents: pendingDeletions,
-            transitions,
-            waitForAgent: agentId => agentLifecycle.waitFor(agentId),
-            current,
-            applyDeletion: intent => deletions.apply(intent),
-            enableWork: () => { workAvailable = true; workSync.signal(); progressPublisher.reconnect(); },
-            onError: reportError,
-          });
-          if (!readyForInit) return;
-          if (typeof snapshot.owner_timezone === 'string') {
-            store.setOwnerTimezone(snapshot.owner_timezone);
-            await syncRuntimeTimeZone();
-          }
-          initialized = true;
-        }
-        recoverAfterReady('relay-registration',String(generation),current,async()=>{
-          for(const partition of runtime.partitions.values())await reportPersonalAvailability(partition,partition.runtime.available);
-          if(current())await managed.flush();
-          if(current())await managedEventSources.flush();
-          if(current())await recoverOrdinaryCredentialWakeups();
-        });
-        if (current()) await lifecycle.connected(true);
-      } catch (error) {
-        reportError(error);
-        // The transport reports callback failures but keeps the connection. Retry
-        // the durable cut on this registration before reporting it recovered.
-        if (current()) {
-          relayRecoveryTimer = setTimeout(() => { void recover(); },delay);
-          relayRecoveryTimer.unref();
-          delay = Math.min(delay * 2,30_000);
-        }
-      }
-    };
-    await recover();
-  },
-  onError: error => reportError(error),
-  onDiagnostic: event => { process.stderr.write(`${JSON.stringify({ ...event, node_id: config.node.node_id, component: 'im_relay' })}\n`); },
-});
+const { relay, trajectory, authorizeLan, im, workSync, progressPublisher, localWorkHub }=connection;
 const workers = installWorkerCatalog({
   catalog, configuration, agents, runtime, relay, inspector, release, nodeRedaction,
   cli: () => cliMainRuntime, updating: () => Boolean(updateHolding), trackAdmission, reportError,
 });
 const { capabilityRequests, publishCatalogChange } = workers;
-const ordinaryWakeupPullInFlight = new Set<string>();
-async function recoverOrdinaryCredentialWakeups(targetAgentId?: string): Promise<void> {
-  if (!relay.ready) return;
-  const targets = agents.filter(agent =>
-    !agent.personal
-    && (!targetAgentId || agent.agentId === targetAgentId)
-    && store.lifecycle.allowed(agent.agentId)
-    && runtime.availableFor(agent.agentId),
-  );
-  for (const agent of targets) {
-    if (ordinaryWakeupPullInFlight.has(agent.agentId)) continue;
-    ordinaryWakeupPullInFlight.add(agent.agentId);
-    try {
-      const res = await relay.request('credential.wakeups.read', {
-        node_id: config.node.node_id,
-        agent_id: agent.agentId,
-        limit: 20,
-      });
-      if (res.payload?.ok !== true) {
-        throw new Error(
-          `credential.wakeups.read failed: ${JSON.stringify(res.payload?.error ?? 'invalid_envelope')}`,
-        );
-      }
-      const wakeResult = res.payload.result as { items?: unknown } | undefined;
-      const items = Array.isArray(wakeResult?.items) ? (wakeResult.items as Array<{
-        wakeup_id: string;
-        agent_id: string;
-        conversation_id: string;
-        request_id: string;
-        dedupe_key: string;
-        lifecycle_revision: number;
-        payload: Record<string, unknown>;
-      }>) : [];
-      const ackIds: string[] = [];
-      for (const item of items) {
-        if (agent.mode === 'global') {
-          await globalProduct.deliverOrdinaryCredentialWakeup(agent.agentId, item);
-        } else {
-          await product.credentialWakeup(item);
-        }
-        ackIds.push(item.wakeup_id);
-      }
-      if (ackIds.length) {
-        const ackRes = await relay.request('credential.wakeups.ack', {
-          node_id: config.node.node_id,
-          agent_id: agent.agentId,
-          wakeup_ids: ackIds,
-        });
-        if (ackRes.payload?.ok !== true) {
-          throw new Error(
-            `credential.wakeups.ack failed: ${JSON.stringify(ackRes.payload?.error ?? 'invalid_envelope')}`,
-          );
-        }
-      }
-    } catch (error) {
-      reportError(error);
-    } finally {
-      ordinaryWakeupPullInFlight.delete(agent.agentId);
-    }
-  }
-}
-trajectory = new NodeTrajectory({ direct: !!lan, imUrl: config.im_service.url, runtime, valid: scope => {
-  const binding = store.bindings().find(binding => binding.sessionId === scope.rootSessionId);
-  const agent = agents.find(item => item.agentId === scope.rootAgentId);
-  const validConversation = binding?.conversationId === `global:${scope.rootAgentId}`
-    || (binding?.conversationId === `history:${scope.rootSessionId}` && agent?.mode === 'global');
-  return relay.ready && scope.nodeId === config.node.node_id && scope.ownerId === config.node.user_id
-    && scope.nodeEpoch === relay.registration?.node_epoch && binding?.ownerId === scope.ownerId
-    && binding?.agentId === scope.rootAgentId && validConversation;
-} });
 async function downloadImage(url: string, agentId: string) {
     return fetchAuthorizedImageBase64(
       {
@@ -876,15 +574,6 @@ async function downloadImage(url: string, agentId: string) {
     );
 }
 
-async function im(path: string, options?: ImRequestOptions): Promise<unknown> {
-    if (authorizeLan) {
-      const signal = await authorizeLan();
-      if (new URL(path, config.im_service.url).origin !== new URL(config.im_service.url).origin)
-        throw new Error('Invalid LAN IM destination');
-      options = {...options, redirect:'error', signal:options?.signal ? AbortSignal.any([options.signal, signal]) : signal};
-    }
-    return requestIm(config.im_service.url, relay.registration?.gateway_access_token ?? config.im_service.token, path, options);
-}
 
 external = new ExternalChannels(join(home, 'external.sqlite3'), { nodeId: config.node.node_id, ownerId: config.node.user_id, store, relay,
   agentName: id => agents.find(agent => agent.agentId === id)?.displayName,
@@ -1014,16 +703,6 @@ wechatLogin = new WeChatLoginCoordinator({
 managed.seed((config.channels ?? []).filter(channel => channel.name.startsWith('feishu:') && (channel.enabled !== false || channel.settings.appId)).map(channel => ({
   agentId: channel.name.slice(7), enabled: channel.enabled !== false, appId: channel.settings.appId!, appSecret: channel.settings.appSecret!, botOpenId: channel.settings.botOpenId, ownerOpenId: channel.settings.ownerOpenId,
 })));
-let workAvailable=false;
-const progressPublisher=new ProgressPublisher(()=>workAvailable && relay.ready,
-  (agent_id,progress)=>relay.request('node.work.progress',{node_id:config.node.node_id,agent_id,progress}));
-const localWorkHub = new LocalWorkHub();
-inbox.onJournalAppended(event => localWorkHub.publishJournalEvent(event));
-const workSync=new WorkSync({nodeId:config.node.node_id,inbox,url:config.im_service.url,authorize:authorizeLan,credentials:()=>config.im_service.token,available:()=>workAvailable,onError:reportError,
-  edgeRelay: () => relay.registration?.work_edge_relay === 1,
-  readyAgents: () => inbox.readyWorkAgents(agents.filter(agent => agent.mode === 'global').map(agent => agent.agentId),
-    session => store.bindingForSession(session)?.agentId),
-});
 paRuntime = assemblePersonalAssistantRuntime({
   nodeId: config.node.node_id,
   ownerId: config.node.user_id,
@@ -1907,7 +1586,7 @@ const localBridge = new LocalNodeBridge({
     subscribe: (observerId, agentId, send) => localWorkHub.subscribe(observerId, agentId, send),
   },
   holdLanMove: async () => {
-    if (!lan || updateHolding || stopping) return;
+    if (!connection.lan || updateHolding || stopping) return;
     const operationId = randomUUID();
     const release = () => { if (!stopping) void resumeChange(operationId).catch(reportError); };
     let ready = false;
@@ -1934,6 +1613,11 @@ const dispatch = createNodeCommands({
   configPath, configuration, agents, runtime, relay, signatures, verification, operations, workers,
   recoverAssistant, heartbeat, paRuntime, scheduleDeletions, modelSetup, wechatLogin, history,
   inbox, managedEventSources, channelKey, reportError,
+});
+const inbound = createRelayInbound({
+ connection, config, agents, store, runtime, product, paRuntime, managed, managedEventSources, workerApprovals,
+ agentLifecycle, deletions, capabilityRequests, updater, dispatch, admitted, trackAdmission,
+ stopping:()=>stopping, updating:()=>Boolean(updateHolding), syncRuntimeTimeZone, reportError,
 });
 await localBridge.start();
 await updater.start();
@@ -1990,7 +1674,7 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   workerProbes.abort();
-  clearTimeout(relayRecoveryTimer);
+  connection.cancelRecovery();
   for(const recovery of readyRecovery.values())clearTimeout(recovery.timer);
   clearInterval(signatureWatch);
   clearInterval(cliDreamingWatch);
