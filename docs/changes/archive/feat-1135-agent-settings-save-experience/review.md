@@ -2,7 +2,7 @@
 
 ## 范围与版本
 
-- `validated_at`: `83fd9257c`
+- `validated_at`: `9b3c12487`
 - 分支：`unit/feat-1135-agent-settings-save-experience`（已合入最新 `origin/develop @ 7a29fc60d` 并重新生成契约产物）
 - 关联文档：`spec.md`、`prototype.html`、`design.md`、`design-review.md`（Gate 2 `Approved`）
 - 整体结论: pass
@@ -43,10 +43,16 @@
        4. **等待期间可直接点返回离开能力页（无未保存弹窗阻断）并切到「聊天」页**；
        5. 后台结算通过真实 WebSocket 推送 `agent.config.updated` 后，聊天页顶部弹出非遮挡轻提示「`禅 · Mac mini · 电脑操作已生效`」；
        6. 返回能力页确认开关已落稳开启，分层展示「本机桌面权限」缺项卡（指名 `Mac mini` 与 `CuaDriver` 辅助功能）；点击「重新检测」发出真实 `GET /im/v1/agents/sim%2Dzen/settings?refresh=1` 后刷新为绿色「本机桌面权限已就绪」。
+   - 同步在 `iPhone 17 Pro / iOS 26.4` 模拟器复跑 CI 同款 `LocalFirstLaunchUITests/testTeamSearchCreationAndPreferences`（`contract-server.ts` 驱动真实隔离 IM）→ **`** TEST SUCCEEDED **`**（`NanoIMJourney + IM: search, Codex creation, failed save, retry and owner consent on/off passed`）。
 
 ## 问题与关闭
 
-Round 1 独立代码审查提出 3 项 Critical、4 项 Important、2 项 Minor，全部关闭并通过 Round 2 复审（`pass`）；后续补充 iOS 模拟器真实交互验收时额外发现并修复 1 项 iOS 后台轻提示命名体验问题：
+Round 1 独立代码审查提出 3 项 Critical、4 项 Important、2 项 Minor，全部关闭并通过 Round 2 复审（`pass`）；后续补充 iOS 模拟器真实交互验收与远端 CI 核验时额外发现并修复 4 项问题：
+
+- **CI-1（`Session.swift` 802 行超 800 行源码门禁）**：将纯 HTTP 错误解包职责拆出为 `src/IM/ios/NanoIM/Client/SessionErrorDecoding.swift`，`scripts/check_source_size.py` 通过（阻断 0 份）。
+- **CI-2（`apps/node/src/main.ts` 未登记 websocket 传输）**：将 `agent.config.apply.result` 上报收口至既有 websocket 所有者 `apps/node/src/relay-session.ts`（`reportConfigApplyResult`），跨边界契约门禁 `inventory:contracts` 零错误通过。
+- **CI-3（新建助手触发多余 `agent.config.updated` 轻提示且 `xmark` 标签与弹窗「Close」冲突）**：`apps/im-server/src/control.ts` 仅对非 `create` 操作广播 `agent.config.updated`；iOS 顶层提示关闭按钮添加独立可访问性标签 `关闭提示 / Dismiss notice`，且 `AgentConfigView` 全部入口抑制本页自回声。
+- **CI-4（同步 `save()` 遭遇 `agent_busy` 时被后台 WS 刷新清空 `self.error`）**：`AgentConfigView.swift` 在无在途待生效操作时忽略同步拒绝带来的 WS 刷新，并对后台刷新传入 `preserveError: true`，避免擦除同步保存错误；修复后本地模拟器和 `apps/im-server` 单测均通过。
 
 - **C1（macOS `desktop_permissions` 状态反转与守护进程不可用）**：Web 与 iOS 改为独立判断 `accessibility === false` / `screen_recording === false`，明确区分 `available === false`（CuaDriver 服务未就绪）为琥珀警告态，并统一指名 `CuaDriver`。
 - **C2（后台 `rejected` 或 `reason: "applying"` 导致前端假锁定）**：Web 与 iOS 统一追踪 `waiting_idle` 与 `applying` 两类在途态，后台 `rejected` 或 `profile_version` 未推进时解除锁定、回退草稿并原位提示失败原因。
