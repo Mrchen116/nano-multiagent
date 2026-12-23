@@ -37,4 +37,10 @@
 - **修复与自动化复验（`5435863f1`）**：
   - `apps/desktop/src/sidebar_browser/macos.rs`（新增纯函数 `match_macos_sidebar_shortcut` 与单元测试）与 `windows.rs` 对齐透传 `Cmd/Ctrl+Shift+S`（`toggle_conversation_list`）和 `Cmd/Ctrl+Shift+E`（`toggle_thread_focus`），不拦截无 Shift 的 `Cmd/Ctrl+S`/`E` 与 `Esc`。
   - `conversation-sidebar.tsx` 导出 `GLOBAL_CHAT_SEARCH_EVENT`，改用 `pendingSearchFocusRef` + 提交后 `useEffect` 聚焦搜索框，并统一复用 `hasBlockingOverlayOpen()`；`desktop-sidebar-host-panel.tsx` 使用 `workspaceLayoutRef` 避免 WS 重连并在 `<1024px` 守卫列表切换。
-  - **自动化验证**：`cargo test --manifest-path apps/desktop/Cargo.toml`（172 通过 / 0 失败 / 3 忽略）、前端核心 Vitest 5 文件 132 项全部通过（含新增 `desktop-sidebar-host-panel.test.tsx` 4 项子 WebView 转发/提交聚焦/守卫用例）、`tsc -b && vite build` 通过、`scripts/check_source_size.py` 0 阻断；待在 `5435863f1` 上执行 30 秒 macOS 原生复测确认 3 项子网页快捷键后转标 `实测`。
+  - **自动化验证**：`cargo test --manifest-path apps/desktop/Cargo.toml`（172 通过 / 0 失败 / 3 忽略）、前端核心 Vitest 5 文件 132 项全部通过（含新增 `desktop-sidebar-host-panel.test.tsx` 4 项子 WebView 转发/提交聚焦/守卫用例）、`tsc -b && vite build` 通过、`scripts/check_source_size.py` 0 阻断。
+- **macOS 原生 `WKWebView` 定向复测通过（Apple Silicon macOS 26.5.2，源码 `5435863f1` / 编译 `3872d988b`）**：
+  - 4/4 全过（截图与探针事件记录见 `/tmp/crewden-feat1134-mac-evidence-r2/`，包含 `03-K-typed.png`、`05-S-first.png`、`06-S-second.png`、`08-E-first.png`、`09-E-second.png`、`10-native.png`、`11-clipboard.png`、`probe.jsonl`）：
+    - 子网页获焦且列表收起态按 `⌘K`：折叠列表自动展开、搜索框精准获焦、直接键入 `beta` 命中 Beta，子网页 KeyK 计数为 `0`；
+    - 子网页获焦连续按两次 `⌘⇧S`：第 1 次折叠列表、第 2 次恢复列表，网页持续获焦、组合键计数为 `0`；
+    - 子网页获焦连续按两次 `⌘⇧E`：第 1 次进入 Thread 与网页并排聚焦、第 2 次还原四栏，网页持续获焦、组合键计数为 `0`；
+    - 网页原生键放行回归：网页输入框实按 `⌘S`、`⌘E`、`Esc` 各收到一次，输入 `r2` 后 `⌘C`/`⌘V` 得到 `r2r2`；隔离环境已 `--stop` 并清理完毕。macOS `WKWebView` 原生验收缺口正式闭环。
