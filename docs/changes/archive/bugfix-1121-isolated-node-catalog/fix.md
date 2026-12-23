@@ -23,3 +23,14 @@ refactor-1019 要求隔离预览与完整挂载的目录一致。bugfix-1076 的
 | 隔离目录 | 是否仅省去空 home 的 owner，保证工具顺序、扩展与真实插件行为 | 独立代码审查与跨进程验证 | 真实 inspector 对照完整 JSON、路径断言和隔离回归 |
 
 关键旅程不录屏。改动仅限内部挂载路径，使用跨进程请求和目录逐项对照，Windows UI 联验由主线程承担。
+
+## 修复
+
+c4b8ce3fc 在创建临时 home 的位置登记直接挂载方式，把是否构建目录随同登记。目录等待调度工具就绪后挂载内置上下文，提示词预览仍按原方式处理。工作区扩展声明继续由原加载流程解析。未修改工作区新建证明、缓存、插件授权、超时或取消逻辑。
+
+## 验证
+
+- Node 24.22.1，真实 ConfigurationInspector 子进程。运行 `pnpm exec vitest run packages/dsh-integration/tests/fresh-workspace-catalog.test.ts -t "isolated node"`。声明式扩展卸载时记录临时 home 的插件配置存在性，旧代码得到 [true]，修复后得到 [false]，真实 home 仍创建配置。两种挂载的完整目录 JSON 一致，额外连续三次通过。
+- 临时在构建副本关闭调度等待，同一用例在完整 JSON 比较处失败，schedule 工具和 computer_use 顺序变化。恢复并重建后验证。断言不依赖耗时阈值。
+- 生成客户端契约通过。首次只安装并构建局部依赖，架构与清单检查缺少轨迹包和其他包入口。补齐锁定依赖和构建后，运行时依赖契约 16 项通过，inventory:contracts 通过。
+- 串行运行 fresh-workspace-catalog、resident-catalog-parity、resident-catalog-isolation、resident-prompt-preview、configuration-inspector、configuration-inspection-deadlines、configuration-inspection-prewarm、workspace-tools、bugfix-994-settings-save-isolation，9 文件 48 项通过。
