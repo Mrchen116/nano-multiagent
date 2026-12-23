@@ -17,6 +17,7 @@ import { registerIntelligentUIResources } from './intelligent-ui-resources.js';
 import { buildHtmlPreviewCsp } from './html-preview-bridge.js';
 import {registerWorkSyncRoutes,authenticateWorkSync} from './work-sync.js';
 import {registerMessageAttemptRoutes} from './message-attempts.js';
+import { createWindowsPrivate } from './windows-private.js';
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -295,15 +296,19 @@ export function resolveSecret(dbPath?: string): string {
   } catch (err: any) {
     throw Error(`unable to create IM data directory ${dir}: ${err?.message ?? String(err)}`);
   }
-  const generated = randomBytes(32).toString("base64url");
   try {
-    const fd = openSync(secretPath, "wx", 0o600);
-    try {
-      writeFileSync(fd, generated + "\n", "utf8");
-    } finally {
-      closeSync(fd);
+    if (process.platform === "win32") {
+      if (!existsSync(secretPath)) createWindowsPrivate(secretPath, "secret");
+    } else {
+      const generated = randomBytes(32).toString("base64url");
+      const fd = openSync(secretPath, "wx", 0o600);
+      try {
+        writeFileSync(fd, generated + "\n", "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      return generated;
     }
-    return generated;
   } catch (err: any) {
     if (err?.code !== "EEXIST") {
       throw Error(`unable to persist IM JWT secret at ${secretPath}: ${err?.message ?? String(err)}`);
