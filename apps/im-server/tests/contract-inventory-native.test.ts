@@ -34,7 +34,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
     [host, 'desktop-local-cli', 'local-admin browser', 'invoke_local_admin'],
     [host, 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
     [host, 'desktop-local-cli', 'local-admin inspect supervision', 'run_local_admin_sync'],
-    [host, 'host-bridge', '__CREWDEN_DESKTOP__', '<script>'],
+    ['apps/desktop/src/host_server/boot_context.rs', 'host-bridge', '__CREWDEN_DESKTOP__', '<script>'],
     [bridge, 'host-bridge', 'intelligentUI', 'addScriptMessageHandler'],
     [installer, 'im-http', 'GET /install/manifest.json', 'fetch'],
     [installer, 'script-http', 'GET <dynamic: "$NANO_DOWNLOAD_URL">', 'fetch_package'],
