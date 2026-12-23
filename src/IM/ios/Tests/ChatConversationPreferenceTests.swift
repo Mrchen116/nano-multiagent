@@ -173,11 +173,11 @@ extension ChatLocalFirstTests {
         store.setDraft("a", "unsent main draft")
         let peer = ActorRef(type: "user", id: "u_peer", display_name: "Peer")
         store.setReply("a", ChatReply(message_id: "m1", sender: peer, content: "hi", attachments: []))
-        store.setThreadDraft(conversationID: "a", rootMessageID: "r1", text: "unsent thread draft")
+        store.composer.setThreadDraft(conversationID: "a", rootMessageID: "r1", text: "unsent thread draft")
         let photoID = store.addThreadDraftPhoto(conversationID: "a", rootMessageID: "r1", data: Data([0xFF, 0xD8, 0xFF]), fileName: "p.jpg", contentType: "image/jpeg")
         XCTAssertNotNil(photoID)
         let scopeKey = ChatStore.threadScopeKey(conversationID: "a", rootMessageID: "r1")
-        store.threadReplies[scopeKey] = ChatReply(message_id: "m2", sender: peer, content: "q", attachments: [])
+        store.uploads.threadReplies[scopeKey] = ChatReply(message_id: "m2", sender: peer, content: "q", attachments: [])
         await store.flushDrafts()
 
         // Persisted in SQLite before read-only transition.
@@ -187,35 +187,35 @@ extension ChatLocalFirstTests {
         // Transition to read-only clears both main & thread drafts and flushes empty string to erase SQLite.
         store.clearReadOnlyDrafts(for: "a")
         await store.flushDrafts()
-        XCTAssertEqual(store.drafts["a"], "")
-        XCTAssertNil(store.replies["a"])
-        XCTAssertEqual(store.threadDraft(conversationID: "a", rootMessageID: "r1"), "")
-        XCTAssertNil(store.threadDraftPhotos[scopeKey])
-        XCTAssertNil(store.threadReplies[scopeKey])
+        XCTAssertEqual(store.composer.drafts["a"], "")
+        XCTAssertNil(store.composer.replies["a"])
+        XCTAssertEqual(store.composer.threadDraft(conversationID: "a", rootMessageID: "r1"), "")
+        XCTAssertNil(store.uploads.threadDraftPhotos[scopeKey])
+        XCTAssertNil(store.uploads.threadReplies[scopeKey])
         let persistedAfter = try await store.repository?.bootstrapSeed().drafts["a"]
         XCTAssertNil(persistedAfter, "SQLite draft row must be erased so cold restart does not resurrect it")
 
         // Uploads remain usable even when `pending["a"]` has a failed/optimistic message.
         store.pending["a"] = PendingSend(content: "failed msg", attachments: [], requestBody: nil, reply: nil, threadRootMessageID: nil, createdAt: "2026-12-16T00:00:00Z")
         await store.addUpload("a", data: nil, name: "doc.pdf", type: "application/pdf", error: "read error")
-        XCTAssertEqual(store.uploadDrafts["a"]?.count, 1)
-        let uploadID = try XCTUnwrap(store.uploadDrafts["a"]?.first?.id)
+        XCTAssertEqual(store.uploads.uploadDrafts["a"]?.count, 1)
+        let uploadID = try XCTUnwrap(store.uploads.uploadDrafts["a"]?.first?.id)
         store.removeUpload("a", uploadID: uploadID)
-        XCTAssertTrue((store.uploadDrafts["a"] ?? []).isEmpty)
+        XCTAssertTrue((store.uploads.uploadDrafts["a"] ?? []).isEmpty)
 
         // resetProjection clears openThreadRoot and thread draft assets.
         store.openThreadRoot = "r1"
         _ = store.addThreadDraftPhoto(conversationID: "a", rootMessageID: "r1", data: Data([0x01]), fileName: "x.jpg", contentType: "image/jpeg")
         store.resetProjection()
         XCTAssertNil(store.openThreadRoot)
-        XCTAssertTrue(store.threadDraftPhotos.isEmpty)
+        XCTAssertTrue(store.uploads.threadDraftPhotos.isEmpty)
         try await store.repository?.close()
     }
 
     func testRealtimeDissolutionViaVerifyAccessClearsReadOnlyDraftsAndSQLite() async throws {
         let (store, stub) = try await seededStore(conversations: ["a"], messages: 0)
         store.setDraft("a", "draft before dissolve")
-        store.setThreadDraft(conversationID: "a", rootMessageID: "r1", text: "thread before dissolve")
+        store.composer.setThreadDraft(conversationID: "a", rootMessageID: "r1", text: "thread before dissolve")
         await store.flushDrafts()
         let draftBefore = try await store.repository?.bootstrapSeed().drafts["a"]
         XCTAssertEqual(draftBefore, "draft before dissolve")
@@ -229,8 +229,8 @@ extension ChatLocalFirstTests {
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(eventJSON.utf8)))
         await store.flushDrafts()
 
-        XCTAssertEqual(store.drafts["a"], "")
-        XCTAssertEqual(store.threadDraft(conversationID: "a", rootMessageID: "r1"), "")
+        XCTAssertEqual(store.composer.drafts["a"], "")
+        XCTAssertEqual(store.composer.threadDraft(conversationID: "a", rootMessageID: "r1"), "")
         let draftAfter = try await store.repository?.bootstrapSeed().drafts["a"]
         XCTAssertNil(draftAfter)
         store.resetProjection()

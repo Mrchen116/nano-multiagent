@@ -205,34 +205,22 @@ extension ChatStore {
         if id == selectedID { currentWait = nil; cancelThreadRefresh() }
         threadCache.evictThreadCache(conversationID: id)
         unreadThreads[id] = nil
-        queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
-        cancelAllPhotoUploads(for: id)
-        localMediaImages.remove(conversationID: id)
+        composer.queuedDrafts[id] = nil; composer.dirtyDraftIDs.remove(id)
+        uploads.cancelAllPhotoUploads(for: id)
+        uploads.localMediaImages.remove(conversationID: id)
         ProtectedMediaCleanup.notifyRevoked(conversationID: id)
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
         history.recordReadingPosition(nil, in: id)
         history.hide(id)
-        drafts[id] = nil; draftTaskLinks[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
+        composer.drafts[id] = nil; composer.draftTaskLinks[id] = nil; composer.replies[id] = nil; uploads.attachments[id] = nil; uploads.draftPhotos[id] = nil; uploads.uploadDrafts[id] = nil
         let threadPrefix = "\(id):"
-        for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
-            threadDrafts[key] = nil
+        for key in composer.threadDrafts.keys where key.hasPrefix(threadPrefix) {
+            composer.threadDrafts[key] = nil
         }
-        for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
-            threadDraftTaskLinks[key] = nil
+        for key in composer.threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
+            composer.threadDraftTaskLinks[key] = nil
         }
-        let scopePrefix = "\(id)::"
-        for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {
-            threadDraftPhotos[key] = nil
-        }
-        for key in threadUploadedFiles.keys where key.hasPrefix(scopePrefix) {
-            threadUploadedFiles[key] = nil
-        }
-        for key in threadUploadDrafts.keys where key.hasPrefix(scopePrefix) {
-            threadUploadDrafts[key] = nil
-        }
-        for key in threadReplies.keys where key.hasPrefix(scopePrefix) {
-            threadReplies[key] = nil
-        }
+        uploads.clearThreadAssets(for: id)
         clearPending(id)
     }
 }

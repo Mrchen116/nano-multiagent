@@ -146,7 +146,7 @@ extension ChatStore {
         access.revokedChats.subtract(allowed)
         let optimisticConversationIDs = Set(optimisticMessages.map(\.conversationID))
         let cachedThreadConversationIDs = threadCache.conversationIDs
-        for id in Set(history.timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(access.checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
+        for id in Set(history.timelines.keys).union(uploads.uploadDrafts.keys).union(uploads.draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(access.checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }

@@ -34,26 +34,12 @@ final class ChatStore {
     var joinRequestsRevision = 0
     let history = ChatTimelineReader()
     var unreadThreads: [String: [UnreadThreadSummary]] = [:]
-    var drafts: [String: String] = [:]
-    var draftTaskLinks: [String: [DraftTaskLink]] = [:]
-    var draftEmojis: [String: [DraftEmoji]] = [:]
-    var threadDrafts: [String: String] = [:]
-    var threadDraftTaskLinks: [String: [DraftTaskLink]] = [:]
-    var threadDraftEmojis: [String: [DraftEmoji]] = [:]
-    var replies: [String: ChatReply] = [:]
+    let composer = ChatComposerDrafts()
     var messageLocation: ChatMessageLocation?
     let previews = ChatMessagePreviewCache()
     let threadCache = ChatThreadCache()
 
-    var attachments: [String: [ChatAttachment]] = [:]
-    var draftPhotos: [String: [DraftPhoto]] = [:]
-    var uploadDrafts: [String: [AttachmentUpload]] = [:]
-    /// In-memory per-thread draft assets keyed by `"\(conversationID)::\(rootMessageID)"` so leaving/re-entering a thread preserves attachments & quotes without altering SQLite schema.
-    var threadDraftPhotos: [String: [DraftPhoto]] = [:]
-    var threadUploadedFiles: [String: [ChatAttachment]] = [:]
-    var threadUploadDrafts: [String: [AttachmentUpload]] = [:]
-    var threadReplies: [String: ChatReply] = [:]
-    let localMediaImages = LocalMediaImageStore()
+    let uploads = ChatAttachmentUploads()
     /// Ordered local optimistic/failed outbox covering both main chat and thread scopes.
     var optimisticMessages: [OptimisticMessage] = [] { didSet { pendingRevision = UUID() } }
     /// Confirmed thread replies delivered via HTTP 201 or WS echo pending consumption by ThreadView.
@@ -66,7 +52,6 @@ final class ChatStore {
     @ObservationIgnored private var visualKeysByMessageID: [String: String] = [:]
     @ObservationIgnored private var scopeTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var attemptPersistTasks: [String: Task<Bool, Never>] = [:]
-    @ObservationIgnored private var photoUploadTasks: [UUID: (conversationID: String, task: Task<ChatAttachment, Error>)] = [:]
     @ObservationIgnored private var dmBarrierKeys: Set<String> = []
     @ObservationIgnored private var lastEnqueueTimestampMs: Int64 = 0
     private static let optimisticISOFormatter: ISO8601DateFormatter = {
@@ -174,10 +159,6 @@ final class ChatStore {
     @ObservationIgnored var pendingThreadRoots: Set<String> = []
     let receipts = ChatReadReceipts()
     @ObservationIgnored private var attemptRestore: Task<Void, Never>?
-    @ObservationIgnored private var draftFlush: Task<Void, Never>?
-    @ObservationIgnored private var draftWriteTail: Task<Void, Never>?
-    @ObservationIgnored var queuedDrafts: [String: String] = [:]
-    @ObservationIgnored var dirtyDraftIDs: Set<String> = []
     var storageController: ChatStorageController?
     /// First-paint read interval (design D2). `log stream`/Instruments read it in the field.
     private static let signposter = OSSignposter(subsystem: "com.nanoim.app", category: "ChatStore")
@@ -270,20 +251,20 @@ final class ChatStore {
         inbox.conversations = inbox.normalizingDeletedActors(seed.conversations)
         for chat in seed.conversations { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
         let readOnlyIDs = Set(seed.conversations.filter { $0.can_write == false || $0.dissolved_at != nil }.map(\.id))
-        for (id, body) in seed.drafts where !dirtyDraftIDs.contains(id) && (drafts[id] == nil || drafts[id]?.isEmpty == true) {
+        for (id, body) in seed.drafts where !composer.dirtyDraftIDs.contains(id) && (composer.drafts[id] == nil || composer.drafts[id]?.isEmpty == true) {
             if readOnlyIDs.contains(id) {
                 if !body.isEmpty || seed.replies[id] != nil {
-                    replies[id] = nil
+                    composer.replies[id] = nil
                     setDraft(id, "", taskLinks: [])
                 }
                 continue
             }
             let decodedLinks = ComposerTaskLink.decodeStoredDraft(body, origin: client.baseURL)
             let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
-            drafts[id] = hydrated.text
-            draftTaskLinks[id] = hydrated.links.isEmpty ? nil : hydrated.links
-            draftEmojis[id] = hydrated.emojis.isEmpty ? nil : hydrated.emojis
-            replies[id] = seed.replies[id]
+            composer.drafts[id] = hydrated.text
+            composer.draftTaskLinks[id] = hydrated.links.isEmpty ? nil : hydrated.links
+            composer.draftEmojis[id] = hydrated.emojis.isEmpty ? nil : hydrated.emojis
+            composer.replies[id] = seed.replies[id]
         }
         for id in readOnlyIDs {
             clearReadOnlyDrafts(for: id)
@@ -429,125 +410,6 @@ final class ChatStore {
         pendingCount = optimisticMessages.count + interactionPending.count
     }
 
-    /// Check the target using the signed-in viewer before changing either local draft.
-    func checkComposeTarget(_ target: String) async throws {
-        let destination: Conversation = try await client.get("/im/v1/conversations/\(target.pathComponent)")
-        guard destination.can_write == true, destination.dissolved_at == nil, destination.external_source == nil else {
-            throw APIError(status: 403, detail: L("目标聊天不可用，或你没有发送权限。", "This conversation is unavailable or you do not have permission to write."))
-        }
-    }
-    func hasComposeConflict(_ target: String, text: String) -> Bool {
-        let draft = drafts[target] ?? ""
-        return (!draft.isEmpty && draft != text) || !(attachments[target] ?? []).isEmpty || !(draftPhotos[target] ?? []).isEmpty || !(uploadDrafts[target] ?? []).isEmpty
-    }
-    func adoptCompose(_ target: String, text: String) {
-        cancelDraftPhotoUploads(for: target)
-        setDraft(target, text, taskLinks: []); attachments[target] = []; draftPhotos[target] = []; uploadDrafts[target] = []
-        composeRequest = ComposeRequest(target: target, text: text)
-    }
-
-    /// Returns the Markdown-serialized draft string persisted in local storage for `id`.
-    func serializedDraftForStorage(_ id: String) -> String {
-        let text = drafts[id] ?? ""
-        let links = draftTaskLinks[id] ?? []
-        let emojis = draftEmojis[id] ?? []
-        let materialized = ComposerInlineEmoji.serializeForWire(text, links: links, emojis: emojis)
-        return ComposerTaskLink.markdownStorageText(materialized.text, links: materialized.links)
-    }
-
-    /// Returns a readable single-line draft preview (materializing WYSIWYG emojis to tokens while preserving task-link stripping).
-    func draftPreviewText(_ id: String) -> String? {
-        guard let text = drafts[id] else { return nil }
-        return ComposerInlineEmoji.plainText(text, emojis: draftEmojis[id] ?? [], taskLinks: draftTaskLinks[id] ?? [])
-    }
-
-    /// Composer edits land in memory only; the flush points below persist the newest text.
-    func setReply(_ id: String, _ reply: ChatReply?) {
-        guard access.canRead(id) else { return }
-        replies[id] = reply
-        setDraft(id, drafts[id] ?? "", taskLinks: draftTaskLinks[id] ?? [], emojis: draftEmojis[id] ?? [])
-    }
-
-    func setDraft(_ id: String, _ text: String, taskLinks: [DraftTaskLink]? = nil, emojis: [DraftEmoji]? = nil) {
-        let previousText = drafts[id] ?? ""
-        let existingLinks = draftTaskLinks[id] ?? []
-        let existingEmojis = draftEmojis[id] ?? []
-        let nextLinks: [DraftTaskLink]
-        if let explicit = taskLinks {
-            nextLinks = ComposerTaskLink.resolve(text, links: explicit)
-        } else if text.isEmpty {
-            nextLinks = []
-        } else {
-            nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
-        }
-        let nextEmojis: [DraftEmoji]
-        if let explicit = emojis {
-            nextEmojis = ComposerInlineEmoji.resolve(text, emojis: explicit, taskLinks: nextLinks)
-        } else if text.isEmpty {
-            nextEmojis = []
-        } else {
-            nextEmojis = ComposerInlineEmoji.reconcile(previousText: previousText, nextText: text, emojis: existingEmojis, nextTaskLinks: nextLinks)
-        }
-        drafts[id] = text
-        draftTaskLinks[id] = nextLinks.isEmpty ? nil : nextLinks
-        draftEmojis[id] = nextEmojis.isEmpty ? nil : nextEmojis
-        // One serial writer keeps "last text wins": a fire-and-forget task per keystroke could
-        // commit an older snapshot after a newer one.
-        queuedDrafts[id] = serializedDraftForStorage(id)
-        dirtyDraftIDs.insert(id)
-        guard draftFlush == nil else { return }
-        let token = epoch
-        draftFlush = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            guard let self, !Task.isCancelled, token == self.epoch else { return }
-            await self.flushDrafts()
-        }
-    }
-
-    /// Flush points share one waiting chain: a newer snapshot cannot commit before an older
-    /// flush finishes. The writer seam controls interleavings without replacing real storage.
-    func flushDrafts(write: @escaping @Sendable (ChatRepository, String, String, ChatReply?) async throws -> Void = {
-        try await $0.setDraft($1, body: $2, reply: $3)
-    }) async {
-        draftFlush?.cancel(); draftFlush = nil
-        guard !queuedDrafts.isEmpty else { await draftWriteTail?.value; return }
-        guard let repository else { return } // Keep edits queued while storage is unavailable.
-        let writes = queuedDrafts, frozenReplies = replies
-        queuedDrafts = [:]
-        let previous = draftWriteTail
-        // Network stop/backgrounding must not invalidate a draft flush. Only losing the
-        // account owner cancels this chain; resetProjection rotates sendEpoch.
-        let owner = sendEpoch
-        let task = Task { [weak self] in
-            await previous?.value
-            guard let self, owner == self.sendEpoch, !Task.isCancelled else { return }
-            var failure: String?
-            for (id, body) in writes.sorted(by: { $0.key < $1.key }) {
-                guard owner == self.sendEpoch, !Task.isCancelled else { return }
-                guard self.drafts[id] != nil, !self.access.revokedChats.contains(id) else { continue }
-                // A still-queued edit has not joined the chain yet. An already consumed newer
-                // flush is ordered after this task, so it will safely win without this guard.
-                guard self.queuedDrafts[id] == nil else { continue }
-                do {
-                    guard self.repository === repository else { throw ChatRepositoryError.databaseUnavailable("storage changed before draft flush") }
-                    try await write(repository, id, body, frozenReplies[id])
-                    if self.serializedDraftForStorage(id) == body, self.queuedDrafts[id] == nil { self.dirtyDraftIDs.remove(id) }
-                } catch {
-                    guard owner == self.sendEpoch else { return }
-                    if self.serializedDraftForStorage(id) == body, self.queuedDrafts[id] == nil { self.queuedDrafts[id] = body }
-                    failure = error.localizedDescription
-                }
-            }
-            if let failure, owner == self.sendEpoch, self.repository === repository {
-                self.inbox.listError = failure
-                if let controller = self.storageController { controller.reportStorageFailure(failure) }
-                else { self.storage = .degraded(reason: failure) }
-            }
-        }
-        draftWriteTail = task
-        await task.value
-    }
-
     var lanAddressDraft = ""
     private(set) var connectionRevision = 0
 
@@ -581,19 +443,16 @@ final class ChatStore {
         sendEpoch = UUID(); interactionEpoch = UUID(); projectionRevision = UUID()
         scopeTasks.values.forEach { $0.cancel() }; scopeTasks = [:]
         attemptPersistTasks.values.forEach { $0.cancel() }; attemptPersistTasks = [:]
-        photoUploadTasks.values.forEach { $0.task.cancel() }; photoUploadTasks = [:]
-        localMediaImages.clear()
+        uploads.reset()
         dmBarrierKeys.removeAll()
         lastEnqueueTimestampMs = 0
         attemptRestore?.cancel(); attemptRestore = nil
-        draftFlush?.cancel(); draftFlush = nil
-        draftWriteTail?.cancel(); draftWriteTail = nil
-        queuedDrafts = [:]; dirtyDraftIDs = []
+        composer.reset()
         stop()
         receipts.reset()
         history.reset()
-        unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; draftEmojis = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; threadDraftEmojis = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
-        threadDraftPhotos = [:]; threadUploadedFiles = [:]; threadUploadDrafts = [:]; threadReplies = [:]
+        unreadThreads = [:]
+        messageLocation = nil
         optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
         inbox.reset()
@@ -610,416 +469,10 @@ final class ChatStore {
         threadCache.evictAllThreadCache()
     }
 
-    static func threadDraftKey(conversationID: String, rootMessageID: String) -> String {
-        "\(conversationID):\(rootMessageID)"
-    }
-
     static func threadScopeKey(conversationID: String, rootMessageID: String) -> String {
         "\(conversationID)::\(rootMessageID)"
     }
 
-    /// Clears main and thread drafts (text, photos, uploaded files, in-flight uploads, and quotes) when a
-    /// conversation enters read-only state (`can_write == false` or `dissolved_at != nil`). Uses
-    /// `setDraft(id, "")` so `flushDrafts()` erases the persisted SQLite row instead of letting it resurrect on cold restart.
-    func clearReadOnlyDrafts(for id: String) {
-        let hadMainText = !(drafts[id] ?? "").isEmpty || !(draftTaskLinks[id] ?? []).isEmpty || !(draftEmojis[id] ?? []).isEmpty || queuedDrafts[id] != nil || dirtyDraftIDs.contains(id)
-        let hadMainReply = replies[id] != nil
-        if hadMainText || hadMainReply {
-            replies[id] = nil
-            setDraft(id, "", taskLinks: [], emojis: [])
-        }
-        draftTaskLinks[id] = nil
-        draftEmojis[id] = nil
-        cancelDraftPhotoUploads(for: id)
-        draftPhotos[id] = nil
-        attachments[id] = nil
-        uploadDrafts[id] = nil
-        let threadPrefix = "\(id):"
-        for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
-            threadDrafts[key] = nil
-        }
-        for key in threadDraftTaskLinks.keys where key.hasPrefix(threadPrefix) {
-            threadDraftTaskLinks[key] = nil
-        }
-        for key in threadDraftEmojis.keys where key.hasPrefix(threadPrefix) {
-            threadDraftEmojis[key] = nil
-        }
-        let scopePrefix = "\(id)::"
-        for key in threadDraftPhotos.keys where key.hasPrefix(scopePrefix) {
-            threadDraftPhotos[key] = nil
-        }
-        for key in threadUploadedFiles.keys where key.hasPrefix(scopePrefix) {
-            threadUploadedFiles[key] = nil
-        }
-        for key in threadUploadDrafts.keys where key.hasPrefix(scopePrefix) {
-            threadUploadDrafts[key] = nil
-        }
-        for key in threadReplies.keys where key.hasPrefix(scopePrefix) {
-            threadReplies[key] = nil
-        }
-    }
-
-    @discardableResult
-    func addThreadDraftPhoto(conversationID id: String, rootMessageID rootID: String, data: Data, fileName: String, contentType: String) -> UUID? {
-        guard access.canRead(id) else { return nil }
-        let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
-        cacheLocalMedia(data: data, url: "draft://\(photo.id.uuidString)", conversationID: id)
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
-        threadDraftPhotos[key, default: []].append(photo)
-        return photo.id
-    }
-
-    func removeThreadDraftPhoto(conversationID id: String, rootMessageID rootID: String, photoID: UUID) {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
-        threadDraftPhotos[key]?.removeAll { $0.id == photoID }
-        if threadDraftPhotos[key]?.isEmpty == true { threadDraftPhotos[key] = nil }
-    }
-
-    func restoreThreadDraftPhotos(conversationID id: String, rootMessageID rootID: String, photos: [DraftPhoto]) {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
-        for photo in photos {
-            cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
-        }
-        threadDraftPhotos[key] = photos.isEmpty ? nil : photos
-    }
-
-    func addThreadUpload(conversationID id: String, rootMessageID rootID: String, data: Data?, name: String, type: String, error: String? = nil) async {
-        guard access.canRead(id),
-              inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }) else { return }
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
-        let item = AttachmentUpload(data: data, fileName: name, contentType: type, error: error, retryable: data != nil)
-        threadUploadDrafts[key, default: []].append(item)
-        if data != nil { await retryThreadUpload(conversationID: id, rootMessageID: rootID, uploadID: item.id) }
-    }
-
-    func removeThreadUpload(conversationID id: String, rootMessageID rootID: String, uploadID: UUID) {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
-        threadUploadDrafts[key]?.removeAll { $0.id == uploadID && !$0.uploading }
-        if threadUploadDrafts[key]?.isEmpty == true { threadUploadDrafts[key] = nil }
-    }
-
-    func retryThreadUpload(conversationID id: String, rootMessageID rootID: String, uploadID: UUID) async {
-        let key = Self.threadScopeKey(conversationID: id, rootMessageID: rootID)
-        guard access.canRead(id),
-              let index = threadUploadDrafts[key]?.firstIndex(where: { $0.id == uploadID }),
-              let item = threadUploadDrafts[key]?[index], let data = item.data,
-              item.retryable, !item.uploading, (item.retryAt ?? .distantPast) <= Date() else { return }
-        threadUploadDrafts[key]?[index].uploading = true
-        threadUploadDrafts[key]?[index].error = nil
-        do {
-            let attachment = try await client.upload(data, fileName: item.fileName, contentType: item.contentType, conversationID: id)
-            guard !access.revokedChats.contains(id),
-                  inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }),
-                  threadUploadDrafts[key]?.contains(where: { $0.id == uploadID }) == true else { return }
-            threadUploadDrafts[key]?.removeAll { $0.id == uploadID }
-            if threadUploadDrafts[key]?.isEmpty == true { threadUploadDrafts[key] = nil }
-            threadUploadedFiles[key, default: []].append(attachment)
-        } catch {
-            guard let current = threadUploadDrafts[key]?.firstIndex(where: { $0.id == uploadID }) else { return }
-            let api = error as? APIError
-            if [403, 404].contains(api?.status ?? 0) {
-                await revokeConversation(id, reason: .detailForbidden)
-                errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                await loadConversations()
-                return
-            }
-            let reason: String
-            switch api?.status {
-            case 413: reason = L("文件超过服务允许的大小。", "The file exceeds the server's size limit.")
-            case 415: reason = L("不支持此文件格式。", "This file format is not supported.")
-            case 507: reason = L("暂时无法上传附件。", "Attachments cannot be uploaded right now.")
-            case 429: reason = L("上传过于频繁，请稍后重试。", "Uploads are temporarily rate limited. Try again later.")
-            default: reason = L("上传失败，请重试。", "Upload failed. Please retry.")
-            }
-            threadUploadDrafts[key]?[current].uploading = false
-            threadUploadDrafts[key]?[current].error = reason
-            threadUploadDrafts[key]?[current].retryable = ![413, 415].contains(api?.status ?? 0)
-            let delay = max(api?.retryAfter ?? 0, api?.status == 429 ? 2 : 0)
-            threadUploadDrafts[key]?[current].retryAt = delay > 0 ? Date().addingTimeInterval(delay) : nil
-        }
-    }
-
-    func threadDraft(conversationID: String, rootMessageID: String) -> String {
-        threadDrafts[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? ""
-    }
-
-    func threadTaskLinks(conversationID: String, rootMessageID: String) -> [DraftTaskLink] {
-        threadDraftTaskLinks[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
-    }
-
-    func threadEmojis(conversationID: String, rootMessageID: String) -> [DraftEmoji] {
-        threadDraftEmojis[Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)] ?? []
-    }
-
-    func setThreadDraft(
-        conversationID: String,
-        rootMessageID: String,
-        text: String,
-        taskLinks: [DraftTaskLink]? = nil,
-        emojis: [DraftEmoji]? = nil
-    ) {
-        let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: rootMessageID)
-        let previousText = threadDrafts[key] ?? ""
-        let existingLinks = threadDraftTaskLinks[key] ?? []
-        let existingEmojis = threadDraftEmojis[key] ?? []
-        let nextLinks: [DraftTaskLink]
-        if let explicit = taskLinks {
-            nextLinks = ComposerTaskLink.resolve(text, links: explicit)
-        } else if text.isEmpty {
-            nextLinks = []
-        } else {
-            nextLinks = ComposerTaskLink.reconcile(previousText: previousText, nextText: text, links: existingLinks)
-        }
-        let nextEmojis: [DraftEmoji]
-        if let explicit = emojis {
-            nextEmojis = ComposerInlineEmoji.resolve(text, emojis: explicit, taskLinks: nextLinks)
-        } else if text.isEmpty {
-            nextEmojis = []
-        } else {
-            nextEmojis = ComposerInlineEmoji.reconcile(previousText: previousText, nextText: text, emojis: existingEmojis, nextTaskLinks: nextLinks)
-        }
-        if text.isEmpty {
-            threadDrafts[key] = nil
-            threadDraftTaskLinks[key] = nil
-            threadDraftEmojis[key] = nil
-        } else {
-            threadDrafts[key] = text
-            threadDraftTaskLinks[key] = nextLinks.isEmpty ? nil : nextLinks
-            threadDraftEmojis[key] = nextEmojis.isEmpty ? nil : nextEmojis
-        }
-    }
-
-    func appendThreadDraft(conversationID: String, rootMessageID: String, text: String) {
-        guard !text.isEmpty else { return }
-        let existing = threadDraft(conversationID: conversationID, rootMessageID: rootMessageID)
-        let existingLinks = threadTaskLinks(conversationID: conversationID, rootMessageID: rootMessageID)
-        setThreadDraft(
-            conversationID: conversationID,
-            rootMessageID: rootMessageID,
-            text: [existing, text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
-            taskLinks: existingLinks
-        )
-    }
-
-    /// Prepare navigation + optional raw-text reference draft (retained for legacy callers & unit tests).
-    func prepareTaskReference(conversationID: String, text: String, threadRootID: String?) {
-        if let rootID = threadRootID, !rootID.isEmpty {
-            if !text.isEmpty {
-                appendThreadDraft(conversationID: conversationID, rootMessageID: rootID, text: text)
-            }
-            pendingThreadTarget = .init(conversationID: conversationID, rootMessageID: rootID,
-                                        fallbackDraft: text.isEmpty ? nil : text)
-        } else {
-            pendingThreadTarget = nil
-            if !text.isEmpty {
-                let existingLinks = draftTaskLinks[conversationID] ?? []
-                setDraft(
-                    conversationID,
-                    [drafts[conversationID] ?? "", text].filter { !$0.isEmpty }.joined(separator: "\n\n"),
-                    taskLinks: existingLinks
-                )
-            }
-        }
-    }
-
-    /// Prepare navigation + structured clickable task link draft from native task views back into a chat or thread.
-    func prepareTaskReference(conversationID: String, taskReference: TaskReferencePayload?, threadRootID: String?) {
-        if let rootID = threadRootID, !rootID.isEmpty {
-            if let payload = taskReference {
-                let existing = threadDraft(conversationID: conversationID, rootMessageID: rootID)
-                let existingLinks = threadTaskLinks(conversationID: conversationID, rootMessageID: rootID)
-                let appended = ComposerTaskLink.append(to: existing, existingLinks: existingLinks, payload: payload)
-                setThreadDraft(
-                    conversationID: conversationID,
-                    rootMessageID: rootID,
-                    text: appended.text,
-                    taskLinks: appended.links
-                )
-            }
-            pendingThreadTarget = .init(
-                conversationID: conversationID,
-                rootMessageID: rootID,
-                fallbackDraft: nil,
-                fallbackTaskReference: taskReference
-            )
-        } else {
-            pendingThreadTarget = nil
-            if let payload = taskReference {
-                let existing = drafts[conversationID] ?? ""
-                let existingLinks = draftTaskLinks[conversationID] ?? []
-                let appended = ComposerTaskLink.append(to: existing, existingLinks: existingLinks, payload: payload)
-                setDraft(conversationID, appended.text, taskLinks: appended.links)
-            }
-        }
-    }
-
-    /// Add a picked or pasted photo to the compact composer strip and begin quiet background pre-upload.
-    /// Pre-upload failures stay silent here; sending always succeeds or reports failure inside the outgoing bubble.
-    @discardableResult
-    func addDraftPhoto(_ id: String, data: Data, fileName: String, contentType: String) -> UUID? {
-        guard access.canRead(id),
-              inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }) else { return nil }
-        let photo = DraftPhoto(data: data, fileName: fileName, contentType: contentType)
-        cacheLocalMedia(data: data, url: "draft://\(photo.id.uuidString)", conversationID: id)
-        draftPhotos[id, default: []].append(photo)
-        startQuietPreupload(photo, conversationID: id)
-        return photo.id
-    }
-
-    /// Remove a photo from the composer strip and cancel any in-flight background pre-upload for it.
-    func removeDraftPhoto(_ id: String, photoID: UUID) {
-        if let existing = photoUploadTasks.removeValue(forKey: photoID) {
-            existing.task.cancel()
-        }
-        draftPhotos[id]?.removeAll { $0.id == photoID }
-        if draftPhotos[id]?.isEmpty == true { draftPhotos[id] = nil }
-    }
-
-    private func startQuietPreupload(_ photo: DraftPhoto, conversationID id: String) {
-        let token = sendEpoch
-        let task = ensurePhotoUploadTask(photo, conversationID: id)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let attachment = try await task.value
-                guard token == self.sendEpoch, !self.access.revokedChats.contains(id),
-                      self.inbox.inspectedConversation?.id == id || self.inbox.conversations.contains(where: { $0.id == id }) else { return }
-                self.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
-                if let idx = self.draftPhotos[id]?.firstIndex(where: { $0.id == photo.id }) {
-                    self.draftPhotos[id]?[idx].uploaded = attachment
-                } else if let optIdx = self.optimisticMessages.firstIndex(where: { opt in
-                    opt.conversationID == id && opt.pendingPhotos.contains(where: { $0.id == photo.id })
-                }), let pIdx = self.optimisticMessages[optIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
-                    // Hand-off guard: pre-upload can finish after enqueueSend moved the photo into the outbox.
-                    self.optimisticMessages[optIdx].pendingPhotos[pIdx].uploaded = attachment
-                    self.optimisticMessages[optIdx].uploadingPhotoIDs.remove(photo.id)
-                    self.optimisticMessages[optIdx].failedPhotoIDs.remove(photo.id)
-                }
-            } catch {
-                guard token == self.sendEpoch, !(error is CancellationError) else { return }
-                if let api = error as? APIError, [403, 404].contains(api.status) {
-                    await self.revokeConversation(id, reason: .detailForbidden)
-                    self.errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                    await self.loadConversations()
-                }
-                // Non-revocation pre-upload failures stay silent in the composer; the outgoing bubble handles retry/failure on send.
-            }
-        }
-    }
-
-    private func ensurePhotoUploadTask(_ photo: DraftPhoto, conversationID id: String) -> Task<ChatAttachment, Error> {
-        if let existing = photoUploadTasks[photo.id] {
-            return existing.task
-        }
-        let client = self.client
-        let uploadTask = Task<ChatAttachment, Error> {
-            try await client.upload(photo.data, fileName: photo.fileName, contentType: photo.contentType, conversationID: id)
-        }
-        photoUploadTasks[photo.id] = (conversationID: id, task: uploadTask)
-        let token = sendEpoch
-        Task { @MainActor [weak self] in
-            if let attachment = try? await uploadTask.value, let self,
-               token == self.sendEpoch, !self.access.revokedChats.contains(id) {
-                self.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
-                if let optIdx = self.optimisticMessages.firstIndex(where: {
-                    $0.conversationID == id && $0.pendingPhotos.contains(where: { $0.id == photo.id })
-                }), let pIdx = self.optimisticMessages[optIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
-                    self.optimisticMessages[optIdx].pendingPhotos[pIdx].uploaded = attachment
-                    self.optimisticMessages[optIdx].uploadingPhotoIDs.remove(photo.id)
-                    self.optimisticMessages[optIdx].failedPhotoIDs.remove(photo.id)
-                }
-            }
-            if self?.photoUploadTasks[photo.id]?.task == uploadTask {
-                self?.photoUploadTasks.removeValue(forKey: photo.id)
-            }
-        }
-        return uploadTask
-    }
-
-    private func cacheLocalMedia(data: Data, url: String, conversationID: String) {
-        guard let decoded = UIImage(data: data) else { return }
-        localMediaImages.store(decoded, for: url, conversationID: conversationID)
-    }
-
-    private func cancelDraftPhotoUploads(for conversationID: String) {
-        let draftIDs = Set((draftPhotos[conversationID] ?? []).map(\.id))
-        for photoID in draftIDs {
-            if let entry = photoUploadTasks.removeValue(forKey: photoID) {
-                entry.task.cancel()
-            }
-        }
-    }
-
-    func cancelAllPhotoUploads(for conversationID: String) {
-        let matching = photoUploadTasks.filter { $0.value.conversationID == conversationID }.map(\.key)
-        for photoID in matching {
-            if let entry = photoUploadTasks.removeValue(forKey: photoID) {
-                entry.task.cancel()
-            }
-        }
-    }
-
-    private func uploadFailureReason(for error: Error) -> (reason: String, retryable: Bool) {
-        let api = error as? APIError
-        switch api?.status {
-        case 413: return (L("文件超过服务允许的大小。", "The file exceeds the server's size limit."), false)
-        case 415: return (L("不支持此文件格式。", "This file format is not supported."), false)
-        case 507: return (L("暂时无法上传附件。", "Attachments cannot be uploaded right now."), true)
-        case 429: return (L("上传过于频繁，请稍后重试。", "Uploads are temporarily rate limited. Try again later."), true)
-        default: return (L("图片上传失败，请重试。", "Image upload failed. Please retry."), true)
-        }
-    }
-
-    func addUpload(_ id: String, data: Data?, name: String, type: String, error: String? = nil) async {
-        guard access.canRead(id),
-              inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }) else { return }
-        let item = AttachmentUpload(data: data, fileName: name, contentType: type, error: error, retryable: data != nil)
-        uploadDrafts[id, default: []].append(item)
-        if data != nil { await retryUpload(id, uploadID: item.id) }
-    }
-    func removeUpload(_ id: String, uploadID: UUID) {
-        uploadDrafts[id]?.removeAll { $0.id == uploadID && !$0.uploading }
-    }
-    func retryUpload(_ id: String, uploadID: UUID) async {
-        guard access.canRead(id),
-              let index = uploadDrafts[id]?.firstIndex(where: { $0.id == uploadID }),
-              let item = uploadDrafts[id]?[index], let data = item.data,
-              item.retryable, !item.uploading, (item.retryAt ?? .distantPast) <= Date() else { return }
-        uploadDrafts[id]?[index].uploading = true
-        uploadDrafts[id]?[index].error = nil
-        do {
-            // The server applies its current policy; a fixed client limit would reject valid files.
-            let attachment = try await client.upload(data, fileName: item.fileName, contentType: item.contentType, conversationID: id)
-            // Stream suspension keeps uploads alive; clear/revoke remove this UUID before a late reply.
-            guard !access.revokedChats.contains(id),
-                  inbox.inspectedConversation?.id == id || inbox.conversations.contains(where: { $0.id == id }),
-                  uploadDrafts[id]?.contains(where: { $0.id == uploadID }) == true else { return }
-            uploadDrafts[id]?.removeAll { $0.id == uploadID }
-            attachments[id, default: []].append(attachment)
-        } catch {
-            guard let current = uploadDrafts[id]?.firstIndex(where: { $0.id == uploadID }) else { return }
-            let api = error as? APIError
-            if [403,404].contains(api?.status ?? 0) {
-                await revokeConversation(id, reason: .detailForbidden)
-                errors[id] = L("你已无法访问此聊天。", "You no longer have access to this conversation.")
-                await loadConversations()
-                return
-            }
-            let reason: String
-            switch api?.status {
-            case 413: reason = L("文件超过服务允许的大小。", "The file exceeds the server's size limit.")
-            case 415: reason = L("不支持此文件格式。", "This file format is not supported.")
-            case 507: reason = L("暂时无法上传附件。", "Attachments cannot be uploaded right now.")
-            case 429: reason = L("上传过于频繁，请稍后重试。", "Uploads are temporarily rate limited. Try again later.")
-            default: reason = L("上传失败，请重试。", "Upload failed. Please retry.")
-            }
-            uploadDrafts[id]?[current].uploading = false
-            uploadDrafts[id]?[current].error = reason
-            uploadDrafts[id]?[current].retryable = ![413,415].contains(api?.status ?? 0)
-            let delay = max(api?.retryAfter ?? 0, api?.status == 429 ? 2 : 0)
-            uploadDrafts[id]?[current].retryAt = delay > 0 ? Date().addingTimeInterval(delay) : nil
-        }
-    }
     private func scopeKey(conversationID: String, threadRootID: String?) -> String {
         "\(conversationID)::\(threadRootID ?? "")"
     }
@@ -1053,8 +506,8 @@ final class ChatStore {
 
     /// True when the main composer currently holds unsent text, attachments, draft photos, or uploads.
     func hasMainDraftConflict(_ id: String) -> Bool {
-        let text = (drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return !text.isEmpty || !(attachments[id] ?? []).isEmpty || !(draftPhotos[id] ?? []).isEmpty || !(uploadDrafts[id] ?? []).isEmpty
+        let text = (composer.drafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !text.isEmpty || !(uploads.attachments[id] ?? []).isEmpty || !(uploads.draftPhotos[id] ?? []).isEmpty || !(uploads.uploadDrafts[id] ?? []).isEmpty
     }
 
     /// Synchronously enqueue a 0ms optimistic main-chat message and release the composer immediately.
@@ -1063,15 +516,15 @@ final class ChatStore {
         let chat = inbox.inspectedConversation?.id == id ? inbox.inspectedConversation : inbox.conversations.first { $0.id == id }
         guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
         guard access.canRead(id) else { return nil }
-        guard !(uploadDrafts[id] ?? []).contains(where: \.uploading),
-              textOnly || (uploadDrafts[id] ?? []).isEmpty else { return nil }
-        let visibleContent = drafts[id] ?? ""
-        let visibleLinks = ComposerTaskLink.resolve(visibleContent, links: draftTaskLinks[id] ?? [])
-        let visibleEmojis = ComposerInlineEmoji.resolve(visibleContent, emojis: draftEmojis[id] ?? [], taskLinks: visibleLinks)
-        let existingFiles = textOnly ? [] : (attachments[id] ?? [])
-        let photos = textOnly ? [] : (draftPhotos[id] ?? [])
+        guard !(uploads.uploadDrafts[id] ?? []).contains(where: \.uploading),
+              textOnly || (uploads.uploadDrafts[id] ?? []).isEmpty else { return nil }
+        let visibleContent = composer.drafts[id] ?? ""
+        let visibleLinks = ComposerTaskLink.resolve(visibleContent, links: composer.draftTaskLinks[id] ?? [])
+        let visibleEmojis = ComposerInlineEmoji.resolve(visibleContent, emojis: composer.draftEmojis[id] ?? [], taskLinks: visibleLinks)
+        let existingFiles = textOnly ? [] : (uploads.attachments[id] ?? [])
+        let photos = textOnly ? [] : (uploads.draftPhotos[id] ?? [])
         guard !visibleContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !existingFiles.isEmpty || !photos.isEmpty else { return nil }
-        let clickedReply = replies[id]
+        let clickedReply = composer.replies[id]
         let (now, createdAt) = nextOptimisticEnqueueTimestamp()
         let isDirect = !isGroupConversation(id)
         let needsPhotoUpload = photos.contains { $0.uploaded == nil }
@@ -1113,11 +566,11 @@ final class ChatStore {
         syncLegacyPending()
         errors[id] = nil
         // 0ms composer release: clear draft, quote, and sent media immediately so user can keep typing.
-        replies[id] = nil
+        composer.replies[id] = nil
         setDraft(id, "", taskLinks: [], emojis: [])
         if !textOnly {
-            attachments[id] = []
-            draftPhotos[id] = nil
+            uploads.attachments[id] = []
+            uploads.draftPhotos[id] = nil
         }
         if isDirect {
             interactionDrafts.beginDmSend(id)
@@ -1137,7 +590,7 @@ final class ChatStore {
         let chat = inbox.inspectedConversation?.id == id ? inbox.inspectedConversation : inbox.conversations.first { $0.id == id }
         guard chat?.can_write != false, chat?.dissolved_at == nil else { return nil }
         guard access.canRead(id) else { return nil }
-        let clickedReply = replies[id]
+        let clickedReply = composer.replies[id]
         let (now, createdAt) = nextOptimisticEnqueueTimestamp()
         let isDirect = !isGroupConversation(id)
         let rawDraft = PendingSend(
@@ -1166,7 +619,7 @@ final class ChatStore {
         syncLegacyPending()
         errors[id] = nil
         if clickedReply != nil {
-            replies[id] = nil
+            composer.replies[id] = nil
         }
         if isDirect {
             interactionDrafts.beginDmSend(id)
@@ -1240,7 +693,7 @@ final class ChatStore {
         let needsPhotoUpload = photos.contains { $0.uploaded == nil }
         let readyAttachments = needsPhotoUpload ? attachments : (attachments + photos.compactMap(\.uploaded))
         for photo in photos {
-            cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
+            uploads.cacheLocalMedia(data: photo.data, url: "draft://\(photo.id.uuidString)", conversationID: id)
         }
         let displayContent = ComposerTaskLink.markdownStorageText(trimmed.text, links: trimmed.links)
         let frozenWire = trimmed.links.isEmpty
@@ -1318,7 +771,7 @@ final class ChatStore {
         let target = optimisticMessages[idx]
         guard !target.hasPosted || target.state.isFailed else { return }
         for photo in target.pendingPhotos {
-            if let entry = photoUploadTasks.removeValue(forKey: photo.id) {
+            if let entry = uploads.photoUploadTasks.removeValue(forKey: photo.id) {
                 entry.task.cancel()
             }
         }
@@ -1378,14 +831,14 @@ final class ChatStore {
               item.draft.sticker == nil else { return }
         let cid = item.conversationID
         guard let payload = consumeOptimisticForReedit(key) else { return }
-        cancelDraftPhotoUploads(for: cid)
+        uploads.cancelDraftPhotoUploads(for: cid)
         let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: client.baseURL)
         let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
         setDraft(cid, hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
-        replies[cid] = payload.reply
-        attachments[cid] = payload.attachments
-        draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos
-        uploadDrafts[cid] = []
+        composer.replies[cid] = payload.reply
+        uploads.attachments[cid] = payload.attachments
+        uploads.draftPhotos[cid] = payload.photos.isEmpty ? nil : payload.photos
+        uploads.uploadDrafts[cid] = []
         if payload.errorCode == "resource_not_found" {
             for photo in payload.photos {
                 startQuietPreupload(photo, conversationID: cid)
@@ -1485,7 +938,7 @@ final class ChatStore {
                         uploadedByID[photo.id] = already
                         optimisticMessages[liveIdx].uploadingPhotoIDs.remove(photo.id)
                         optimisticMessages[liveIdx].failedPhotoIDs.remove(photo.id)
-                        cacheLocalMedia(data: photo.data, url: already.url, conversationID: conversationID)
+                        uploads.cacheLocalMedia(data: photo.data, url: already.url, conversationID: conversationID)
                         continue
                     }
                     optimisticMessages[liveIdx].uploadingPhotoIDs.insert(photo.id)
@@ -1497,7 +950,7 @@ final class ChatStore {
                             return false
                         }
                         uploadedByID[photo.id] = attachment
-                        cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: conversationID)
+                        uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: conversationID)
                         if let pIdx = optimisticMessages[curIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
                             optimisticMessages[curIdx].pendingPhotos[pIdx].uploaded = attachment
                         }
@@ -1519,7 +972,7 @@ final class ChatStore {
                             optimisticMessages[curIdx].uploadingPhotoIDs.removeAll()
                             optimisticMessages[curIdx].failedPhotoIDs.insert(photo.id)
                         }
-                        let classified = uploadFailureReason(for: error)
+                        let classified = uploads.uploadFailureReason(for: error)
                         // Phase 1 has requestBody == nil; never persist an unfrozen SendAttempt.
                         await markOptimisticFailed(
                             key: key,
@@ -1907,7 +1360,7 @@ final class ChatStore {
                 inflightPersists.append(persistTask)
             }
             for photo in item.pendingPhotos {
-                if let entry = photoUploadTasks.removeValue(forKey: photo.id) {
+                if let entry = uploads.photoUploadTasks.removeValue(forKey: photo.id) {
                     entry.task.cancel()
                 }
             }
@@ -2079,14 +1532,14 @@ final class ChatStore {
             if let source = attempt.sourceMessageID { interactionPending[source] = nil }
             else {
                 pending[id] = nil
-                if drafts[id] == attempt.draft.content, replies[id] == attempt.draft.reply {
-                    replies[id] = nil
+                if composer.drafts[id] == attempt.draft.content, composer.replies[id] == attempt.draft.reply {
+                    composer.replies[id] = nil
                     setDraft(id, "")
-                } else if drafts[id] == nil {
-                    drafts[id] = ""
+                } else if composer.drafts[id] == nil {
+                    composer.drafts[id] = ""
                 }
                 let sentIDs = Set(attempt.draft.attachments.map(\.id))
-                attachments[id]?.removeAll { sentIDs.contains($0.id) }
+                uploads.attachments[id]?.removeAll { sentIDs.contains($0.id) }
             }
             errors[id] = nil
             return message
@@ -2096,15 +1549,15 @@ final class ChatStore {
             if let api = error as? APIError, (400..<500).contains(api.status), ![408, 429].contains(api.status) {
                 // A rejected background leaves the original text available for a new send.
                 let restoreDraft = (api.code == "interaction_background_too_large" || attempt.draft.reply != nil) && attempt.sourceMessageID == nil
-                    && drafts[id] == nil
+                    && composer.drafts[id] == nil
                 try await removeAttempt(attempt, revision: revision, restoreDraft: restoreDraft)
                 guard isCurrent(attempt, token: token) else { throw CancellationError() }
                 if let source = attempt.sourceMessageID { interactionPending[source] = nil }
                 else {
                     pending[id] = nil
-                    if restoreDraft, drafts[id] == nil {
-                        replies[id] = attempt.draft.reply
-                        drafts[id] = attempt.draft.content
+                    if restoreDraft, composer.drafts[id] == nil {
+                        composer.replies[id] = attempt.draft.reply
+                        composer.drafts[id] = attempt.draft.content
                     }
                 }
                 if api.status == 404, attempt.draft.reply != nil {
@@ -2127,9 +1580,7 @@ final class ChatStore {
             // chain as every draft writer, not merely to the repository's SQLite queue.
             // Freeze the request before waiting; newer composer edits remain separate.
             await flushDrafts()
-            let previous = draftWriteTail
-            let task = Task { [weak self] in
-                await previous?.value
+            let task = composer.enqueuePending { [weak self] in
                 guard let self, token == self.sendEpoch, projection == self.projectionRevision,
                       currentRepository === self.repository else { throw CancellationError() }
                 if attempt.sourceMessageID == nil {
@@ -2151,7 +1602,6 @@ final class ChatStore {
                 guard token == self.sendEpoch, projection == self.projectionRevision else { throw CancellationError() }
                 try self.requireWritable(attempt.conversationID)
             }
-            draftWriteTail = Task { _ = try? await task.value }
             try await task.value
         } else {
             let stamp = try await client.session.reserveSendAttempt(attempt.conversationID, userID: user.id, revision: revision)
@@ -2192,7 +1642,7 @@ final class ChatStore {
         for item in optimisticMessages where item.conversationID == id {
             attemptPersistTasks.removeValue(forKey: item.key)?.cancel()
             for photo in item.pendingPhotos {
-                if let entry = photoUploadTasks.removeValue(forKey: photo.id) {
+                if let entry = uploads.photoUploadTasks.removeValue(forKey: photo.id) {
                     entry.task.cancel()
                 }
             }

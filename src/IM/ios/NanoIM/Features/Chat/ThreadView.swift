@@ -101,38 +101,38 @@ struct ThreadView: View {
     @Environment(\.openURL) private var openURL
     @State private var voice = VoiceDraft()
     @State private var composing = false
-    private var draftText: String { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
-    private var draftTaskLinksValue: [DraftTaskLink] { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) }
-    private var draftEmojisValue: [DraftEmoji] { store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftText: String { store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftTaskLinksValue: [DraftTaskLink] { store.composer.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) }
+    private var draftEmojisValue: [DraftEmoji] { store.composer.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) }
     private var draftBinding: Binding<String> {
         Binding(
-            get: { store.threadDraft(conversationID: conversation.id, rootMessageID: root.id) },
-            set: { store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: $0) }
+            get: { store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id) },
+            set: { store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: $0) }
         )
     }
     private var draftTaskLinksBinding: Binding<[DraftTaskLink]> {
         Binding(
-            get: { store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) },
+            get: { store.composer.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id) },
             set: {
-                store.setThreadDraft(
+                store.composer.setThreadDraft(
                     conversationID: conversation.id,
                     rootMessageID: root.id,
-                    text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
+                    text: store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
                     taskLinks: $0,
-                    emojis: store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id)
+                    emojis: store.composer.threadEmojis(conversationID: conversation.id, rootMessageID: root.id)
                 )
             }
         )
     }
     private var draftEmojisBinding: Binding<[DraftEmoji]> {
         Binding(
-            get: { store.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) },
+            get: { store.composer.threadEmojis(conversationID: conversation.id, rootMessageID: root.id) },
             set: {
-                store.setThreadDraft(
+                store.composer.setThreadDraft(
                     conversationID: conversation.id,
                     rootMessageID: root.id,
-                    text: store.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
-                    taskLinks: store.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id),
+                    text: store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id),
+                    taskLinks: store.composer.threadTaskLinks(conversationID: conversation.id, rootMessageID: root.id),
                     emojis: $0
                 )
             }
@@ -174,13 +174,13 @@ struct ThreadView: View {
         _cacheChecked = State(initialValue: initialCached != nil)
     }
 
-    private var draftPhotos: [DraftPhoto] { store.threadDraftPhotos[threadScopeKey] ?? [] }
-    private var uploadedFiles: [ChatAttachment] { store.threadUploadedFiles[threadScopeKey] ?? [] }
-    private var threadUploads: [AttachmentUpload] { store.threadUploadDrafts[threadScopeKey] ?? [] }
+    private var draftPhotos: [DraftPhoto] { store.uploads.threadDraftPhotos[threadScopeKey] ?? [] }
+    private var uploadedFiles: [ChatAttachment] { store.uploads.threadUploadedFiles[threadScopeKey] ?? [] }
+    private var threadUploads: [AttachmentUpload] { store.uploads.threadUploadDrafts[threadScopeKey] ?? [] }
     private var uploadingFiles: Bool { threadUploads.contains(where: \.uploading) }
     private var quote: ChatReply? {
-        get { store.threadReplies[threadScopeKey] }
-        nonmutating set { store.threadReplies[threadScopeKey] = newValue }
+        get { store.uploads.threadReplies[threadScopeKey] }
+        nonmutating set { store.uploads.threadReplies[threadScopeKey] = newValue }
     }
     private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
     private var liveConversation: Conversation {
@@ -624,7 +624,7 @@ struct ThreadView: View {
         let existingLinks = draftTaskLinksValue
         let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
         let text = current + separator + ChatText.mention(actor, participants: liveConversation.participants) + " "
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: existingLinks)
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: existingLinks)
         selection = NSRange(location: (text as NSString).length, length: 0)
         focusRequest = ComposerFocusRequest(selection: selection)
     }
@@ -784,7 +784,7 @@ struct ThreadView: View {
             nextText: result.text,
             nextTaskLinks: shiftedLinks
         )
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: result.text, taskLinks: shiftedLinks, emojis: shiftedEmojis)
         selection = result.selection
         focusRequest = ComposerFocusRequest(selection: result.selection)
     }
@@ -817,7 +817,7 @@ struct ThreadView: View {
             taskLinks: draftTaskLinksValue,
             emojis: draftEmojisValue
         )
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
         selection = inserted.selection
         focusRequest = ComposerFocusRequest(selection: inserted.selection)
     }
@@ -898,7 +898,7 @@ struct ThreadView: View {
                     HStack(spacing: 12) {
                         ForEach(draftPhotos) { item in
                             ZStack(alignment: .topTrailing) {
-                                if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
+                                if let uiImage = store.uploads.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
                                     Button { previewDraftImage = uiImage } label: {
                                         Image(uiImage: uiImage)
                                             .resizable().scaledToFill()
@@ -943,9 +943,9 @@ struct ThreadView: View {
                                 Image(systemName: item.isPlayableVideo ? "film" : "paperclip")
                                 Text(item.file_name ?? (item.isPlayableVideo ? L("视频", "Video") : L("附件", "Attachment"))).lineLimit(1)
                                 Button {
-                                    store.threadUploadedFiles[threadScopeKey]?.removeAll { $0.id == item.id }
-                                    if store.threadUploadedFiles[threadScopeKey]?.isEmpty == true {
-                                        store.threadUploadedFiles[threadScopeKey] = nil
+                                    store.uploads.threadUploadedFiles[threadScopeKey]?.removeAll { $0.id == item.id }
+                                    if store.uploads.threadUploadedFiles[threadScopeKey]?.isEmpty == true {
+                                        store.uploads.threadUploadedFiles[threadScopeKey] = nil
                                     }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill").frame(width: 28, height: 28).contentShape(Rectangle())
@@ -1004,7 +1004,7 @@ struct ThreadView: View {
                             accessibilityName: L("写在话题里", "Reply in thread"),
                             pastedImage: { image in addDraftImage(image) },
                             onUpdateRichDraft: { text, links, emojis in
-                                store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links, emojis: emojis)
+                                store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: text, taskLinks: links, emojis: emojis)
                             },
                             onOpenTaskLink: { url in openURL(url) }
                         )
@@ -1372,10 +1372,10 @@ struct ThreadView: View {
         // 0ms composer release: clear immediately so user can keep typing without waiting on network.
         voice.clearNotice()
         if !textOnly {
-            store.threadDraftPhotos[threadScopeKey] = nil
-            store.threadUploadedFiles[threadScopeKey] = nil
+            store.uploads.threadDraftPhotos[threadScopeKey] = nil
+            store.uploads.threadUploadedFiles[threadScopeKey] = nil
         }
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
         quote = nil
         followsTail = true
     }
@@ -1385,9 +1385,9 @@ struct ThreadView: View {
         let decodedLinks = ComposerTaskLink.decodeStoredDraft(payload.content, origin: store.client.baseURL)
         let hydrated = ComposerInlineEmoji.hydrate(text: decodedLinks.text, links: decodedLinks.links)
         store.restoreThreadDraftPhotos(conversationID: conversation.id, rootMessageID: root.id, photos: payload.photos)
-        store.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
-        store.threadUploadDrafts[threadScopeKey] = nil
-        store.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
+        store.uploads.threadUploadedFiles[threadScopeKey] = payload.attachments.isEmpty ? nil : payload.attachments
+        store.uploads.threadUploadDrafts[threadScopeKey] = nil
+        store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: hydrated.text, taskLinks: hydrated.links, emojis: hydrated.emojis)
         quote = payload.reply
         let end = (hydrated.text as NSString).length
         selection = NSRange(location: end, length: 0)

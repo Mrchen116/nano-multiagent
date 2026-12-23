@@ -503,7 +503,7 @@ struct ConversationView: View {
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     cardPresentations.releaseOffscreen()
-                    store.localMediaImages.clear()
+                    store.uploads.localMediaImages.clear()
                 }
                 .onAppear {
                     // The coordinator lives in this view's state. Its callbacks must not retain that state.
@@ -1060,15 +1060,15 @@ private struct ConversationEmptyStartersSection: View {
     let conversation: Conversation?
 
     var body: some View {
-        let draftText = store.drafts[conversationID] ?? ""
-        let draftPhotos = store.draftPhotos[conversationID] ?? []
-        let uploads = store.uploadDrafts[conversationID] ?? []
+        let draftText = store.composer.drafts[conversationID] ?? ""
+        let draftPhotos = store.uploads.draftPhotos[conversationID] ?? []
+        let uploads = store.uploads.uploadDrafts[conversationID] ?? []
         ConversationStarters(
             store: store,
             conversation: conversation,
             canStart: draftText.isEmpty && draftPhotos.isEmpty && uploads.isEmpty
         ) { text in
-            guard (store.drafts[conversationID] ?? "").isEmpty else { return }
+            guard (store.composer.drafts[conversationID] ?? "").isEmpty else { return }
             store.setDraft(conversationID, text)
         }
     }
@@ -1103,29 +1103,29 @@ private struct ConversationComposerSection: View {
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
     @ScaledMetric(relativeTo: .body) private var commandRowHeight = 80.0
 
-    private var draftPhotos: [DraftPhoto] { store.draftPhotos[conversationID] ?? [] }
+    private var draftPhotos: [DraftPhoto] { store.uploads.draftPhotos[conversationID] ?? [] }
     private var remainingPhotoSlots: Int { max(0, Self.maxDraftPhotos - draftPhotos.count) }
-    private var uploads: [AttachmentUpload] { store.uploadDrafts[conversationID] ?? [] }
+    private var uploads: [AttachmentUpload] { store.uploads.uploadDrafts[conversationID] ?? [] }
     private var uploading: Bool { uploads.contains(where: \.uploading) }
     private var draft: Binding<String> {
-        Binding(get: { store.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) })
+        Binding(get: { store.composer.drafts[conversationID] ?? "" }, set: { store.setDraft(conversationID, $0) })
     }
     private var draftTaskLinks: Binding<[DraftTaskLink]> {
         Binding(
-            get: { store.draftTaskLinks[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.draftEmojis[conversationID] ?? []) }
+            get: { store.composer.draftTaskLinks[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.composer.drafts[conversationID] ?? "", taskLinks: $0, emojis: store.composer.draftEmojis[conversationID] ?? []) }
         )
     }
     private var draftEmojis: Binding<[DraftEmoji]> {
         Binding(
-            get: { store.draftEmojis[conversationID] ?? [] },
-            set: { store.setDraft(conversationID, store.drafts[conversationID] ?? "", taskLinks: store.draftTaskLinks[conversationID] ?? [], emojis: $0) }
+            get: { store.composer.draftEmojis[conversationID] ?? [] },
+            set: { store.setDraft(conversationID, store.composer.drafts[conversationID] ?? "", taskLinks: store.composer.draftTaskLinks[conversationID] ?? [], emojis: $0) }
         )
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let reply = store.replies[conversationID] {
+            if let reply = store.composer.replies[conversationID] {
                 HStack {
                     ChatReplyLabel(reply: reply, participants: conversation?.participants ?? [])
                     Spacer()
@@ -1136,13 +1136,13 @@ private struct ConversationComposerSection: View {
             if !draftPhotos.isEmpty {
                 draftPhotoStrip
             }
-            if !(store.attachments[conversationID] ?? []).isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.attachments[conversationID] ?? []) { item in
+            if !(store.uploads.attachments[conversationID] ?? []).isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(store.uploads.attachments[conversationID] ?? []) { item in
                     HStack {
                         if item.isRenderableRasterImage { ProtectedImageView(client: store.client, source: item.url, label: item.file_name ?? L("待发图片", "Image to send"), contentType: item.content_type).frame(width: 64, height: 64) }
                         else if item.isPlayableVideo { Image(systemName: "film"); Text(item.file_name ?? L("视频", "Video")).lineLimit(1) }
                         else { Image(systemName: "paperclip"); Text(item.file_name ?? L("附件", "Attachment")).lineLimit(1) }
-                        Button { store.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
+                        Button { store.uploads.attachments[conversationID]?.removeAll { $0.id == item.id } } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .frame(width: 32, height: 32)
                                 .contentShape(Rectangle())
@@ -1160,7 +1160,7 @@ private struct ConversationComposerSection: View {
             VoiceDraftStatus(voice: voice, draft: draft.wrappedValue)
             let hasSendable = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !draftPhotos.isEmpty
-                || !(store.attachments[conversationID] ?? []).isEmpty
+                || !(store.uploads.attachments[conversationID] ?? []).isEmpty
             let voiceEnabled = true
             if voice.isLocked {
                 VoiceLockedBar(voice: voice, client: store.client)
@@ -1215,7 +1215,7 @@ private struct ConversationComposerSection: View {
                             .allowsHitTesting(!voice.isHolding)
                         if hasSendable {
                             VoiceDraftButton(voice: voice, client: store.client, enabled: voiceEnabled, compact: true,
-                                             hasDraftPreview: !(store.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                             hasDraftPreview: !(store.composer.drafts[conversationID] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 .padding(.bottom, 2)
                         }
                     }
@@ -1289,7 +1289,7 @@ private struct ConversationComposerSection: View {
         case .focusCurrentSelection:
             focusRequest = ComposerFocusRequest(selection: selection)
         case .focusEnd:
-            let end = ((store.drafts[conversationID] ?? "") as NSString).length
+            let end = ((store.composer.drafts[conversationID] ?? "") as NSString).length
             selection = NSRange(location: end, length: 0)
             focusRequest = ComposerFocusRequest(selection: selection)
         case .focusOffset(let offset):
@@ -1309,7 +1309,7 @@ private struct ConversationComposerSection: View {
 
     private func appendMention(_ actor: ActorRef) {
         let current = draft.wrappedValue
-        let existingLinks = store.draftTaskLinks[conversationID] ?? []
+        let existingLinks = store.composer.draftTaskLinks[conversationID] ?? []
         let separator = current.isEmpty || current.last?.isWhitespace == true ? "" : " "
         let text = current + separator + ChatText.mention(actor, participants: conversation?.participants ?? []) + " "
         store.setDraft(conversationID, text, taskLinks: existingLinks)
@@ -1338,7 +1338,7 @@ private struct ConversationComposerSection: View {
 
     @ViewBuilder
     private func draftPhotoTile(_ item: DraftPhoto) -> some View {
-        if let uiImage = store.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
+        if let uiImage = store.uploads.localMediaImages.image(for: "draft://\(item.id.uuidString)") ?? UIImage(data: item.data) {
             ZStack(alignment: .topTrailing) {
                 Button { previewDraftImage = uiImage } label: {
                     Image(uiImage: uiImage)
@@ -1435,7 +1435,7 @@ private struct ConversationComposerSection: View {
             selection: selection,
             mentions: conversation?.type == "group",
             participants: conversation?.participants ?? [],
-            taskLinks: store.draftTaskLinks[conversationID] ?? []
+            taskLinks: store.composer.draftTaskLinks[conversationID] ?? []
         )
     }
 
@@ -1450,8 +1450,8 @@ private struct ConversationComposerSection: View {
 
     private func selectCompletion(_ completion: ChatText.Completion, value: String) {
         let previous = draft.wrappedValue
-        let existingLinks = store.draftTaskLinks[conversationID] ?? []
-        let existingEmojis = store.draftEmojis[conversationID] ?? []
+        let existingLinks = store.composer.draftTaskLinks[conversationID] ?? []
+        let existingEmojis = store.composer.draftEmojis[conversationID] ?? []
         let result = ChatText.replacing(previous, completion: completion, with: value)
         let insertedLen = (result.text as NSString).length - (previous as NSString).length + completion.range.length
         let replacement = (result.text as NSString).substring(with: NSRange(location: completion.range.location, length: max(0, insertedLen)))
@@ -1481,8 +1481,8 @@ private struct ConversationComposerSection: View {
             token: token,
             into: draft.wrappedValue,
             replacing: selection,
-            taskLinks: store.draftTaskLinks[conversationID] ?? [],
-            emojis: store.draftEmojis[conversationID] ?? []
+            taskLinks: store.composer.draftTaskLinks[conversationID] ?? [],
+            emojis: store.composer.draftEmojis[conversationID] ?? []
         )
         store.setDraft(conversationID, inserted.text, taskLinks: inserted.links, emojis: inserted.emojis)
         selection = inserted.selection

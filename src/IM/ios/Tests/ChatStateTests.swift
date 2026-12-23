@@ -121,18 +121,18 @@ final class ChatStateTests: XCTestCase {
         // the only authority: it says 404 here.
         let store = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
         store.history.timelines["chat"] = [try message(1)]
-        store.drafts["chat"] = "private draft"
-        store.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/private")]
-        store.uploadDrafts["chat"] = [AttachmentUpload(data: Data("private".utf8), fileName: "private.txt", contentType: "text/plain", error: "failed")]
+        store.composer.drafts["chat"] = "private draft"
+        store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/private")]
+        store.uploads.uploadDrafts["chat"] = [AttachmentUpload(data: Data("private".utf8), fileName: "private.txt", contentType: "text/plain", error: "failed")]
         store.pending["chat"] = PendingSend(content: "unsent", attachments: [])
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await store.consume(event)
         XCTAssertNil(store.history.timelines["chat"])
         await store.loadConversations()
         XCTAssertNil(store.history.timelines["chat"])
-        XCTAssertNil(store.drafts["chat"])
-        XCTAssertNil(store.attachments["chat"])
-        XCTAssertNil(store.uploadDrafts["chat"])
+        XCTAssertNil(store.composer.drafts["chat"])
+        XCTAssertNil(store.uploads.attachments["chat"])
+        XCTAssertNil(store.uploads.uploadDrafts["chat"])
         XCTAssertNil(store.pending["chat"])
         store.resetProjection()
     }
@@ -142,13 +142,13 @@ final class ChatStateTests: XCTestCase {
         let detail = Data(#"{"id":"chat","title":"Renamed","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now","can_write":true}"#.utf8)
         let store = try await makeStore(list: list, detail: detail)
         store.history.timelines["chat"] = [try message(1)]
-        store.drafts["chat"] = "keep this draft"
-        store.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/own")]
+        store.composer.drafts["chat"] = "keep this draft"
+        store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/own")]
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await store.consume(event)
         await store.loadConversations()
-        XCTAssertEqual(store.drafts["chat"], "keep this draft")
-        XCTAssertEqual(store.attachments["chat"]?.count, 1)
+        XCTAssertEqual(store.composer.drafts["chat"], "keep this draft")
+        XCTAssertEqual(store.uploads.attachments["chat"]?.count, 1)
         XCTAssertEqual(store.inbox.conversations.first?.title, "Renamed")
         await store.loadChat("chat")
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
@@ -184,11 +184,11 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(chat.category, "network")
         let store = try await makeStore()
         store.inbox.conversations = [chat]
-        store.drafts["chat"] = "must not send"
+        store.composer.drafts["chat"] = "must not send"
         await store.send("chat")
         XCTAssertNil(store.pending["chat"])
         XCTAssertNil(store.history.timelines["chat"])
-        XCTAssertEqual(store.drafts["chat"], "must not send")
+        XCTAssertEqual(store.composer.drafts["chat"], "must not send")
         store.resetProjection()
     }
 
@@ -486,7 +486,7 @@ final class ChatStateTests: XCTestCase {
         let list = Data(#"{"items":[{"id":"chat","title":"Chat","participants":[],"direct_kind":null,"last_message_preview":null,"last_message_at":null,"participant_ids":["user"],"type":"group","owner_id":"user","creator_id":"user","is_pinned":false,"is_muted":false,"unread_count":0,"created_at":"now"}]}"#.utf8)
         let transport = LostSendTransport(pair: try pair.responseFixture(), message: try wireFixture(received.message!), page: try wireFixture(MessagePage(items: [received])), list: list)
         let store = try await authenticatedStore(transport)
-        store.drafts["chat"] = "message 1"
+        store.composer.drafts["chat"] = "message 1"
         await store.send("chat")
         XCTAssertNotNil(store.pending["chat"])
         XCTAssertNotNil(store.errors["chat"])
@@ -501,36 +501,36 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(timezones, [TimeZone.autoupdatingCurrent.identifier])
         XCTAssertEqual(initialKeys.count, 1)
         XCTAssertFalse(initialKeys[0].isEmpty)
-        store.drafts["chat"] = "a newer draft"
+        store.composer.drafts["chat"] = "a newer draft"
         await store.send("chat", retry: true)
         let retryKeys = await transport.keys
         XCTAssertEqual(retryKeys, [initialKeys[0], initialKeys[0]])
         XCTAssertNil(store.pending["chat"])
-        XCTAssertEqual(store.drafts["chat"], "a newer draft")
+        XCTAssertEqual(store.composer.drafts["chat"], "a newer draft")
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         store.resetProjection()
     }
 
     func testFailedUploadBlocksNormalSendAndTextOnlyKeepsEveryAttachment() async throws {
         let (store, transport) = try await makeUploadStore(statuses: [503, 200])
-        store.drafts["chat"] = "text stays available"
-        store.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/already-uploaded")]
+        store.composer.drafts["chat"] = "text stays available"
+        store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/already-uploaded")]
         await store.addUpload("chat", data: Data("retry me".utf8), name: "failed.txt", type: "text/plain")
-        let uploadID = try XCTUnwrap(store.uploadDrafts["chat"]?.first?.id)
-        XCTAssertNotNil(store.uploadDrafts["chat"]?.first?.error)
+        let uploadID = try XCTUnwrap(store.uploads.uploadDrafts["chat"]?.first?.id)
+        XCTAssertNotNil(store.uploads.uploadDrafts["chat"]?.first?.error)
         await store.send("chat")
         let blocked = await transport.sentFiles
         XCTAssertTrue(blocked.isEmpty)
-        XCTAssertEqual(store.drafts["chat"], "text stays available")
+        XCTAssertEqual(store.composer.drafts["chat"], "text stays available")
         await store.send("chat", textOnly: true)
         let textOnly = await transport.sentFiles
         XCTAssertEqual(textOnly, [[]])
-        XCTAssertEqual(store.drafts["chat"], "")
-        XCTAssertEqual(store.attachments["chat"]?.map(\.id), ["/im/v1/uploads/already-uploaded"])
-        XCTAssertEqual(store.uploadDrafts["chat"]?.first?.id, uploadID)
+        XCTAssertEqual(store.composer.drafts["chat"], "")
+        XCTAssertEqual(store.uploads.attachments["chat"]?.map(\.id), ["/im/v1/uploads/already-uploaded"])
+        XCTAssertEqual(store.uploads.uploadDrafts["chat"]?.first?.id, uploadID)
         await store.retryUpload("chat", uploadID: uploadID)
-        XCTAssertTrue(store.uploadDrafts["chat"]?.isEmpty == true)
-        XCTAssertEqual(store.attachments["chat"]?.count, 2)
+        XCTAssertTrue(store.uploads.uploadDrafts["chat"]?.isEmpty == true)
+        XCTAssertEqual(store.uploads.attachments["chat"]?.count, 2)
         let bytes = await transport.uploadBodies
         XCTAssertEqual(bytes, [Data("retry me".utf8), Data("retry me".utf8)])
         store.resetProjection()
@@ -539,18 +539,18 @@ final class ChatStateTests: XCTestCase {
     func testUploadRetryWaitsForRetryAfterThenKeepsFileUntilSuccess() async throws {
         let (store, transport) = try await makeUploadStore(statuses: [429, 200])
         await store.addUpload("chat", data: Data("cooldown".utf8), name: "cooldown.txt", type: "text/plain")
-        let uploadID = try XCTUnwrap(store.uploadDrafts["chat"]?.first?.id)
-        let retryAt = try XCTUnwrap(store.uploadDrafts["chat"]?.first?.retryAt)
+        let uploadID = try XCTUnwrap(store.uploads.uploadDrafts["chat"]?.first?.id)
+        let retryAt = try XCTUnwrap(store.uploads.uploadDrafts["chat"]?.first?.retryAt)
         XCTAssertGreaterThan(retryAt.timeIntervalSinceNow, 15)
         await store.retryUpload("chat", uploadID: uploadID)
         let waiting = await transport.uploadBodies
         XCTAssertEqual(waiting.count, 1)
-        store.uploadDrafts["chat"]?[0].retryAt = .distantPast
+        store.uploads.uploadDrafts["chat"]?[0].retryAt = .distantPast
         await store.retryUpload("chat", uploadID: uploadID)
         let retried = await transport.uploadBodies
         XCTAssertEqual(retried.count, 2)
-        XCTAssertTrue(store.uploadDrafts["chat"]?.isEmpty == true)
-        XCTAssertEqual(store.attachments["chat"]?.count, 1)
+        XCTAssertTrue(store.uploads.uploadDrafts["chat"]?.isEmpty == true)
+        XCTAssertEqual(store.uploads.attachments["chat"]?.count, 1)
         store.resetProjection()
     }
 
@@ -561,8 +561,8 @@ final class ChatStateTests: XCTestCase {
         store.resetProjection()
         await transport.releaseUpload()
         await task.value
-        XCTAssertTrue(store.attachments.isEmpty)
-        XCTAssertTrue(store.uploadDrafts.isEmpty)
+        XCTAssertTrue(store.uploads.attachments.isEmpty)
+        XCTAssertTrue(store.uploads.uploadDrafts.isEmpty)
         XCTAssertTrue(store.inbox.conversations.isEmpty)
     }
 
@@ -575,11 +575,11 @@ final class ChatStateTests: XCTestCase {
             await transport.releaseUpload()
             await task.value
             if status == 200 {
-                XCTAssertTrue(store.uploadDrafts["chat"]?.isEmpty == true)
-                XCTAssertEqual(store.attachments["chat"]?.count, 1)
+                XCTAssertTrue(store.uploads.uploadDrafts["chat"]?.isEmpty == true)
+                XCTAssertEqual(store.uploads.attachments["chat"]?.count, 1)
             } else {
-                XCTAssertEqual(store.uploadDrafts["chat"]?.first?.uploading, false)
-                XCTAssertNotNil(store.uploadDrafts["chat"]?.first?.error)
+                XCTAssertEqual(store.uploads.uploadDrafts["chat"]?.first?.uploading, false)
+                XCTAssertNotNil(store.uploads.uploadDrafts["chat"]?.first?.error)
             }
             store.resetProjection()
         }
@@ -594,28 +594,28 @@ final class ChatStateTests: XCTestCase {
         // 1. Live thread root already in timeline keeps reference draft in threadDrafts.
         store.history.timelines["chat"] = [try message(1)]
         store.prepareTaskReference(conversationID: "chat", text: "Ref [Task A](/tasks/tg_1)", threadRootID: "m1")
-        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
-        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+        XCTAssertEqual(store.composer.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.composer.drafts["chat"] ?? "", "")
         let resolvedLive = await store.resolvePendingThreadRoot(conversationID: "chat")
         XCTAssertEqual(resolvedLive?.id, "m1")
-        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
-        XCTAssertEqual(store.drafts["chat"] ?? "", "")
+        XCTAssertEqual(store.composer.threadDraft(conversationID: "chat", rootMessageID: "m1"), "Ref [Task A](/tasks/tg_1)")
+        XCTAssertEqual(store.composer.drafts["chat"] ?? "", "")
 
         // 2. Stale/deleted thread root fails to resolve and gracefully falls back to main composer draft.
         store.prepareTaskReference(conversationID: "chat", text: "Ref [Task B](/tasks/tg_2)", threadRootID: "deleted_root")
-        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "Ref [Task B](/tasks/tg_2)")
+        XCTAssertEqual(store.composer.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "Ref [Task B](/tasks/tg_2)")
         let resolvedStale = await store.resolvePendingThreadRoot(conversationID: "chat")
         XCTAssertNil(resolvedStale)
         XCTAssertNil(store.pendingThreadTarget)
-        XCTAssertEqual(store.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "")
-        XCTAssertEqual(store.drafts["chat"], "Ref [Task B](/tasks/tg_2)")
+        XCTAssertEqual(store.composer.threadDraft(conversationID: "chat", rootMessageID: "deleted_root"), "")
+        XCTAssertEqual(store.composer.drafts["chat"], "Ref [Task B](/tasks/tg_2)")
 
         // 3. resetProjection clears threadDrafts as well as main drafts (R2-R1).
-        store.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Keep before reset")
-        store.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Other chat thread draft")
+        store.composer.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Keep before reset")
+        store.composer.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Other chat thread draft")
         store.resetProjection()
-        XCTAssertTrue(store.threadDrafts.isEmpty)
-        XCTAssertTrue(store.drafts.isEmpty)
+        XCTAssertTrue(store.composer.threadDrafts.isEmpty)
+        XCTAssertTrue(store.composer.drafts.isEmpty)
 
         // 4. Revoked conversation membership clears only that conversation's threadDrafts (R2-R1).
         let revokedStore = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
@@ -643,8 +643,8 @@ final class ChatStateTests: XCTestCase {
         let cancelledResult = await inFlight.value
         XCTAssertNil(cancelledResult)
         XCTAssertEqual(cancelStore.pendingThreadTarget?.rootMessageID, "remote_root")
-        XCTAssertEqual(cancelStore.threadDraft(conversationID: "chat", rootMessageID: "remote_root"), "Ref [Task C](/tasks/tg_3)")
-        XCTAssertEqual(cancelStore.drafts["chat"] ?? "", "")
+        XCTAssertEqual(cancelStore.composer.threadDraft(conversationID: "chat", rootMessageID: "remote_root"), "Ref [Task C](/tasks/tg_3)")
+        XCTAssertEqual(cancelStore.composer.drafts["chat"] ?? "", "")
 
         // 6. resetProjection() during an in-flight stale root lookup never leaks fallbackDraft into fresh state (F1).
         var startedReset = false
@@ -656,8 +656,8 @@ final class ChatStateTests: XCTestCase {
         await cancelTransport.releaseContext()
         _ = await resetInFlight.value
         XCTAssertNil(cancelStore.pendingThreadTarget)
-        XCTAssertTrue(cancelStore.drafts.isEmpty)
-        XCTAssertTrue(cancelStore.threadDrafts.isEmpty)
+        XCTAssertTrue(cancelStore.composer.drafts.isEmpty)
+        XCTAssertTrue(cancelStore.composer.threadDrafts.isEmpty)
     }
 
     func testInvalidatedPermissionRequestDecodesReasonAndPassesNativeHTTPValidation() throws {
@@ -682,16 +682,16 @@ final class ChatStateTests: XCTestCase {
         }.jpegData(compressionQuality: 0.9))
 
         let photoID = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "photo-1.jpg", contentType: "image/jpeg"))
-        XCTAssertEqual(store.draftPhotos["chat"]?.map(\.id), [photoID])
+        XCTAssertEqual(store.uploads.draftPhotos["chat"]?.map(\.id), [photoID])
         XCTAssertTrue(store.hasMainDraftConflict("chat"))
         XCTAssertTrue(store.hasComposeConflict("chat", text: "other"))
 
         await transport.waitForUpload()
-        store.drafts["chat"] = "看看这张图"
+        store.composer.drafts["chat"] = "看看这张图"
         // Sending while pre-upload is still in flight releases the composer at 0ms and moves photo into the bubble.
         let key = try XCTUnwrap(store.enqueueSend("chat"))
-        XCTAssertEqual(store.drafts["chat"], "")
-        XCTAssertNil(store.draftPhotos["chat"])
+        XCTAssertEqual(store.composer.drafts["chat"], "")
+        XCTAssertNil(store.uploads.draftPhotos["chat"])
         let bubble = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
         XCTAssertEqual(bubble.pendingPhotos.map(\.id), [photoID])
         XCTAssertNil(bubble.draft.requestBody)
@@ -704,7 +704,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertEqual(sentFiles.count, 1)
         XCTAssertEqual(sentFiles.first?.count, 1)
         let uploadedURL = try XCTUnwrap(sentFiles.first?.first)
-        XCTAssertNotNil(store.localMediaImages.image(for: uploadedURL))
+        XCTAssertNotNil(store.uploads.localMediaImages.image(for: uploadedURL))
     }
 
     func testFailedDraftPhotoPreservesUploadedSiblingSurvivesReloadAndRetries() async throws {
@@ -716,7 +716,7 @@ final class ChatStateTests: XCTestCase {
 
         _ = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p1.jpg", contentType: "image/jpeg"))
         // Wait for photo 1 quiet pre-upload to settle.
-        for _ in 0..<60 where store.draftPhotos["chat"]?.first?.uploaded == nil {
+        for _ in 0..<60 where store.uploads.draftPhotos["chat"]?.first?.uploaded == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
         let p2 = try XCTUnwrap(store.addDraftPhoto("chat", data: jpeg, fileName: "p2.jpg", contentType: "image/jpeg"))
@@ -727,7 +727,7 @@ final class ChatStateTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertNil(store.errors["chat"])
-        XCTAssertEqual(store.draftPhotos["chat"]?.count, 2)
+        XCTAssertEqual(store.uploads.draftPhotos["chat"]?.count, 2)
 
         // Send now: photo 1 already uploaded, photo 2 fails 503 in Phase 1 -> bubble becomes failedRetryable with requestBody == nil.
         let key = try XCTUnwrap(store.enqueueSend("chat"))
@@ -766,7 +766,7 @@ final class ChatStateTests: XCTestCase {
         let photoKey = try XCTUnwrap(store.enqueueSend("chat"))
 
         // Queue a second plain-text message behind the uploading photo bubble.
-        store.drafts["chat"] = "follow up text"
+        store.composer.drafts["chat"] = "follow up text"
         let followUpKey = try XCTUnwrap(store.enqueueSend("chat"))
 
         // Cancel the uploading photo bubble; follow-up message must drain cleanly.
@@ -786,24 +786,24 @@ final class ChatStateTests: XCTestCase {
         defer { store.resetProjection() }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4))
         let img = renderer.image { _ in }
-        store.localMediaImages.store(img, for: "/im/v1/uploads/cached", conversationID: "chat")
+        store.uploads.localMediaImages.store(img, for: "/im/v1/uploads/cached", conversationID: "chat")
 
         let pid = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img".utf8), fileName: "p.jpg", contentType: "image/jpeg"))
-        store.drafts["chat"] = "just text"
+        store.composer.drafts["chat"] = "just text"
         await store.send("chat", textOnly: true)
-        XCTAssertEqual(store.draftPhotos["chat"]?.map(\.id), [pid])
+        XCTAssertEqual(store.uploads.draftPhotos["chat"]?.map(\.id), [pid])
 
         store.removeDraftPhoto("chat", photoID: pid)
-        XCTAssertNil(store.draftPhotos["chat"])
-        XCTAssertNotNil(store.localMediaImages.image(for: "/im/v1/uploads/cached"))
+        XCTAssertNil(store.uploads.draftPhotos["chat"])
+        XCTAssertNotNil(store.uploads.localMediaImages.image(for: "/im/v1/uploads/cached"))
 
         // Trigger a real 403 upload response so ChatStore revokes the conversation and evicts cached images.
         _ = try XCTUnwrap(store.addDraftPhoto("chat", data: Data("img2".utf8), fileName: "p2.jpg", contentType: "image/jpeg"))
-        for _ in 0..<60 where store.localMediaImages.image(for: "/im/v1/uploads/cached") != nil {
+        for _ in 0..<60 where store.uploads.localMediaImages.image(for: "/im/v1/uploads/cached") != nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        XCTAssertNil(store.draftPhotos["chat"])
-        XCTAssertNil(store.localMediaImages.image(for: "/im/v1/uploads/cached"))
+        XCTAssertNil(store.uploads.draftPhotos["chat"])
+        XCTAssertNil(store.uploads.localMediaImages.image(for: "/im/v1/uploads/cached"))
         XCTAssertNotNil(store.errors["chat"])
     }
 
@@ -815,7 +815,7 @@ final class ChatStateTests: XCTestCase {
         )
         defer { storeA.resetProjection() }
         let pdf = ChatAttachment(url: "/im/v1/uploads/doc.pdf", content_type: "application/pdf", file_name: "doc.pdf")
-        storeA.attachments["chat"] = [pdf]
+        storeA.uploads.attachments["chat"] = [pdf]
         storeA.setReply("chat", ChatReply(
             message_id: "gone-msg",
             sender: ActorRef(type: "user", id: "user", display_name: "User"),
@@ -823,19 +823,19 @@ final class ChatStateTests: XCTestCase {
             attachments: []
         ))
         _ = try XCTUnwrap(storeA.addDraftPhoto("chat", data: Data("photo-a".utf8), fileName: "a.jpg", contentType: "image/jpeg"))
-        for _ in 0..<60 where storeA.draftPhotos["chat"]?.first?.uploaded == nil {
+        for _ in 0..<60 where storeA.uploads.draftPhotos["chat"]?.first?.uploaded == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
-        storeA.drafts["chat"] = "with pdf and photo"
+        storeA.composer.drafts["chat"] = "with pdf and photo"
         let keyA = try XCTUnwrap(storeA.enqueueSend("chat"))
         for _ in 0..<80 where storeA.optimisticMessages.first(where: { $0.key == keyA })?.state != .failedNonRetryable {
             try await Task.sleep(for: .milliseconds(25))
         }
         storeA.applyReeditToMainComposer(keyA)
-        XCTAssertEqual(storeA.attachments["chat"]?.map(\.url), ["/im/v1/uploads/doc.pdf"])
-        XCTAssertEqual(storeA.draftPhotos["chat"]?.count, 1)
-        XCTAssertEqual(storeA.draftPhotos["chat"]?.first?.uploaded?.url, "/im/v1/uploads/new")
-        XCTAssertNil(storeA.replies["chat"])
+        XCTAssertEqual(storeA.uploads.attachments["chat"]?.map(\.url), ["/im/v1/uploads/doc.pdf"])
+        XCTAssertEqual(storeA.uploads.draftPhotos["chat"]?.count, 1)
+        XCTAssertEqual(storeA.uploads.draftPhotos["chat"]?.first?.uploaded?.url, "/im/v1/uploads/new")
+        XCTAssertNil(storeA.composer.replies["chat"])
         // Resend must send [pdf, photo] once (2 attachments, NOT 3).
         await storeA.send("chat")
         let sentA = await transportA.sentFiles
@@ -848,7 +848,7 @@ final class ChatStateTests: XCTestCase {
         )
         defer { storeB.resetProjection() }
         _ = try XCTUnwrap(storeB.addDraftPhoto("chat", data: Data("photo-b".utf8), fileName: "b.jpg", contentType: "image/jpeg"))
-        for _ in 0..<60 where storeB.draftPhotos["chat"]?.first?.uploaded == nil {
+        for _ in 0..<60 where storeB.uploads.draftPhotos["chat"]?.first?.uploaded == nil {
             try await Task.sleep(for: .milliseconds(20))
         }
         let keyB = try XCTUnwrap(storeB.enqueueSend("chat"))
@@ -856,8 +856,8 @@ final class ChatStateTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(25))
         }
         storeB.applyReeditToMainComposer(keyB)
-        XCTAssertTrue(storeB.attachments["chat"]?.isEmpty ?? true)
-        XCTAssertEqual(storeB.draftPhotos["chat"]?.count, 1)
+        XCTAssertTrue(storeB.uploads.attachments["chat"]?.isEmpty ?? true)
+        XCTAssertEqual(storeB.uploads.draftPhotos["chat"]?.count, 1)
         // Fresh re-upload should run automatically or on resend, bringing total uploadBodies to 2.
         await storeB.send("chat")
         let uploadsB = await transportB.uploadBodies.count

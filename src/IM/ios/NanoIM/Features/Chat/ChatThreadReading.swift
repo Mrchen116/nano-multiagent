@@ -209,14 +209,14 @@ extension ChatStore {
         guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
         pendingThreadTarget = nil
         if loaded == nil {
-            let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
+            let key = ChatComposerDrafts.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
             if let fallbackRef = target.fallbackTaskReference {
                 if let stripped = ComposerTaskLink.removeTrailingAppended(
-                    from: threadDrafts[key] ?? "",
-                    links: threadDraftTaskLinks[key] ?? [],
+                    from: composer.threadDrafts[key] ?? "",
+                    links: composer.threadDraftTaskLinks[key] ?? [],
                     payload: fallbackRef
                 ) {
-                    setThreadDraft(
+                    composer.setThreadDraft(
                         conversationID: conversationID,
                         rootMessageID: target.rootMessageID,
                         text: stripped.text,
@@ -224,24 +224,24 @@ extension ChatStore {
                     )
                 }
                 let appended = ComposerTaskLink.append(
-                    to: drafts[conversationID] ?? "",
-                    existingLinks: draftTaskLinks[conversationID] ?? [],
+                    to: composer.drafts[conversationID] ?? "",
+                    existingLinks: composer.draftTaskLinks[conversationID] ?? [],
                     payload: fallbackRef
                 )
                 setDraft(conversationID, appended.text, taskLinks: appended.links)
             } else if let fallback = target.fallbackDraft, !fallback.isEmpty {
                 // Stale thread root could not be loaded: preserve the legacy reference draft on the main timeline.
-                if threadDrafts[key] == fallback {
-                    threadDrafts[key] = nil
-                    threadDraftTaskLinks[key] = nil
-                } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
-                    setThreadDraft(
+                if composer.threadDrafts[key] == fallback {
+                    composer.threadDrafts[key] = nil
+                    composer.threadDraftTaskLinks[key] = nil
+                } else if let existing = composer.threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
+                    composer.setThreadDraft(
                         conversationID: conversationID,
                         rootMessageID: target.rootMessageID,
                         text: String(existing.dropLast(fallback.count + 2))
                     )
                 }
-                setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
+                setDraft(conversationID, [composer.drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
             }
         }
         return loaded

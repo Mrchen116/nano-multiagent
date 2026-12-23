@@ -40,10 +40,10 @@ final class AppLocalBootstrapTests: XCTestCase {
         let (model, _) = try await makeModel()
         await model.bootstrapLocal()
         let displayed = try XCTUnwrap(model.chat)
-        displayed.drafts["cached"] = "unsaved UI state survives an unrelated parent redraw"
+        displayed.composer.drafts["cached"] = "unsaved UI state survives an unrelated parent redraw"
         for _ in 0..<3 { await model.refreshUser() }
         XCTAssertTrue(model.chat === displayed, "publishing fresh account metadata must not create a temporary replacement")
-        XCTAssertEqual(displayed.drafts["cached"], "unsaved UI state survives an unrelated parent redraw")
+        XCTAssertEqual(displayed.composer.drafts["cached"], "unsaved UI state survives an unrelated parent redraw")
         await model.storage.purge(reason: .signedOut)
         XCTAssertTrue(displayed.inbox.conversations.isEmpty, "the controller still addresses the store the screen retained")
         XCTAssertNil(displayed.repository)
@@ -260,14 +260,14 @@ final class AppLocalBootstrapTests: XCTestCase {
         let (model, transport) = try await makeModel()
         await model.bootstrapLocal()
         let displayed = try XCTUnwrap(model.chat)
-        displayed.drafts["cached"] = "keep"
+        displayed.composer.drafts["cached"] = "keep"
         model.handleIncomingURL(try XCTUnwrap(URL(string: "crewden://pair?im=https://other.example.test&code=CRWD-CANCEL")))
         XCTAssertNotNil(model.pendingPairSwitch)
         model.cancelPendingPairSwitch()
         XCTAssertNil(model.pendingPairSwitch)
         XCTAssertEqual(model.user?.id, "alice")
         XCTAssertTrue(model.chat === displayed)
-        XCTAssertEqual(displayed.drafts["cached"], "keep")
+        XCTAssertEqual(displayed.composer.drafts["cached"], "keep")
         let requests = await transport.requests
         XCTAssertEqual(requests, 0)
     }
@@ -276,7 +276,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         let (model, transport) = try await makeModel()
         await model.bootstrapLocal()
         let displayed = try XCTUnwrap(model.chat)
-        displayed.drafts["cached"] = "keep this draft"
+        displayed.composer.drafts["cached"] = "keep this draft"
         model.handleIncomingURL(try XCTUnwrap(URL(string: "https://crew.example.test/register?invite=INVITE-123")))
         XCTAssertEqual(model.pendingInviteSwitch?.origin, URL(string: "https://crew.example.test"))
         XCTAssertEqual(model.pendingInviteSwitch?.code, "INVITE-123")
@@ -284,7 +284,7 @@ final class AppLocalBootstrapTests: XCTestCase {
         XCTAssertEqual(model.user?.id, "alice")
         model.pendingInviteSwitch = nil
         XCTAssertTrue(model.chat === displayed)
-        XCTAssertEqual(displayed.drafts["cached"], "keep this draft")
+        XCTAssertEqual(displayed.composer.drafts["cached"], "keep this draft")
         XCTAssertEqual(displayed.inbox.conversations.map(\.id), ["cached"])
         let requests = await transport.requests
         XCTAssertEqual(requests, 0, "An unconfirmed invitation must not send credentials or disturb the existing session")

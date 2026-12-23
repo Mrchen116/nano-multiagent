@@ -42,7 +42,7 @@ final class ChatStorageControllerTests: XCTestCase {
         let store = makeStore(controller)
         await store.loadSeed()
         XCTAssertEqual(store.inbox.conversations.map(\.id), ["a"])
-        XCTAssertEqual(store.drafts["a"], "remembered text")
+        XCTAssertEqual(store.composer.drafts["a"], "remembered text")
         XCTAssertEqual(store.inbox.listPhase, .loaded)
         XCTAssertEqual(store.connection, .localOnly, "local content is painted before any successful correction")
         // Invariant ③: the stamp is the recorded `sync.last_full_at`, including one written by

@@ -188,7 +188,7 @@ final class ThreadViewCacheRenderingTests: XCTestCase {
         let warmed = try XCTUnwrap(coldStore.inMemoryThreadWindow(conversationID: "c1", rootID: "r1"))
         XCTAssertEqual(warmed.replies.count, 5)
         XCTAssertEqual(warmed.replies.first?.interactive_summary?.title, "PA 怎么管理设置")
-        XCTAssertEqual(warmed.replies.first?.attachments.map(\.file_name), ["feat-995-spec.md", "feat-995-design.md"])
+        XCTAssertEqual(warmed.replies.first?.uploads.attachments.map(\.file_name), ["feat-995-spec.md", "feat-995-design.md"])
         XCTAssertEqual(warmed.replies.first?.task_cards, [TaskCardRef(graph_id: "g1", node_id: "n1")])
         XCTAssertEqual(warmed.replies[1].reply_to?.message_id, "reply-1")
 

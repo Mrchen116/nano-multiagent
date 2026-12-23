@@ -98,15 +98,15 @@ final class OptimisticSendTests: XCTestCase {
         await transport.setPostGate(forContent: "m1")
         let (store, _) = try await makeStore(transport: transport, type: "group")
 
-        store.drafts["chat"] = "m1"
+        store.composer.drafts["chat"] = "m1"
         let k1 = try XCTUnwrap(store.enqueueSend("chat"))
         // 0ms composer release and immediate tail bubble before any network response.
-        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertEqual(store.composer.drafts["chat"], "")
         XCTAssertEqual(store.optimisticTail(conversationID: "chat").map(\.key), [k1])
 
-        store.drafts["chat"] = "m2"
+        store.composer.drafts["chat"] = "m2"
         let k2 = try XCTUnwrap(store.enqueueSend("chat"))
-        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertEqual(store.composer.drafts["chat"], "")
         XCTAssertEqual(store.optimisticTail(conversationID: "chat").map(\.key), [k1, k2])
 
         // Thread reply uses an independent scope so it does not wait behind main-chat m1.
@@ -197,7 +197,7 @@ final class OptimisticSendTests: XCTestCase {
         _ = try await store.client.session.noteDraftSaved("chat", updatedAt: "2026-05-01T00:00:01Z", userID: user.id, revision: revision)
         await store.interactionDrafts.prepare()
 
-        store.drafts["chat"] = "dm with card"
+        store.composer.drafts["chat"] = "dm with card"
         _ = try XCTUnwrap(store.enqueueSend("chat"))
         await transport.waitForPosted(count: 1)
 
@@ -221,7 +221,7 @@ final class OptimisticSendTests: XCTestCase {
             let transport = OptimisticTransport(user: user)
             await transport.setNextError(status: 409, code: "conversation_dissolved", detail: "Conversation dissolved")
             let (store, _) = try await makeStore(transport: transport, type: "group")
-            store.drafts["chat"] = "bye"
+            store.composer.drafts["chat"] = "bye"
             await store.send("chat")
             XCTAssertTrue(store.optimisticMessages.isEmpty)
             XCTAssertFalse(store.access.revokedChats.contains("chat"))
@@ -233,7 +233,7 @@ final class OptimisticSendTests: XCTestCase {
             let transport = OptimisticTransport(user: user)
             await transport.setNextError(status: 403, code: "agent_project_restricted", detail: "Restricted")
             let (store, _) = try await makeStore(transport: transport, type: "direct")
-            store.drafts["chat"] = "hi"
+            store.composer.drafts["chat"] = "hi"
             await store.send("chat")
             XCTAssertTrue(store.optimisticMessages.isEmpty)
             XCTAssertFalse(store.access.revokedChats.contains("chat"))
@@ -259,8 +259,8 @@ final class OptimisticSendTests: XCTestCase {
             let (store, _) = try await makeStore(transport: transport, type: "group")
             let att = ChatAttachment(url: "/im/v1/uploads/keep.png", content_type: "image/png", file_name: "keep.png")
             store.setReply("chat", ChatReply(message_id: "deleted-msg", sender: ActorRef(type: "user", id: "u2"), content: "old", attachments: []))
-            store.attachments["chat"] = [att]
-            store.drafts["chat"] = "with quote"
+            store.uploads.attachments["chat"] = [att]
+            store.composer.drafts["chat"] = "with quote"
             await store.send("chat")
             let failed = try XCTUnwrap(store.optimisticMessages.first)
             XCTAssertEqual(failed.state, .failedNonRetryable)
@@ -270,9 +270,9 @@ final class OptimisticSendTests: XCTestCase {
             store.applyReeditToMainComposer(failed.key)
             XCTAssertTrue(store.optimisticMessages.isEmpty)
             XCTAssertFalse(store.hasFailedSends("chat"))
-            XCTAssertEqual(store.drafts["chat"], "with quote")
-            XCTAssertNil(store.replies["chat"])
-            XCTAssertEqual(store.attachments["chat"]?.map(\.url), [att.url])
+            XCTAssertEqual(store.composer.drafts["chat"], "with quote")
+            XCTAssertNil(store.composer.replies["chat"])
+            XCTAssertEqual(store.uploads.attachments["chat"]?.map(\.url), [att.url])
             store.resetProjection()
         }
     }
@@ -348,7 +348,7 @@ final class OptimisticSendTests: XCTestCase {
         await transport.setNextError(status: 504, code: nil, detail: "gateway timeout")
         let (store, _) = try await makeStore(transport: transport, type: "group")
 
-        store.drafts["chat"] = "retry-once"
+        store.composer.drafts["chat"] = "retry-once"
         await store.send("chat")
         let failed = try XCTUnwrap(store.optimisticMessages.first)
         XCTAssertEqual(failed.state, .failedRetryable)
@@ -378,11 +378,11 @@ final class OptimisticSendTests: XCTestCase {
             let revision = await session.revision()
 
             // Main chat: m1 hangs in POST /messages; m2 (text) and m3 (sticker) queue behind m1.
-            store.drafts["chat"] = "m1"
+            store.composer.drafts["chat"] = "m1"
             let k1 = try XCTUnwrap(store.enqueueSend("chat"))
             await transport.waitForPosted(count: 1)
 
-            store.drafts["chat"] = "m2"
+            store.composer.drafts["chat"] = "m2"
             let k2 = try XCTUnwrap(store.enqueueSend("chat"))
             let k3 = try XCTUnwrap(store.enqueueStickerSend("chat", sticker: slacking))
 
@@ -456,12 +456,12 @@ final class OptimisticSendTests: XCTestCase {
             _ = try await repo.applySnapshot(store.inbox.conversations, maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
             await sqlStore.loadSeed()
 
-            sqlStore.drafts["chat"] = "sql-1"
+            sqlStore.composer.drafts["chat"] = "sql-1"
             let s1 = try XCTUnwrap(sqlStore.enqueueSend("chat"))
             let st1 = try XCTUnwrap(sqlStore.enqueueThreadSend("chat", rootID: "root-sql", text: "sql-t1"))
             await transport.waitForPosted(count: 2)
 
-            sqlStore.drafts["chat"] = "sql-2"
+            sqlStore.composer.drafts["chat"] = "sql-2"
             let s2 = try XCTUnwrap(sqlStore.enqueueSend("chat"))
             let s3 = try XCTUnwrap(sqlStore.enqueueStickerSend("chat", sticker: slacking))
             let st2 = try XCTUnwrap(sqlStore.enqueueThreadStickerSend("chat", rootID: "root-sql", sticker: slacking))

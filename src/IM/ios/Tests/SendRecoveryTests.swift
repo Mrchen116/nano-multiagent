@@ -17,8 +17,8 @@ final class SendRecoveryTests: XCTestCase {
         let (first, transport, vault) = try await makeStore()
         await first.loadConversations()
         first.inbox.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "Before", user_id: "agent-user")]
-        first.drafts["chat"] = "@Before original"
-        first.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")]
+        first.composer.drafts["chat"] = "@Before original"
+        first.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")]
         await first.send("chat")
         let key = try XCTUnwrap(first.pending["chat"]?.key)
         let original = try XCTUnwrap(first.pending["chat"]?.requestBody)
@@ -33,9 +33,9 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(restored.pending["chat"]?.attachments.first?.file_name, "kept.png")
         await restored.loadConversations()
         restored.inbox.conversations[0].participants = [ActorRef(type: "agent", id: "agent", display_name: "After", user_id: "different-user")]
-        restored.drafts["chat"] = "new work"
+        restored.composer.drafts["chat"] = "new work"
         let newAttachment = ChatAttachment(url: "/im/v1/uploads/new", content_type: "image/png", file_name: "new.png")
-        restored.attachments["chat", default: []].append(newAttachment)
+        restored.uploads.attachments["chat", default: []].append(newAttachment)
         await restored.recoverPending()
         let beforeRetry = await transport.sent()
         XCTAssertEqual(beforeRetry.count, 1)
@@ -47,8 +47,8 @@ final class SendRecoveryTests: XCTestCase {
         let payload = try JSONDecoder().decode(JSONValue.self, from: original)
         XCTAssertEqual(payload["content"].stringValue, "<mention type=\"user\" target_id=\"agent-user\"/> original")
         XCTAssertNil(restored.pending["chat"])
-        XCTAssertEqual(restored.drafts["chat"], "new work")
-        XCTAssertEqual(restored.attachments["chat"]?.map(\.id), [newAttachment.id])
+        XCTAssertEqual(restored.composer.drafts["chat"], "new work")
+        XCTAssertEqual(restored.uploads.attachments["chat"]?.map(\.id), [newAttachment.id])
         XCTAssertTrue(try handoffAttempts().isEmpty)
         XCTAssertEqual(restored.history.timelines["chat"]?.map(\.id), ["sent"])
         restored.resetProjection()
@@ -65,13 +65,13 @@ final class SendRecoveryTests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
         let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-        restored.drafts["chat"] = "keep this unrelated text"
+        restored.composer.drafts["chat"] = "keep this unrelated text"
         await restored.recoverPending()
         let sent = await transport.sent(), lookups = await transport.lookupKeys()
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(lookups, ["interaction:user:card-key"])
         XCTAssertNil(restored.interactionAttempt("chat", sourceMessageID: "card"))
-        XCTAssertEqual(restored.drafts["chat"], "keep this unrelated text")
+        XCTAssertEqual(restored.composer.drafts["chat"], "keep this unrelated text")
         XCTAssertEqual(restored.history.timelines["chat"]?.map(\.id), ["sent"])
         XCTAssertTrue(try handoffAttempts().isEmpty)
         restored.resetProjection()
@@ -98,19 +98,19 @@ final class SendRecoveryTests: XCTestCase {
         // An unusable storage destination must fail before the first network write.
         try Data("occupied".utf8).write(to: directory)
         let (blocked, blockedTransport, _) = try await makeStore()
-        blocked.drafts["chat"] = "do not lose"
+        blocked.composer.drafts["chat"] = "do not lose"
         await blocked.send("chat")
         let blockedRequests = await blockedTransport.sent()
         XCTAssertTrue(blockedRequests.isEmpty)
         XCTAssertEqual(blocked.optimisticMessages.first?.state, .failedRetryable)
         XCTAssertEqual(blocked.optimisticMessages.first?.draft.content, "do not lose")
-        XCTAssertEqual(blocked.drafts["chat"], "")
+        XCTAssertEqual(blocked.composer.drafts["chat"], "")
         blocked.resetProjection()
         try FileManager.default.removeItem(at: directory)
 
         let (store, transport, _) = try await makeStore(firstPostStatus: 409)
         await transport.setLookup(status: 200)
-        store.drafts["chat"] = "already accepted"
+        store.composer.drafts["chat"] = "already accepted"
         await store.send("chat")
         let sent = await transport.sent(), lookups = await transport.lookupKeys()
         XCTAssertEqual(sent.count, 1)
@@ -122,7 +122,7 @@ final class SendRecoveryTests: XCTestCase {
 
     func testSignOutAndPermissionRevocationRemoveDiskAndRejectLateResult() async throws {
         let (store, transport, _) = try await makeStore(firstPostStatus: 200, gated: true)
-        store.drafts["chat"] = "private"
+        store.composer.drafts["chat"] = "private"
         let send = Task { await store.send("chat") }
         await transport.waitForPost()
         XCTAssertEqual(try handoffAttempts().count, 1)
@@ -138,7 +138,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertTrue(try handoffAttempts().isEmpty)
 
         let (revoked, _, _) = try await makeStore()
-        revoked.drafts["chat"] = "remove with permission"
+        revoked.composer.drafts["chat"] = "remove with permission"
         await revoked.send("chat")
         XCTAssertEqual(try handoffAttempts().count, 1)
         await revoked.inspectConversation("chat")
@@ -149,7 +149,7 @@ final class SendRecoveryTests: XCTestCase {
 
     func testOriginAndAccountIsolationAndAccountIneligibilityCleanup() async throws {
         let (store, transport, _) = try await makeStore()
-        store.drafts["chat"] = "owner only"
+        store.composer.drafts["chat"] = "owner only"
         await store.send("chat")
         XCTAssertEqual(try handoffAttempts().count, 1)
         XCTAssertTrue(try handoffAttempts(origin: URL(string: "https://other.example.test")!).isEmpty)
@@ -165,14 +165,14 @@ final class SendRecoveryTests: XCTestCase {
     func testBackgroundStopKeepsUnknownAttemptAndLateConfirmationKeepsNewDraft() async throws {
         for status in [0, 200] {
             let (store, transport, _) = try await makeStore(firstPostStatus: status, gated: true)
-            store.drafts["chat"] = "original"
+            store.composer.drafts["chat"] = "original"
             let send = Task { await store.send("chat") }
             await transport.waitForPost()
-            store.drafts["chat"] = "new draft"
+            store.composer.drafts["chat"] = "new draft"
             store.stop()
             await transport.releasePost()
             await send.value
-            XCTAssertEqual(store.drafts["chat"], "new draft")
+            XCTAssertEqual(store.composer.drafts["chat"], "new draft")
             XCTAssertEqual(store.pending["chat"] != nil, status == 0)
             XCTAssertEqual(try handoffAttempts().count, status == 0 ? 1 : 0)
             store.resetProjection()
@@ -186,7 +186,7 @@ final class SendRecoveryTests: XCTestCase {
 
     func testReauthenticationCannotResendAnOldStoresPendingRequest() async throws {
         let (store, transport, _) = try await makeStore()
-        store.drafts["chat"] = "old identity generation"
+        store.composer.drafts["chat"] = "old identity generation"
         await store.send("chat")
         XCTAssertNotNil(store.pending["chat"])
         _ = try await store.client.session.login(username: "user", password: "test")
@@ -264,7 +264,7 @@ final class SendRecoveryTests: XCTestCase {
         await store.loadConversations()
         store.setDraft("chat", "keep my message")
         let attachment = ChatAttachment(url: "/im/v1/uploads/kept", content_type: "image/png", file_name: "kept.png")
-        store.attachments["chat"] = [attachment]
+        store.uploads.attachments["chat"] = [attachment]
         await store.send("chat")
         let rejected = await transport.sent()
         XCTAssertEqual(rejected.count, 1)
@@ -274,7 +274,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(store.optimisticMessages.first?.draft.content, "keep my message")
         XCTAssertEqual(store.optimisticMessages.first?.draft.attachments.map(\.id), [attachment.id])
         XCTAssertEqual(store.optimisticMessages.first?.needsCardFlush, true)
-        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertEqual(store.composer.drafts["chat"], "")
         let lookups = await transport.lookupKeys()
         XCTAssertTrue(lookups.isEmpty)
         // Retrying the failed bubble reuses the same key and succeeds once card content is reduced.

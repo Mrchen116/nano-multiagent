@@ -875,7 +875,7 @@ private struct RootTabs: View {
                 .environment(\.inAppLinkDirectory, inAppLinkDirectory)
                 .environment(\.avatarDirectory, avatarDirectory)
                 .environment(\.avatarImageStore, avatarImages)
-                .environment(\.localMediaImageStore, chat.localMediaImages)
+                .environment(\.localMediaImageStore, chat.uploads.localMediaImages)
                 .environment(\.openTaskOverview, {
                     dismissPresentedSheets()
                     taskNavigationID = UUID()
@@ -934,7 +934,7 @@ private struct RootTabs: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: chat.banner?.id)
         .environment(\.avatarDirectory, avatarDirectory)
         .environment(\.avatarImageStore, avatarImages)
-        .environment(\.localMediaImageStore, chat.localMediaImages)
+        .environment(\.localMediaImageStore, chat.uploads.localMediaImages)
         .onReceive(NotificationCenter.default.publisher(for: ContactDirectoryUpdate.notification)) { event in
             guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? ContactDirectoryUpdate,
                   update.userID == user.id else { return }

@@ -581,14 +581,14 @@ final class ChatLocalFirstTests: XCTestCase {
         store.setDraft("a", "")
         await store.flushDrafts()
         XCTAssertNotNil(store.storageDegradedReason, "a failed flush is not a working local cache")
-        XCTAssertEqual(store.drafts["a"], "", "the user's cleared text stays authoritative in memory")
+        XCTAssertEqual(store.composer.drafts["a"], "", "the user's cleared text stays authoritative in memory")
         try await fixture.write { db in try db.execute(sql: "DROP TRIGGER fail_draft") }
         try fixture.close()
         await store.retryStorage()
         let retried = try XCTUnwrap(store.repository)
         let saved = try await retried.draft("a")
         XCTAssertNil(saved, "retry must persist the retained clear instead of restoring the older seed")
-        XCTAssertEqual(store.drafts["a"], "")
+        XCTAssertEqual(store.composer.drafts["a"], "")
         XCTAssertNil(store.storageDegradedReason)
         try await retried.close()
     }

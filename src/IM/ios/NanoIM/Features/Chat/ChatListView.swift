@@ -45,15 +45,15 @@ struct ChatListView: View {
     @ViewBuilder
     private func rowPreview(conversationID: String?, fallback: String, lineLimit: Int, color: Color) -> some View {
         let isSearching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let readyAttachments = conversationID.flatMap { store.attachments[$0] } ?? []
-        let activeUploads = conversationID.flatMap { store.uploadDrafts[$0] } ?? []
+        let readyAttachments = conversationID.flatMap { store.uploads.attachments[$0] } ?? []
+        let activeUploads = conversationID.flatMap { store.uploads.uploadDrafts[$0] } ?? []
         let videoCount = readyAttachments.filter(\.isPlayableVideo).count
             + activeUploads.filter { ChatAttachment.canonicalVideoMime(fileName: $0.fileName, contentType: $0.contentType) != nil }.count
         if !isSearching,
            let conversationID,
            let draft = Self.draftSummary(
-               text: store.draftPreviewText(conversationID),
-               photoCount: store.draftPhotos[conversationID]?.count ?? 0,
+               text: store.composer.draftPreviewText(conversationID),
+               photoCount: store.uploads.draftPhotos[conversationID]?.count ?? 0,
                fileCount: readyAttachments.count + activeUploads.count,
                videoCount: videoCount
            ) {
