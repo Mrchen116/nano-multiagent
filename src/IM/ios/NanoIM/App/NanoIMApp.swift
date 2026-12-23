@@ -963,6 +963,8 @@ private struct RootTabs: View {
                             .padding(4)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L("关闭提示", "Dismiss notice"))
+                    .accessibilityIdentifier("config-settlement-dismiss")
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

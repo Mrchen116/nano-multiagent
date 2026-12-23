@@ -412,9 +412,7 @@ struct AgentConfigView: View {
             if let name = config?.display_name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ActiveAgentConfigScreen.cachedDisplayNames[agentID] = name
             }
-            if entry == .abilities || entry == .automation {
-                ActiveAgentConfigScreen.activeAgentID = agentID
-            }
+            ActiveAgentConfigScreen.activeAgentID = agentID
         }
         .onDisappear {
             if ActiveAgentConfigScreen.activeAgentID == agentID {
@@ -517,7 +515,10 @@ struct AgentConfigView: View {
                     retryActions: op.retryActions
                 )
             }
-            Task { await loadFullSettings() }
+            if eventStatus == "rejected" && !pending && pendingOperation == nil && localCapOp == nil {
+                return
+            }
+            Task { await loadFullSettings(preserveError: true) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .crewdenAgentLifecycleChanged)) { note in
             guard note.object as? IMClient === client,
@@ -1670,7 +1671,7 @@ struct AgentConfigView: View {
         }
     }
 
-    private func loadFullSettings() async {
+    private func loadFullSettings(preserveError: Bool = false) async {
         loadingCapabilities = true
         defer { loadingCapabilities = false }
         do {
@@ -1754,7 +1755,9 @@ struct AgentConfigView: View {
                 timeoutRetrying = false
                 capabilityError = L("能力目录暂时无法确认（当前展示上次确认结果），请点击刷新重试", "Capability catalog could not be confirmed (showing last confirmed snapshot). Click refresh to retry.")
             }
-            error = nil
+            if !preserveError {
+                error = nil
+            }
         } catch {
             guard !Task.isCancelled else { return }
             timeoutRetrying = false

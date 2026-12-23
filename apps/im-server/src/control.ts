@@ -745,19 +745,21 @@ export class ConfigOperations {
           "UPDATE agent_config_operations SET status='rejected',gateway_result_json=?,error_code=?,error_message=?,updated_at=? WHERE operation_id=?",
         )
         .run(JSON.stringify(result), code, result.message ?? null, now(), op.operation_id);
-      const currentForNotice = readAgentProfile(this.dependencies.db, op.agent_id, op.owner_id);
-      const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
-      this.dependencies.publishConfigUpdated?.({
-        ownerId: op.owner_id,
-        agentId: op.agent_id,
-        displayName: currentForNotice?.display_name,
-        profileVersion: currentForNotice?.profile_version,
-        operationId: op.operation_id,
-        status: 'rejected',
-        ...(changedKeys.length ? { changedKeys } : {}),
-        errorCode: code,
-        message: result.message ?? code,
-      });
+      if (op.operation_kind !== "create") {
+        const currentForNotice = readAgentProfile(this.dependencies.db, op.agent_id, op.owner_id);
+        const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
+        this.dependencies.publishConfigUpdated?.({
+          ownerId: op.owner_id,
+          agentId: op.agent_id,
+          displayName: currentForNotice?.display_name,
+          profileVersion: currentForNotice?.profile_version,
+          operationId: op.operation_id,
+          status: 'rejected',
+          ...(changedKeys.length ? { changedKeys } : {}),
+          errorCode: code,
+          message: result.message ?? code,
+        });
+      }
       if (code === 'operation_conflict' && op.operation_kind === 'apply' && this.dependencies.readLiveConfig) {
         // Best-effort mirror refresh after a rejected conflict so refreshing Settings
         // surfaces the node's authoritative config instead of repeating 409.
@@ -1011,16 +1013,18 @@ export class ConfigOperations {
     this.dependencies.deliverLifecycle(op.agent_id);
     this.dependencies.observeCommitted?.(op.agent_id, op.operation_kind === "create",op.created_at);
     const committedProfile = readAgentProfile(db, op.agent_id)!;
-    const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
-    this.dependencies.publishConfigUpdated?.({
-      ownerId: op.owner_id,
-      agentId: op.agent_id,
-      displayName: committedProfile.display_name,
-      profileVersion: committedProfile.profile_version,
-      operationId: op.operation_id,
-      status: 'committed',
-      ...(changedKeys.length ? { changedKeys } : {}),
-    });
+    if (op.operation_kind !== "create") {
+      const changedKeys = diffPendingConfigKeys(op.previous_candidate_json, op.candidate_json);
+      this.dependencies.publishConfigUpdated?.({
+        ownerId: op.owner_id,
+        agentId: op.agent_id,
+        displayName: committedProfile.display_name,
+        profileVersion: committedProfile.profile_version,
+        operationId: op.operation_id,
+        status: 'committed',
+        ...(changedKeys.length ? { changedKeys } : {}),
+      });
+    }
     return profileResponse(committedProfile);
   }
 }
