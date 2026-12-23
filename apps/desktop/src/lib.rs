@@ -190,6 +190,7 @@ fn try_read_live_host_state(paths: &DesktopPaths) -> Option<HostRuntimeStateFile
 fn forward_to_running_instance(
     paths: &DesktopPaths,
     cli: &DesktopCliOptions,
+    stop_deadline: Option<std::time::Instant>,
 ) -> Result<bool, String> {
     let Some(existing) = try_read_live_host_state(paths) else {
         return Ok(false);
@@ -207,12 +208,13 @@ fn forward_to_running_instance(
             .map_err(|e| e.to_string())?;
 
         let origin = format!("http://127.0.0.1:{}", existing.port);
-        if cli.stop {
-            let _ = host_server::desktop_http::INTERNAL_SHUTDOWN.request(&client, &origin)
+        if let Some(deadline) = stop_deadline {
+            return Ok(host_server::desktop_http::INTERNAL_SHUTDOWN.request(&client, &origin)
                 .header("x-crewden-reload-token", &existing.reload_token)
+                .timeout(deadline.saturating_duration_since(std::time::Instant::now()).min(Duration::from_secs(1)))
                 .send()
-                .await;
-            return Ok(true);
+                .await
+                .is_ok_and(|response| response.status().is_success()));
         }
 
         let Ok(status_res) = host_server::desktop_http::INTERNAL_STATUS.request(&client, &origin)
@@ -705,7 +707,7 @@ fn acquire_instance_or_forward(
     cli: &DesktopCliOptions,
 ) -> Result<Option<InstanceLock>, String> {
     if cli.stop {
-        let _ = forward_to_running_instance(paths, cli);
+        let mut accepted = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             if let Ok(Some(lock)) = InstanceLock::try_acquire(&paths.instance_lock_path()) {
@@ -714,11 +716,16 @@ fn acquire_instance_or_forward(
                 drop(lock);
                 return Ok(None);
             }
-            std::thread::sleep(Duration::from_millis(100));
+            // The lock can precede both host-state publication and HTTP readiness.
+            if !accepted {
+                accepted = forward_to_running_instance(paths, cli, Some(deadline)).unwrap_or(false);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(100)));
         }
         return Err("Desktop did not finish stopping before the deadline".into());
     }
-    if forward_to_running_instance(paths, cli)? {
+    if forward_to_running_instance(paths, cli, None)? {
         return Ok(None);
     }
     if let Some(lock) = InstanceLock::try_acquire(&paths.instance_lock_path())? {
@@ -727,7 +734,7 @@ fn acquire_instance_or_forward(
     // Another instance holds `instance.lock` (e.g. launched milliseconds ago before writing host-state.json).
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(100));
-        if forward_to_running_instance(paths, cli)? {
+        if forward_to_running_instance(paths, cli, None)? {
             return Ok(None);
         }
         if let Some(lock) = InstanceLock::try_acquire(&paths.instance_lock_path())? {
@@ -957,6 +964,48 @@ pub fn run_from_env() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_retries_delayed_host_until_accepted_then_waits_for_lock() {
+        use axum::{http::{HeaderMap, StatusCode}, routing::post, Router};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = DesktopCliOptions {
+            isolated_root: Some(tmp.path().to_owned()),
+            stop: true,
+            ..Default::default()
+        };
+        let paths = DesktopPaths::resolve(&cli).unwrap();
+        let lock = InstanceLock::try_acquire(&paths.instance_lock_path()).unwrap().unwrap();
+        let state_path = paths.host_state_path();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, mut calls) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route("/desktop/internal/shutdown", post(move |headers: HeaderMap| {
+            let token = headers["x-crewden-reload-token"].clone();
+            tx.send(token.clone()).unwrap();
+            async move {
+                if token == "live" { StatusCode::OK } else { StatusCode::FORBIDDEN }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let stop = tokio::task::spawn_blocking(move || acquire_instance_or_forward(&paths, &cli));
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        for token in ["stale", "live"] {
+            write_private_json(&state_path, &json!({
+                "pid": std::process::id(), "port": port, "ready": true,
+                "im_origin": "", "reload_token": token, "boot_nonce": "test"
+            })).unwrap();
+            let received = tokio::time::timeout(Duration::from_secs(5), calls.recv()).await.unwrap();
+            assert_eq!(received.unwrap(), token);
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(!stop.is_finished());
+        assert!(calls.is_empty());
+        drop(lock);
+        assert!(stop.await.unwrap().unwrap().is_none());
+        server.abort();
+    }
 
     #[test]
     fn reaps_dead_gateway_lifecycle_lock_while_respecting_live_owner() {

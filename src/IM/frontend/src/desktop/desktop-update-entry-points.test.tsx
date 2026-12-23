@@ -8,7 +8,7 @@ import { appRoutes } from "../app/router";
 import { MePage } from "../features/me/me-page";
 import { renderRouter } from "../test/render-router";
 import { setDesktopBootContextForTest } from "./desktop-context";
-import { DesktopCompactUpdateBox, DesktopNarrowUpdateBanner } from "./desktop-update-pill";
+import { DesktopCompactUpdateBox, DesktopNarrowUpdateBanner, DesktopRailUpdatePill } from "./desktop-update-pill";
 import { installerActionLabel } from "./desktop-update-presentation";
 import { DesktopClientUpdateCard } from "./desktop-client-update-card";
 import { makeSnapshot, registerUpdaterEnvironment } from "./desktop-updater-test-fixture";
@@ -26,12 +26,28 @@ describe("Desktop update entry points", () => {
   });
 
   it.each([
+    ["settings", <DesktopClientUpdateCard />],
+    ["menu", <DesktopCompactUpdateBox />],
+    ["narrow", <DesktopNarrowUpdateBanner />],
+    ["rail", <DesktopRailUpdatePill />],
+  ] as const)("shows Setup progress without promising uninterrupted tasks in %s", async (_entry, element) => {
+    setDesktopBootContextForTest({ imOrigin: "https://im.crewden.work", contextEpoch: 1, platform: "win32-x64" });
+    const snap = makeSnapshot({ platform: "win32-x64", mode: "installer", phase: "switching", target: { version: "1.4.0" } });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json(snap)));
+    renderRouter({ routes: [{ path: "/chat", element }], initialEntries: ["/chat"] });
+    expect(await screen.findByText(/正在安装/)).toBeVisible();
+    expect(screen.queryByText(/不会中断|跑完|任务完成后|不会强行/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /取消|立即更新/ })).toBeNull();
+  });
+
+  it.each([
+    ["installer_launch_failed", "安装未完成。请重试，或从当前 IM 的下载页重新安装。"],
     ["manifest_verification_failed", "发布清单未通过验证。请让 IM 管理员核对发布清单和 Desktop 信任的发布源。"],
     ["verification_failed", "下载包完整性核验未通过，当前版本不受影响，点一下重试即可。"],
   ] as const)("shows the recovery for %s in Computers", async (errorCode, message) => {
     setDesktopBootContextForTest({ imOrigin: "http://192.168.1.25:8080", contextEpoch: 1, platform: "win32-x64" });
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input) === "/desktop/v1/updater") return Response.json(makeSnapshot({ phase: "failed", error_code: errorCode }));
+      if (String(input) === "/desktop/v1/updater") return Response.json(makeSnapshot({ platform: "win32-x64", phase: "failed", error_code: errorCode }));
       if (String(input).split("?")[0] === "/im/v1/nodes") return Response.json([]);
       return Response.json({ ownership: "unbound", node_name: "Fixture computer" });
     }));

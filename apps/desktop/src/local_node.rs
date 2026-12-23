@@ -398,9 +398,155 @@ pub(crate) fn standalone_node_rel_path() -> &'static str {
     }
 }
 
+fn plain_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let meta = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    if crate::file_io::is_symlink_or_junction(&meta) {
+        return Err(io::Error::other(format!("Unexpected link at {}", path.display())));
+    }
+    Ok(Some(meta))
+}
+
+// Startup GC and installer preparation can run in different processes.
+pub(crate) fn lock_versions(paths: &DesktopPaths, cleanup: bool) -> Result<fs::File, String> {
+    let file = fs::File::options().create(true).truncate(false).read(true).write(true)
+        .open(paths.desktop_home.join("versions.lock")).map_err(|e| e.to_string())?;
+    if cleanup {
+        file.try_lock().map_err(|e| e.to_string())?;
+    } else {
+        file.lock().map_err(|e| e.to_string())?;
+    }
+    plain_metadata(&paths.desktop_home.join("versions")).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+fn seed_version_root(paths: &DesktopPaths, sha: &str) -> Result<PathBuf, String> {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid seed SHA-256".into());
+    }
+    Ok(paths.desktop_home.join("versions").join(sha))
+}
+
+// Match the proper-lockfile lease used by Node's prepareDesktopUpdate.
+pub(crate) fn publication_expired(path: &Path) -> io::Result<bool> {
+    let Some(meta) = plain_metadata(path)? else { return Ok(false) };
+    expired_directory(&meta)
+}
+
+fn expired_directory(meta: &fs::Metadata) -> io::Result<bool> {
+    Ok(meta.is_dir() && !crate::file_io::is_symlink_or_junction(meta)
+        && meta.modified()?.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(10)))
+}
+
+pub(crate) struct PublicationLock {
+    #[cfg(windows)]
+    _directory: fs::File,
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(unix)]
+    _heartbeat: std::sync::mpsc::Sender<()>,
+}
+
+impl PublicationLock {
+    pub(crate) fn acquire(target: &Path) -> io::Result<Self> {
+        let path = target.with_added_extension("publish-lock");
+        #[cfg(windows)]
+        {
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::{
+                SetFileInformationByHandle, FileDispositionInfo, FILE_DISPOSITION_INFO,
+                DELETE, FILE_READ_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            }};
+            let created = match fs::create_dir(&path) {
+                Ok(()) => true,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
+                Err(e) => return Err(e),
+            };
+            // Deny rename/delete and inspect the exact directory we acquired.
+            // A stale pathname check followed by rmdir can remove a successor.
+            let file = fs::File::options()
+                .access_mode(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+                .share_mode(3)
+                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+                .open(&path)?;
+            let meta = file.metadata()?;
+            if !meta.is_dir() || crate::file_io::is_symlink_or_junction(&meta)
+                || (!created && !expired_directory(&meta)?)
+            {
+                return Err(io::Error::other("Version publication already in progress"));
+            }
+            let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // NTFS accepts this only for an empty directory, and releases it
+            // even if Setup terminates the host before Drop.
+            unsafe {
+                SetFileInformationByHandle(HANDLE(file.as_raw_handle()), FileDispositionInfo,
+                    std::ptr::from_ref(&info).cast(), std::mem::size_of_val(&info) as u32)
+            }.map_err(|_| io::Error::last_os_error())?;
+            Ok(Self { _directory: file })
+        }
+        #[cfg(unix)]
+        {
+            fs::create_dir(&path)?;
+            let dir = fs::File::open(&path).inspect_err(|_| { let _ = fs::remove_dir(&path); })?;
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError;
+                // Match proper-lockfile's default 5s refresh / 10s stale interval.
+                while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                    if dir.set_modified(SystemTime::now()).is_err() { break; }
+                }
+            });
+            Ok(Self { path, _heartbeat: tx })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PublicationLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.path);
+    }
+}
+
+// Caller holds versions.lock through publication and final verification.
+pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths) -> Result<PublicationLock, String> {
+    if !stage.join(node_rel_path()).is_file() || !stage.join("ui/frontend/index.html").is_file() {
+        return Err("Staged version bundle is missing ui/frontend/index.html or runtime".into());
+    }
+    let sha = target.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    if seed_version_root(paths, sha)? != target {
+        return Err("Invalid version directory".into());
+    }
+    let lock = PublicationLock::acquire(target)
+        .map_err(|e| format!("Cannot lock version {}: {e}", target.display()))?;
+    if let Some(meta) = plain_metadata(target).map_err(|e| e.to_string())? {
+        let manifest = target.join(".release-manifest.json");
+        if !meta.is_dir() || verify_ready_ui_version_root(target)
+        {
+            return Err(format!("Refusing to replace version {}", target.display()));
+        }
+        let empty = fs::read_dir(target).map_err(|e| e.to_string())?.next().is_none();
+        if !empty && (!plain_metadata(&manifest).map_err(|e| e.to_string())?.is_some_and(|m| m.is_file())
+            || fs::read(&manifest).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .is_none_or(|m| m["sha256"] != sha))
+        {
+            return Err(format!("Refusing to replace version {}", target.display()));
+        }
+        // Keep the entire old tree outside versions/ so GC cannot remove user files.
+        let saved = paths.desktop_home.join(format!(".incomplete-{}", uuid::Uuid::new_v4()));
+        publish_seed_directory(target, &saved)?;
+    }
+    publish_seed_directory(stage, target)?;
+    Ok(lock)
+}
+
 /// Verify that a staged or active version root contains `.ready`, Node runtime, and SPA `ui/frontend/index.html`.
 pub fn verify_ready_ui_version_root(root: &Path) -> bool {
-    root.join(".ready").is_file()
+    root.parent().is_some_and(|dir| plain_metadata(dir).is_ok())
+        && matches!(plain_metadata(root), Ok(Some(m)) if m.is_dir())
+        && matches!(plain_metadata(&root.join(".ready")), Ok(Some(m)) if m.is_file())
         && root.join(node_rel_path()).is_file()
         && root.join("ui/frontend/index.html").is_file()
 }
@@ -563,6 +709,11 @@ fn advance_managed_active_pointers_to_seed(
 /// Reconcile `seed-current.json` and `.desktop-active.json` immediately when the bundled seed `.ready` already exists
 /// and differs from `seed-current.json` (e.g. re-installing or switching installers while keeping OTA updates untouched).
 pub fn reconcile_ready_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Option<&Path>) -> Result<(), String> {
+    let _lock = lock_versions(paths, false)?;
+    reconcile_ready_seed_locked(paths, seed_archives_dir)
+}
+
+fn reconcile_ready_seed_locked(paths: &DesktopPaths, seed_archives_dir: Option<&Path>) -> Result<(), String> {
     let Some(seed_dir) = default_seed_archives_dir(seed_archives_dir) else {
         return Ok(());
     };
@@ -577,8 +728,8 @@ pub fn reconcile_ready_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Opti
         return Ok(());
     };
     let version = manifest["version"].as_str().unwrap_or("0.1.0");
-    let final_version_root = paths.desktop_home.join("versions").join(target_sha);
-    if !final_version_root.join(".ready").is_file() {
+    let final_version_root = seed_version_root(paths, target_sha)?;
+    if !verify_ready_ui_version_root(&final_version_root) {
         return Ok(());
     }
     let prev = read_seed_marker(paths);
@@ -886,12 +1037,7 @@ pub fn has_pending_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Option<&
     let Some(target_sha) = manifest["sha256"].as_str() else {
         return true;
     };
-    !paths
-        .desktop_home
-        .join("versions")
-        .join(target_sha)
-        .join(".ready")
-        .is_file()
+    !seed_version_root(paths, target_sha).is_ok_and(|root| verify_ready_ui_version_root(&root))
 }
 
 pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
@@ -1053,6 +1199,7 @@ pub(crate) fn prepare_installer_seed(
     paths: &DesktopPaths,
     seed_archives_dir: Option<&Path>,
 ) -> Result<(), String> {
+    let _lock = lock_versions(paths, false)?;
     let version_root = ensure_seed_bundle_installed_inner(paths, seed_archives_dir, None, cfg!(windows))
         .map_err(annotate_seed_error)?
         .ok_or_else(|| "Installer seed bundle missing".to_string())?;
@@ -1071,6 +1218,7 @@ pub(crate) fn ensure_seed_bundle_installed_with_available_bytes(
     seed_archives_dir: Option<&Path>,
     override_available_bytes: Option<u64>,
 ) -> Result<Option<PathBuf>, String> {
+    let _lock = lock_versions(paths, false)?;
     ensure_seed_bundle_installed_inner(paths, seed_archives_dir, override_available_bytes, false)
         .map_err(annotate_seed_error)
 }
@@ -1100,9 +1248,9 @@ fn ensure_seed_bundle_installed_inner(
         .ok_or_else(|| "Seed manifest missing sha256".to_string())?;
     let version = manifest["version"].as_str().unwrap_or("0.1.0").to_string();
 
-    let final_version_root = paths.desktop_home.join("versions").join(target_sha);
-    if final_version_root.join(".ready").is_file() {
-        reconcile_ready_seed_bundle(paths, Some(&seed_dir))?;
+    let final_version_root = seed_version_root(paths, target_sha)?;
+    if verify_ready_ui_version_root(&final_version_root) {
+        reconcile_ready_seed_locked(paths, Some(&seed_dir))?;
         return Ok(Some(final_version_root));
     }
 
@@ -1203,10 +1351,10 @@ fn ensure_seed_bundle_installed_inner(
         .map_or(final_runtime_root.as_path(), |dir| dir.path());
     let node_bin = tools.join(standalone_node_rel_path());
     let layout = tools.join("layout.mjs");
-    let app_extract = versions_dir.join(format!(".seed-app-extract-{}", std::process::id()));
-    let version_stage = versions_dir.join(format!(".seed-ver-stage-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&app_extract);
-    let _ = fs::remove_dir_all(&version_stage);
+    let temp = tempfile::Builder::new().prefix(".seed-").tempdir_in(&versions_dir)
+        .map_err(|e| e.to_string())?;
+    let app_extract = temp.path().join("app");
+    let version_stage = temp.path().join("version");
     create_seed_directory(&app_extract)?;
     create_seed_directory(&version_stage)?;
 
@@ -1226,10 +1374,9 @@ fn ensure_seed_bundle_installed_inner(
 
     write_private_json(&version_stage.join(".release-manifest.json"), &manifest)?;
     mark_seed_ready(&version_stage, format!("{target_sha}\n").as_bytes())?;
-    if !final_version_root.exists() {
-        publish_seed_directory(&version_stage, &final_version_root)?;
-    } else {
-        let _ = fs::remove_dir_all(&version_stage);
+    let _publication = publish_version(&version_stage, &final_version_root, paths)?;
+    if !verify_ready_ui_version_root(&final_version_root) {
+        return Err("Installed version failed readiness check".into());
     }
 
     let seed_changed = read_seed_marker(paths)
@@ -2007,8 +2154,8 @@ exit $setup.ExitCode
     Ok(helper)
 }
 
-/// Re-verify SHA-256 of a downloaded Desktop platform installer (`.dmg` or `.exe`) and launch/open it safely.
-pub fn launch_verified_installer(
+/// Re-verify SHA-256 of a downloaded Desktop platform installer (`.dmg` or `.exe`) before opening it.
+pub(crate) fn verify_downloaded_installer(
     paths: &DesktopPaths,
     installer_path: &Path,
     expected_sha256: &str,
@@ -2029,8 +2176,12 @@ pub fn launch_verified_installer(
             "sha256": expected_sha256,
         }),
     );
+    Ok(())
+}
+
+pub(crate) fn launch_platform_installer(installer_path: &Path) -> Result<Option<std::process::Child>, String> {
     if std::env::var("CREWDEN_SUPPRESS_OS_OPEN").as_deref() == Ok("1") {
-        return Ok(());
+        return Ok(None);
     }
 
     #[cfg(target_os = "macos")]
@@ -2040,18 +2191,17 @@ pub fn launch_verified_installer(
             .status()
             .map_err(|e| format!("Failed to open disk image: {e}"))?;
         if !status.success() { return Err("Could not open installer".into()); }
-        return Ok(());
+        return Ok(None);
     }
 
     #[cfg(target_os = "windows")]
     {
         let desktop = std::env::current_exe().map_err(|e| e.to_string())?;
-        start_windows_upgrade(installer_path, &desktop)?;
-        return Ok(());
+        return start_windows_upgrade(installer_path, &desktop).map(Some);
     }
 
     #[allow(unreachable_code)]
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -2142,19 +2292,22 @@ mod tests {
             let node_path = root.join(node_rel_path());
             fs::create_dir_all(node_path.parent().unwrap()).unwrap();
             fs::create_dir_all(root.join("ui/frontend")).unwrap();
+            fs::write(root.join("ui/frontend/index.html"), b"ui").unwrap();
             fs::write(&node_path, b"node").unwrap();
             fs::write(root.join(".ready"), format!("{}\n", sha)).unwrap();
             root
         };
-        let root_v1 = make_ready_version("sha_v1");
+        let sha_v1 = "a".repeat(64);
+        let sha_v2 = "b".repeat(64);
+        let root_v1 = make_ready_version(&sha_v1);
         let root_ota = make_ready_version("sha_ota");
-        let root_v2 = make_ready_version("sha_v2");
+        let root_v2 = make_ready_version(&sha_v2);
 
         // Initial seed v1 reconciled and connection bound
         let manifest_name = seed_manifest_filename();
         fs::write(
             seed_official.join(manifest_name),
-            json!({ "package": "pkg.json", "version": "1.0.0", "sha256": "sha_v1" }).to_string(),
+            json!({ "package": "pkg.json", "version": "1.0.0", "sha256": sha_v1 }).to_string(),
         )
         .unwrap();
         reconcile_ready_seed_bundle(&paths, Some(&seed_official)).unwrap();
@@ -2164,7 +2317,7 @@ mod tests {
             &active_path,
             &json!({
                 "managed_by": "crewden-desktop",
-                "sha256": "sha_v1",
+                "sha256": sha_v1,
                 "version": "1.0.0",
                 "version_root": root_v1.to_string_lossy(),
                 "ui_root": root_v1.join("ui").to_string_lossy(),
@@ -2194,13 +2347,13 @@ mod tests {
         // Now simulate over-installing new installer v2.0.0 (`sha_v2`) -> `.desktop-active.json` advances to `sha_v2` & keeps `user_stopped: true`!
         fs::write(
             seed_official.join(manifest_name),
-            json!({ "package": "pkg.json", "version": "2.0.0", "sha256": "sha_v2" }).to_string(),
+            json!({ "package": "pkg.json", "version": "2.0.0", "sha256": sha_v2 }).to_string(),
         )
         .unwrap();
         reconcile_ready_seed_bundle(&paths, Some(&seed_official)).unwrap();
         let resolved_v2 = resolve_active_bundle(&paths, origin, None).unwrap();
         assert_eq!(resolved_v2.version, "2.0.0");
-        assert_eq!(resolved_v2.sha256.as_deref(), Some("sha_v2"));
+        assert_eq!(resolved_v2.sha256.as_deref(), Some(sha_v2.as_str()));
         assert_eq!(resolved_v2.version_root, root_v2);
         let updated_ptr: Value =
             serde_json::from_str(&fs::read_to_string(&active_path).unwrap()).unwrap();
@@ -2358,7 +2511,10 @@ process.stdin.on('end', () => {{
         let seed_sha = "a".repeat(64);
         let old_ota_sha = "b".repeat(64);
         let seed_root = paths.desktop_home.join("versions").join(&seed_sha);
-        fs::create_dir_all(&seed_root).unwrap();
+        fs::create_dir_all(seed_root.join(node_rel_path()).parent().unwrap()).unwrap();
+        fs::write(seed_root.join(node_rel_path()), b"node").unwrap();
+        fs::create_dir_all(seed_root.join("ui/frontend")).unwrap();
+        fs::write(seed_root.join("ui/frontend/index.html"), b"ui").unwrap();
         fs::write(seed_root.join(".ready"), format!("{seed_sha}\n")).unwrap();
 
         // Seed marker already matches the installer's seed SHA (e.g. reinstall / repair flow).

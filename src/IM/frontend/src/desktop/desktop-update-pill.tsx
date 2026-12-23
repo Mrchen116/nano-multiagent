@@ -36,7 +36,7 @@ export function DesktopRailUpdatePill() {
 
   if (!desktop || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const { manualInstall, targetVer, hotReady, waiting, installerNotice, justUpdated, needsGatekeeperHint } = updateFacts(snap);
+  const { manualInstall, installing, targetVer, hotReady, waiting, installerNotice, justUpdated, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
   const onNodesPage = location.pathname.startsWith("/settings/nodes");
   const hasFailedInstaller = snap.phase === "failed" && snap.mode === "installer";
@@ -180,7 +180,7 @@ export function DesktopRailUpdatePill() {
         >
           <div className="desktop-capsule-head">
             <span className="desktop-capsule-badge amber">
-              ⏳ {snap.phase === "switching" ? text("正在平滑换新", "Switching now") : text("等待任务收尾", "Waiting for tasks")}
+              ⏳ {installing ? text("正在安装", "Installing") : snap.phase === "switching" ? text("正在平滑换新", "Switching now") : text("等待任务收尾", "Waiting for tasks")}
             </span>
           </div>
           <p className="desktop-capsule-title">
@@ -189,7 +189,7 @@ export function DesktopRailUpdatePill() {
               : text("当前任务跑完就自动换新", "Will switch right after active work")}
           </p>
           <p className="desktop-capsule-copy">
-            {text(
+            {installing ? text("安装完成后将重启客户端。", "The app will restart after installation.") : text(
               "不会中断正在工作的助手，切换开始前随时可取消。",
               "Active assistant tasks are never interrupted.",
             )}
@@ -287,7 +287,7 @@ export function DesktopRailUpdatePill() {
             </span>
           </div>
           <p className="desktop-capsule-copy" style={{ marginTop: 6 }}>
-            {localizeUpdaterError(snap.error_code, zh)}
+            {localizeUpdaterError(snap, zh)}
           </p>
           <div className="desktop-capsule-actions">
             <button {...actions.retry} className="desktop-btn compact" style={{ width: "100%" }}>
@@ -311,7 +311,7 @@ export function DesktopNarrowUpdateBanner() {
   if (location.pathname.startsWith("/settings/nodes") || location.pathname === "/me") return null;
 
   const snap = updater.snapshot;
-  const { manualInstall, targetVer, hotReady, waiting, installerNotice, justUpdated } = updateFacts(snap);
+  const { manualInstall, installing, targetVer, hotReady, waiting, installerNotice, justUpdated } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
 
   if (justUpdated) {
@@ -351,9 +351,9 @@ export function DesktopNarrowUpdateBanner() {
       <div className="desktop-narrow-update-bar" role="status" data-testid="desktop-narrow-waiting">
         <div className="desktop-narrow-copy">
           <strong style={{ color: "#95601a" }}>
-            ⏳ {snap.phase === "switching" ? text("正在平滑换新…", "Switching…") : text("等待当前任务收尾", "Waiting for active task")}
+            ⏳ {installing ? text("正在安装", "Installing") : snap.phase === "switching" ? text("正在平滑换新…", "Switching…") : text("等待当前任务收尾", "Waiting for active task")}
           </strong>
-          <span>{text(`跑完后自动换上 v${targetVer}`, `Auto-switches to v${targetVer} when done`)}</span>
+          <span>{installing ? `v${targetVer}` : text(`跑完后自动换上 v${targetVer}`, `Auto-switches to v${targetVer} when done`)}</span>
         </div>
         {snap.phase === "waiting_for_tasks" && (
           <button {...actions.cancel} className="desktop-btn compact">
@@ -410,7 +410,7 @@ export function DesktopNarrowUpdateBanner() {
       <div className="desktop-narrow-update-bar" role="alert" data-testid="desktop-narrow-failed">
         <div className="desktop-narrow-copy">
           <strong style={{ color: "#95601a" }}>{text("更新暂未完成", "Update paused")}</strong>
-          <span>{localizeUpdaterError(snap.error_code, zh)}</span>
+          <span>{localizeUpdaterError(snap, zh)}</span>
         </div>
         <button {...actions.retry} className="desktop-btn compact">
           {text("重试", "Retry")}
@@ -436,7 +436,7 @@ export function DesktopCompactUpdateBox({
 
   if (!isDesktopClient() || !updater.snapshot) return null;
   const snap = updater.snapshot;
-  const { manualInstall, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
+  const { manualInstall, installing, targetVer, hotAvailable, waiting, needsGatekeeperHint } = updateFacts(snap);
   const actions = updateCommands(snap, updater);
   const isHighlight = snap.phase === "ready_to_switch" || (snap.mode === "installer" && snap.phase !== "failed");
 
@@ -494,7 +494,7 @@ export function DesktopCompactUpdateBox({
       snap.phase === "switching"
         ? text(`正在切换至 v${targetVer}…`, `Switching to v${targetVer}…`)
         : text("等待任务收尾后换新", "Waiting for active tasks");
-    subLabel = text(`跑完当前任务自动升至 v${targetVer}`, `Switches to v${targetVer} when idle`);
+    subLabel = installing ? text("正在安装客户端…", "Installing the desktop app…") : text(`跑完当前任务自动升至 v${targetVer}`, `Switches to v${targetVer} when idle`);
     actionNode =
       snap.phase === "waiting_for_tasks" ? (
         <button {...actions.cancel} className="desktop-um-mini-btn">
@@ -537,7 +537,7 @@ export function DesktopCompactUpdateBox({
     }
   } else if (snap.phase === "failed") {
     statusLabel = text("更新暂未完成", "Update incomplete");
-    subLabel = localizeUpdaterError(snap.error_code, zh);
+    subLabel = localizeUpdaterError(snap, zh);
     actionNode = (
       <button {...actions.retry} className="desktop-um-mini-btn" data-testid={`${testId}-retry`}>
         {text("重试", "Retry")}
