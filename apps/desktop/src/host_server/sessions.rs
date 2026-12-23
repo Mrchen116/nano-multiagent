@@ -26,7 +26,7 @@ impl RefreshFlight {
     }
 }
 
-pub(super) fn session_changed() -> RefreshError {
+fn session_changed() -> RefreshError {
     (StatusCode::CONFLICT, "Desktop session changed".into())
 }
 

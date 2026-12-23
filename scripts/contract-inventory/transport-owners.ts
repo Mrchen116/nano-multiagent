@@ -4,7 +4,7 @@ import type { SourceFinding } from './source.js';
 // Wrappers using an established transport inherit its operation checks.
 const owners = {
   websocket: [
-    'apps/desktop/src/host_server.rs', 'apps/desktop/src/network_proxy/mod.rs', 'apps/desktop/src/notifications.rs',
+    'apps/desktop/src/host_server/im_websocket.rs', 'apps/desktop/src/network_proxy/mod.rs', 'apps/desktop/src/notifications.rs',
     'apps/im-server/src/gateway.ts', 'apps/im-server/src/trajectory.ts',
     'apps/node/src/main.ts', 'apps/node/src/trajectory.ts', 'packages/channels/src/index.ts',
     'packages/personal-assistant/src/external-task-cards.ts', 'packages/personal-assistant/src/single-thread.ts',
@@ -26,7 +26,7 @@ const owners = {
     'packages/cli-runtime/src/mcp/host-mcp-stdio.ts',
   ],
   'native-http': [
-    'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server.rs',
+    'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server/im_proxy.rs',
     'apps/desktop/src/updater.rs', 'apps/desktop/src/updater/installer_download.rs',
     'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',
   ],

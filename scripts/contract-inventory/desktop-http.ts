@@ -65,7 +65,7 @@ export function desktopTimeoutErrors(file: string, syntax: string) {
       errors.push({index:hit.index, message:'pass im_proxy_client to im_proxy_request to preserve transfer deadlines'});
     }
   }
-  const owner = file === 'apps/desktop/src/host_server.rs' ? 'handle_im_http_proxy'
+  const owner = file === 'apps/desktop/src/host_server/im_proxy.rs' ? 'handle_im_http_proxy'
     : file === 'apps/desktop/src/system_actions.rs' ? 'transfer' : undefined;
   for (const hit of syntax.matchAll(/\bim_proxy_client\b/g)) {
     const before = syntax.slice(0, hit.index);

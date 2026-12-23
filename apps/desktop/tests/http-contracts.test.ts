@@ -82,15 +82,22 @@ it('checks preview bytes without consuming the body or treating JSON as a file',
 it('limits proxy clients and rejects unbounded production clients in desktop inventory', () => {
   const temp = mkdtempSync(join(tmpdir(), 'nano-desktop-timeouts-'));
   const host = 'apps/desktop/src/host_server.rs';
+  const proxy = 'apps/desktop/src/host_server/im_proxy.rs';
   const transfer = 'apps/desktop/src/system_actions.rs';
   try {
     mkdirSync(join(temp, 'apps/desktop/src'), {recursive:true});
+    mkdirSync(join(temp, 'apps/desktop/src/host_server'), {recursive:true});
     const inspect = (file:string, raw:string) => {
       writeFileSync(join(temp, file), raw);
       return compareDesktopHttpRoutes(discoverNative(temp, [file])).unexpectedInHost;
     };
     const call = 'im_proxy_request(&state.im_proxy_client(key), origin, method, uri)';
-    expect(inspect(host, `fn handle_im_http_proxy() { ${call}; }`)).toEqual([]);
+    const handler = `fn handle_im_http_proxy() { ${call}; }`;
+    expect(inspect(proxy, handler)).toEqual([]);
+    expect(inspect(host, handler)).toEqual([expect.stringContaining('im_proxy_client')]);
+    expect(inspect('apps/desktop/src/host_server/other.rs', handler)).toEqual([expect.stringContaining('im_proxy_client')]);
+    expect(inspect(proxy, `fn poll() { ${call}; }`)).toEqual([expect.stringContaining('im_proxy_client')]);
+    expect(inspect(proxy, handler.replace('im_proxy_client', 'im_api_client'))).toEqual([expect.stringContaining('im_proxy_client')]);
     expect(inspect(transfer, `fn transfer() { ${call}; }`)).toEqual([]);
     expect(inspect(transfer, `fn transfer() { ${call.replace('im_proxy_client','im_api_client')}; }`))
       .toEqual([expect.stringContaining('im_proxy_client')]);
