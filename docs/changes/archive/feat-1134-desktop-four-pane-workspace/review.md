@@ -5,17 +5,17 @@
 - **Change Unit**: `feat-1134-desktop-four-pane-workspace`（Full unit）
 - **executed_base**: `origin/develop`（分支创建基线 `19c5d8090`）
 - **effective_base**: `origin/develop`
-- **validated_at**: `00e8b4cc0`
-- **effective_through**: `00e8b4cc0`
-- **整体结论**: **Approved**（全部独立代码审查、方案 A 增量独立复审、前端体验审查与真实产品旅程审查均通过，零遗留开放问题）
+- **validated_at**: `948b25490`
+- **effective_through**: `948b25490`
+- **整体结论**: **Approved**（全部独立代码审查、方案 A 与停靠槽位 3 群设置两轮增量独立复审、前端体验审查与真实产品旅程审查均通过，零遗留开放问题）
 
 ## 审查结果
 
 | 审查维度 | 能力 / 来源 | 审查范围 | 受审版本 | 判断 | 关键证据与说明 |
 |---|---|---|---|---|---|
-| 代码正确性与契约一致性 | `change-code-review`（独立 subagent，基础 Round 1/2 + 方案 A 增量 Round 1/2） | 全量 `origin/develop...00e8b4cc0` 代码 diff、布局求解器与拖拽顺推、4 态聚焦状态机、`Escape`/IME 优先级、WebView 指针护盾、方案 A 槽位 3 与按会话独立记忆、账号/撤权隔离与 delta-spec 校对 | `00e8b4cc0` | pass | 方案 A 增量 Round 2 复审确认全部 1 CRITICAL / 6 WARNING / NIT 均已闭环无回归，web-chat-ux 与 task-graphs 两份 delta-spec 判定 `aligned` |
-| 桌面端真实体验与视觉一致性 | `frontend-experience-review`（独立 subagent + 方案 A 截图复核） | 隔离真实构建 `http://127.0.0.1:18134` 下 13 张多视口真实截图与 DOM 坐标实测（`1440` / `1368` / `1280` / `1040` / `820` / `390`） | `00e8b4cc0` | pass | 主聊天顶栏与消息流头像展开/收起双态严格左对齐（`Δ=0px`），镜像高斯曲线拉手视觉克制自然，5 列宽表展开零横向滚动，1440px 四栏 Tasks+Side 与 1040px 无空壳 Tasks+Side 面包屑均目视通过 |
-| 端到端用户旅程与恢复链路 | `product-journey-review`（独立 subagent + 方案 A 实机增量实测） | 真实登录与种子数据下逐项走通欢迎页守卫、三线拖拽/键盘微调/跨刷新持久化、S1 实时磁吸折叠回弹、宽表展开与 `Thread+Side` 并排对照、`side-focus` 关闭回退、分级 `Esc`、按会话独立恢复 Thread/Tasks 与不跨会话泄漏、1040px 单击恢复被让位任务栏与多断点让位自恢复 | `00e8b4cc0` | pass | 全链路实操断言全部通过，跨重排阅读行锚定误差 `< 0.5px`，双草稿与存活标签点无损，零未捕获控制台/页面错误 |
+| 代码正确性与契约一致性 | `change-code-review`（独立 subagent，基础 + 方案 A + 停靠群设置三轮复审） | 全量 `origin/develop...948b25490` 代码 diff、布局求解器与拖拽顺推、4 态聚焦状态机、`Escape`/IME 优先级、WebView 指针护盾、方案 A 槽位 3（Thread / Tasks / 瞬态停靠群设置）与按会话独立记忆、账号/撤权隔离与 delta-spec 校对 | `948b25490` | pass | 停靠群设置 Round 2 增量复审确认全部 1 CRITICAL / 4 WARNING / NIT 均已闭环无回归，web-chat-ux 与 task-graphs 两份 delta-spec 判定 `aligned` |
+| 桌面端真实体验与视觉一致性 | `frontend-experience-review`（独立 subagent + 方案 A 与群设置截图复核） | 隔离真实构建 `http://127.0.0.1:18134` 下 14 张多视口真实截图与 DOM 坐标实测（`1440` / `1368` / `1280` / `1040` / `820` / `390`） | `948b25490` | pass | 主聊天顶栏与消息流头像展开/收起双态严格左对齐（`Δ=0px`），镜像高斯曲线拉手视觉克制自然，5 列宽表展开零横向滚动，1440px 四栏 Tasks+Side、GroupSettings+Side 与 1040px 面包屑均目视通过 |
+| 端到端用户旅程与恢复链路 | `product-journey-review`（独立 subagent + 方案 A 与群设置实机增量实测） | 真实登录与种子数据下逐项走通欢迎页守卫、三线拖拽/键盘微调/跨刷新持久化、S1 实时磁吸折叠回弹、宽表展开与 `Thread+Side` 并排对照、`side-focus` 关闭回退、分级 `Esc`、按会话独立恢复 Thread/Tasks 与不跨会话泄漏、瞬态群设置零遮挡接管与关闭自动还原原第三栏、1040px 单击恢复被让位栏与多断点让位自恢复 | `948b25490` | pass | 全链路实操断言全部通过，跨重排阅读行锚定误差 `< 0.5px`，双草稿与存活标签点无损，零未捕获控制台/页面错误 |
 
 ## 历史问题闭环
 
@@ -30,13 +30,16 @@
 - **方案 A 增量独立代码审查（`6fc4da24a`）全部关闭于 `00e8b4cc0`**：
   - `Critical #1`（切号/未授权 URL 线程写入与撤权未及时清理桌面任务态）：`use-chat-panels.tsx` URL 线程记忆增加 `activeConversation?.id === conversationId && !activeConversation.external_source` 守卫，订阅 `im:conversation-invalidated` 并在 `onRevoked` 立即关闭并清理桌面持久化状态（含回归集成测试）。
   - `Warning #2–#7` 与 `NIT`：修复任务面包屑缺失 i18n 键为 `chat.workspaceLayout.backToMainChat`、将 60 会话上限改为真实 LRU（含单测）、传递 `hasActiveThread: threadIsOpen` 消除同帧双挂、初始化 `activeDiscussion` 纳入 `tasksRailOpen`、补全 `returnNavigation` 与 `openDirectChatWithContact` 的会话恢复路由、修复 `1040px` 自动退让态单击顶栏任务按钮一步拉出任务栏、补充 `onFocusCapture` / Desktop `storageKey` 隔离与 `design.md` 同步。
+- **停靠槽位 3 群设置增量独立代码审查（`6194dc2da`）全部关闭于 `948b25490`**：
+  - `Critical #1`（停靠群设置 `Escape` 监听抢占主聊天 `@`/`/` 候选浮层或在窄窗退让态误关）：`group-settings.tsx` `Escape` 监听增加 `!workspaceLayout.solved.visible.thread` 与 `.chat-mention-picker, .chat-slash-picker` 外部目标放行守卫，并优先取消行内确认与加人态。
+  - `Warning #2–#5` 与 `NIT`：`MessagePane` 在 `slot3Superseded` 时不重复挂载 `S2` 分隔线（单测验证仅 1 条）、派生 `activeThreadOpen = threadOpen && !groupSettingsOpen` 防止陈旧 `⌘⇧E` 聚焦、独立追踪 `prevTasksRailOpenRef`/`prevGroupSettingsOpenRef` 保证 1040px 切换即刻晋升焦点、同步 `web-chat-ux.md`（桌面并排 vs 平板浮层）与 `design.md`，并在 `conversation-sidebar.tsx` `⌘K` 守卫排除 `.group-settings-drawer--docked`。
 
 ## 桌面原生验收表
 
 | 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 快捷键 | macOS WKWebView | 缺口 | `00e8b4cc0` | 未在原生 WKWebView 桌面客户端执行系统按键 | 待原生桌面打包验收 | 本次仅改动共享前端 DOM `keydown` 监听（`⌘⇧S` / `⌘⇧E` / `⌘K` 与分级 `Esc`），未修改 Rust/Tauri 原生菜单或全局快捷键；已在隔离真实构建的 Chromium 中完成全部按键验证，本机未编译运行原生 `WKWebView` 安装包，显式记录为桌面原生验收缺口 |
-| 快捷键 | Windows WebView2 | 缺口 | `00e8b4cc0` | 未在 Windows WebView2 桌面客户端执行系统按键 | 待 Windows 桌面打包验收 | 本次改动仅涉及共享前端 DOM `keydown` 监听（`Ctrl+Shift+S` / `Ctrl+Shift+E` / `Ctrl+K` 与分级 `Esc`），未修改 Windows 宿主层；当前为 macOS 开发机无 Windows WebView2 运行环境，显式记录为桌面原生验收缺口 |
+| 快捷键 | macOS WKWebView | 缺口 | `948b25490` | 未在原生 WKWebView 桌面客户端执行系统按键 | 待原生桌面打包验收 | 本次仅改动共享前端 DOM `keydown` 监听（`⌘⇧S` / `⌘⇧E` / `⌘K` 与分级 `Esc`），未修改 Rust/Tauri 原生菜单或全局快捷键；已在隔离真实构建的 Chromium 中完成全部按键验证，本机未编译运行原生 `WKWebView` 安装包，显式记录为桌面原生验收缺口 |
+| 快捷键 | Windows WebView2 | 缺口 | `948b25490` | 未在 Windows WebView2 桌面客户端执行系统按键 | 待 Windows 桌面打包验收 | 本次改动仅涉及共享前端 DOM `keydown` 监听（`Ctrl+Shift+S` / `Ctrl+Shift+E` / `Ctrl+K` 与分级 `Esc`），未修改 Windows 宿主层；当前为 macOS 开发机无 Windows WebView2 运行环境，显式记录为桌面原生验收缺口 |
 
 ## 流程收口
 
