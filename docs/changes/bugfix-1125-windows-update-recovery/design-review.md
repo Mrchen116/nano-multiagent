@@ -1,0 +1,30 @@
+# Windows 更新失败恢复设计审查
+
+## Round 1
+
+- reviewer target 为 /root/design，独立审查 195ca59aa 的 incident.md 与 design.md
+- review_mode 为 full，mode_reason 为首次 Gate 2
+- started_at 2026-12-23T17:13:25+09:00
+- completed_at 2026-12-23T17:14:15+09:00，duration 50s
+- Verdict 为 Issues Found，2 CRITICAL / 1 WARNING
+
+### Coverage 与证据
+
+- desktop-client.md 的 Windows 平滑覆盖与安装包更新场景已要求保留旧数据、校验和失败恢复。三个里程碑恢复既有保证，无需修改 canonical spec，无一次性迁移。复用既有更新控件，无新界面取舍或模型输入，不需原型。
+- M1 从 host_server.rs:326 启动协调、host_server/startup.rs:132 安装 seed 到 local_node.rs:1103、1228 和 updater.rs:889，确认先落目录后写标记与存在即丢 stage 的组合。共用版本判断与发布职责合适，GC 的影响见 R1-C1。
+- M2 从 lib.rs:752 进入 acquire_instance_or_forward，原 707–719 仅转发一次，190–215 忽略响应。复用锁、令牌与截止时间，区分确认与释放锁，延迟替身覆盖实际停机入口可行。
+- M3 从 host_server/host_control.rs:277 到 updater.rs:3140、local_node.rs:1986–2050，确认 Windows 已有可等待的 Child。启动器继续持有校验职责，updater 负责状态及互斥，独立线程避免阻塞退出。updater.rs:1950、2601 分别保护 switching 与 installer_ 失败重试。M3 串行接续 M1，M2 文件独立。未改变 mac 安装、CI 或 DSH 边界。
+
+### Issues
+
+- R1-C1 · design.md 接口与数据流 1、M1。未界定隔离位置及发布与清理的互斥。lib.rs:776、803 启动 GC，updater.rs:1163、1345–1359 对 versions 下未保留的目录递归清理，隔离副本若仅在同级改名，下次清理仍会被删除。versions 本身为 junction 时，直接枚举还会清理外部目录。请明确隔离副本避开清理范围，验证 versions 安全后才允许枚举、写入或早返回复用，并说明清理与 seed 发布如何避免竞争。用临时目录跨一次真实清理验证隔离副本、外部哨兵与有效版本保留。
+- R1-C2 · Runbook for Reviewer。已提到旅程审查和委托方实机，但交给独立 reviewer 的证据仅有 cargo test 与调用链。请明确 product-journey-review 复核委托方隔离 Windows 上受审版本的真实 Desktop 与 Setup 原始证据，包含覆盖后启动及数据保留、旧宿主仍在时进行中防重、失败可见与重试，界定替身验证和实机观察各自范围。缺失必验实机证据时保留待验，不用 CI 替代。无需本线程操作真实安装。
+- R1-W1 · Runbook for Reviewer。desktop-update-pill.tsx:183、desktop-update-presentation.tsx:148 会呈现切换与失败，用户可见行为有变化。请安排委托方同次隔离联验录制短片，展示点击、进行中、失败及重试，并给出原件交接方式。
+
+### 历史问题与建议
+
+首轮无历史问题，无额外建议。
+
+### Author Resolutions
+R1-C1 accepted，GC 的确递归删除 versions 下未保留目录，设计补充隔离范围、锁和清理测试。
+R1-C2、R1-W1 accepted，补充分阶段验收、独立联验职责及录屏交接，按委托方指定边界执行。
