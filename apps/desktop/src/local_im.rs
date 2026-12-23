@@ -31,7 +31,6 @@ use process::{
     stop_managed_solo_im_blocking, terminate_os_pid_bounded, verify_solo_im_process_identity,
 };
 pub use readiness::solo_im_health_timeout;
-use readiness::{solo_node_ready_poll_interval, solo_node_ready_timeout};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 pub use startup::start_and_rebootstrap_solo_im_process;
@@ -384,57 +383,11 @@ pub async fn start_and_bootstrap_solo_for_bundle(
             }
         };
 
-        // `manageGateway(..., 'ensure-started')` acknowledges process spawn immediately while DSH
-        // boots and completes its WebSocket `node.register` handshake with Solo IM (~1-3s, longer on slow disks/AV).
         let gw_state_path = state.paths.solo_connection_dir().join(".gateway-state.json");
-        if !(already_ready && !gw_state_path.exists()) {
-            let node_ready_timeout = solo_node_ready_timeout();
-            let node_ready_started = std::time::Instant::now();
-            let deadline = node_ready_started + node_ready_timeout;
-            let mut node_online = false;
-            while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
-                if remaining.is_zero() {
-                    break;
-                }
-                if is_cancelled(cancel_rx.as_ref()) {
-                    crate::host_server::stop_solo_node_only(state).await;
-                    stop_active_solo_im(state).await;
-                    return Err(SoloStartFailure::Cancelled);
-                }
-                if let Ok(raw) = fs::read_to_string(&gw_state_path) {
-                    if let Ok(gw) = serde_json::from_str::<Value>(&raw) {
-                        if gw["ready"].as_bool() == Some(true)
-                            && gw["connected"].as_bool() == Some(true)
-                        {
-                            node_online = true;
-                            break;
-                        }
-                    }
-                }
-                let poll_delay = solo_node_ready_poll_interval(node_ready_started.elapsed()).min(remaining);
-                if let Some(ref mut rx) = cancel_rx {
-                    tokio::select! {
-                        _ = rx.changed() => {
-                            if *rx.borrow() {
-                                crate::host_server::stop_solo_node_only(state).await;
-                                stop_active_solo_im(state).await;
-                                return Err(SoloStartFailure::Cancelled);
-                            }
-                        }
-                        _ = tokio::time::sleep(poll_delay) => {}
-                    }
-                } else {
-                    tokio::time::sleep(poll_delay).await;
-                }
-            }
-            if !node_online {
-                crate::host_server::stop_solo_node_only(state).await;
-                stop_active_solo_im(state).await;
-                return Err(SoloStartFailure::Error(format!(
-                    "本机节点未能在预期时间内就绪（{} 秒）。",
-                    node_ready_timeout.as_secs()
-                )));
-            }
+        if let Err(failure) = readiness::wait_for_node(&gw_state_path, already_ready, &mut cancel_rx).await {
+            crate::host_server::stop_solo_node_only(state).await;
+            stop_active_solo_im(state).await;
+            return Err(failure);
         }
     }
 

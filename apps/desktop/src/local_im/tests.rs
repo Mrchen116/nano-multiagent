@@ -616,7 +616,9 @@ setInterval(() => {{}}, 60000);
     assert!(matches!(result, Err(SoloStartFailure::Cancelled)));
     assert!(!paths.solo_im_pid_path().exists());
     let cancelled_pid = fs::read_to_string(&spawned_pid_file).unwrap();
-    assert!(!crate::is_os_pid_alive(cancelled_pid.trim().parse().unwrap()));
+    assert!(!crate::is_os_pid_alive(
+        cancelled_pid.trim().parse().unwrap()
+    ));
 
     // 2. A slow-starting Solo IM (delays listening by 600ms) succeeds once the budget exceeds its boot delay.
     fs::write(
@@ -703,4 +705,33 @@ setTimeout(() => {
         }
         SoloStartFailure::Cancelled => panic!("unexpected cancellation"),
     }
+}
+
+#[tokio::test]
+async fn node_readiness_respects_connect_ack_and_requires_an_existing_gateway_to_be_connected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".gateway-state.json");
+    let (_tx, rx) = watch::channel(true);
+    let mut cancelled = Some(rx);
+
+    // A ready acknowledgement is sufficient only before a state file exists.
+    readiness::wait_for_node(&path, true, &mut cancelled)
+        .await
+        .unwrap();
+    assert!(matches!(
+        readiness::wait_for_node(&path, false, &mut cancelled).await,
+        Err(SoloStartFailure::Cancelled)
+    ));
+    fs::write(&path, r#"{"ready":true,"connected":false}"#).unwrap();
+    let (tx, rx) = watch::channel(false);
+    let mut cancel = Some(rx);
+    let (result, ()) = tokio::join!(readiness::wait_for_node(&path, true, &mut cancel), async {
+        tokio::task::yield_now().await;
+        tx.send(true).unwrap();
+    },);
+    assert!(matches!(result, Err(SoloStartFailure::Cancelled)));
+    fs::write(&path, r#"{"ready":true,"connected":true}"#).unwrap();
+    readiness::wait_for_node(&path, false, &mut None)
+        .await
+        .unwrap();
 }

@@ -1,5 +1,7 @@
+use super::SoloStartFailure;
 use super::{is_cancelled, ManagedSoloImProcess};
 use crate::host_server::{desktop_http, HostSharedState};
+use serde_json::Value;
 use std::time::Duration;
 use std::{fs, path::Path, process::Child, time::Instant};
 use tokio::sync::watch;
@@ -149,4 +151,58 @@ pub(super) async fn wait_for_health(
     }
 
     HealthOutcome::TimedOut
+}
+
+pub(super) async fn wait_for_node(
+    gw_state_path: &Path,
+    already_ready: bool,
+    cancel_rx: &mut Option<watch::Receiver<bool>>,
+) -> Result<(), SoloStartFailure> {
+    // `manageGateway(..., 'ensure-started')` acknowledges process spawn immediately while DSH
+    // boots and completes its WebSocket `node.register` handshake with Solo IM (~1-3s, longer on slow disks/AV).
+    if !(already_ready && !gw_state_path.exists()) {
+        let node_ready_timeout = solo_node_ready_timeout();
+        let node_ready_started = std::time::Instant::now();
+        let deadline = node_ready_started + node_ready_timeout;
+        let mut node_online = false;
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            if remaining.is_zero() {
+                break;
+            }
+            if is_cancelled(cancel_rx.as_ref()) {
+                return Err(SoloStartFailure::Cancelled);
+            }
+            if let Ok(raw) = fs::read_to_string(gw_state_path) {
+                if let Ok(gw) = serde_json::from_str::<Value>(&raw) {
+                    if gw["ready"].as_bool() == Some(true)
+                        && gw["connected"].as_bool() == Some(true)
+                    {
+                        node_online = true;
+                        break;
+                    }
+                }
+            }
+            let poll_delay =
+                solo_node_ready_poll_interval(node_ready_started.elapsed()).min(remaining);
+            if let Some(rx) = cancel_rx.as_mut() {
+                tokio::select! {
+                    _ = rx.changed() => {
+                        if *rx.borrow() {
+                            return Err(SoloStartFailure::Cancelled);
+                        }
+                    }
+                    _ = tokio::time::sleep(poll_delay) => {}
+                }
+            } else {
+                tokio::time::sleep(poll_delay).await;
+            }
+        }
+        if !node_online {
+            return Err(SoloStartFailure::Error(format!(
+                "本机节点未能在预期时间内就绪（{} 秒）。",
+                node_ready_timeout.as_secs()
+            )));
+        }
+    }
+    Ok(())
 }
