@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- 2026-12-23 (M1) 核对 5db464017 的 read_static_file_cached 和 static_handler_dev_source_bundle_stays_no_store_and_refreshes_on_file_change 后，纠正开发源缓存描述。保持原逻辑与断言，未调整产品设计。第八批的变异测试在同一次测试内复用未改变一侧的源码观察，修改侧始终全量重扫，保留 30 秒时限和全部反例。
+
 ## 现状分析
 
 ### 涉及范围
@@ -68,7 +70,7 @@ im_proxy 持有 im_proxy_request、检查预算、原始路径与查询匹配、
 
 ### 4. 静态资源和启动数据
 
-asset_cache 负责 bundle 指针元数据、失效和字节 LRU，保留 32 MiB 总量、单项 4 MiB、4096 项和原锁序。static_files 负责路径清理、MIME、缓存头、阻塞读取、入口缺失时一次重新解析、轨迹隔离与 SPA 回退。开发源仍绕过字节缓存，精确哈希产物才按已有规则 immutable。boot_context 在每次响应时向原始模板注入当前身份和版本，保留转义、更新启动计时及 no-store。轨迹页不注入主窗数据。
+asset_cache 负责 bundle 指针元数据、失效和字节 LRU，保留 32 MiB 总量、单项 4 MiB、4096 项和原锁序。static_files 负责路径清理、MIME、缓存头、阻塞读取、入口缺失时一次重新解析、轨迹隔离与 SPA 回退。开发源对客户端仍为 no-store，宿主按文件签名验证后可复用字节，缺失时间戳或读取期间发生变化时不缓存。精确哈希产物才按已有规则 immutable。boot_context 在每次响应时向原始模板注入当前身份和版本，保留转义、更新启动计时及 no-store。轨迹页不注入主窗数据。
 
 ### 5. 阅读与侧栏
 

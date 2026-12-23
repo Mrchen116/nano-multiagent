@@ -1,3 +1,5 @@
+use super::boot_context::escape_inline_script_json;
+use super::diagnostics::read_log_tail;
 use super::*;
 
 pub(super) fn render_seed_preparation_html(state: &HostSharedState) -> String {

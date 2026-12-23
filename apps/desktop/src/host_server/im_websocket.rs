@@ -1,3 +1,4 @@
+use super::startup::solo_startup_unavailable_detail;
 use super::*;
 
 pub(super) async fn handle_im_ws_proxy(

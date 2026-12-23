@@ -1,3 +1,4 @@
+use super::startup::require_seed_ready;
 use super::*;
 
 pub(super) const CAP_COOKIE_NAME: &str = "__crewden_desktop_cap";

@@ -63,7 +63,9 @@ pub(crate) mod lan;
 mod asset_cache;
 mod auth_routes;
 mod boot_context;
+mod diagnostics;
 mod history;
+mod host_control;
 mod html_preview;
 mod identity;
 mod im_proxy;
@@ -78,6 +80,7 @@ mod sidebar_terminal;
 mod solo_clone;
 mod solo_export;
 mod solo_network;
+mod startup;
 mod startup_page;
 mod startup_script;
 mod static_files;
@@ -86,6 +89,8 @@ mod work;
 mod workspace_files;
 mod workspaces;
 
+pub use diagnostics::write_host_state_snapshot;
+pub use host_control::handle_deep_link_url;
 pub(crate) use identity::verify_capability_guard;
 pub(crate) use local_bridge::{ping_local_bridge_with_timeout, ping_local_bridge};
 pub(crate) use node_lifecycle::{
@@ -96,52 +101,48 @@ pub use server_switch::apply_server_switch;
 pub use sessions::refresh_stored_session_serialized;
 pub(crate) use sessions::persist_auth_session_from_im;
 pub(crate) use sidebar::sidebar_blocked_solo_ports;
+pub use startup::spawn_seed_unpack_worker;
 pub(crate) use work::LocalWorkTicket;
 
-use asset_cache::{
-    StaticAssetBundleKey, StaticAssetCacheKey, StaticAssetByteCache, CachedUiBundleEntry,
-    read_and_cache_static_file, read_static_file_cached,
-};
+use asset_cache::{StaticAssetByteCache, CachedUiBundleEntry};
 use auth_routes::{
     handle_im_auth_login, handle_im_auth_register, handle_im_auth_setup,
     handle_im_auth_pair_redeem, handle_im_auth_refresh, handle_im_auth_logout,
 };
-use boot_context::{inject_desktop_boot_script, escape_inline_script_json};
+use diagnostics::{handle_internal_status, handle_get_context};
 use history::{
     handle_history_socket, handle_history_state, handle_history_read, handle_history_write,
 };
-use html_preview::{
-    WORKSPACE_HTML_PREVIEW_MAX_BYTES, WORKSPACE_HTML_TICKET_TTL_SECS,
-    WORKSPACE_HTML_TICKET_MAX_ENTRIES, WORKSPACE_HTML_PREVIEW_CSP,
-    handle_workspace_html_preview,
+use host_control::{
+    handle_bootstrap, handle_internal_reload, handle_internal_deep_link,
+    handle_internal_attention, handle_v1_attention, handle_get_updater,
+    handle_post_updater_check, handle_put_updater_preferences, handle_post_updater_apply,
+    handle_post_updater_cancel, handle_post_updater_open_installer,
+    handle_post_updater_dismiss, handle_internal_shutdown, handle_open_external,
 };
-use identity::{
-    CAP_COOKIE_NAME, VerifiedAuthIdentity, verify_reload_token, extract_bearer_token,
-    authenticate_caller, authenticate_at, local_node_caller, authenticate_local_session_caller,
-};
+use html_preview::handle_workspace_html_preview;
+use identity::{CAP_COOKIE_NAME, VerifiedAuthIdentity, extract_bearer_token, authenticate_at};
 use im_proxy::{
     CREATE_CONFIG_ACKS, inspection_timeout, im_proxy_request, percent_decode_ascii,
-    is_valid_im_id_segment, verify_html_preview_origin_guard, handle_im_http_proxy,
+    is_valid_im_id_segment, handle_im_http_proxy,
 };
 use im_websocket::handle_im_ws_proxy;
 use local_bridge::{BoxedIpcRead, BoxedIpcWrite, connect_local_bridge_ipc, write_local_bridge};
 use node_admin::{
-    local_admin_task, invoke_local_admin, handle_local_inspect, handle_local_probe_workers,
-    handle_local_refresh_workers, handle_local_upsert_acp_worker,
-    handle_local_delete_acp_worker, handle_local_browser,
+    handle_local_inspect, handle_local_probe_workers, handle_local_refresh_workers,
+    handle_local_upsert_acp_worker, handle_local_delete_acp_worker, handle_local_browser,
 };
-use node_lifecycle::{
-    start_background_remote_node_if_managed, change_local_node, handle_local_connect,
-    handle_local_lifecycle, handle_local_config,
-};
+use node_lifecycle::{handle_local_connect, handle_local_lifecycle, handle_local_config};
 use server_switch::{handle_put_server, handle_dismiss_pending_server};
-use sessions::{RefreshFlight, clear_auth_session_for_origin};
+use sessions::RefreshFlight;
+#[cfg(test)]
+use sessions::clear_auth_session_for_origin;
 use sidebar::{
-    sidebar_session_snapshot, handle_sidebar_bootstrap, handle_sidebar_update_prefs,
-    handle_sidebar_events_prepare, handle_sidebar_events_ws, handle_sidebar_browser_open,
-    handle_sidebar_browser_action, handle_sidebar_browser_snapshot,
-    handle_sidebar_browser_snapshot_bytes, handle_sidebar_browser_download_action,
-    handle_sidebar_recent_delete, handle_sidebar_conversation_close,
+    handle_sidebar_bootstrap, handle_sidebar_update_prefs, handle_sidebar_events_prepare,
+    handle_sidebar_events_ws, handle_sidebar_browser_open, handle_sidebar_browser_action,
+    handle_sidebar_browser_snapshot, handle_sidebar_browser_snapshot_bytes,
+    handle_sidebar_browser_download_action, handle_sidebar_recent_delete,
+    handle_sidebar_conversation_close,
 };
 use sidebar_terminal::{
     handle_sidebar_terminal_create, handle_sidebar_terminal_ws, handle_sidebar_terminal_status,
@@ -152,7 +153,10 @@ use solo_clone::{
 };
 use solo_export::{handle_solo_docker_export, handle_solo_docker_export_reveal};
 use solo_network::{handle_get_solo_network, handle_put_solo_network};
-use startup_page::render_seed_preparation_html;
+use startup::{
+    load_or_init_host_config, load_sessions, bind_persisted_loopback, handle_solo_retry,
+    handle_seed_retry,
+};
 use static_files::handle_static_or_spa;
 use trajectory::{
     LocalTrajectoryTicket, handle_local_trajectory_prepare, handle_local_trajectory_ws,
@@ -163,27 +167,8 @@ use workspace_files::{
 };
 use workspaces::{handle_get_workspaces, handle_post_workspaces_manage};
 
-#[cfg(test)]
-use auth_routes::forward_im_auth_establish;
-#[cfg(test)]
-use html_preview::inject_local_html_preview_bridge;
-#[cfg(test)]
-use im_proxy::{
-    WINDOWS_INSPECTION_RPC_SECS, WINDOWS_CONFIG_ACK_SECS, IM_RESPONSE_MARGIN_SECS,
-    is_html_preview_proxy_path, has_single_nonempty_preview_token, is_video_stream_proxy_path,
-    has_only_nonempty_query_param,
-};
-#[cfg(test)]
-use solo_clone::patch_cloned_agent_config;
-#[cfg(test)]
-use static_files::{
-    CACHE_CONTROL_NO_STORE, CACHE_CONTROL_IMMUTABLE_ASSET, cache_control_for_frontend_asset,
-    cache_control_for_trajectory_asset,
-};
-#[cfg(test)]
-use trajectory::{TrajectoryPrepareBody, authorize_chat_attachment};
-#[cfg(test)]
-use workspaces::build_workspaces_snapshot;
+#[derive(Deserialize)]
+struct EmptyUpdaterBody {}
 
 const API_TIMEOUT: Duration = Duration::from_secs(15);
 const PROXY_TIMEOUT: Duration = Duration::from_secs(150);
@@ -284,169 +269,6 @@ impl HostSharedState {
             *self.im_clients.write().unwrap() = next;
         }
     }
-
-    pub fn is_seed_ready(&self) -> bool {
-        matches!(*self.seed_status.read().unwrap(), SeedPreparationState::Ready)
-    }
-
-    pub fn node_supervision_error(&self, storage_key: &str) -> Option<LocalNodeSupervisionError> {
-        self.node_supervision_errors
-            .read()
-            .unwrap()
-            .get(storage_key)
-            .cloned()
-    }
-
-    /// Persist a workspace supervision error and notify the active window only when it changes.
-    pub fn set_node_supervision_error(
-        &self,
-        storage_key: &str,
-        error: LocalNodeSupervisionError,
-    ) -> bool {
-        let changed = {
-            let mut errors = self.node_supervision_errors.write().unwrap();
-            if errors.get(storage_key) == Some(&error) {
-                false
-            } else {
-                errors.insert(storage_key.to_string(), error);
-                true
-            }
-        };
-        if changed && self.host_config.read().unwrap().storage_key() == storage_key {
-            self.ui_bridge.notify_host_context_updated();
-        }
-        changed
-    }
-
-    /// Clear a workspace supervision error and notify the active window only if an error existed.
-    pub fn clear_node_supervision_error(&self, storage_key: &str) -> bool {
-        let removed = self
-            .node_supervision_errors
-            .write()
-            .unwrap()
-            .remove(storage_key)
-            .is_some();
-        if removed && self.host_config.read().unwrap().storage_key() == storage_key {
-            self.ui_bridge.notify_host_context_updated();
-        }
-        removed
-    }
-
-    pub fn seed_error(&self) -> Option<String> {
-        match &*self.seed_status.read().unwrap() {
-            SeedPreparationState::Failed(msg) => Some(msg.clone()),
-            _ => None,
-        }
-    }
-
-    pub fn is_solo_ready(&self) -> bool {
-        matches!(*self.solo_status.read().unwrap(), SoloStartupState::Ready)
-    }
-
-    pub(crate) fn set_solo_ready(&self) {
-        *self.solo_status.write().unwrap() = SoloStartupState::Ready;
-        self.clear_solo_startup_progress();
-        let _ = write_host_state_snapshot(self);
-    }
-
-    pub(crate) fn set_solo_failed(&self, msg: String) {
-        *self.solo_status.write().unwrap() = SoloStartupState::Failed(msg);
-        self.clear_solo_startup_progress();
-        let _ = write_host_state_snapshot(self);
-    }
-
-    pub(crate) fn begin_solo_startup_progress(&self, phase: SoloStartupPhase) {
-        *self.solo_startup_progress.write().unwrap() = SoloStartupProgress::start(phase);
-    }
-
-    pub(crate) fn set_solo_startup_phase(&self, phase: SoloStartupPhase) {
-        self.solo_startup_progress.write().unwrap().set_phase(phase);
-    }
-
-    pub(crate) fn clear_solo_startup_progress(&self) {
-        self.solo_startup_progress.write().unwrap().clear();
-    }
-
-    pub fn solo_startup_phase(&self) -> Option<SoloStartupPhase> {
-        self.solo_startup_progress.read().unwrap().phase
-    }
-
-    pub fn solo_startup_elapsed_ms(&self) -> Option<u64> {
-        self.solo_startup_progress.read().unwrap().elapsed_ms()
-    }
-
-    pub fn solo_error(&self) -> Option<String> {
-        self.solo_status.read().unwrap().error()
-    }
-
-    pub fn is_solo_update_paused(&self) -> bool {
-        self.solo_update_paused
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    pub fn effective_solo_state(&self, cfg: &PersistedHostConfig) -> SoloStartupState {
-        if cfg.is_solo() {
-            self.solo_status.read().unwrap().clone()
-        } else {
-            SoloStartupState::Ready
-        }
-    }
-
-    pub fn is_workspace_ready(&self, cfg: &PersistedHostConfig) -> bool {
-        self.is_seed_ready() && (!cfg.is_solo() || self.is_solo_ready())
-    }
-
-    /// Return true when `sessions.json` already holds a valid, active persisted Solo user profile
-    /// so returning Solo users can boot directly into the cached React SPA while local IM starts.
-    pub fn has_returning_solo_session(&self) -> bool {
-        let cfg = self.host_config.read().unwrap().clone();
-        let sessions = self.sessions.read().unwrap();
-        let Some(entry) = sessions.by_origin.get(SOLO_STORAGE_KEY) else {
-            return false;
-        };
-        if entry.refresh_token.trim().is_empty() {
-            return false;
-        }
-        let Some(ref cached_user) = entry.cached_user else {
-            return false;
-        };
-        if cached_user.get("membership_status").and_then(Value::as_str) != Some("active") {
-            return false;
-        }
-        let probe_origin = if cfg.im_origin.trim().is_empty() {
-            cfg.solo_runtime_im_origin()
-        } else {
-            cfg.im_origin.clone()
-        };
-        generated_desktop_local::valid_desktop_boot(&json!({
-            "imOrigin": probe_origin,
-            "contextEpoch": cfg.context_epoch,
-            "platform": current_desktop_platform_id(),
-            "hasStoredSession": true,
-            "cachedUser": cached_user,
-        }))
-    }
-
-    /// Return true when active Solo mode can skip the blocking splash page and serve the React SPA
-    /// directly into `offline_cached` mode while local Solo IM finishes starting in the background.
-    pub fn can_boot_solo_offline_cache(&self, cfg: &PersistedHostConfig) -> bool {
-        cfg.is_solo() && self.is_seed_ready() && self.has_returning_solo_session()
-    }
-
-    pub fn is_solo_process_running(&self) -> bool {
-        let mut guard = self.solo_im.lock().unwrap();
-        if let Some(proc) = guard.as_mut() {
-            return proc.child.try_wait().ok().flatten().is_none();
-        }
-        false
-    }
-
-    pub fn active_solo_runtime_origin(&self) -> String {
-        if let Some(ref proc) = *self.solo_im.lock().unwrap() {
-            return proc.runtime_origin.clone();
-        }
-        self.host_config.read().unwrap().solo_runtime_im_origin()
-    }
 }
 
 pub struct RunningHostServer {
@@ -479,285 +301,6 @@ fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
-}
-
-fn load_or_init_host_config(
-    paths: &DesktopPaths,
-    seed_archives_dir: Option<&Path>,
-    dev_repo_root: Option<&Path>,
-    override_origin: Option<&str>,
-    initial_deep_link: Option<&str>,
-) -> PersistedHostConfig {
-    let fallback_origin = resolve_default_im_origin(paths, seed_archives_dir);
-    let preset_origin = resolve_preset_default_im_origin(paths, seed_archives_dir);
-    let valid_connect_deep_link = initial_deep_link.is_some_and(|dl| {
-        matches!(
-            classify_deep_link_connect(dl),
-            DeepLinkConnectOutcome::Valid { .. }
-        )
-    });
-
-    let mut cfg = match fs::read_to_string(paths.host_config_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<PersistedHostConfig>(&raw).ok())
-    {
-        Some(mut disk_cfg) => {
-            if disk_cfg.solo_im_port == 0 {
-                disk_cfg.solo_im_port = DEFAULT_SOLO_IM_PORT;
-            }
-            if disk_cfg.is_solo() {
-                disk_cfg.im_origin = disk_cfg.runtime_im_origin();
-            } else {
-                match normalize_im_origin(&disk_cfg.im_origin) {
-                    Ok(valid) => disk_cfg.im_origin = valid,
-                    Err(reason) => {
-                        append_host_log(
-                            Some(paths),
-                            "WARN",
-                            &format!(
-                                "Resetting invalid persisted im_origin '{}' to '{}': {}",
-                                disk_cfg.im_origin, fallback_origin, reason
-                            ),
-                        );
-                        disk_cfg.im_origin = fallback_origin.clone();
-                        disk_cfg.context_epoch = disk_cfg.context_epoch.saturating_add(1);
-                    }
-                }
-            }
-            disk_cfg
-        }
-        None => {
-            let can_run_solo = crate::local_node::default_seed_archives_dir(seed_archives_dir)
-                .is_some()
-                || resolve_active_bundle(paths, SOLO_STORAGE_KEY, dev_repo_root)
-                    .map(|b| bundle_supports_solo(&b))
-                    .unwrap_or(false);
-            if valid_connect_deep_link {
-                PersistedHostConfig {
-                    persisted_port: 0,
-                    im_origin: fallback_origin,
-                    context_epoch: 1,
-                    workspace_mode: WorkspaceMode::Remote,
-                    solo_im_port: DEFAULT_SOLO_IM_PORT,
-                    last_remote_im_origin: preset_origin,
-                    solo_lan_enabled: false,
-                    solo_tailscale_enabled: false,
-                    workspaces_initialized: false,
-                    saved_workspaces: Vec::new(),
-                }
-            } else if let Some(preset) = preset_origin {
-                PersistedHostConfig {
-                    persisted_port: 0,
-                    im_origin: preset.clone(),
-                    context_epoch: 1,
-                    workspace_mode: WorkspaceMode::Remote,
-                    solo_im_port: DEFAULT_SOLO_IM_PORT,
-                    last_remote_im_origin: Some(preset),
-                    solo_lan_enabled: false,
-                    solo_tailscale_enabled: false,
-                    workspaces_initialized: false,
-                    saved_workspaces: Vec::new(),
-                }
-            } else if can_run_solo {
-                PersistedHostConfig {
-                    persisted_port: 0,
-                    im_origin: format!("http://127.0.0.1:{}", DEFAULT_SOLO_IM_PORT),
-                    context_epoch: 1,
-                    workspace_mode: WorkspaceMode::Solo,
-                    solo_im_port: DEFAULT_SOLO_IM_PORT,
-                    last_remote_im_origin: None,
-                    solo_lan_enabled: false,
-                    solo_tailscale_enabled: false,
-                    workspaces_initialized: false,
-                    saved_workspaces: Vec::new(),
-                }
-            } else {
-                PersistedHostConfig {
-                    persisted_port: 0,
-                    im_origin: fallback_origin,
-                    context_epoch: 1,
-                    workspace_mode: WorkspaceMode::Remote,
-                    solo_im_port: DEFAULT_SOLO_IM_PORT,
-                    last_remote_im_origin: None,
-                    solo_lan_enabled: false,
-                    solo_tailscale_enabled: false,
-                    workspaces_initialized: false,
-                    saved_workspaces: Vec::new(),
-                }
-            }
-        }
-    };
-    if let Some(origin) = override_origin {
-        if let Ok(norm) = normalize_im_origin(origin) {
-            if cfg.workspace_mode != WorkspaceMode::Remote || cfg.im_origin != norm {
-                cfg.workspace_mode = WorkspaceMode::Remote;
-                cfg.im_origin = norm.clone();
-                cfg.context_epoch += 1;
-            }
-            cfg.last_remote_im_origin = Some(norm.clone());
-            if cfg.workspaces_initialized {
-                cfg.upsert_workspace(&cfg.storage_key(), WorkspaceMode::Remote, &norm, None, now_secs());
-            }
-        }
-    }
-    if cfg.context_epoch == 0 {
-        cfg.context_epoch = 1;
-    }
-    cfg
-}
-
-pub fn write_host_state_snapshot(state: &HostSharedState) -> Result<(), String> {
-    let cfg = state.host_config.read().unwrap().clone();
-    state.network_proxy.sync_verified_lan_direct_hosts(&cfg);
-    let seed_ready = state.is_seed_ready();
-    let ready = state.is_workspace_ready(&cfg);
-    let solo_state = state.effective_solo_state(&cfg);
-    write_private_json(
-        &state.paths.host_state_path(),
-        &HostRuntimeStateFile {
-            pid: std::process::id(),
-            port: state.port,
-            ready,
-            host_ready: true,
-            seed_ready,
-            im_origin: cfg.im_origin.clone(),
-            reload_token: state.reload_token.clone(),
-            boot_nonce: state.boot_nonce.clone(),
-            workspace_mode: cfg.workspace_mode,
-            solo_startup_state: Some(solo_state.as_str().to_string()),
-            solo_startup_error: if cfg.is_solo() {
-                solo_state.error()
-            } else {
-                None
-            },
-        },
-    )
-}
-
-pub fn spawn_seed_unpack_worker(state: Arc<HostSharedState>) {
-    let rt_handle = tokio::runtime::Handle::try_current().ok();
-    std::thread::spawn(move || {
-        match ensure_seed_bundle_installed(&state.paths, state.seed_archives_dir.as_deref()) {
-            Ok(_) => {
-                *state.seed_status.write().unwrap() = SeedPreparationState::Ready;
-                let cfg = state.host_config.read().unwrap().clone();
-                let storage_key = cfg.storage_key();
-                let _ = reconcile_webview_ui_cache(
-                    &state.paths,
-                    &storage_key,
-                    state.dev_repo_root.as_deref(),
-                    state.seed_archives_dir.as_deref(),
-                );
-                let _ = write_host_state_snapshot(&state);
-                if cfg.is_solo() {
-                    if let Some(ref handle) = rt_handle {
-                        let _enter = handle.enter();
-                        spawn_solo_workspace_startup(state.clone());
-                    }
-                    state.ui_bridge.notify_host_context_updated();
-                    if state.can_boot_solo_offline_cache(&cfg) {
-                        state.ui_bridge.reload_webview(None);
-                    }
-                } else {
-                    state.ui_bridge.reload_webview(None);
-                    if cfg.should_keep_solo_running(state.paths.solo_im_db_path().is_file())
-                        && is_solo_available(&state)
-                    {
-                        if let Some(ref handle) = rt_handle {
-                            let _enter = handle.enter();
-                            spawn_solo_workspace_startup(state.clone());
-                        }
-                    }
-                }
-            }
-            Err(err) => {
-                append_host_log(
-                    Some(&state.paths),
-                    "ERROR",
-                    &format!("Seed bundle preparation failed: {}", err),
-                );
-                *state.seed_status.write().unwrap() = SeedPreparationState::Failed(err);
-                let _ = write_host_state_snapshot(&state);
-            }
-        }
-    });
-}
-
-/// Evaluate a `crewden-desktop://...` deep link uniformly across cold start, Windows forward, and macOS `Opened`.
-pub fn handle_deep_link_url(state: &HostSharedState, raw_url: &str) {
-    match classify_deep_link_connect(raw_url) {
-        DeepLinkConnectOutcome::Valid {
-            origin,
-            is_cleartext_http,
-            pairing_code,
-            pairing_kind,
-        } => {
-            *state.deep_link_error.lock().unwrap() = None;
-            let cfg = state.host_config.read().unwrap().clone();
-            if pairing_code.is_some() || cfg.is_solo() || origin != cfg.im_origin {
-                *state.pending_server_switch.lock().unwrap() = Some(PendingServerSwitch {
-                    target_origin: origin,
-                    is_cleartext_http,
-                    pairing_code,
-                    pairing_kind,
-                });
-                state.ui_bridge.focus_window();
-                state.ui_bridge.notify_host_context_updated();
-            } else {
-                *state.pending_server_switch.lock().unwrap() = None;
-                state.ui_bridge.focus_window();
-            }
-        }
-        DeepLinkConnectOutcome::RejectedPublicHttp { attempted_origin } => {
-            *state.pending_server_switch.lock().unwrap() = None;
-            let msg = format!(
-                "已拦截不安全的明文连接请求（{}）。官方与公网 IM 服务必须使用 https:// 加密连接，当前服务保持不变。",
-                attempted_origin
-            );
-            append_host_log(Some(&state.paths), "WARN", &msg);
-            *state.deep_link_error.lock().unwrap() = Some(msg);
-            state.ui_bridge.focus_window();
-            state.ui_bridge.notify_host_context_updated();
-        }
-        DeepLinkConnectOutcome::Invalid(reason) => {
-            let msg = format!("无法识别的服务连接请求：{}", reason);
-            append_host_log(Some(&state.paths), "WARN", &msg);
-            *state.deep_link_error.lock().unwrap() = Some(msg);
-            state.ui_bridge.focus_window();
-            state.ui_bridge.notify_host_context_updated();
-        }
-        DeepLinkConnectOutcome::NotConnectUrl => {
-            if let Ok(Some((scope, route))) = crate::config::parse_notification_link(raw_url) {
-                let active = state.session_tx.borrow();
-                if active.as_ref().is_some_and(|session| session.notification_scope() == scope) {
-                    state.ui_bridge.activate_route(&route);
-                }
-            } else {
-                state.ui_bridge.focus_window();
-            }
-        }
-    }
-}
-
-fn load_sessions(paths: &DesktopPaths) -> StoredSessionsFile {
-    fs::read_to_string(paths.sessions_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<StoredSessionsFile>(&raw).ok())
-        .unwrap_or_default()
-}
-
-async fn bind_persisted_loopback(preferred_port: u16) -> Result<(TcpListener, u16), String> {
-    if preferred_port > 0 {
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", preferred_port)).await {
-            let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-            return Ok((listener, port));
-        }
-    }
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(|e| format!("Failed to bind loopback server: {}", e))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    Ok((listener, port))
 }
 
 /// Start the resident loopback server (`127.0.0.1:<persisted_port>`) and background notification daemon.
@@ -1022,472 +565,10 @@ fn json_error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, Json(json!({ "detail": detail.into() }))).into_response()
 }
 
-async fn handle_bootstrap(
-    State(state): State<Arc<HostSharedState>>,
-    Query(query): Query<desktop_http::BootstrapQuery>,
-) -> Response {
-    if query.nonce != state.boot_nonce {
-        return json_error(StatusCode::FORBIDDEN, "Invalid bootstrap nonce");
-    }
-    let next = query
-        .next
-        .as_deref()
-        .filter(|p| p.starts_with('/') && !p.starts_with("//"))
-        .unwrap_or("/chat");
-    let cookie = format!(
-        "{}={}; HttpOnly; SameSite=Strict; Path=/",
-        CAP_COOKIE_NAME, state.cap_token
-    );
-    let mut res = Redirect::temporary(next).into_response();
-    if let Ok(val) = HeaderValue::from_str(&cookie) {
-        res.headers_mut().insert(axum::http::header::SET_COOKIE, val);
-    }
-    res.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
-    res
-}
-
-async fn handle_internal_status(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_reload_token(&state, &headers) {
-        return err;
-    }
-    let cfg = state.host_config.read().unwrap().clone();
-    let storage_key = cfg.storage_key();
-    let seed_ready = state.is_seed_ready();
-    let ready = state.is_workspace_ready(&cfg);
-    let solo_state = state.effective_solo_state(&cfg);
-    let bundle = if seed_ready {
-        resolve_active_ui_bundle(&state.paths, &storage_key, state.dev_repo_root.as_deref()).ok()
-    } else {
-        None
-    };
-    let attn = state.ui_bridge.window_attention();
-    Json(json!({
-        "ready": ready,
-        "host_ready": true,
-        "seed_ready": seed_ready,
-        "seed_error": state.seed_error(),
-        "workspace_mode": cfg.workspace_mode.as_str(),
-        "storage_key": storage_key,
-        "solo_startup_state": solo_state.as_str(),
-        "solo_startup_error": if cfg.is_solo() { solo_state.error() } else { None },
-        "pid": std::process::id(),
-        "port": state.port,
-        "im_origin": cfg.im_origin,
-        "context_epoch": cfg.context_epoch,
-        "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
-        "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
-        "ws_connected": state.notification_center.is_ws_connected(),
-        "unread_total": state.notification_center.unread(),
-        "window_visible": attn.window_visible,
-        "window_focused": attn.visible_and_focused,
-        "has_unsaved_form": attn.has_unsaved_form,
-        "current_route": attn.current_route,
-        "active_ui_version": bundle.as_ref().map(|b| &b.version),
-        "active_node_bin": bundle.as_ref().map(|b| b.node_bin.to_string_lossy()),
-    }))
-    .into_response()
-}
-
-async fn handle_internal_reload(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_reload_token(&state, &headers) {
-        return err;
-    }
-    let origin = headers.get("x-crewden-im-origin").and_then(|header| header.to_str().ok());
-    if let Some(origin) = origin {
-        crate::updater::on_internal_reload_assets(&state, origin);
-    }
-    Json(json!({ "ok": true })).into_response()
-}
-
-#[derive(Deserialize)]
-struct DeepLinkBody {
-    url: Option<String>,
-    route: Option<String>,
-}
-
-async fn handle_internal_deep_link(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(body): Json<DeepLinkBody>,
-) -> Response {
-    if let Err(err) = verify_reload_token(&state, &headers) {
-        return err;
-    }
-    if let Some(ref raw_url) = body.url {
-        handle_deep_link_url(&state, raw_url);
-        return Json(json!({
-            "ok": true,
-            "im_origin": state.host_config.read().unwrap().im_origin,
-            "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
-            "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
-        }))
-        .into_response();
-    }
-    if let Some(ref target) = body.route {
-        if !target.trim().is_empty() {
-            state.ui_bridge.activate_route(target);
-            return Json(json!({ "ok": true, "route": target })).into_response();
-        }
-    }
-    state.ui_bridge.focus_window();
-    Json(json!({ "ok": true })).into_response()
-}
-
-#[derive(Deserialize)]
-struct AttentionBody {
-    #[serde(default)]
-    current_route: String,
-    has_unsaved_form: Option<bool>,
-    window_visible: Option<bool>,
-    loaded_ui_sha: Option<String>,
-}
-
-async fn handle_internal_attention(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(body): Json<AttentionBody>,
-) -> Response {
-    if let Err(err) = verify_reload_token(&state, &headers) {
-        return err;
-    }
-    if let Some(visible) = body.window_visible {
-        state.ui_bridge.set_window_visibility(visible);
-    }
-    if let Some(dirty) = body.has_unsaved_form {
-        state.ui_bridge.set_unsaved_form(dirty);
-    }
-    let redirect = if body.current_route.is_empty() {
-        None
-    } else {
-        state.ui_bridge.update_current_route(&body.current_route)
-    };
-    crate::updater::maybe_auto_apply_when_hidden(&state);
-    Json(json!({ "ok": true, "route": redirect.as_deref().unwrap_or(&body.current_route), "navigate_to": redirect })).into_response()
-}
-
-async fn handle_v1_attention(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(body): Json<AttentionBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    if let Some(sha) = &body.loaded_ui_sha {
-        let storage_key = state.host_config.read().unwrap().storage_key();
-        crate::updater::finish_ui_boot(&state, &storage_key, sha, true);
-    }
-    if let Some(dirty) = body.has_unsaved_form {
-        state.ui_bridge.set_unsaved_form(dirty);
-    }
-    let redirect = state.ui_bridge.update_current_route(&body.current_route);
-    crate::updater::maybe_auto_apply_when_hidden(&state);
-    Json(json!({ "ok": true, "route": redirect.as_deref().unwrap_or(&body.current_route), "navigate_to": redirect })).into_response()
-}
-
-#[derive(Deserialize, Default)]
-struct UpdaterCheckBody {
-    #[serde(default)]
-    manual: bool,
-}
-
-#[derive(Deserialize)]
-struct UpdaterPrefsBody {
-    auto_update: bool,
-}
-
-#[derive(Deserialize)]
-struct UpdaterDismissBody {
-    kind: String,
-}
-
-async fn handle_get_updater(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    Json(crate::updater::build_updater_snapshot(&state)).into_response()
-}
-
-async fn handle_post_updater_check(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    body: Option<Json<UpdaterCheckBody>>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    let manual = body.map(|Json(b)| b.manual).unwrap_or(true);
-    Json(crate::updater::check_for_updates(state, manual).await).into_response()
-}
-
-async fn handle_put_updater_preferences(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(body): Json<UpdaterPrefsBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    match crate::updater::set_auto_update_preference(state, body.auto_update).await {
-        Ok(snap) => Json(snap).into_response(),
-        Err(err) => json_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-    }
-}
-
-#[derive(Deserialize)]
-struct EmptyUpdaterBody {}
-
-async fn handle_post_updater_apply(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(_body): Json<EmptyUpdaterBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    let bearer = extract_bearer_token(&headers);
-    match crate::updater::apply_desktop_update(state, bearer).await {
-        Ok(snap) => Json(snap).into_response(),
-        Err(err) => json_error(StatusCode::CONFLICT, err),
-    }
-}
-
-async fn handle_post_updater_cancel(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(_body): Json<EmptyUpdaterBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    let bearer = extract_bearer_token(&headers);
-    match crate::updater::cancel_desktop_update(state, bearer).await {
-        Ok(snap) => Json(snap).into_response(),
-        Err(err) => json_error(StatusCode::CONFLICT, err),
-    }
-}
-
-async fn handle_post_updater_open_installer(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(_body): Json<EmptyUpdaterBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    match crate::updater::open_downloaded_installer(state).await {
-        Ok(snap) => Json(snap).into_response(),
-        Err(err) => json_error(StatusCode::BAD_REQUEST, err),
-    }
-}
-
-async fn handle_post_updater_dismiss(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(body): Json<UpdaterDismissBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    Json(crate::updater::dismiss_updater_notice(&state, &body.kind)).into_response()
-}
-
-async fn handle_internal_shutdown(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_reload_token(&state, &headers) {
-        return err;
-    }
-    let shutdown = state.shutdown_tx.lock().unwrap().take();
-
-    if let Some(tx) = shutdown { let _ = tx.send(()); }
-    Json(json!({ "ok": true })).into_response()
-}
-
-fn build_context_payload(state: &HostSharedState) -> Value {
-    let cfg = state.host_config.read().unwrap().clone();
-    let seed_err = state.seed_error();
-    let seed_guidance = seed_err.as_deref().map(seed_error_guidance);
-    let solo_state = state.effective_solo_state(&cfg);
-    let solo_starting = cfg.is_solo() && solo_state.as_str() == "starting";
-    let solo_failed = cfg.is_solo() && solo_state.as_str() == "failed";
-    let solo_phase = if solo_starting {
-        state.solo_startup_phase().map(SoloStartupPhase::as_str)
-    } else {
-        None
-    };
-    let solo_elapsed_ms = if solo_starting {
-        state.solo_startup_elapsed_ms()
-    } else {
-        None
-    };
-    let solo_slow = solo_starting && solo_elapsed_ms.unwrap_or(0) >= 30_000;
-    let include_logs = seed_err.is_some() || solo_failed || solo_slow;
-    let host_log_tail = if include_logs {
-        read_log_tail(&state.paths.host_log_path(), 4096)
-    } else {
-        None
-    };
-    let solo_log_tail = if include_logs {
-        read_log_tail(&state.paths.solo_im_log_path(), 4096)
-    } else {
-        None
-    };
-    let (network_proxy_effective, network_proxy_auth_required) =
-        state.network_proxy.context_fields();
-    let local_node_error = state.node_supervision_error(&cfg.storage_key());
-    json!({
-        "im_origin": cfg.im_origin,
-        "context_epoch": cfg.context_epoch,
-        "platform": current_desktop_platform_id(),
-        "seed_ready": state.is_seed_ready(),
-        "seed_error": seed_err,
-        "seed_error_guidance": seed_guidance,
-        "host_log_path": state.paths.host_log_path().to_string_lossy(),
-        "host_log_tail": host_log_tail,
-        "solo_log_path": state.paths.solo_im_log_path().to_string_lossy(),
-        "solo_log_tail": solo_log_tail,
-        "pending_server_switch": state.pending_server_switch.lock().unwrap().clone(),
-        "deep_link_error": state.deep_link_error.lock().unwrap().clone(),
-        "workspace_mode": cfg.workspace_mode.as_str(),
-        "storage_key": cfg.storage_key(),
-        "solo_available": is_solo_available(state),
-        "solo_startup_state": solo_state.as_str(),
-        "solo_startup_error": if cfg.is_solo() { solo_state.error() } else { None },
-        "solo_startup_phase": solo_phase,
-        "solo_startup_elapsed_ms": solo_elapsed_ms,
-        "solo_startup_timeout_secs": solo_im_health_timeout().as_secs(),
-        "last_remote_im_origin": cfg.last_remote_im_origin,
-        "network_proxy_effective": network_proxy_effective,
-        "network_proxy_auth_required": network_proxy_auth_required,
-        "local_node_error": local_node_error,
-    })
-}
-
-async fn handle_get_context(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    Json(build_context_payload(&state)).into_response()
-}
-
-async fn handle_solo_retry(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    let can_retry = state.is_seed_ready()
-        && state.host_config.read().unwrap().is_solo()
-        && matches!(
-            *state.solo_status.read().unwrap(),
-            SoloStartupState::Failed(_) | SoloStartupState::Starting
-        );
-    if can_retry {
-        spawn_solo_workspace_startup(state.clone());
-    }
-    Json(build_context_payload(&state)).into_response()
-}
-
-async fn handle_seed_retry(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    let should_spawn = {
-        let mut guard = state.seed_status.write().unwrap();
-        if matches!(*guard, SeedPreparationState::Failed(_)) {
-            *guard = SeedPreparationState::Preparing;
-            true
-        } else {
-            false
-        }
-    };
-    if should_spawn {
-        spawn_seed_unpack_worker(state.clone());
-    }
-    Json(build_context_payload(&state)).into_response()
-}
-
-#[derive(Deserialize)]
-struct OpenExternalBody {
-    url: String,
-}
-
-async fn handle_open_external(
-    State(state): State<Arc<HostSharedState>>,
-    headers: HeaderMap,
-    Json(body): Json<OpenExternalBody>,
-) -> Response {
-    if let Err(err) = verify_capability_guard(&state, &headers) {
-        return err;
-    }
-    match open_external_url(&state.paths, &body.url) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(msg) => json_error(StatusCode::BAD_REQUEST, msg),
-    }
-}
-
-fn require_seed_ready(state: &HostSharedState) -> Result<(), Response> {
-    if !state.is_seed_ready() {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "code": "seed_preparing",
-                "detail": state.seed_error().unwrap_or_else(|| "本机运行环境正在初始化，请稍候片刻".to_string()),
-            })),
-        )
-            .into_response());
-    }
-    Ok(())
-}
-
 fn urlencoding_segment(raw: &str) -> String {
     let mut u = url::Url::parse("http://localhost").unwrap();
     u.path_segments_mut().unwrap().push(raw);
     u.path().trim_start_matches('/').to_string()
-}
-
-/// Fast-fail Solo upstream IM/auth/WS traffic with 503 while local Solo IM is starting or failed
-/// so returning-user offline-cached SPA boots in <1s without waiting on slow loopback TCP retries.
-fn solo_startup_unavailable_detail(state: &HostSharedState, storage_key: &str) -> Option<String> {
-    if storage_key != SOLO_STORAGE_KEY {
-        return None;
-    }
-    match state.solo_status.read().unwrap().clone() {
-        SoloStartupState::Ready => None,
-        SoloStartupState::Starting => {
-            Some("Local Solo workspace is starting; cached mode active".to_string())
-        }
-        SoloStartupState::Failed(err) => {
-            Some(format!("Local Solo workspace failed to start: {}", err))
-        }
-    }
-}
-
-fn read_log_tail(path: &Path, max_bytes: usize) -> Option<String> {
-    let text = crate::config::read_file_tail_utf8(path, max_bytes)?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
 }
 
 pub async fn wait_for_addr_ready(addr: SocketAddr) -> bool {

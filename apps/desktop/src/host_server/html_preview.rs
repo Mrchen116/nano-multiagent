@@ -1,3 +1,4 @@
+use super::im_proxy::verify_html_preview_origin_guard;
 use super::*;
 
 pub(super) const WORKSPACE_HTML_PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;

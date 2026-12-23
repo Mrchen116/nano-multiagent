@@ -1,3 +1,4 @@
+use super::node_lifecycle::start_background_remote_node_if_managed;
 use super::*;
 
 async fn probe_workspace_node_online(state: &HostSharedState, storage_key: &str) -> (bool, bool) {

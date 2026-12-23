@@ -1,3 +1,4 @@
+use super::startup::solo_startup_unavailable_detail;
 use super::*;
 
 type RefreshError = (StatusCode, String);

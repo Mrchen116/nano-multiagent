@@ -1,3 +1,5 @@
+use super::identity::authenticate_local_session_caller;
+use super::sidebar::sidebar_session_snapshot;
 use super::*;
 
 #[derive(Deserialize)]

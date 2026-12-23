@@ -1,3 +1,4 @@
+use super::startup::solo_startup_unavailable_detail;
 use super::*;
 
 // Kept in sync with inspectionTimeouts(true).rpcMs by im-proxy-budget.test.ts.

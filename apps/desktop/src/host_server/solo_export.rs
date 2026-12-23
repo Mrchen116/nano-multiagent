@@ -1,3 +1,4 @@
+use super::startup::require_seed_ready;
 use super::*;
 
 #[derive(Deserialize)]

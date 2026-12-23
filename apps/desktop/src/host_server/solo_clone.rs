@@ -1,3 +1,6 @@
+use super::identity::local_node_caller;
+use super::node_admin::invoke_local_admin;
+use super::node_lifecycle::change_local_node;
 use super::*;
 
 pub(super) async fn handle_local_solo_assets(

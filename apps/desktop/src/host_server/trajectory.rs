@@ -1,3 +1,4 @@
+use super::identity::authenticate_caller;
 use super::*;
 
 #[derive(Clone)]
