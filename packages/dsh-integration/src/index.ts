@@ -852,24 +852,26 @@ export default class NanoRuntime {
       if (!isolatedAgentHome && !catalogOnly && requested.agentHome) {
         previewRoleHomes.set(previewId, requested.agentHome);
       }
-      if (!catalogOnly) {
-        if (isolatedAgentHome) {
-          previewDirectContext.set(previewId, { contextBundleEnabled: true });
-        } else {
-          const previewAgentHome = resolveAgentHome(requested, cwd);
-          if (previewAgentHome) {
-            const pluginsCheck = await inspectAgentPluginsDirectory(join(previewAgentHome, 'plugins'));
-            if (pluginsCheck.kind === 'standard') {
-              previewDirectContext.set(previewId, { contextBundleEnabled: pluginsCheck.contextBundleEnabled });
-            }
+      if (isolatedAgentHome) {
+        // Only the disposable home is known empty. The cwd can still declare extensions.
+        previewDirectContext.set(previewId, { contextBundleEnabled: true });
+      } else if (!catalogOnly) {
+        const previewAgentHome = resolveAgentHome(requested, cwd);
+        if (previewAgentHome) {
+          const pluginsCheck = await inspectAgentPluginsDirectory(join(previewAgentHome, 'plugins'));
+          if (pluginsCheck.kind === 'standard') {
+            previewDirectContext.set(previewId, { contextBundleEnabled: pluginsCheck.contextBundleEnabled });
           }
         }
       }
       observe('preview.start');
       try {
         inspectionAbort.signal.throwIfAborted();
+        // Registration starts mounting immediately. Catalog tools must see the schedule
+        // owner before mounting, or their order races computer_use registration.
+        if (catalogOnly) await this.cron.setEnabled(previewId, true);
         unregister = await ctx.agentPresets.register({ id: preset, plugins: [{ id: 'nano-agent-config', name: '@nano/dsh-integration/agent-config', config: { agentId: previewId } }] });
-        await this.cron.setEnabled(previewId, true);
+        if (!catalogOnly) await this.cron.setEnabled(previewId, true);
         handle = await ctx.agents.create({sessionId:SessionId(previewId),meta:{cwd,agentPreset:preset},signal:inspectionAbort.signal,
           agentOptions:{provider:config.provider,model:config.model,...(config.reasoningEffort?{reasoningEffort:ReasoningEffortId(config.reasoningEffort)}:{}),...(config.maxTokens!==undefined?{maxTokens:config.maxTokens}:{})},
           setup:async agentCtx => {await ctx.agentPresets.mount(agentCtx,preset);}});
