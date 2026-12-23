@@ -6,7 +6,7 @@
 
 ## 现象与复现
 
-Windows 作业 158753481681、158819349931 在 install-location.ps1:101 失败。已有探针在 a9c3dffe0 与 34c4eca13 上复现。安装包已就绪，用户点击安装，在后台校验期间对同一服务自动检查同一目标，打开报 Update target changed。
+Windows 作业 158753481681、158819576124 在 install-location.ps1:101 失败。已有探针在 a9c3dffe0 与 34c4eca13 上复现。安装包已就绪，用户点击安装，在后台校验期间对同一服务自动检查同一目标，打开报 Update target changed。
 
 ## 根因
 

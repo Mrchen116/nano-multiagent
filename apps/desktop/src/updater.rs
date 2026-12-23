@@ -3189,7 +3189,7 @@ async fn open_installer_with(
                 && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
                 .ok_or("Update target changed")?;
             let mut shutdown = worker.shutdown_tx.lock().unwrap();
-            if shutdown.is_none() { return Err("Already shutting down".into()); }
+            if shutdown.is_none() || crate::quit::started().is_some() { return Err("Already shutting down".into()); }
             // Keep the marker until the helper has successfully relaunched.
             let marker = path.with_extension("manual-install");
             let install = fs::write(&marker, []).and_then(|_| crate::mac_update::launch(staged, &marker));
@@ -3220,7 +3220,7 @@ async fn open_installer_with(
             && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
             .ok_or("Update target changed")?;
         let shutdown = worker.shutdown_tx.lock().unwrap();
-        if shutdown.is_none() {
+        if shutdown.is_none() || crate::quit::started().is_some() {
             return Err("Already shutting down".into());
         }
         if let Some(mut helper) = launch(&path)? {
@@ -3783,10 +3783,14 @@ mod tests {
 
         // Pause the blocking worker inside the verification window. Poll the same-origin
         // check through admission, keeping any pending request alive until launch returns.
-        let (entered, verifying) = tokio::sync::oneshot::channel();
-        let (resume, gate) = std::sync::mpsc::channel();
-        server.state.updater.by_origin.lock().unwrap().get_mut(&im_origin).unwrap()
-            .verification_gate = Some((entered, gate));
+        let pause_verification = || {
+            let (entered, verifying) = tokio::sync::oneshot::channel();
+            let (resume, gate) = std::sync::mpsc::channel();
+            server.state.updater.by_origin.lock().unwrap().get_mut(&im_origin).unwrap()
+                .verification_gate = Some((entered, gate));
+            (verifying, resume)
+        };
+        let (verifying, resume) = pause_verification();
         let check = check_for_updates(server.state.clone(), false);
         tokio::pin!(check);
         let (opened, checked) = tokio::join!(
@@ -3838,6 +3842,20 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(build_updater_snapshot(&server.state).phase, "installer_ready");
+
+        // Returning to the same origin and manifest must not revive a stale click.
+        let (verifying, resume) = pause_verification();
+        let (stale, ()) = tokio::join!(
+            open_installer_with(server.state.clone(), |_| panic!("launched across contexts")),
+            async {
+                verifying.await.unwrap();
+                crate::host_server::apply_server_switch(&server.state, "https://other.invalid").unwrap();
+                crate::host_server::apply_server_switch(&server.state, &im_origin).unwrap();
+                resume.send(()).unwrap();
+            }
+        );
+        assert_eq!(stale.unwrap_err(), "Update target changed");
+        assert_eq!(check_for_updates(server.state.clone(), true).await.phase, "installer_ready");
 
         let shutdown = server.state.shutdown_tx.lock().unwrap().take();
         let stopped = open_installer_with(server.state.clone(), |_| panic!("launched during shutdown")).await;
