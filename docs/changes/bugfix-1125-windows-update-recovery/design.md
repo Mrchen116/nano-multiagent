@@ -19,3 +19,17 @@
 ## 审查补充
 - 发布与 GC 共用 desktop_home 下独立文件锁，忙时跳过 GC 或明确返回发布忙。进入 seed/OTA 准备与 GC 前先拒绝重解析的 versions，隔离位置为 desktop_home 下随机命名的直接子目录，避开 GC。回归跨一次清理检查隔离内容、有效版本与外部哨兵。
 - 按委托分两阶段验收。本 PR 独立审查覆盖宿主生产入口、隔离文件、锁、HTTP 与真实子进程替身。Windows 实机产品验收由委托方统一安排，在合入前由独立 product-journey-review 复核对应 SHA 的隔离 Desktop 和 Setup 原始记录，覆盖后启动及数据保留，旧宿主仍在时录制点击、进行中防重、失败提示及重试短片；原始日志、录屏路径与版本随联验交接，不入库。缺实机证据保持实机待验，不以 CI 或替身代替。禁止本线程操作真实安装。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 受影响范围与验证 |
+|---|---|---|
+| Web | platform-exempt | 无网页改动，沿用既有更新状态 |
+| Desktop (macOS) | native-sync | 共享发布与停机逻辑，Rust 宿主回归覆盖原安装分支 |
+| Desktop (Windows) | native-sync | 版本恢复、停机和安装助手，Windows CI 与委托方联验 |
+| iOS | platform-exempt | 无移动端契约或入口改动 |
+| Node (macOS / Windows / Linux) | platform-exempt | 节点生命周期协议未改，Desktop 继续使用现有停机入口 |
+
+### 实施复核
+M1 与 apps/node/src/update-worker.ts 共用每 SHA 的 .publish-lock 目录，忙时明确失败，清理跳过该锁和被锁版本。Windows 在句柄关闭时清理本次锁；seed 准备与指针收尾共用版本锁。
+M3 继续使用既有 switching 和 installer_launch_failed，不增加交互。桌面四个更新入口对安装过程省略热切换专属承诺，Windows 安装失败统一提示未完成和重试。通过现有组件渲染测试核对。
