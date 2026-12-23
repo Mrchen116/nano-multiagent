@@ -39,3 +39,31 @@ R1-R1 accepted，按原表更正历史数字并注明解包。R1-R2 accepted，�
 ### Author Resolutions 补充
 
 实施审查 W1 accepted，Windows 计划任务不受隔离目录完整约束，增加一次性 Windows Sandbox 前置与普通账号拒绝。请求复核影响。
+
+## Round 2
+
+### Metadata
+
+- reviewer: Codex /root/design
+- target: refactor-1137-desktop-perf @ 448898d87，Windows 隔离修订及 Author Resolutions
+- review_mode: delta
+- mode_reason: 仅收紧 Windows 手动基准的运行前置与回收说明，共享旅程和 M1 不变
+- started_at: 2026-12-24T01:21:40+09:00
+- completed_at: 2026-12-24T01:22:01+09:00
+- duration: 21s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1。六轮测量、身份、Mac 实包证据、原有 smoke/nightly 和无产品 delta 的判断不变。Windows 运行前置按本轮修订执行。
+- apps/node/src/lifecycle.ts:1043–1049 调用 Windows start。packaging/desktop/windows/DesktopGatewayHost.cs:172–191、414–434 显示关闭登录自启动仍会注册并运行交互用户任务，stop 不删除任务。仅隔离目录和父进程环境无法覆盖该系统写入。
+- Windows 手动基准必须在新建且无私人配置或凭据的 Windows Sandbox 内运行，候选放在沙盒本地。普通账号在启动前拒绝，账号名检查仅防误操作。导出报告后成功和失败均须销毁沙盒，脚本自身的清理结果不证明任务已回收。此方案保留原包及统一 CLI，不需改产品或操作日常系统。比较限定同机同沙盒条件，不能直接套用旧实机数据。实机执行仍由负责人安排。
+
+### 历史问题闭环与 Issues
+
+- R1-R1 accepted，motivation 已更正为 0.627–0.641 秒且注明含解包，closed。
+- R1-R2 accepted，tests/integration/windows/desktop.mjs 位于既有选路范围，closed。
+- 实施审查 W1 accepted，隔离与回收前置在设计层面 closed。实际拒绝和报告仍由代码复审验证。无新增问题。
