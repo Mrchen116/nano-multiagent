@@ -95,3 +95,30 @@ Approved，0 CRITICAL / 0 WARNING
 ### 历史问题闭环与 Issues
 
 R2 记录的问题保持关闭。无新增问题。
+
+## Round 4
+
+### Metadata
+
+- reviewer: Codex /root/design
+- target: refactor-1137-desktop-perf @ 928ac9971，持久入口修订与 M1 R4
+- review_mode: delta
+- mode_reason: 替换托管入口的产物选择、下载和校验，保留运行环境、安装接口与六轮旅程
+- started_at: 2026-12-24T02:35:00+09:00
+- completed_at: 2026-12-24T02:35:36+09:00
+- duration: 36s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与证据
+
+- retained_from: Round 1、Round 2 和 Round 3 的宿主隔离、六轮观测、普通账号拒绝和手动执行约束。R4 取代 R3 的固定快照，历史 PR 产物仅作运行段证据。稳定发行协议内的新版本无需改 YAML。无产品 delta、部署或原选路变更。
+- 独立只读核验本仓 releases/tags/v2.12.0 与 git/ref/tags/v2.12.0。正式发行的 target_commitish 和轻量标签都指向 ea7dc5beb5740723bcdbb65bd619e447987256c8，发布和目标资产上传者均为 github-actions[bot]。按 ID 917099776 读取 manifest，实算 SHA256 与发行记录相符，版本 2.12.0、平台 desktop-win32-x64、源码一致。清单的安装包摘要及 102693933 字节大小与发行资产 917097823 元数据一致。本轮未下载或运行安装包。
+- node-release.yml 发布并保留相应平台清单。新入口仅在本仓指定分支从固定 GitHub API 根据版本、完整 SHA 和同一发行资产 ID 下载，先校验主体、来源和两份文件摘要，再交付既有安装段。无需候选清单或用户 URL，令牌限下载步骤，无新增 PR 作业。
+- 按 product-journey-review 核对证据边界。成功的托管 push run 51382442866 对应 b1d32045f，比较该提交和审查基线的 desktop-benchmark.yml，安装及六轮执行段一致。M1 代码复审须再核对 R4 实现保留该段，检查真实正式版下载校验和无效来源、版本或摘要拒绝。旧 run 仅覆盖共用安装运行段，不代表稳定发行已经实跑或默认分支已注册入口。
+
+### 历史问题闭环与 Issues
+
+历史项保持关闭，无新增问题。
