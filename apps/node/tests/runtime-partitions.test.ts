@@ -31,11 +31,11 @@ const workflow=(id:string,parentSessionId:string)=>({id,parentSessionId,inputIds
 const knowledgeFact=(id:string,agentId:string)=>({id,agentId,rootSessionId:'root-'+agentId,sessionId:'root-'+agentId,
   turn:1,kind:'memory',action:'add',path:'notes.md'});
 const submit={inputId:'input',mode:'inject',content:[{type:'text',text:'hello'}],source:{kind:'human',actorId:'owner',channel:'test',messageId:'input'}};
-function fixture(){
+function fixture(cold = false, busy = false){
   const agents=[config('ordinary'),config('pa',true)];
   const bindings=agents.map(agent=>({agentId:agent.agentId,sessionId:`root-${agent.agentId}`,ownerId:'owner',cwd:agent.workspace,revision:'1',conversationId:'dm'})) as SessionBinding[];
   const errors:unknown[]=[];const hosts=new Map<string,Host>();
-  const runtime=new RuntimePartitions({agents,bindings:()=>bindings,create:partition=>{const host=new Host();hosts.set(partition.key,host);return host;},onError:error=>errors.push(error)});
+  const runtime=new RuntimePartitions({agents,configurationBusy:()=>busy,bindings:()=>bindings,create:partition=>{const host=new Host();host.available=!cold;hosts.set(partition.key,host);return host;},onError:error=>errors.push(error)});
   return {runtime,hosts,errors,ordinary:hosts.get('ordinary')!,pa:hosts.get('personal:pa:1')!};
 }
 it('keeps sessions, child callbacks and configuration in their trusted host',async()=>{
@@ -440,4 +440,54 @@ it('does not mark ordinary dormant when suspend() fails during reclaimDormantOrd
   expect(await runtime.reclaimDormantOrdinaryIfEmpty()).toBe(false);
   expect(runtime.isDormant('ordinary')).toBe(false);
   expect(errors).toHaveLength(1);
+});
+
+it.each(['relay', 'agent'])('overlaps cold PA launch once with ordinary onReady (%s first)', async first => {
+  const {runtime, ordinary, pa} = fixture(true);
+  const ready = Promise.withResolvers<void>();
+  const target = runtime.forAgent('pa');
+  const events: string[] = [];
+  ordinary.start = async () => {
+    events.push('ordinary');
+    await Promise.resolve();
+    ordinary.available = true;
+    await ready.promise;
+    events.push('ready');
+  };
+  pa.start = async () => {
+    events.push('pa');
+    await runtime.waitForStartup(target);
+    await runtime.personalModelSnapshot(target);
+    events.push('snapshot');
+    pa.available = true;
+  };
+  const relay = () => runtime.start(), agent = () => runtime.startAgent('pa');
+  const starts = first === 'relay' ? [relay(), agent()] : [agent(), relay()];
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(events).toEqual(['ordinary', 'pa']);
+  expect(runtime.availableFor('pa')).toBe(false);
+  await expect(runtime.request('configuration.prepare', {config: config('pa', true)})).rejects.toThrow('recovery pending');
+  ready.resolve();
+  await Promise.all(starts);
+  expect(events).toEqual(['ordinary', 'pa', 'ready', 'snapshot']);
+  expect(runtime.availableFor('pa')).toBe(true);
+});
+
+it('lets ordinary replay pending PA configuration without waiting for its own ready callback', async () => {
+  const {runtime, ordinary, pa} = fixture(true, true);
+  let launches = 0;
+  pa.start = async () => {
+    launches++;
+    await runtime.waitForStartup(runtime.forAgent('pa'));
+    await runtime.personalModelSnapshot(runtime.forAgent('pa'));
+    pa.available = true;
+  };
+  ordinary.start = async () => {
+    await Promise.resolve();
+    ordinary.available = true;
+    await runtime.request('configuration.prepare', {config: config('pa', true)});
+  };
+  await runtime.start();
+  expect(launches).toBe(1);
+  expect(pa.calls.map(call => call.method)).toEqual(['configuration.prepare']);
 });

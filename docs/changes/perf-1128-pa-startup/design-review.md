@@ -8,7 +8,9 @@
 - started_at: 2026-12-23T17:38:49+09:00
 - completed_at: 2026-12-23T17:39:23+09:00
 - duration: 34s
-- Verdict: Issues Found，1 CRITICAL / 0 WARNING
+### Verdict
+
+Issues Found，1 CRITICAL / 0 WARNING
 
 ### Coverage
 
@@ -34,7 +36,9 @@ R1-C1 accepted。设计补充配置恢复约束、回放测试和并发队列保
 - started_at: 2026-12-23T17:40:04+09:00
 - completed_at: 2026-12-23T17:40:09+09:00
 - duration: 5s
-- Verdict: Approved，0 CRITICAL / 0 WARNING
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
 
 ### Coverage 与历史问题闭环
 
