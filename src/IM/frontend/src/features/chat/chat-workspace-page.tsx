@@ -138,7 +138,8 @@ import {
   type IdentityCardAnchor,
 } from "./components/identity-card-popover";
 import { PendingConversationPane } from "./components/pending-conversation-pane";
-import { clearMessageTargetHighlight, flashMessageTarget, MessagePane, notifyMessageScrollerNavigation } from "./components/message-pane";
+import { MessagePane } from "./components/message-pane";
+import { clearMessageTargetHighlight, flashMessageTarget, notifyMessageScrollerNavigation } from "./components/message-navigation";
 import { MentionDirectory } from "./components/mention-directory";
 import { listContacts, contactActor, type Contact } from "./contacts-api";
 import { PublicGroupsModal } from "./components/public-groups-modal";
