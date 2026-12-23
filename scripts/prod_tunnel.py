@@ -20,7 +20,7 @@ HOME_DIR = Path.home()
 TUNNEL_CONFIG = HOME_DIR / ".cloudflared/nano-im-public.yml"
 CHILD_PID = HOME_DIR / ".nanoassistant/public-tunnel-child.pid"
 EDGE_ADDRESSES = ["2606:4700:a0::1", "2606:4700:a8::1"]
-INTERFACE = "en0"
+INTERFACES = {"en0", "en1"}
 METRICS = "http://127.0.0.1:20241"
 PUBLIC_URL = "https://im.nanoim.win/"
 RECOVERY_SECONDS = 30
@@ -66,7 +66,7 @@ def public_probe(*, direct_diagnostic: bool = False) -> dict:
     return {"https": 200, "bytes": len(public.content), "public_egress": route}
 
 
-def _check_path() -> str:
+def _check_path() -> tuple[str, str]:
     config = yaml.safe_load(TUNNEL_CONFIG.read_text())
     protocol = config.get("protocol")
     if (
@@ -77,14 +77,20 @@ def _check_path() -> str:
         raise RuntimeError(
             "Tunnel must use explicit QUIC or HTTP2 over IPv6 and managed metrics"
         )
+    routes = set()
     for address in EDGE_ADDRESSES:
         route = subprocess.check_output(
             ["/sbin/route", "-n", "get", "-inet6", address], text=True
         )
         interface = re.search(r"interface:\s*(\S+)", route)
-        if interface is None or interface[1] != INTERFACE:
-            raise RuntimeError("Tunnel IPv6 destination must use Mini's en0 route")
-    return protocol
+        if interface is None or interface[1] not in INTERFACES:
+            raise RuntimeError(
+                "Tunnel IPv6 destination must use Mini's en0 or en1 route"
+            )
+        routes.add(interface[1])
+    if len(routes) != 1:
+        raise RuntimeError("Tunnel IPv6 routes must share one interface")
+    return protocol, routes.pop()
 
 
 def _ready() -> bool:
@@ -97,7 +103,7 @@ def _ready() -> bool:
 
 
 def _snapshot() -> dict:
-    protocol = _check_path()
+    protocol, interface = _check_path()
     pid = int(CHILD_PID.read_text())
     command = subprocess.check_output(
         ["ps", "-p", str(pid), "-o", "comm="], text=True
@@ -160,7 +166,7 @@ def _snapshot() -> dict:
         "protocol": protocol,
         "ha_connections": 4,
         "edge_ip_version": "6",
-        "interface": INTERFACE,
+        "interface": interface,
         "closed_connections": closed_count,
         "connection_signature": signature,
         **public,
@@ -188,11 +194,11 @@ def _supervise() -> None:
     child = None
     unhealthy_since = None
     waiting = False
+    child_path = None
     try:
         while not stopping:
             try:
-                _check_path()
-                path_ok = True
+                path = _check_path()
             except (
                 OSError,
                 ValueError,
@@ -201,14 +207,18 @@ def _supervise() -> None:
                 httpx.HTTPError,
                 subprocess.SubprocessError,
             ):
-                path_ok = False
+                path = None
             if child is not None and child.poll() is not None:
                 print("Tunnel child exited; restarting after path check", flush=True)
                 child = None
                 unhealthy_since = None
-            if not path_ok:
+            if child is not None and path is not None and path != child_path:
+                print(f"Tunnel path changed from {child_path} to {path}", flush=True)
+                _stop(child)
+                child = None
+            if path is None:
                 if not waiting:
-                    print("Waiting for verified QUIC/IPv6 path", flush=True)
+                    print("Waiting for verified IPv6 path", flush=True)
                 waiting = True
                 if child is not None:
                     print(
@@ -220,6 +230,7 @@ def _supervise() -> None:
                 unhealthy_since = None
             elif child is None:
                 waiting = False
+                child_path = path
                 child = subprocess.Popen(
                     [
                         "/opt/homebrew/bin/cloudflared",
@@ -297,8 +308,8 @@ def main() -> int:
             configure_business_proxy(args.gateway_config)
         while True:
             if args.ready:
-                protocol = _check_path()
-                print(f"Verified {protocol.upper()}/IPv6 en0 path")
+                protocol, interface = _check_path()
+                print(f"Verified {protocol.upper()}/IPv6 {interface} path")
             elif args.public_only:
                 print(
                     json.dumps(
@@ -313,6 +324,7 @@ def main() -> int:
                 snapshot = _snapshot()
                 identity = (
                     snapshot["pid"],
+                    snapshot["interface"],
                     snapshot["connection_signature"],
                     snapshot["closed_connections"],
                 )
