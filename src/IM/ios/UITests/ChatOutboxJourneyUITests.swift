@@ -10,7 +10,10 @@ final class ChatOutboxJourneyUITests: XCTestCase {
     private var nextDraft: String { "Draft after " + content }
     private var composer: XCUIElement { app.textViews["Message"].firstMatch }
     private var retry: XCUIElement {
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "optimistic.retry.")).firstMatch
+        // SwiftUI projects the bubble ID onto its child button. Require the exact
+        // action label as well, since Re-edit has the same parent identifier.
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+                                         "optimistic.bubble.", "Retry")).firstMatch
     }
     private var sentText: XCUIElementQuery {
         NativeChatFixture.messageLabels(in: app).matching(NSPredicate(format: "label == %@", content))
