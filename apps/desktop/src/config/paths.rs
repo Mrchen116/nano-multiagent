@@ -337,6 +337,12 @@ pub fn home_dir() -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn prev_log_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".prev");
+    PathBuf::from(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
