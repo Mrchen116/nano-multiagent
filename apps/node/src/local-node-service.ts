@@ -79,6 +79,13 @@ export function createLocalNodeService(options: LocalOptions) {
     connected: () => relay.ready,
     bindings: () => store.bindings(),
     runtime,
+    diagnostics: () => ({
+      pid: process.pid,
+      relay: options.connection.health.relay,
+      work: options.connection.workSync.diagnostic,
+      quarantined: inbox.quarantinedCount,
+      inspections: options.connection.health.inspections,
+    }),
     workerSnapshot: () => workerModelCatalog.snapshot(),
     refreshWorkers: () => refreshWorkerCatalogAndBroadcast('always'),
     updateHolding: () => options.updating(),

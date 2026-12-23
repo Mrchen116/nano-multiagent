@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { localBridgeReply, localBridgeRequest, localBridgeRequests } from '@nano/product-contracts/desktop-local-wire';
+import { type HostDiagnostics, localBridgeReply, localBridgeRequest, localBridgeRequests } from '@nano/product-contracts/desktop-local-wire';
 import { chmod, rm } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import {
@@ -46,6 +46,7 @@ export interface LocalNodeBridgeOptions {
   runtime: Pick<PartitionRuntime, 'request'>;
   activeTasks?: () => number;
   holdLanMove?: () => Promise<(() => void) | undefined>;
+  diagnostics?: () => HostDiagnostics;
   workerSnapshot?: () => Promise<WorkerRuntimeCatalogItem[]>;
   refreshWorkers?: () => Promise<WorkerRuntimeCatalogItem[]>;
   updateHolding?: () => boolean;
@@ -225,6 +226,16 @@ export class LocalNodeBridge {
           active_tasks: this.options.activeTasks?.() ?? 0,
         },
       }));
+      return;
+    }
+
+    if (msg.method === localBridgeRequests.diagnostics.shape.method.value) {
+      if (msg.ownerId !== this.options.ownerId() || msg.nodeId !== this.options.nodeId ||
+          msg.pid !== process.pid || !this.options.diagnostics) {
+        await sendFrame(localBridgeReply('failure', {id:rpcId, ok:false, code:'unavailable', message:'Diagnostics unavailable'}));
+        return;
+      }
+      await sendFrame(localBridgeReply('diagnostics', {id:rpcId, ok:true, result:this.options.diagnostics()}));
       return;
     }
 

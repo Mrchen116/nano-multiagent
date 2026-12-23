@@ -52,6 +52,7 @@ export async function prepareConfiguredAgents(configuration: NodeConfiguration):
 }
 
 interface AgentConfigurationOptions {
+  health: import('./host-diagnostics.js').HostHealth;
   home: string;
   configuration: NodeConfiguration;
   store: NodeStore;
@@ -312,6 +313,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
       }
       // A persisted creation may already have a later user edit: only initialize before the first config write.
       const initialRole = configuration.current(candidate.agent_id) ? undefined : intent.initial_role;
+      let finishCheck: ((code?: unknown) => void) | undefined;
       try {
         if (initialRole !== undefined && !(await configuration.creationRoleHome(candidate))) {
           options.heartbeat.release(candidate.agent_id, intent.operation_id);
@@ -323,6 +325,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
           };
         }
         const next = configuration.runtime(candidate);
+        finishCheck = options.health.begin('validation', candidate.agent_id);
         const prepared = (await runtime.request('configuration.prepare', {
           operationId: intent.operation_id,
           fingerprint: intent.candidate_fingerprint,
@@ -330,6 +333,8 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
           ...(configuration.isFreshDefaultWorkspace(candidate.agent_id) ? { freshDefaultWorkspace: true } : {}),
           ...(initialRole === undefined ? {} : { initialRole }),
         })) as import('@nano/personal-assistant').ConfigurationPreparation;
+        finishCheck?.(prepared.ready ? undefined : prepared.error_code ?? 'failed');
+        finishCheck = undefined;
         if (prepared.ready && replay) return { ...prepared, transition: replay };
         const changeArchitecture =
           previous?.mode === 'global' && (previous.executionMode ?? 'super') !== (next.executionMode ?? 'super');
@@ -385,6 +390,7 @@ export function createAgentConfiguration(options: AgentConfigurationOptions) {
               ? (error.data as { diagnostic_code?: unknown }).diagnostic_code
               : undefined;
         if (diagnostic === 'catalog_timeout' || diagnostic === 'catalog_busy') {
+          finishCheck?.(diagnostic);
           return {
             ready: false,
             error_code: diagnostic,

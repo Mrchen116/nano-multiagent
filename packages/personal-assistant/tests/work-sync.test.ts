@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createServer, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -103,6 +103,9 @@ test('cursor corruption or a missing local interval pauses without skipping sour
   for (let index = 1; index <= 3; index++) f.inbox.append(event(index));
   f.sync.start();
   await expect.poll(() => f.errors.length).toBe(1);
+  expect(f.sync.diagnostic).toBe('paused');
+  f.sync.signal();
+  expect(f.sync.diagnostic).toBe('paused');
   expect(String(f.errors[0])).toContain('invalid_cursor'); expect(f.inbox.throughSeq).toBe(0);
   await f.sync.stop(); cursor = 1;
   const database = new DatabaseSync(f.path); database.prepare('DELETE FROM journal WHERE seq=2').run(); database.close();
@@ -149,7 +152,16 @@ test('a busy center Retry-After remains a minimum even during the first jittered
   if(times.length===1){response.statusCode=429;response.setHeader('retry-after','2');json(response,{detail:'work_sync_busy'});}
   else json(response,{through_seq:0,expected_seq:1});
  });
- f.sync.start();await expect.poll(()=>f.calls.length,{timeout:5000}).toBe(2);
+ const clock = vi.spyOn(performance,'now').mockReturnValue(50);
+ try {
+  f.sync.start();await expect.poll(()=>f.errors.length).toBe(1);
+  clock.mockReturnValue(10_049);
+  expect(f.sync.diagnostic).toBeUndefined();
+  clock.mockReturnValue(10_050);f.sync.signal();
+  expect(f.sync.diagnostic).toBe('retrying');
+  await expect.poll(()=>f.calls.length,{timeout:5000}).toBe(2);
+  await expect.poll(()=>f.sync.diagnostic).toBeUndefined();
+ } finally {clock.mockRestore();}
  expect(times[1]!-times[0]!).toBeGreaterThanOrEqual(2000);expect(f.errors).toHaveLength(1);
 });
 
@@ -305,6 +317,7 @@ test('quarantines a corrupt historical journal row and rolls over so peer agents
   expect(f.inbox.throughSeq).toBe(f.inbox.journalSeq);
   expect(delivered.map(ev => ev.event_id)).toEqual(expect.arrayContaining(['event-4', 'event-5']));
   expect(delivered.some(ev => ev.event_id === 'undefined:registered')).toBe(false);
+  expect(f.inbox.quarantinedCount).toBe(f.inbox.quarantinedJournalEvents().length);
   expect(f.inbox.quarantinedJournalEvents()).toEqual([
     expect.objectContaining({
       journal_id: oldJournalId,

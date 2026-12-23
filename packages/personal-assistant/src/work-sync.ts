@@ -70,6 +70,13 @@ export class WorkSync {
   private readonly base: URL;
   private started = false;
   private paused = false;
+  private failedSince?: number;
+
+  /** Observe retries without changing the uploader's progress or timers. */
+  get diagnostic(): 'paused' | 'retrying' | undefined {
+    if (this.paused) return 'paused';
+    if (this.failedSince !== undefined && performance.now() - this.failedSince >= 10_000) return 'retrying';
+  }
   private dirty = false;
   private task?: Promise<void>;
   private lifetime = new AbortController();
@@ -87,6 +94,7 @@ export class WorkSync {
   /** Start background recovery; this method never waits for network delivery. */
   start(): void {
     if (this.started) return;
+    this.failedSince = undefined;
     this.started = true; this.paused = false; this.lifetime = new AbortController(); this.signal();
   }
 
@@ -103,6 +111,7 @@ export class WorkSync {
   /** Re-read the cursor after a deletion replaced local bodies with acknowledged markers. */
   redacted(): void {
     this.redactionGeneration++;
+    this.failedSince = undefined;
     this.paused = false;
     this.forbiddenRetry = undefined;
     this.backoff = 1_000;
@@ -120,10 +129,12 @@ export class WorkSync {
       const generation = this.redactionGeneration;
       try {
         await this.synchronize();
+        if (generation === this.redactionGeneration && (this.options.available?.() ?? true)) this.failedSince = undefined;
         if (!this.dirty) return;
       } catch (error) {
         if (!this.started) return;
         if (generation !== this.redactionGeneration) continue;
+        this.failedSince ??= performance.now();
         this.options.onError(error);
         if (error instanceof SyncError && error.pause) { this.paused = true; return; }
         const preserveBackoff = error instanceof SyncError && error.preserveBackoff;
@@ -197,6 +208,7 @@ export class WorkSync {
     // the retained journal without silently lowering the local durable watermark.
     if (cursor.through_seq > this.options.inbox.throughSeq) {
       this.options.inbox.acknowledge(cursor.through_seq);
+      this.failedSince = undefined;
       this.forbiddenRetry = undefined;
     }
   }
