@@ -51,3 +51,31 @@ retained_from: Round 1。对照 195ca59aa，仅 design.md 审查补充与报告�
 ### Issues 与 Recommendations
 
 无新增问题或建议。
+
+## Round 3
+
+- reviewer target 为 /root/design，727dd7cc4
+- review_mode 为 delta，mode_reason 为新增五端矩阵、与 Node 已有发布协议适配及桌面提示纠偏
+- started_at 2026-12-23T17:25:38+09:00
+- completed_at 2026-12-23T17:26:20+09:00，duration 42s
+
+### Verdict
+
+Issues Found，1 CRITICAL / 0 WARNING。
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 2。M2、契约、隔离副本与实机交接不变，R1-C2、R1-W1 保持关闭。R1-C1 的宿主内部互斥仍成立，新增跨进程协作见下。
+
+五端矩阵对照 change-workflow.md:52–64，Desktop 两端原生同步，浏览器、iOS 未消费此入口，节点沿用已有协议无需改客户端。desktop-update-pill.tsx:183–195 对 switching 承诺任务不中断和可取消，安装器不提供该保证。四处按安装模式修正提示，沿用既有操作与错误状态，无新布局或交互需原型。渲染测试验证分支，Windows 录屏仍须复核用户可见反馈，未作视觉验收。
+
+### Issues
+
+- R3-C1 · 实施复核 M1。只跳过锁和同 SHA 版本不能保护 Node 正在发布的目录。apps/node/src/update-worker.ts:360–384 持锁创建无 SHA 的 .version-stage-* 和 .app-extract-*，updater.rs 的 versions 清理会把它们当作未保留目录。请明确 GC 排除这些在用临时目录，并验证持锁跨 GC 保留。另需明确长时间发布期间的锁所有权。Node 使用 proper-lockfile 默认按 mtime 超过 10 秒回收锁（本机依赖 lib/lockfile.js:67–89、208），同名目录本身不足以互斥。请注明如何确保受支持平台活锁不被回收，例如 Windows 句柄拒绝删除，其他平台维护租约或等效保护。
+
+### Recommendations
+
+无。
+
+### Author Resolutions
+R3-C1 accepted。635261527 增补存活语义和 Node 临时目录保护。另据委托方实机补证，设计明确普通空目录恢复边界。

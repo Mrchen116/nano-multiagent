@@ -21,3 +21,8 @@
 #### Scenario: 安装器延迟失败
 - WHEN 旧宿主仍在且 Setup 返回 4
 - THEN 运行中防重复，失败可见且能重新校验后重试，不阻塞停止。
+
+## 实机补证
+> Win10 实机在 409d87fdd 原生 GUI 隔离根预建同 manifest SHA 空版本目录，38.37s 见 seed_ready=true、status ready=false、Solo startup error，退出后 .ready 与 node.exe 均缺失，不能进 Solo；正常新根可进。
+
+委托方提供 ZIP SHA256 C757425FF73EC81DAA20797068D4FFD9C411E36B159F98A8178C5F2A5DE51472，待其复验。
