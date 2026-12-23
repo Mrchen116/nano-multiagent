@@ -206,7 +206,8 @@ export class CapabilityRequests {
       const preview = await this.options.inspector.inspect({method:'preview',config:candidate,cwd:workspace,providers:providerProfiles(config.llm).providers,
         packageManager:this.options.packageManager,requestId:context.requestId,deadlineAt},signal) as {prompt:string;section_count:number};
       return {preview:{prompt:preview.prompt,section_count:preview.section_count}};
-    },false,this.options.health?.begin('preview', input.agent_id));
+    },false,this.options.health?.begin('preview', input.agent_id,
+      input.agent_id ? undefined : JSON.stringify([input.agent_id_hint, input.workspace_root])));
   }
 
   private async run<T>(context:NodeRequestContext,reply:Reply<T | Failure>,inspect:(signal:AbortSignal,deadlineAt:number)=>Promise<T>,nodeCatalog=false,finish?:(code?:unknown)=>void) {

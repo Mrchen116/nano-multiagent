@@ -147,17 +147,22 @@ test('all parts durable before a center crash still finalize on restart',async()
 });
 test('a busy center Retry-After remains a minimum even during the first jittered retry',async()=>{
  const times:number[]=[];
+ let available=true;
  const f=await fixture((_call,response)=>{
   times.push(Date.now());
   if(times.length===1){response.statusCode=429;response.setHeader('retry-after','2');json(response,{detail:'work_sync_busy'});}
   else json(response,{through_seq:0,expected_seq:1});
- });
+ }, {available:()=>available});
  const clock = vi.spyOn(performance,'now').mockReturnValue(50);
  try {
   f.sync.start();await expect.poll(()=>f.errors.length).toBe(1);
   clock.mockReturnValue(10_049);
   expect(f.sync.diagnostic).toBeUndefined();
   clock.mockReturnValue(10_050);f.sync.signal();
+  expect(f.sync.diagnostic).toBe('retrying');
+  available=false; f.sync.signal();
+  expect(f.sync.diagnostic).toBe('waiting');
+  available=true;
   expect(f.sync.diagnostic).toBe('retrying');
   await expect.poll(()=>f.calls.length,{timeout:5000}).toBe(2);
   await expect.poll(()=>f.sync.diagnostic).toBeUndefined();

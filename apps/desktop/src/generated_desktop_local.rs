@@ -350,7 +350,7 @@ fn admin_inspect_output(v: &Value) -> bool {
         obj.get("pid").is_some_and(|v| v.as_i64().is_some_and(|n| n >= -9007199254740991 && n <= 9007199254740991))
         && obj.get("quarantined").is_some_and(|v| v.as_i64().is_some_and(|n| n >= 0 && n <= 9007199254740991))
         && obj.get("relay").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "recovering" | "rejected" | "upgrade_required")))
-        && obj.get("work").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "paused")))
+        && obj.get("work").is_none_or(|v| matches!(v.as_str(), Some("retrying" | "waiting" | "paused")))
         && obj.get("inspections").is_some_and(|v| v.as_array().is_some_and(|a| a.iter().all(|v| v.as_object().is_some_and(|obj|
         obj.get("operation").is_some_and(|v| matches!(v.as_str(), Some("catalog" | "preview" | "validation")))
         && obj.get("reason").is_some_and(|v| matches!(v.as_str(), Some("timeout" | "busy")))

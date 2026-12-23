@@ -73,9 +73,11 @@ export class WorkSync {
   private failedSince?: number;
 
   /** Observe retries without changing the uploader's progress or timers. */
-  get diagnostic(): 'paused' | 'retrying' | undefined {
+  get diagnostic(): 'paused' | 'retrying' | 'waiting' | undefined {
     if (this.paused) return 'paused';
-    if (this.failedSince !== undefined && performance.now() - this.failedSince >= 10_000) return 'retrying';
+    if (this.failedSince !== undefined && performance.now() - this.failedSince >= 10_000) {
+      return this.started && (this.options.available?.() ?? true) ? 'retrying' : 'waiting';
+    }
   }
   private dirty = false;
   private task?: Promise<void>;

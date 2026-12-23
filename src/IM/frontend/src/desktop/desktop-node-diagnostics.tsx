@@ -9,8 +9,9 @@ export function hasLocalIssues(status?: Diagnostics) {
 }
 
 /** Show the affected operation beside the existing service controls. Refresh is read-only. */
-export function DesktopNodeDiagnostics({ status, agents, text, onDetails, onGuide, refresh, busy, online }: {
+export function DesktopNodeDiagnostics({ status, nodeId, agents, text, onDetails, onGuide, refresh, busy, online }: {
   status: Diagnostics;
+  nodeId: string;
   agents: DesktopLocalInspectResponse["agents"];
   text(zh: string, en: string): string;
   onDetails?: () => void;
@@ -35,6 +36,7 @@ export function DesktopNodeDiagnostics({ status, agents, text, onDetails, onGuid
       style={{ margin: "0 22px 12px", overflowWrap: "anywhere" }}>
       {status.relay && <div>{relay[status.relay]}</div>}
       {status.work === "retrying" && <div>{text("工作记录同步延迟，正在自动重试。", "Work history sync is delayed and will retry automatically.")}</div>}
+      {status.work === "waiting" && <div>{text("工作记录同步延迟，正在等待连接恢复。", "Work history sync is delayed until the connection recovers.")}</div>}
       {status.work === "paused" && <div>{text("工作记录同步已暂停。请检查本机运行日志，排除问题后再重启服务。", "Work history sync is paused. Check local logs and resolve the issue before restarting the service.")}</div>}
       {status.quarantined > 0 && <div>{text(
         `已隔离 ${status.quarantined} 条工作记录。这些记录不会自动重传，不影响后续记录继续同步。`,
@@ -46,8 +48,10 @@ export function DesktopNodeDiagnostics({ status, agents, text, onDetails, onGuid
         return (
           <div key={JSON.stringify([operation, agent_id])}>
             {label} · {online && agent
-              ? <Link to={`/settings/agents/${encodeURIComponent(agent.agent_id)}`}>{text("返回助手设置重试", "Retry in assistant settings")} ({agent.display_name})</Link>
-              : text("请稍后在对应设置中重试。", "Try again later in settings.")}
+              ? <Link className="desktop-diagnostic-link" to={`/settings/agents/${encodeURIComponent(agent.agent_id)}`}>{text("返回助手设置重试", "Retry in assistant settings")} ({agent.display_name})</Link>
+              : online && !agent_id && operation === "preview"
+                ? <Link className="desktop-diagnostic-link" to={`/settings/nodes/${encodeURIComponent(nodeId)}/agents/new`}>{text("返回新建助手页", "Return to assistant creation")}</Link>
+                : text("请稍后在对应设置中重试。", "Try again later in settings.")}
           </div>
         );
       })}
@@ -55,7 +59,7 @@ export function DesktopNodeDiagnostics({ status, agents, text, onDetails, onGuid
         <button type="button" className="desktop-btn compact" disabled={busy} onClick={refresh}>{text("重新检查", "Check again")}</button>
         {status.relay === "retrying" && <button type="button" className="desktop-btn compact" onClick={() => openDesktopNetworkProxyDialog()}>{text("网络代理", "Network proxy")}</button>}
         {status.relay === "rejected" && onGuide && <button type="button" className="desktop-btn compact" onClick={onGuide}>{text("查看接入指引", "View connection guide")}</button>}
-        {online && onDetails && status.inspections.some(item => !item.agent_id) &&
+        {online && onDetails && status.inspections.some(item => !item.agent_id && item.operation === "catalog") &&
           <button type="button" className="desktop-btn compact" onClick={onDetails}>{text("查看电脑设置", "Open computer settings")}</button>}
       </div>
     </div>

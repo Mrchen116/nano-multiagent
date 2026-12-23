@@ -335,7 +335,8 @@ export async function actOnDesktopAttachment(downloadId: string, action: "open" 
 /** Bind cached observations to the workspace and login that requested them. */
 export function localInspectionScope() {
   const boot = getDesktopBootContext();
-  return JSON.stringify([boot?.storageKey, boot?.imOrigin, boot?.contextEpoch, useAuthStore.getState().revision]);
+  const {revision, user} = useAuthStore.getState();
+  return JSON.stringify([boot?.storageKey, boot?.imOrigin, boot?.contextEpoch, revision, user?.id, user?.owner_id]);
 }
 
 /** Inspect local node ownership, live status, proxy/env config, workers, and logs. */

@@ -58,7 +58,7 @@ const stateConflict = z.object({
 const diagnostics = z.object({
   pid:int, quarantined:int.nonnegative(),
   relay:z.enum(['retrying','recovering','rejected','upgrade_required']).optional(),
-  work:z.enum(['retrying','paused']).optional(),
+  work:z.enum(['retrying','waiting','paused']).optional(),
   inspections:z.array(z.object({
     operation:z.enum(['catalog','preview','validation']),
     reason:z.enum(['timeout','busy']), agent_id:str.optional(),

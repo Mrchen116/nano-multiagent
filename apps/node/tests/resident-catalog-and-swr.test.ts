@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InspectionError, RpcError, type ConfigurationInspector } from '@nano/dsh-integration/client';
 import { inspectionTimeouts, type DesktopWorkerProbeItem } from '@nano/product-contracts';
+import { createAgentConfiguration } from '../src/agent-configuration-service.js';
 import { HostHealth } from '../src/host-diagnostics.js';
 import { CapabilityRequests } from '../src/capability-requests.js';
 import { NodeConfiguration, type NodeConfigurationFile } from '../src/configuration.js';
@@ -43,6 +44,37 @@ async function makeNodeConfig(dir: string) {
   }));
   return NodeConfiguration.read(configPath);
 }
+
+it('observes structured and thrown configuration.prepare failures, then clears on successful validation', async () => {
+  const home = await mkdtemp(join(tmpdir(),'nano-validate-'));
+  temps.push(home);
+  const configuration = await makeNodeConfig(home);
+  const health = new HostHealth(configuration);
+  const request = vi.fn()
+    .mockResolvedValueOnce({ready:false,error_code:'catalog_timeout',message:'private'})
+    .mockRejectedValueOnce(new RpcError(-32000,'private',{diagnostic_code:'catalog_busy'}))
+    .mockResolvedValueOnce({ready:true});
+  const {operations} = createAgentConfiguration({
+    home,configuration,health,agents:[],hosts:{runtime:{request}},recovery:{},
+    store:{lifecycle:{snapshot:()=>undefined}},heartbeat:{release:vi.fn()},
+    paRuntime:{proactive:{release:vi.fn()}},reportError:vi.fn(),
+  } as unknown as Parameters<typeof createAgentConfiguration>[0]);
+  // Exercise the service's real validation callback without committing a new configuration.
+  const prepare = operations['options'].prepare!;
+  const agent = configuration.current('a1')!;
+  const check = (id:string)=>prepare(agent,{operation_id:id,agent,candidate_fingerprint:'test',expected_previous_fingerprint:'prev'});
+  try {
+    await expect(check('first')).resolves.toMatchObject({ready:false,error_code:'catalog_timeout'});
+    expect(health.inspections).toEqual([{operation:'validation',reason:'timeout',agent_id:'a1'}]);
+    await expect(check('second')).resolves.toMatchObject({ready:false,error_code:'catalog_busy'});
+    expect(health.inspections).toEqual([{operation:'validation',reason:'busy',agent_id:'a1'}]);
+    await expect(check('third')).resolves.toMatchObject({ready:true});
+    expect(request.mock.calls.map(([method])=>method)).toEqual(Array(3).fill('configuration.prepare'));
+    expect(health.inspections).toEqual([]);
+  } finally {
+    await operations.close();
+  }
+});
 
 describe('refactor-1019 CapabilityRequests resident fast path & strict fallback discipline', () => {
   it('prefers residentCatalog, populates modelReasoningCache, and falls back only on ineligible/unavailable errors', async () => {
@@ -166,6 +198,19 @@ describe('refactor-1019 CapabilityRequests resident fast path & strict fallback 
     expect(previewReply).toMatchObject({ preview: { prompt: 'system prompt text', section_count: 3 } });
     expect(health.inspections).toEqual([{operation:'catalog',agent_id:'a1',reason:'busy'}]);
     await requests.catalog({agent_id:'a1'}, {requestId:'recheck'}, async () => {});
+    expect(health.inspections).toEqual([]);
+
+    // A creation preview has no persisted agent. A different draft is not a retry.
+    const createPreview = async (hint:string, workspace:string) => requests.preview(
+      {agent_id_hint:hint,workspace_root:join(dir,workspace)},
+      {requestId:'preview-' + hint}, async () => {},
+    );
+    inspect.mockRejectedValueOnce(new InspectionError('catalog_timeout','private preview error'));
+    await createPreview('draft-a','private-a');
+    await createPreview('draft-b','private-b');
+    await createPreview('draft-a','private-b');
+    expect(health.inspections).toEqual([{operation:'preview',reason:'timeout'}]);
+    await createPreview('draft-a','private-a');
     expect(health.inspections).toEqual([]);
 
     const late = health.begin('validation','a1')!;

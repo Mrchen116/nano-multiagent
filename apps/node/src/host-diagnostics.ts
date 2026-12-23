@@ -3,7 +3,7 @@ import type { HostDiagnostics } from '@nano/product-contracts/desktop-local-wire
 import type { NodeConfiguration } from './configuration.js';
 
 type Inspection = HostDiagnostics['inspections'][number];
-type Check = { reason?: Inspection['reason'] };
+type Check = { reason?: Inspection['reason']; draft?: string };
 
 /** In-memory observations for one configured Node process. No recovery actions or timers. */
 export class HostHealth {
@@ -33,19 +33,21 @@ export class HostHealth {
   }
 
   /** Only the newest final outcome for this target and operation can change its notice. */
-  begin(operation: Inspection['operation'], agentId?: string) {
+  begin(operation: Inspection['operation'], agentId?: string, draft?: string) {
     const target = agentId === undefined ? this.configuration :
       this.configuration.value.agents.find(a => a.agent_id === agentId);
     if (!target) return;
     const checks = this.checks.get(target) ?? new Map<Inspection['operation'], Check>();
     this.checks.set(target, checks);
-    const current: Check = {reason:checks.get(operation)?.reason};
+    // Remember just the last failed creation preview, never publish a draft path or hint.
+    const current: Check = {...checks.get(operation)};
     checks.set(operation, current);
     return (code?: unknown) => {
       if (checks.get(operation) !== current) return;
-      if (code === 'catalog_timeout') current.reason = 'timeout';
-      else if (code === 'catalog_busy') current.reason = 'busy';
-      else if (code === undefined) checks.delete(operation);
+      if (code === 'catalog_timeout' || code === 'catalog_busy') {
+        current.reason = code === 'catalog_timeout' ? 'timeout' : 'busy';
+        current.draft = draft;
+      } else if (code === undefined && current.draft === draft) checks.delete(operation);
     };
   }
 

@@ -9,9 +9,10 @@ import {
   type WorkerRuntime,
 } from "@nano/product-contracts/worker-runtimes";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
-import { useAuthStore } from "../features/auth/auth-store";
+import { accountEnabled, useAuthStore } from "../features/auth/auth-store";
+import { ownerIdForUser } from "../features/settings/agents/agent-ownership";
 import type { NodeSettingsProfile } from "../features/settings/im-settings-api";
 import { BrowserPairingSection } from "../features/settings/nodes/browser-pairing-section";
 import { CustomAcpWorkerModal } from "../features/settings/nodes/custom-acp-worker-modal";
@@ -32,7 +33,7 @@ import {
   upsertDesktopAcpWorker,
   type DesktopHostContextResponse,
 } from "./desktop-api";
-import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient } from "./desktop-context";
+import { getDesktopBootContext, getDesktopStorageKey, isDesktopClient, subscribeDesktopBootContext } from "./desktop-context";
 import { DesktopNodeDiagnostics, hasLocalIssues } from "./desktop-node-diagnostics";
 import { DesktopNetworkProxyEditor } from "./desktop-network-proxy-dialog";
 import {
@@ -153,7 +154,9 @@ export function DesktopLocalComputerCard({
   const { t, i18n } = useTranslation();
   const zh = i18n.language.startsWith("zh");
   const text = (cn: string, en: string) => (zh ? cn : en);
-  const userId = useAuthStore((s) => s.user?.id);
+  const user = useAuthStore(s => s.user);
+  const userId = user?.id;
+  const ownerId = ownerIdForUser(user);
   const client = useQueryClient();
 
   const inspectQuery = useQuery({
@@ -163,7 +166,8 @@ export function DesktopLocalComputerCard({
     refetchInterval: 10_000,
   });
 
-  const activeStorageKey = getDesktopStorageKey();
+  const inspectionScope = useSyncExternalStore(subscribeDesktopBootContext, localInspectionScope);
+  const conflictKey = ["desktop", "resolved-conflict", inspectionScope];
   const sessionMode = useAuthStore(s => s.sessionMode);
   const revision = useAuthStore(s => s.revision);
   const contextSequence = useRef(0);
@@ -182,7 +186,11 @@ export function DesktopLocalComputerCard({
           if (cancelled || currentSeq !== contextSequence.current) return;
           const activeKey = getDesktopStorageKey();
           if (activeKey && ctx.storage_key !== activeKey) return;
-          setContextError(ctx.local_node_error ?? null);
+          const error = ctx.local_node_error;
+          // A workspace supervisor in backoff can repeat the previous conflict after remount.
+          if (error?.code !== "gateway_config_mismatch") client.removeQueries({queryKey: conflictKey});
+          const resolved = client.getQueryData<string>(conflictKey);
+          setContextError(error?.code === "gateway_config_mismatch" && resolved === (error.config_path ?? "") ? null : error ?? null);
         })
         .catch(() => {});
     };
@@ -198,7 +206,7 @@ export function DesktopLocalComputerCard({
       window.removeEventListener(desktopWindowEvents.autostart, refresh);
       window.removeEventListener(desktopWindowEvents.context, refresh);
     };
-  }, [client, userId, activeStorageKey, revision]);
+  }, [client, userId, inspectionScope, revision]);
 
   const inspect = inspectQuery.data;
   const matchedNode = inspect?.node_id ? nodes.find((n) => n.node_id === inspect.node_id) : undefined;
@@ -441,7 +449,7 @@ export function DesktopLocalComputerCard({
     },
   });
 
-  if (!isDesktopClient() || !inspect) return null;
+  if (!isDesktopClient() || !inspect || (inspect.inspectionScope && inspect.inspectionScope !== inspectionScope)) return null;
 
   if (
     inspect.ownership === "unbound" ||
@@ -465,8 +473,8 @@ export function DesktopLocalComputerCard({
   })();
   const requiresRestart = running && envChanged;
   const diagnostics = running && inspect.ownership === "managed_online" && !inspectQuery.isError &&
-    inspect.owner_id === userId && inspect.node_id && inspect.pid && inspect.diagnostics?.pid === inspect.pid &&
-    inspect.inspectionScope === localInspectionScope() ? inspect.diagnostics : undefined;
+    accountEnabled(user) && ownerId && inspect.owner_id === ownerId && inspect.node_id && inspect.pid && inspect.diagnostics?.pid === inspect.pid &&
+    inspect.inspectionScope === inspectionScope ? inspect.diagnostics : undefined;
   const hasIssues = hasLocalIssues(diagnostics);
   const activeNodeError = running
     ? null
@@ -490,9 +498,11 @@ export function DesktopLocalComputerCard({
     // A fresh, matching read supersedes an older supervisor error even while stopped.
     if (!isSuccess || !data || data.inspectionScope !== scope || localInspectionScope() !== scope ||
         sequence !== contextSequence.current || data.state_conflict ||
-        (data.owner_id && data.owner_id !== userId) || data.node_id !== inspect.node_id ||
+        (data.owner_id && data.owner_id !== ownerId) || data.node_id !== inspect.node_id ||
         !["managed_online", "managed_stopped"].includes(data.ownership)) return;
+    if (!isConfigMismatch && mutationErrorObj?.code !== "gateway_config_mismatch") return;
     contextSequence.current++;
+    client.setQueryData(conflictKey, activeNodeError?.config_path ?? "");
     if (contextError?.code === "gateway_config_mismatch") setContextError(null);
     if (mutationErrorObj?.code === "gateway_config_mismatch") lifecycleMutation.reset();
   };
@@ -660,10 +670,10 @@ export function DesktopLocalComputerCard({
         </div>
       </div>
 
-      {diagnostics && hasIssues && <DesktopNodeDiagnostics status={diagnostics} agents={inspect.agents} text={text}
+      {diagnostics && hasIssues && <DesktopNodeDiagnostics status={diagnostics} nodeId={inspect.node_id!} agents={inspect.agents} text={text}
         online={sessionMode === "online"} busy={inspectQuery.isFetching || lifecycleMutation.isPending} refresh={recheck}
         onDetails={matchedNode && onOpenDetails ? () => onOpenDetails(matchedNode.node_id) : undefined}
-        onGuide={matchedNode && onOpenRecovery ? () => onOpenRecovery(matchedNode.node_id) : undefined} />}
+        onGuide={onOpenRecovery ? () => onOpenRecovery(inspect.node_id!) : undefined} />}
 
       {formattedNodeError && (
         <div
