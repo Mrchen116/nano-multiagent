@@ -74,13 +74,17 @@ final class ThreadCacheJourneyUITests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    private func messageBody(_ app: XCUIApplication, contains text: String) -> XCUIElement {
+        NativeChatFixture.messageLabels(in: app).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
     private func logGeometry(_ tag: String, app: XCUIApplication) {
         let draft = app.textViews["thread.draft"].firstMatch
         let loading = app.descendants(matching: .any)["thread.loading"].firstMatch
         let offlineEmpty = app.descendants(matching: .any)["thread.offlineEmpty"].firstMatch
         let cachedCard = app.descendants(matching: .any)["chat.cachedInteractiveCard"].firstMatch
-        let tail = element(app, contains: "开始实施 feat-995")
-        let ok = element(app, contains: "OK，开始做吧")
+        let tail = messageBody(app, contains: "开始实施 feat-995")
+        let ok = messageBody(app, contains: "OK，开始做吧")
         let spec = element(app, contains: "feat-995-spec.md")
         print("""
         THREAD_GEOM[\(tag)] draft=\(draft.exists ? NSCoder.string(for: draft.frame) : "none") \
@@ -117,12 +121,12 @@ final class ThreadCacheJourneyUITests: XCTestCase {
                       "Uncached first open must display stable loading state")
         XCTAssertFalse(app.descendants(matching: .any)["thread.offlineEmpty"].firstMatch.exists,
                        "Must not flash offline-empty while uncached request is in flight")
-        XCTAssertTrue(element(app, contains: "第二个话题：确认冷启动无缓存时的稳定加载体验").exists,
+        XCTAssertTrue(messageBody(app, contains: "第二个话题：确认冷启动无缓存时的稳定加载体验").exists,
                       "Styled root bubble must be visible during loading")
         logGeometry("j1_uncached_loading", app: app)
         saveShot(app, "e2e-01-uncached-loading")
 
-        let uncachedTail = element(app, contains: "加载完成后应直接显示正常回复列表")
+        let uncachedTail = messageBody(app, contains: "加载完成后应直接显示正常回复列表")
         XCTAssertTrue(uncachedTail.waitForExistence(timeout: 8), "Uncached thread must render live replies after delay")
         XCTAssertEqual(draft.frame.minY, composerYUncached, accuracy: 2.0,
                        "Composer must not jump vertically when live replies arrive")
@@ -138,7 +142,7 @@ final class ThreadCacheJourneyUITests: XCTestCase {
         // =========================================================================
         setControl(delayMs: 0, offline: false)
         richEntry.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        let richTail = element(app, contains: "开始实施 feat-995")
+        let richTail = messageBody(app, contains: "开始实施 feat-995")
         XCTAssertTrue(richTail.waitForExistence(timeout: 15), "Rich thread prime did not load")
         // Drag from the left gutter (safely outside iOS's interactive edge-back zone).
         let topPt = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.22))
@@ -159,7 +163,7 @@ final class ThreadCacheJourneyUITests: XCTestCase {
                       "In-session re-enter MUST render cached structured replies immediately before delayed HTTP returns")
         XCTAssertFalse(app.activityIndicators.firstMatch.exists,
                        "Must not show loading spinner when in-memory cache hits")
-        let okBubble = element(app, contains: "OK，开始做吧")
+        let okBubble = messageBody(app, contains: "OK，开始做吧")
         XCTAssertTrue(okBubble.exists, "Self reply bubble must render from in-memory cache")
         XCTAssertGreaterThan(okBubble.frame.minX, 160,
                              "Self reply bubble must be right-aligned (not bare left-aligned plain text)")
@@ -242,8 +246,8 @@ final class ThreadCacheJourneyUITests: XCTestCase {
         XCTAssertTrue(coldRichEntry.waitForExistence(timeout: 15))
         coldRichEntry.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
-        let coldTail = element(coldApp, contains: "开始实施 feat-995")
-        let coldOk = element(coldApp, contains: "OK，开始做吧")
+        let coldTail = messageBody(coldApp, contains: "开始实施 feat-995")
+        let coldOk = messageBody(coldApp, contains: "OK，开始做吧")
         let coldDraft = coldApp.textViews["thread.draft"].firstMatch
         XCTAssertTrue(coldTail.waitForExistence(timeout: 1.5),
                       "Cold relaunch online MUST immediately paint v13 SQLite disk cache before 3.5s HTTP returns")
@@ -277,7 +281,7 @@ final class ThreadCacheJourneyUITests: XCTestCase {
                       "Offline main timeline must keep TopicEntryButton tappable")
         offlineRichEntry.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
 
-        let offlineTail = element(offlineApp, contains: "开始实施 feat-995")
+        let offlineTail = messageBody(offlineApp, contains: "开始实施 feat-995")
         XCTAssertTrue(offlineTail.waitForExistence(timeout: 5),
                       "Offline cold relaunch must render structured v13 disk cache")
         Thread.sleep(forTimeInterval: 0.8)

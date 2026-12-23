@@ -151,16 +151,16 @@ struct ComposerTaskLinkTests {
 
         let expectedToken = ComposerTaskLink.displayLabel(title: "回退任务")
         store.prepareTaskReference(conversationID: "c1", taskReference: payload, threadRootID: "missing_root")
-        #expect(store.threadDraft(conversationID: "c1", rootMessageID: "missing_root") == expectedToken)
-        #expect(store.threadTaskLinks(conversationID: "c1", rootMessageID: "missing_root").count == 1)
+        #expect(store.composer.threadDraft(conversationID: "c1", rootMessageID: "missing_root") == expectedToken)
+        #expect(store.composer.threadTaskLinks(conversationID: "c1", rootMessageID: "missing_root").count == 1)
         #expect(store.pendingThreadTarget?.fallbackTaskReference == payload)
 
         // Main draft serialized storage roundtrip & list summary stay clean (never leaking icon attachment or Markdown).
         store.prepareTaskReference(conversationID: "c2", taskReference: payload, threadRootID: nil)
-        #expect(store.drafts["c2"] == expectedToken)
-        #expect(store.draftTaskLinks["c2"]?.count == 1)
-        #expect(store.serializedDraftForStorage("c2") == "[回退任务](https://im.nanoim.win/tasks/tg_fb?node=n9)")
-        let summary = ChatListView.draftSummary(text: store.drafts["c2"], photoCount: 0, fileCount: 0) ?? ""
+        #expect(store.composer.drafts["c2"] == expectedToken)
+        #expect(store.composer.draftTaskLinks["c2"]?.count == 1)
+        #expect(store.composer.serializedDraftForStorage("c2") == "[回退任务](https://im.nanoim.win/tasks/tg_fb?node=n9)")
+        let summary = ChatListView.draftSummary(text: store.composer.drafts["c2"], photoCount: 0, fileCount: 0) ?? ""
         #expect(!summary.contains(ComposerTaskLink.iconAttachment))
         #expect(summary.hasSuffix("· 回退任务"))
 

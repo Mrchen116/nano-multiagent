@@ -24,8 +24,8 @@ final class ChatStorageControllerTests: XCTestCase {
         let controller = try makeController()
         let store = makeStore(controller)
         XCTAssertNil(store.storageDegradedReason, "a partition that is still opening is not a missing cache")
-        XCTAssertEqual(store.listPhase, .loadingFirst)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertEqual(store.inbox.listPhase, .loadingFirst)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
     }
 
     func testReadyPaintsTheStoredPartition() async throws {
@@ -41,9 +41,9 @@ final class ChatStorageControllerTests: XCTestCase {
 
         let store = makeStore(controller)
         await store.loadSeed()
-        XCTAssertEqual(store.conversations.map(\.id), ["a"])
-        XCTAssertEqual(store.drafts["a"], "remembered text")
-        XCTAssertEqual(store.listPhase, .loaded)
+        XCTAssertEqual(store.inbox.conversations.map(\.id), ["a"])
+        XCTAssertEqual(store.composer.drafts["a"], "remembered text")
+        XCTAssertEqual(store.inbox.listPhase, .loaded)
         XCTAssertEqual(store.connection, .localOnly, "local content is painted before any successful correction")
         // Invariant ③: the stamp is the recorded `sync.last_full_at`, including one written by
         // an earlier process — never "now".
@@ -65,7 +65,7 @@ final class ChatStorageControllerTests: XCTestCase {
         XCTAssertNotNil(store.storageDegradedReason)
         XCTAssertNil(store.repository, "degraded means pure network mode, not a half-open store")
         store.resetProjection()
-        XCTAssertEqual(store.listPhase, .loadingFirst, "no crash and no fake first paint")
+        XCTAssertEqual(store.inbox.listPhase, .loadingFirst, "no crash and no fake first paint")
     }
 
     func testActivatingAnotherPartitionPurgesThePreviousOne() async throws {
@@ -96,14 +96,14 @@ final class ChatStorageControllerTests: XCTestCase {
                                                snapshotSeq: context.snapshotSeq + 1, write: context)
         let store = makeStore(controller)
         await store.loadSeed()
-        XCTAssertEqual(store.conversations.count, 1)
+        XCTAssertEqual(store.inbox.conversations.count, 1)
 
         await controller.purge(reason: .signedOut)
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
         XCTAssertNil(controller.repository)
         XCTAssertNil(controller.partition)
-        XCTAssertTrue(store.conversations.isEmpty)
-        XCTAssertEqual(store.listPhase, .loadingFirst)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
+        XCTAssertEqual(store.inbox.listPhase, .loadingFirst)
         XCTAssertNotNil(store.storageDegradedReason)
     }
 
@@ -155,19 +155,19 @@ final class ChatStorageControllerTests: XCTestCase {
         _ = try await repository.applyPage("a", items: [TimelineItem(type: "message", message: try message(1))], write: context)
         let store = makeStore(controller)
         await store.loadSeed()
-        XCTAssertEqual(store.conversations.map(\.id), ["a"])
+        XCTAssertEqual(store.inbox.conversations.map(\.id), ["a"])
         // The caller reports an actual cleanup-write failure through this interface. The old
         // readable policy is deliberately unchanged, exactly as after an atomic write failed.
         XCTAssertTrue(try repository.attemptPersistence.policy().conversationCleanups.isEmpty)
         controller.reportCleanupFailure("fixture: policy write failed", conversationID: "a", kind: .revokeAccess)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
         XCTAssertNil(controller.repository)
         await controller.retryOpen()
         let retried = try XCTUnwrap(controller.repository)
         let conversations = try await retried.conversations()
         let tombstones = try await retried.revokedConversations()
         XCTAssertTrue(conversations.isEmpty)
-        XCTAssertTrue(store.conversations.isEmpty, "retry cannot bootstrap the cache whose cleanup previously failed")
+        XCTAssertTrue(store.inbox.conversations.isEmpty, "retry cannot bootstrap the cache whose cleanup previously failed")
         XCTAssertEqual(tombstones, ["a"])
     }
 
@@ -188,7 +188,7 @@ final class ChatStorageControllerTests: XCTestCase {
         let page = try await retried.timeline("a")
         let pendingCount = try await retried.pendingCount()
         let tombstones = try await retried.revokedConversations()
-        XCTAssertEqual(store.conversations.map(\.id), ["a"])
+        XCTAssertEqual(store.inbox.conversations.map(\.id), ["a"])
         XCTAssertEqual(page.items.map(\.id), ["m1"])
         XCTAssertEqual(pendingCount, 0)
         XCTAssertTrue(tombstones.isEmpty)
@@ -212,7 +212,7 @@ final class ChatStorageControllerTests: XCTestCase {
         await controller.purge(reason: .signedOut)
         guard case .degraded = controller.state else { return XCTFail("purge IO must fail honestly") }
         XCTAssertNil(controller.partition)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
         // This exact temporary fixture is the file created above, not production data.
         XCTAssertEqual(blocker.deletingLastPathComponent(), root)
         try FileManager.default.removeItem(at: blocker)
@@ -224,7 +224,7 @@ final class ChatStorageControllerTests: XCTestCase {
         let attempts = try await reopened.pendingAttempts()
         XCTAssertNil(draft)
         XCTAssertTrue(attempts.isEmpty)
-        XCTAssertTrue(store.conversations.isEmpty)
+        XCTAssertTrue(store.inbox.conversations.isEmpty)
         XCTAssertNotNil(try reopened.attemptPersistence.policy().purgeGeneration)
         try await reopened.close()
     }

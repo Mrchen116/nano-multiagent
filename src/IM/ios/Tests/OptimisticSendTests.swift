@@ -98,15 +98,15 @@ final class OptimisticSendTests: XCTestCase {
         await transport.setPostGate(forContent: "m1")
         let (store, _) = try await makeStore(transport: transport, type: "group")
 
-        store.drafts["chat"] = "m1"
+        store.composer.drafts["chat"] = "m1"
         let k1 = try XCTUnwrap(store.enqueueSend("chat"))
         // 0ms composer release and immediate tail bubble before any network response.
-        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertEqual(store.composer.drafts["chat"], "")
         XCTAssertEqual(store.optimisticTail(conversationID: "chat").map(\.key), [k1])
 
-        store.drafts["chat"] = "m2"
+        store.composer.drafts["chat"] = "m2"
         let k2 = try XCTUnwrap(store.enqueueSend("chat"))
-        XCTAssertEqual(store.drafts["chat"], "")
+        XCTAssertEqual(store.composer.drafts["chat"], "")
         XCTAssertEqual(store.optimisticTail(conversationID: "chat").map(\.key), [k1, k2])
 
         // Thread reply uses an independent scope so it does not wait behind main-chat m1.
@@ -127,10 +127,10 @@ final class OptimisticSendTests: XCTestCase {
         XCTAssertEqual(lookupTimeouts, [IMClient.lookupAttemptTimeout])
 
         // Wait briefly for m2 & t1 convergence.
-        try await waitUntil { store.optimisticMessages.count == 1 && store.optimisticMessages[0].state == .failedRetryable }
-        XCTAssertEqual(store.optimisticMessages[0].key, k1)
-        XCTAssertTrue(store.hasFailedSends("chat"))
-        XCTAssertEqual(store.liveThreadConfirmations["chat::root-1"]?.first?.content, "t1")
+        try await waitUntil { store.outbox.optimisticMessages.count == 1 && store.outbox.optimisticMessages[0].state == .failedRetryable }
+        XCTAssertEqual(store.outbox.optimisticMessages[0].key, k1)
+        XCTAssertTrue(store.outbox.hasFailedSends("chat"))
+        XCTAssertEqual(store.outbox.liveThreadConfirmations["chat::root-1"]?.first?.content, "t1")
         _ = kt
         store.resetProjection()
     }
@@ -170,9 +170,9 @@ final class OptimisticSendTests: XCTestCase {
 
         XCTAssertEqual(store.threadRevision, initialRevision, "in-place thread echo convergence must not trigger full reload")
         XCTAssertTrue(store.optimisticTail(conversationID: "chat", threadRootID: "root-1").isEmpty)
-        let confirmed = try XCTUnwrap(store.liveThreadConfirmations["chat::root-1"]?.first)
+        let confirmed = try XCTUnwrap(store.outbox.liveThreadConfirmations["chat::root-1"]?.first)
         XCTAssertEqual(confirmed.id, "srv-thread-1")
-        XCTAssertEqual(store.visualKey(for: confirmed), key)
+        XCTAssertEqual(store.outbox.visualKey(for: confirmed), key)
 
         // Verify ThreadReplyWindow merges in-place without duplicating.
         var window = ThreadReplyWindow()
@@ -197,7 +197,7 @@ final class OptimisticSendTests: XCTestCase {
         _ = try await store.client.session.noteDraftSaved("chat", updatedAt: "2026-05-01T00:00:01Z", userID: user.id, revision: revision)
         await store.interactionDrafts.prepare()
 
-        store.drafts["chat"] = "dm with card"
+        store.composer.drafts["chat"] = "dm with card"
         _ = try XCTUnwrap(store.enqueueSend("chat"))
         await transport.waitForPosted(count: 1)
 
@@ -221,10 +221,10 @@ final class OptimisticSendTests: XCTestCase {
             let transport = OptimisticTransport(user: user)
             await transport.setNextError(status: 409, code: "conversation_dissolved", detail: "Conversation dissolved")
             let (store, _) = try await makeStore(transport: transport, type: "group")
-            store.drafts["chat"] = "bye"
+            store.composer.drafts["chat"] = "bye"
             await store.send("chat")
-            XCTAssertTrue(store.optimisticMessages.isEmpty)
-            XCTAssertFalse(store.revokedChats.contains("chat"))
+            XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
+            XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
 
@@ -233,10 +233,10 @@ final class OptimisticSendTests: XCTestCase {
             let transport = OptimisticTransport(user: user)
             await transport.setNextError(status: 403, code: "agent_project_restricted", detail: "Restricted")
             let (store, _) = try await makeStore(transport: transport, type: "direct")
-            store.drafts["chat"] = "hi"
+            store.composer.drafts["chat"] = "hi"
             await store.send("chat")
-            XCTAssertTrue(store.optimisticMessages.isEmpty)
-            XCTAssertFalse(store.revokedChats.contains("chat"))
+            XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
+            XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
 
@@ -246,9 +246,9 @@ final class OptimisticSendTests: XCTestCase {
             await transport.setNextError(status: 404, code: nil, detail: "thread root not found")
             let (store, _) = try await makeStore(transport: transport, type: "group")
             _ = store.enqueueThreadSend("chat", rootID: "gone-root", text: "reply")
-            try await waitUntil { store.unavailableThreadRoots.contains("gone-root") }
+            try await waitUntil { store.outbox.unavailableThreadRoots.contains("gone-root") }
             XCTAssertTrue(store.optimisticTail(conversationID: "chat", threadRootID: "gone-root").isEmpty)
-            XCTAssertFalse(store.revokedChats.contains("chat"))
+            XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
 
@@ -259,20 +259,20 @@ final class OptimisticSendTests: XCTestCase {
             let (store, _) = try await makeStore(transport: transport, type: "group")
             let att = ChatAttachment(url: "/im/v1/uploads/keep.png", content_type: "image/png", file_name: "keep.png")
             store.setReply("chat", ChatReply(message_id: "deleted-msg", sender: ActorRef(type: "user", id: "u2"), content: "old", attachments: []))
-            store.attachments["chat"] = [att]
-            store.drafts["chat"] = "with quote"
+            store.uploads.attachments["chat"] = [att]
+            store.composer.drafts["chat"] = "with quote"
             await store.send("chat")
-            let failed = try XCTUnwrap(store.optimisticMessages.first)
+            let failed = try XCTUnwrap(store.outbox.optimisticMessages.first)
             XCTAssertEqual(failed.state, .failedNonRetryable)
             XCTAssertEqual(failed.errorCode, "reply_target_not_found")
-            XCTAssertTrue(store.hasFailedSends("chat"))
+            XCTAssertTrue(store.outbox.hasFailedSends("chat"))
 
             store.applyReeditToMainComposer(failed.key)
-            XCTAssertTrue(store.optimisticMessages.isEmpty)
-            XCTAssertFalse(store.hasFailedSends("chat"))
-            XCTAssertEqual(store.drafts["chat"], "with quote")
-            XCTAssertNil(store.replies["chat"])
-            XCTAssertEqual(store.attachments["chat"]?.map(\.url), [att.url])
+            XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
+            XCTAssertFalse(store.outbox.hasFailedSends("chat"))
+            XCTAssertEqual(store.composer.drafts["chat"], "with quote")
+            XCTAssertNil(store.composer.replies["chat"])
+            XCTAssertEqual(store.uploads.attachments["chat"]?.map(\.url), [att.url])
             store.resetProjection()
         }
     }
@@ -304,8 +304,8 @@ final class OptimisticSendTests: XCTestCase {
         await transport.setPostGate(forContent: "reply-1")
         _ = store.enqueueThreadSend("chat", rootID: "root-1", text: "reply-1", reply: nil)
         await transport.waitForPosted(count: 1)
-        let item = try XCTUnwrap(store.optimisticMessages.first)
-        let seqBefore = store.liveThreadConfirmationSeq[scopeKey] ?? 0
+        let item = try XCTUnwrap(store.outbox.optimisticMessages.first)
+        let seqBefore = store.outbox.liveThreadConfirmationSeq[scopeKey] ?? 0
 
         let wsEcho = UserEvent(
             op: "event",
@@ -327,19 +327,19 @@ final class OptimisticSendTests: XCTestCase {
         )
         await store.consume(wsEcho)
 
-        let seqAfterWs = store.liveThreadConfirmationSeq[scopeKey] ?? 0
+        let seqAfterWs = store.outbox.liveThreadConfirmationSeq[scopeKey] ?? 0
         XCTAssertEqual(seqAfterWs, seqBefore + 1)
-        let drainedWs = store.drainLiveThreadConfirmations(scopeKey: scopeKey)
+        let drainedWs = store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey)
         XCTAssertEqual(drainedWs.map(\.id), ["srv-1"])
         // Draining consumes entries so reopening the thread never replays stale messages.
-        XCTAssertTrue(store.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
+        XCTAssertTrue(store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
 
         // Release HTTP 201 for the same message.id -> seq MUST still increment so ThreadView updates in place.
         await transport.releasePost(forContent: "reply-1", status: 201)
-        try await waitUntil { (store.liveThreadConfirmationSeq[scopeKey] ?? 0) > seqAfterWs }
-        let drainedHttp = store.drainLiveThreadConfirmations(scopeKey: scopeKey)
+        try await waitUntil { (store.outbox.liveThreadConfirmationSeq[scopeKey] ?? 0) > seqAfterWs }
+        let drainedHttp = store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey)
         XCTAssertEqual(drainedHttp.map(\.id), ["srv-1"])
-        XCTAssertTrue(store.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
+        XCTAssertTrue(store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
         store.resetProjection()
     }
 
@@ -348,9 +348,9 @@ final class OptimisticSendTests: XCTestCase {
         await transport.setNextError(status: 504, code: nil, detail: "gateway timeout")
         let (store, _) = try await makeStore(transport: transport, type: "group")
 
-        store.drafts["chat"] = "retry-once"
+        store.composer.drafts["chat"] = "retry-once"
         await store.send("chat")
-        let failed = try XCTUnwrap(store.optimisticMessages.first)
+        let failed = try XCTUnwrap(store.outbox.optimisticMessages.first)
         XCTAssertEqual(failed.state, .failedRetryable)
         let lookupsAfterInitialFail = await transport.recordedLookupTimeouts().count
         XCTAssertEqual(lookupsAfterInitialFail, 1)
@@ -358,7 +358,7 @@ final class OptimisticSendTests: XCTestCase {
         // Now make lookup itself fail with 503; manual Retry must run ONLY ONE lookup (not two).
         await transport.setLookupStatus(503)
         store.retryOptimistic(failed.key)
-        try await waitUntil { store.optimisticMessages.first?.state == .failedRetryable }
+        try await waitUntil { store.outbox.optimisticMessages.first?.state == .failedRetryable }
         let lookupsAfterRetryFail = await transport.recordedLookupTimeouts().count
         XCTAssertEqual(lookupsAfterRetryFail - lookupsAfterInitialFail, 1, "Pre-POST retry lookup error must not trigger duplicate lookup")
         store.resetProjection()
@@ -378,11 +378,11 @@ final class OptimisticSendTests: XCTestCase {
             let revision = await session.revision()
 
             // Main chat: m1 hangs in POST /messages; m2 (text) and m3 (sticker) queue behind m1.
-            store.drafts["chat"] = "m1"
+            store.composer.drafts["chat"] = "m1"
             let k1 = try XCTUnwrap(store.enqueueSend("chat"))
             await transport.waitForPosted(count: 1)
 
-            store.drafts["chat"] = "m2"
+            store.composer.drafts["chat"] = "m2"
             let k2 = try XCTUnwrap(store.enqueueSend("chat"))
             let k3 = try XCTUnwrap(store.enqueueStickerSend("chat", sticker: slacking))
 
@@ -426,7 +426,7 @@ final class OptimisticSendTests: XCTestCase {
             await transport.releasePost(forContent: "t1", status: 503)
 
             let restored = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-            restored.conversations = store.conversations
+            restored.inbox.projectList(store.inbox.conversations)
             await restored.restoreAttempts()
             XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: nil).map(\.key), [k1, k2, k3])
             XCTAssertEqual(restored.optimisticTail(conversationID: "chat", threadRootID: "root-1").map(\.key), [kt1, kt2, kt3])
@@ -453,15 +453,15 @@ final class OptimisticSendTests: XCTestCase {
             let sqlStore = ChatStore(client: IMClient(baseURL: origin, session: session), user: user, controller: controller)
             let repo = try XCTUnwrap(sqlStore.repository)
             let ctx = try await repo.writeContext()
-            _ = try await repo.applySnapshot(store.conversations, maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
+            _ = try await repo.applySnapshot(store.inbox.conversations, maxEventID: 1, snapshotSeq: ctx.snapshotSeq + 1, write: ctx)
             await sqlStore.loadSeed()
 
-            sqlStore.drafts["chat"] = "sql-1"
+            sqlStore.composer.drafts["chat"] = "sql-1"
             let s1 = try XCTUnwrap(sqlStore.enqueueSend("chat"))
             let st1 = try XCTUnwrap(sqlStore.enqueueThreadSend("chat", rootID: "root-sql", text: "sql-t1"))
             await transport.waitForPosted(count: 2)
 
-            sqlStore.drafts["chat"] = "sql-2"
+            sqlStore.composer.drafts["chat"] = "sql-2"
             let s2 = try XCTUnwrap(sqlStore.enqueueSend("chat"))
             let s3 = try XCTUnwrap(sqlStore.enqueueStickerSend("chat", sticker: slacking))
             let st2 = try XCTUnwrap(sqlStore.enqueueThreadStickerSend("chat", rootID: "root-sql", sticker: slacking))
@@ -490,7 +490,7 @@ final class OptimisticSendTests: XCTestCase {
         let session = Session(baseURL: origin, transport: transport, credentials: vault, sendAttempts: disk)
         _ = try await session.restore()
         let store = ChatStore(client: IMClient(baseURL: origin, session: session), user: user)
-        store.conversations = [
+        store.inbox.projectList([
             Conversation(
                 id: "chat",
                 title: "Chat",
@@ -523,7 +523,7 @@ final class OptimisticSendTests: XCTestCase {
                 can_change_visibility: nil,
                 execution_cleanup_revision: 0
             )
-        ]
+        ])
         return (store, session)
     }
 

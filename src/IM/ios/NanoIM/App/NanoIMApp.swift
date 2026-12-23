@@ -774,19 +774,19 @@ private struct RootTabs: View {
         self.accountUpdated = accountUpdated; self.joinTeam = joinTeam; self.signOut = signOut
     }
     private var avatarDirectory: AvatarDirectory {
-        let conversations = chat.conversations + (chat.inspectedConversation.map { [$0] } ?? [])
+        let conversations = chat.inbox.conversations + (chat.inbox.inspectedConversation.map { [$0] } ?? [])
         let directory = AvatarDirectory(user:user, conversations:conversations, contacts:Array(avatarContacts.values))
-        guard let id = chat.selectedID, !chat.checkingAccess.contains(id), !chat.revokedChats.contains(id) else { return directory }
-        return directory.includingHistory(chat.timelines[id]?.compactMap(\.message) ?? [])
+        guard let id = chat.selectedID, !chat.access.checkingAccess.contains(id), !chat.access.revokedChats.contains(id) else { return directory }
+        return directory.includingHistory(chat.history.timelines[id]?.compactMap(\.message) ?? [])
     }
 
     private var inAppLinkDirectory: InAppLinkDirectory {
         var conversations: [String: String] = [:]
-        for item in chat.conversations {
+        for item in chat.inbox.conversations {
             let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty { conversations[item.id] = title }
         }
-        if let inspected = chat.inspectedConversation {
+        if let inspected = chat.inbox.inspectedConversation {
             let title = inspected.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if !title.isEmpty, conversations[inspected.id] == nil {
                 conversations[inspected.id] = title
@@ -801,7 +801,7 @@ private struct RootTabs: View {
             }
             agents[contact.user_id] = name
         }
-        for item in chat.conversations {
+        for item in chat.inbox.conversations {
             for participant in item.participants where participant.type == "agent" {
                 if let name = participant.display_name?.trimmingCharacters(in: .whitespacesAndNewlines),
                    !name.isEmpty, agents[participant.id] == nil {
@@ -829,7 +829,7 @@ private struct RootTabs: View {
                         PersonalAssistantSetup(client: client, user: user) { id in
                             guard chatPath.last == .assistantSetup else { return }
                             openChat(id)
-                            Task { await chat.loadConversations() }
+                            Task { await chat.conversationUpdates.loadConversations() }
                         }
                         .navigationBarBackButtonHidden()
                         .toolbar { ToolbarItem(placement: .cancellationAction) {
@@ -840,7 +840,7 @@ private struct RootTabs: View {
                     }
                 }
             }.tabItem { Label(L("聊天", "Chats"), image: selectedTab == 0 ? "TabChatsSelected" : "TabChats") }.tag(0)
-                .badge(Conversation.totalUnreadBadge(chat.conversations))
+                .badge(Conversation.totalUnreadBadge(chat.inbox.conversations))
             if teamDiscoveryEnabled {
                 NavigationStack { PeopleView(client: client, user: user, onOpenChat: openChat) }
                     .tabItem { Label(L("同事", "People"), systemImage: "person.2") }.tag(4)
@@ -875,7 +875,7 @@ private struct RootTabs: View {
                 .environment(\.inAppLinkDirectory, inAppLinkDirectory)
                 .environment(\.avatarDirectory, avatarDirectory)
                 .environment(\.avatarImageStore, avatarImages)
-                .environment(\.localMediaImageStore, chat.localMediaImages)
+                .environment(\.localMediaImageStore, chat.uploads.localMediaImages)
                 .environment(\.openTaskOverview, {
                     dismissPresentedSheets()
                     taskNavigationID = UUID()
@@ -898,7 +898,7 @@ private struct RootTabs: View {
                 } label: {
                     HStack(spacing: 10) {
                         if let cid = banner.conversationID,
-                           let conversation = chat.conversations.first(where: { $0.id == cid }) {
+                           let conversation = chat.inbox.conversations.first(where: { $0.id == cid }) {
                             AvatarView(id: .conversation(conversation, selfID: user.id), size: 32)
                             Text(conversation.title)
                                 .font(.callout.weight(.semibold))
@@ -934,7 +934,7 @@ private struct RootTabs: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: chat.banner?.id)
         .environment(\.avatarDirectory, avatarDirectory)
         .environment(\.avatarImageStore, avatarImages)
-        .environment(\.localMediaImageStore, chat.localMediaImages)
+        .environment(\.localMediaImageStore, chat.uploads.localMediaImages)
         .onReceive(NotificationCenter.default.publisher(for: ContactDirectoryUpdate.notification)) { event in
             guard event.object as? IMClient === client, let update = event.userInfo?["update"] as? ContactDirectoryUpdate,
                   update.userID == user.id else { return }
