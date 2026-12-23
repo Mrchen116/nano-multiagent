@@ -174,7 +174,11 @@ export class DesktopHistorySession {
     if (!this.current()) return;
     // Invalidation can rotate the whole directory for another chat. Discard the response,
     // but let recovery recheck entries the viewport has not retired.
-    if (mark !== this.changes) return "retry" as const;
+    if (mark !== this.changes) {
+      // Recovery may already be waiting on us while the host still applies the invalidation.
+      await this.localQueue;
+      return "retry" as const;
+    }
     if (!result || this.state?.generation !== before.generation) return;
     if (result.dissolved_at || (previous && (previous.revision !== result.execution_cleanup_revision ||
         (previous.role === "member" && result.access !== "member")))) {

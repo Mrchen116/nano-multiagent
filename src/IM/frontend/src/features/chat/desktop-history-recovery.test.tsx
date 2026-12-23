@@ -148,3 +148,36 @@ it.each(["other", "same", "discard", "clear", "leave", "account"] as const)(
     });
   },
 );
+
+it("rechecks the latest generation when recovery starts before another chat's pending host invalidation", async () => {
+  setDesktopBootContextForTest({imOrigin:origin, platform:"win32-x64", contextEpoch:1, readHistory:true});
+  let releaseFirst!: (response:Response) => void;
+  let releaseSuspend!: () => void;
+  const first = new Promise<Response>(resolve => { releaseFirst = resolve; });
+  const suspend = new Promise<void>(resolve => { releaseSuspend = resolve; });
+  const remote = vi.spyOn(globalThis,"fetch").mockReturnValueOnce(first).mockImplementation(async () => reply());
+  vi.mocked(desktopHistoryApi.write).mockImplementation(async change => {
+    if (change.action === "suspend") {
+      await suspend;
+      vi.mocked(desktopHistoryApi.state).mockResolvedValue({...directory,generation:"next"});
+      return {generation:"next",bytes:0};
+    }
+    return {generation:change.generation,bytes:0};
+  });
+  const {session} = await openMessage();
+  let recovery!: Promise<void>;
+  let invalidation!: Promise<void>;
+  await act(async () => { recovery = session.recover(); });
+  await act(async () => {
+    invalidation = session.event({
+      eventType:"conversation.membership_changed",payload:{conversation_id:"b"},
+    });
+  });
+  expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"suspend",conversation_id:"b",generation:"g"}));
+  await act(async () => { releaseFirst(reply()); await first; });
+  expect(desktopHistoryApi.write).not.toHaveBeenCalledWith(expect.objectContaining({action:"read"}));
+  await act(async () => { releaseSuspend(); await invalidation; await recovery; });
+  await act(async () => session.recover());
+  expect(remote).toHaveBeenCalledTimes(2);
+  expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"read",conversation_id:"c",generation:"next"}));
+});
