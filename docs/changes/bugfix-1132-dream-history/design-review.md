@@ -27,3 +27,31 @@
 ### Author Resolutions
 - R1-C1 accepted，补充旧投影与仅 link 的重启回归。
 - R1-C2 accepted，补充 IPC 与主续页、普通子页区分，更新矩阵。
+
+## Round 2
+
+- reviewer: Codex /root/design（独立）
+- target: 958829c44
+- review_mode: delta
+- mode_reason: 补充节点旧库投影和桌面 IPC 可选游标，未改变用户目标、里程碑和授权范围。
+- started_at: 2026-12-23T19:40:16+09:00
+- completed_at: 2026-12-23T19:40:33+09:00
+- duration: 0:00:17
+
+### Coverage 与历史问题闭环
+
+- R1-C1 closed。Author Resolution 接受并补充 link 回归。inbox.ts:1758–1771 可从同 root journal 取得已存链接。修订明确在节点投影创建新子行，旧库只凭同父可信维护链接和现存主、子 turn 补行，无证据不重建。与 node-work-store.ts:249、1069 的缺行条件对应，安排无预注册重启测试。无人工部署步骤。
+- R1-C2 closed。Author Resolution 接受并区分 IPC 主子分页。核对 desktop-work-stream.ts:136、host_server/work.rs:233、local-bridge.ts:678–690 与 local-node-service.ts:129，修订覆盖 beforeSeq 逐层转发及首屏和续页 combined。node-work-store.ts:1075 原先固定 summary，修订要求 full 保留明细与长条目拼接，普通子页仍走 beforeTurn。本机首屏、续页、详情和转发均纳入验证，两桌面端 native-sync 与实际变更一致。
+- retained_from: Round 1。IM 历史范围、运行时判定、角色与 Worker、现有按钮复用、产品旅程与录屏安排无实质变化，沿用前轮证据。未进行实现验收。
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
