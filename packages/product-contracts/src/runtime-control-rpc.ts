@@ -37,7 +37,7 @@ const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerR
   freshDefaultWorkspace:z.literal(true).optional(),modelRouteFrozen:bool.optional(),pinnedWorkerModel:bool.optional(),
   executionNode:z.object({id,name:text.optional()}).optional(),extensions:z.object({global:text.optional(),agent:text.optional(),workspace:text.optional()}).optional(),
 });
-const boundSession = z.object({...identity,cwd:id,revision:id});
+const boundSession = z.object({...identity,ownerRef:id.optional(),cwd:id,revision:id});
 const named = z.object({name:id});
 const resolvedReasoning = z.object({default:text.optional(),levels:ids});
 const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
