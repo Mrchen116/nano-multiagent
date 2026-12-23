@@ -199,6 +199,7 @@ function mockFetch(opts: {
   }
   const fn = httpFixture(async (url, init): Promise<Response> => {
     if (url.endsWith("/im/v1/auth/me")) return jsonResponse(useAuthStore.getState().user);
+    if (url.endsWith("/task-activity")) return jsonResponse({ items: [] });
     if (url.includes("/im/v1/contacts?")) return jsonResponse({ items: FIXTURES.agents.map(a => ({ kind:"agent", user_id:a.user_id, agent_id:a.agent_id, display_name:a.display_name, owner_id:"u-self", owner_display_name:"You", node_name:"laptop-prod", status:"online", work_mode:"single_thread" })), next_cursor:null });
     if (url.endsWith("/commands")) { const state = opts.dynamicAgentState?.(); return jsonResponse({items: FIXTURES.agents.filter(a => conversations.find(c => c.id === url.split("/")[4])?.participants.some(p => p.type === "agent" && p.id === a.agent_id)).map(a => ({agent_id:a.agent_id,display_name:a.display_name,status:"available",skills:[],commands:state?.commands ?? []}))}); }
     if (url.endsWith("/read")) { const id=url.split("/")[4]; return jsonResponse(conversations.find(c => c.id===id)); }
@@ -2749,6 +2750,100 @@ describe("ChatWorkspacePage — integration", () => {
     await user.click(within(tasks).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Research Squad" })).toBe(chat);
+  });
+
+  it("remembers open Thread and Conversation Tasks per conversation and coexists Tasks (Slot 3) with Side Panel (Slot 4)", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2?thread=m1");
+    const squadChat = await screen.findByRole("region", { name: "Research Squad" });
+    expect(await within(squadChat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+
+    // Switch to another conversation (c1 / Direct with Planner) -> c2's Thread must not leak into c1.
+    const sidebar = screen.getByRole("complementary", { name: "Messages" });
+    await user.click(within(sidebar).getByRole("button", { name: /Planner/i }));
+    const directChat = await screen.findByRole("region", { name: /Planner/i });
+    expect(within(directChat).queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+
+    // Switch back to c2 -> unclosed Thread automatically restores!
+    await user.click(within(sidebar).getByRole("button", { name: /Research Squad/i }));
+    const restoredChat = await screen.findByRole("region", { name: "Research Squad" });
+    expect(await within(restoredChat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+
+    // Switch Slot 3 in c2 from Thread -> Conversation Tasks, and open Side Panel (Slot 4) alongside it.
+    await user.click(within(restoredChat).getByRole("button", { name: "Open conversation tasks" }));
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+    expect(within(restoredChat).queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+
+    await user.click(within(restoredChat).getByTestId("chat-header-artifacts-toggle"));
+    expect(await screen.findByTestId("artifact-panel")).toBeInTheDocument();
+    // Scheme A: opening Side Workspace (Slot 4) does NOT force-close Conversation Tasks (Slot 3).
+    expect(screen.getByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+
+    // Switch to c1 -> c2's Tasks MUST NOT leak into c1!
+    await user.click(within(sidebar).getByRole("button", { name: /Planner/i }));
+    await screen.findByRole("region", { name: /Planner/i });
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+
+    // Switch back to c2 -> c2's Tasks automatically restores!
+    await user.click(within(sidebar).getByRole("button", { name: /Research Squad/i }));
+    await screen.findByRole("region", { name: "Research Squad" });
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+
+    // Revocation event immediately closes desktop Tasks and purges persisted companion state!
+    act(() => {
+      window.dispatchEvent(new CustomEvent("im:conversation-invalidated", { detail: "c2" }));
+    });
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+  });
+
+  it("docks GroupSettings transiently in Slot 3 without overlapping Tasks/Thread, restores previous Slot 3 on close, and coexists with Side Panel", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    const chat = await screen.findByRole("region", { name: "Research Squad" });
+
+    // Open Conversation Tasks in Slot 3
+    await user.click(within(chat).getByRole("button", { name: "Open conversation tasks" }));
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+
+    // Open Group Settings (⚙) -> transiently takes Slot 3 (no overlapping Tasks panel, docked without scrim)
+    await user.click(within(chat).getByRole("button", { name: /Config/i }));
+    const settingsPanel = await screen.findByRole("dialog", { name: /Group settings/i });
+    expect(settingsPanel.className).toContain("group-settings-drawer--docked");
+    expect(document.querySelector(".group-settings-scrim")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+
+    // Opening Side Workspace (Slot 4) coexists cleanly beside docked GroupSettings (Slot 3);
+    // focusing GroupSettings ensures Slot 3 stays visible even at jsdom's 1024px default viewport.
+    await user.click(within(chat).getByTestId("chat-header-artifacts-toggle"));
+    expect(await screen.findByTestId("artifact-panel")).toBeInTheDocument();
+    const dockedSettings = screen.getByRole("dialog", { name: /Group settings/i });
+    expect(dockedSettings).toBeInTheDocument();
+    fireEvent.pointerDown(dockedSettings);
+
+    // Closing visible GroupSettings via Escape restores Conversation Tasks in Slot 3 immediately!
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+  });
+
+  it("mounts only one S2 splitter when docked GroupSettings supersedes Thread and ignores Cmd+Shift+E while GroupSettings is active", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2?thread=m1");
+    const chat = await screen.findByRole("region", { name: "Research Squad" });
+    expect(await within(chat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+
+    // Open GroupSettings over open Thread -> exactly ONE S2 splitter exists in DOM
+    await user.click(within(chat).getByRole("button", { name: /Config/i }));
+    expect(await screen.findByRole("dialog", { name: /Group settings/i })).toBeInTheDocument();
+    expect(screen.getAllByTestId("workspace-splitter-s2")).toHaveLength(1);
+
+    // Cmd+Shift+E while GroupSettings supersedes Thread must NOT arm stale thread-focus
+    fireEvent.keyDown(window, { key: "E", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
+    expect(await within(chat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+    expect(document.querySelector(".chat-workspace")?.getAttribute("data-focus-mode")).toBe("normal");
   });
 
   it("feat-438: group ⚙ opens Group settings (does not navigate to an agent config)", async () => {

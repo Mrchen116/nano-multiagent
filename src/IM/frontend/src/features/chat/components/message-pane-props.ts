@@ -77,6 +77,9 @@ export interface MessagePaneProps {
   onSendFailure?(error: unknown): void;
   onBack?(): void;
   onOpenConfig?(): void;
+  configOpen?: boolean;
+  /** True when a transient desktop Slot 3 panel (e.g. docked GroupSettings) temporarily supersedes Thread. */
+  slot3Superseded?: boolean;
   onJoin?: () => Promise<void>;
   onOpenTasks?(): void;
   tasksOpen?: boolean;
