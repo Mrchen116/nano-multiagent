@@ -392,7 +392,7 @@ extension ChatLocalFirstTests {
         XCTAssertFalse(store.access.revokedChats.contains(chat.id))
         XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
         await stub.setDetail(try wireFixture(chat))
-        await store.retryAccess(chat.id)
+        await store.conversationUpdates.retryAccess(chat.id)
         XCTAssertFalse(store.access.checkingAccess.contains(chat.id))
         XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
         XCTAssertEqual(store.history.before[chat.id], earlier.id)

@@ -3,11 +3,11 @@ import Observation
 
 @MainActor @Observable
 final class ChatAccessRecovery {
-    var checkingAccess: Set<String> = []
+    private(set) var checkingAccess: Set<String> = []
 
-    var revokedChats: Set<String> = []
+    private(set) var revokedChats: Set<String> = []
 
-    @ObservationIgnored var accessRecovery: Task<Void, Never>?
+    @ObservationIgnored private var accessRecovery: Task<Void, Never>?
 
     func stop() {
         accessRecovery?.cancel()
@@ -28,89 +28,125 @@ final class ChatAccessRecovery {
     func canRead(_ id: String) -> Bool {
         !checkingAccess.contains(id) && !revokedChats.contains(id)
     }
-}
 
-extension ChatStore {
-    /// Targeted access check for `membership_changed` (design D11): keep the list row, hold the
-    /// timeline behind the existing "checking access" placeholder, and let the detail response
-    /// decide. A transport failure decides nothing — the next successful sync converges.
-    func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
-        if id == selectedID { threadCache.cancelThreadRefresh() }
-        access.checkingAccess.insert(id)
-        threadCache.evictThreadCache(conversationID: id)
-        if !preserveTimeline {
-            history.hide(id)
-            readSucceeded(.earlier(id))
-        }
-        if banner?.conversationID == id { banner = nil }
-        guard let request = try? await readRequest() else { return }
-        do {
-            let loaded: Conversation = try await client.get("/im/v1/conversations/\(id.pathComponent)")
-            guard await isCurrent(request) else { return }
-            let value = try await conversationUpdates.persistConversation(loaded, request: request)
-            guard await isCurrent(request) else { return }
-            // The open view prefers inspected detail. Publish the access check here,
-            // not in the shared writer: a late /read DTO must not replace that detail.
-            if inbox.inspectedConversation?.id == id || selectedID == id { inbox.showDetail(value) }
-            access.allow(id)
-            readSucceeded(.access(id), request: request)
-            await loadLocalTimeline(id)
-            if preserveTimeline || (history.timelines[id]?.isEmpty ?? true) { await loadChat(id) }
-        } catch {
-            guard await isCurrent(request), !(error is CancellationError) else { return }
-            let failure = ChatFailure.from(error)
-            switch failure {
-            case .forbidden:
-                await revokeConversation(id, reason: .membershipDenied)
-                access.revokedChats.insert(id)
-                inbox.remove(id)
-            case .unauthorized, .deactivated:
-                recordReadFailure(.access(id), error: error, request: request)
-            default:
-                recordReadFailure(.access(id), error: error, request: request)
-                scheduleAccessRecovery()
-            }
-        }
+    func beginChecking(_ id: String) {
+        checkingAccess.insert(id)
     }
 
-    /// The placeholder's retry must recheck authority, not reload a list that cannot decide absence.
-    func retryAccess(_ id: String) async { await verifyAccess(id, preserveTimeline: history.timelines[id] != nil) }
+    func deny(_ id: String) {
+        revokedChats.insert(id)
+    }
+
+    func restoreRevocations(_ ids: Set<String>) {
+        revokedChats.formUnion(ids)
+    }
+
+    func admitMembers(_ members: Set<String>) {
+        revokedChats.subtract(members)
+    }
+
+    func finishSnapshot(members: Set<String>, revoked: Set<String>) {
+        revokedChats.formUnion(checkingAccess.subtracting(members))
+        revokedChats.formUnion(revoked)
+        checkingAccess.removeAll()
+    }
+
+    /// While storage is unavailable the selected visitor can still be waiting for a
+    /// detail check. Do not remove the placeholder until cleanup has finished.
+    func reconcileNetworkAccess(allowed: Set<String>) {
+        revokedChats.formUnion(checkingAccess.subtracting(allowed))
+        revokedChats.subtract(allowed)
+    }
+
+    func finishNetworkAccess(pendingDetail: String?) {
+        checkingAccess = Set([pendingDetail].compactMap { $0 })
+    }
 
     /// A healthy socket may never reconnect. Resolve an inconclusive membership check with
     /// bounded full-sync retries rather than leaving its placeholder there indefinitely.
-    func scheduleAccessRecovery() {
-        guard access.accessRecovery == nil else { return }
-        let token = epoch
-        access.accessRecovery = Task { [weak self] in
+    func scheduleRecovery(using updates: ChatConversationUpdates) {
+        guard accessRecovery == nil else { return }
+        let session = updates.session
+        let token = session.epoch
+        accessRecovery = Task { [weak self] in
             guard let self else { return }
-            defer { if token == self.epoch { self.access.accessRecovery = nil } }
+            defer { if token == session.epoch { self.accessRecovery = nil } }
             for delay in [1, 2, 4] {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard token == self.epoch, !Task.isCancelled, !self.access.checkingAccess.isEmpty else { return }
-                guard let request = try? await self.readRequest() else { continue }
+                guard token == session.epoch, !Task.isCancelled, !self.checkingAccess.isEmpty else { return }
+                guard let request = try? await session.readRequest() else { continue }
                 do {
-                    let sync: SyncSnapshot = try await self.client.get("/im/v1/sync")
-                    guard await self.isCurrent(request) else { continue }
-                    try await self.conversationUpdates.applySnapshot(sync, request: request)
-                    guard token == self.epoch, !Task.isCancelled else { return }
-                    self.fullSyncSucceeded(request)
-                    if let id = self.selectedID {
-                        if self.access.checkingAccess.contains(id) { await self.retryAccess(id) }
-                        else { await self.loadLocalTimeline(id) }
+                    let sync: SyncSnapshot = try await updates.client.get("/im/v1/sync")
+                    guard await session.isCurrent(request) else { continue }
+                    try await updates.applySnapshot(sync, request: request)
+                    guard token == session.epoch, !Task.isCancelled else { return }
+                    session.fullSyncSucceeded(request)
+                    if let id = session.selectedID {
+                        if self.checkingAccess.contains(id) { await updates.retryAccess(id) }
+                        else { await session.loadLocalTimeline(id) }
                     }
-                    if self.access.checkingAccess.isEmpty { return }
+                    if self.checkingAccess.isEmpty { return }
                 } catch {
-                    guard token == self.epoch, !Task.isCancelled else { return }
+                    guard token == session.epoch, !Task.isCancelled else { return }
                     if error is CancellationError || (error as? ChatRepositoryError) == .staleWrite { continue }
-                    self.recordReadFailure(.list, error: error, request: request)
-                    for id in self.access.checkingAccess { self.recordReadFailure(.access(id), error: error, request: request) }
+                    session.recordReadFailure(.list, error: error, request: request)
+                    for id in self.checkingAccess { session.recordReadFailure(.access(id), error: error, request: request) }
                 }
             }
             // A failed bounded recovery keeps the explicit retry available. It does not
             // infer revocation, clear the cache or introduce U7's connection coordinator.
         }
     }
+}
 
+extension ChatConversationUpdates {
+    /// Targeted access check for `membership_changed` (design D11): keep the list row, hold the
+    /// timeline behind the existing "checking access" placeholder, and let the detail response
+    /// decide. A transport failure decides nothing — the next successful sync converges.
+    func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
+        if id == session.selectedID { threadCache.cancelThreadRefresh() }
+        access.beginChecking(id)
+        threadCache.evictThreadCache(conversationID: id)
+        if !preserveTimeline {
+            history.hide(id)
+            session.readSucceeded(.earlier(id), request: nil)
+        }
+        if session.banner?.conversationID == id { session.banner = nil }
+        guard let request = try? await session.readRequest() else { return }
+        do {
+            let loaded: Conversation = try await client.get("/im/v1/conversations/\(id.pathComponent)")
+            guard await session.isCurrent(request) else { return }
+            let value = try await persistConversation(loaded, request: request)
+            guard await session.isCurrent(request) else { return }
+            // The open view prefers inspected detail. Publish the access check here,
+            // not in the shared writer: a late /read DTO must not replace that detail.
+            if inbox.inspectedConversation?.id == id || session.selectedID == id { inbox.showDetail(value) }
+            access.allow(id)
+            session.readSucceeded(.access(id), request: request)
+            await session.loadLocalTimeline(id)
+            if preserveTimeline || (history.timelines[id]?.isEmpty ?? true) { await session.loadChat(id, older: false) }
+        } catch {
+            guard await session.isCurrent(request), !(error is CancellationError) else { return }
+            let failure = ChatFailure.from(error)
+            switch failure {
+            case .forbidden:
+                await session.revokeConversation(id, reason: .membershipDenied)
+                access.deny(id)
+                inbox.remove(id)
+            case .unauthorized, .deactivated:
+                session.recordReadFailure(.access(id), error: error, request: request)
+            default:
+                session.recordReadFailure(.access(id), error: error, request: request)
+                access.scheduleRecovery(using: self)
+            }
+        }
+    }
+
+    /// The placeholder's retry must recheck authority, not reload a list that cannot decide absence.
+    func retryAccess(_ id: String) async { await verifyAccess(id, preserveTimeline: history.timelines[id] != nil) }
+}
+
+extension ChatStore {
     func discardConversationAttempts(_ id: String) async {
         let token = epoch
         clearPending(id)
@@ -163,7 +199,7 @@ extension ChatStore {
         // Stop rendering before IO. Access revocation must not first commit the weaker
         // discardPending intent: a crash in that gap would retain readable revoked history.
         clearConversationState(id)
-        access.revokedChats.insert(id)
+        access.deny(id)
         inbox.remove(id)
         await forgetInteractionDrafts(id)
         do {

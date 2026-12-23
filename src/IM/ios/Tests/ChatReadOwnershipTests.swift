@@ -62,3 +62,28 @@ extension ChatConversationSync {
         projectList(rows)
     }
 }
+
+extension ChatLocalFirstTests {
+    func testNetworkVisitorRemainsHiddenUntilDetailResolvesAndSnapshotRevokesOnlyMissing() async {
+        let access = ChatAccessRecovery()
+        access.restoreRevocations(["visitor", "old"])
+        access.beginChecking("visitor")
+        access.beginChecking("gone")
+        access.reconcileNetworkAccess(allowed: ["visitor"])
+        access.finishNetworkAccess(pendingDetail: "visitor")
+        XCTAssertFalse(access.canRead("visitor"))
+        XCTAssertFalse(access.canRead("gone"))
+        XCTAssertFalse(access.canRead("old"))
+        access.allow("visitor")
+        XCTAssertTrue(access.canRead("visitor"))
+
+        access.beginChecking("member")
+        access.beginChecking("missing")
+        access.admitMembers(["member", "visitor"])
+        access.finishSnapshot(members: ["member", "visitor"], revoked: ["gone"])
+        XCTAssertEqual(access.revokedChats, ["old", "gone", "missing"])
+        XCTAssertTrue(access.checkingAccess.isEmpty)
+        XCTAssertTrue(access.canRead("member"))
+        XCTAssertTrue(access.canRead("visitor"))
+    }
+}

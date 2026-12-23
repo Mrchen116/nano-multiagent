@@ -145,7 +145,7 @@ extension ChatStore {
             NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
             // The cursor-free frame also covers creation, rename and member addition, so the
             // event alone cannot tell "renamed" from "removed". Ask the server.
-            if let chat { await verifyAccess(chat) } else { journal.needsList = true; scheduleRefresh() }
+            if let chat { await conversationUpdates.verifyAccess(chat) } else { journal.needsList = true; scheduleRefresh() }
             return
         }
         if event.event_type == "user.profile_updated", let uid = data["user_id"].stringValue, !uid.isEmpty {
@@ -219,7 +219,7 @@ extension ChatStore {
         if event.event_type == "message.discarded", let id = data["message_id"].stringValue {
             if let chat { previews.invalidateMessagePreviews(conversationID: chat, messageID: id) }
             discardReadRevision = UUID()
-            if !access.checkingAccess.isEmpty { scheduleAccessRecovery() }
+            if !access.checkingAccess.isEmpty { access.scheduleRecovery(using: conversationUpdates) }
             history.discard(id, in: chat)
             threadCache.removeDiscardedMessageFromThreadCache(conversationID: chat, messageID: id)
         }

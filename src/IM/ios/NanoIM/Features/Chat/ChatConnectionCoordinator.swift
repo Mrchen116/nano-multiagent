@@ -152,7 +152,7 @@ extension ChatStore {
             case .earlier(let id):
                 if let loadEarlier { await loadEarlier() }
                 else { await loadChat(id, older: true) }
-            case .access(let id): await retryAccess(id)
+            case .access(let id): await conversationUpdates.retryAccess(id)
             }
         }
     }
@@ -247,7 +247,7 @@ extension ChatStore {
                         previews.invalidateMessagePreviews(conversationID: id)
                         NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                         if let id {
-                            await verifyAccess(id)
+                            await conversationUpdates.verifyAccess(id)
                         } else {
                             journal.needsList = true; scheduleRefresh()
                         }
@@ -319,7 +319,7 @@ extension ChatStore {
             guard token == epoch, !Task.isCancelled else { return }
             if let selectedID {
                 if access.checkingAccess.contains(selectedID) {
-                    await retryAccess(selectedID)
+                    await conversationUpdates.retryAccess(selectedID)
                     return
                 }
                 if !inbox.conversations.contains(where: { $0.id == selectedID })

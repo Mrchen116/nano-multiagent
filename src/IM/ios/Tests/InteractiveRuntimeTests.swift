@@ -427,7 +427,7 @@ final class InteractiveRuntimeTests: XCTestCase {
         XCTAssertNotEqual(runtime.presentationLease, firstLease)
         let reads = await transport.draftReads
         XCTAssertEqual(reads, 1)
-        runtime.chat.access.checkingAccess.insert(runtime.message.conversation_id)
+        runtime.chat.access.beginChecking(runtime.message.conversation_id)
         XCTAssertFalse(runtime.acceptsPresentation(generation))
         XCTAssertNil(entry.webView())
         cache.clear()

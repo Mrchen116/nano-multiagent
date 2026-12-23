@@ -233,7 +233,7 @@ struct ConversationView: View {
                     if store.transport.continuity.readFailures[.access(conversationID)] != nil {
                         Text(L("无法确认聊天权限", "Could not confirm conversation access"))
                         Text(store.readFailureBody(.access(conversationID))).font(.caption).foregroundStyle(.secondary)
-                        Button(L("重试", "Retry")) { Task { await store.retryAccess(conversationID) } }
+                        Button(L("重试", "Retry")) { Task { await store.conversationUpdates.retryAccess(conversationID) } }
                             .buttonStyle(.crewdenSecondary)
                     } else {
                         ProgressView(L("正在确认聊天权限…", "Checking conversation access…"))

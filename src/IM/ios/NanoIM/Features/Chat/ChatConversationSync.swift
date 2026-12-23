@@ -112,6 +112,10 @@ final class ChatConversationSync {
 @MainActor
 protocol ChatConversationSession: ChatReadSession {
     var selectedID: String? { get }
+    var banner: ChatBanner? { get set }
+    func loadChat(_ id: String, older: Bool) async
+    func loadLocalTimeline(_ id: String) async
+    func fullSyncSucceeded(_ request: ChatStore.ReadRequest)
     var discardReadRevision: UUID { get }
     var lastFullAt: String? { get set }
     func advanceProjection()
@@ -168,12 +172,13 @@ struct ChatConversationUpdates {
             for (id, revision) in sync.execution_cleanup_revisions ?? [:] { session.observeExecutionCleanup(id, revision: revision) }
             inbox.conversations = inbox.normalizingDeletedActors(result.conversations)
             threadCache.pruneIneligibleThreadCaches(for: inbox.conversations, userID: user.id)
-            access.revokedChats.subtract(Set(result.conversations.map(\.id)))
+            let members = Set(result.conversations.map(\.id))
+            access.admitMembers(members)
             outbox.pendingCount = result.pendingCount
             session.lastFullAt = (try? await repository.connectionSeed())?.lastFullAt ?? session.lastFullAt
             for id in result.revoked {
                 session.clearConversationState(id)
-                access.revokedChats.insert(id)
+                access.deny(id)
             }
             // The SQLite transaction may have already recorded the revocation on a previous
             // launch. Clean up a still-present card ledger even for a known tombstone.
@@ -192,9 +197,7 @@ struct ChatConversationUpdates {
                 if !deferSelectedDetail { await inspectConversation(selectedID) }
             } else { inbox.inspectedConversation = nil }
             guard request.epoch == session.epoch, request.discardRevision == session.discardReadRevision, session.repository === repository else { throw CancellationError() }
-            access.revokedChats.formUnion(access.checkingAccess.subtracting(Set(result.conversations.map(\.id))))
-            access.revokedChats.formUnion(result.revoked)
-            access.checkingAccess = []
+            access.finishSnapshot(members: members, revoked: Set(result.revoked))
             inbox.listPhase = result.conversations.isEmpty && outbox.pendingCount == 0 ? .empty : (result.conversations.isEmpty ? .loadingFirst : .loaded)
         } catch {
             guard request.epoch == session.epoch, request.discardRevision == session.discardReadRevision,
@@ -226,10 +229,9 @@ struct ChatConversationUpdates {
             // The joined list cannot decide a visitor's access. Hide its old projection
             // until the detail read resolves authority after the socket starts.
             allowed.insert(pendingDetail)
-            access.checkingAccess.insert(pendingDetail)
+            access.beginChecking(pendingDetail)
         }
-        access.revokedChats.formUnion(access.checkingAccess.subtracting(allowed))
-        access.revokedChats.subtract(allowed)
+        access.reconcileNetworkAccess(allowed: allowed)
         let optimisticConversationIDs = Set(outbox.optimisticMessages.map(\.conversationID))
         let cachedThreadConversationIDs = threadCache.conversationIDs
         for id in Set(history.timelines.keys).union(uploads.uploadDrafts.keys).union(uploads.draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(access.checkingAccess).union(outbox.pending.keys).union(outbox.interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
@@ -241,7 +243,7 @@ struct ChatConversationUpdates {
             await session.discardConversationAttempts(chat.id)
         }
         guard token == session.epoch, discardRevision == session.discardReadRevision else { return }
-        access.checkingAccess = Set([pendingDetail].compactMap { $0 })
+        access.finishNetworkAccess(pendingDetail: pendingDetail)
         inbox.conversations = values
         threadCache.pruneIneligibleThreadCaches(for: inbox.conversations, userID: user.id)
         inbox.listPhase = values.isEmpty ? .empty : .loaded
@@ -338,7 +340,7 @@ struct ChatConversationUpdates {
             guard await session.isCurrent(request), !(error is CancellationError), (error as? ChatRepositoryError) != .staleWrite else { return false }
             if [403, 404].contains((error as? APIError)?.status ?? 0) {
                 await session.revokeConversation(id, reason: .detailForbidden)
-                access.revokedChats.insert(id)
+                access.deny(id)
                 inbox.conversations.removeAll { $0.id == id }
             } else {
                 session.recordReadFailure(.detail(id), error: error, request: request)

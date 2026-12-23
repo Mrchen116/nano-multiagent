@@ -261,14 +261,19 @@ struct ChatSubmission {
 
         do {
             let revision = try await session.sessionRevision()
-            guard token == session.sendEpoch, let postIdx = outbox.optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
+            guard token == session.sendEpoch, outbox.optimisticMessages.contains(where: { $0.key == key }) else { return }
             let chat = inbox.inspectedConversation?.id == conversationID ? inbox.inspectedConversation : inbox.conversations.first { $0.id == conversationID }
             let cleanupRevision = try await session.repository?.executionCleanupRevision(conversationID) ?? history.executionCleanupRevisions[conversationID] ?? 0
 
+            // The repository hop can overlap an echo, revocation or owner reset.
+            // A pre-await index may now belong to another queued message.
+            guard token == session.sendEpoch, !Task.isCancelled,
+                  let live = outbox.optimisticMessages.first(where: { $0.key == key }) else { return }
+
             // On retry of an already-posted message, verify server state first so we never duplicate work
-            // or fail because of a later unrelated card edit. Handle lookup session.errors locally so we never
+            // or fail because of a later unrelated card edit. Handle lookup errors locally so we never
             // fall into the outer catch and run a duplicate 8s lookup.
-            if outbox.optimisticMessages[postIdx].hasPosted {
+            if live.hasPosted {
                 do {
                     if let committed = try await client.lookupMessageAttempt(conversationID, key: key) {
                         guard token == session.sendEpoch else { return }

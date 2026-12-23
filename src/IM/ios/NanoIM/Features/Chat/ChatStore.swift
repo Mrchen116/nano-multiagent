@@ -241,7 +241,7 @@ final class ChatStore: ChatReadSession, ChatSendSession, ChatThreadSession, Chat
               let seed = try? await repository.bootstrapSeed(), await isCurrent(request) else { return }
         applySeed(seed)
         if let revoked = try? await repository.revokedConversations(), await isCurrent(request) {
-            access.revokedChats.formUnion(revoked)
+            access.restoreRevocations(revoked)
         }
     }
 
