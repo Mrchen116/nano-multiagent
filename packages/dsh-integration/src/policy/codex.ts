@@ -89,7 +89,7 @@ export class CodexApproval extends Service {
         if (!request.config.personal) {
           const rep = representedPrincipal({ type: msg.sender_type, represents: msg.represents });
           if (rep) {
-            const isBoundAdmin = Boolean(boundAdmin && rep.id === boundAdmin);
+            const isBoundAdmin = Boolean(threadBoundAdminIds?.includes(rep.id) || (boundAdmin && rep.id === boundAdmin));
             return [{
               source: `delegated_thread_represented:${msg.id || idx}`,
               text: `[${msg.sender_name} (PA representing ${rep.name}, id=${rep.id}${isBoundAdmin ? ', bound_administrator' : ''})] ${msg.text}`,

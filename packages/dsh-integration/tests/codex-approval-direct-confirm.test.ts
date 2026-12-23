@@ -99,6 +99,18 @@ describe('bugfix-1142: non-PA Codex approval host binding, direct_human provenan
     expect(env.input).toContain('agent (Personal Agent, id=u_owner_pa, represents={"id":"u_admin_ref","name":"J"}, pa_relay, msg=m_pa)');
     expect(env.input).not.toContain('is_owner=true');
 
+    // Short session (<32k Partition A) with a >6k AGENTS.md must preserve it whole without premature truncation.
+    const shortSessionAgents = { agent_instructions: 'SHORT_HEAD\n' + '规则说明条目。'.repeat(1_050) + '\nSHORT_TAIL' };
+    const shortEnv = reviewEnvelope([hostBinding, shortSessionAgents, latestLive], { name: 'bash', arguments: { command: 'echo ok' } }, 45_000, false, {
+      mode: 'codex',
+      startSeq: 1,
+    });
+    expect(shortEnv.kind).toBe('complete');
+    if (shortEnv.kind !== 'complete') return;
+    expect(shortEnv.input).toContain('SHORT_HEAD');
+    expect(shortEnv.input).toContain('SHORT_TAIL');
+    expect(shortEnv.input).not.toContain('guardian_truncated');
+
     // Oversized AGENTS.md is head+tail bounded inside its reserve and never starves the newest human confirmation.
     const hugeAgents = { agent_instructions: 'HEAD_RULE\n' + '填充规则条款。'.repeat(2_500) + '\nTAIL_RULE' };
     const boundedEnv = reviewEnvelope([hostBinding, hugeAgents, ...oldTurns, latestLive], { name: 'bash', arguments: { command: 'echo ok' } }, 45_000, false, {
@@ -176,6 +188,40 @@ describe('bugfix-1142: non-PA Codex approval host binding, direct_human provenan
     expect(disc.input).not.toContain('direct_human');
     expect(disc.input).not.toContain('bound_administrator');
     expect(disc.input).not.toContain('pa_relay');
+
+    // Disclosure mode also pins object-form Nano host binding & ROLE.md across >32k histories,
+    // and gracefully degrades ROLE.md under extreme tight outer budgets while keeping Nano host binding intact.
+    const longDisclosureRows = [
+      { agent_instructions: { source: 'Nano host binding', owner: 'u_owner' } },
+      { agent_instructions: { source: 'ROLE.md', role_agreement: 'PA 角色边界：' + '保密要求条款。'.repeat(200) } },
+      ...Array.from({ length: 24 }, (_, i) => ({
+        read_messages_result: {
+          conversation_id: 'c_dm',
+          conversation_type: 'direct',
+          delivery: 'participant',
+          messages: [{ id: `m_d_${i}`, sender: { id: 'u_owner', type: 'user', is_owner: true }, content: [{ type: 'text', text: `历史讨论${i}`.repeat(140) }] }],
+        },
+        observation: 'historical',
+      })),
+      ...rows,
+    ];
+    const longDisc = reviewEnvelope(longDisclosureRows, { tool: 'send_message', target: 'c_dm', text: 'hi' }, 45_000, false, {
+      mode: 'disclosure',
+      boundAdministratorIds: ['u_owner'],
+    });
+    expect(longDisc.kind).toBe('complete');
+    if (longDisc.kind !== 'complete') return;
+    expect(longDisc.input).toContain('Nano host binding');
+    expect(longDisc.input).toContain('PA 角色边界');
+    expect(longDisc.input).not.toContain('direct_human');
+
+    const tightDisc = reviewEnvelope(longDisclosureRows, { tool: 'send_message', target: 'c_dm', text: 'hi' }, 1_200, false, {
+      mode: 'disclosure',
+      boundAdministratorIds: ['u_owner'],
+    });
+    expect(tightDisc.kind).toBe('complete');
+    if (tightDisc.kind !== 'complete') return;
+    expect(tightDisc.input).toContain('Nano host binding');
   });
 
   it('unconditionally preserves boundAdministratorIds on production hasHostBinding=true delta turns (F1)', async () => {
