@@ -28,3 +28,26 @@
 ### Author Resolutions
 R1-C1 accepted，GC 的确递归删除 versions 下未保留目录，设计补充隔离范围、锁和清理测试。
 R1-C2、R1-W1 accepted，补充分阶段验收、独立联验职责及录屏交接，按委托方指定边界执行。
+
+## Round 2
+
+- reviewer target 为 /root/design，22eda84e6
+- review_mode 为 delta，mode_reason 为补充 GC 与发布协作和分阶段验收，未调整场景及里程碑
+- started_at 2026-12-23T17:14:58+09:00
+- completed_at 2026-12-23T17:15:11+09:00，duration 13s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。仅批准设计，实机旅程仍待验。
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 1。对照 195ca59aa，仅 design.md 审查补充与报告变更，原契约、M2 停机、M3 子进程职责和依赖顺序沿用首轮证据。
+
+- R1-C1 closed。作者采纳隔离和互斥要求。补充第 1 条把隔离目录移出 updater.rs:1345–1359 的 versions 清理范围，发布和 GC 共用文件锁，准备与清理前拒绝重解析根，约定跨清理保留验证。
+- R1-C2 closed。作者采纳分阶段验收。补充第 2 条限定本线程推进至 draft PR 与 CI，合入前独立审查受审 SHA 的真实 Windows 产物记录和数据保留结果，替身验证不能关闭实机缺口。
+- R1-W1 closed。作者采纳录屏交接。补充第 2 条覆盖点击、进行中防重、失败与重试，随原始日志和版本交接短片路径。
+
+### Issues 与 Recommendations
+
+无新增问题或建议。
