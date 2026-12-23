@@ -3,7 +3,7 @@
 ## 范围与版本
 
 - executed_base: `48df81c246a8bdd6b360f9ac5283135fb6746576`
-- validated_at: `unit/bugfix-1129-message-receipt-semantics`
+- validated_at: `9349d900e`
 - effective_through: `HEAD`
 - 整体结论：Approved（独立设计审查 Round 2 通过，独立代码审查 Round 2 通过，全端隔离测试与契约门禁全部通过）。
 - 覆盖 [incident](incident.md) 全部四个 Requirement 与 [design](design.md) M1–M5。
@@ -37,3 +37,10 @@
 - 开放问题 / pending / inconclusive：无
 - 最终 delta 校对：已同步更新 `docs/specs/im/conversations-messages.md`、`docs/specs/im/gateway-relay.md`、`docs/specs/gateway/global-agent.md`，与最终实现一致。
 - 证据边界：所有验证均在隔离 worktree、内存 IM/节点实栈、Vitest、Rust `cargo test` 及 iOS 模拟器完成；未合入、未部署、未接触生产数据与线上运行服务。
+
+### 关键场景复核
+
+| 场景/端 | 判断 | 测试 | 理由 |
+|---|---|---|---|
+| people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | 本单仅改动聊天消息送达/已读回执契约与读写逻辑，未触及同事目录、找人搜索与成员资料页，已核对 `people-directory-page.test.tsx` 既有目录/搜索用例仍完全适用 |
+| people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 本单仅改动 iOS 聊天主时间线/话题回执与同步确认，未触及原生找人目录与同事页，已核对 `testTeamSearchCreationAndPreferences` 场景边界未受影响 |
