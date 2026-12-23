@@ -35,3 +35,7 @@ Approved，0 CRITICAL / 0 WARNING
 ### Author Resolutions
 
 R1-R1 accepted，按原表更正历史数字并注明解包。R1-R2 accepted，共享会话放入 windows/。补列五端矩阵，仅重述既有验证范围，设计与验收未变，retained R1。
+
+### Author Resolutions 补充
+
+实施审查 W1 accepted，Windows 计划任务不受隔离目录完整约束，增加一次性 Windows Sandbox 前置与普通账号拒绝。请求复核影响。

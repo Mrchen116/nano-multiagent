@@ -29,3 +29,7 @@
 | Desktop (Windows) | shared | 同脚本，布局合同，实机由负责人安排 |
 | iOS | platform-exempt | 无移动端变更 |
 | Node (macOS / Windows / Linux) | platform-exempt | 仅观察随包节点，无独立 CLI 变化 |
+
+## Windows 隔离修订
+
+独立代码审查发现 apps/node/src/lifecycle.ts 的 Windows start 进入 DesktopGatewayHost.cs 的 RegisterTaskDefinition，stop 只停任务。即使 isolated-root，任务也会用交互账号环境运行。保持候选原样时，只允许在一次性 Windows Sandbox 内复测，禁止在日常 Windows 直接启动。以 OS 账号 WDAGUtilityAccount 作防误用检查，实际隔离依赖新建的干净沙盒，不能以用户名当安全边界。候选放沙盒本地临时目录，沙盒无个人配置或凭据，报告导出后销毁沙盒，连同其内部计划任务一并丢弃。清理字段只证明运行目录和宿主清理，报告另外注明沙盒回收要求。Mac 不变。
