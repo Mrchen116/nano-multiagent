@@ -30,7 +30,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
     [routes, 'desktop-http', 'ANY /im/*path', '.route('],
     [tray, 'desktop-http', 'GET /desktop/bootstrap', 'desktop_http::BOOTSTRAP.path'],
     [updater, 'im-http', 'POST /im/v1/nodes/:node_id/update', 'desktop_http::NODE_UPDATE'],
-    [host, 'im-http', 'POST /im/v1/auth/login', 'desktop_http::AUTH_LOGIN'],
+    ['apps/desktop/src/host_server/auth_routes.rs', 'im-http', 'POST /im/v1/auth/login', 'desktop_http::AUTH_LOGIN'],
     [host, 'desktop-local-cli', 'local-admin browser', 'invoke_local_admin'],
     [host, 'desktop-local-ipc', 'local.ping', 'write_local_bridge'],
     [host, 'desktop-local-cli', 'local-admin inspect supervision', 'run_local_admin_sync'],
