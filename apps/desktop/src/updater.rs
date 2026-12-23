@@ -124,6 +124,10 @@ struct OriginUpdaterRuntime {
     last_checked_at: Option<String>,
     dismissed_version: Option<String>,
     installer_path: Option<PathBuf>,
+    // Observe this origin's launch without extending the shared task lock's lifetime.
+    installer_launch: std::sync::Weak<tokio::sync::OwnedMutexGuard<()>>,
+    #[cfg(test)]
+    verification_gate: Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     node_operation_id: Option<String>,
     node_id: Option<String>,
     cancel_tx: Option<watch::Sender<bool>>,
@@ -1952,7 +1956,7 @@ pub async fn check_for_updates(state: Arc<HostSharedState>, manual: bool) -> Des
     let my_generation = {
         let mut map = state.updater.by_origin.lock().unwrap();
         let rt = map.entry(storage_key.clone()).or_default();
-        if matches!(
+        if rt.installer_launch.strong_count() != 0 || matches!(
             rt.phase.as_str(),
             "preparing" | "downloading_installer" | "waiting_for_tasks" | "switching"
         ) {
@@ -3155,13 +3159,17 @@ async fn open_installer_with(
     let guard = state.updater.task_lock.clone().try_lock_owned().map_err(|_| "Update already in progress")?;
     let cfg = state.host_config.read().unwrap().clone();
     let storage_key = cfg.storage_key();
+    // Keep admission closed through failure publication, even if the worker finishes first.
+    let launch_guard = Arc::new(guard);
+    let guard = launch_guard.clone();
     let (path, target, manual) = {
-        let map = state.updater.by_origin.lock().unwrap();
-        let rt = map.get(&storage_key).ok_or("No installer ready")?;
+        let mut map = state.updater.by_origin.lock().unwrap();
+        let rt = map.get_mut(&storage_key).ok_or("No installer ready")?;
         let target = rt.target.clone().ok_or("No target manifest")?;
         if rt.phase != "installer_ready" || rt.mode != Some(UpdaterMode::Installer) {
             return Err("No installer ready".into());
         }
+        rt.installer_launch = Arc::downgrade(&guard);
         (rt.installer_path.clone().ok_or("No installer path")?, target, rt.error_code.is_some())
     };
     let expected = target.clone();
@@ -3195,6 +3203,15 @@ async fn open_installer_with(
             return Ok(());
         }
         let _ = manual;
+        #[cfg(test)]
+        {
+            let gate = worker.updater.by_origin.lock().unwrap()
+                .get_mut(&cfg.storage_key()).unwrap().verification_gate.take();
+            if let Some((entered, resume)) = gate {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        }
         verify_downloaded_installer(&worker.paths, &path, &target.installer.sha256)?;
         let key = cfg.storage_key();
         let active = worker.host_config.read().unwrap();
@@ -3202,7 +3219,12 @@ async fn open_installer_with(
         let rt = map.get_mut(&key).filter(|rt| active.context_epoch == cfg.context_epoch
             && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
             .ok_or("Update target changed")?;
+        let shutdown = worker.shutdown_tx.lock().unwrap();
+        if shutdown.is_none() {
+            return Err("Already shutting down".into());
+        }
         if let Some(mut helper) = launch(&path)? {
+            drop(shutdown);
             rt.phase = "switching".into();
             rt.error_code = None;
             drop(map);
@@ -3759,6 +3781,28 @@ mod tests {
         assert!(actions_raw.contains("launch_installer"));
         assert!(actions_raw.contains(&fake_installer_sha));
 
+        // Pause the blocking worker inside the verification window. Poll the same-origin
+        // check through admission, keeping any pending request alive until launch returns.
+        let (entered, verifying) = tokio::sync::oneshot::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        server.state.updater.by_origin.lock().unwrap().get_mut(&im_origin).unwrap()
+            .verification_gate = Some((entered, gate));
+        let check = check_for_updates(server.state.clone(), false);
+        tokio::pin!(check);
+        let (opened, checked) = tokio::join!(
+            open_installer_with(server.state.clone(), |_| Ok(None)),
+            async {
+                verifying.await.unwrap();
+                let checked = futures_util::poll!(&mut check);
+                resume.send(()).unwrap();
+                checked
+            }
+        );
+        assert_eq!(opened.unwrap().phase, "installer_ready");
+        let std::task::Poll::Ready(checked) = checked else { panic!("check started during install") };
+        assert_eq!(checked.phase, "installer_ready");
+        assert_eq!(checked.target.unwrap().version, snap4.target.unwrap().version);
+
         // Simulate Setup acknowledging launch and returning 4 while the host is still alive.
         let installing = open_installer_with(server.state.clone(), |_| {
             std::process::Command::new("node")
@@ -3794,6 +3838,12 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(build_updater_snapshot(&server.state).phase, "installer_ready");
+
+        let shutdown = server.state.shutdown_tx.lock().unwrap().take();
+        let stopped = open_installer_with(server.state.clone(), |_| panic!("launched during shutdown")).await;
+        assert_eq!(stopped.unwrap_err(), "Already shutting down");
+        *server.state.shutdown_tx.lock().unwrap() = shutdown;
+        assert_eq!(check_for_updates(server.state.clone(), true).await.phase, "installer_ready");
 
         // Verify startup promotion rollback restores previous bundle and blocks re-promotion of broken sha
         write_ui_active_file(&paths, &DesktopUiActiveFile::default()).unwrap();
