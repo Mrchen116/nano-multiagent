@@ -1,6 +1,8 @@
 # bugfix-1125 Windows 安装与更新恢复审查
 
 ## 范围与版本
+- validated_at: 4511d7d71
+- effective_through: c58e48183
 - executed_base / effective_base 为 ed1212871，初次 validated_at 为 293af7855，复核版本为 c0aa4d138。
 - 从 3823f183c 同步到 ed1212871 的上游变化只涉及 DSH 目录配置、测试和归档，与宿主更新文件、停止握手及安装流程无交集。
 - 委托范围到草稿 PR 和适用 CI，实机录屏、Win10 隔离根复验和合入由委托方另行安排。
