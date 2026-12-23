@@ -1013,7 +1013,10 @@ private struct RootTabs: View {
                   let agentID = data["agent_id"].stringValue, !agentID.isEmpty,
                   let status = data["status"].stringValue, status == "committed" || status == "rejected" else { return }
             if ActiveAgentConfigScreen.activeAgentID == agentID { return }
-            let agentName = inAppLinkDirectory.agentNames[agentID] ?? agentID
+            let agentName = inAppLinkDirectory.agentNames[agentID]
+                ?? ActiveAgentConfigScreen.cachedDisplayNames[agentID]
+                ?? data["display_name"].stringValue
+                ?? agentID
             let keys = data["changed_keys"].arrayValue?.compactMap(\.stringValue) ?? []
             let summary = Self.formatConfigChangedSummary(keys)
             let isError = status == "rejected"
@@ -1085,29 +1088,27 @@ private struct RootTabs: View {
     }
 
     private static func formatConfigChangedSummary(_ keys: [String]) -> String? {
-        guard let first = keys.first else { return nil }
-        let label: String
-        switch first {
-        case "feature:computer_use": label = L("电脑操作", "Computer Use")
-        case "feature:dreaming": label = L("记忆整理", "Dreaming")
-        case "feature:intelligent_ui": label = L("智能界面", "Intelligent UI")
-        case "feature:task_graph": label = L("任务图", "Task Graph")
-        case "feature:heartbeat": label = L("定时巡检", "Heartbeat")
-        default:
-            if first.hasPrefix("tool:") {
-                let name = String(first.dropFirst("tool:".count))
-                label = L("工具 \(name)", "Tool \(name)")
-            } else if first.hasPrefix("skill:") {
-                let name = String(first.dropFirst("skill:".count))
-                label = L("技能 \(name)", "Skill \(name)")
-            } else {
-                return nil
+        if let feature = keys.first(where: { $0.hasPrefix("feature:") }) {
+            switch feature {
+            case "feature:computer_use": return L("电脑操作", "Computer Use")
+            case "feature:dreaming": return L("记忆整理", "Dreaming")
+            case "feature:intelligent_ui": return L("交互卡片", "Intelligent UI")
+            case "feature:task_graph": return L("任务图", "Task Graph")
+            case "feature:heartbeat": return L("定时巡检", "Heartbeat")
+            case "feature:cron_scheduling": return L("定时任务", "Scheduled jobs")
+            case "feature:proactive_planning": return L("主动筹划", "Proactive planning")
+            default: return String(feature.dropFirst("feature:".count))
             }
         }
-        if keys.count > 1 {
-            return L("\(label)等 \(keys.count) 项", "\(label) +\(keys.count - 1)")
+        if let tool = keys.first(where: { $0.hasPrefix("tool:") }) {
+            let name = String(tool.dropFirst("tool:".count))
+            return L("工具「\(name)」", "Tool \(name)")
         }
-        return label
+        if let skill = keys.first(where: { $0.hasPrefix("skill:") }) {
+            let name = String(skill.dropFirst("skill:".count))
+            return L("技能「\(name)」", "Skill \(name)")
+        }
+        return nil
     }
 
     @ViewBuilder

@@ -38,6 +38,7 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
 @MainActor
 enum ActiveAgentConfigScreen {
     static var activeAgentID: String?
+    static var cachedDisplayNames: [String: String] = [:]
 }
 
 struct LocalCapabilityOperation: Sendable {
@@ -402,7 +403,15 @@ struct AgentConfigView: View {
         }
         .onChange(of: draft) { runtimeCheck.cancel(client) }
         .onChange(of: config?.profile_version) { runtimeCheck.cancel(client); modelTest.cancel(client); testingModel = false }
+        .onChange(of: config?.display_name) { _, name in
+            if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ActiveAgentConfigScreen.cachedDisplayNames[agentID] = name
+            }
+        }
         .onAppear {
+            if let name = config?.display_name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ActiveAgentConfigScreen.cachedDisplayNames[agentID] = name
+            }
             if entry == .abilities || entry == .automation {
                 ActiveAgentConfigScreen.activeAgentID = agentID
             }
