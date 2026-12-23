@@ -73,7 +73,7 @@ flowchart TD
 | A 正文与气泡 | components 下 message-bubble 组合消息框、回执、话题入口和菜单触发，message-contents 按发送者和内容分派，message-markdown 管流式块与代码展示，message-inline-content 管人类消息、提及及链接。主区和话题复用原有正文分派。 | S5，消息、引用、交互卡和流式渲染测试 |
 | B 主区投影与身份 | message-timeline 复用时间分隔、配置边界、乐观尾项和话题摘要。人物身份模块拥有资料卡定位与提及动作。头像和引用可用性按下文订阅。 | S5，memo、头像、引用过程和渲染计数 |
 | C 滚动与导航 | useMessageScroll 持有状态、布局恢复和监听器，提取独立的手势判定、几何与锚点运算。阅读边界只消费跟随资格和目标 ID。message-navigation 提供定位通知、高亮和清除，供 Page、Pane 与气泡直接调用。 | S1–S4，回底、引用跳转、阅读和窄屏焦点 |
-| D 交互与输入 | message-actions 控制菜单、复制尝试、转发与反馈归属。主输入宿主订阅草稿并协调上传、发送、重编。Pane 保留 thread/root 切换、焦点归还与相应布局。 | S2、S5–S7，草稿、乐观发送、引用与附件 |
+| D 交互与输入 | useMessageActions 控制菜单、复制尝试、转发与反馈归属，既有 components/message-actions.tsx 继续展示按钮和手势。主输入宿主订阅草稿并协调上传、发送、重编。Pane 保留 thread/root 切换、焦点归还、桌面重载前保存与相应布局。 | S2、S5–S7，草稿、乐观发送、引用与附件 |
 | E 工作区时间线 | workspace-timeline 提取 Page 的 reducer、mergeMessageWithExisting 及审批合并。useChatHistory 管普通旧页请求、已纳入的旧 ID 和游标，供未读定位提交旧页。 | S1、S3、S7，旧页并发、消息合并、回执与配置边界 |
 | F 访问和恢复 | useChatVisit 管访问判断、撤权和本地预览。实时订阅单独接入既有用户流，向同一时间线提交事件。会话生命周期统一协调清理 revision 与请求终止。 | S4、S6–S8，离线、撤权、迟到、切号与桌面恢复 |
 | G 来源与定位 | useChatLocation 解析来源、未读根和双向上下文，向页面交付当前展示区间、提示、翻页及返回动作，复用 C、E。 | S3–S4，来源缺失、连续定位、话题与双向翻页 |
@@ -111,11 +111,14 @@ sequenceDiagram
 - 路由向访问层提供账号、会话和定位意图。保持详情授权、首次访问、带锚点复核、桌面本地文字预览和在线活动会话的分界。展示权限不授予写入权限。显式拒绝或成员移除沿用清退入口，取消请求、清除相应缓存与阅读记录。瞬时失败保留已加载界面。重连、前后台和浏览器网络事件仍分别处理。
 - 普通历史每页 50 条，保留会话与 cursor 去重、取消及清理版本校验。未读根定位保留独立跳转取消、最多 20 页、双 RAF 后定位与原结果分类。二者只共用已获准旧页的 ID 记录、prepend 和游标提交，不合并请求或改变各自资格检查。旧请求完成不能释放另一会话的加载状态。
 - 来源详情、消息详情与上下文继续按现有访问身份及清理版本验证。显式定位按目标和 location.key 区分访问，around/before/after 用原无限查询。仅同 ID 内容可由实时消息校正，丢弃集合过滤消息及所锚定边界。区分首次缺失、续页缺失、被拒和暂时失败，返回最新时保留实时区间。
-- 保持单一用户流订阅及原回调刷新方式，切换不重订阅放大。刷新最新页前 flush 批量 delta，合并已翻旧页、在途实时 ID、discard 与 reconcile，并保留 token、终态、审批、后台返回和配置边界。非当前会话也要更新对应读取缓存。清理或退出按原时序取消、清空并防迟到写回。
+- 保持单一用户流订阅及原回调刷新方式，切换不重订阅放大。重置最新页前 flush 批量 delta，只有普通刷新保留已翻旧页，同时处理在途实时 ID、discard 与 reconcile，并保留 token、终态、审批、后台返回和配置边界。非当前会话也要更新对应读取缓存。清理或退出按原时序取消、清空并防迟到写回。
+
+- 流恢复可能漏收 discard。保留 Page:1773–1789 的 onRecovery 顺序，重置话题刷新并取可见锚点，经 E 的历史控制清空旧 ID 保留资格，应用恢复快照的清理版本，后台刷新侧栏成员资格，移除当前会话的上下文查询，再等待当前会话权限复核，刷新话题、预览和命令。权限复核成功再刷新消息，暂时失败不卸载已加载正文和草稿，明确拒绝则清退。E/F 用同一旧页数据分别验证普通刷新仍可读、断线漏撤回后成功恢复不复活，以及暂时失败后再次恢复。
 
 ### 输入和渲染隔离
 
 - 沿用按账号与会话隔离的 composerStoreFor、readingPositionStoreFor，主区和话题按原键订阅。保留 draftSeed 消费、上传去重与重试、替换确认期间的并发编辑、取消和失权处理。菜单和复制沿用会话代次、操作令牌及计时器，迟到反馈不能覆盖新操作。
+- 桌面热重载的会话级监听及卸载清理留在 components/message-pane.tsx（原 681–686）。在 Desktop 直接监听 desktopWindowEvents.reload，调用 persistDesktopComposerDrafts 保存当前仓库。apps/im-server/tests/window-bridge-inventory.test.ts 只复制固定入口集，因此 D 段必须从仓根运行 pnpm exec vitest run apps/im-server/tests/window-bridge-inventory.test.ts，保留真实 provider 与原断言。S6 另外验证主区及话题有未提交草稿时触发桌面重载，核对保存、重开与换会话后的监听清理。
 - 主列表内部沿用稳定 AvailableMessageIdsStore 和 layout 通知，ReplyProcessRow 只订阅相关 ID 掩码，ThreadColumn 保持独立。头像按身份原地通知。气泡的稳定动作读取最新目标，历史消息和未变化参与者保持引用。代码块共享 ResizeObserver，禁止逐块挂载同步测高。保留 Markdown 已完成块缓存、围栏解析、外链路由和作品提取缓存。
 
 ## 五端对齐矩阵
@@ -165,20 +168,21 @@ npm --prefix src/IM/frontend ci
 npm --prefix src/IM/frontend run build
 WT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/chat-1112.XXXXXX")"
 trap './scripts/e2e-down.sh --wt "$WT_ROOT"' EXIT
+export IM_OFFICIAL_RELEASE_FALLBACK=0
 ./scripts/e2e-up.sh --profile daily --wt "$WT_ROOT"
 source "$WT_ROOT/.e2e-ports.env"
-curl -fsS "$IM_URL/openapi.json" >/dev/null
-IM_OFFICIAL_RELEASE_FALLBACK=0 "$DESKTOP_BIN" --isolated-root "$WT_ROOT/desktop-test" --im-origin "$IM_URL" --dev-repo-root "$PWD"
+curl -fsS "$IM_URL/health" >/dev/null
+"$DESKTOP_BIN" --isolated-root "$WT_ROOT/desktop-test" --im-origin "$IM_URL" --dev-repo-root "$PWD"
 ~~~
 
-浏览器打开 UI_URL。DESKTOP_BIN 指向对应平台真实宿主，Mac 取 app 内 Contents/MacOS/crewden-desktop，Windows 用真实 exe 与同样的三个参数、独立本地目录和该机可达的隔离 IM 地址。桌面重开仅复用同版本同场景根。若借用现场，启动方保持 shell 存活，所有独立观察结束后退出客户端、关浏览器、执行 ./scripts/e2e-down.sh --wt "$WT_ROOT"，核对端口释放并清理独占数据。按[运行隔离](../../development/worktree-runtime.md)保留必要证据。
+浏览器打开 UI_URL。DESKTOP_BIN 指向对应平台真实宿主，Mac 取 app 内 Contents/MacOS/crewden-desktop，Windows 用真实 exe 与同样的三个参数、独立本地目录和该机对应的构建目录。隔离 IM 仅监听宿主回环，在获分配的 Windows 交互机上通过已有授权 SSH 通道将独立回环端口转发到测试宿主 127.0.0.1 的 IM_PORT，先从 Windows 核对转发地址的 /health，再将该回环 URL 用作 --im-origin，结束时关闭本轮转发，不对局域网开放监听。桌面重开仅复用同版本同场景根。若借用现场，启动方保持 shell 存活，所有独立观察结束后退出客户端、关浏览器、执行 ./scripts/e2e-down.sh --wt "$WT_ROOT"，核对端口释放并清理独占数据。按[运行隔离](../../development/worktree-runtime.md)保留必要证据。
 
 ### 真实旅程与对照
 
 1. 隔离双账号准备长群聊（至少 500 条，含代码、图片、头像、引用及话题），另有短私聊、空会话及只读入口。按 S1–S4 观察上翻两页、近远回底、上翻中断、补拉中发送、定位与返回。记录首行 ID/偏移、尾距、请求次数和另一会话的未读。用单独延迟旧页的诊断样本重现竞态，正常网络也必须走完整旅程。
 2. S5–S9 先真实发送、另一账号收件，再切换草稿、外部消息追加、断网重连、桌面重开已读主区与话题、撤权与切号。用现有 daily 助手真实回复观察流式正文，记录组设置、只读、任务、作品、提炼和派生入口的结果。浏览器宽窄屏走全组，原生两端复查共享滚动、读写、导航、恢复和受影响系统入口。按[桌面原生验收表](../../development/frontend-experience.md)逐项核对快捷键、右键、剪贴板、外链与实际受影响附件操作。文件收件可用已包含候选 UI 的宿主运行 node apps/desktop/tests/file-journey.mjs "$DESKTOP_BIN" "$PDF_SAMPLE" "$DOCX_SAMPLE"。核实接收方文件与归属。
 3. 同平台前后交替，冷开以全新客户端首次可见目标消息为止，热切换从点击到目标正文可见，翻页按发起到首行稳定，打字按输入到可见字符，流式按增量到正文更新。分开记录网络和渲染，每项每版本至少 10 次有效观察，列原始样本、样本数、中位数、P95 和最大值。Chromium trace 比较超过 50ms 的主线程任务、布局和绘制，桌面按可用原生工具或逐帧录像记录交互延迟与抖动，明确精度。分离录屏观察和无录屏计时，不把助手生成耗时计作渲染。不得用 Chromium 内核测试代替桌面。若同平台中位数、尾部或长任务恶化，复测相同输入并用 trace 或渲染次数定位，可重复归因于拆分的退化须修复。
-4. 保留原有性能断言。50 条旧气泡前插 10 条并追加 1 条，未变旧项零额外渲染；引用可用性变化只更新关联行，头像只通知变化项；代码块挂载无逐块同步测高，打字与增量不重建历史正文。将真实与受控观察分开。缺平台或无法确认版本时写明缺口、资源原因和待补范围，通知主线程，不能宣称该端通过。
+4. 保留原有性能断言。50 条旧气泡前插 10 条并追加 1 条，未变旧项零额外渲染，保留头像计数并用测试侧正文渲染计数独立观察旧消息 ID，避免仅靠头像缓存掩盖旧正文重建；引用可用性变化只更新关联行，头像只通知变化项；代码块挂载无逐块同步测高，打字与增量不重建历史正文。将真实与受控观察分开。缺平台或无法确认版本时写明缺口、资源原因和待补范围，通知主线程，不能宣称该端通过。
 
 ### 机器回归
 
@@ -190,4 +194,4 @@ IM_OFFICIAL_RELEASE_FALLBACK=0 "$DESKTOP_BIN" --isolated-root "$WT_ROOT/desktop-
 
 | ID | 标题 | 依赖 | 并行组 | 范围 | 退出标准 |
 |---|---|---|---|---|---|
-| M1 | 共享聊天两入口按职责拆分 | #882 合入且获正式实施指令 | 串行 A–H | 上述 Page、Pane、同域新模块及对应测试 | [reviewer] S1–S9 按 Runbook 复核，浏览器与共享桌面真实交互、性能和前后画面有可追溯对照，缺口逐端披露。[worker] 每段可构建、窄测和最终全量检查通过，状态和订阅唯一，行数与测试约束逐文件对账，不削弱 CI。独立审查调用链、职责、测试质量和性能，无可归因的行为或性能退化。 |
+| M1 | 共享聊天两入口按职责拆分 | #882 合入且获正式实施指令 | 串行 A–H | 上述 Page、Pane、同域新模块及对应测试 | [reviewer] S1–S9 按 Runbook 复核，浏览器与共享桌面真实交互、性能和前后画面有可追溯对照，缺口逐端披露。[worker] 每段可构建、窄测和最终全量检查通过，含普通刷新与流恢复差异、固定窗口桥契约、重载草稿及正文计数，状态和订阅唯一，行数与测试约束逐文件对账，不削弱 CI。独立审查调用链、职责、测试质量和性能，无可归因的行为或性能退化。 |
