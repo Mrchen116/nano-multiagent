@@ -1,51 +1,67 @@
-import { useInfiniteQuery, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type RefObject, type Dispatch, type SetStateAction } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useNavigate, useLocation, useParams } from "react-router-dom";
 import { useTranslation } from "../../i18n";
-import { getMessageDetail, getMessageContext, type ListMessagesResult } from "./chat-api";
-import type { ConversationState } from "./chat-stream-reducer";
+import { getMessageDetail, getMessageContext } from "./chat-api";
 import { useAuthStore } from "../auth/auth-store";
-import type { Conversation } from "./chat-types";
 import {
   clearMessageTargetHighlight,
   flashMessageTarget,
   notifyMessageScrollerNavigation
 } from "./components/message-navigation";
-import { readingPositionStoreFor } from "./components/composer-draft-store";
-import { isAccessDenied } from "./use-chat-visit";
+import { isAccessDenied, type useChatVisit } from "./use-chat-visit";
+import type { useChatHistory } from "./use-chat-history";
 
-interface ChatLocationOptions {
-  conversationId: string | undefined;
-  explicitLocator: string | null;
-  threadLocator: string | null;
-  stateReturnAnchor: string | null;
-  cleanupAnchor: { conversationId: string; messageId: string; } | null;
-  setCleanupAnchor: Dispatch<SetStateAction<{ conversationId: string; messageId: string; } | null>>;
-  workReturnUrl: string | null;
-  chatRootRef: RefObject<HTMLDivElement | null>;
-  membershipReady: boolean;
-  selfUserId: string | null;
-  isOnlineAuth: boolean;
-  readingPositions: ReturnType<typeof readingPositionStoreFor>;
-  conversationDetailQuery: UseQueryResult<Conversation>;
-  cleanupRevision: number;
-  messagesQuery: UseQueryResult<ListMessagesResult>;
-  activeConversation: Conversation | null;
-  hasMoreHistory: boolean | null;
-  isLoadingHistory: boolean;
-  isDiscarded: (id: string) => boolean;
-  streamState: ConversationState;
-  observeExecutionCleanup: (id: string, revision?: number, priorAnchor?: string | null) => boolean;
-  loadOlderMessages: () => Promise<void>;
+/** Read the current link and keep explicit navigation ahead of saved reading positions. */
+export function useChatRoute() {
+  const { conversationId } = useParams();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const routeParams = new URLSearchParams(location.search);
+  const explicitLocator = routeParams.get("message_id");
+  const threadLocator = routeParams.get("thread");
+  const stateReturnAnchor: string | null = typeof location.state?.returnAnchorMessageId === "string" ? location.state.returnAnchorMessageId : null;
+  const [cleanupAnchor, setCleanupAnchor] = useState<{conversationId: string; messageId: string} | null>(null);
+  const workReturnUrl: string | null = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
+
+  function openThread(id: string) {
+    if (id === threadLocator) return;
+    navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
+      replace: Boolean(threadLocator), state:threadLocator ? location.state : {...location.state,fromThreadTimeline:true},
+    });
+  }
+  function closeThread() {
+    if (location.state?.fromThreadTimeline) navigate(-1);
+    else navigate(location.pathname,{replace:true,state:location.state});
+  }
+
+  return {
+    conversationId, explicitLocator, threadLocator, stateReturnAnchor, workReturnUrl,
+    cleanupAnchor, setCleanupAnchor, openThread, closeThread,
+  };
 }
 
-export function useChatLocation({
-  conversationId, explicitLocator, threadLocator, stateReturnAnchor, cleanupAnchor,
-  setCleanupAnchor, workReturnUrl, chatRootRef, membershipReady, selfUserId, isOnlineAuth,
-  readingPositions, conversationDetailQuery, cleanupRevision, messagesQuery,
-  activeConversation, hasMoreHistory, isLoadingHistory, isDiscarded, streamState,
-  observeExecutionCleanup, loadOlderMessages
-}: ChatLocationOptions) {
+interface ChatLocationOptions {
+  route: ReturnType<typeof useChatRoute>;
+  source: ReturnType<typeof useChatVisit>["source"];
+  paging: ReturnType<typeof useChatHistory>["paging"];
+  chatRootRef: RefObject<HTMLDivElement | null>;
+}
+
+/** Resolve a source into the live timeline or a separate historical interval. */
+export function useChatLocation({ route, source, paging, chatRootRef }: ChatLocationOptions) {
+  const {
+    conversationId, explicitLocator, threadLocator, stateReturnAnchor, cleanupAnchor,
+    setCleanupAnchor, workReturnUrl,
+  } = route;
+  const {
+    membershipReady, selfUserId, isOnlineAuth, readingPositions, conversationDetailQuery,
+    cleanupRevision, messagesQuery, activeConversation,
+  } = source;
+  const {
+    hasMoreHistory, isLoadingHistory, isDiscarded, streamState, observeExecutionCleanup,
+    loadOlderMessages,
+  } = paging;
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -255,8 +271,21 @@ export function useChatLocation({
     </>
   );
 
+  // Never join disjoint pages by treating an older context as the live prepend cursor.
+  const displayedHistory = {
+    hasMore: hasContextWindow ? context.hasPreviousPage : hasMoreHistory,
+    isLoading: hasContextWindow ? context.isFetchingPreviousPage : isLoadingHistory,
+    loadOlder() {
+      if (hasContextWindow) {
+        if (context.hasPreviousPage && !context.isFetching) void context.fetchPreviousPage();
+      } else {
+        void loadOlderMessages();
+      }
+    },
+  };
+
   return {
-    locatorMessageId, visibleTimeline, context, hasContextWindow,
-    canTrackLiveReading, displayedTimeline, navigationNotice
+    locatorMessageId, visibleTimeline, displayedHistory, hasContextWindow,
+    canTrackLiveReading, displayedTimeline, navigationNotice,
   };
 }

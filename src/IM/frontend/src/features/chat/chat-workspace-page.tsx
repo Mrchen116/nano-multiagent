@@ -10,7 +10,7 @@ import { directAgentStatus, PersonalAgentCollaboration } from "../personal-agent
 import { renamePersonalAgent } from "../personal-agent/personal-agent-api";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams, useLocation, Link, Navigate } from "react-router-dom";
+import { useNavigate, useLocation, Link, Navigate } from "react-router-dom";
 import { isDesktopSoloMode } from "../../desktop/desktop-context";
 import { retryDesktopSoloStartupNow, useDesktopSoloStartupStore } from "../../desktop/desktop-solo-startup";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
@@ -46,7 +46,7 @@ import { isAccessDenied, useChatVisit } from "./use-chat-visit";
 import { useChatList } from "./use-chat-list";
 import { type ChatWorkspaceError, useChatStream } from "./use-chat-stream";
 import { useChatSend } from "./use-chat-send";
-import { useChatLocation } from "./use-chat-location";
+import { useChatLocation, useChatRoute } from "./use-chat-location";
 import { useChatDirectory } from "./use-chat-directory";
 import { useChatDistillation } from "./use-chat-distillation";
 import { useChatPanels, ChatWorkspaceShell } from "./use-chat-panels";
@@ -72,15 +72,10 @@ export { mergeMessageWithExisting } from "./workspace-timeline";
  *    is required here.
  */
 export function ChatWorkspacePage() {
-  const { conversationId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const routeParams = new URLSearchParams(location.search);
-  const explicitLocator = routeParams.get("message_id");
-  const threadLocator = routeParams.get("thread");
-  const stateReturnAnchor = typeof location.state?.returnAnchorMessageId === "string" ? location.state.returnAnchorMessageId : null;
-  const [cleanupAnchor, setCleanupAnchor] = useState<{conversationId: string; messageId: string} | null>(null);
-  const workReturnUrl = typeof location.state?.workReturnUrl === "string" ? location.state.workReturnUrl : null;
+  const route = useChatRoute();
+  const { conversationId, explicitLocator, threadLocator, openThread, closeThread } = route;
   const chatRootRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const queryClient = useQueryClient();
@@ -119,12 +114,12 @@ export function ChatWorkspacePage() {
   });
   const publicGroupsQuery = useQuery({ queryKey: ["chat", "public-groups"], queryFn: listPublicConversations, enabled: showPublicGroups && isOnlineAuth });
   const {
-    membershipReady, deniedConversation, readingPositions, conversationDetailQuery,
+    deniedConversation, readingPositions, conversationDetailQuery, source,
     cleanupRevisions, setObservedCleanup, cleanupRevision, messagesQuery, accessDenied,
     cachedConversation, waitingForFreshAnchor, activeConversation, desktopHistory,
     historyDirectory, savedChat, displayConversation, conversationIdRef, access
   } = useChatVisit({
-    conversationId, explicitLocator, threadLocator, stateReturnAnchor, chatRootRef, selfUserId,
+    conversationId, explicitLocator, threadLocator, stateReturnAnchor: route.stateReturnAnchor, chatRootRef, selfUserId,
     isOnlineAuth, localConversations
   });
   const {
@@ -147,24 +142,18 @@ export function ChatWorkspacePage() {
     displayConversation, closeThread, openThread, showList
   });
   const {
-    unreadThreads, setUnreadThreads, hasMoreHistory, isLoadingHistory,
+    unreadThreads, setUnreadThreads, paging,
     streamState, dispatch, observeExecutionCleanup, handleJumpToUnreadThread,
-    loadOlderMessages, appendCreated, isDiscarded, events
+    appendCreated, events
   } = useChatHistory({
     conversationId, conversationIdRef, chatRootRef, selfUserId, deniedConversation,
     activeConversation, messagesQuery, conversations: conversationsQuery.data, cleanupRevisions, setObservedCleanup,
-    setCleanupAnchor, sendersById
+    setCleanupAnchor: route.setCleanupAnchor, sendersById
   });
   const {
-    locatorMessageId, visibleTimeline, context, hasContextWindow, canTrackLiveReading,
-    displayedTimeline, navigationNotice
-  } = useChatLocation({
-    conversationId, explicitLocator, threadLocator, stateReturnAnchor, cleanupAnchor,
-    setCleanupAnchor, workReturnUrl, chatRootRef, membershipReady, selfUserId, isOnlineAuth,
-    readingPositions, conversationDetailQuery, cleanupRevision, messagesQuery,
-    activeConversation, hasMoreHistory, isLoadingHistory, isDiscarded, streamState,
-    observeExecutionCleanup, loadOlderMessages
-  });
+    locatorMessageId, visibleTimeline, hasContextWindow, canTrackLiveReading,
+    displayedTimeline, navigationNotice, displayedHistory
+  } = useChatLocation({ route, source, paging, chatRootRef });
   const {
     conversationArtifacts, agentNodeNames, globalAgentIds, manageableWorkAgentIds,
     conversationWorkCandidates, defaultTerminalAgentId
@@ -226,7 +215,7 @@ export function ChatWorkspacePage() {
   const isOffline = isOfflineCached || browserOffline || (typeof navigator !== "undefined" && navigator.onLine === false);
   const detailError = conversationDetailQuery.isError && !isAccessDenied(conversationDetailQuery.error) && !activeConversation;
   const historyError = messagesQuery.isError && !accessDenied && !visibleTimeline.length;
-  const historyReady = streamState.conversation_id === conversationId && hasMoreHistory !== null;
+  const historyReady = streamState.conversation_id === conversationId && paging.hasMoreHistory !== null;
   const directCollaborationStatus = useMemo(() => {
     if (
       activeConversation?.type !== "direct" ||
@@ -332,16 +321,6 @@ export function ChatWorkspacePage() {
   } = useChatDrafts({
     conversationId, setDraftSeed, selfUserId, localConversations, activeConversation
   });
-  function openThread(id: string) {
-    if (id === threadLocator) return;
-    navigate(`${location.pathname}?thread=${encodeURIComponent(id)}`, {
-      replace: Boolean(threadLocator), state:threadLocator ? location.state : {...location.state,fromThreadTimeline:true},
-    });
-  }
-  function closeThread() {
-    if (location.state?.fromThreadTimeline) navigate(-1);
-    else navigate(location.pathname,{replace:true,state:location.state});
-  }
   const {
     personalConversationId, handleSidebarTogglePin, handleSidebarToggleMute,
     handleSidebarMarkRead, savedOnlyChats, handleSidebarTabClosed
@@ -554,7 +533,7 @@ export function ChatWorkspacePage() {
             onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={openThread}
             onCloseLocatedThread={closeThread}
-            cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
+            cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && paging.hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
               ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
               : typeof location.state?.sourceReturnUrl==='string' && /^\/chat\/[^/?#]+(?:\?[^#]*)?$/.test(location.state.sourceReturnUrl)
@@ -630,13 +609,9 @@ export function ChatWorkspacePage() {
               messageId
             }) : undefined}
             forkPending={forkMutation.isPending}
-            hasMoreHistory={hasContextWindow ? context.hasPreviousPage : hasMoreHistory}
-            isLoadingHistory={hasContextWindow ? context.isFetchingPreviousPage : isLoadingHistory}
-            onLoadOlder={() => {
-              if (hasContextWindow) {
-                if (context.hasPreviousPage && !context.isFetching) void context.fetchPreviousPage();
-              } else void loadOlderMessages();
-            }}
+            hasMoreHistory={displayedHistory.hasMore}
+            isLoadingHistory={displayedHistory.isLoading}
+            onLoadOlder={displayedHistory.loadOlder}
             isMobile={isMobile}
             onRename={!activeConversation || !isOnlineAuth || activeConversation.can_write === false ? undefined : isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
             onOpenConfig={

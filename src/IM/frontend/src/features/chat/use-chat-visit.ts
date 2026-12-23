@@ -162,7 +162,11 @@ export function useChatVisit({
   const access = { setCheckingMembership, mountedVisitKeyRef, deniedConversation, accessDenied, membershipReady };
 
   return {
-    membershipReady, deniedConversation, readingPositions, conversationDetailQuery,
+    source: {
+      selfUserId, isOnlineAuth, membershipReady, readingPositions, cleanupRevision,
+      conversationDetailQuery, messagesQuery, activeConversation,
+    },
+    deniedConversation, readingPositions, conversationDetailQuery,
     cleanupRevisions, setObservedCleanup, cleanupRevision, messagesQuery,
     accessDenied, cachedConversation, waitingForFreshAnchor, activeConversation,
     desktopHistory, historyDirectory, savedChat, displayConversation,

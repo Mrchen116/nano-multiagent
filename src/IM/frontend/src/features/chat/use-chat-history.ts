@@ -384,9 +384,12 @@ export function useChatHistory({
   const clearDeltas = () => deltaBatcherRef.current?.clear();
 
   return {
-    unreadThreads, setUnreadThreads, hasMoreHistory, isLoadingHistory,
-    streamState, dispatch, observeExecutionCleanup, handleJumpToUnreadThread,
-    loadOlderMessages, appendCreated, isDiscarded,
+    unreadThreads, setUnreadThreads, streamState, dispatch,
+    handleJumpToUnreadThread, appendCreated, observeExecutionCleanup,
+    paging: {
+      hasMoreHistory, isLoadingHistory, loadOlderMessages, isDiscarded,
+      streamState, observeExecutionCleanup,
+    },
     events: {
       dispatch, threadRefresh, setUnreadThreads, retireHistory, observeExecutionCleanup,
       beginRecovery, applyStreamEvent, clearDeltas,
