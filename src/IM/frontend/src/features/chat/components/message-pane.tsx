@@ -716,7 +716,7 @@ export function MessagePane({
       </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
         <>
-        <WorkspaceSplitter kind="s2" />
+        {!slot3Superseded && <WorkspaceSplitter kind="s2" />}
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
           visitKey={threadVisitKey}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}

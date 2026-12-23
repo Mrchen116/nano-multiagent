@@ -2813,15 +2813,37 @@ describe("ChatWorkspacePage — integration", () => {
     expect(document.querySelector(".group-settings-scrim")).toBeNull();
     expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
 
-    // Opening Side Workspace (Slot 4) coexists cleanly beside docked GroupSettings (Slot 3)
+    // Opening Side Workspace (Slot 4) coexists cleanly beside docked GroupSettings (Slot 3);
+    // focusing GroupSettings ensures Slot 3 stays visible even at jsdom's 1024px default viewport.
     await user.click(within(chat).getByTestId("chat-header-artifacts-toggle"));
     expect(await screen.findByTestId("artifact-panel")).toBeInTheDocument();
-    expect(screen.getByRole("dialog", { name: /Group settings/i })).toBeInTheDocument();
+    const dockedSettings = screen.getByRole("dialog", { name: /Group settings/i });
+    expect(dockedSettings).toBeInTheDocument();
+    fireEvent.pointerDown(dockedSettings);
 
-    // Closing GroupSettings via Escape restores Conversation Tasks in Slot 3 immediately!
+    // Closing visible GroupSettings via Escape restores Conversation Tasks in Slot 3 immediately!
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
     expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+  });
+
+  it("mounts only one S2 splitter when docked GroupSettings supersedes Thread and ignores Cmd+Shift+E while GroupSettings is active", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2?thread=m1");
+    const chat = await screen.findByRole("region", { name: "Research Squad" });
+    expect(await within(chat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+
+    // Open GroupSettings over open Thread -> exactly ONE S2 splitter exists in DOM
+    await user.click(within(chat).getByRole("button", { name: /Config/i }));
+    expect(await screen.findByRole("dialog", { name: /Group settings/i })).toBeInTheDocument();
+    expect(screen.getAllByTestId("workspace-splitter-s2")).toHaveLength(1);
+
+    // Cmd+Shift+E while GroupSettings supersedes Thread must NOT arm stale thread-focus
+    fireEvent.keyDown(window, { key: "E", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
+    expect(await within(chat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+    expect(document.querySelector(".chat-workspace")?.getAttribute("data-focus-mode")).toBe("normal");
   });
 
   it("feat-438: group ⚙ opens Group settings (does not navigate to an agent config)", async () => {

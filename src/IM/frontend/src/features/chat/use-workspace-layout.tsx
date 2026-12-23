@@ -134,20 +134,22 @@ export function WorkspaceLayoutProvider({
   const isDesktopFourPane = !isMobile && viewportWidth >= DESKTOP_FOUR_PANE_MIN_VIEWPORT_PX;
   const hasConversation = Boolean(conversationId) && !showFirstUseWelcome;
   const sideOpen = isDesktopFourPane && artifact.isOpen;
+  const activeThreadOpen = threadOpen && !groupSettingsOpen;
   const slot3AuxOpen = tasksRailOpen || groupSettingsOpen;
 
   const [prefWidths, setPrefWidths] = useState<WorkspacePreferredWidths>(() => loadWorkspaceLayoutPrefs());
   const [userCollapsedList, setUserCollapsedList] = useState(false);
   const [focusMode, setFocusMode] = useState<WorkspaceFocusMode>("normal");
   const [activeDiscussion, setActiveDiscussionState] = useState<WorkspaceDiscussionPane>(
-    threadOpen || slot3AuxOpen ? "thread" : "main",
+    activeThreadOpen || slot3AuxOpen ? "thread" : "main",
   );
   const [isDraggingResize, setIsDraggingResize] = useState(false);
 
   const prevModeBeforeSideFocusRef = useRef<WorkspaceFocusMode>("normal");
   const prevSideOpenRef = useRef(sideOpen);
-  const prevThreadOpenRef = useRef(threadOpen);
-  const prevSlot3AuxOpenRef = useRef(slot3AuxOpen);
+  const prevThreadOpenRef = useRef(activeThreadOpen);
+  const prevTasksRailOpenRef = useRef(tasksRailOpen);
+  const prevGroupSettingsOpenRef = useRef(groupSettingsOpen);
   const prevConversationIdRef = useRef(conversationId);
   const anchorCapturersRef = useRef<Map<string, () => void>>(new Map());
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -192,33 +194,40 @@ export function WorkspaceLayoutProvider({
     }
   }, [conversationId, artifact.isExpanded, artifact.setExpanded]);
 
-  // Sync Slot 3 auxiliary panels (Conversation Tasks or transient docked GroupSettings).
+  // Track Slot 3 panel transitions independently so switching Tasks <-> GroupSettings at 1040px
+  // always promotes activeDiscussion to "thread" even when Slot 3 was previously auto-yielded.
   useEffect(() => {
-    const wasOpen = prevSlot3AuxOpenRef.current;
-    prevSlot3AuxOpenRef.current = slot3AuxOpen;
-    if (!wasOpen && slot3AuxOpen) {
+    const wasTasks = prevTasksRailOpenRef.current;
+    const wasSettings = prevGroupSettingsOpenRef.current;
+    prevTasksRailOpenRef.current = tasksRailOpen;
+    prevGroupSettingsOpenRef.current = groupSettingsOpen;
+
+    const openedSettings = !wasSettings && groupSettingsOpen;
+    const openedTasks = !wasTasks && tasksRailOpen && !groupSettingsOpen;
+    const switchedBackToTasks = wasSettings && !groupSettingsOpen && tasksRailOpen;
+    if (openedSettings || openedTasks || switchedBackToTasks) {
       setActiveDiscussionState("thread");
       if (focusMode === "thread-focus" || focusMode === "thread-side") {
         setFocusMode("normal");
       }
-    } else if (wasOpen && !slot3AuxOpen && !threadOpen) {
+    } else if ((wasTasks || wasSettings) && !tasksRailOpen && !groupSettingsOpen && !activeThreadOpen) {
       setActiveDiscussionState("main");
     }
-  }, [slot3AuxOpen, threadOpen, focusMode]);
+  }, [tasksRailOpen, groupSettingsOpen, activeThreadOpen, focusMode]);
 
-  // Sync threadOpen transitions.
+  // Sync activeThreadOpen transitions (respects GroupSettings temporarily superseding Thread).
   useEffect(() => {
     const wasOpen = prevThreadOpenRef.current;
-    prevThreadOpenRef.current = threadOpen;
-    if (!wasOpen && threadOpen) {
+    prevThreadOpenRef.current = activeThreadOpen;
+    if (!wasOpen && activeThreadOpen) {
       setActiveDiscussionState("thread");
-    } else if (wasOpen && !threadOpen) {
+    } else if (wasOpen && !activeThreadOpen) {
       if (!slot3AuxOpen) {
         setActiveDiscussionState("main");
       }
       setFocusMode((curr) => (curr === "thread-focus" || curr === "thread-side" ? "normal" : curr));
     }
-  }, [threadOpen, slot3AuxOpen]);
+  }, [activeThreadOpen, slot3AuxOpen]);
 
   // Sync sideOpen transitions (including the killer Thread Focus -> Thread+Side pair workflow!).
   useEffect(() => {
@@ -227,22 +236,22 @@ export function WorkspaceLayoutProvider({
     if (!wasOpen && sideOpen) {
       captureAllAnchors();
       setFocusMode((curr) => {
-        if (curr === "thread-focus" && threadOpen) return "thread-side";
+        if (curr === "thread-focus" && activeThreadOpen) return "thread-side";
         return curr;
       });
     } else if (wasOpen && !sideOpen) {
       captureAllAnchors();
       setFocusMode((curr) => {
-        if (curr === "thread-side" && threadOpen) return "thread-focus";
+        if (curr === "thread-side" && activeThreadOpen) return "thread-focus";
         if (curr === "side-focus") {
-          return prevModeBeforeSideFocusRef.current === "thread-side" && threadOpen
+          return prevModeBeforeSideFocusRef.current === "thread-side" && activeThreadOpen
             ? "thread-focus"
             : "normal";
         }
         return curr;
       });
     }
-  }, [sideOpen, threadOpen, captureAllAnchors]);
+  }, [sideOpen, activeThreadOpen, captureAllAnchors]);
 
   // Bidirectional sync with ArtifactWorkspaceContext.isExpanded.
   useEffect(() => {
@@ -254,15 +263,15 @@ export function WorkspaceLayoutProvider({
     } else if (!artifact.isExpanded && focusMode === "side-focus") {
       captureAllAnchors();
       const target = prevModeBeforeSideFocusRef.current;
-      if (target === "thread-side" && threadOpen) {
+      if (target === "thread-side" && activeThreadOpen) {
         setFocusMode(sideOpen ? "thread-side" : "thread-focus");
-      } else if (target === "thread-focus" && threadOpen) {
+      } else if (target === "thread-focus" && activeThreadOpen) {
         setFocusMode(sideOpen ? "thread-side" : "thread-focus");
       } else {
         setFocusMode("normal");
       }
     }
-  }, [artifact.isExpanded, isDesktopFourPane, sideOpen, threadOpen, focusMode, captureAllAnchors]);
+  }, [artifact.isExpanded, isDesktopFourPane, sideOpen, activeThreadOpen, focusMode, captureAllAnchors]);
 
   const solved = useMemo(
     () =>
@@ -347,7 +356,7 @@ export function WorkspaceLayoutProvider({
   }, [hasConversation, collapseList, revealList]);
 
   const toggleThreadFocus = useCallback(() => {
-    if (!isDesktopFourPane || !threadOpen) return;
+    if (!isDesktopFourPane || !activeThreadOpen) return;
     captureAllAnchors();
     setActiveDiscussionState("thread");
     const curr = focusModeRef.current;
@@ -361,7 +370,7 @@ export function WorkspaceLayoutProvider({
     } else {
       setFocusMode(sideOpen ? "thread-side" : "thread-focus");
     }
-  }, [isDesktopFourPane, threadOpen, sideOpen, artifact.setExpanded, captureAllAnchors]);
+  }, [isDesktopFourPane, activeThreadOpen, sideOpen, artifact.setExpanded, captureAllAnchors]);
 
   const toggleSideFocus = useCallback(() => {
     if (!isDesktopFourPane || !sideOpen) return;
@@ -376,12 +385,12 @@ export function WorkspaceLayoutProvider({
     if (curr === "side-focus") {
       artifact.setExpanded(false);
       if (!artifact.isExpanded) {
-        setFocusMode(prevModeBeforeSideFocusRef.current === "thread-side" && threadOpen && sideOpen ? "thread-side" : "normal");
+        setFocusMode(prevModeBeforeSideFocusRef.current === "thread-side" && activeThreadOpen && sideOpen ? "thread-side" : "normal");
       }
       return;
     }
     setFocusMode("normal");
-  }, [artifact.isExpanded, artifact.setExpanded, threadOpen, sideOpen, captureAllAnchors]);
+  }, [artifact.isExpanded, artifact.setExpanded, activeThreadOpen, sideOpen, captureAllAnchors]);
 
   const returnFromThreadBreadcrumb = useCallback(() => {
     captureAllAnchors();
@@ -623,7 +632,7 @@ export function WorkspaceLayoutProvider({
       }
 
       if (meta && event.shiftKey && !event.altKey && lower === "e") {
-        if (!threadOpen) return;
+        if (!activeThreadOpen) return;
         event.preventDefault();
         toggleThreadFocus();
         return;
@@ -646,7 +655,7 @@ export function WorkspaceLayoutProvider({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isDesktopFourPane, hasConversation, threadOpen, toggleList, toggleThreadFocus, exitFocusMode]);
+  }, [isDesktopFourPane, hasConversation, activeThreadOpen, toggleList, toggleThreadFocus, exitFocusMode]);
 
   const hasHiddenLiveSideTabs = !artifact.isOpen && artifact.tabs.length > 0;
 

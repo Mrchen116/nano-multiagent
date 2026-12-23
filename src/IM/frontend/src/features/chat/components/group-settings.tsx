@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type { Actor } from "../chat-types";
@@ -102,6 +102,7 @@ export function GroupSettings(props: GroupSettingsProps) {
   const [confirmingDissolve, setConfirmingDissolve] = useState(false);
   const [manageMode, setManageMode] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const workspaceLayout = useOptionalWorkspaceLayout();
 
   // Docked Slot 3 GroupSettings handles Escape cleanly in normal mode (restoring previous Slot 3).
@@ -110,7 +111,11 @@ export function GroupSettings(props: GroupSettingsProps) {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
       if (hasBlockingOverlayOpen()) return;
-      if (workspaceLayout && workspaceLayout.focusMode !== "normal") return;
+      if (workspaceLayout && (workspaceLayout.focusMode !== "normal" || !workspaceLayout.solved.visible.thread)) return;
+      const targetInsidePanel = event.target instanceof Node && Boolean(panelRef.current?.contains(event.target));
+      if (!targetInsidePanel && document.querySelector(".chat-mention-picker, .chat-slash-picker")) {
+        return;
+      }
       if (renaming) {
         event.preventDefault();
         setRenaming(false);
@@ -118,9 +123,17 @@ export function GroupSettings(props: GroupSettingsProps) {
       }
       if (adding) {
         event.preventDefault();
-        setAdding(false);
-        setAddSearch("");
-        setSelectedAgentIds([]);
+        closeAdd();
+        return;
+      }
+      if (confirmingRemoveId) {
+        event.preventDefault();
+        setConfirmingRemoveId(null);
+        return;
+      }
+      if (confirmingDissolve) {
+        event.preventDefault();
+        setConfirmingDissolve(false);
         return;
       }
       event.preventDefault();
@@ -128,7 +141,7 @@ export function GroupSettings(props: GroupSettingsProps) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [docked, isMobile, renaming, adding, onClose, workspaceLayout]);
+  }, [docked, isMobile, renaming, adding, confirmingRemoveId, confirmingDissolve, onClose, workspaceLayout]);
 
   const readOnly = Boolean(props.readOnly);
   const isCreator = members.some(member => member.isSelf && member.isCreator);
@@ -555,6 +568,7 @@ export function GroupSettings(props: GroupSettingsProps) {
     <>
       {!docked && <div className="group-settings-scrim" onClick={onClose} aria-hidden="true" />}
       <aside
+        ref={panelRef}
         className={`group-settings-drawer${docked ? " group-settings-drawer--docked" : ""}`}
         role="dialog"
         aria-label={t("chat.groupSettings.title")}

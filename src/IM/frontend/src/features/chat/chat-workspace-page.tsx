@@ -309,9 +309,6 @@ export function ChatWorkspacePage() {
     activeConversation &&
     isGroupKind,
   );
-  useEffect(() => {
-    setShowGroupSettings(false);
-  }, [conversationId]);
 
   const {
     syncConversationDetailCache, renameMutation, setShowNewGroup, setGroupIdentityAnchor,

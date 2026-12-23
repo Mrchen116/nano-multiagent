@@ -258,7 +258,7 @@ export function ConversationSidebar({
     function handleGlobalKeyDown(event: KeyboardEvent) {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.altKey || event.shiftKey) return;
       if (distillMode || !searchInputRef.current) return;
-      if (document.querySelector('[role="dialog"]')) return;
+      if (document.querySelector('[role="dialog"]:not(.group-settings-drawer--docked)')) return;
       event.preventDefault();
       const shouldRevealList = Boolean(
         workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.list,
