@@ -224,7 +224,7 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
     await expect.poll(async () => JSON.parse(await readFile(join(home, ".gateway-state.json"), "utf8")).ready, {interval: 10, timeout: 3000}).toBe(false);
     await expect.poll(async () => {
       state = JSON.parse(await readFile(join(home, ".gateway-state.json"), "utf8"));
-      return state.ready && state.runtime_pid !== oldRuntime;
+      return state.ready && state.runtime_pid > 0 && state.runtime_pid !== oldRuntime && state.runtime_pid !== gatewayPid;
     }, {timeout: 15000}).toBe(true);
     expect(state.pid).toBe(gatewayPid);
     if (process.platform === "win32") {
