@@ -5,7 +5,11 @@
 - [需求 S1–S5](spec.md)、[设计](design.md)、[增量](specs/im/desktop-client.md)、[实施验证](M1-diagnostics/evidence.md)。
 - 首轮 executed_base 4919df5ab1c8bfff4f0d5fbfba6c8c9569abc14b，validated_at 3a1b61cc01c6ed19d00688f6dc86e2a2edc2b164。原始基线 ccb5c8d88 到 #905 只影响原生 iOS 聊天及其归档。
 - 组合 executed_base eaeff601a457164456e6f17545aeaef71d735584，复审 validated_at f1565aee7c59d831dc8b660e17ed233fb18ed1b0，闭环 validated_at e5672ef7cf237a8ef3f0a9bacc5744780b5399e5。
-- effective_base eaeff601a457164456e6f17545aeaef71d735584，effective_through e5672ef7cf237a8ef3f0a9bacc5744780b5399e5。之后仅相同契约归并、证据与归档。
+- executed_base: `eaeff601a457164456e6f17545aeaef71d735584`
+- validated_at: `e5672ef7cf237a8ef3f0a9bacc5744780b5399e5`
+- effective_base: `eaeff601a457164456e6f17545aeaef71d735584`
+- effective_through: `e5672ef7cf237a8ef3f0a9bacc5744780b5399e5`
+- 之后仅相同契约归并、证据与归档。
 - 整体结论 Approved。
 
 ## 审查结果
