@@ -196,7 +196,7 @@ extension ChatLocalFirstTests {
         XCTAssertNil(persistedAfter, "SQLite draft row must be erased so cold restart does not resurrect it")
 
         // Uploads remain usable even when `pending["a"]` has a failed/optimistic message.
-        store.pending["a"] = PendingSend(content: "failed msg", attachments: [], requestBody: nil, reply: nil, threadRootMessageID: nil, createdAt: "2026-12-16T00:00:00Z")
+        store.outbox.pending["a"] = PendingSend(content: "failed msg", attachments: [], requestBody: nil, reply: nil, threadRootMessageID: nil, createdAt: "2026-12-16T00:00:00Z")
         await store.addUpload("a", data: nil, name: "doc.pdf", type: "application/pdf", error: "read error")
         XCTAssertEqual(store.uploads.uploadDrafts["a"]?.count, 1)
         let uploadID = try XCTUnwrap(store.uploads.uploadDrafts["a"]?.first?.id)

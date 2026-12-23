@@ -190,7 +190,7 @@ struct ThreadView: View {
     private var threadScopeKey: String { ChatStore.threadScopeKey(conversationID: conversation.id, rootMessageID: root.id) }
     private var unavailable: Bool {
         denied || store.connection.requiresSignOut || store.access.revokedChats.contains(conversation.id) || store.access.checkingAccess.contains(conversation.id)
-            || store.isThreadMessageDiscarded(root.id) || store.unavailableThreadRoots.contains(root.id)
+            || store.isThreadMessageDiscarded(root.id) || store.outbox.unavailableThreadRoots.contains(root.id)
     }
     private var offline: Bool {
         if case .offline = store.connection { return true }
@@ -411,8 +411,8 @@ struct ThreadView: View {
                 }
             }
         }
-        .onChange(of: store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
-            let updates = store.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
+        .onChange(of: store.outbox.liveThreadConfirmationSeq[threadScopeKey] ?? 0) { _, _ in
+            let updates = store.outbox.drainLiveThreadConfirmations(scopeKey: threadScopeKey)
             guard !updates.isEmpty else { return }
             if window.root != nil {
                 for msg in updates {
@@ -487,7 +487,7 @@ struct ThreadView: View {
                 if !replies.isEmpty {
                     ForEach(replies) { message in
                         row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
-                            .id(store.visualKey(for: message))
+                            .id(store.outbox.visualKey(for: message))
                     }
                 } else if window.root == nil {
                     if !hasUsableCache && !loadingLatest && cacheChecked && (error != nil || isOfflineLike) {
@@ -1244,7 +1244,7 @@ struct ThreadView: View {
             cacheChecked = true
         }
         do {
-            let preLoadSeq = store.liveThreadConfirmationSeq[threadScopeKey] ?? 0
+            let preLoadSeq = store.outbox.liveThreadConfirmationSeq[threadScopeKey] ?? 0
             repeat {
                 let plan = window.range
                 let (page, bridge) = try await ThreadReplyWindow.readLive(plan) { before, lower, limit in
@@ -1254,10 +1254,10 @@ struct ThreadView: View {
                 if window.applyLive(page, bridge: bridge, for: plan) { break }
                 // A reader requested history during the refresh. Revalidate the retained range instead.
             } while true
-            if (store.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
-                store.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
+            if (store.outbox.liveThreadConfirmationSeq[threadScopeKey] ?? 0) == preLoadSeq {
+                store.outbox.clearLiveThreadConfirmations(scopeKey: threadScopeKey)
             } else {
-                for msg in store.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
+                for msg in store.outbox.drainLiveThreadConfirmations(scopeKey: threadScopeKey) {
                     window.upsertLiveReply(msg)
                 }
             }

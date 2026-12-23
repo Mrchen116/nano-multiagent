@@ -127,9 +127,9 @@ struct ChatListView: View {
                         .buttonStyle(.crewdenChipAccent)
                 }.listRowSeparator(.hidden)
             }
-            if store.pendingCount > 0 {
+            if store.outbox.pendingCount > 0 {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(L("\(store.pendingCount) 条未确认的发送", "\(store.pendingCount) unconfirmed sends")).font(.callout.weight(.semibold))
+                    Text(L("\(store.outbox.pendingCount) 条未确认的发送", "\(store.outbox.pendingCount) unconfirmed sends")).font(.callout.weight(.semibold))
                     Text(L("连接后会核对：仍在的会话可在其中查看，已无权访问的会被清除。",
                            "Checked once connected: sends in conversations you can still access stay visible, the rest are cleared."))
                         .font(.caption).foregroundStyle(.secondary)
@@ -140,7 +140,7 @@ struct ChatListView: View {
             } else if store.inbox.listPhase == .loadingFirst {
                 // A5: the count above is the whole story before the first successful sync; a
                 // placeholder conversation row would be a row that cannot be opened.
-                if store.pendingCount > 0 {
+                if store.outbox.pendingCount > 0 {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L("本地还没有可显示的会话", "No conversations saved locally yet")).font(.callout)
                         Text(L("正在从服务器读取上次的会话列表…", "Reading your conversation list from the server…")).font(.caption).foregroundStyle(.secondary)
@@ -346,7 +346,7 @@ struct ChatListView: View {
                         if chat?.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        if let rowID, store.hasFailedSends(rowID) { FailedSendBadgeView() }
+                        if let rowID, store.outbox.hasFailedSends(rowID) { FailedSendBadgeView() }
                         rowPreview(
                             conversationID: rowID,
                             fallback: chat.flatMap(preview) ?? emptyPrompt,
@@ -403,7 +403,7 @@ struct ChatListView: View {
                         if let time = chat.last_message_at { NanoTimestamp(value: time) }
                     }
                     HStack(spacing: 6) {
-                        if store.hasFailedSends(chat.id) { FailedSendBadgeView() }
+                        if store.outbox.hasFailedSends(chat.id) { FailedSendBadgeView() }
                         if chat.run_state == "running" { Label(L("进行中", "Running"), systemImage: "ellipsis.circle").font(.caption).foregroundStyle(NanoTheme.accent) }
                         rowPreview(
                             conversationID: chat.id,

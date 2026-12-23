@@ -391,7 +391,7 @@ final class InteractiveRuntime {
     @discardableResult
     func flush(through limit: Int? = nil) async -> DraftFlushResult {
         saveTimer?.cancel()
-        let autoSync = !chat.isGroupConversation(message.conversation_id)
+        let autoSync = !chat.inbox.isGroupConversation(message.conversation_id)
         if let saveFlight {
             let id = saveFlightID
             await saveFlight.value
@@ -464,7 +464,7 @@ final class InteractiveRuntime {
     func retrySaving() async {
         // A save started before the tap may still return its old failure.
         if saveFlight != nil { _ = await flush() }
-        if flushResult.reason == .transient || (conflict && !chat.isGroupConversation(message.conversation_id)) { _ = await flush() }
+        if flushResult.reason == .transient || (conflict && !chat.inbox.isGroupConversation(message.conversation_id)) { _ = await flush() }
     }
     func retryContent() async {
         if !loaded || (usesWebRenderer && edited == saved) { await load() }

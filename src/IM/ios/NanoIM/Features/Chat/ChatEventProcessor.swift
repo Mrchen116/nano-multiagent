@@ -273,7 +273,7 @@ extension ChatStore {
            data["sender_user_id"].stringValue == user.id,
            let messageID = data["message_id"].stringValue,
            let clientKey = data["client_idempotency_key"].stringValue,
-           let matched = optimisticMessages.first(where: { $0.key == clientKey }) {
+           let matched = outbox.optimisticMessages.first(where: { $0.key == clientKey }) {
             var projected = matched.projectedMessage(selfUser: user)
             projected.id = messageID
             projected.delivery_status = data["delivery_status"].stringValue ?? "sent"

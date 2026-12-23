@@ -124,7 +124,7 @@ final class ChatStateTests: XCTestCase {
         store.composer.drafts["chat"] = "private draft"
         store.uploads.attachments["chat"] = [ChatAttachment(url: "/im/v1/uploads/private")]
         store.uploads.uploadDrafts["chat"] = [AttachmentUpload(data: Data("private".utf8), fileName: "private.txt", contentType: "text/plain", error: "failed")]
-        store.pending["chat"] = PendingSend(content: "unsent", attachments: [])
+        store.outbox.pending["chat"] = PendingSend(content: "unsent", attachments: [])
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await store.consume(event)
         XCTAssertNil(store.history.timelines["chat"])
@@ -133,7 +133,7 @@ final class ChatStateTests: XCTestCase {
         XCTAssertNil(store.composer.drafts["chat"])
         XCTAssertNil(store.uploads.attachments["chat"])
         XCTAssertNil(store.uploads.uploadDrafts["chat"])
-        XCTAssertNil(store.pending["chat"])
+        XCTAssertNil(store.outbox.pending["chat"])
         store.resetProjection()
     }
 
@@ -186,7 +186,7 @@ final class ChatStateTests: XCTestCase {
         store.inbox.conversations = [chat]
         store.composer.drafts["chat"] = "must not send"
         await store.send("chat")
-        XCTAssertNil(store.pending["chat"])
+        XCTAssertNil(store.outbox.pending["chat"])
         XCTAssertNil(store.history.timelines["chat"])
         XCTAssertEqual(store.composer.drafts["chat"], "must not send")
         store.resetProjection()
@@ -488,7 +488,7 @@ final class ChatStateTests: XCTestCase {
         let store = try await authenticatedStore(transport)
         store.composer.drafts["chat"] = "message 1"
         await store.send("chat")
-        XCTAssertNotNil(store.pending["chat"])
+        XCTAssertNotNil(store.outbox.pending["chat"])
         XCTAssertNotNil(store.errors["chat"])
         XCTAssertEqual(store.optimisticTail(conversationID: "chat").count, 1)
 
@@ -505,7 +505,7 @@ final class ChatStateTests: XCTestCase {
         await store.send("chat", retry: true)
         let retryKeys = await transport.keys
         XCTAssertEqual(retryKeys, [initialKeys[0], initialKeys[0]])
-        XCTAssertNil(store.pending["chat"])
+        XCTAssertNil(store.outbox.pending["chat"])
         XCTAssertEqual(store.composer.drafts["chat"], "a newer draft")
         XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         store.resetProjection()
@@ -619,13 +619,13 @@ final class ChatStateTests: XCTestCase {
 
         // 4. Revoked conversation membership clears only that conversation's threadDrafts (R2-R1).
         let revokedStore = try await makeStore(detail: Data("{}".utf8), detailStatus: 404)
-        revokedStore.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Private thread draft")
-        revokedStore.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Still valid")
+        revokedStore.composer.setThreadDraft(conversationID: "chat", rootMessageID: "m1", text: "Private thread draft")
+        revokedStore.composer.setThreadDraft(conversationID: "other", rootMessageID: "m2", text: "Still valid")
         let event = try JSONDecoder().decode(UserEvent.self, from: Data(#"{"op":"event","event_type":"conversation.membership_changed","data":{"conversation_id":"chat"}}"#.utf8))
         await revokedStore.consume(event)
         await revokedStore.loadConversations()
-        XCTAssertEqual(revokedStore.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
-        XCTAssertEqual(revokedStore.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
+        XCTAssertEqual(revokedStore.composer.threadDraft(conversationID: "chat", rootMessageID: "m1"), "")
+        XCTAssertEqual(revokedStore.composer.threadDraft(conversationID: "other", rootMessageID: "m2"), "Still valid")
         revokedStore.resetProjection()
 
         // 5. In-flight resolvePendingThreadRoot cancelled by SwiftUI .task restart keeps target and thread draft intact (F1).
@@ -692,12 +692,12 @@ final class ChatStateTests: XCTestCase {
         let key = try XCTUnwrap(store.enqueueSend("chat"))
         XCTAssertEqual(store.composer.drafts["chat"], "")
         XCTAssertNil(store.uploads.draftPhotos["chat"])
-        let bubble = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
+        let bubble = try XCTUnwrap(store.outbox.optimisticMessages.first { $0.key == key })
         XCTAssertEqual(bubble.pendingPhotos.map(\.id), [photoID])
         XCTAssertNil(bubble.draft.requestBody)
 
         await transport.releaseUpload()
-        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == key }) {
+        for _ in 0..<80 where store.outbox.optimisticMessages.contains(where: { $0.key == key }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         let sentFiles = await transport.sentFiles
@@ -731,10 +731,10 @@ final class ChatStateTests: XCTestCase {
 
         // Send now: photo 1 already uploaded, photo 2 fails 503 in Phase 1 -> bubble becomes failedRetryable with requestBody == nil.
         let key = try XCTUnwrap(store.enqueueSend("chat"))
-        for _ in 0..<80 where store.optimisticMessages.first(where: { $0.key == key })?.state != .failedRetryable {
+        for _ in 0..<80 where store.outbox.optimisticMessages.first(where: { $0.key == key })?.state != .failedRetryable {
             try await Task.sleep(for: .milliseconds(25))
         }
-        let failed = try XCTUnwrap(store.optimisticMessages.first { $0.key == key })
+        let failed = try XCTUnwrap(store.outbox.optimisticMessages.first { $0.key == key })
         XCTAssertEqual(failed.state, .failedRetryable)
         XCTAssertNil(failed.draft.requestBody)
         XCTAssertEqual(failed.failedPhotoIDs, [p2])
@@ -742,12 +742,12 @@ final class ChatStateTests: XCTestCase {
 
         // recoverPending / reloadPending must preserve unpersisted failed photo bubbles without wiping them.
         await store.recoverPending("chat")
-        XCTAssertEqual(store.optimisticMessages.first(where: { $0.key == key })?.state, .failedRetryable)
+        XCTAssertEqual(store.outbox.optimisticMessages.first(where: { $0.key == key })?.state, .failedRetryable)
 
         // Retry only uploads photo 2 (4 total upload calls: p1 ok, p2 pre-upload fail, p2 send fail, p2 retry ok)
         // and delivers both attachments in order.
         store.retryOptimistic(key)
-        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == key }) {
+        for _ in 0..<80 where store.outbox.optimisticMessages.contains(where: { $0.key == key }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         let uploadCount = await transport.uploadBodies.count
@@ -772,9 +772,9 @@ final class ChatStateTests: XCTestCase {
         // Cancel the uploading photo bubble; follow-up message must drain cleanly.
         store.cancelOptimistic(photoKey)
         await transport.releaseUpload()
-        XCTAssertFalse(store.optimisticMessages.contains(where: { $0.key == photoKey }))
+        XCTAssertFalse(store.outbox.optimisticMessages.contains(where: { $0.key == photoKey }))
 
-        for _ in 0..<80 where store.optimisticMessages.contains(where: { $0.key == followUpKey }) {
+        for _ in 0..<80 where store.outbox.optimisticMessages.contains(where: { $0.key == followUpKey }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         let sentFiles = await transport.sentFiles
@@ -828,7 +828,7 @@ final class ChatStateTests: XCTestCase {
         }
         storeA.composer.drafts["chat"] = "with pdf and photo"
         let keyA = try XCTUnwrap(storeA.enqueueSend("chat"))
-        for _ in 0..<80 where storeA.optimisticMessages.first(where: { $0.key == keyA })?.state != .failedNonRetryable {
+        for _ in 0..<80 where storeA.outbox.optimisticMessages.first(where: { $0.key == keyA })?.state != .failedNonRetryable {
             try await Task.sleep(for: .milliseconds(25))
         }
         storeA.applyReeditToMainComposer(keyA)
@@ -852,7 +852,7 @@ final class ChatStateTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         let keyB = try XCTUnwrap(storeB.enqueueSend("chat"))
-        for _ in 0..<80 where storeB.optimisticMessages.first(where: { $0.key == keyB })?.state != .failedNonRetryable {
+        for _ in 0..<80 where storeB.outbox.optimisticMessages.first(where: { $0.key == keyB })?.state != .failedNonRetryable {
             try await Task.sleep(for: .milliseconds(25))
         }
         storeB.applyReeditToMainComposer(keyB)

@@ -194,13 +194,9 @@ extension ChatStore {
                 self.uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
                 if let idx = self.uploads.draftPhotos[id]?.firstIndex(where: { $0.id == photo.id }) {
                     self.uploads.draftPhotos[id]?[idx].uploaded = attachment
-                } else if let optIdx = self.optimisticMessages.firstIndex(where: { opt in
-                    opt.conversationID == id && opt.pendingPhotos.contains(where: { $0.id == photo.id })
-                }), let pIdx = self.optimisticMessages[optIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
+                } else {
                     // Hand-off guard: pre-upload can finish after enqueueSend moved the photo into the outbox.
-                    self.optimisticMessages[optIdx].pendingPhotos[pIdx].uploaded = attachment
-                    self.optimisticMessages[optIdx].uploadingPhotoIDs.remove(photo.id)
-                    self.optimisticMessages[optIdx].failedPhotoIDs.remove(photo.id)
+                    self.outbox.completePhoto(photo.id, with: attachment, in: id)
                 }
             } catch {
                 guard token == self.sendEpoch, !(error is CancellationError) else { return }
@@ -228,13 +224,7 @@ extension ChatStore {
             if let attachment = try? await uploadTask.value, let self,
                token == self.sendEpoch, !self.access.revokedChats.contains(id) {
                 self.uploads.cacheLocalMedia(data: photo.data, url: attachment.url, conversationID: id)
-                if let optIdx = self.optimisticMessages.firstIndex(where: {
-                    $0.conversationID == id && $0.pendingPhotos.contains(where: { $0.id == photo.id })
-                }), let pIdx = self.optimisticMessages[optIdx].pendingPhotos.firstIndex(where: { $0.id == photo.id }) {
-                    self.optimisticMessages[optIdx].pendingPhotos[pIdx].uploaded = attachment
-                    self.optimisticMessages[optIdx].uploadingPhotoIDs.remove(photo.id)
-                    self.optimisticMessages[optIdx].failedPhotoIDs.remove(photo.id)
-                }
+                self.outbox.completePhoto(photo.id, with: attachment, in: id)
             }
             if self?.uploads.photoUploadTasks[photo.id]?.task == uploadTask {
                 self?.uploads.photoUploadTasks.removeValue(forKey: photo.id)

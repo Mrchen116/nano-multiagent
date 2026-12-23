@@ -15,7 +15,7 @@ extension ChatStore {
     private func storeInMemoryThreadWindow(_ window: CachedThreadWindow, conversationID: String, rootID: String, cleanupRevision: Int, generation: UUID) {
         guard !cleanupBlocked, !connection.requiresSignOut,
               access.canRead(conversationID),
-              !history.discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID),
               cleanupRevision == threadCleanupRevision(conversationID),
               generation == threadCache.threadAccessGeneration,
@@ -27,7 +27,7 @@ extension ChatStore {
     func inMemoryThreadWindow(conversationID: String, rootID: String) -> CachedThreadWindow? {
         guard !cleanupBlocked, !connection.requiresSignOut,
               access.canRead(conversationID),
-              !history.discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID) else { return nil }
         return threadCache.window(conversationID: conversationID, rootID: rootID,
                                   revision: threadCleanupRevision(conversationID), discarded: history.discarded)
@@ -40,7 +40,7 @@ extension ChatStore {
         }
         guard !cleanupBlocked, !connection.requiresSignOut,
               access.canRead(conversationID),
-              !history.discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID),
               let request = try? await readRequest(), let repository = request.repository else { return nil }
         let revision = threadCleanupRevision(conversationID), generation = threadCache.threadAccessGeneration
@@ -48,7 +48,7 @@ extension ChatStore {
         guard await isCurrent(request), generation == threadCache.threadAccessGeneration, revision == threadCleanupRevision(conversationID),
               !cleanupBlocked, !connection.requiresSignOut,
               access.canRead(conversationID),
-              !history.discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
+              !history.discarded.contains(rootID), !outbox.unavailableThreadRoots.contains(rootID),
               isEligibleForThreadCache(conversationID),
               let filtered = loaded?.filteringDiscarded(history.discarded), !filtered.isEmpty else { return nil }
         storeInMemoryThreadWindow(filtered, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)

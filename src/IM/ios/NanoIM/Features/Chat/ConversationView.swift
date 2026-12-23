@@ -614,7 +614,7 @@ struct ConversationView: View {
             ForEach(items, id: \.id) { item in
                 if let message = item.message {
                     timelineRow(message, showTimestamp: timestampIDs.contains(message.id))
-                        .id(store.visualKey(for: message))
+                        .id(store.outbox.visualKey(for: message))
                 } else {
                     Label(L("Agent 配置已更新", "Agent configuration updated"), systemImage: "slider.horizontal.3").font(.caption).foregroundStyle(.secondary).id(item.id)
                 }

@@ -192,8 +192,8 @@ final class ChatLocalFirstTests: XCTestCase {
         let posts = await stub.postPaths()
         XCTAssertTrue(posts.isEmpty, "a restored attempt is only looked up, never re-POSTed")
         XCTAssertNotNil(store.errors["a"], "the attempt stays unconfirmed and visible")
-        XCTAssertNotNil(store.pending["a"])
-        XCTAssertEqual(store.pendingCount, 1)
+        XCTAssertNotNil(store.outbox.pending["a"])
+        XCTAssertEqual(store.outbox.pendingCount, 1)
     }
 
     func testMembershipRenameRechecksWithoutClearingTheTimeline() async throws {
@@ -265,7 +265,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await store.consume(try membershipEvent("chat"))
         XCTAssertTrue(store.access.revokedChats.contains("chat"))
         XCTAssertNil(store.history.timelines["chat"])
-        XCTAssertNil(store.pending["chat"])
+        XCTAssertNil(store.outbox.pending["chat"])
         XCTAssertFalse(store.inbox.conversations.contains { $0.id == "chat" })
 
         let repository = try XCTUnwrap(store.repository)
@@ -482,10 +482,10 @@ final class ChatLocalFirstTests: XCTestCase {
                                   draft: PendingSend(key: "new", content: "new writer", attachments: [], requestBody: Data("{}".utf8)))
         let context = try await repository.writeContext()
         try await repository.upsertPending(request, write: context)
-        store.pending["a"] = request.draft
+        store.outbox.pending["a"] = request.draft
         await gate.release()
         await reload.value
-        XCTAssertEqual(store.pending["a"]?.key, "new", "an empty earlier snapshot cannot erase the later writer")
+        XCTAssertEqual(store.outbox.pending["a"]?.key, "new", "an empty earlier snapshot cannot erase the later writer")
         let posts = await stub.postPaths()
         XCTAssertTrue(posts.isEmpty)
     }
@@ -504,13 +504,13 @@ final class ChatLocalFirstTests: XCTestCase {
         }
         await gate.waitUntilEntered()
         let repository = try XCTUnwrap(store.repository)
-        let attempt = SendAttempt(conversationID: "a", sourceMessageID: nil, draft: try XCTUnwrap(store.pending["a"]))
+        let attempt = SendAttempt(conversationID: "a", sourceMessageID: nil, draft: try XCTUnwrap(store.outbox.pending["a"]))
         let context = try await repository.writeContext()
         try await repository.removePending(attempt, write: context)
-        store.pending["a"] = nil
+        store.outbox.pending["a"] = nil
         await gate.release()
         await reload.value
-        XCTAssertNil(store.pending["a"], "a late projection read cannot undo resolution")
+        XCTAssertNil(store.outbox.pending["a"], "a late projection read cannot undo resolution")
     }
 
     func testOverlappingDraftFlushesKeepTheNewerConversationSnapshot() async throws {

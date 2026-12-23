@@ -24,6 +24,11 @@ final class ChatConversationSync {
     /// Permanent facts survive list churn/degraded storage, but never an owner reset.
     private var knownDeletedActorIDs: Set<String> = []
 
+    func isGroupConversation(_ id: String) -> Bool {
+        let chat = inspectedConversation?.id == id ? inspectedConversation : conversations.first { $0.id == id }
+        return chat?.type == "group"
+    }
+
     func reset() {
         conversations = []
         inspectedConversation = nil
@@ -83,7 +88,7 @@ extension ChatStore {
             inbox.conversations = inbox.normalizingDeletedActors(result.conversations)
             threadCache.pruneIneligibleThreadCaches(for: inbox.conversations, userID: user.id)
             access.revokedChats.subtract(Set(result.conversations.map(\.id)))
-            pendingCount = result.pendingCount
+            outbox.pendingCount = result.pendingCount
             lastFullAt = (try? await repository.connectionSeed())?.lastFullAt ?? lastFullAt
             for id in result.revoked {
                 clearConversationState(id)
@@ -109,7 +114,7 @@ extension ChatStore {
             access.revokedChats.formUnion(access.checkingAccess.subtracting(Set(result.conversations.map(\.id))))
             access.revokedChats.formUnion(result.revoked)
             access.checkingAccess = []
-            inbox.listPhase = result.conversations.isEmpty && pendingCount == 0 ? .empty : (result.conversations.isEmpty ? .loadingFirst : .loaded)
+            inbox.listPhase = result.conversations.isEmpty && outbox.pendingCount == 0 ? .empty : (result.conversations.isEmpty ? .loadingFirst : .loaded)
         } catch {
             guard request.epoch == epoch, request.discardRevision == discardReadRevision,
                   request.repository === self.repository, (error as? ChatRepositoryError) != .staleWrite,
@@ -144,9 +149,9 @@ extension ChatStore {
         }
         access.revokedChats.formUnion(access.checkingAccess.subtracting(allowed))
         access.revokedChats.subtract(allowed)
-        let optimisticConversationIDs = Set(optimisticMessages.map(\.conversationID))
+        let optimisticConversationIDs = Set(outbox.optimisticMessages.map(\.conversationID))
         let cachedThreadConversationIDs = threadCache.conversationIDs
-        for id in Set(history.timelines.keys).union(uploads.uploadDrafts.keys).union(uploads.draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(access.checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
+        for id in Set(history.timelines.keys).union(uploads.uploadDrafts.keys).union(uploads.draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(access.checkingAccess).union(outbox.pending.keys).union(outbox.interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }
@@ -229,7 +234,7 @@ extension ChatStore {
         }
         inbox.conversations = inbox.normalizingDeletedActors(values)
         threadCache.pruneIneligibleThreadCaches(for: inbox.conversations, userID: user.id)
-        inbox.listPhase = values.isEmpty && pendingCount == 0 ? .empty : (values.isEmpty ? .loadingFirst : .loaded)
+        inbox.listPhase = values.isEmpty && outbox.pendingCount == 0 ? .empty : (values.isEmpty ? .loadingFirst : .loaded)
         return true
     }
 

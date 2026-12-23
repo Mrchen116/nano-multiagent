@@ -127,10 +127,10 @@ final class OptimisticSendTests: XCTestCase {
         XCTAssertEqual(lookupTimeouts, [IMClient.lookupAttemptTimeout])
 
         // Wait briefly for m2 & t1 convergence.
-        try await waitUntil { store.optimisticMessages.count == 1 && store.optimisticMessages[0].state == .failedRetryable }
-        XCTAssertEqual(store.optimisticMessages[0].key, k1)
-        XCTAssertTrue(store.hasFailedSends("chat"))
-        XCTAssertEqual(store.liveThreadConfirmations["chat::root-1"]?.first?.content, "t1")
+        try await waitUntil { store.outbox.optimisticMessages.count == 1 && store.outbox.optimisticMessages[0].state == .failedRetryable }
+        XCTAssertEqual(store.outbox.optimisticMessages[0].key, k1)
+        XCTAssertTrue(store.outbox.hasFailedSends("chat"))
+        XCTAssertEqual(store.outbox.liveThreadConfirmations["chat::root-1"]?.first?.content, "t1")
         _ = kt
         store.resetProjection()
     }
@@ -170,9 +170,9 @@ final class OptimisticSendTests: XCTestCase {
 
         XCTAssertEqual(store.threadRevision, initialRevision, "in-place thread echo convergence must not trigger full reload")
         XCTAssertTrue(store.optimisticTail(conversationID: "chat", threadRootID: "root-1").isEmpty)
-        let confirmed = try XCTUnwrap(store.liveThreadConfirmations["chat::root-1"]?.first)
+        let confirmed = try XCTUnwrap(store.outbox.liveThreadConfirmations["chat::root-1"]?.first)
         XCTAssertEqual(confirmed.id, "srv-thread-1")
-        XCTAssertEqual(store.visualKey(for: confirmed), key)
+        XCTAssertEqual(store.outbox.visualKey(for: confirmed), key)
 
         // Verify ThreadReplyWindow merges in-place without duplicating.
         var window = ThreadReplyWindow()
@@ -223,7 +223,7 @@ final class OptimisticSendTests: XCTestCase {
             let (store, _) = try await makeStore(transport: transport, type: "group")
             store.composer.drafts["chat"] = "bye"
             await store.send("chat")
-            XCTAssertTrue(store.optimisticMessages.isEmpty)
+            XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
             XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
@@ -235,7 +235,7 @@ final class OptimisticSendTests: XCTestCase {
             let (store, _) = try await makeStore(transport: transport, type: "direct")
             store.composer.drafts["chat"] = "hi"
             await store.send("chat")
-            XCTAssertTrue(store.optimisticMessages.isEmpty)
+            XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
             XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
         }
@@ -246,7 +246,7 @@ final class OptimisticSendTests: XCTestCase {
             await transport.setNextError(status: 404, code: nil, detail: "thread root not found")
             let (store, _) = try await makeStore(transport: transport, type: "group")
             _ = store.enqueueThreadSend("chat", rootID: "gone-root", text: "reply")
-            try await waitUntil { store.unavailableThreadRoots.contains("gone-root") }
+            try await waitUntil { store.outbox.unavailableThreadRoots.contains("gone-root") }
             XCTAssertTrue(store.optimisticTail(conversationID: "chat", threadRootID: "gone-root").isEmpty)
             XCTAssertFalse(store.access.revokedChats.contains("chat"))
             store.resetProjection()
@@ -262,14 +262,14 @@ final class OptimisticSendTests: XCTestCase {
             store.uploads.attachments["chat"] = [att]
             store.composer.drafts["chat"] = "with quote"
             await store.send("chat")
-            let failed = try XCTUnwrap(store.optimisticMessages.first)
+            let failed = try XCTUnwrap(store.outbox.optimisticMessages.first)
             XCTAssertEqual(failed.state, .failedNonRetryable)
             XCTAssertEqual(failed.errorCode, "reply_target_not_found")
-            XCTAssertTrue(store.hasFailedSends("chat"))
+            XCTAssertTrue(store.outbox.hasFailedSends("chat"))
 
             store.applyReeditToMainComposer(failed.key)
-            XCTAssertTrue(store.optimisticMessages.isEmpty)
-            XCTAssertFalse(store.hasFailedSends("chat"))
+            XCTAssertTrue(store.outbox.optimisticMessages.isEmpty)
+            XCTAssertFalse(store.outbox.hasFailedSends("chat"))
             XCTAssertEqual(store.composer.drafts["chat"], "with quote")
             XCTAssertNil(store.composer.replies["chat"])
             XCTAssertEqual(store.uploads.attachments["chat"]?.map(\.url), [att.url])
@@ -304,8 +304,8 @@ final class OptimisticSendTests: XCTestCase {
         await transport.setPostGate(forContent: "reply-1")
         _ = store.enqueueThreadSend("chat", rootID: "root-1", text: "reply-1", reply: nil)
         await transport.waitForPosted(count: 1)
-        let item = try XCTUnwrap(store.optimisticMessages.first)
-        let seqBefore = store.liveThreadConfirmationSeq[scopeKey] ?? 0
+        let item = try XCTUnwrap(store.outbox.optimisticMessages.first)
+        let seqBefore = store.outbox.liveThreadConfirmationSeq[scopeKey] ?? 0
 
         let wsEcho = UserEvent(
             op: "event",
@@ -327,19 +327,19 @@ final class OptimisticSendTests: XCTestCase {
         )
         await store.consume(wsEcho)
 
-        let seqAfterWs = store.liveThreadConfirmationSeq[scopeKey] ?? 0
+        let seqAfterWs = store.outbox.liveThreadConfirmationSeq[scopeKey] ?? 0
         XCTAssertEqual(seqAfterWs, seqBefore + 1)
-        let drainedWs = store.drainLiveThreadConfirmations(scopeKey: scopeKey)
+        let drainedWs = store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey)
         XCTAssertEqual(drainedWs.map(\.id), ["srv-1"])
         // Draining consumes entries so reopening the thread never replays stale messages.
-        XCTAssertTrue(store.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
+        XCTAssertTrue(store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
 
         // Release HTTP 201 for the same message.id -> seq MUST still increment so ThreadView updates in place.
         await transport.releasePost(forContent: "reply-1", status: 201)
-        try await waitUntil { (store.liveThreadConfirmationSeq[scopeKey] ?? 0) > seqAfterWs }
-        let drainedHttp = store.drainLiveThreadConfirmations(scopeKey: scopeKey)
+        try await waitUntil { (store.outbox.liveThreadConfirmationSeq[scopeKey] ?? 0) > seqAfterWs }
+        let drainedHttp = store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey)
         XCTAssertEqual(drainedHttp.map(\.id), ["srv-1"])
-        XCTAssertTrue(store.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
+        XCTAssertTrue(store.outbox.drainLiveThreadConfirmations(scopeKey: scopeKey).isEmpty)
         store.resetProjection()
     }
 
@@ -350,7 +350,7 @@ final class OptimisticSendTests: XCTestCase {
 
         store.composer.drafts["chat"] = "retry-once"
         await store.send("chat")
-        let failed = try XCTUnwrap(store.optimisticMessages.first)
+        let failed = try XCTUnwrap(store.outbox.optimisticMessages.first)
         XCTAssertEqual(failed.state, .failedRetryable)
         let lookupsAfterInitialFail = await transport.recordedLookupTimeouts().count
         XCTAssertEqual(lookupsAfterInitialFail, 1)
@@ -358,7 +358,7 @@ final class OptimisticSendTests: XCTestCase {
         // Now make lookup itself fail with 503; manual Retry must run ONLY ONE lookup (not two).
         await transport.setLookupStatus(503)
         store.retryOptimistic(failed.key)
-        try await waitUntil { store.optimisticMessages.first?.state == .failedRetryable }
+        try await waitUntil { store.outbox.optimisticMessages.first?.state == .failedRetryable }
         let lookupsAfterRetryFail = await transport.recordedLookupTimeouts().count
         XCTAssertEqual(lookupsAfterRetryFail - lookupsAfterInitialFail, 1, "Pre-POST retry lookup error must not trigger duplicate lookup")
         store.resetProjection()
