@@ -84,12 +84,14 @@ def configured_tunnel(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("protocol", ["quic", "http2"])
-def test_accepts_explicit_transport_but_keeps_en0_route_guard(
+def test_accepts_explicit_transport_but_keeps_physical_route_guard(
     configured_tunnel, protocol
 ):
     state, configure = configured_tunnel
     configure(protocol)
-    assert tunnel._check_path() == protocol
+    assert tunnel._check_path() == (protocol, "en0")
+    state["route"] = "en1"
+    assert tunnel._snapshot()["interface"] == "en1"
     state["route"] = "utun3"
     with pytest.raises(RuntimeError, match="en0"):
         tunnel._check_path()
