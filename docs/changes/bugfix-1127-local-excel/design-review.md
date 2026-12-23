@@ -28,3 +28,24 @@
 ### Author Resolutions
 - R1-C1 accepted，审查安排、Runbook 及 M1 补入真实桌面二进制与页面旅程。
 - R1-W1 accepted，补入同入口前后录屏与正文请求记录。
+
+## Round 2
+
+- reviewer target: /root/design，bugfix-1127-local-excel @ c34cb75eb
+- review_mode: closure
+- mode_reason: 仅修订旧问题涉及的证据安排及相应退出标准，需求、接口及实施范围不变。
+- retained_from: Round 1
+- started_at: 2026-12-23T17:14:18+09:00
+- completed_at: 2026-12-23T17:14:34+09:00
+- duration: 0:00:16
+
+### 历史问题闭环与证据
+
+- R1-C1 accepted → closed。design.md 审查安排补选 product-journey-review，Runbook 与 M1 要求独立审查隔离桌面二进制与真实前端从原聊天下载、正文异常时重开显示单元格且正文零请求、副本失效回源的证据。apps/desktop/src/lib.rs:759–794 两种启动方式共用 start_host_server_full，覆盖本次宿主及页面边界。系统窗口与 Windows 实机不在该证据范围，交接方另验 Windows。
+- R1-W1 accepted → closed。已安排 macOS 同入口 1440×900 修前修后短录屏并联合请求记录，M1 明确独立核实。此处只确认方案，尚未验收产品。
+
+### Verdict
+
+Approved
+
+0 CRITICAL / 0 WARNING
