@@ -328,9 +328,12 @@ export function useMessageIdentities({
     : undefined;
 
   return {
-    identityAnchor, closeIdentityCard, directAgent, directHuman, humanProfile,
-    openIdentityCard, handleActorClick, handleMentionChipClick,
-    quickMentionTargetFor, handleQuickMentionTimelineSender, renderTimelineAvatar,
-    renderMessageAvatar, chatActors, headerDotStatus, headerAvatar, directSignature
+    identityAnchor, closeIdentityCard, directAgent, chatActors,
+    handleActorClick, handleMentionChipClick, quickMentionTargetFor, handleQuickMentionTimelineSender,
+    renderTimelineAvatar, renderMessageAvatar,
+    header: {
+      identityAnchor, openIdentityCard, directAgent, directHuman, humanProfile,
+      headerDotStatus, headerAvatar, directSignature,
+    },
   };
 }
