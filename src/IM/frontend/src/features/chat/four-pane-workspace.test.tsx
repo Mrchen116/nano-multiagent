@@ -240,4 +240,79 @@ describe("WorkspaceLayoutProvider & splitters integration (feat-1134)", () => {
     fireEvent.click(screen.getByTestId("act-switch-conv"));
     expect(readState().focusMode).toBe("normal");
   });
+
+  it("widens Side 1:1 on S3 drag/nudge at compressed 1440px 4-pane without jumping backwards", () => {
+    render(<FourPaneHarness initialViewport={1440} />);
+    fireEvent.click(screen.getByTestId("act-open-side"));
+    const before = readState().widths;
+    expect(before.side).toBeGreaterThanOrEqual(360);
+
+    const s3 = screen.getByTestId("artifact-resize-handle");
+    fireEvent.keyDown(s3, { key: "ArrowLeft" });
+    const afterNudge = readState().widths;
+    expect(afterNudge.side).toBe(before.side + 16);
+    expect(afterNudge.thread).toBe(before.thread - 16);
+  });
+
+  it("returns to thread-focus when closing Side directly from side-focus entered via thread-side", () => {
+    render(<FourPaneHarness />);
+    fireEvent.click(screen.getByTestId("act-expand-thread"));
+    fireEvent.click(screen.getByTestId("act-open-side"));
+    expect(readState().focusMode).toBe("thread-side");
+
+    fireEvent.click(screen.getByTestId("act-expand-side"));
+    expect(readState().focusMode).toBe("side-focus");
+
+    // Closing side panel from side-focus must restore thread-focus (not clobber to normal).
+    fireEvent.click(screen.getByTestId("act-close-side"));
+    expect(readState().focusMode).toBe("thread-focus");
+  });
+
+  it("allows Escape in side-focus with Desktop SidebarLauncher mounted, while yielding to real popup menus", () => {
+    render(
+      <>
+        <FourPaneHarness />
+        <div className="sidebar-launcher-list" role="menu" />
+      </>,
+    );
+    fireEvent.click(screen.getByTestId("act-open-side"));
+    fireEvent.click(screen.getByTestId("act-expand-side"));
+    expect(readState().focusMode).toBe("side-focus");
+
+    // Mount a real popup menu -> Escape must NOT exit side-focus yet.
+    const popupMenu = document.createElement("div");
+    popupMenu.setAttribute("role", "menu");
+    document.body.appendChild(popupMenu);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(readState().focusMode).toBe("side-focus");
+    popupMenu.remove();
+
+    // With only permanent .sidebar-launcher-list[role="menu"] present, Escape exits side-focus cleanly.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(readState().focusMode).toBe("normal");
+  });
+
+  it("forbids collapsing List on welcome screen (no selected conversation) and preserves preCollapseListWidth on S1 live snap", () => {
+    const { unmount } = render(<FourPaneHarness initialConversationId={undefined} initialThreadOpen={false} />);
+    expect(readState().visible.list).toBe(true);
+    act(() => {
+      window.dispatchEvent(new CustomEvent(CHAT_RAIL_CLICK_EVENT));
+    });
+    fireEvent.keyDown(window, { key: "S", metaKey: true, shiftKey: true });
+    expect(readState().visible.list).toBe(true);
+    unmount();
+
+    // Verify S1 live snap persists preCollapseListWidth (310) rather than 216 when released immediately.
+    window.localStorage.setItem(
+      WORKSPACE_LAYOUT_STORAGE_KEY,
+      JSON.stringify({ list: 310, thread: 460, side: 480, pairSideRatio: 0.48 }),
+    );
+    render(<FourPaneHarness initialConversationId="conv-1" initialThreadOpen={true} />);
+    const s1 = screen.getByTestId("workspace-splitter-s1");
+    fireEvent.pointerDown(s1, { button: 0, clientX: 398 });
+    fireEvent.pointerMove(window, { clientX: 200 });
+    fireEvent.pointerUp(window);
+    const persisted = JSON.parse(window.localStorage.getItem(WORKSPACE_LAYOUT_STORAGE_KEY) ?? "{}");
+    expect(persisted.list).toBe(310);
+  });
 });

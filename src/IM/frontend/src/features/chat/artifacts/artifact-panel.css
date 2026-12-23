@@ -1025,9 +1025,9 @@
   outline-offset: 2px;
 }
 
-/* Responsive compact sidebar between 1024px and 1199px when Artifact Panel is docked inline */
+/* Legacy compact sidebar fallback only when four-pane workspace layout is inactive */
 @media (min-width: 1024px) and (max-width: 1199px) {
-  .chat-workspace--with-artifact .chat-sidebar {
+  .chat-workspace--with-artifact:not(.chat-workspace--four-pane) .chat-sidebar {
     width: 236px;
     min-width: 236px;
   }
@@ -1062,7 +1062,7 @@
   white-space: nowrap;
 }
 
-.chat-workspace--four-pane .artifact-panel--inline {
+.chat-workspace--four-pane .artifact-panel--inline:not(.artifact-panel--expanded) {
   width: var(--ws-side-width, 480px);
   min-width: 360px;
   border-left: 0;

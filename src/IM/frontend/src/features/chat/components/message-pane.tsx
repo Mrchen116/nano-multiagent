@@ -5,7 +5,7 @@ import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message
 import { ThreadColumn } from "./thread-column";
 import { WorkspaceSplitter } from "./workspace-splitter";
 import { isImeComposing } from "../ime-guard";
-import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill } from "./thread-unread-jump-pill";
@@ -341,8 +341,9 @@ export function MessagePane({
     <section className={["chat-pane", activeMessageAction ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
-        // Never intercept Escape when targeting a composer with an open mention/slash picker.
+        // Never intercept Escape when targeting a composer with an open mention/slash picker or a portaled menu/dialog.
         if ((mainPickerOpen && event.target === composerRef.current) || (threadPickerOpen && event.target === threadInputRef.current)) return;
+        if (hasBlockingOverlayOpen()) return;
         if (workspaceLayout && workspaceLayout.isDesktopFourPane && workspaceLayout.focusMode !== "normal") {
           event.preventDefault();
           workspaceLayout.exitFocusMode();

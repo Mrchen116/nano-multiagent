@@ -21,6 +21,7 @@ import {
   isDistillConversationEligible,
 } from "./distill-selection";
 import { hasSidebarContextActions, SidebarRowContextMenu } from "./sidebar-context-menu";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
 
 interface SidebarAgent {
   agent_id: string;
@@ -244,6 +245,7 @@ export function ConversationSidebar({
     searchState.current = {...searchState.current, ...update};
     onSearchChange?.(searchState.current);
   };
+  const workspaceLayout = useOptionalWorkspaceLayout();
   const [contextMenu, setContextMenu] = useState<{ conversationId: string; x: number; y: number } | null>(null);
   const [activeSearchIndex, setActiveSearchIndex] = useState(0);
 
@@ -258,17 +260,30 @@ export function ConversationSidebar({
       if (distillMode || !searchInputRef.current) return;
       if (document.querySelector('[role="dialog"]')) return;
       event.preventDefault();
+      const shouldRevealList = Boolean(
+        workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.list,
+      );
+      if (shouldRevealList) {
+        workspaceLayout?.revealList();
+      }
       if (!searchActive && searchMessages) {
         listFilter.current = filter;
         saveSearch({ listFilter: filter });
         setSearchActive(true);
       }
-      searchInputRef.current.focus();
-      searchInputRef.current.select();
+      const focusSearchInput = () => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      };
+      if (shouldRevealList && typeof window.requestAnimationFrame === "function") {
+        window.requestAnimationFrame(focusSearchInput);
+      } else {
+        focusSearchInput();
+      }
     }
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
-  }, [distillMode, filter, searchActive, searchMessages]);
+  }, [distillMode, filter, searchActive, searchMessages, workspaceLayout]);
 
   const directory = useMentionDirectory();
   // Fingerprint directory contents so periodic polling with identical contacts does not reset open

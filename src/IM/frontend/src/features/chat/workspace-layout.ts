@@ -246,8 +246,19 @@ export function solveWorkspaceLayout(input: SolveWorkspaceLayoutInput): SolvedWo
       const totalFlex = flexSide + flexThread;
       if (overflow > 0 && totalFlex > 0) {
         const shrinkRatio = Math.min(1, overflow / totalFlex);
-        if (wantSide) sideW = Math.max(MIN_PANE_WIDTHS.side, Math.round(sideW - flexSide * shrinkRatio));
-        if (wantThread) threadW = Math.max(MIN_PANE_WIDTHS.thread, Math.round(threadW - flexThread * shrinkRatio));
+        if (wantSide) sideW = Math.max(MIN_PANE_WIDTHS.side, Math.floor(sideW - flexSide * shrinkRatio));
+        if (wantThread) threadW = Math.max(MIN_PANE_WIDTHS.thread, Math.floor(threadW - flexThread * shrinkRatio));
+        // Trim any residual 1px rounding overshoot strictly so total width never exceeds availableWidth.
+        let residual = listW + mainMin + threadW + sideW - availableWidth;
+        if (residual > 0 && wantSide && sideW > MIN_PANE_WIDTHS.side) {
+          const cut = Math.min(residual, sideW - MIN_PANE_WIDTHS.side);
+          sideW -= cut;
+          residual -= cut;
+        }
+        if (residual > 0 && wantThread && threadW > MIN_PANE_WIDTHS.thread) {
+          const cut = Math.min(residual, threadW - MIN_PANE_WIDTHS.thread);
+          threadW -= cut;
+        }
       }
     }
 
@@ -264,6 +275,135 @@ export function solveWorkspaceLayout(input: SolveWorkspaceLayoutInput): SolvedWo
     effectiveFocusMode,
     availableWidth,
   };
+}
+
+export interface ApplySplitterResizeInput {
+  kind: WorkspaceSplitterKind;
+  /** Pointer/nudge horizontal delta in px (positive = right, negative = left). */
+  deltaPx: number;
+  startWidths: SolvedWorkspaceLayout["widths"];
+  visible: SolvedWorkspaceLayout["visible"];
+  availableWidth: number;
+  prevPrefs: WorkspacePreferredWidths;
+}
+
+/**
+ * Pure adjacent-first splitter resize helper shared by pointer drags and keyboard nudges.
+ *
+ * Anchors visible neighbor widths from `startWidths` so compressed multi-pane layouts
+ * (e.g. 4 panes at 1440px) track 1:1 with the pointer instead of jumping backwards when
+ * another pane's stored preferred width exceeds its current compressed width.
+ */
+export function applySplitterResize(input: ApplySplitterResizeInput): WorkspacePreferredWidths {
+  const { kind, deltaPx, startWidths, visible, availableWidth, prevPrefs } = input;
+
+  if (kind === "s1") {
+    const rightMin =
+      (visible.main ? MIN_PANE_WIDTHS.main : 0) +
+      (visible.thread ? MIN_PANE_WIDTHS.thread : 0) +
+      (visible.side ? MIN_PANE_WIDTHS.side : 0);
+    const maxList = Math.min(MAX_LIST_WIDTH_PX, Math.max(MIN_PANE_WIDTHS.list, availableWidth - rightMin));
+    const nextList = clampNumber(Math.round(startWidths.list + deltaPx), MIN_PANE_WIDTHS.list, maxList);
+    const deltaList = nextList - startWidths.list;
+
+    let nextThread = visible.thread ? startWidths.thread : prevPrefs.thread;
+    let nextSide = visible.side ? startWidths.side : prevPrefs.side;
+
+    if (deltaList > 0) {
+      // Absorb widening List from adjacent right panes in strict order: Main slack -> Thread -> Side.
+      let remaining = deltaList;
+      if (visible.main) {
+        const mainSlack = Math.max(0, startWidths.main - MIN_PANE_WIDTHS.main);
+        remaining -= Math.min(remaining, mainSlack);
+      }
+      if (remaining > 0 && visible.thread) {
+        const takeThread = Math.min(remaining, Math.max(0, startWidths.thread - MIN_PANE_WIDTHS.thread));
+        nextThread = startWidths.thread - takeThread;
+        remaining -= takeThread;
+      }
+      if (remaining > 0 && visible.side) {
+        const takeSide = Math.min(remaining, Math.max(0, startWidths.side - MIN_PANE_WIDTHS.side));
+        nextSide = startWidths.side - takeSide;
+      }
+    }
+
+    return { ...prevPrefs, list: nextList, thread: nextThread, side: nextSide };
+  }
+
+  if (kind === "s2") {
+    // Moving divider left (deltaPx < 0) widens Thread; moving right narrows Thread.
+    const sideFixed = visible.side ? startWidths.side : 0;
+    const maxWithCascade = Math.max(
+      MIN_PANE_WIDTHS.thread,
+      Math.min(
+        MAX_THREAD_OR_SIDE_WIDTH_PX,
+        availableWidth - sideFixed - (visible.list ? MIN_PANE_WIDTHS.list : 0) - MIN_PANE_WIDTHS.main,
+      ),
+    );
+    const maxWithoutCascade = availableWidth - sideFixed - (visible.list ? startWidths.list : 0) - MIN_PANE_WIDTHS.main;
+    const nextThread = clampNumber(Math.round(startWidths.thread - deltaPx), MIN_PANE_WIDTHS.thread, maxWithCascade);
+
+    let nextList = visible.list ? startWidths.list : prevPrefs.list;
+    if (visible.list && nextThread > maxWithoutCascade) {
+      nextList = Math.max(MIN_PANE_WIDTHS.list, startWidths.list - (nextThread - maxWithoutCascade));
+    }
+    // Anchor Side at its current visible width so an uncompressed prefWidths.side never steals pixels mid-drag.
+    const nextSide = visible.side ? startWidths.side : prevPrefs.side;
+
+    return { ...prevPrefs, list: nextList, thread: nextThread, side: nextSide };
+  }
+
+  // kind === "s3"
+  const desiredSide = Math.round(startWidths.side - deltaPx);
+  if (visible.thread && visible.side && !visible.main && !visible.list) {
+    // Pair mode: update independent pairSideRatio ONLY (never pollute normal side preferred width).
+    const clampedSide = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, availableWidth - MIN_PANE_WIDTHS.thread);
+    return {
+      ...prevPrefs,
+      pairSideRatio: availableWidth > 0 ? clampedSide / availableWidth : DEFAULT_PANE_WIDTHS.pairSideRatio,
+    };
+  }
+
+  const leftMin =
+    (visible.list ? MIN_PANE_WIDTHS.list : 0) +
+    (visible.main ? MIN_PANE_WIDTHS.main : 0) +
+    (visible.thread ? MIN_PANE_WIDTHS.thread : 0);
+  const maxSide = Math.max(
+    MIN_PANE_WIDTHS.side,
+    Math.min(MAX_THREAD_OR_SIDE_WIDTH_PX, availableWidth - leftMin),
+  );
+  const nextSide = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, maxSide);
+  const deltaSide = nextSide - startWidths.side;
+
+  let nextThread = visible.thread ? startWidths.thread : prevPrefs.thread;
+  let nextList = visible.list ? startWidths.list : prevPrefs.list;
+
+  if (deltaSide > 0) {
+    // Widening Side pushes left neighbors in strict adjacent-first order: Thread -> Main slack -> List.
+    let remaining = deltaSide;
+    if (visible.thread) {
+      const takeThread = Math.min(remaining, Math.max(0, startWidths.thread - MIN_PANE_WIDTHS.thread));
+      nextThread = startWidths.thread - takeThread;
+      remaining -= takeThread;
+    }
+    if (remaining > 0 && visible.main) {
+      const mainSlack = Math.max(0, startWidths.main - MIN_PANE_WIDTHS.main);
+      remaining -= Math.min(remaining, mainSlack);
+    }
+    if (remaining > 0 && visible.list) {
+      const takeList = Math.min(remaining, Math.max(0, startWidths.list - MIN_PANE_WIDTHS.list));
+      nextList = startWidths.list - takeList;
+    }
+  } else if (deltaSide < 0 && visible.thread) {
+    // Narrowing Side releases space directly into its immediate left neighbor (Thread).
+    const maxThread = Math.min(
+      MAX_THREAD_OR_SIDE_WIDTH_PX,
+      availableWidth - (visible.list ? nextList : 0) - (visible.main ? MIN_PANE_WIDTHS.main : 0) - nextSide,
+    );
+    nextThread = clampNumber(startWidths.thread + (-deltaSide), MIN_PANE_WIDTHS.thread, Math.max(MIN_PANE_WIDTHS.thread, maxThread));
+  }
+
+  return { ...prevPrefs, list: nextList, thread: nextThread, side: nextSide };
 }
 
 /** Load persisted per-device preferred pane widths with legacy artifact-width fallback. */

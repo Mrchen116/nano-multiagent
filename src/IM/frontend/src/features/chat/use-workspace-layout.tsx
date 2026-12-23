@@ -11,12 +11,12 @@ import React, {
 import { useArtifactWorkspace } from "./artifacts/artifact-context";
 import { isImeComposing } from "./ime-guard";
 import {
+  applySplitterResize,
   clampNumber,
   DEFAULT_PANE_WIDTHS,
   DESKTOP_FOUR_PANE_MIN_VIEWPORT_PX,
   loadWorkspaceLayoutPrefs,
   MAX_LIST_WIDTH_PX,
-  MAX_THREAD_OR_SIDE_WIDTH_PX,
   MIN_PANE_WIDTHS,
   RAIL_WIDTH_PX,
   saveWorkspaceLayoutPrefs,
@@ -89,9 +89,15 @@ function isEditableElement(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
-function hasBlockingOverlayOpen(): boolean {
+/**
+ * Returns true when an interactive modal dialog or popup menu is currently mounted
+ * (excluding the permanent Desktop `SidebarLauncher` list which uses `role="menu"`).
+ */
+export function hasBlockingOverlayOpen(): boolean {
   if (typeof document === "undefined") return false;
-  return Boolean(document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+  return Boolean(
+    document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]:not(.sidebar-launcher-list)'),
+  );
 }
 
 export interface WorkspaceLayoutProviderProps {
@@ -137,6 +143,14 @@ export function WorkspaceLayoutProvider({
   const prevThreadOpenRef = useRef(threadOpen);
   const prevConversationIdRef = useRef(conversationId);
   const anchorCapturersRef = useRef<Map<string, () => void>>(new Map());
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
 
   const captureAllAnchors = useCallback(() => {
     for (const fn of anchorCapturersRef.current.values()) {
@@ -163,13 +177,13 @@ export function WorkspaceLayoutProvider({
       prevConversationIdRef.current = conversationId;
       setFocusMode("normal");
       if (artifact.isExpanded) {
-        artifact.toggleExpanded();
+        artifact.setExpanded(false);
       }
       if (!conversationId) {
         setUserCollapsedList(false);
       }
     }
-  }, [conversationId, artifact.isExpanded, artifact.toggleExpanded]);
+  }, [conversationId, artifact.isExpanded, artifact.setExpanded]);
 
   // Sync tasks rail mutual exclusion: reset focus mode cleanly.
   useEffect(() => {
@@ -224,8 +238,8 @@ export function WorkspaceLayoutProvider({
     } else if (!artifact.isExpanded && focusMode === "side-focus") {
       captureAllAnchors();
       const target = prevModeBeforeSideFocusRef.current;
-      if (target === "thread-side" && threadOpen && sideOpen) {
-        setFocusMode("thread-side");
+      if (target === "thread-side" && threadOpen) {
+        setFocusMode(sideOpen ? "thread-side" : "thread-focus");
       } else if (target === "thread-focus" && threadOpen) {
         setFocusMode(sideOpen ? "thread-side" : "thread-focus");
       } else {
@@ -296,13 +310,13 @@ export function WorkspaceLayoutProvider({
     captureAllAnchors();
     setUserCollapsedList(false);
     if (focusModeRef.current !== "normal") {
-      if (artifact.isExpanded) artifact.toggleExpanded();
+      artifact.setExpanded(false);
       setFocusMode("normal");
     } else if (solvedRef.current.yielded.list && sideOpen) {
       // Narrow window where 4 panes can't coexist: collapsing side panel (tabs remain alive) reveals list cleanly.
       artifact.closePanel();
     }
-  }, [artifact.isExpanded, artifact.toggleExpanded, artifact.closePanel, sideOpen, captureAllAnchors]);
+  }, [artifact.setExpanded, artifact.closePanel, sideOpen, captureAllAnchors]);
 
   const toggleList = useCallback(() => {
     if (!hasConversation) return;
@@ -319,7 +333,7 @@ export function WorkspaceLayoutProvider({
     setActiveDiscussionState("thread");
     const curr = focusModeRef.current;
     if (curr === "side-focus") {
-      if (artifact.isExpanded) artifact.toggleExpanded();
+      artifact.setExpanded(false);
       setFocusMode("thread-side");
       return;
     }
@@ -328,7 +342,7 @@ export function WorkspaceLayoutProvider({
     } else {
       setFocusMode(sideOpen ? "thread-side" : "thread-focus");
     }
-  }, [isDesktopFourPane, threadOpen, sideOpen, artifact.isExpanded, artifact.toggleExpanded, captureAllAnchors]);
+  }, [isDesktopFourPane, threadOpen, sideOpen, artifact.setExpanded, captureAllAnchors]);
 
   const toggleSideFocus = useCallback(() => {
     if (!isDesktopFourPane || !sideOpen) return;
@@ -341,15 +355,14 @@ export function WorkspaceLayoutProvider({
     if (curr === "normal") return;
     captureAllAnchors();
     if (curr === "side-focus") {
-      if (artifact.isExpanded) {
-        artifact.toggleExpanded();
-      } else {
+      artifact.setExpanded(false);
+      if (!artifact.isExpanded) {
         setFocusMode(prevModeBeforeSideFocusRef.current === "thread-side" && threadOpen && sideOpen ? "thread-side" : "normal");
       }
       return;
     }
     setFocusMode("normal");
-  }, [artifact.isExpanded, artifact.toggleExpanded, threadOpen, sideOpen, captureAllAnchors]);
+  }, [artifact.isExpanded, artifact.setExpanded, threadOpen, sideOpen, captureAllAnchors]);
 
   const returnFromThreadBreadcrumb = useCallback(() => {
     captureAllAnchors();
@@ -384,49 +397,20 @@ export function WorkspaceLayoutProvider({
   const nudgeSplitterWidth = useCallback(
     (kind: WorkspaceSplitterKind, deltaPx: number) => {
       const s = solvedRef.current;
-      const avail = s.availableWidth;
+      const isPairMode = s.visible.thread && s.visible.side && !s.visible.main && !s.visible.list;
       captureAllAnchors();
-
-      if (kind === "s1") {
-        const maxAllowed = Math.min(
-          MAX_LIST_WIDTH_PX,
-          avail - (s.visible.thread ? s.widths.thread : 0) - (s.visible.side ? s.widths.side : 0) - MIN_PANE_WIDTHS.main,
-        );
-        const nextList = clampNumber(Math.round(s.widths.list + deltaPx), MIN_PANE_WIDTHS.list, Math.max(MIN_PANE_WIDTHS.list, maxAllowed));
-        commitPrefWidths((prev) => ({ ...prev, list: nextList }));
-      } else if (kind === "s2") {
-        // Moving divider left (deltaPx < 0) widens Thread.
-        const sideFixed = s.visible.side ? s.widths.side : 0;
-        const maxWithCascade = avail - sideFixed - (s.visible.list ? MIN_PANE_WIDTHS.list : 0) - MIN_PANE_WIDTHS.main;
-        const maxWithoutCascade = avail - sideFixed - (s.visible.list ? s.widths.list : 0) - MIN_PANE_WIDTHS.main;
-        const nextThread = clampNumber(
-          Math.round(s.widths.thread - deltaPx),
-          MIN_PANE_WIDTHS.thread,
-          Math.max(MIN_PANE_WIDTHS.thread, maxWithCascade),
-        );
-        commitPrefWidths((prev) => {
-          let nextList = prev.list;
-          if (s.visible.list && nextThread > maxWithoutCascade) {
-            nextList = Math.max(MIN_PANE_WIDTHS.list, s.widths.list - (nextThread - maxWithoutCascade));
-          }
-          return { ...prev, list: nextList, thread: nextThread };
-        });
-      } else if (kind === "s3") {
-        // Moving divider left (deltaPx < 0) widens Side.
-        const desiredSide = Math.round(s.widths.side - deltaPx);
-        if (s.visible.thread && s.visible.side && !s.visible.main && !s.visible.list) {
-          const clampedSide = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, avail - MIN_PANE_WIDTHS.thread);
-          commitPrefWidths((prev) => ({ ...prev, pairSideRatio: clampedSide / avail }), false);
-        } else {
-          const leftMin =
-            (s.visible.list ? MIN_PANE_WIDTHS.list : 0) +
-            (s.visible.main ? MIN_PANE_WIDTHS.main : 0) +
-            (s.visible.thread ? MIN_PANE_WIDTHS.thread : 0);
-          const maxSide = Math.max(MIN_PANE_WIDTHS.side, avail - leftMin);
-          const clampedSide = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, maxSide);
-          commitPrefWidths((prev) => ({ ...prev, side: clampedSide }), true);
-        }
-      }
+      commitPrefWidths(
+        (prev) =>
+          applySplitterResize({
+            kind,
+            deltaPx,
+            startWidths: s.widths,
+            visible: s.visible,
+            availableWidth: s.availableWidth,
+            prevPrefs: prev,
+          }),
+        kind === "s3" && !isPairMode,
+      );
     },
     [captureAllAnchors, commitPrefWidths],
   );
@@ -435,12 +419,14 @@ export function WorkspaceLayoutProvider({
     (kind: WorkspaceSplitterKind, event: React.PointerEvent<HTMLElement>) => {
       if (!isDesktopFourPane || event.button !== 0) return;
       event.preventDefault();
+      activeDragCleanupRef.current?.();
 
       const startX = event.clientX;
       const startSolved = solvedRef.current;
       const startWidths = { ...startSolved.widths };
       const vis = { ...startSolved.visible };
       const avail = startSolved.availableWidth;
+      const isPairMode = vis.thread && vis.side && !vis.main && !vis.list;
       const preCollapseListWidth = clampNumber(startWidths.list, MIN_PANE_WIDTHS.list, MAX_LIST_WIDTH_PX);
       let isLiveCollapsed = false;
 
@@ -456,90 +442,56 @@ export function WorkspaceLayoutProvider({
           if (hasConversation && !isLiveCollapsed && rawList < SNAP_COLLAPSE_THRESHOLD_PX) {
             isLiveCollapsed = true;
             setUserCollapsedList(true);
-            setPrefWidths((prev) => ({ ...prev, list: preCollapseListWidth }));
-          } else if (isLiveCollapsed && rawList >= SNAP_COLLAPSE_THRESHOLD_PX + SNAP_REOPEN_HYSTERESIS_PX) {
+            setPrefWidths((prev) => {
+              const next = { ...prev, list: preCollapseListWidth };
+              prefWidthsRef.current = next;
+              return next;
+            });
+            return;
+          }
+          if (isLiveCollapsed) {
+            if (rawList < SNAP_COLLAPSE_THRESHOLD_PX + SNAP_REOPEN_HYSTERESIS_PX) {
+              return;
+            }
             isLiveCollapsed = false;
             setUserCollapsedList(false);
-            const maxAllowed = Math.min(
-              MAX_LIST_WIDTH_PX,
-              avail - (vis.thread ? startWidths.thread : 0) - (vis.side ? startWidths.side : 0) - MIN_PANE_WIDTHS.main,
-            );
-            const nextList = clampNumber(Math.round(rawList), MIN_PANE_WIDTHS.list, Math.max(MIN_PANE_WIDTHS.list, maxAllowed));
-            setPrefWidths((prev) => {
-              const next = { ...prev, list: nextList };
-              prefWidthsRef.current = next;
-              return next;
-            });
-          } else if (!isLiveCollapsed) {
-            const maxAllowed = Math.min(
-              MAX_LIST_WIDTH_PX,
-              avail - (vis.thread ? startWidths.thread : 0) - (vis.side ? startWidths.side : 0) - MIN_PANE_WIDTHS.main,
-            );
-            const nextList = clampNumber(Math.round(rawList), MIN_PANE_WIDTHS.list, Math.max(MIN_PANE_WIDTHS.list, maxAllowed));
-            setPrefWidths((prev) => {
-              const next = { ...prev, list: nextList };
-              prefWidthsRef.current = next;
-              return next;
-            });
-          }
-        } else if (kind === "s2") {
-          const desiredThread = Math.round(startWidths.thread - dx);
-          const sideFixed = vis.side ? startWidths.side : 0;
-          const maxWithoutCascade = avail - sideFixed - (vis.list ? startWidths.list : 0) - MIN_PANE_WIDTHS.main;
-          const maxWithCascade = avail - sideFixed - (vis.list ? MIN_PANE_WIDTHS.list : 0) - MIN_PANE_WIDTHS.main;
-          const nextThread = clampNumber(desiredThread, MIN_PANE_WIDTHS.thread, Math.max(MIN_PANE_WIDTHS.thread, maxWithCascade));
-
-          setPrefWidths((prev) => {
-            let nextList = prev.list;
-            if (vis.list) {
-              nextList =
-                nextThread > maxWithoutCascade
-                  ? Math.max(MIN_PANE_WIDTHS.list, startWidths.list - (nextThread - maxWithoutCascade))
-                  : startWidths.list;
-            }
-            const next = { ...prev, list: nextList, thread: nextThread };
-            prefWidthsRef.current = next;
-            return next;
-          });
-        } else if (kind === "s3") {
-          const desiredSide = Math.round(startWidths.side - dx);
-          if (vis.thread && vis.side && !vis.main && !vis.list) {
-            // Pair mode: update independent pairSideRatio ONLY (never pollute normal side preferred width!).
-            const clampedSide = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, avail - MIN_PANE_WIDTHS.thread);
-            setPrefWidths((prev) => {
-              const next = { ...prev, pairSideRatio: clampedSide / avail };
-              prefWidthsRef.current = next;
-              return next;
-            });
-          } else {
-            const leftMin =
-              (vis.list ? MIN_PANE_WIDTHS.list : 0) +
-              (vis.main ? MIN_PANE_WIDTHS.main : 0) +
-              (vis.thread ? MIN_PANE_WIDTHS.thread : 0);
-            const maxSide = Math.max(MIN_PANE_WIDTHS.side, avail - leftMin);
-            const clampedSide = clampNumber(desiredSide, MIN_PANE_WIDTHS.side, maxSide);
-            setPrefWidths((prev) => {
-              const next = { ...prev, side: clampedSide };
-              prefWidthsRef.current = next;
-              return next;
-            });
           }
         }
+
+        setPrefWidths((prev) => {
+          const next = applySplitterResize({
+            kind,
+            deltaPx: dx,
+            startWidths,
+            visible: vis,
+            availableWidth: avail,
+            prevPrefs: prev,
+          });
+          prefWidthsRef.current = next;
+          return next;
+        });
       };
 
-      const onUp = () => {
+      const cleanup = () => {
         setIsDraggingResize(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        if (activeDragCleanupRef.current === cleanup) {
+          activeDragCleanupRef.current = null;
+        }
+      };
 
+      const onUp = () => {
+        cleanup();
         // Persist final manually dragged preferences once on release.
         saveWorkspaceLayoutPrefs(prefWidthsRef.current);
-        if (kind === "s3" && !(vis.thread && vis.side && !vis.main && !vis.list)) {
+        if (kind === "s3" && !isPairMode) {
           artifact.setPanelWidth(prefWidthsRef.current.side);
         }
       };
 
+      activeDragCleanupRef.current = cleanup;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
@@ -551,29 +503,31 @@ export function WorkspaceLayoutProvider({
     (event: React.PointerEvent<HTMLElement>) => {
       if (!isDesktopFourPane || !hasConversation || event.button !== 0) return;
       event.preventDefault();
+      activeDragCleanupRef.current?.();
 
       const startX = event.clientX;
       let dragged = false;
       let pulledOpen = false;
       captureAllAnchors();
 
-      const openToWidth = (widthPx: number | null) => {
+      const revealWorkspaceForList = () => {
         setUserCollapsedList(false);
         if (focusModeRef.current !== "normal") {
-          if (artifact.isExpanded) artifact.toggleExpanded();
+          artifact.setExpanded(false);
           setFocusMode("normal");
         }
         if (solvedRef.current.yielded.list && sideOpen) {
           artifact.closePanel();
         }
-        if (typeof widthPx === "number") {
-          const clamped = clampNumber(Math.round(widthPx), MIN_PANE_WIDTHS.list, MAX_LIST_WIDTH_PX);
-          setPrefWidths((prev) => {
-            const next = { ...prev, list: clamped };
-            prefWidthsRef.current = next;
-            return next;
-          });
-        }
+      };
+
+      const updatePulledListWidth = (widthPx: number) => {
+        const clamped = clampNumber(Math.round(widthPx), MIN_PANE_WIDTHS.list, MAX_LIST_WIDTH_PX);
+        setPrefWidths((prev) => {
+          const next = { ...prev, list: clamped };
+          prefWidthsRef.current = next;
+          return next;
+        });
       };
 
       const onMove = (moveEv: PointerEvent) => {
@@ -584,8 +538,11 @@ export function WorkspaceLayoutProvider({
         }
         if (!dragged) return;
         if (dx >= 48) {
-          pulledOpen = true;
-          openToWidth(dx + 40);
+          if (!pulledOpen) {
+            pulledOpen = true;
+            revealWorkspaceForList();
+          }
+          updatePulledListWidth(dx + 40);
         } else if (pulledOpen && dx < 24) {
           // Live hysteresis: pulling back left below 24px snaps list back shut before release.
           pulledOpen = false;
@@ -593,24 +550,31 @@ export function WorkspaceLayoutProvider({
         }
       };
 
-      const onUp = () => {
+      const cleanup = () => {
         setIsDraggingResize(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
+        if (activeDragCleanupRef.current === cleanup) {
+          activeDragCleanupRef.current = null;
+        }
+      };
 
+      const onUp = () => {
+        cleanup();
         if (!dragged) {
-          openToWidth(null);
+          revealWorkspaceForList();
         } else if (pulledOpen) {
           saveWorkspaceLayoutPrefs(prefWidthsRef.current);
         }
       };
 
+      activeDragCleanupRef.current = cleanup;
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [isDesktopFourPane, hasConversation, sideOpen, artifact.isExpanded, artifact.toggleExpanded, artifact.closePanel, captureAllAnchors],
+    [isDesktopFourPane, hasConversation, sideOpen, artifact.setExpanded, artifact.closePanel, captureAllAnchors],
   );
 
   // Listen for left nav rail active `/chat` clicks.

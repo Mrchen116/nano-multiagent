@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  applySplitterResize,
   DEFAULT_PANE_WIDTHS,
   loadWorkspaceLayoutPrefs,
   MAX_LIST_WIDTH_PX,
@@ -189,5 +190,90 @@ describe("solveWorkspaceLayout (feat-1134)", () => {
     expect(clamped.thread).toBe(MIN_PANE_WIDTHS.thread);
     expect(clamped.side).toBe(MIN_PANE_WIDTHS.side);
     expect(clamped.pairSideRatio).toBe(0.75);
+  });
+
+  it("tracks S3 left drag 1:1 at compressed 1440px 4-pane and cascades Thread -> Main -> List at 1680px", () => {
+    const start1440 = solveWorkspaceLayout({
+      workspaceWidth: 1440 - RAIL_WIDTH_PX,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: true,
+      sideOpen: true,
+      focusMode: "normal",
+      activeDiscussion: "thread",
+      prefWidths: basePrefs,
+    });
+    const nextPrefs1440 = applySplitterResize({
+      kind: "s3",
+      deltaPx: -20,
+      startWidths: start1440.widths,
+      visible: start1440.visible,
+      availableWidth: start1440.availableWidth,
+      prevPrefs: basePrefs,
+    });
+    const after1440 = solveWorkspaceLayout({
+      workspaceWidth: 1440 - RAIL_WIDTH_PX,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: true,
+      sideOpen: true,
+      focusMode: "normal",
+      activeDiscussion: "thread",
+      prefWidths: nextPrefs1440,
+    });
+    // Side widens by exactly 20px and adjacent Thread absorbs the 20px (never jumps backwards).
+    expect(after1440.widths.side).toBe(start1440.widths.side + 20);
+    expect(after1440.widths.thread).toBe(start1440.widths.thread - 20);
+    expect(after1440.widths.list).toBe(start1440.widths.list);
+
+    // At 1680px (workspaceWidth = 1592, avail = 1589): Thread=460, Main=369, List=280, Side=480.
+    // Widening Side by 120px must push Thread (100px) -> Main slack (20px) before touching List!
+    const start1680 = solveWorkspaceLayout({
+      workspaceWidth: 1680 - RAIL_WIDTH_PX,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: true,
+      sideOpen: true,
+      focusMode: "normal",
+      activeDiscussion: "thread",
+      prefWidths: basePrefs,
+    });
+    const nextPrefs1680 = applySplitterResize({
+      kind: "s3",
+      deltaPx: -120,
+      startWidths: start1680.widths,
+      visible: start1680.visible,
+      availableWidth: start1680.availableWidth,
+      prevPrefs: basePrefs,
+    });
+    const after1680 = solveWorkspaceLayout({
+      workspaceWidth: 1680 - RAIL_WIDTH_PX,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: true,
+      sideOpen: true,
+      focusMode: "normal",
+      activeDiscussion: "thread",
+      prefWidths: nextPrefs1680,
+    });
+    expect(after1680.widths.side).toBe(600);
+    expect(after1680.widths.thread).toBe(MIN_PANE_WIDTHS.thread);
+    expect(after1680.widths.list).toBe(280);
+    expect(after1680.widths.main).toBe(start1680.widths.main - 20);
+  });
+
+  it("never exceeds availableWidth on odd 1px proportional overflow rounding", () => {
+    const solved = solveWorkspaceLayout({
+      workspaceWidth: 1410,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: true,
+      sideOpen: true,
+      focusMode: "normal",
+      activeDiscussion: "thread",
+      prefWidths: { list: 216, thread: 480, side: 480, pairSideRatio: 0.48 },
+    });
+    const sum = solved.widths.list + solved.widths.main + solved.widths.thread + solved.widths.side;
+    expect(sum).toBeLessThanOrEqual(solved.availableWidth);
   });
 });

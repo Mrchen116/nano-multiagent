@@ -44,6 +44,7 @@ function MarkdownTable({ children, ...tableProps }: React.ComponentPropsWithoutR
   const workspaceLayout = useOptionalWorkspaceLayout();
   const { t } = useTranslation();
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [scrolledEnd, setScrolledEnd] = useState(false);
 
@@ -63,6 +64,9 @@ function MarkdownTable({ children, ...tableProps }: React.ComponentPropsWithoutR
     if (typeof ResizeObserver === "undefined") return;
     const obs = new ResizeObserver(measureOverflow);
     obs.observe(el);
+    if (tableRef.current) {
+      obs.observe(tableRef.current);
+    }
     return () => obs.disconnect();
   }, [measureOverflow]);
 
@@ -70,7 +74,7 @@ function MarkdownTable({ children, ...tableProps }: React.ComponentPropsWithoutR
     overflowing &&
     surface === "thread" &&
     workspaceLayout?.isDesktopFourPane &&
-    workspaceLayout.focusMode !== "thread-focus",
+    workspaceLayout.focusMode === "normal",
   );
 
   return (
@@ -91,7 +95,7 @@ function MarkdownTable({ children, ...tableProps }: React.ComponentPropsWithoutR
         </button>
       )}
       <div className="im-md-table-scroller" ref={scrollerRef} onScroll={measureOverflow}>
-        <table {...tableProps} className="im-md-table">
+        <table {...tableProps} ref={tableRef} className="im-md-table">
           {children}
         </table>
       </div>

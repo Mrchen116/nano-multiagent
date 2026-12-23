@@ -128,7 +128,7 @@ export function useReflowReadingAnchor(
       };
 
       // If user was pinned to bottom before reflow, keep pinned to bottom so narrowing doesn't pop "Back to bottom".
-      if (pinnedRef.current) {
+      if (pinnedRef.current || optionsRef.current.isPinnedToBottom()) {
         const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
         if (Math.abs(el.scrollTop - maxTop) > 1) {
           applyScroll(maxTop);

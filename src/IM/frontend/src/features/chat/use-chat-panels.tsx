@@ -101,8 +101,8 @@ export function useChatPanels({
   }
 
   const threadIsOpen = hasOpenThread || Boolean(threadLocator);
-  // Desktop (>= 1024px) always docks the Artifact Panel inline — even when a Thread is open —
-  // by temporarily collapsing the conversation sidebar (1180–1479px) or sidebar+main (1024–1179px).
+  // Desktop (>= 1024px) docks the Artifact Panel inline under WorkspaceLayoutProvider's
+  // four-pane responsive solver; below 1024px it uses drawer/mobile sheet presentation.
   const artifactAsDrawer = isMobile || viewportWidth < 1024;
   const collapseSidebarForThreadArtifact =
     !artifactAsDrawer && threadIsOpen && viewportWidth >= 1024 && viewportWidth < 1480;

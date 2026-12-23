@@ -348,7 +348,7 @@ export function ChatWorkspacePage() {
     >
     <ChatWorkspaceShell
       chatRootRef={chatRootRef}
-      conversationId={displayConversation?.id}
+      conversationId={conversationId ?? displayConversation?.id}
       showFirstUseWelcome={showFirstUseWelcome}
       isMobile={isMobile}
       artifactAsDrawer={artifactAsDrawer}
