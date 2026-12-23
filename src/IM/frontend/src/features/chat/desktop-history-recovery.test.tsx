@@ -118,3 +118,71 @@ it("waits for in-flight admission and retries only after it fails, even if onlin
   await act(async () => session.recover());
   expect(remote).toHaveBeenCalledTimes(2);
 });
+
+it.each(["other", "same", "discard", "clear", "leave", "account"] as const)(
+  "rechecks only still-visible eligible text after an in-flight invalidation (%s)", async scenario => {
+    setDesktopBootContextForTest({imOrigin:origin, platform:"win32-x64", contextEpoch:1, readHistory:true});
+    let release!: (response:Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    const remote = vi.spyOn(globalThis,"fetch").mockReturnValueOnce(pending).mockImplementation(async () => reply());
+    const {session,leave} = await openMessage();
+    expect(remote).toHaveBeenCalledTimes(1);
+    // The native host rotates the whole directory generation even for a single suspension.
+    vi.mocked(desktopHistoryApi.state).mockResolvedValue({...directory,generation:"next"});
+    await act(async () => {
+      if (scenario === "clear") await session.invalidate({action:"clear"});
+      else if (scenario === "discard") await session.event({eventType:"message.discarded", payload:{conversation_id:"c",message_id:"m"}});
+      else await session.event({eventType:"conversation.membership_changed",payload:{conversation_id:scenario === "same" ? "c" : "b"}});
+      if (scenario === "leave") leave();
+      if (scenario === "account") useAuthStore.getState().setSession({access_token:"new",user:testAuthUser("other","bob","Bob")},true);
+    });
+    await act(async () => { release(reply()); await pending; });
+    expect(desktopHistoryApi.write).not.toHaveBeenCalledWith(expect.objectContaining({action:"read"}));
+    await act(async () => session.recover());
+    await act(async () => session.recover());
+    const reads = vi.mocked(desktopHistoryApi.write).mock.calls.filter(([change]) => change.action === "read");
+    expect(remote).toHaveBeenCalledTimes(scenario === "other" ? 2 : 1);
+    expect(reads).toHaveLength(scenario === "other" ? 1 : 0);
+    if (scenario === "other") expect(reads[0][0]).toMatchObject({
+      conversation_id:"c",generation:"next",messages:[{id:"m",text:"Verified text"}],
+    });
+  },
+);
+
+it.each([false,true])("waits for pending host invalidations before recovery retries (second queued: %s)", async second => {
+  setDesktopBootContextForTest({imOrigin:origin, platform:"win32-x64", contextEpoch:1, readHistory:true});
+  let releaseFirst!: (response:Response) => void;
+  let releaseSuspend!: () => void;
+  const first = new Promise<Response>(resolve => { releaseFirst = resolve; });
+  let releaseSecond!: () => void;
+  const secondSuspend = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const suspend = new Promise<void>(resolve => { releaseSuspend = resolve; });
+  const remote = vi.spyOn(globalThis,"fetch").mockReturnValueOnce(first).mockImplementation(async () => reply());
+  vi.mocked(desktopHistoryApi.write).mockImplementation(async change => {
+    if (change.action === "suspend") {
+      await (change.conversation_id === "b" ? suspend : secondSuspend);
+      const generation = change.conversation_id;
+      vi.mocked(desktopHistoryApi.state).mockResolvedValue({...directory,generation});
+      return {generation,bytes:0};
+    }
+    return {generation:change.generation,bytes:0};
+  });
+  const {session} = await openMessage();
+  let recovery!: Promise<void>;
+  let invalidation!: Promise<void>;
+  await act(async () => { recovery = session.recover(); });
+  await act(async () => {
+    invalidation = session.event({
+      eventType:"conversation.membership_changed",payload:{conversation_id:"b"},
+    });
+  });
+  expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"suspend",conversation_id:"b",generation:"g"}));
+  await act(async () => { releaseFirst(reply()); await first; });
+  expect(desktopHistoryApi.write).not.toHaveBeenCalledWith(expect.objectContaining({action:"read"}));
+  const queued = second && session.event({eventType:"conversation.membership_changed",payload:{conversation_id:"d"}});
+  await act(async () => { releaseSuspend(); await invalidation; });
+  await act(async () => { releaseSecond(); await queued; await recovery; });
+  await act(async () => session.recover());
+  expect(remote).toHaveBeenCalledTimes(2);
+  expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"read",conversation_id:"c",generation:second ? "d" : "b"}));
+});

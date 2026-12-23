@@ -91,7 +91,10 @@ export function useCaptureDesktopText(ref: RefObject<HTMLDivElement | null>, id?
       const settle = (status:"done" | "failed") => {
         for (const key of batch) if (admissions.get(key) === request) admissions.set(key, status);
       };
-      const request = session.seen(id,title,batch,visit).then(() => settle("done"), () => settle("failed"));
+      const request = session.seen(id,title,batch,visit).then(
+        outcome => settle(outcome === "retry" ? "failed" : "done"),
+        () => settle("failed"),
+      );
       for (const key of batch) admissions.set(key, request);
       return request;
     };
