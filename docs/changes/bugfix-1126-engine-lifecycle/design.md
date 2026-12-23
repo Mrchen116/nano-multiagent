@@ -23,14 +23,15 @@ Node 的绑定没有引擎字段，history 前缀只证明轮换。CLI 当前注
 | 编组 | 能力 | 问题与方法 |
 |---|---|---|
 | 生命周期 | change-code-review | 独立检查隔离删除、重试与唤醒矩阵，核实真实 RuntimeClient 与分区测试 |
-无新用户旅程、画面、工具或模型上下文变更，不录屏。仅内部生命周期修复。
+| 删除管理 | product-journey-review | 隔离 Web 1280×800 修前失败、修后同路径短录屏。真实管理入口经 IM、Relay 删除合成停用 CLI 目标，核对终态、自有目录、邻居和外部哨兵。失败重试用隔离故障注入补验 |
+后台进程计数无可见界面，不录屏。
 ## 契约层增量
 no spec delta，恢复 gateway/service-lifecycle.md 482–500，无一次性迁移。
 ## 风险与回退
 证据不足拒绝危险删除。回退代码前先完成在途删除，避免旧版本误解清单。
 ## Runbook for Reviewer
-用临时目录合成 CLI、DSH 邻居及混合历史，复核相反方向切换、冲突、失败重放与外部哨兵。对照有无 provider、重连、模型操作与升级。
+先按上表在隔离栈做管理删除和重试验收，再用临时目录合成 CLI、DSH 邻居及混合历史，复核相反方向切换、冲突、失败重放与外部哨兵。对照有无 provider、重连、模型操作与升级。
 ## Milestones
 | ID | 依赖 | 并行组 | 文件范围 | 退出标准 |
 |---|---|---|---|---|
-| M1-fix | 无 | A | apps/node 与 packages 下 CLI、integration、内部 RPC 及相关测试 | [reviewer] 目标隔离且可重试，空分区按需启动 [worker] 合成删除与分区回归、类型检查 |
+| M1-fix | 无 | A | apps/node 与 packages 下 CLI、integration、内部 RPC 及相关测试 | [reviewer] 管理入口删除终态正确，目标隔离且可重试，空分区按需启动 [worker] 合成删除与分区回归、类型检查 |
