@@ -302,19 +302,48 @@ export function ChatWorkspacePage() {
     ? workspaceError
     : null;
 
+  const desktopGroupSettingsDocked = Boolean(
+    !isMobile &&
+    viewportWidth >= 1024 &&
+    showGroupSettings &&
+    activeConversation &&
+    isGroupKind,
+  );
+  useEffect(() => {
+    setShowGroupSettings(false);
+  }, [conversationId]);
+
   const {
     syncConversationDetailCache, renameMutation, setShowNewGroup, setGroupIdentityAnchor,
-    openDirectChatWithContact, newGroupDialog, groupSettings
+    openDirectChatWithContact, newGroupDialog, groupSettingsPanel, groupSettingsOverlays,
   } = useChatGroups({
     conversationId, isMobile, showGroupSettings, setShowGroupSettings, selfUserId,
     isPersonalConversation, activeConversation, contactsQuery, publicAgents, visibleHumansById,
     isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat,
-    getConversationTargetUrl,
+    getConversationTargetUrl, dockGroupSettings: desktopGroupSettingsDocked,
   });
   const handleArtifactPanelOpen = useCallback(() => {
-    setShowGroupSettings(false);
+    // On desktop four-pane, docked GroupSettings lives in Slot 3 and coexists beside Slot 4 Side Workspace.
+    // On tablet/mobile overlay mode, close the floating GroupSettings drawer so it doesn't cover the Artifact drawer.
+    if (!desktopGroupSettingsDocked) {
+      setShowGroupSettings(false);
+    }
     setGroupIdentityAnchor(null);
-  }, []);
+  }, [desktopGroupSettingsDocked, setGroupIdentityAnchor]);
+  const handleOpenThreadFromWorkspace = useCallback(
+    (id: string) => {
+      setShowGroupSettings(false);
+      openThread(id);
+    },
+    [openThread],
+  );
+  const handleToggleTasksFromWorkspace = useCallback(() => {
+    if (showGroupSettings) {
+      setShowGroupSettings(false);
+      if (isTasksRailVisible) return;
+    }
+    toggleConversationTasks();
+  }, [showGroupSettings, isTasksRailVisible, toggleConversationTasks]);
   const {
     handleComposeMessage, composerStore, draftPreviews, replacementDialog
   } = useChatDrafts({
@@ -351,6 +380,7 @@ export function ChatWorkspacePage() {
       isMobile={isMobile}
       artifactAsDrawer={artifactAsDrawer}
       tasksRailOpen={!isMobile && isTasksRailVisible}
+      groupSettingsOpen={desktopGroupSettingsDocked}
       threadOpen={threadIsOpen}
       viewportWidth={viewportWidth}
       workspaceWidth={workspaceWidth}
@@ -503,8 +533,10 @@ export function ChatWorkspacePage() {
                 : activeConversation.participants.filter(actor => actor.type === 'agent').map(actor => <AgentLifecycleChatNotice key={actor.id} agentId={actor.id} name={actor.display_name || actor.id} deleted={actor.is_deleted} />)
               : undefined}
             onJoin={activeConversation && isOnlineAuth ? async () => { await joinConversation(activeConversation.id); await queryClient.invalidateQueries({ queryKey: ["chat"] }); } : undefined}
-            onOpenTasks={supportsConversationTasks ? toggleConversationTasks : undefined}
-            tasksOpen={isTasksRailVisible}
+            onOpenTasks={supportsConversationTasks ? handleToggleTasksFromWorkspace : undefined}
+            tasksOpen={isTasksRailVisible && !desktopGroupSettingsDocked}
+            configOpen={isGroupKind ? desktopGroupSettingsDocked : undefined}
+            slot3Superseded={desktopGroupSettingsDocked}
             onThreadOpenChange={setHasOpenThread}
             conversation={displayConversation}
             forwardTargets={sidebarConversations}
@@ -538,7 +570,7 @@ export function ChatWorkspacePage() {
             threadVisitKey={location.key}
             unreadThreads={hasContextWindow ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
-            onOpenThread={openThread}
+            onOpenThread={handleOpenThreadFromWorkspace}
             onCloseLocatedThread={handleCloseThread}
             cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && paging.hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
@@ -625,7 +657,7 @@ export function ChatWorkspacePage() {
               !activeConversation || activeConversation.is_observer ? undefined : isPersonalConversation
                 ? () => personalBinding && !personalAgent.data?.creation ? navigate(`/settings/agents/${personalBinding.agent_id}`) : setShowPersonalAgentSetup(true)
                 : isGroupKind
-                ? () => setShowGroupSettings(true)
+                ? () => setShowGroupSettings((prev) => !prev)
                 : headerAgentContext.agentId && (publicAgents.some(a => a.agent_id === headerAgentContext.agentId) || agentsQuery.data?.some(a => a.agent_id === headerAgentContext.agentId))
                   ? () => navigate(`/settings/agents/${headerAgentContext.agentId}`)
                   : undefined
@@ -651,8 +683,8 @@ export function ChatWorkspacePage() {
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
       {!showFirstUseWelcome && showDetail && displayConversation && (
         <>
-          {!isMobile && isTasksRailVisible && <WorkspaceSplitter kind="s2" />}
-          {tasksPanel}
+          {!isMobile && (desktopGroupSettingsDocked || isTasksRailVisible) && <WorkspaceSplitter kind="s2" />}
+          {desktopGroupSettingsDocked ? groupSettingsPanel : tasksPanel}
           <WorkspaceSplitter kind="s3" testId="artifact-resize-handle" />
           <DesktopSidebarHostPanel
             asDrawer={artifactAsDrawer}
@@ -661,11 +693,12 @@ export function ChatWorkspacePage() {
           />
         </>
       )}
+      {!desktopGroupSettingsDocked && groupSettingsPanel}
+      {groupSettingsOverlays}
       {showPublicGroups && <PublicGroupsModal groups={publicGroupsQuery.data} pending={publicGroupsQuery.isPending} error={publicGroupsQuery.isError} onRetry={() => void publicGroupsQuery.refetch()} onClose={closePublicGroups} onSelect={chat => { setShowPublicGroups(false); navigate(getConversationTargetUrl(chat.id)); }} />}
       {showNewChat && <NewChatModal onClose={() => setShowNewChat(false)} onSelect={openDirectChatWithContact} />}
       {newGroupDialog}
       {distillDialog}
-      {groupSettings}
       <DesktopWorkspaceSwitchDialog
         open={showWorkspaceSwitch}
         onClose={() => setShowWorkspaceSwitch(false)}

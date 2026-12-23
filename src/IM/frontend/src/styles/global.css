@@ -2824,24 +2824,55 @@ body {
   display: none;
 }
 
+.chat-pane--slot3-superseded > .chat-thread-column,
+.chat-pane--slot3-superseded > .ws-splitter {
+  display: none;
+}
+
 .chat-workspace--four-pane.chat-workspace--thread-hidden .chat-thread-column,
 .chat-workspace--four-pane.chat-workspace--thread-hidden > .conv-tasks-panel:not(.conv-tasks-panel--mobile),
-.chat-workspace--artifact-expanded > .conv-tasks-panel:not(.conv-tasks-panel--mobile) {
+.chat-workspace--four-pane.chat-workspace--thread-hidden > .group-settings-drawer--docked,
+.chat-workspace--artifact-expanded > .conv-tasks-panel:not(.conv-tasks-panel--mobile),
+.chat-workspace--artifact-expanded > .group-settings-drawer--docked {
   display: none;
 }
 
 .chat-workspace--four-pane .chat-thread-column,
-.chat-workspace--four-pane > .conv-tasks-panel:not(.conv-tasks-panel--mobile) {
+.chat-workspace--four-pane > .conv-tasks-panel:not(.conv-tasks-panel--mobile),
+.chat-workspace--four-pane > .group-settings-drawer--docked {
   width: var(--ws-thread-width, 460px);
   min-width: 360px;
   max-width: none;
   border-left: 0;
 }
 
+.chat-workspace--four-pane > .group-settings-drawer--docked {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  box-shadow: none;
+  flex-shrink: 0;
+}
+
+.group-settings-docked-breadcrumb {
+  display: flex;
+  align-items: center;
+  margin-bottom: 10px;
+  padding-right: 32px;
+  text-align: left;
+}
+
+.chat-pane-config-icon[aria-pressed="true"] {
+  color: var(--im-accent);
+  background: var(--im-accent-soft);
+}
+
 .chat-workspace--four-pane.chat-workspace--thread-solo .chat-thread-column,
 .chat-workspace--four-pane.chat-workspace--thread-solo > .conv-tasks-panel:not(.conv-tasks-panel--mobile),
+.chat-workspace--four-pane.chat-workspace--thread-solo > .group-settings-drawer--docked,
 .chat-workspace--four-pane.chat-workspace--thread-side-pair .chat-thread-column,
-.chat-workspace--four-pane.chat-workspace--thread-side-pair > .conv-tasks-panel:not(.conv-tasks-panel--mobile) {
+.chat-workspace--four-pane.chat-workspace--thread-side-pair > .conv-tasks-panel:not(.conv-tasks-panel--mobile),
+.chat-workspace--four-pane.chat-workspace--thread-side-pair > .group-settings-drawer--docked {
   flex: 1 1 auto;
   width: var(--ws-thread-width, auto);
   min-width: 360px;
@@ -2855,6 +2886,7 @@ body {
 .chat-workspace--resizing .chat-sidebar,
 .chat-workspace--resizing .chat-thread-column,
 .chat-workspace--resizing > .conv-tasks-panel,
+.chat-workspace--resizing > .group-settings-drawer--docked,
 .chat-workspace--resizing .artifact-panel {
   transition: none !important;
 }
@@ -6791,7 +6823,7 @@ a.im-md-link--in-app:hover {
   position: fixed;
   inset: 0;
   z-index: 90;
-  background: transparent;
+  background: rgb(15 23 42 / 0.14);
 }
 
 .group-settings-drawer {

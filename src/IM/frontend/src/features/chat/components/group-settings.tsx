@@ -1,7 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { useTranslation } from "../../../i18n";
 import type { Actor } from "../chat-types";
+import { isImeComposing } from "../ime-guard";
+import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import { Avatar, agentAvatarId } from "./avatar";
 import { agentStatusLabel, avatarDotForStatus, type AgentDisplayStatus } from "../agent-presence";
 
@@ -45,6 +47,8 @@ export interface GroupSettingsProps {
   members: GroupSettingsMember[];
   addableAgents: GroupSettingsAgentOption[];
   isMobile: boolean;
+  /** Render inline inside desktop Slot 3 instead of a floating right-edge overlay drawer. */
+  docked?: boolean;
   /** True while a write mutation is in flight; disables destructive/primary actions. */
   isBusy?: boolean;
   isPinned?: boolean;
@@ -77,6 +81,7 @@ export function GroupSettings(props: GroupSettingsProps) {
     members,
     addableAgents,
     isMobile,
+    docked = false,
     isBusy = false,
     isPinned, isMuted, onPreferenceChange,
     onClose,
@@ -97,6 +102,33 @@ export function GroupSettings(props: GroupSettingsProps) {
   const [confirmingDissolve, setConfirmingDissolve] = useState(false);
   const [manageMode, setManageMode] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const workspaceLayout = useOptionalWorkspaceLayout();
+
+  // Docked Slot 3 GroupSettings handles Escape cleanly in normal mode (restoring previous Slot 3).
+  useEffect(() => {
+    if (!docked || isMobile) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
+      if (hasBlockingOverlayOpen()) return;
+      if (workspaceLayout && workspaceLayout.focusMode !== "normal") return;
+      if (renaming) {
+        event.preventDefault();
+        setRenaming(false);
+        return;
+      }
+      if (adding) {
+        event.preventDefault();
+        setAdding(false);
+        setAddSearch("");
+        setSelectedAgentIds([]);
+        return;
+      }
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [docked, isMobile, renaming, adding, onClose, workspaceLayout]);
 
   const readOnly = Boolean(props.readOnly);
   const isCreator = members.some(member => member.isSelf && member.isCreator);
@@ -515,12 +547,39 @@ export function GroupSettings(props: GroupSettingsProps) {
     );
   }
 
-  // ─── Desktop: right-side drawer ───────────────────────────────────────────
+  // ─── Desktop: docked Slot 3 panel (four-pane >= 1024px) or overlay drawer (< 1024px) ───
+  const showBreadcrumb = Boolean(
+    docked && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.main,
+  );
   return (
     <>
-      <div className="group-settings-scrim" onClick={onClose} aria-hidden="true" />
-      <aside className="group-settings-drawer" role="dialog" aria-label={t("chat.groupSettings.title")}>
+      {!docked && <div className="group-settings-scrim" onClick={onClose} aria-hidden="true" />}
+      <aside
+        className={`group-settings-drawer${docked ? " group-settings-drawer--docked" : ""}`}
+        role="dialog"
+        aria-label={t("chat.groupSettings.title")}
+        data-testid="group-settings-panel"
+        onPointerDownCapture={docked ? () => workspaceLayout?.setActiveDiscussion("thread") : undefined}
+        onFocusCapture={docked ? () => workspaceLayout?.setActiveDiscussion("thread") : undefined}
+      >
         <div className="group-settings-drawer-head">
+          {showBreadcrumb && (
+            <div className="group-settings-docked-breadcrumb">
+              <span className="chat-thread-breadcrumb">
+                <button
+                  type="button"
+                  className="chat-thread-breadcrumb-parent"
+                  data-testid="group-settings-breadcrumb-parent"
+                  onClick={() => workspaceLayout?.returnFromThreadBreadcrumb()}
+                  title={t("chat.workspaceLayout.backToMainChat")}
+                >
+                  {title}
+                </button>
+                <span className="chat-thread-breadcrumb-sep" aria-hidden="true">›</span>
+                <span>{t("chat.groupSettings.title")}</span>
+              </span>
+            </div>
+          )}
           <button
             type="button"
             className="group-settings-close"

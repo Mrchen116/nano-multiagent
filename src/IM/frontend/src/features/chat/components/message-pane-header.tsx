@@ -21,6 +21,7 @@ interface MessagePaneHeaderOptions {
   isMobile: boolean;
   onBack: MessagePaneProps["onBack"];
   onOpenConfig: MessagePaneProps["onOpenConfig"];
+  configOpen?: MessagePaneProps["configOpen"];
   onOpenTasks: MessagePaneProps["onOpenTasks"];
   tasksOpen: MessagePaneProps["tasksOpen"];
   onRename: MessagePaneProps["onRename"];
@@ -31,7 +32,7 @@ interface MessagePaneHeaderOptions {
 
 export function MessagePaneHeader({
   conversation, headerActions, nodeName, nodeStatus, headerAgentDisplayStatus, nodeId,
-  nodeUpdate, isMobile, onBack, onOpenConfig, onOpenTasks, tasksOpen, onRename, configLabel,
+  nodeUpdate, isMobile, onBack, onOpenConfig, configOpen, onOpenTasks, tasksOpen, onRename, configLabel,
   onPreferenceChange, header
 }: MessagePaneHeaderOptions) {
   const { t, i18n } = useTranslation();
@@ -127,6 +128,7 @@ export function MessagePaneHeader({
           type="button"
           className="chat-pane-config chat-pane-config-icon"
           onClick={onOpenConfig}
+          aria-pressed={configOpen !== undefined ? Boolean(configOpen) : undefined}
           aria-label={t("chat.messagePane.config")}
           title={t("chat.messagePane.config")}
         >

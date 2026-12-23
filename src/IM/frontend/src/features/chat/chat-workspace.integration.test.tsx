@@ -2797,6 +2797,33 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
   });
 
+  it("docks GroupSettings transiently in Slot 3 without overlapping Tasks/Thread, restores previous Slot 3 on close, and coexists with Side Panel", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2");
+    const chat = await screen.findByRole("region", { name: "Research Squad" });
+
+    // Open Conversation Tasks in Slot 3
+    await user.click(within(chat).getByRole("button", { name: "Open conversation tasks" }));
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+
+    // Open Group Settings (⚙) -> transiently takes Slot 3 (no overlapping Tasks panel, docked without scrim)
+    await user.click(within(chat).getByRole("button", { name: /Config/i }));
+    const settingsPanel = await screen.findByRole("dialog", { name: /Group settings/i });
+    expect(settingsPanel.className).toContain("group-settings-drawer--docked");
+    expect(document.querySelector(".group-settings-scrim")).toBeNull();
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+
+    // Opening Side Workspace (Slot 4) coexists cleanly beside docked GroupSettings (Slot 3)
+    await user.click(within(chat).getByTestId("chat-header-artifacts-toggle"));
+    expect(await screen.findByTestId("artifact-panel")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /Group settings/i })).toBeInTheDocument();
+
+    // Closing GroupSettings via Escape restores Conversation Tasks in Slot 3 immediately!
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /Group settings/i })).not.toBeInTheDocument();
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+  });
+
   it("feat-438: group ⚙ opens Group settings (does not navigate to an agent config)", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat/c2");

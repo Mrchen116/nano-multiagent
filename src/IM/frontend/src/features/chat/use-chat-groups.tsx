@@ -41,13 +41,14 @@ interface ChatGroupsOptions {
   soloState: ReturnType<typeof useSoloWorkspaceState>;
   setShowNewChat: Dispatch<SetStateAction<boolean>>;
   getConversationTargetUrl?: (conversationId: string) => string;
+  dockGroupSettings?: boolean;
 }
 
 export function useChatGroups({
   conversationId, isMobile, showGroupSettings, setShowGroupSettings, selfUserId,
   isPersonalConversation, activeConversation, contactsQuery, publicAgents, visibleHumansById,
   isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat,
-  getConversationTargetUrl,
+  getConversationTargetUrl, dockGroupSettings = false,
 }: ChatGroupsOptions) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -269,53 +270,55 @@ export function useChatGroups({
     </>
   );
 
-  const groupSettings = (
+  const groupSettingsPanel = showGroupSettings && activeConversation && isGroupKind ? (
+    <GroupSettings
+      title={activeConversation.title}
+      readOnly={activeConversation.can_write === false || Boolean(activeConversation.dissolved_at)}
+      privateAgentLocked={groupHasOwnedPrivateAgent}
+      projectAgentLocked={groupHasProjectAgent && !groupHasOwnedPrivateAgent}
+      foreignProjectAgentMemberLocked={groupHasForeignProjectAgent}
+      visibility={activeConversation.visibility}
+      canChangeVisibility={activeConversation.can_change_visibility}
+      onVisibilityChange={visibility => updateConversation(activeConversation.id, { visibility }).then(() => queryClient.invalidateQueries({ queryKey: ["chat"] }))}
+      isPinned={activeConversation.is_pinned}
+      isMuted={activeConversation.is_muted}
+      onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then((updated) => { syncConversationDetailCache(updated); return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); })}
+      members={groupMembers}
+      addableAgents={addableAgents}
+      isMobile={isMobile}
+      docked={dockGroupSettings}
+      isBusy={groupSettingsBusy}
+      onClose={() => { setGroupIdentityAnchor(null); setShowGroupSettings(false); }}
+      onRename={isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
+      onAddParticipants={async (agentIds) => {
+        const actors = agentIds.map(id => ({ type: addableAgents.find(a => a.agentId === id)?.type ?? "agent", id } as Actor));
+        try {
+          await addParticipantsMutation.mutateAsync({ actors });
+        } catch (err) {
+          if ((err as { code?: string })?.code === "project_agent_cross_group_confirmation_required") {
+            setPendingProjectContextShare({ kind: "add", conversationId: activeConversation.id, actors });
+            return;
+          }
+          throw err;
+        }
+      }}
+      onRemoveParticipant={(userId) => removeParticipantMutation.mutateAsync(userId)}
+      onLeave={async () => { await removeParticipant(activeConversation.id, selfUserId!); await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); navigate("/chat"); }}
+      onDissolve={() => dissolveMutation.mutateAsync()}
+      onSelectMember={(member, element) => {
+        const actor: Actor = member.actor ?? {
+          type: member.type === "agent" ? "agent" : "user",
+          id: member.id,
+          ...(member.userId ? { user_id: member.userId } : {}),
+          display_name: member.displayName,
+        };
+        setGroupIdentityAnchor(cur => cur?.element === element ? null : { actor, element });
+      }}
+    />
+  ) : null;
+
+  const groupSettingsOverlays = (
     <>
-      {showGroupSettings && activeConversation && isGroupKind && (
-        <GroupSettings
-          title={activeConversation.title}
-          readOnly={activeConversation.can_write === false || Boolean(activeConversation.dissolved_at)}
-          privateAgentLocked={groupHasOwnedPrivateAgent}
-          projectAgentLocked={groupHasProjectAgent && !groupHasOwnedPrivateAgent}
-          foreignProjectAgentMemberLocked={groupHasForeignProjectAgent}
-          visibility={activeConversation.visibility}
-          canChangeVisibility={activeConversation.can_change_visibility}
-          onVisibilityChange={visibility => updateConversation(activeConversation.id, { visibility }).then(() => queryClient.invalidateQueries({ queryKey: ["chat"] }))}
-          isPinned={activeConversation.is_pinned}
-          isMuted={activeConversation.is_muted}
-          onPreferenceChange={patch => updateConversation(activeConversation.id, patch).then((updated) => { syncConversationDetailCache(updated); return queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); })}
-          members={groupMembers}
-          addableAgents={addableAgents}
-          isMobile={isMobile}
-          isBusy={groupSettingsBusy}
-          onClose={() => { setGroupIdentityAnchor(null); setShowGroupSettings(false); }}
-          onRename={isPersonalConversation ? async title=>{await renamePersonalAgent(title);await Promise.all([queryClient.invalidateQueries({queryKey:['personal-agent']}),queryClient.invalidateQueries({queryKey:['chat']})]);} : title=>renameMutation.mutateAsync(title)}
-          onAddParticipants={async (agentIds) => {
-            const actors = agentIds.map(id => ({ type: addableAgents.find(a => a.agentId === id)?.type ?? "agent", id } as Actor));
-            try {
-              await addParticipantsMutation.mutateAsync({ actors });
-            } catch (err) {
-              if ((err as { code?: string })?.code === "project_agent_cross_group_confirmation_required") {
-                setPendingProjectContextShare({ kind: "add", conversationId: activeConversation.id, actors });
-                return;
-              }
-              throw err;
-            }
-          }}
-          onRemoveParticipant={(userId) => removeParticipantMutation.mutateAsync(userId)}
-          onLeave={async () => { await removeParticipant(activeConversation.id, selfUserId!); await queryClient.invalidateQueries({ queryKey: ["chat", "conversations"] }); navigate("/chat"); }}
-          onDissolve={() => dissolveMutation.mutateAsync()}
-          onSelectMember={(member, element) => {
-            const actor: Actor = member.actor ?? {
-              type: member.type === "agent" ? "agent" : "user",
-              id: member.id,
-              ...(member.userId ? { user_id: member.userId } : {}),
-              display_name: member.displayName,
-            };
-            setGroupIdentityAnchor(cur => cur?.element === element ? null : { actor, element });
-          }}
-        />
-      )}
       {pendingProjectContextShare && (
         <div className="chat-modal-backdrop" style={{ zIndex: 1200 }} role="dialog" aria-modal="true" aria-labelledby="project-context-share-title">
           <div className="chat-modal">
@@ -386,6 +389,7 @@ export function useChatGroups({
 
   return {
     syncConversationDetailCache, renameMutation, setShowNewGroup,
-    setGroupIdentityAnchor, openDirectChatWithContact, newGroupDialog, groupSettings
+    setGroupIdentityAnchor, openDirectChatWithContact, newGroupDialog,
+    groupSettingsPanel, groupSettingsOverlays,
   };
 }

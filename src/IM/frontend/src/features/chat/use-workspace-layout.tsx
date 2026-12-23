@@ -91,12 +91,14 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 /**
  * Returns true when an interactive modal dialog or popup menu is currently mounted
- * (excluding the permanent Desktop `SidebarLauncher` list which uses `role="menu"`).
+ * (excluding permanent Desktop `SidebarLauncher` and docked Slot 3 `GroupSettings`).
  */
 export function hasBlockingOverlayOpen(): boolean {
   if (typeof document === "undefined") return false;
   return Boolean(
-    document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]:not(.sidebar-launcher-list)'),
+    document.querySelector(
+      '[role="dialog"]:not(.group-settings-drawer--docked), [role="alertdialog"], [role="menu"]:not(.sidebar-launcher-list)',
+    ),
   );
 }
 
@@ -108,12 +110,14 @@ export interface WorkspaceLayoutProviderProps {
   workspaceWidth: number;
   threadOpen: boolean;
   tasksRailOpen: boolean;
+  groupSettingsOpen?: boolean;
   children: ReactNode;
 }
 
 /**
  * Single desktop four-pane layout state machine coordinating ConversationSidebar,
- * MessagePane, ThreadColumn, and ArtifactPanel / DesktopSidebarHostPanel.
+ * MessagePane, Slot 3 (Thread / ConversationTasks / docked GroupSettings), and
+ * Slot 4 (ArtifactPanel / DesktopSidebarHostPanel).
  */
 export function WorkspaceLayoutProvider({
   conversationId,
@@ -123,25 +127,27 @@ export function WorkspaceLayoutProvider({
   workspaceWidth,
   threadOpen,
   tasksRailOpen,
+  groupSettingsOpen = false,
   children,
 }: WorkspaceLayoutProviderProps) {
   const artifact = useArtifactWorkspace();
   const isDesktopFourPane = !isMobile && viewportWidth >= DESKTOP_FOUR_PANE_MIN_VIEWPORT_PX;
   const hasConversation = Boolean(conversationId) && !showFirstUseWelcome;
   const sideOpen = isDesktopFourPane && artifact.isOpen;
+  const slot3AuxOpen = tasksRailOpen || groupSettingsOpen;
 
   const [prefWidths, setPrefWidths] = useState<WorkspacePreferredWidths>(() => loadWorkspaceLayoutPrefs());
   const [userCollapsedList, setUserCollapsedList] = useState(false);
   const [focusMode, setFocusMode] = useState<WorkspaceFocusMode>("normal");
   const [activeDiscussion, setActiveDiscussionState] = useState<WorkspaceDiscussionPane>(
-    threadOpen || tasksRailOpen ? "thread" : "main",
+    threadOpen || slot3AuxOpen ? "thread" : "main",
   );
   const [isDraggingResize, setIsDraggingResize] = useState(false);
 
   const prevModeBeforeSideFocusRef = useRef<WorkspaceFocusMode>("normal");
   const prevSideOpenRef = useRef(sideOpen);
   const prevThreadOpenRef = useRef(threadOpen);
-  const prevTasksRailOpenRef = useRef(tasksRailOpen);
+  const prevSlot3AuxOpenRef = useRef(slot3AuxOpen);
   const prevConversationIdRef = useRef(conversationId);
   const anchorCapturersRef = useRef<Map<string, () => void>>(new Map());
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -186,19 +192,19 @@ export function WorkspaceLayoutProvider({
     }
   }, [conversationId, artifact.isExpanded, artifact.setExpanded]);
 
-  // Sync Slot 3 Conversation Tasks transitions (shares Slot 3 anchor with Thread; exits thread-focus cleanly).
+  // Sync Slot 3 auxiliary panels (Conversation Tasks or transient docked GroupSettings).
   useEffect(() => {
-    const wasOpen = prevTasksRailOpenRef.current;
-    prevTasksRailOpenRef.current = tasksRailOpen;
-    if (!wasOpen && tasksRailOpen) {
+    const wasOpen = prevSlot3AuxOpenRef.current;
+    prevSlot3AuxOpenRef.current = slot3AuxOpen;
+    if (!wasOpen && slot3AuxOpen) {
       setActiveDiscussionState("thread");
       if (focusMode === "thread-focus" || focusMode === "thread-side") {
         setFocusMode("normal");
       }
-    } else if (wasOpen && !tasksRailOpen && !threadOpen) {
+    } else if (wasOpen && !slot3AuxOpen && !threadOpen) {
       setActiveDiscussionState("main");
     }
-  }, [tasksRailOpen, threadOpen, focusMode]);
+  }, [slot3AuxOpen, threadOpen, focusMode]);
 
   // Sync threadOpen transitions.
   useEffect(() => {
@@ -207,12 +213,12 @@ export function WorkspaceLayoutProvider({
     if (!wasOpen && threadOpen) {
       setActiveDiscussionState("thread");
     } else if (wasOpen && !threadOpen) {
-      if (!tasksRailOpen) {
+      if (!slot3AuxOpen) {
         setActiveDiscussionState("main");
       }
       setFocusMode((curr) => (curr === "thread-focus" || curr === "thread-side" ? "normal" : curr));
     }
-  }, [threadOpen, tasksRailOpen]);
+  }, [threadOpen, slot3AuxOpen]);
 
   // Sync sideOpen transitions (including the killer Thread Focus -> Thread+Side pair workflow!).
   useEffect(() => {
@@ -264,9 +270,11 @@ export function WorkspaceLayoutProvider({
         workspaceWidth: effectiveWorkspaceWidth,
         hasConversation,
         userCollapsedList,
-        threadOpen,
+        // When transient GroupSettings supersedes Thread in Slot 3, treat Slot 3 as auxiliary
+        // (normal split) so thread-focus/thread-side doesn't hide Main while editing group settings.
+        threadOpen: threadOpen && !groupSettingsOpen,
         sideOpen,
-        tasksRailOpen,
+        tasksRailOpen: slot3AuxOpen,
         focusMode,
         activeDiscussion,
         prefWidths,
@@ -276,8 +284,9 @@ export function WorkspaceLayoutProvider({
       hasConversation,
       userCollapsedList,
       threadOpen,
+      groupSettingsOpen,
       sideOpen,
-      tasksRailOpen,
+      slot3AuxOpen,
       focusMode,
       activeDiscussion,
       prefWidths,

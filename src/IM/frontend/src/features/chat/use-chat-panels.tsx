@@ -286,6 +286,7 @@ export function ChatWorkspaceShell({
   isMobile = false,
   artifactAsDrawer,
   tasksRailOpen,
+  groupSettingsOpen = false,
   threadOpen,
   viewportWidth,
   workspaceWidth = 0,
@@ -297,6 +298,7 @@ export function ChatWorkspaceShell({
   isMobile?: boolean;
   artifactAsDrawer: boolean;
   tasksRailOpen: boolean;
+  groupSettingsOpen?: boolean;
   threadOpen: boolean;
   viewportWidth: number;
   workspaceWidth?: number;
@@ -311,6 +313,7 @@ export function ChatWorkspaceShell({
       workspaceWidth={workspaceWidth}
       threadOpen={threadOpen}
       tasksRailOpen={tasksRailOpen}
+      groupSettingsOpen={groupSettingsOpen}
     >
       <ChatWorkspaceShellInner
         chatRootRef={chatRootRef}

@@ -131,6 +131,8 @@ export function MessagePane({
   onSendFailure,
   onBack,
   onOpenConfig,
+  configOpen,
+  slot3Superseded = false,
   onJoin,
   onOpenTasks,
   tasksOpen,
@@ -338,7 +340,12 @@ export function MessagePane({
 
   return (
     <AvatarIdentities actors={chatActors}>
-    <section className={["chat-pane", activeMessageAction ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
+    <section className={[
+      "chat-pane",
+      activeMessageAction ? "chat-pane--message-actions-open" : "",
+      openThreadId && !slot3Superseded ? "chat-pane--with-thread" : "",
+      slot3Superseded ? "chat-pane--slot3-superseded" : "",
+    ].filter(Boolean).join(" ")} aria-label={conversation.title}
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
         // Never intercept Escape when targeting a composer with an open mention/slash picker or a portaled menu/dialog.
@@ -349,6 +356,8 @@ export function MessagePane({
           workspaceLayout.exitFocusMode();
           return;
         }
+        // When transient GroupSettings occupies Slot 3, let GroupSettings handle Escape without closing the hidden Thread.
+        if (slot3Superseded) return;
         if (!openThreadId || conversation.external_source) return;
         event.preventDefault();
         closeThread();
@@ -376,7 +385,22 @@ export function MessagePane({
         nodeUpdate={nodeUpdate}
         isMobile={isMobile}
         onBack={onBack}
-        onOpenConfig={onOpenConfig}
+        onOpenConfig={
+          onOpenConfig
+            ? () => {
+                if (configOpen && workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread) {
+                  workspaceLayout.setActiveDiscussion("thread");
+                  return;
+                }
+                onOpenConfig();
+              }
+            : undefined
+        }
+        configOpen={
+          configOpen !== undefined
+            ? Boolean(configOpen && !(workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread))
+            : undefined
+        }
         onOpenTasks={
           onOpenTasks
             ? () => {
