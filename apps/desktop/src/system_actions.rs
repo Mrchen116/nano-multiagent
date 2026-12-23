@@ -590,6 +590,7 @@ pub(super) async fn preview(
     let limit: u64 = match body.kind.as_str() {
         "text" => 512 * 1024,
         "pdf" => 25 * 1024 * 1024,
+        "excel" => 16 * 1024 * 1024,
         "html" => 10 * 1024 * 1024,
         _ => return Err(error("download_invalid")),
     };

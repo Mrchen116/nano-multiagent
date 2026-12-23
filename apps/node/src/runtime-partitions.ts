@@ -33,7 +33,7 @@ interface Options {
   recovering?(agentId:string):boolean;
   execution?<T>(agentId: string, action: () => T, revision?: number): T;
   configurationBusy?(): boolean;
-  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents exist (zero-API nodes). */
+  /** When true, keep the DSH `ordinary` partition dormant at startup if no DSH agents or pending recovery need it. */
   lazyOrdinaryDsh?: () => boolean;
   /** Optional transform applied to `session.submit` payloads targeting a DSH partition (e.g. one-time CLI->DSH handoff injection). */
   beforeDshSubmit?: (sessionId: string, params: Record<string, unknown>) => Record<string, unknown>;
@@ -253,14 +253,16 @@ export class RuntimePartitions {
     }));
   }
 
+  /** Whether startup and recovery can proceed without any ordinary execution host. */
+  ordinaryOptional(): boolean {
+    return this.options.lazyOrdinaryDsh?.() === true &&
+      ![...this.partitions.values()].some(p => p.key !== 'cli-main' && p.agents.length > 0);
+  }
   async start(): Promise<void> {
     this.started = true;
     const ordinary = this.partitions.get('ordinary')!;
-    const hasDshAgents = [...this.partitions.values()].some(
-      p => p.key !== 'cli-main' && p.agents.length > 0,
-    );
-    const keepOrdinaryDormant = this.options.lazyOrdinaryDsh?.() === true && !hasDshAgents;
-    if (keepOrdinaryDormant) ordinary.state = 'dormant';
+    // Reconnect must neither wake an unused host nor hide an active model test or worker.
+    const keepOrdinaryDormant = this.ordinaryOptional() && ordinary.state === 'dormant';
     const main = keepOrdinaryDormant ? Promise.resolve() : this.starting.get('ordinary') ?? this.startPartition(ordinary);
     const cliMain = this.partitions.get('cli-main');
     if (cliMain) {
@@ -270,6 +272,12 @@ export class RuntimePartitions {
     }
     const personal = [...this.partitions.values()].filter(p => p.key.startsWith('personal:') && p.agents.length);
     await this.startPersonal(main, personal);
+  }
+  /** Wake the ordinary host for scoped maintenance even when the current Agent runs on CLI. */
+  async startOrdinary(): Promise<PartitionRuntime> {
+    const ordinary = this.partitions.get('ordinary')!;
+    await this.startPartition(ordinary);
+    return ordinary.runtime;
   }
   async startAgent(agentId: string) {
     this.started = true;
@@ -320,7 +328,11 @@ export class RuntimePartitions {
     partition.state = 'starting';
     const task = partition.runtime.start()
       .then(() => { partition.state = partition.runtime.available ? 'available' : 'degraded'; })
-      .catch(error => { partition.state = 'degraded'; throw error; })
+      .catch(error => {
+        partition.state = partition.key === 'ordinary' && !partition.runtime.available && this.ordinaryOptional()
+          ? 'dormant' : 'degraded';
+        throw error;
+      })
       .finally(() => {
         delete partition.startupDependency;
         this.starting.delete(partition.key);
