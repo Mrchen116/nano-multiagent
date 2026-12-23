@@ -14,3 +14,16 @@ no spec delta。gateway/service-lifecycle 的按需启动和停用、personal-ag
 
 ## 配置恢复的顺序约束
 M1 仅在 ConfigurationOperations.busy 为假时允许提前启动。已有排队或持久化 pending 操作沿用原路径，允许 ordinary 的 onReady 按原行为先按需启动 PA。覆盖回放 prepare、快照和单次启动。若启动中新增配置请求撞上正在等前置条件的个人分区，prepare/apply 快速报告恢复未完成，避免队列等待自身。只在前置等待期间生效，前置完成即解除，不能改变正常 PA 初始化期间的配置路由。
+
+## 混合节点
+代码审查发现 Relay 先到时，若共用含 CLI 的前置任务，定向 PA 会被 CLI 错误阻断。为保留原依赖关系，已有 cli-main 时 Relay 自身按原顺序启动，不将 CLI 等待附加到 PA 上。定向 startAgent 在混合节点仍可重叠，两个到达顺序均须在 CLI 失败时独立成功。无 CLI 的 Relay 直接以普通分区为前置。
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 验证投影 |
+|---|---|---|
+| Web | platform-exempt | 无接口或页面变化 |
+| Desktop (macOS) | platform-exempt | 无桌面宿主变化 |
+| Desktop (Windows) | platform-exempt | 无宿主变化，整机另行联验 |
+| iOS | platform-exempt | 无客户端变化 |
+| Node (macOS / Windows / Linux) | shared | 共用启动链路，双进程回归 |
