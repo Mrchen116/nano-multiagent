@@ -33,3 +33,31 @@
 ### Author Resolutions
 
 - R1-C1 accepted。原判据只能检出 A 已达标的路径或与 B 直接相邻的回长。对于原有超限路径，只读 A、B、H 确实会丢失已集成的达标或删除记录。已在 design.md「关键决策」改用目标分支第一父历史、限定旧主线首次接入点，在 Runbook 与 M1 增加连续推送和删除复建反例。复查真实历史时，Git 第一父 raw 差异可以看到 #903 和 #906 合并引入的 host_server.rs 与 main.ts 新 blob，无须逐文件维护额度。
+
+## Round 2
+
+- reviewer 为独立审查者 `/root/size_design`，target 为 `unit/chore-1120-production-size-gate@3b44c1b2f6daa5bfb4dbd2aec7e86e85c96a6aee`，基线为 `2728d5b19`。
+- review_mode 为 delta。mode_reason 为存量证据改用第一父回放，影响首次接入与各事件的判定，须复核算法与验收对照。首文档、共享接口和 M1 分工不变。
+- started_at 为 2026-12-23T14:14:03+09:00，completed_at 为 2026-12-23T14:14:22+09:00，duration 为 19 秒。
+
+### Verdict
+
+**Approved**，0 CRITICAL / 0 WARNING。
+
+### Coverage 与证据
+
+- `git diff f1befe67e..3b44c1b2f` 确认修订限于历史判据、Runbook、M1 退出证据与审查记录。retained_from: Round 1。生产边界、分布与六入口、原测试和生成一致性、tooling 接线、中文诊断、无产品契约或部署增量的证据继续适用。
+- `design.md:65–72` 将候选的历史终点限定为目标基线，PR、合并队列和本地只另验候选最终内容。推送和手动运行回放至待验提交，覆盖同一次推送内的第一父变化。接入点自身也须检查，旧主线首次引入时只豁免其接入前历史。无须跨运行保存名单，沿用完整检出和 Git 批量读对象即可。
+- 独立实查完整本地 Git 历史。以 #903 第二父 `4bad2f076` 模拟非第一父引入，`git rev-list --ancestry-path 4bad2f076..2728d5b19` 与目标第一父链相交，最早命中 #903 合并提交 `ccb5c8d88`。对 `5db464017..2728d5b19` 使用设计中的第一父 raw 差异读到 host_server.rs 和 main.ts 的新 blob `d1e7af286`、`3814151bb`，独立计数为 589、766 行。向前取 500 个第一父提交还能读到 actor-profile-popover.tsx 的 D 和零目标模式，删除信号可用。
+
+### 历史问题闭环
+
+**R1-C1 · closed**。Author Resolution 已接受，改为校验接入快照及全部第一父变化。按新判据复推 3174 → 790 → 801 → 无关推送，790 对应的集成记录仍在，检查失败或取消不会让存量资格恢复。删除后复建同理。3174 → 3175 → 3200 仍只提示，主题分支临时达标未合入也不收回资格。Runbook 与 M1 已覆盖连续推送、删除复建和合法对照。以上是设计推演与真实 Git 取证，后续实现仍须运行临时仓反例及原 CI 回归。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无额外建议。
