@@ -186,6 +186,7 @@ export function createRuntimeHosts(options: HostOptions) {
     retired: (agentId) => !!deletionLedger.read(agentId),
     recovering: (agentId) => options.recovering(agentId),
     execution: (agentId, action, revision) => store.lifecycle.run(agentId, revision, action),
+    configurationBusy: () => options.operations.busy,
     // Pending configuration receipts are recovered by ordinary.onReady, even on an empty node.
     lazyOrdinaryDsh: () => !options.operations?.pending().length && !options.modelSetup?.needsRecovery,
     beforeDshSubmit: (sessionId, params) => {
@@ -278,6 +279,7 @@ export function createRuntimeHosts(options: HostOptions) {
         onLaunchAttempt: () => runtime.beginLaunchAttempt(partition),
         initialize: async (rpc) => {
           await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
+          await runtime.waitForStartup(partition);
           await Promise.all(
             partition.agents
               .filter((agent) => options.agentLifecycle.allowed(agent.agentId))
