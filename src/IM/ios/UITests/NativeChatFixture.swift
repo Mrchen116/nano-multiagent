@@ -29,6 +29,13 @@ struct NativeChatFixture: Decodable {
         }
         return fixture
     }
+    /// Native selectable Markdown exposes TextView leaves. Match the label, never
+    /// the editable composer's value or a container's aggregated message text.
+    static func messageLabels(in app: XCUIApplication) -> XCUIElementQuery {
+        let types = [XCUIElement.ElementType.staticText.rawValue, XCUIElement.ElementType.textView.rawValue]
+        return app.descendants(matching: .any).matching(NSPredicate(format: "elementType IN %@", types))
+    }
+
     static func required(_ key: String) throws -> String {
         guard let value = ProcessInfo.processInfo.environment[key], !value.isEmpty else {
             throw NSError(domain: "NativeChatFixture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing input: \(key)"])
@@ -86,7 +93,7 @@ final class NativeChatDriver {
         try require(app.tabBars.buttons["Chats"].waitForExistence(timeout: 5), "Return through the public Chats entry")
     }
     func text(_ marker: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
+        NativeChatFixture.messageLabels(in: app).matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
     }
     var viewport: CGRect {
         let top = app.navigationBars.firstMatch.frame.maxY
@@ -179,7 +186,7 @@ final class NativeChatDriver {
         let descendants = root.children.flatMap { markerLeaves(in: $0, marker: marker) }
         // A WK aggregate can contain the same text as its leaves; never use its large frame.
         if !descendants.isEmpty { return descendants }
-        return root.elementType == .staticText && root.label.contains(marker) ? [root] : []
+        return (root.elementType == .staticText || root.elementType == .textView) && root.label.contains(marker) ? [root] : []
     }
     private func observeTail(_ marker: String) -> (frame: CGRect, area: CGRect, candidates: [[String: Any]], visible: Bool) {
         let tree = try? app.snapshot()

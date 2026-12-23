@@ -797,7 +797,7 @@ final class LocalFirstLaunchUITests: XCTestCase {
     }
 
     private func message(_ content: String) -> XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", content)).firstMatch
+        NativeChatFixture.messageLabels(in: app).matching(NSPredicate(format: "label CONTAINS %@", content)).firstMatch
     }
 
     private func required(_ name: String) throws -> String {

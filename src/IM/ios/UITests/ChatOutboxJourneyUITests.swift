@@ -13,7 +13,7 @@ final class ChatOutboxJourneyUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "optimistic.retry.")).firstMatch
     }
     private var sentText: XCUIElementQuery {
-        app.staticTexts.matching(NSPredicate(format: "label == %@", content))
+        NativeChatFixture.messageLabels(in: app).matching(NSPredicate(format: "label == %@", content))
     }
 
     override func setUpWithError() throws {
