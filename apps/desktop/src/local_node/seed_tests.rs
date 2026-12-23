@@ -489,11 +489,69 @@ fn installer_preparation_uses_packaged_layout_tools_when_reusing_a_runtime() {
     fs::copy(&node, installed_node).unwrap();
     fs::write(reusable.join("layout.mjs"), layout_script).unwrap();
     fs::write(reusable.join(".ready"), "").unwrap();
-    ensure_seed_bundle_installed_inner(&paths, Some(root), None, true).unwrap();
-    let version = paths.desktop_home.join("versions").join(target);
+    let version = paths.desktop_home.join("versions").join(&target);
+    fs::create_dir_all(&version).unwrap();
+    fs::write(version.join("preserve"), "old").unwrap();
+    let install = || ensure_seed_bundle_installed_inner(&paths, Some(root), None, true);
+    assert!(install().is_err());
+    assert!(!paths.seed_marker_path().exists());
+    assert_eq!(fs::read(version.join("preserve")).unwrap(), b"old");
+
+    // OTA crashed after publication, before the readiness marker.
+    fs::copy(root.join(seed_manifest_filename()), version.join(".release-manifest.json")).unwrap();
+    install().unwrap();
+    crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
+    assert!(fs::read_dir(&paths.desktop_home).unwrap().flatten().any(|entry|
+        fs::read(entry.path().join("preserve")).ok().as_deref() == Some(b"old")));
+    assert!(!version.join("preserve").exists());
+    assert!(version.join(node_rel_path()).is_file());
     assert_eq!(
         fs::read_to_string(version.join("ui/frontend/index.html")).unwrap(),
         "new version"
     );
     assert!(version.join(".ready").is_file());
+}
+
+#[test]
+fn seed_and_cleanup_reject_linked_version_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let seed = tmp.path();
+    let paths = isolated_paths(&seed.join("install"));
+    let sha = "b".repeat(64);
+    let manifest = json!({"sha256":sha,"package":"descriptor.json"}).to_string();
+    fs::write(seed.join(seed_manifest_filename()), &manifest).unwrap();
+    let versions = paths.desktop_home.join("versions");
+    let outside = seed.join("outside");
+    fs::create_dir_all(outside.join("sentinel")).unwrap();
+    fs::write(outside.join(".release-manifest.json"), manifest).unwrap();
+    let link = |path: &Path| {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, path).unwrap();
+        #[cfg(windows)]
+        assert!(Command::new("cmd").args(["/C", "mklink", "/J"])
+            .arg(path).arg(&outside).status().unwrap().success());
+    };
+    link(&versions);
+    crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
+    assert!(outside.join("sentinel").is_dir());
+    assert!(prepare_installer_seed(&paths, Some(seed)).is_err());
+    #[cfg(unix)]
+    fs::remove_file(&versions).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(&versions).unwrap();
+    fs::create_dir(&versions).unwrap();
+    link(&versions.join(&sha));
+    let stage = seed.join("stage");
+    fs::create_dir_all(stage.join(node_rel_path()).parent().unwrap()).unwrap();
+    fs::write(stage.join(node_rel_path()), b"node").unwrap();
+    fs::create_dir_all(stage.join("ui/frontend")).unwrap();
+    fs::write(stage.join("ui/frontend/index.html"), b"ui").unwrap();
+    let _lock = lock_versions(&paths, false).unwrap();
+    assert!(publish_version(&stage, &versions.join(sha), &paths).is_err());
+    let busy = versions.join(".seed-busy");
+    fs::create_dir(&busy).unwrap();
+    crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
+    assert!(busy.exists());
+    assert!(outside.join("sentinel").is_dir());
+    assert!(!paths.seed_marker_path().exists());
 }

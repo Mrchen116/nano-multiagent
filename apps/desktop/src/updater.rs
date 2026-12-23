@@ -9,7 +9,7 @@ use crate::config::{
 use crate::host_server::{desktop_http, refresh_stored_session_serialized, HostSharedState};
 use crate::local_node::{
     extract_tar_gz, file_sha256, launch_verified_installer, run_bundle_layout, RuntimeArchive,
-    publish_seed_directory, resolve_active_bundle, resolve_active_ui_bundle,
+    lock_versions, publish_version, resolve_active_bundle, resolve_active_ui_bundle,
     standalone_node_rel_path, verify_ready_ui_version_root,
 };
 use futures_util::StreamExt;
@@ -820,6 +820,7 @@ fn unpack_staged_hot_bundle_blocking(
     runtime_sha: &str,
     cached_app: &Path,
 ) -> Result<PathBuf, String> {
+    let _lock = lock_versions(paths, false)?;
     let runtimes_dir = paths.desktop_home.join("runtimes");
     let versions_dir = paths.desktop_home.join("versions");
     fs::create_dir_all(&runtimes_dir).map_err(|e| e.to_string())?;
@@ -881,33 +882,19 @@ fn unpack_staged_hot_bundle_blocking(
         // Node's release parser distinguishes an absent optional field from JSON null.
         manifest_json.as_object_mut().unwrap().retain(|_, value| !value.is_null());
         write_private_json(&version_stage.join(".release-manifest.json"), &manifest_json)?;
-        if !version_stage.join(crate::local_node::node_rel_path()).is_file()
-            || !version_stage.join("ui/frontend/index.html").is_file()
-        {
-            return Err("Staged version bundle is missing ui/frontend/index.html or runtime".to_string());
-        }
-        if !final_version_root.exists() {
-            publish_seed_directory(&version_stage, &final_version_root)?;
-        }
-        if !final_version_root.join(".ready").is_file() {
-            if layout.is_file() && final_version_root.join("workspaces.json").is_file() {
-                let out = run_bundle_layout(&node_bin, &layout, "verify", &[&final_version_root])
-                    .map_err(|e| {
-                        let _ = fs::remove_dir_all(&final_version_root);
-                        e.to_string()
-                    })?;
-                if !out.status.success() {
-                    let _ = fs::remove_dir_all(&final_version_root);
-                    return Err("layout.mjs verify failed".to_string());
-                }
-            }
-            if let Err(err) = fs::write(final_version_root.join(".ready"), format!("{}\n", target.sha256)) {
-                let _ = fs::remove_dir_all(&final_version_root);
-                return Err(err.to_string());
+        publish_version(&version_stage, &final_version_root, paths)?;
+        // Workspace links resolve against the published path. Keep a failed tree
+        // unready so the next verified stage can recover it.
+        if layout.is_file() && final_version_root.join("workspaces.json").is_file() {
+            let out = run_bundle_layout(&node_bin, &layout, "verify", &[&final_version_root])
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err("layout.mjs verify failed".to_string());
             }
         }
+        fs::write(final_version_root.join(".ready"), format!("{}\n", target.sha256))
+            .map_err(|e| e.to_string())?;
         if !verify_ready_ui_version_root(&final_version_root) {
-            let _ = fs::remove_dir_all(&final_version_root);
             return Err("Verified version bundle failed final readiness check".to_string());
         }
         Ok(())
@@ -1176,6 +1163,7 @@ fn prune_stale_update_cache_inner(
     extra_keep_shas: &[String],
     clean_stale_temps: bool,
 ) {
+    let Ok(_lock) = lock_versions(paths, true) else { return };
     let mut keep_shas: HashSet<String> = extra_keep_shas
         .iter()
         .filter(|s| !s.is_empty())

@@ -398,9 +398,65 @@ pub(crate) fn standalone_node_rel_path() -> &'static str {
     }
 }
 
+fn plain_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    let meta = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    if crate::file_io::is_symlink_or_junction(&meta) {
+        return Err(io::Error::other(format!("Unexpected link at {}", path.display())));
+    }
+    Ok(Some(meta))
+}
+
+// Startup GC and installer preparation can run in different processes.
+pub(crate) fn lock_versions(paths: &DesktopPaths, cleanup: bool) -> Result<fs::File, String> {
+    let file = fs::File::options().create(true).truncate(false).read(true).write(true)
+        .open(paths.desktop_home.join("versions.lock")).map_err(|e| e.to_string())?;
+    if cleanup {
+        file.try_lock().map_err(|e| e.to_string())?;
+    } else {
+        file.lock().map_err(|e| e.to_string())?;
+    }
+    plain_metadata(&paths.desktop_home.join("versions")).map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
+fn seed_version_root(paths: &DesktopPaths, sha: &str) -> Result<PathBuf, String> {
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid seed SHA-256".into());
+    }
+    Ok(paths.desktop_home.join("versions").join(sha))
+}
+
+// Caller holds versions.lock through publication and final verification.
+pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths) -> Result<(), String> {
+    if !stage.join(node_rel_path()).is_file() || !stage.join("ui/frontend/index.html").is_file() {
+        return Err("Staged version bundle is missing ui/frontend/index.html or runtime".into());
+    }
+    if let Some(meta) = plain_metadata(target).map_err(|e| e.to_string())? {
+        let manifest = target.join(".release-manifest.json");
+        let sha = target.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+        if !meta.is_dir() || seed_version_root(paths, sha)? != target
+            || verify_ready_ui_version_root(target)
+            || !plain_metadata(&manifest).map_err(|e| e.to_string())?.is_some_and(|m| m.is_file())
+            || fs::read(&manifest).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+                .is_none_or(|m| m["sha256"] != sha)
+        {
+            return Err(format!("Refusing to replace version {}", target.display()));
+        }
+        // Keep the entire old tree outside versions/ so GC cannot remove user files.
+        let saved = paths.desktop_home.join(format!(".incomplete-{}", uuid::Uuid::new_v4()));
+        publish_seed_directory(target, &saved)?;
+    }
+    publish_seed_directory(stage, target)
+}
+
 /// Verify that a staged or active version root contains `.ready`, Node runtime, and SPA `ui/frontend/index.html`.
 pub fn verify_ready_ui_version_root(root: &Path) -> bool {
-    root.join(".ready").is_file()
+    root.parent().is_some_and(|dir| plain_metadata(dir).is_ok())
+        && matches!(plain_metadata(root), Ok(Some(m)) if m.is_dir())
+        && matches!(plain_metadata(&root.join(".ready")), Ok(Some(m)) if m.is_file())
         && root.join(node_rel_path()).is_file()
         && root.join("ui/frontend/index.html").is_file()
 }
@@ -577,8 +633,8 @@ pub fn reconcile_ready_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Opti
         return Ok(());
     };
     let version = manifest["version"].as_str().unwrap_or("0.1.0");
-    let final_version_root = paths.desktop_home.join("versions").join(target_sha);
-    if !final_version_root.join(".ready").is_file() {
+    let final_version_root = seed_version_root(paths, target_sha)?;
+    if !verify_ready_ui_version_root(&final_version_root) {
         return Ok(());
     }
     let prev = read_seed_marker(paths);
@@ -886,12 +942,7 @@ pub fn has_pending_seed_bundle(paths: &DesktopPaths, seed_archives_dir: Option<&
     let Some(target_sha) = manifest["sha256"].as_str() else {
         return true;
     };
-    !paths
-        .desktop_home
-        .join("versions")
-        .join(target_sha)
-        .join(".ready")
-        .is_file()
+    !seed_version_root(paths, target_sha).is_ok_and(|root| verify_ready_ui_version_root(&root))
 }
 
 pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
@@ -1092,6 +1143,7 @@ fn ensure_seed_bundle_installed_inner(
     let manifest_raw = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("Read seed {}: {e}", manifest_path.display()))?;
     let manifest: Value = serde_json::from_str(&manifest_raw).map_err(|e| e.to_string())?;
+    let _lock = lock_versions(paths, false)?;
     let pkg_name = manifest["package"]
         .as_str()
         .ok_or_else(|| "Seed manifest missing package".to_string())?;
@@ -1100,8 +1152,8 @@ fn ensure_seed_bundle_installed_inner(
         .ok_or_else(|| "Seed manifest missing sha256".to_string())?;
     let version = manifest["version"].as_str().unwrap_or("0.1.0").to_string();
 
-    let final_version_root = paths.desktop_home.join("versions").join(target_sha);
-    if final_version_root.join(".ready").is_file() {
+    let final_version_root = seed_version_root(paths, target_sha)?;
+    if verify_ready_ui_version_root(&final_version_root) {
         reconcile_ready_seed_bundle(paths, Some(&seed_dir))?;
         return Ok(Some(final_version_root));
     }
@@ -1203,10 +1255,10 @@ fn ensure_seed_bundle_installed_inner(
         .map_or(final_runtime_root.as_path(), |dir| dir.path());
     let node_bin = tools.join(standalone_node_rel_path());
     let layout = tools.join("layout.mjs");
-    let app_extract = versions_dir.join(format!(".seed-app-extract-{}", std::process::id()));
-    let version_stage = versions_dir.join(format!(".seed-ver-stage-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&app_extract);
-    let _ = fs::remove_dir_all(&version_stage);
+    let temp = tempfile::Builder::new().prefix(".seed-").tempdir_in(&versions_dir)
+        .map_err(|e| e.to_string())?;
+    let app_extract = temp.path().join("app");
+    let version_stage = temp.path().join("version");
     create_seed_directory(&app_extract)?;
     create_seed_directory(&version_stage)?;
 
@@ -1226,10 +1278,9 @@ fn ensure_seed_bundle_installed_inner(
 
     write_private_json(&version_stage.join(".release-manifest.json"), &manifest)?;
     mark_seed_ready(&version_stage, format!("{target_sha}\n").as_bytes())?;
-    if !final_version_root.exists() {
-        publish_seed_directory(&version_stage, &final_version_root)?;
-    } else {
-        let _ = fs::remove_dir_all(&version_stage);
+    publish_version(&version_stage, &final_version_root, paths)?;
+    if !verify_ready_ui_version_root(&final_version_root) {
+        return Err("Installed version failed readiness check".into());
     }
 
     let seed_changed = read_seed_marker(paths)
@@ -2142,19 +2193,22 @@ mod tests {
             let node_path = root.join(node_rel_path());
             fs::create_dir_all(node_path.parent().unwrap()).unwrap();
             fs::create_dir_all(root.join("ui/frontend")).unwrap();
+            fs::write(root.join("ui/frontend/index.html"), b"ui").unwrap();
             fs::write(&node_path, b"node").unwrap();
             fs::write(root.join(".ready"), format!("{}\n", sha)).unwrap();
             root
         };
-        let root_v1 = make_ready_version("sha_v1");
+        let sha_v1 = "a".repeat(64);
+        let sha_v2 = "b".repeat(64);
+        let root_v1 = make_ready_version(&sha_v1);
         let root_ota = make_ready_version("sha_ota");
-        let root_v2 = make_ready_version("sha_v2");
+        let root_v2 = make_ready_version(&sha_v2);
 
         // Initial seed v1 reconciled and connection bound
         let manifest_name = seed_manifest_filename();
         fs::write(
             seed_official.join(manifest_name),
-            json!({ "package": "pkg.json", "version": "1.0.0", "sha256": "sha_v1" }).to_string(),
+            json!({ "package": "pkg.json", "version": "1.0.0", "sha256": sha_v1 }).to_string(),
         )
         .unwrap();
         reconcile_ready_seed_bundle(&paths, Some(&seed_official)).unwrap();
@@ -2164,7 +2218,7 @@ mod tests {
             &active_path,
             &json!({
                 "managed_by": "crewden-desktop",
-                "sha256": "sha_v1",
+                "sha256": sha_v1,
                 "version": "1.0.0",
                 "version_root": root_v1.to_string_lossy(),
                 "ui_root": root_v1.join("ui").to_string_lossy(),
@@ -2194,13 +2248,13 @@ mod tests {
         // Now simulate over-installing new installer v2.0.0 (`sha_v2`) -> `.desktop-active.json` advances to `sha_v2` & keeps `user_stopped: true`!
         fs::write(
             seed_official.join(manifest_name),
-            json!({ "package": "pkg.json", "version": "2.0.0", "sha256": "sha_v2" }).to_string(),
+            json!({ "package": "pkg.json", "version": "2.0.0", "sha256": sha_v2 }).to_string(),
         )
         .unwrap();
         reconcile_ready_seed_bundle(&paths, Some(&seed_official)).unwrap();
         let resolved_v2 = resolve_active_bundle(&paths, origin, None).unwrap();
         assert_eq!(resolved_v2.version, "2.0.0");
-        assert_eq!(resolved_v2.sha256.as_deref(), Some("sha_v2"));
+        assert_eq!(resolved_v2.sha256.as_deref(), Some(sha_v2.as_str()));
         assert_eq!(resolved_v2.version_root, root_v2);
         let updated_ptr: Value =
             serde_json::from_str(&fs::read_to_string(&active_path).unwrap()).unwrap();
@@ -2358,7 +2412,10 @@ process.stdin.on('end', () => {{
         let seed_sha = "a".repeat(64);
         let old_ota_sha = "b".repeat(64);
         let seed_root = paths.desktop_home.join("versions").join(&seed_sha);
-        fs::create_dir_all(&seed_root).unwrap();
+        fs::create_dir_all(seed_root.join(node_rel_path()).parent().unwrap()).unwrap();
+        fs::write(seed_root.join(node_rel_path()), b"node").unwrap();
+        fs::create_dir_all(seed_root.join("ui/frontend")).unwrap();
+        fs::write(seed_root.join("ui/frontend/index.html"), b"ui").unwrap();
         fs::write(seed_root.join(".ready"), format!("{seed_sha}\n")).unwrap();
 
         // Seed marker already matches the installer's seed SHA (e.g. reinstall / repair flow).
