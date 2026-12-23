@@ -142,8 +142,24 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
       [entry, ...args, "--config", config],
       { env: { ...process.env, NANO_OWNER_CONFIG_ROOT: home }, timeout: 70000 },
     );
+  // Empty nodes intentionally use the gateway PID. Register a real DSH owner before testing child recovery.
+  const server = new WebSocketServer({host: "127.0.0.1", port: 0});
+  await new Promise<void>(resolve => server.once("listening", resolve));
+  server.on("connection", socket => socket.on("message", bytes => {
+    const {type, payload} = JSON.parse(String(bytes));
+    socket.send(JSON.stringify({type: "ack", payload: {
+      ok: true, message_type: type, request_id: payload.request_id, node_id: "lifecycle",
+      relay_request_ids: 1, work_sync_http: 1, agent_lifecycle_v1: 1, node_epoch: 1, schedule_ids: [],
+      agent_lifecycles: [{
+        agent_id: "fixture", desired: "enabled", revision: 1, disabled_through_revision: 0,
+        request_id: null, actor_user_id: null, requested_at: "2026-11-10", applied_revision: 0,
+        observed: "enabling", process_instance_id: null, confirmed_at: null, error_code: null, error_detail: null,
+      }],
+    }}));
+  }));
   let unrelated: ReturnType<typeof spawn> | undefined;
   try {
+    await mkdir(join(home, "workspace"));
     if (process.platform === "win32") {
       await writeFile(probe, `
         require("node:fs").writeFileSync(require("node:path").join(__dirname, "env-" + process.pid), process.env.NANO_TEST_ENV ?? "");
@@ -153,8 +169,12 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
       config,
       JSON.stringify({
         node: { node_id: "lifecycle", user_id: "owner" },
-        im_service: { url: "http://127.0.0.1:9", token: "device-test" },
-        agents: [],
+        im_service: { url: `http://127.0.0.1:${(server.address() as {port: number}).port}`, token: "device-test" },
+        agents: [{
+          agent_id: "fixture", workspace_root: join(home, "workspace"), main_runtime: "dsh",
+          skills_selection_mode: "explicit_denylist", tool_allowlist: [],
+          features: {task_graph: false, intelligent_ui: false, memory_curation: false, skill_creation: false, dreaming: false},
+        }],
         gateway: {
           autostart: false,
           environment: {
@@ -199,6 +219,7 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
     await expect(cli("start")).rejects.toThrow("already running");
     const gatewayPid = state.pid;
     const oldRuntime = state.runtime_pid;
+    expect(oldRuntime).not.toBe(gatewayPid);
     process.kill(oldRuntime, "SIGKILL");
     await expect.poll(async () => JSON.parse(await readFile(join(home, ".gateway-state.json"), "utf8")).ready, {interval: 10, timeout: 3000}).toBe(false);
     await expect.poll(async () => {
@@ -245,6 +266,8 @@ it("manages one real node, preserves its environment, and refuses a reused PID",
   } finally {
     unrelated?.kill();
     await cli("stop").catch(() => {});
+    for (const socket of server.clients) socket.terminate();
+    await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(home, { recursive: true, force: true });
   }
 }, 90000);
