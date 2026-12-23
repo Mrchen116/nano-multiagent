@@ -25,7 +25,7 @@ import { mentionPlainText, plainPreviewText, mentionNameMap } from "./mention-pa
 import type { InteractionReplyInput } from "../interactive/types";
 import { notifyMessageScrollerNavigation, flashMessageTarget } from "./message-navigation";
 import { MessageContents, SystemNoticeBody } from "./message-contents";
-import type { MessagePaneProps } from "./message-pane";
+import type { MessagePaneProps } from "./message-pane-props";
 
 function plainQuoteText(content:string,participants:Actor[]|undefined,zh:boolean,directory:ReadonlyMap<string,string>):string {
   return mentionPlainText(content, mentionNameMap(participants), directory)

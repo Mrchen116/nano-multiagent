@@ -3,8 +3,6 @@ import type { MessageSticker } from "@nano/product-contracts/default-emojis";
 import { ContextMenu } from "./context-menu";
 import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import { randomUuid } from "../../../random-uuid";
-import { formatHM } from "../message-time";
-import { readingTimeline } from "../reading-timeline";
 import { ReadTextMessage } from "./message-frame";
 import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
 import { useDesktopReadingAnchor, restoreDesktopReadingAnchor, useDesktopHistory } from "../desktop-history-view";
@@ -24,16 +22,10 @@ import {
   summarizeBatchAnnotations
 } from "./forward-message-modal";
 import { buildCanonicalMessageUrl } from "../message-references";
-import { buildReplacedInteractiveIds, timelineTimeDividers } from "./message-status-meta";
-import { ThreadUnreadJumpPill, type UnreadThreadJumpOutcome } from "./thread-unread-jump-pill";
-import { CooperationGuide, type CooperationGuideAgent } from "./cooperation-guide";
-import {
-  AvatarTriggerButton,
-  IdentityCardPopover,
-  isExternalUnmappedActor,
-  resolveIdentitySubject,
-  type IdentityCardAnchor
-} from "./identity-card-popover";
+import { timelineTimeDividers } from "./message-status-meta";
+import { ThreadUnreadJumpPill } from "./thread-unread-jump-pill";
+import { CooperationGuide } from "./cooperation-guide";
+import { IdentityCardPopover, resolveIdentitySubject } from "./identity-card-popover";
 import { ArrowDown, Files, ListTodo, PanelRight } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
@@ -44,35 +36,16 @@ import { extractCodeText, serializeMessageBody } from "./message-content-policy"
 import { useOptionalArtifactWorkspace } from "../artifacts/artifact-context";
 import { useUploadRetryClock } from "../attachments/composer-attachment-card";
 import { AttachmentUploadError, uploadOneAttachment } from "../attachments/use-attachment-upload";
-import {
-  classifyConversationKind,
-  type Actor,
-  type Attachment,
-  type Conversation,
-  type MentionCandidate,
-  type Message,
-  type TimelineItem
-} from "../chat-types";
-import {
-  Avatar,
-  AvatarIdentities,
-  ConversationAvatar,
-  actorAvatarId,
-  actorsEqual,
-  agentAvatarDot,
-  directAvatarId,
-  pairAvatarIds
-} from "./avatar";
+import { classifyConversationKind, type Conversation, type MentionCandidate, type Message } from "../chat-types";
+import { AvatarIdentities } from "./avatar";
 import { useMentionDirectory } from "./mention-directory";
 import { reconstructWireContent, resolveMentionSpans, trimDraftWithEntities } from "./mention-parser";
 import { resolveTaskLinkSpans } from "./composer-task-links";
 import { DirectConversationMenu } from "./direct-conversation-menu";
 import { NodeChip } from "./node-chip";
 import { nodeUpdateLabel } from "../../settings/nodes/node-update-panel";
-import type { NodeUpdateView } from "../../settings/im-settings-api";
 import type { SlashCommandCandidate, SlashSkillCandidate } from "./slash-candidates";
-import { AvailableMessageIdsContext, type AvailableMessageIdsStore } from "./tool-calls-panel";
-import type { Contact } from "../contacts-api";
+import { AvailableMessageIdsContext } from "./tool-calls-panel";
 import { MessageSelectionShortcut } from "./message-selection-shortcut";
 import { normalizeSelectedQuoteText } from "./message-selection-utils";
 import {
@@ -95,7 +68,6 @@ import {
   registerOptimisticCallbacks,
   retryOptimisticSend,
   syncOptimisticConversationKind,
-  useOptimisticSends,
   visualMessageKey
 } from "../optimistic-send-store";
 import {
@@ -108,14 +80,13 @@ import {
 import type { InteractionReplyInput } from "../interactive/types";
 import {
   CHAT_NAVIGATE_MESSAGE_EVENT,
-  notifyMessageScrollerNavigation,
-  MESSAGE_TARGET_HIGHLIGHT_MS,
-  clearMessageTargetHighlight,
-  flashMessageTarget
+  notifyMessageScrollerNavigation
 } from "./message-navigation";
-import { resolveMentionActor } from "./message-inline-content";
 import { MessageContents, SystemNoticeBody } from "./message-contents";
 import { MessageBubble, MessageReceipt, ThreadEntry, replyPreview } from "./message-bubble";
+import type { MessagePaneProps } from "./message-pane-props";
+import { useMessageTimeline } from "./use-message-timeline";
+import { useMessageIdentities } from "./use-message-identities";
 
 export type { ComposerSnapshot };
 export {
@@ -137,120 +108,7 @@ export function findLastReadableMessageId(messages: readonly Pick<Message, "id">
 
 const EMPTY_UPLOADS: ComposerUpload[] = [];
 
-export interface ReadingPosition {
-  anchorId: string;
-  offset: number;
-  latestId: string;
-  latestAt: number;
-}
-
-export interface MessagePaneProps {
-  readingPositions?: Map<string, ReadingPosition>;
-  initialHistoryStatus?: React.ReactNode;
-  saved?: import("@nano/product-contracts/desktop-http").DesktopReply<"readHistoryRead"> | null;
-  cooperationAgent?: CooperationGuideAgent;
-  conversation: Conversation;
-  historyProcess?: { accountId: string; revision: number; load: (id: string, signal: AbortSignal) => Promise<Message> };
-  /** Owner-only collaboration summary, within the existing scrollable chat. */
-  collaborationContent?: React.ReactNode;
-  lifecycleNotice?: React.ReactNode;
-  headerActions?: React.ReactNode;
-  focusMessageId?: string | null;
-  directReadThroughId?: string;
-  initialThreadId?: string | null;
-  threadMessageId?: string | null;
-  threadVisitKey?: string;
-  unreadThreads?: import("../chat-types").UnreadThreadSummary[];
-  onJumpToUnreadThread?(rootId: string): Promise<UnreadThreadJumpOutcome>;
-  onOpenThread?(id: string): void;
-  onCloseLocatedThread?(): void;
-  returnNavigation?: React.ReactNode;
-  /** Typed timeline keeps durable non-message entries out of MessageBubble. */
-  timeline?: TimelineItem[];
-  /** Compatibility input for callers not yet upgraded to the typed timeline. */
-  messages?: Message[];
-  mentionCandidates: MentionCandidate[];
-  onComposeMessage?(target: string, text: string): Promise<void>;
-  onCredentialConverged?(messageId: string, updated: import("@nano/product-contracts/credential-requests").ChatCredentialRequest): void;
-  draftSeed?: { id: string; conversationId?: string; text: string; focusOnly?: boolean } | null;
-  contacts?: Contact[];
-  teamDiscoveryEnabled?: boolean;
-  onStartDirectChat?(contact: Contact): Promise<void> | void;
-  /** feat-430: enabled skills for this conversation's agent(s), for the slash picker. */
-  slashSkills?: SlashSkillCandidate[];
-  /** feat-517: authoritative dynamic commands supplied by the active Agent runtime. */
-  slashCommands?: SlashCommandCandidate[];
-  nodeName?: string | null;
-  nodeStatus?: "online" | "offline" | "degraded";
-  headerAgentHealth?: import("../chat-types").AgentHealthSummary | null;
-  headerAgentDisplayStatus?: import("../agent-presence").AgentDisplayStatus | null;
-  onRetryProcessing?(noticeMessageId: string): Promise<void>;
-  nodeId?: string | null;
-  nodeUpdate?: NodeUpdateView;
-  /** Mobile navigation and touch-sized conversation actions. */
-  isMobile?: boolean;
-  /** Gate remote child fetches (such as thread history) until auth and detail verification succeed. */
-  remoteEnabled?: boolean;
-  /** Allow Desktop read-history fallback rows inside the thread column before online replies arrive. */
-  allowSavedHistory?: boolean;
-  /** Explicit offline signal passed down to child surfaces so online waits do not flash offline copy. */
-  isOffline?: boolean;
-  onSend(text: string, attachments: Attachment[], interactionReply?: InteractionReplyInput, idempotencyKey?: string, replyToMessageId?: string, replyQuotedText?: string): void | Promise<void | Message>;
-  onSendSticker?(sticker: MessageSticker, idempotencyKey?: string, replyToMessageId?: string, replyQuotedText?: string): void | Promise<void | Message>;
-  /** When true, ordinary sends go directly through optimistic-send-store -> chat-api.createMessage. */
-  useDirectOutbox?: boolean;
-  /** Merge a previously committed send through the same message-id projection as HTTP success. */
-  onRecovered?(message: Message): void;
-  /** Route a local persistence failure through the existing send error owner. */
-  onSendFailure?(error: unknown): void;
-  onBack?(): void;
-  onOpenConfig?(): void;
-  onJoin?: () => Promise<void>;
-  onOpenTasks?(): void;
-  tasksOpen?: boolean;
-  onThreadOpenChange?(open: boolean): void;
-  onRename?(title: string): Promise<unknown>;
-  /** Send mutation error message, shown as an in-app toast. */
-  sendError?: string | null;
-  /** Current logged-in user id; used to distinguish local send appends from external user messages. */
-  selfUserId?: string | null;
-  /** Whether this conversation currently has a send in flight. */
-  isSending?: boolean;
-  /** 蒸馏预填已被当前会话消费后由页面清掉，避免卸挂后再写进别的会话。 */
-  onDraftSeedConsumed?: () => void;
-  /** feat-445-M1: this is a direct user↔agent chat (fork is only offered here). */
-  isDirectChat?: boolean;
-  /** feat-445-M1: the agent's node is online (fork requires a live agent). */
-  agentOnline?: boolean;
-  /** feat-445-M1: fork from one completed agent reply (by message id). */
-  onFork?(messageId: string): void;
-  /** feat-445-M2 #7: a fork is in flight — disable fork buttons to block double-submit. */
-  forkPending?: boolean;
-  /** Older history page exists above the currently loaded messages. */
-  hasMoreHistory?: boolean | null;
-  /** Older history request is in flight. */
-  isLoadingHistory?: boolean;
-  /** Trigger loading the next older history page. */
-  onLoadOlder?(): void;
-  /** Test seam: overrides the real upload helper so vitest can stub uploads. */
-  uploadAttachment?(file: File): Promise<Attachment>;
-  onReadMessage?(messageId: string): void;
-  configLabel?: string;
-  onPreferenceChange?(patch: { is_pinned?: boolean; is_muted?: boolean }): Promise<unknown>;
-  globalAgentIds?: string[];
-  manageableWorkAgentIds?: string[];
-  agentNodeNames?: Record<string, string>;
-  /** Reports each rejected attachment to the page-level error owner. */
-  /**
-   * 测试 seam：注入会话草稿仓库。生产路径用模块级仓库，撑过 MessagePane
-   * 和聊天页卸载；测试默认用组件内仓库，避免并行文件互相污染。
-   */
-  composerStore?: Map<string, ComposerSnapshot>;
-  /** All known conversations available as writable Forward destinations. */
-  forwardTargets?: readonly Conversation[];
-  /** Optional callback to return from search-jumped historical context to the latest timeline. */
-  onExitContext?(): void;
-}
+export type { ReadingPosition, MessagePaneProps } from "./message-pane-props";
 
 type ScrollMode = "following" | "browsing" | "jumping";
 
@@ -371,79 +229,15 @@ export function MessagePane({
   const hasFocusedMessage = Boolean(focusMessageId);
   // A link can target the live timeline. Only a separate history window has an exit action.
   const isHistoryContext = Boolean(onExitContext);
-  const renderedTimeline = useMemo(() => (timeline ?? (messagesProp ?? []).map(message => ({ type: "message" as const, message })))
-    .filter(item => item.type !== "message" || !item.message.thread_root_message_id), [timeline, messagesProp]);
-  const messages = useMemo(() => renderedTimeline.flatMap(item => item.type === "message" ? [item.message] : []), [renderedTimeline]);
-  const canStartThread = (message: Message) => !conversation.external_source && conversation.can_write !== false && canReplyMessage(message) &&
-    (message.sender.type !== "agent" || message.delivery_status === "completed");
-  const rows = useMemo(() => readingTimeline(renderedTimeline, saved?.messages, null), [renderedTimeline, saved]);
-  const timeDividers = useMemo(() => timelineTimeDividers(rows, i18n.language), [rows, i18n.language]);
-  const rowFormattedHM = useMemo(
-    () => rows.map(row => (row.type === "agent_config_changed" ? "" : formatHM(row.message.created_at))),
-    [rows],
-  );
-  const topics = useMemo(() => new Map(saved?.topics.map(topic => [topic.root_id, topic])), [saved?.topics]);
-  const missingRoots = useMemo(() => {
-    if (!saved?.topics.length) return saved?.topics;
-    const presentIds = new Set<string>();
-    for (const row of rows) {
-      if (row.type !== "agent_config_changed") presentIds.add(row.message.id);
-    }
-    return saved.topics.filter(topic => !presentIds.has(topic.root_id));
-  }, [rows, saved?.topics]);
-  const prevAnchoredIdsRef = useRef<ReadonlySet<string>>(new Set());
-  const anchoredMessageIds = useMemo(() => {
-    const prev = prevAnchoredIdsRef.current;
-    if (prev.size === messages.length && messages.every(message => prev.has(message.id))) {
-      return prev;
-    }
-    const next = new Set(messages.map((message) => message.id));
-    prevAnchoredIdsRef.current = next;
-    return next;
-  }, [messages]);
-  const anchoredMessageIdsRef = useRef<ReadonlySet<string>>(anchoredMessageIds);
-  const anchoredMessageIdsListenersRef = useRef<Set<() => void>>(new Set());
-  const anchoredMessageIdsStore = useMemo<AvailableMessageIdsStore>(() => ({
-    getSnapshot: () => anchoredMessageIdsRef.current,
-    subscribe: (listener) => {
-      const listeners = anchoredMessageIdsListenersRef.current;
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  }), []);
-  useLayoutEffect(() => {
-    if (anchoredMessageIdsRef.current === anchoredMessageIds) return;
-    anchoredMessageIdsRef.current = anchoredMessageIds;
-    anchoredMessageIdsListenersRef.current.forEach(listener => listener());
-  }, [anchoredMessageIds]);
+  const {
+    messages, canStartThread, rows, timeDividers, rowFormattedHM, topics, missingRoots,
+    anchoredMessageIds, anchoredMessageIdsStore, optimisticOwner, tailOptimistic,
+    submittedMessages, replacedIds, mainMessagesById
+  } = useMessageTimeline({
+    conversation, saved, timeline, messagesProp, selfUserId
+  });
   const {session:desktopHistory} = useDesktopHistory();
   const directory = useMentionDirectory();
-  const optimisticOwner = selfUserId ?? "";
-  const optimisticItems = useOptimisticSends(optimisticOwner, conversation.id);
-  const confirmedMessageKeys = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of messages) {
-      set.add(m.id);
-      if (m.client_idempotency_key) set.add(m.client_idempotency_key);
-    }
-    return set;
-  }, [messages]);
-  const tailOptimistic = useMemo(
-    () => optimisticItems.filter(item => !confirmedMessageKeys.has(item.key)),
-    [optimisticItems, confirmedMessageKeys],
-  );
-  const submittedMessages = useMemo(
-    () =>
-      new Map(
-        messages
-          .filter(m => (m.sender.id === selfUserId || m.sender_user_id === selfUserId) && m.interaction_reply)
-          .map(m => [m.interaction_reply!.source_message_id, m.id]),
-      ),
-    [messages, selfUserId],
-  );
-  const replacedIds = useMemo(() => buildReplacedInteractiveIds(messages), [messages]);
 
   const composerSnapshots = composerStore ?? composerStoreFor(selfUserId);
   const readDraft = useCallback(
@@ -839,11 +633,6 @@ export function MessagePane({
     void copyText(text).then((ok) => publishCopyResult(attemptToken, ok ? "success" : "error", null));
   }, [publishCopyResult]);
 
-  const mainMessagesById = useMemo(() => {
-    const map = new Map<string, Message>();
-    for (const msg of messages) map.set(msg.id, msg);
-    return map;
-  }, [messages]);
   const mainMessagesByIdRef = useRef(mainMessagesById);
   mainMessagesByIdRef.current = mainMessagesById;
 
@@ -1885,162 +1674,16 @@ export function MessagePane({
     if (el.scrollHeight > 0 && el.scrollHeight <= el.clientHeight) onLoadOlder();
   }, [hasMoreHistory, isLoadingHistory, messages.length, onLoadOlder]);
 
-  const [identityAnchor, setIdentityAnchor] = useState<IdentityCardAnchor | null>(null);
-  const visibleHumansById = useMemo(
-    () => new Map((contacts ?? []).filter(c => c.kind === "human" && c.user_id !== selfUserId).map(c => [c.user_id, c])),
-    [contacts, selfUserId]
-  );
-  const closeIdentityCard = useCallback(() => {
-    setIdentityAnchor(current => {
-      if (current?.element.isConnected) current.element.focus({ preventScroll: true });
-      return null;
-    });
-  }, []);
-  useEffect(() => {
-    setIdentityAnchor(null);
-  }, [conversation.id]);
-  useEffect(() => {
-    setIdentityAnchor(current => current?.element.isConnected ? current : null);
-  }, [openThreadId]);
-
-  const directAgent = conversation.type === "direct"
-    && !conversation.is_observer
-    && conversation.direct_kind !== "agent-agent"
-    ? conversation.participants.find(participant => participant.type === "agent")
-    : undefined;
-
-  const peer = kind === "direct-user" && selfUserId && !conversation.external_source
-    ? conversation.participants.find(p => p.type === "user" && !p.is_deleted
-        && !isExternalUnmappedActor(p) && (p.user_id ?? p.id) !== selfUserId)
-    : undefined;
-  const directHuman = peer && visibleHumansById.get(peer.user_id ?? peer.id);
-  const humanProfile = teamDiscoveryEnabled && directHuman ? `/people/${encodeURIComponent(directHuman.user_id)}` : undefined;
-
-  const openIdentityCard = useCallback(
-    (
-      actor: Actor,
-      element: HTMLElement,
-      options?: {
-        inDirectWithPeer?: boolean;
-        workRecordDeleted?: boolean;
-        placement?: "side" | "below" | "below-start";
-      },
-    ) => {
-      setIdentityAnchor(current =>
-        current?.element === element
-          ? null
-          : {
-              actor,
-              element,
-              placement: options?.placement,
-              inDirectWithPeer: options?.inDirectWithPeer,
-              workRecordDeleted: options?.workRecordDeleted,
-            },
-      );
-    },
-    [],
-  );
-
-  const isDirectPeerActor = useCallback(
-    (actor: Actor, senderUserId?: string): boolean => {
-      if (conversation.type !== "direct" || conversation.is_observer) return false;
-      if (actor.type === "agent") return Boolean(directAgent && directAgent.id === actor.id);
-      if (actor.type === "user") {
-        const uid = senderUserId || actor.user_id || actor.id;
-        return Boolean(peer && (peer.user_id ?? peer.id) === uid);
-      }
-      return false;
-    },
-    [conversation.type, conversation.is_observer, directAgent, peer],
-  );
-
-  const handleActorClick = useCallback(
-    (actor: Actor, element: HTMLElement) => {
-      if (isExternalUnmappedActor(actor)) return;
-      openIdentityCard(actor, element, { inDirectWithPeer: isDirectPeerActor(actor) });
-    },
-    [openIdentityCard, isDirectPeerActor],
-  );
-
-  const handleMentionChipClick = useCallback(
-    (targetId: string, resolvedDisplayName: string, element: HTMLElement) => {
-      const participant = conversation.participants.find(
-        p => (p.user_id || p.id) === targetId || p.id === targetId,
-      );
-      const contact = (contacts ?? []).find(
-        c => c.user_id === targetId || (c.kind === "agent" && c.agent_id === targetId),
-      );
-      const actor: Actor = participant
-        ? { ...participant, display_name: participant.display_name ?? resolvedDisplayName }
-        : contact
-          ? {
-              type: contact.kind === "agent" ? "agent" : "user",
-              id: contact.agent_id ?? contact.user_id,
-              user_id: contact.user_id,
-              display_name: contact.display_name,
-              ...(contact.role === "personal" ? { role: "personal" as const } : {}),
-              ...(contact.avatar_variant !== undefined ? { avatar_variant: contact.avatar_variant } : {}),
-              ...(contact.avatar_version !== undefined ? { avatar_version: contact.avatar_version } : {}),
-            }
-          : resolveMentionActor(targetId, resolvedDisplayName, conversation.participants);
-      if (isExternalUnmappedActor(actor)) return;
-      openIdentityCard(actor, element, { inDirectWithPeer: isDirectPeerActor(actor) });
-    },
-    [conversation.participants, contacts, openIdentityCard, isDirectPeerActor],
-  );
-
-  const quickMentionTargetFor = useCallback(
-    (message: Message, surface: "timeline" | "thread"): { userId: string; displayName: string } | null => {
-      if (
-        !isGroup ||
-        conversation.is_observer ||
-        conversation.external_source ||
-        conversation.can_write === false ||
-        conversation.dissolved_at
-      ) {
-        return null;
-      }
-      if (surface === "thread" ? !openThreadId : composerBusy) return null;
-      const { sender } = message;
-      if (sender.type === "system" || isExternalUnmappedActor(sender)) return null;
-      if (
-        sender.type === "user" &&
-        selfUserId &&
-        (sender.id === selfUserId || message.sender_user_id === selfUserId)
-      ) {
-        return null;
-      }
-      const participant =
-        sender.type === "agent"
-          ? conversation.participants.find(p => p.type === "agent" && !p.is_deleted && p.id === sender.id)
-          : conversation.participants.find(
-              p =>
-                p.type === "user" &&
-                !p.is_deleted &&
-                (p.user_id ?? p.id) === (message.sender_user_id || sender.user_id || sender.id),
-            );
-      if (!participant) return null;
-      return {
-        userId: participant.user_id || message.sender_user_id || participant.id,
-        displayName: participant.display_name || sender.display_name || participant.id,
-      };
-    },
-    [isGroup, conversation.is_observer, conversation.external_source, conversation.can_write, conversation.dissolved_at, conversation.participants, openThreadId, composerBusy, selfUserId],
-  );
-
-  const signatures = useMemo(() => new Map((contacts ?? []).flatMap(contact =>
-    contact.kind === "agent" && contact.agent_id && contact.role !== "personal" && contact.signature?.trim()
-      ? [[contact.agent_id, contact.signature.trim()] as const] : []
-  )), [contacts]);
-
-  const handleQuickMentionTimelineSender = useCallback(
-    (message: Message) => {
-      const target = quickMentionTargetFor(message, "timeline");
-      if (target) insertMention(target);
-    },
-    [quickMentionTargetFor, insertMention],
-  );
-
+  const {
+    identityAnchor, closeIdentityCard, directAgent, directHuman, humanProfile, openIdentityCard,
+    handleActorClick, handleMentionChipClick, quickMentionTargetFor,
+    handleQuickMentionTimelineSender, renderTimelineAvatar, renderMessageAvatar, chatActors,
+    headerDotStatus, headerAvatar, directSignature
+  } = useMessageIdentities({
+    conversation, contacts, teamDiscoveryEnabled, nodeStatus, headerAgentHealth,
+    headerAgentDisplayStatus, isMobile, selfUserId, messages, openThreadId, composerBusy,
+    insertMention
+  });
   const historyProcessLoadRef = useRef(historyProcess?.load);
   historyProcessLoadRef.current = historyProcess?.load;
   const hasHistoryProcess = Boolean(historyProcess);
@@ -2086,140 +1729,6 @@ export function MessagePane({
     (input: InteractionReplyInput, key: string) => Promise.resolve(onSendRef.current("", [], input, key)),
     [],
   );
-
-  const renderAvatarForSurface = useCallback(
-    (message: Message, surface: "timeline" | "thread", expanded: boolean) => {
-      const { sender } = message;
-      const name = sender.display_name ?? sender.id;
-      // The same root message can be visible in both panes at once.
-      const anchorKey = `${surface}:${message.id}`;
-      const avatar = <span className="chat-bubble-avatar" data-testid={`${surface === "thread" ? "thread-" : ""}message-avatar-${message.id}`}>
-        <Avatar id={sender.avatar_id ?? message.sender_user_id} size={30} />
-      </span>;
-
-      if (sender.type === "system" || isExternalUnmappedActor(sender)) {
-        return avatar;
-      }
-
-      const actorWithUserId: Actor = sender.user_id ? sender : { ...sender, user_id: message.sender_user_id };
-      const mobileQuickTarget = isMobile ? quickMentionTargetFor(message, surface) : null;
-
-      return (
-        <AvatarTriggerButton
-          ariaLabel={t("chat.identityCard.trigger", { name })}
-          ariaExpanded={expanded}
-          dataAnchor={anchorKey}
-          onClick={element =>
-            openIdentityCard(actorWithUserId, element, {
-              inDirectWithPeer: isDirectPeerActor(actorWithUserId, message.sender_user_id),
-              workRecordDeleted: Boolean(message.work_record_deleted),
-            })
-          }
-          onLongPress={
-            mobileQuickTarget
-              ? () => insertMention(mobileQuickTarget, surface === "thread" ? openThreadId ?? undefined : undefined)
-              : undefined
-          }
-        >
-          {avatar}
-        </AvatarTriggerButton>
-      );
-    },
-    [t, isMobile, quickMentionTargetFor, openIdentityCard, isDirectPeerActor, insertMention, openThreadId],
-  );
-
-  const renderTimelineAvatar = useCallback(
-    (message: Message, expanded: boolean) => renderAvatarForSurface(message, "timeline", expanded),
-    [renderAvatarForSurface],
-  );
-
-  function renderMessageAvatar(message: Message, surface: "timeline" | "thread") {
-    const anchorKey = `${surface}:${message.id}`;
-    return renderAvatarForSurface(
-      message,
-      surface,
-      identityAnchor?.element.dataset.identityAnchor === anchorKey,
-    );
-  }
-
-  const chatActorsCacheRef = useRef<Map<string, Actor>>(new Map());
-  const prevChatActorsRef = useRef<Actor[]>([]);
-  const chatActors = useMemo(() => {
-    const prevCache = chatActorsCacheRef.current;
-    const nextCache = new Map<string, Actor>();
-    const deduped = new Map<string, Actor>();
-    const putActor = (candidate: Actor) => {
-      const key = actorAvatarId(candidate);
-      const cached = prevCache.get(key);
-      const stabilized = cached && actorsEqual(cached, candidate) ? cached : candidate;
-      deduped.set(key, stabilized);
-      nextCache.set(key, stabilized);
-    };
-    for (const message of messages) {
-      const sender = message.sender.user_id === message.sender_user_id
-        ? message.sender
-        : { ...message.sender, user_id: message.sender_user_id };
-      putActor(sender);
-    }
-    for (const participant of conversation.participants) {
-      putActor(participant);
-    }
-    chatActorsCacheRef.current = nextCache;
-    const next = Array.from(deduped.values());
-    const prev = prevChatActorsRef.current;
-    if (prev.length === next.length && prev.every((actor, index) => actor === next[index])) {
-      return prev;
-    }
-    prevChatActorsRef.current = next;
-    return next;
-  }, [messages, conversation.participants]);
-  const hasHeaderAvatar = conversation.type === "group"
-    || Boolean(pairAvatarIds(conversation, selfUserId))
-    || Boolean(directAvatarId(conversation, selfUserId));
-  const headerContact = useMemo(() => {
-    if (kind !== "direct-agent") return undefined;
-    const peer = conversation.participants.find(p => p.type === "agent");
-    if (!peer) return undefined;
-    return contacts?.find(c => c.kind === "agent" && c.agent_id === peer.id);
-  }, [kind, conversation.participants, contacts]);
-
-  const headerHealth = useMemo(() => {
-    if (headerAgentHealth !== undefined) return headerAgentHealth;
-    return headerContact?.health ?? null;
-  }, [headerAgentHealth, headerContact]);
-
-  const headerDotStatus = useMemo(() => {
-    if (kind !== "direct-agent") return null;
-    if (headerAgentDisplayStatus) {
-      return headerAgentDisplayStatus === "online" || headerAgentDisplayStatus === "degraded" || headerAgentDisplayStatus === "offline"
-        ? headerAgentDisplayStatus
-        : null;
-    }
-    const peer = conversation.participants.find(p => p.type === "agent");
-    if (peer?.is_deleted) return null;
-    return agentAvatarDot({
-      node_status: nodeStatus,
-      health: headerHealth,
-      lifecycle_disabled: headerContact?.lifecycle_disabled,
-      lifecycle_stopping: headerContact?.lifecycle_stopping,
-      runtime_unavailable: headerContact?.runtime_unavailable,
-      is_deleted: peer?.is_deleted,
-    });
-  }, [kind, headerAgentDisplayStatus, conversation.participants, nodeStatus, headerHealth, headerContact]);
-
-  const headerAvatar = hasHeaderAvatar ? (
-    <ConversationAvatar
-      chat={conversation}
-      selfUserId={selfUserId}
-      size={34}
-      status={headerDotStatus}
-      groupLabel={t("chat.list.filters.group")}
-    />
-  ) : null;
-
-  const directSignature = directAgent && directAgent.role !== "personal" && !directAgent.id.startsWith("pa_")
-    ? signatures.get(directAgent.id)
-    : undefined;
 
   function workHrefFor(message: Message) {
     const { sender } = message;

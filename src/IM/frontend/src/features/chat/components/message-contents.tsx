@@ -21,7 +21,7 @@ import { lazyWithChunkRecovery } from "../../../app/lazy-chunk-recovery";
 import type { InteractionReplyInput } from "../interactive/types";
 import { renderInlineContent } from "./message-inline-content";
 import { MarkdownContent } from "./message-markdown";
-import type { MessagePaneProps } from "./message-pane";
+import type { MessagePaneProps } from "./message-pane-props";
 
 const InteractiveCard = lazyWithChunkRecovery(() => import("../interactive/interactive-card").then(module => ({default: module.InteractiveCard})));
 export function SystemNoticeBody({
