@@ -149,18 +149,21 @@ it.each(["other", "same", "discard", "clear", "leave", "account"] as const)(
   },
 );
 
-it("rechecks the latest generation when recovery starts before another chat's pending host invalidation", async () => {
+it.each([false,true])("waits for pending host invalidations before recovery retries (second queued: %s)", async second => {
   setDesktopBootContextForTest({imOrigin:origin, platform:"win32-x64", contextEpoch:1, readHistory:true});
   let releaseFirst!: (response:Response) => void;
   let releaseSuspend!: () => void;
   const first = new Promise<Response>(resolve => { releaseFirst = resolve; });
+  let releaseSecond!: () => void;
+  const secondSuspend = new Promise<void>(resolve => { releaseSecond = resolve; });
   const suspend = new Promise<void>(resolve => { releaseSuspend = resolve; });
   const remote = vi.spyOn(globalThis,"fetch").mockReturnValueOnce(first).mockImplementation(async () => reply());
   vi.mocked(desktopHistoryApi.write).mockImplementation(async change => {
     if (change.action === "suspend") {
-      await suspend;
-      vi.mocked(desktopHistoryApi.state).mockResolvedValue({...directory,generation:"next"});
-      return {generation:"next",bytes:0};
+      await (change.conversation_id === "b" ? suspend : secondSuspend);
+      const generation = change.conversation_id;
+      vi.mocked(desktopHistoryApi.state).mockResolvedValue({...directory,generation});
+      return {generation,bytes:0};
     }
     return {generation:change.generation,bytes:0};
   });
@@ -176,8 +179,10 @@ it("rechecks the latest generation when recovery starts before another chat's pe
   expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"suspend",conversation_id:"b",generation:"g"}));
   await act(async () => { releaseFirst(reply()); await first; });
   expect(desktopHistoryApi.write).not.toHaveBeenCalledWith(expect.objectContaining({action:"read"}));
-  await act(async () => { releaseSuspend(); await invalidation; await recovery; });
+  const queued = second && session.event({eventType:"conversation.membership_changed",payload:{conversation_id:"d"}});
+  await act(async () => { releaseSuspend(); await invalidation; });
+  await act(async () => { releaseSecond(); await queued; await recovery; });
   await act(async () => session.recover());
   expect(remote).toHaveBeenCalledTimes(2);
-  expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"read",conversation_id:"c",generation:"next"}));
+  expect(desktopHistoryApi.write).toHaveBeenCalledWith(expect.objectContaining({action:"read",conversation_id:"c",generation:second ? "d" : "b"}));
 });

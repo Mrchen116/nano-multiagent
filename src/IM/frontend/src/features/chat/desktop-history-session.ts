@@ -176,7 +176,11 @@ export class DesktopHistorySession {
     // but let recovery recheck entries the viewport has not retired.
     if (mark !== this.changes) {
       // Recovery may already be waiting on us while the host still applies the invalidation.
-      await this.localQueue;
+      let queued;
+      do {
+        queued = this.changes;
+        await this.localQueue;
+      } while (this.changes !== queued);
       return "retry" as const;
     }
     if (!result || this.state?.generation !== before.generation) return;
