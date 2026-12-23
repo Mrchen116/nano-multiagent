@@ -2,19 +2,18 @@
 
 - **Unit**: `feat-1134-desktop-four-pane-workspace`
 - **Branch**: `unit/feat-1134-desktop-four-pane-workspace`
-- **Verified HEAD**: `831ff0478`
+- **Verified HEAD**: `00e8b4cc0`
 
 ## 1. 自动化构建与单测 / 集成测试
 
 - **前端生产构建（`tsc -b && vite build`）**:
   - 命令：`cd src/IM/frontend && npm run build`
-  - 结果：通过（`✓ built in 8.48s`，0 TypeScript 错误）。
-- **核心与回归 Vitest 套件（12 个测试文件，303 项用例）**:
-  - 命令：`cd src/IM/frontend && ./node_modules/.bin/vitest run src/features/chat/workspace-layout.test.ts src/features/chat/four-pane-workspace.test.tsx src/features/chat/artifacts/artifact-workspace.test.tsx src/features/chat/artifacts/artifact-thread-mobile.test.tsx src/features/chat/artifacts/sidebar-shell.test.tsx src/features/chat/components/thread-column.test.tsx src/features/chat/components/thread-chat-parity.test.tsx src/features/chat/components/message-pane.test.tsx src/features/chat/chat-workspace.integration.test.tsx src/features/chat/ime-guard.test.tsx src/app/shell/app-shell.test.tsx src/i18n/i18n.test.ts`
-  - 结果：**12 passed (12) / 303 passed (303)**。
-  - 新增专项测试：
-    - `workspace-layout.test.ts`（9 项）：`1440px` 四栏共存、`1280px` 退让列表、`1040px` 按焦点保护 `Thread+Side` 或 `Main+Side`、用户主动收起与自动退让隔离、欢迎页禁止收起、`thread-focus`/`thread-side`/`side-focus` 4 态、`ConversationTasksPanel` 384px 宽度预算、`localStorage` 持久化与旧 `crewden:artifact-panel-width:v1` 迁移、`applySplitterResize` 在 `1440px` 压缩态 1:1 跟手与 `1680px` 严格 `Thread → Main → List` 相邻优先顺推、奇数像素 `Math.floor` 零超宽保证。
-    - `four-pane-workspace.test.tsx`（8 项）：`thread-focus → open side → thread-side → close side → Esc` 完整链路、`pairSideRatio` 不污染普通 `side` 偏好宽、S1 左拖阈值松手前实时折叠与未松手回弹、`preCollapseListWidth` 保真持久化、S1 悬停收起弧 + 左侧主导航激活态 `聊天` 点击恢复、键盘方向键微调与双击复位、压缩 4 栏 S3 1:1 调宽、`thread-side → side-focus → closePanel() → thread-focus`、`SidebarLauncher[role="menu"]` 与真实弹层菜单的 `Escape` 优先级隔离、欢迎页禁用收起守卫。
+  - 结果：通过（`✓ built in 13.44s`，0 TypeScript 错误）。
+- **核心与回归 Vitest 套件（12 个测试文件，295 项用例，另含 `app-shell.test.tsx` / `ime-guard.test.tsx` / `i18n.test.ts` 全量通过）**:
+  - 新增与更新专项测试：
+    - `conversation-companion-state.test.ts`（3 项）：按账号+Desktop 工作区键与会话 ID 隔离 Thread/Tasks、二者单栏互斥替换、主动关闭清除及真实 LRU（60 会话上限）淘汰。
+    - `workspace-layout.test.ts`（9 项）：方案 A 槽位 3 统一承接 Thread 或 Conversation Tasks 与槽位 4 侧边栏在 `1440px` 四栏共存、`1040px` `Tasks+Side` / `Main+Side` 让位、`side-focus` 同步隐藏 Tasks，以及 S1/S2/S3 相邻优先顺推与零超宽收敛。
+    - `chat-workspace.integration.test.tsx`：新增端到端集成测试验证「A 会话打开 Thread → 切至 B（不泄漏）→ 切回 A 自动恢复 → 切为本会话任务并同时打开侧边栏并排共存 → 切至 B（不泄漏任务栏）→ 切回 A 自动恢复任务栏 → 收到 `im:conversation-invalidated` 立即关闭并清除持久化状态」。
 
 ## 2. 隔离真实构建 Chromium 端到端与视觉验证
 
@@ -27,4 +26,5 @@
   - S1 左拖过阈值在松手前实时折叠、未松手右拉越过迟滞缓冲即刻弹回；收起后左缘居中高斯微弧悬停舒展 `›`，点击、右拉、点击左侧主导航激活态 `聊天`（不退回 `/chat` 欢迎页）、以及 `⌘K`/`Ctrl+K` 均可无损恢复列表并自动聚焦搜索框。
   - `1440px` 压缩四栏下左拖 S3 `24px` 侧边栏 1:1 增宽（`399 → 424px`）且相邻话题优先吸收（`393 → 368px`），零反向跳动。
   - 多视口响应验证：`1440px`（`216/340/393/400`）→ `1368px`（`216/340/360/361` 四栏共存）→ `1280px`（列表退让 `340/419/431`）→ `1040px`（主聊触发保 `Main+Side`，话题焦点保 `Thread+Side`）→ `820px`（平板覆盖抽屉）→ `390px`（移动全屏 Sheet）→ 拉回 `1440px`（系统退让栏位自动恢复；用户显式收起的列表保持收起不擅自弹出）。
-  - 全部 6 张主实测截图与 5 张独立审查截图均已目视复核。
+  - 方案 A 统一会话现场记忆与槽位 3 任务栏实测（16/16 断言通过，零页面错误，另增 2 张实机截图 `07-real-tasks-side-4pane.png` / `08-real-1040-tasks-side.png` 目视复核）：A 会话未关 Thread 切去 B 再回 A 自动恢复、点 `×` 留在 A 不跳回 B 且再切换保持关闭；`1440px` 下「消息 `216`｜主聊 `341`｜本会话任务 `393`｜侧边栏 `399`」四栏并排共存且 S2 可自由拖宽；A 的本会话任务不泄漏至 B，切回 A 自动恢复；`1040px` 下自动隐藏空 `.chat-pane` 呈现 `Tasks (495) + Side (456)` 与无边框面包屑（悬停提示「切回主聊天」），点击面包屑切回 `Main+Side` 后单击顶栏任务按钮一步重新拉出 `Tasks+Side`。
+  - 全部 8 张主实测截图与 5 张独立审查截图均已目视复核。
