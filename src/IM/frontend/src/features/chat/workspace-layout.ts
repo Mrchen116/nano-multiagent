@@ -13,7 +13,6 @@
 
 export const RAIL_WIDTH_PX = 88;
 export const DESKTOP_FOUR_PANE_MIN_VIEWPORT_PX = 1024;
-export const TASKS_RAIL_WIDTH_PX = 384;
 
 export const MIN_PANE_WIDTHS = {
   list: 216,
@@ -59,14 +58,12 @@ export interface SolveWorkspaceLayoutInput {
   hasConversation: boolean;
   /** Explicit user collapse state for the conversation list (never mutated by auto-yielding). */
   userCollapsedList: boolean;
-  /** Whether a thread is open in the active conversation. */
+  /** Whether a thread is open in the active conversation (Slot 3: Thread). */
   threadOpen: boolean;
-  /** Whether the inline desktop side panel (Artifact / Browser / Terminal / Work) is open. */
+  /** Whether the inline desktop side panel (Artifact / Browser / Terminal / Work) is open (Slot 4). */
   sideOpen: boolean;
-  /** Whether the right-hand desktop conversation tasks rail is open (mutually exclusive with thread/side). */
+  /** Whether the desktop conversation tasks panel is open in Slot 3 (mutually exclusive with Thread, coexists with Side). */
   tasksRailOpen?: boolean;
-  /** Width reserved for the conversation tasks rail when open (defaults to TASKS_RAIL_WIDTH_PX). */
-  tasksRailWidth?: number;
   /** Current user-intent focus mode. */
   focusMode: WorkspaceFocusMode;
   /** Which discussion pane owns user focus when space forces one chat pane to yield. */
@@ -116,13 +113,14 @@ export function solveWorkspaceLayout(input: SolveWorkspaceLayoutInput): SolvedWo
     threadOpen,
     sideOpen,
     tasksRailOpen = false,
-    tasksRailWidth = TASKS_RAIL_WIDTH_PX,
     activeDiscussion,
     prefWidths,
   } = input;
 
   const effectiveCollapsedList = hasConversation && userCollapsedList;
-  const effectiveTasksWidth = tasksRailOpen && !threadOpen && !sideOpen ? Math.max(0, tasksRailWidth) : 0;
+  // Slot 3 hosts either Thread or Conversation Tasks (mutually exclusive) and shares the
+  // unified 4-pane geometry, S2 resize handle, and responsive yielding with Slot 4 (Side).
+  const slot3Open = threadOpen || tasksRailOpen;
 
   let effectiveFocusMode: WorkspaceFocusMode = input.focusMode;
   if (effectiveFocusMode === "thread-focus" && !threadOpen) {
@@ -135,7 +133,7 @@ export function solveWorkspaceLayout(input: SolveWorkspaceLayoutInput): SolvedWo
 
   let wantList = !effectiveCollapsedList;
   let wantMain = true;
-  let wantThread = threadOpen;
+  let wantThread = slot3Open;
   let wantSide = sideOpen;
 
   if (effectiveFocusMode === "thread-focus") {
@@ -156,7 +154,7 @@ export function solveWorkspaceLayout(input: SolveWorkspaceLayoutInput): SolvedWo
   }
 
   const yielded = { list: false, main: false, thread: false };
-  const usableW = Math.max(0, Math.floor(workspaceWidth) - effectiveTasksWidth);
+  const usableW = Math.max(0, Math.floor(workspaceWidth));
 
   const minRequired = (l: boolean, m: boolean, t: boolean, s: boolean): number => {
     const count = Number(l) + Number(m) + Number(t) + Number(s);

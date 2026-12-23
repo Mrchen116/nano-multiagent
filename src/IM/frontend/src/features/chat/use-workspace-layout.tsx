@@ -141,6 +141,7 @@ export function WorkspaceLayoutProvider({
   const prevModeBeforeSideFocusRef = useRef<WorkspaceFocusMode>("normal");
   const prevSideOpenRef = useRef(sideOpen);
   const prevThreadOpenRef = useRef(threadOpen);
+  const prevTasksRailOpenRef = useRef(tasksRailOpen);
   const prevConversationIdRef = useRef(conversationId);
   const anchorCapturersRef = useRef<Map<string, () => void>>(new Map());
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
@@ -185,12 +186,19 @@ export function WorkspaceLayoutProvider({
     }
   }, [conversationId, artifact.isExpanded, artifact.setExpanded]);
 
-  // Sync tasks rail mutual exclusion: reset focus mode cleanly.
+  // Sync Slot 3 Conversation Tasks transitions (shares Slot 3 anchor with Thread; exits thread-focus cleanly).
   useEffect(() => {
-    if (tasksRailOpen && focusMode !== "normal") {
-      setFocusMode("normal");
+    const wasOpen = prevTasksRailOpenRef.current;
+    prevTasksRailOpenRef.current = tasksRailOpen;
+    if (!wasOpen && tasksRailOpen) {
+      setActiveDiscussionState("thread");
+      if (focusMode === "thread-focus" || focusMode === "thread-side") {
+        setFocusMode("normal");
+      }
+    } else if (wasOpen && !tasksRailOpen && !threadOpen) {
+      setActiveDiscussionState("main");
     }
-  }, [tasksRailOpen, focusMode]);
+  }, [tasksRailOpen, threadOpen, focusMode]);
 
   // Sync threadOpen transitions.
   useEffect(() => {
@@ -199,10 +207,12 @@ export function WorkspaceLayoutProvider({
     if (!wasOpen && threadOpen) {
       setActiveDiscussionState("thread");
     } else if (wasOpen && !threadOpen) {
-      setActiveDiscussionState("main");
+      if (!tasksRailOpen) {
+        setActiveDiscussionState("main");
+      }
       setFocusMode((curr) => (curr === "thread-focus" || curr === "thread-side" ? "normal" : curr));
     }
-  }, [threadOpen]);
+  }, [threadOpen, tasksRailOpen]);
 
   // Sync sideOpen transitions (including the killer Thread Focus -> Thread+Side pair workflow!).
   useEffect(() => {

@@ -7,9 +7,16 @@ import {
   type ConversationTaskFilter
 } from "../tasks/conversation-tasks-prefs";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useArtifactWorkspace } from "./artifacts/artifact-context";
 import type { Conversation } from "./chat-types";
+import {
+  getConversationCompanion,
+  loadConversationCompanions,
+  saveConversationCompanions,
+  setConversationCompanion,
+  type ConversationCompanionState,
+} from "./conversation-companion-state";
 import { WorkspaceLayoutProvider, useOptionalWorkspaceLayout } from "./use-workspace-layout";
 import { RAIL_WIDTH_PX } from "./workspace-layout";
 
@@ -31,7 +38,11 @@ export function useChatPanels({
   displayConversation, closeThread, openThread, showList
 }: ChatPanelsOptions) {
   const queryClient = useQueryClient();
-  const [desktopTasksOpen, setDesktopTasksOpen] = useState(() => readConversationTaskPrefs(selfUserId).desktopOpen);
+  const [companions, setCompanions] = useState<Record<string, ConversationCompanionState>>(() =>
+    loadConversationCompanions(selfUserId),
+  );
+  const companionsRef = useRef(companions);
+  companionsRef.current = companions;
   const [tasksFilter, setTasksFilter] = useState<ConversationTaskFilter>(() => readConversationTaskPrefs(selfUserId).filter);
   const [mobileTasksOpen, setMobileTasksOpen] = useState(false);
   const [hasOpenThread, setHasOpenThread] = useState(Boolean(threadLocator));
@@ -39,6 +50,20 @@ export function useChatPanels({
     typeof window !== "undefined" ? window.innerWidth : 1280,
   );
   const [workspaceWidth, setWorkspaceWidth] = useState<number>(0);
+
+  const updateCompanion = useCallback(
+    (targetConversationId: string | null | undefined, next: ConversationCompanionState) => {
+      if (!targetConversationId) return;
+      setCompanions((prev) => {
+        const updated = setConversationCompanion(prev, targetConversationId, next);
+        if (updated === prev) return prev;
+        companionsRef.current = updated;
+        saveConversationCompanions(selfUserId, updated);
+        return updated;
+      });
+    },
+    [selfUserId],
+  );
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -56,6 +81,8 @@ export function useChatPanels({
     return () => obs.disconnect();
   }, []);
 
+  const currentCompanion = getConversationCompanion(companions, conversationId);
+  const desktopTasksOpen = currentCompanion.kind === "tasks";
   const isGroupKind = displayConversation?.type === "group";
   const supportsConversationTasks = isConversationTasksEligible(activeConversation);
   const isTasksRailVisible = resolveConversationTasksVisible({
@@ -66,9 +93,12 @@ export function useChatPanels({
     hasActiveThread: Boolean(threadLocator),
   });
 
+  // Reload account-isolated per-conversation companion state and task filter on account switch/logout.
   useEffect(() => {
+    const loaded = loadConversationCompanions(selfUserId);
+    companionsRef.current = loaded;
+    setCompanions(loaded);
     const prefs = readConversationTaskPrefs(selfUserId);
-    setDesktopTasksOpen(prefs.desktopOpen);
     setTasksFilter(prefs.filter);
     setMobileTasksOpen(false);
   }, [selfUserId]);
@@ -77,14 +107,43 @@ export function useChatPanels({
     setMobileTasksOpen(false);
   }, [conversationId]);
 
-  function updateDesktopTasksOpen(next: boolean) {
-    setDesktopTasksOpen(next);
-    writeConversationTaskPrefs(selfUserId, { desktopOpen: next, filter: tasksFilter });
-  }
+  // Remember the active URL thread for this conversation so switching away and returning restores it.
+  useEffect(() => {
+    if (!conversationId || !threadLocator) return;
+    updateCompanion(conversationId, { kind: "thread", threadRootId: threadLocator });
+  }, [conversationId, threadLocator, updateCompanion]);
+
+  const updateDesktopTasksOpen = useCallback(
+    (next: boolean) => {
+      if (!conversationId) return;
+      updateCompanion(conversationId, next ? { kind: "tasks" } : { kind: "none" });
+    },
+    [conversationId, updateCompanion],
+  );
+
+  const handleCloseThread = useCallback(() => {
+    if (conversationId) {
+      updateCompanion(conversationId, { kind: "none" });
+    }
+    closeThread();
+  }, [conversationId, updateCompanion, closeThread]);
+
+  const getConversationTargetUrl = useCallback(
+    (targetConversationId: string): string => {
+      const base = `/chat/${encodeURIComponent(targetConversationId)}`;
+      if (isMobile) return base;
+      const saved = getConversationCompanion(companionsRef.current, targetConversationId);
+      if (saved.kind === "thread" && saved.threadRootId) {
+        return `${base}?thread=${encodeURIComponent(saved.threadRootId)}`;
+      }
+      return base;
+    },
+    [isMobile],
+  );
 
   function updateTasksFilter(next: ConversationTaskFilter) {
     setTasksFilter(next);
-    writeConversationTaskPrefs(selfUserId, { desktopOpen: desktopTasksOpen, filter: next });
+    writeConversationTaskPrefs(selfUserId, { desktopOpen: false, filter: next });
   }
 
   function toggleConversationTasks() {
@@ -93,8 +152,8 @@ export function useChatPanels({
       return;
     }
     if (threadLocator) {
-      closeThread();
       updateDesktopTasksOpen(true);
+      closeThread();
       return;
     }
     updateDesktopTasksOpen(!desktopTasksOpen);
@@ -121,6 +180,7 @@ export function useChatPanels({
         <ConversationTasksPanel
           key={`tasks:${selfUserId ?? ""}:${activeConversation.id}`}
           conversationId={activeConversation.id}
+          conversationTitle={displayConversation?.title ?? activeConversation.title}
           canCreate={Boolean(activeConversation.can_write && !activeConversation.dissolved_at)}
           mobile={isMobile}
           filter={tasksFilter}
@@ -139,31 +199,22 @@ export function useChatPanels({
   return {
     desktopTasksOpen, setHasOpenThread, viewportWidth, workspaceWidth, isGroupKind,
     supportsConversationTasks, isTasksRailVisible, updateDesktopTasksOpen,
-    toggleConversationTasks, threadIsOpen, artifactAsDrawer,
-    availableArtifactRowWidth, tasksPanel
+    toggleConversationTasks, handleCloseThread, getConversationTargetUrl,
+    threadIsOpen, artifactAsDrawer, availableArtifactRowWidth, tasksPanel
   };
 }
 
 function ChatWorkspaceShellInner({
   chatRootRef,
   artifactAsDrawer,
-  tasksRailOpen,
   children,
 }: {
   chatRootRef: React.RefObject<HTMLDivElement | null>;
   artifactAsDrawer: boolean;
-  tasksRailOpen: boolean;
   children: React.ReactNode;
 }) {
-  const { isOpen, isExpanded, closePanel } = useArtifactWorkspace();
+  const { isOpen, isExpanded } = useArtifactWorkspace();
   const layout = useOptionalWorkspaceLayout();
-
-  // Keep right-hand Tasks rail and inline Artifact Panel mutually exclusive on desktop.
-  useEffect(() => {
-    if (tasksRailOpen && isOpen && !artifactAsDrawer) {
-      closePanel();
-    }
-  }, [tasksRailOpen, isOpen, artifactAsDrawer, closePanel]);
 
   const inlineOpen = isOpen && !artifactAsDrawer;
   const desktopFourPane = Boolean(layout?.isDesktopFourPane);
@@ -243,7 +294,6 @@ export function ChatWorkspaceShell({
       <ChatWorkspaceShellInner
         chatRootRef={chatRootRef}
         artifactAsDrawer={artifactAsDrawer}
-        tasksRailOpen={tasksRailOpen}
       >
         {children}
       </ChatWorkspaceShellInner>

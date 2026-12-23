@@ -154,23 +154,52 @@ describe("solveWorkspaceLayout (feat-1134)", () => {
     expect(sideSolo.widths.side).toBe(1352);
   });
 
-  it("accounts for desktop ConversationTasksPanel width budget when tasksRailOpen is true", () => {
-    const solved = solveWorkspaceLayout({
-      workspaceWidth: 940,
+  it("hosts desktop ConversationTasksPanel inside unified Slot 3 alongside Side Workspace (Scheme A)", () => {
+    // At 1440px (workspaceWidth = 1352px): List + Main + Tasks (Slot 3) + Side (Slot 4) all coexist cleanly!
+    const fourPaneTasks = solveWorkspaceLayout({
+      workspaceWidth: 1440 - RAIL_WIDTH_PX,
       hasConversation: true,
       userCollapsedList: false,
       threadOpen: false,
-      sideOpen: false,
       tasksRailOpen: true,
-      tasksRailWidth: 384,
+      sideOpen: true,
       focusMode: "normal",
-      activeDiscussion: "main",
+      activeDiscussion: "thread",
       prefWidths: basePrefs,
     });
-    // usableW = 940 - 384 = 556 < 216 + 340 + 1 = 557 -> list yields so main stays >= 340
-    expect(solved.visible).toEqual({ list: false, main: true, thread: false, side: false });
-    expect(solved.yielded.list).toBe(true);
-    expect(solved.widths.main).toBe(556);
+    expect(fourPaneTasks.visible).toEqual({ list: true, main: true, thread: true, side: true });
+    expect(fourPaneTasks.widths.list).toBeGreaterThanOrEqual(MIN_PANE_WIDTHS.list);
+    expect(fourPaneTasks.widths.main).toBeGreaterThanOrEqual(MIN_PANE_WIDTHS.main);
+    expect(fourPaneTasks.widths.thread).toBeGreaterThanOrEqual(MIN_PANE_WIDTHS.thread);
+    expect(fourPaneTasks.widths.side).toBeGreaterThanOrEqual(MIN_PANE_WIDTHS.side);
+
+    // At 1040px with Tasks + Side open: activeDiscussion='thread' protects Tasks+Side, 'main' protects Main+Side.
+    const narrowTasksSide = solveWorkspaceLayout({
+      workspaceWidth: 1040 - RAIL_WIDTH_PX,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: false,
+      tasksRailOpen: true,
+      sideOpen: true,
+      focusMode: "normal",
+      activeDiscussion: "thread",
+      prefWidths: basePrefs,
+    });
+    expect(narrowTasksSide.visible).toEqual({ list: false, main: false, thread: true, side: true });
+
+    // Expanding Side Panel (`side-focus`) cleanly hides Tasks too.
+    const sideSolo = solveWorkspaceLayout({
+      workspaceWidth: 1440 - RAIL_WIDTH_PX,
+      hasConversation: true,
+      userCollapsedList: false,
+      threadOpen: false,
+      tasksRailOpen: true,
+      sideOpen: true,
+      focusMode: "side-focus",
+      activeDiscussion: "thread",
+      prefWidths: basePrefs,
+    });
+    expect(sideSolo.visible).toEqual({ list: false, main: false, thread: false, side: true });
   });
 
   it("persists and clamps preferences and migrates legacy artifact-panel-width", () => {

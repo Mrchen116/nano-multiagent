@@ -55,7 +55,7 @@ WorkspaceLayoutProvider (use-workspace-layout.tsx)
    - 实际 `.im-shell-rail` 宽 `88px`（`RAIL_WIDTH_PX = 88`，不改主导航宽度以免影响全站页面）；回退工作区宽度为 `Math.max(0, viewportWidth - (isMobile ? 0 : 88))`。
    - 最小可用宽：`list = 216px`（默认 `280px`，最大 `380px`）、`main = 340px`（`flex: 1`）、`thread = 360px`（默认 `460px`）、`side = 360px`（默认 `480px`）；对照模式（`thread-side`）默认比例 `52% / 48%`（独立字段 `pairSideRatio`）。
    - 四栏最小宽与 3 条 `1px` 分隔线之和为 `1279px`（`216 + 340 + 360 + 360 + 3`），对应含 `88px` 主导航的 `1367px` 视口（1440px MacBook Pro 有效工作区 `1352px >= 1279px`，可四栏共存）。
-   - 纳入桌面本会话任务栏预算：当 `tasksRailOpen` 为真（与话题/侧边栏互斥，固定宽 `336px` 或详情态 `384px`）时，求解器预留 `tasksWidth` 空间，若 `list + main + tasksWidth > W` 则优先压缩或自动退让 `list`，并限制 `S1` 最大拖拽右边界，确保全视口零溢出。
+   - **方案 A 统一第三栏与按会话独立记忆（`conversation-companion-state.ts` + `use-chat-panels.tsx`）**：桌面第三栏统一承接本会话协同面板（**话题 `ThreadColumn` 与本会话任务 `ConversationTasksPanel` 二选一互斥**），共享 `MIN_PANE_WIDTHS.thread = 360`、`--ws-thread-width`、`S2` 拖拽调宽与窄窗自动退让，且可与第四栏右侧工作台（`DesktopSidebarHostPanel`）并排共存不互相强关。窗口骨架（列表收放与栏宽偏好）跟窗口走，而第三栏（话题/本会话任务）与第四栏（工作台标签）统一按登录账号与会话 ID 独立持久化（`crewden:conversation-companion:v1:<userId>`，上限 60 会话）：切至新会话只展示新会话现场（绝不跨会话泄漏任务栏），切回原会话自动恢复未手动关闭的话题或本会话任务，主动点击 `×`（或常规态 `Esc` 关话题）才清除，显式深链/消息定位优先，移动端窄屏切会话不自动弹出覆盖层。
    - 确定性退让顺序（仅 `viewportWidth >= 1024px` 桌面模式生效；`< 1024px` 保持既有 `768–1023px` 抽屉与 `< 768px` 移动单栏）：① 先退 `list`（`yielded.list = true`）→ ② 仍不足时退非焦点聊天栏（`activeDiscussion === "thread"` 退 `main` 保「话题 + 侧栏」，否则退 `thread` 保「主聊 + 侧栏」）。
    - **严格状态隔离**：`userCollapsedList`（仅在有选中会话且非欢迎页时允许为 `true`）与 `yielded.list` 分字段维护；窗口变宽仅恢复 `yielded`，绝不弹出 `userCollapsedList`；`localStorage` 仅保存手动拖拽后的 `prefWidths`（与独立 `pairSideRatio`），临时压缩或聚焦模式绝不覆写偏好（`thread-side` 下拖动 S3 仅更新 `pairSideRatio`，不调用 `ArtifactWorkspaceContext.setPanelWidth`）。
 
@@ -83,7 +83,7 @@ WorkspaceLayoutProvider (use-workspace-layout.tsx)
      - 侧边栏 `Maximize2` / `Minimize2`（与 `ArtifactWorkspaceContext.isExpanded` 双向同步）：
        - 展开 → 记录 `prevModeBeforeSideFocus` 并进入 `side-focus`（同步隐藏 `.chat-sidebar`、`.chat-pane-main` 与 `.chat-thread-column`，修复既有展开仍残留列表的缺陷）；
        - 还原 → 回到 `prevModeBeforeSideFocus`；在 `side-focus` 关闭侧边栏 → 回到 `prevModeBeforeSideFocus === "thread-side" ? "thread-focus" : "normal"`。
-     - 关闭话题（`×`）时若处于 `thread-focus` / `thread-side` → 自动复位为 `normal`；切换会话时自动复位为 `normal`（原话题按路由关闭、草稿保留，侧边栏沿用现有跨会话策略）；开启桌面本会话任务栏时（与侧边栏/话题互斥）自动复位为 `normal`。
+     - 关闭话题（`×`）时若处于 `thread-focus` / `thread-side` → 自动复位为 `normal` 并清除该会话记住的话题态；切换会话时自动退出全宽聚焦态回 `normal`，并按会话独立恢复目标会话记住的话题、本会话任务栏与侧边栏标签；在第三栏从话题切换至本会话任务栏时自动退出 `thread-focus` / `thread-side` 回 `normal`，保留第四栏侧边栏并排共存。
    - **`activeDiscussion` 追踪**：打开话题设 `"thread"`，关闭话题设 `"main"`，点击/聚焦 `.chat-pane-main` 设 `"main"`，点击/聚焦 `.chat-thread-column` 设 `"thread"`。
    - **无冗余顶栏与面包屑**：
      - `.chat-pane-header` 桌面左内边距统一对齐 `.chat-pane-messages`（`20px`，`< 768px` 移动端保持现有返回按钮布局不变），确保主聊天顶栏头像与消息流头像严格左对齐；

@@ -2751,6 +2751,45 @@ describe("ChatWorkspacePage — integration", () => {
     expect(screen.getByRole("region", { name: "Research Squad" })).toBe(chat);
   });
 
+  it("remembers open Thread and Conversation Tasks per conversation and coexists Tasks (Slot 3) with Side Panel (Slot 4)", async () => {
+    const user = userEvent.setup();
+    renderAtRoute("/chat/c2?thread=m1");
+    const squadChat = await screen.findByRole("region", { name: "Research Squad" });
+    expect(await within(squadChat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+
+    // Switch to another conversation (c1 / Direct with Planner) -> c2's Thread must not leak into c1.
+    const sidebar = screen.getByRole("complementary", { name: "Messages" });
+    await user.click(within(sidebar).getByRole("button", { name: /Planner/i }));
+    const directChat = await screen.findByRole("region", { name: /Planner/i });
+    expect(within(directChat).queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+
+    // Switch back to c2 -> unclosed Thread automatically restores!
+    await user.click(within(sidebar).getByRole("button", { name: /Research Squad/i }));
+    const restoredChat = await screen.findByRole("region", { name: "Research Squad" });
+    expect(await within(restoredChat).findByRole("complementary", { name: "Thread" })).toBeInTheDocument();
+
+    // Switch Slot 3 in c2 from Thread -> Conversation Tasks, and open Side Panel (Slot 4) alongside it.
+    await user.click(within(restoredChat).getByRole("button", { name: "Open conversation tasks" }));
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+    expect(within(restoredChat).queryByRole("complementary", { name: "Thread" })).not.toBeInTheDocument();
+
+    await user.click(within(restoredChat).getByTestId("chat-header-artifacts-toggle"));
+    expect(await screen.findByTestId("artifact-panel")).toBeInTheDocument();
+    // Scheme A: opening Side Workspace (Slot 4) does NOT force-close Conversation Tasks (Slot 3).
+    expect(screen.getByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+
+    // Switch to c1 -> c2's Tasks MUST NOT leak into c1!
+    await user.click(within(sidebar).getByRole("button", { name: /Planner/i }));
+    await screen.findByRole("region", { name: /Planner/i });
+    expect(screen.queryByRole("complementary", { name: "Conversation tasks" })).not.toBeInTheDocument();
+
+    // Switch back to c2 -> c2's Tasks automatically restores!
+    await user.click(within(sidebar).getByRole("button", { name: /Research Squad/i }));
+    await screen.findByRole("region", { name: "Research Squad" });
+    expect(await screen.findByRole("complementary", { name: "Conversation tasks" })).toBeInTheDocument();
+  });
+
   it("feat-438: group ⚙ opens Group settings (does not navigate to an agent config)", async () => {
     const user = userEvent.setup();
     renderAtRoute("/chat/c2");

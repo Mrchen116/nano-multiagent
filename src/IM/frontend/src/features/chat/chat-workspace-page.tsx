@@ -135,9 +135,9 @@ export function ChatWorkspacePage() {
   });
   const showList = !isMobile || !conversationId;
   const {
-    desktopTasksOpen, setHasOpenThread, viewportWidth, workspaceWidth, isGroupKind, supportsConversationTasks,
-    isTasksRailVisible, updateDesktopTasksOpen, toggleConversationTasks, threadIsOpen,
-    artifactAsDrawer, availableArtifactRowWidth, tasksPanel
+    setHasOpenThread, viewportWidth, workspaceWidth, isGroupKind, supportsConversationTasks,
+    isTasksRailVisible, toggleConversationTasks, handleCloseThread, getConversationTargetUrl,
+    threadIsOpen, artifactAsDrawer, availableArtifactRowWidth, tasksPanel
   } = useChatPanels({
     conversationId, threadLocator, chatRootRef, isMobile, selfUserId, activeConversation,
     displayConversation, closeThread, openThread, showList
@@ -311,12 +311,9 @@ export function ChatWorkspacePage() {
     isGroupKind, globalAgentIds, manageableWorkAgentIds, soloState, setShowNewChat
   });
   const handleArtifactPanelOpen = useCallback(() => {
-    if (!isMobile && desktopTasksOpen) {
-      updateDesktopTasksOpen(false);
-    }
     setShowGroupSettings(false);
     setGroupIdentityAnchor(null);
-  }, [isMobile, desktopTasksOpen]);
+  }, []);
   const {
     handleComposeMessage, composerStore, draftPreviews, replacementDialog
   } = useChatDrafts({
@@ -352,7 +349,7 @@ export function ChatWorkspacePage() {
       showFirstUseWelcome={showFirstUseWelcome}
       isMobile={isMobile}
       artifactAsDrawer={artifactAsDrawer}
-      tasksRailOpen={isTasksRailVisible}
+      tasksRailOpen={!isMobile && isTasksRailVisible}
       threadOpen={threadIsOpen}
       viewportWidth={viewportWidth}
       workspaceWidth={workspaceWidth}
@@ -436,7 +433,7 @@ export function ChatWorkspacePage() {
                 onToggleMute={isOnlineAuth ? handleSidebarToggleMute : undefined}
                 onMarkRead={isOnlineAuth ? handleSidebarMarkRead : undefined}
                 onSelect={() => personalBinding
-                  ? navigate(`/chat/${personalBinding.conversation_id}`)
+                  ? navigate(getConversationTargetUrl(personalBinding.conversation_id))
                   : personalSetupPending
                     ? setShowPersonalAgentSetup(true)
                     : navigate('/onboarding')}
@@ -445,7 +442,7 @@ export function ChatWorkspacePage() {
           </>}
           selfUserId={selfUserId}
           activeConversationId={conversationId ?? null}
-          onSelect={(id) => navigate(`/chat/${id}`, {flushSync:Boolean(desktopHistory?.visible(id))})}
+          onSelect={(id) => navigate(getConversationTargetUrl(id), {flushSync:Boolean(desktopHistory?.visible(id))})}
           searchMessages={searchMessages}
           initialSearch={queryClient.getQueryData(["chat", "sidebar-search", selfUserId])}
           onSearchChange={state => queryClient.setQueryData(["chat", "sidebar-search", selfUserId], state)}
@@ -541,7 +538,7 @@ export function ChatWorkspacePage() {
             unreadThreads={hasContextWindow ? undefined : unreadThreads}
             onJumpToUnreadThread={handleJumpToUnreadThread}
             onOpenThread={openThread}
-            onCloseLocatedThread={closeThread}
+            onCloseLocatedThread={handleCloseThread}
             cooperationAgent={activeConversation && messagesQuery.isSuccess && !messagesQuery.isFetching && paging.hasMoreHistory === false && messagesQuery.data.items.length === 0 ? cooperationAgent : undefined}
             returnNavigation={location.state?.personalAgentReturn && personalBinding && !isPersonalConversation
               ? <button type="button" onClick={()=>navigate(`/chat/${encodeURIComponent(personalBinding.conversation_id)}`)}>{t('pa.return','← 返回个人助手')}</button>
@@ -653,6 +650,8 @@ export function ChatWorkspacePage() {
       {showPersonalAgentSetup && personalAgent.data && <PersonalAgentDialog state={personalAgent.data} nodes={nodesQuery.data??[]} onClose={()=>setShowPersonalAgentSetup(false)} onCreated={id=>{setShowPersonalAgentSetup(false);navigate(`/chat/${id}`);}}/>}
       {!showFirstUseWelcome && showDetail && displayConversation && (
         <>
+          {!isMobile && isTasksRailVisible && <WorkspaceSplitter kind="s2" />}
+          {tasksPanel}
           <WorkspaceSplitter kind="s3" testId="artifact-resize-handle" />
           <DesktopSidebarHostPanel
             asDrawer={artifactAsDrawer}
@@ -661,8 +660,7 @@ export function ChatWorkspacePage() {
           />
         </>
       )}
-      {tasksPanel}
-      {showPublicGroups && <PublicGroupsModal groups={publicGroupsQuery.data} pending={publicGroupsQuery.isPending} error={publicGroupsQuery.isError} onRetry={() => void publicGroupsQuery.refetch()} onClose={closePublicGroups} onSelect={chat => { setShowPublicGroups(false); navigate(`/chat/${chat.id}`); }} />}
+      {showPublicGroups && <PublicGroupsModal groups={publicGroupsQuery.data} pending={publicGroupsQuery.isPending} error={publicGroupsQuery.isError} onRetry={() => void publicGroupsQuery.refetch()} onClose={closePublicGroups} onSelect={chat => { setShowPublicGroups(false); navigate(getConversationTargetUrl(chat.id)); }} />}
       {showNewChat && <NewChatModal onClose={() => setShowNewChat(false)} onSelect={openDirectChatWithContact} />}
       {newGroupDialog}
       {distillDialog}
