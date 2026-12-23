@@ -1,4 +1,4 @@
-use super::platform::node_rel_path;
+use super::node_rel_path;
 use crate::config::DesktopPaths;
 use serde_json::Value;
 use std::fs;

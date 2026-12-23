@@ -27,10 +27,7 @@ pub use publication::verify_ready_ui_version_root;
 pub(crate) use publication::{
     clear_stale_pending_update_state, lock_versions, publication_expired, publish_seed_directory, publish_version, PublicationLock,
 };
-pub(crate) use seed::{
-    ensure_seed_bundle_installed_with_available_bytes,
-    prepare_installer_seed,
-};
+pub(crate) use seed::prepare_installer_seed;
 pub use seed::{ensure_seed_bundle_installed, reconcile_ready_seed_bundle};
 use serde_json::{json, Value};
 pub use shell::{open_external_scheme_url, open_external_url, open_or_reveal_workspace_path};
@@ -38,7 +35,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
-pub(crate) use storage::classify_seed_error_for_os;
+// Keep the crate entry points used by seed tests even in non-test builds.
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use {seed::ensure_seed_bundle_installed_with_available_bytes, storage::classify_seed_error_for_os};
 pub use storage::{
     classify_seed_error, query_available_disk_bytes, seed_error_guidance, SeedErrorKind,
 };
