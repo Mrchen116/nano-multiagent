@@ -4,6 +4,8 @@
 
 ## Changelog
 
+- R1 明确复查淘汰规则，补实际隔离操作与 Windows IPC 路径、镜像 delta。
+
 ## 现状分析
 
 ### 涉及范围
@@ -29,6 +31,8 @@
 - 以能力读取、提示预览、配置校验最终结果为准。按有效目标和操作独立记录最近一次 timeout/busy，代次屏蔽迟到结果，取消、预热或内部回退不生成错误。只关联有效本机 Agent，移除目标时清理；进行中不等于失败。卡片只呈现白名单原因并回到设置，重读沿原入口，配置不自动提交。
 - 用户流连续策略拒绝冷却由原分支标识，沿用原重试按钮门控和离线优先级。电脑卡复用现有内联提醒样式与启停控件，提供真正的重新读取、网络设置、节点或助手设置入口。刷新只读取，连接指引仅标作指引。正常无额外块，明确风险时不仍宣称运行正常。中英随当前语言。延续现有布局与操作，无新页面或需选择的原型方案。
 
+- 配置冲突先保留监督提醒、当前 inspect 和手动启动失败三种来源。仅用户主动复查得到同一上下文、受管节点的无冲突结果后，即使节点仍停止也淘汰旧监督冲突和旧启动 409，并屏蔽迟到的旧结果。后续新冲突仍显示，读取失败不解除保护。
+
 ## 接口与数据流
 
 - 新增类型化 nodeAdminBridgeRequests 只读诊断方法与回复，仅受管同配置、已核实存活的完整 inspect 调用，约束 owner/node/pid、请求标识与操作时限，旧版本不支持或读取失败可缺省。禁止扩展 ping、supervisionOnly、context 和内部状态权限。只传受限枚举、计数与必要的本机选定目标，不返回凭据、正文或异常、文件路径。复用原生成校验，保持版本交叉兼容。
@@ -40,7 +44,7 @@
 |---|---|---|
 | Web | shared | 共用用户流时序与连接提示，不获取桌面本机数据 |
 | Desktop (macOS) | native-sync | 原生宿主、真实本机检查、交互及授权 |
-| Desktop (Windows) | shared | 同一前端和管理契约，已有命名管道边界与 Windows wire CI |
+| Desktop (Windows) | native-sync | 原生成契约，windows-host-wire.test.mjs 补真实命名管道请求响应与身份拒绝，CI 不替代窗口实测 |
 | iOS | platform-exempt | 原生用户流和 IM 协议未改 |
 | Node (macOS / Windows / Linux) | shared | 真实桥、生命周期及授权，旧节点缺省 |
 
@@ -53,7 +57,7 @@
 
 ## 契约层增量 (delta-spec)
 
-归并至 docs/specs/im/desktop-client.md，明确本机诊断、恢复与隔离；沿用原 IM、Gateway、模型与随包 Skill 契约。无数据迁移或新模型上下文。
+将 [增量](specs/im/desktop-client.md) 归并至 docs/specs/im/desktop-client.md，明确本机诊断、恢复与隔离；沿用原 IM、Gateway、模型与随包 Skill 契约。无数据迁移或新模型上下文。
 
 ## 风险与回退
 
@@ -62,6 +66,13 @@
 ## Runbook for Reviewer
 
 临时测试账号、独立 HOME、配置、端口、节点、DB、WebView 数据和工作区，禁止真实业务外网或生产。Node 24、pnpm 冻结安装、Web 构建、低并发无调试信息的 Rust。macOS 实际交互展示故障和真实恢复，记录同一入口前后及关键旅程。可控注入补充罕见错误与旧协议；不得把截图夹具当作实际恢复。执行现有平台和证据门禁、类型、生成、inventory 和归档检查，保留 Windows 实测边界。
+
+1. 对基线和受审提交分别构建。使用独立根和独立端口，在拒绝外部出站的回环环境内以 apps/im-server/lib/main.js init_admin 创建一次性测试主人 nano，serve 只绑定 127.0.0.1，测试凭据由现场负责人在隔离目录内交接。用临时透明 TCP 代理转发该 IM，确认 /health 返回健康、账号可登录、独立数据与配置为空或仅包含上述测试数据。
+2. 启动 crewden-desktop --isolated-root <临时根> --dev-repo-root <对应构建> --im-origin <代理回环地址>。在原生窗口登录，绑定本机，进入设置的电脑页。确认同一测试主人、本机节点、进程和正常连接，保留界面前后对照。
+3. 代理仅断开并暂拒 /im/ws/gateway，保留普通 HTTP 和用户流。等过十秒并覆盖一次刷新，观察卡片，点击实际检查或网络设置入口。解除拦截，观察原重连及提示消失。必要时单独对 /im/ws/user 注入连续 1008，确认冷却时没有强行重连按钮。其他异常用隔离 IPC、领域和组件测试补证。
+4. 独立审查完成后用同根桌面命令 --stop 停止，确认受管节点退出，终止本轮代理与 IM，核验端口和进程回收。
+
+构建命令为 pnpm -r --if-present build、npm --prefix src/IM/frontend run build 和 cargo build --manifest-path apps/desktop/Cargo.toml。记录同一窗口正常、断连、实际操作及恢复，补窄窗约 800 和常规约 1200 CSS 像素的中英文布局。Windows 以 CI 的 node --test apps/node/tests/windows-host-wire.test.mjs 补实际管道，未测原生界面时单列。
 
 ## Milestones
 
