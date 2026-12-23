@@ -21,7 +21,7 @@ export async function wait(label, check, ms = 45000) {
   throw Error('Timeout: ' + label);
 }
 
-export function stream(base, ticket, headers, {rejectOrigin = false, seed = false} = {}) {
+export function stream(base, ticket, headers, {rejectOrigin = false, seed = false, onMessage} = {}) {
   assert(ticket);
   const ws = new WebSocket(base.replace(/^http/, 'ws') + '/im/ws/user?ticket=' + encodeURIComponent(ticket),
     {headers, handshakeTimeout: 5000});
@@ -50,7 +50,10 @@ export function stream(base, ticket, headers, {rejectOrigin = false, seed = fals
         clearTimeout(timeout);
         resolve();
       }
-      if (frame.event_type === 'message.created') events.push(frame.data);
+      if (frame.event_type === 'message.created') {
+        onMessage?.(frame.data);
+        events.push(frame.data);
+      }
     });
 
     ws.once('unexpected-response', () => clearTimeout(timeout));
