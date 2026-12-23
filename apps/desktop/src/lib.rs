@@ -9,6 +9,8 @@ pub mod local_im;
 pub mod local_node;
 #[cfg(target_os = "macos")]
 mod mac_update;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_window_host;
 pub mod network_proxy;
 pub mod notifications;
 mod read_history;
