@@ -47,8 +47,11 @@ function createHarness(options: {
   const productCalls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const seatReleases: Array<ReturnType<typeof vi.fn>> = [];
   let computerAllowed = false;
+  let reportImpl: (...args: unknown[]) => Promise<void> = async () => {};
+  let bindWorkerOverride: (() => Promise<(() => void) | undefined>) | undefined;
 
   const bindWorker = vi.fn(async () => {
+    if (bindWorkerOverride) return bindWorkerOverride();
     if (!computerAllowed) return undefined;
     const rel = vi.fn();
     seatReleases.push(rel);
@@ -136,7 +139,7 @@ function createHarness(options: {
 
   const manager = new LocalWorkers(
     ctx as unknown as Context,
-    vi.fn(async () => {}),
+    vi.fn((...args: unknown[]) => reportImpl(...args)),
     () => true,
     vi.fn(),
     async () => async () => ({ allow: true, reason: 'ok' }),
@@ -164,6 +167,8 @@ function createHarness(options: {
     seatReleases,
     setComputerAllowed: (value: boolean) => { computerAllowed = value; },
     setExportedTools: (tools: typeof exportedTools) => { exportedTools = tools; },
+    setReportImpl: (fn: (...args: unknown[]) => Promise<void>) => { reportImpl = fn; },
+    setBindWorkerOverride: (fn: (() => Promise<(() => void) | undefined>) | undefined) => { bindWorkerOverride = fn; },
     exec,
     dispose: async () => {
       for (const cleanup of effectCleanups) await cleanup();
@@ -233,7 +238,7 @@ describe('LocalWorkers warm pool, seat hygiene, drift rebuild, and concurrency s
       expect(h.clis[0]!.closeCalls).toBe(1);
       expect(h.clis[1]!.options.sessionId).toBe('cli-sess-1');
 
-      // Plugin addition (N -> N+1) on idle reuse triggers clean rebuild.
+      // Plugin addition (N -> N+1) and full removal (N -> 0) on idle reuse both trigger clean rebuild.
       await h.clis[1]!.options.onEnd('t3', 'completed', 'turn 3 done');
       await vi.waitFor(() => expect(h.seatReleases.at(-1)).toHaveBeenCalledTimes(1));
       h.setExportedTools([
@@ -243,30 +248,39 @@ describe('LocalWorkers warm pool, seat hygiene, drift rebuild, and concurrency s
       await h.manager.deliverThreadMessage(h.rootA, row.workerId, 'canon:c_1:m_1', 'm4', 'user_message', 'after plugin add', undefined, 100);
       expect(h.clis).toHaveLength(3);
       expect(h.clis[1]!.closeCalls).toBe(1);
+      expect(h.clis[2]!.options.plugins?.tools).toEqual(['tool_a', 'tool_b']);
+
+      await h.clis[2]!.options.onEnd('t4', 'completed', 'turn 4 done');
+      await vi.waitFor(() => expect(h.seatReleases.at(-1)).toHaveBeenCalledTimes(1));
+      h.setExportedTools([]);
+      await h.manager.deliverThreadMessage(h.rootA, row.workerId, 'canon:c_1:m_1', 'm4b', 'user_message', 'after plugin remove', undefined, 100);
+      expect(h.clis).toHaveLength(4);
+      expect(h.clis[2]!.closeCalls).toBe(1);
+      expect(h.clis[3]!.options.plugins).toBeUndefined();
 
       // Computer revocation while idle triggers rebuild without nano-computer MCP.
-      await h.clis[2]!.options.onEnd('t4', 'completed', 'turn 4 done');
+      await h.clis[3]!.options.onEnd('t4b', 'completed', 'turn 4b done');
       await vi.waitFor(() => expect(h.seatReleases.at(-1)).toHaveBeenCalledTimes(1));
       h.setComputerAllowed(false);
       await h.manager.deliverThreadMessage(h.rootA, row.workerId, 'canon:c_1:m_1', 'm5', 'user_message', 'after computer revoke', undefined, 100);
-      expect(h.clis).toHaveLength(4);
-      expect(h.clis[2]!.closeCalls).toBe(1);
-      expect(h.clis[3]!.options.computer).toBeUndefined();
+      expect(h.clis).toHaveLength(5);
+      expect(h.clis[3]!.closeCalls).toBe(1);
+      expect(h.clis[4]!.options.computer).toBeUndefined();
 
       // Spontaneous idle exit between turns cleans up silently without terminating thread delegation.
-      await h.clis[3]!.options.onEnd('t5', 'completed', 'turn 5 done');
+      await h.clis[4]!.options.onEnd('t5', 'completed', 'turn 5 done');
       await Promise.resolve();
       await Promise.resolve();
-      h.clis[3]!.ended = true;
-      h.clis[3]!.options.onActivity?.();
-      await vi.waitFor(() => expect(h.clis[3]!.closeCalls).toBe(1));
+      h.clis[4]!.ended = true;
+      h.clis[4]!.options.onActivity?.();
+      await vi.waitFor(() => expect(h.clis[4]!.closeCalls).toBe(1));
       expect(h.terminated).not.toHaveBeenCalled();
 
       // Next message transparently cold-resumes sessionId.
       const resumed = await h.manager.deliverThreadMessage(h.rootA, row.workerId, 'canon:c_1:m_1', 'm6', 'user_message', 'after exit', undefined, 100);
       expect(resumed).toEqual({ delivered: true, state: 'running' });
-      expect(h.clis).toHaveLength(5);
-      expect(h.clis[4]!.options.sessionId).toBe('cli-sess-1');
+      expect(h.clis).toHaveLength(6);
+      expect(h.clis[5]!.options.sessionId).toBe('cli-sess-1');
     } finally {
       await h.dispose();
     }
@@ -317,18 +331,53 @@ describe('LocalWorkers warm pool, seat hygiene, drift rebuild, and concurrency s
     }
   });
 
-  it('routes idle_timeout through runRootCommand even when scheduled inside runRootCommand', async () => {
+  it('serializes idle_timeout behind an in-flight rootA command (F9)', async () => {
     vi.useFakeTimers();
-    const h = createHarness({ maxWarmIdle: 2, threadIdleMs: 100 });
+    const h = createHarness({ maxWarmIdle: 3, threadIdleMs: 100, backgroundIdleMs: 100 });
     try {
       await h.manager.start(h.rootA, 'codex', 'timer-test', 'hello', h.exec('c-t1'), undefined, 'c_1:m_9');
       await h.clis[0]!.options.onEnd('t1', 'completed', 'done');
-      // Let the async onEnd finally command enqueue and admit into the warm pool.
       await vi.advanceTimersByTimeAsync(10);
       expect(h.clis[0]!.closeCalls).toBe(0);
-      // Advance past idle TTL -> timer fires serialized close cleanly.
+
+      const gate = Promise.withResolvers<undefined>();
+      h.setBindWorkerOverride(() => gate.promise);
+      const inFlightStart = h.manager.start(h.rootA, 'codex', 'blocker', 'hold lock', h.exec('c-hold'));
       await vi.advanceTimersByTimeAsync(150);
+      // idle_timeout fired, but MUST wait behind rootA's in-flight command lock instead of bypassing mutex!
+      expect(h.clis[0]!.closeCalls).toBe(0);
+      gate.resolve(undefined);
+      await inFlightStart;
+      await vi.advanceTimersByTimeAsync(10);
       expect(h.clis[0]!.closeCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      await h.dispose();
+    }
+  });
+
+  it('closes fail-closed on reportDeliveryFailed (F5.2) and on activate error after warm cancel (F5.3)', async () => {
+    const h = createHarness({ maxWarmIdle: 3, threadIdleMs: 60_000, backgroundIdleMs: 60_000 });
+    try {
+      // 1. F5.2: reportDeliveryFailed forces immediate fail-closed close instead of retaining warm worker.
+      h.setReportImpl(async () => { throw new Error('report bus unavailable'); });
+      await h.manager.start(h.rootA, 'codex', 'bg-fail', 'run', h.exec('c-f52'));
+      await expect(h.clis[0]!.options.onEnd('t-fail-rep', 'completed', 'bg result')).rejects.toThrow('report bus unavailable');
+      await vi.waitFor(() => expect(h.clis[0]!.closeCalls).toBe(1));
+
+      // 2. F5.3: activate() throwing after warmPool.cancel() closes idle warm worker fail-closed.
+      h.setReportImpl(async () => {});
+      h.setComputerAllowed(true);
+      const w2 = await h.manager.start(h.rootA, 'codex', 'w2', 'turn 1', h.exec('c-w2'), undefined, 'c_3:m_1');
+      await h.clis[1]!.options.onEnd('t-w2', 'completed', 'done');
+      await vi.waitFor(() => expect(h.seatReleases.at(-1)).toHaveBeenCalledTimes(1));
+      expect(h.clis[1]!.closeCalls).toBe(0);
+
+      h.setBindWorkerOverride(async () => { throw new Error('computer bind failed'); });
+      await expect(
+        h.manager.control(h.rootA, w2.workerId, 'send', 'turn 2', new AbortController().signal, 'c-w2-2'),
+      ).rejects.toThrow('computer bind failed');
+      expect(h.clis[1]!.closeCalls).toBe(1);
     } finally {
       await h.dispose();
     }
