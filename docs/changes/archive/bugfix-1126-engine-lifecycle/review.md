@@ -1,7 +1,7 @@
 # bugfix-1126 Review
 
 ## 范围与版本
-- 受审版本 validated_at 7d79dd684，executed_base ed1212871。首轮 14a7f94f8。
+- validated_at: 7d79dd684，executed_base ed1212871。首轮 14a7f94f8。
 - effective_base 48df81c24，effective_through 3863d95cf。结论 Approved。
 - 对照 incident.md、design.md 和 gateway/service-lifecycle.md 482–500。设计 R2 通过后变基保留原文，#911 仅改变预览挂载与调度注册顺序。代码审查核对无常驻进程时使用隔离 inspector，组合树运行 fresh-workspace-catalog。收尾同步 #914 仅涉及桌面聊天历史失效重试，未改节点、删除页面、权限与回执，沿用受审证据。
 
