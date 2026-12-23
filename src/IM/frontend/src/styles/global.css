@@ -1784,7 +1784,6 @@ body {
   width: 100%;
 }
 .chat-thread-message .chat-message-toolbar {
-  top: -26px;
   right: 0;
 }
 .chat-thread-status {
@@ -2430,10 +2429,8 @@ body {
 /* The toolbar and context menu share the same actions. */
 .chat-message-toolbar {
   position: absolute;
-  /* This must cover the code block's in-place copy button (z-index: 5) at
-     their shared corner; moving either control would break the bubble layout. */
   z-index: 6;
-  top: -10px;
+  bottom: 100%;
   right: 6px;
   display: inline-flex;
   align-items: center;
@@ -2447,13 +2444,13 @@ body {
   box-shadow: 0 6px 18px -12px rgba(0, 0, 0, 0.4);
 }
 
-/* A short email label can sit entirely under the floating forward button. */
-.chat-bubble-card:has(a[href^="mailto:" i]) > .chat-message-toolbar {
-  top: auto;
-  bottom: 100%;
+.chat-bubble-card[data-toolbar-below] > .chat-message-toolbar {
+  top: 100%;
+  bottom: auto;
 }
 
-.chat-bubble--agent .chat-bubble-card:has(a[href^="mailto:" i]) > .chat-message-toolbar {
+/* Short incoming messages have no room to extend toward the avatar. */
+.chat-bubble--agent .chat-message-toolbar {
   left: 0;
   right: auto;
 }
@@ -7907,10 +7904,6 @@ button.chat-message-quote {
 html[data-im-selection-pill-open="true"] .chat-message-toolbar {
   opacity: 0 !important;
   pointer-events: none !important;
-}
-.chat-bubble-card:has(> .chat-message-quote) > .chat-message-toolbar,
-.chat-bubble-card:has(.chat-thread-annotation-chip) > .chat-message-toolbar {
-  top: -28px;
 }
 .chat-selection-pill {
   position: fixed;

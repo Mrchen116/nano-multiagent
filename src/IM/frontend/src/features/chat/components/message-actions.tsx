@@ -337,11 +337,23 @@ export function useMessageActionTriggers({
     onMenuRequest({ messageId, bodyElement: bodyRef.current, x: rect.left, y: rect.bottom, trigger: e.currentTarget });
   }
 
+  // Both timelines clip overflow. Flip only when the upper edge would hide the actions.
+  function placeToolbar() {
+    const card = cardRef.current;
+    const toolbar = card?.querySelector<HTMLElement>(":scope > .chat-message-toolbar");
+    const scroller = card?.closest(".chat-pane-messages");
+    if (!card || !toolbar || !scroller) return;
+    const spaceAbove = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    card.toggleAttribute("data-toolbar-below", spaceAbove < toolbar.offsetHeight);
+  }
+
   const enabled = hasMessageActions && Boolean(onMenuRequest);
 
   return {
     cardRef,
     cardProps: {
+      onMouseEnter: placeToolbar,
+      onFocusCapture: placeToolbar,
       onTouchStart: startHold,
       onTouchMove: moveHold,
       onTouchEnd: (event: ReactTouchEvent<HTMLDivElement>) => {
