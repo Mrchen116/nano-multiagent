@@ -1,26 +1,31 @@
 import type { ToNodeRequest } from '@nano/product-contracts/im-chat-http';
-import { chatRelayHttp, decodeRelayInput, checkNodeNotice, checkGatewayReply, imToNodeFrame, userEventFrame, userResync, USER_STREAM_CLOSE_CODES } from '@nano/product-contracts/im-chat-http';
+import {
+  chatRelayHttp,
+  decodeRelayInput,
+  checkNodeNotice,
+  checkGatewayReply,
+  imToNodeFrame,
+  userEventFrame,
+  userResync,
+  USER_STREAM_CLOSE_CODES,
+} from '@nano/product-contracts/im-chat-http';
 import { canAgentAccessConversation, canDeliverRelayToNode } from './collaboration.js';
-import { upsertAgentHealth } from './agent-health.js';
-import { type AgentFailureCategory } from '@nano/product-contracts';
 import { registerWorkRedactions } from './work-sync.js';
 import { NodeRpc } from './node-rpc.js';
 import { isRecord } from './node-rpc-values.js';
 import { reportAgentDeletion, requireDeletionOperation } from './agent-deletion.js';
 import { AgentLifecycles, lifecycleAllows, requireLifecycle } from './agent-lifecycle.js';
 import type { AgentHealthSummary, ChatMessage, TaskExecutionState } from '@nano/product-contracts';
-import { accountEnabled, ownerAccount, agentAvailable } from "./identity.js";
-import { isTrustedBrowserOrigin } from "./server.js";
+import { accountEnabled, ownerAccount, agentAvailable } from './identity.js';
+import { isTrustedBrowserOrigin } from './server.js';
 import { ChatStreaming } from './chat-streaming.js';
 import type { ChatStreamReceipt } from '@nano/product-contracts';
-import { randomUUID } from "node:crypto";
-import nodeProcess from "node:process";
-import type { FastifyInstance } from "fastify";
-import type WebSocket from "ws";
-import { all, chatId, one, now, fail, transaction, type Row, type ImContext } from "./context.js";
-import { TaskGraphService } from "./task-graphs.js";
-import { Work } from "./work.js";
-import { decodeAgentPublication, type AgentPublication } from "@nano/product-contracts";
+import nodeProcess from 'node:process';
+import type { FastifyInstance } from 'fastify';
+import type WebSocket from 'ws';
+import { all, one, fail, type Row, type ImContext } from './context.js';
+import { TaskGraphService } from './task-graphs.js';
+import { Work } from './work.js';
 import { TrajectoryObservers } from './trajectory.js';
 import { UserEvents } from './gateway-user-events.js';
 import { closeUserStream, userStreamAdmission, type Browser } from './gateway-user-stream.js';
@@ -28,6 +33,14 @@ import { NodeRegistration } from './gateway-registration.js';
 import { connectNodeStream } from './gateway-node-stream.js';
 import { deliveryReceipt } from './gateway-delivery-receipts.js';
 import { isTaskGraphMutation, syncTaskContext, taskExecution, taskGraphCommand } from './gateway-task-commands.js';
+import {
+  reportAgentHealth,
+  ensureAgentSession,
+  agentMessageStatus,
+  publishAgentMessage,
+  publishSystemMessage,
+  recordConfigBoundary,
+} from './gateway-agent-messages.js';
 
 export type Connection = {
   socket: WebSocket;
@@ -42,7 +55,7 @@ export type Connection = {
   agent_deletion_v1?: boolean;
   workEdgeRelay?: boolean;
 };
-export {closeUserStream} from './gateway-user-stream.js';
+export { closeUserStream } from './gateway-user-stream.js';
 
 export class Gateway {
   private readonly chat: ChatStreaming<Connection>;
@@ -61,11 +74,11 @@ export class Gateway {
     return active;
   }
   private readonly rpc = new NodeRpc<Connection>({
-    current: nodeId => this.nodes.get(nodeId),
-    windows: nodeId => this.nodes.get(nodeId)?.managedWindows === true,
+    current: (nodeId) => this.nodes.get(nodeId),
+    windows: (nodeId) => this.nodes.get(nodeId)?.managedWindows === true,
     send: (nodeId, frame) => this.send(nodeId, frame),
-    updating: nodeId => !!this.ctx.updates?.gate(nodeId),
-    onLateReply: event => {
+    updating: (nodeId) => !!this.ctx.updates?.gate(nodeId),
+    onLateReply: (event) => {
       nodeProcess.stderr.write(
         `[im-gateway] node=${event.nodeId} late_reply command=${event.command} type=${event.responseType} request_id=${event.requestId} reason=${event.reason} timeout_ms=${event.timeoutMs} late_by_ms=${event.ageMs}\n`,
       );
@@ -82,56 +95,69 @@ export class Gateway {
   private readonly registration: NodeRegistration;
   constructor(readonly ctx: ImContext) {
     this.registration = new NodeRegistration(this, (connection, status, extra) =>
-      this.publishNodeStatus(connection, status, extra));
-    this.chat=new ChatStreaming(ctx.db,ctx.messaging?.records,{
-      observeStart:(agent,message,source,run)=>ctx.usageFacts?.chatStart(agent,message,source,run),
-      observeEnd:(agent,message,outcome,error,elapsed)=>ctx.usageFacts?.chatEnd(agent,message,outcome,error,elapsed),
-      workerPermissions:ctx.messaging?.workerPermissions,
-      requireAgent:(connection,id)=>{const agent=this.requireAgent(connection,id);return {agent_id:agent.agent_id,work_mode:agent.work_mode};},
-      requirePersonalConversation:(agentId,cid)=>{
-        const binding=one(ctx.db,'SELECT * FROM personal_agent_bindings WHERE agent_id=?',agentId);
-        if(binding&&!ctx.personal!.ownerConversation(binding,cid))fail(403,'personal_reviewed_delivery_required');
+      this.publishNodeStatus(connection, status, extra),
+    );
+    this.chat = new ChatStreaming(ctx.db, ctx.messaging?.records, {
+      observeStart: (agent, message, source, run) => ctx.usageFacts?.chatStart(agent, message, source, run),
+      observeEnd: (agent, message, outcome, error, elapsed) =>
+        ctx.usageFacts?.chatEnd(agent, message, outcome, error, elapsed),
+      workerPermissions: ctx.messaging?.workerPermissions,
+      requireAgent: (connection, id) => {
+        const agent = this.requireAgent(connection, id);
+        return { agent_id: agent.agent_id, work_mode: agent.work_mode };
       },
-      agentUserId:id=>ctx.messaging.agentUser(id).id,resolveTarget:(id,target)=>ctx.messaging.resolveTarget(id,target),
-      access:(connection,cid,id)=>{ctx.messaging.access({...connection,kind:'gateway'},cid,id,'write');},
-      groupReply:(id,options)=>this.groupReply(id,options),
-      publishCommitted:frame=>ctx.messaging.publishCommitted(frame),
-      wakePersonalEvent:eventId=>ctx.messaging.wakePersonalEvent(eventId),
-      deliverRelays:relays=>ctx.messaging.deliverRelays(relays),
+      requirePersonalConversation: (agentId, cid) => {
+        const binding = one(ctx.db, 'SELECT * FROM personal_agent_bindings WHERE agent_id=?', agentId);
+        if (binding && !ctx.personal!.ownerConversation(binding, cid)) fail(403, 'personal_reviewed_delivery_required');
+      },
+      agentUserId: (id) => ctx.messaging.agentUser(id).id,
+      resolveTarget: (id, target) => ctx.messaging.resolveTarget(id, target),
+      access: (connection, cid, id) => {
+        ctx.messaging.access({ ...connection, kind: 'gateway' }, cid, id, 'write');
+      },
+      groupReply: (id, options) => this.groupReply(id, options),
+      publishCommitted: (frame) => ctx.messaging.publishCommitted(frame),
+      wakePersonalEvent: (eventId) => ctx.messaging.wakePersonalEvent(eventId),
+      deliverRelays: (relays) => ctx.messaging.deliverRelays(relays),
     });
     this.work = new Work(ctx);
     this.trajectory = new TrajectoryObservers(ctx);
     const runtimeReads = new Map<string, { connection: Connection; read: Promise<TaskExecutionState> }>();
-    this.tasks = new TaskGraphService(ctx.db,ctx.messaging,undefined,{
-      now:ctx.now,
-      runtime:async agentId=>{
-        const agent=one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0',agentId);
-        const connection=agent&&this.nodes.get(agent.node_id);
-        if(!connection||!this.valid(connection))return {state:'offline'};
+    this.tasks = new TaskGraphService(ctx.db, ctx.messaging, undefined, {
+      now: ctx.now,
+      runtime: async (agentId) => {
+        const agent = one(ctx.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0', agentId);
+        const connection = agent && this.nodes.get(agent.node_id);
+        if (!connection || !this.valid(connection)) return { state: 'offline' };
         const pending = runtimeReads.get(agentId);
         if (pending?.connection === connection) return pending.read;
-        const read = this.request(agent.node_id, 'task.execution.state', {agent_id:agentId})
-          .then(({ state }): TaskExecutionState => ({state: state === 'running' || state === 'idle' ? state : 'unknown'}))
+        const read = this.request(agent.node_id, 'task.execution.state', { agent_id: agentId })
+          .then(
+            ({ state }): TaskExecutionState => ({ state: state === 'running' || state === 'idle' ? state : 'unknown' }),
+          )
           .finally(() => {
             if (runtimeReads.get(agentId)?.connection === connection) runtimeReads.delete(agentId);
           });
-        runtimeReads.set(agentId, {connection, read});
+        runtimeReads.set(agentId, { connection, read });
         return read;
       },
-      inspect:async input=>{
-        const agent=one(ctx.db,'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0',input.agent_id);
-        if(!agent)throw new Error('Task owner is unavailable');
-        const proof=await this.request(agent.node_id,'task.wait.validate',input);
-        if(proof.error)throw new Error(proof.error);
-        if (typeof proof.valid !== 'boolean' || typeof proof.checked_at !== 'string') throw new Error('Invalid task wait inspection');
-        return {...proof, valid:proof.valid, checked_at:proof.checked_at};
+      inspect: async (input) => {
+        const agent = one(ctx.db, 'SELECT node_id FROM agent_profiles WHERE agent_id=? AND is_stale=0', input.agent_id);
+        if (!agent) throw new Error('Task owner is unavailable');
+        const proof = await this.request(agent.node_id, 'task.wait.validate', input);
+        if (proof.error) throw new Error(proof.error);
+        if (typeof proof.valid !== 'boolean' || typeof proof.checked_at !== 'string')
+          throw new Error('Invalid task wait inspection');
+        return { ...proof, valid: proof.valid, checked_at: proof.checked_at };
       },
-      changed:change=>{
-        for(const row of all(ctx.db,'SELECT agent_id,node_id FROM agent_profiles WHERE is_stale=0')) if(change.agent_ids.includes(row.agent_id))
-          this.send(row.node_id,{type:'task.execution.changed',payload:{...change,agent_id:row.agent_id}});
+      changed: (change) => {
+        for (const row of all(ctx.db, 'SELECT agent_id,node_id FROM agent_profiles WHERE is_stale=0'))
+          if (change.agent_ids.includes(row.agent_id))
+            this.send(row.node_id, { type: 'task.execution.changed', payload: { ...change, agent_id: row.agent_id } });
       },
     });
-    for(const state of all(ctx.db,"SELECT * FROM agent_lifecycle WHERE desired='disabled'"))this.tasks.freezeAgent(state.agent_id,state.actor_user_id,state.revision,false);
+    for (const state of all(ctx.db, "SELECT * FROM agent_lifecycle WHERE desired='disabled'"))
+      this.tasks.freezeAgent(state.agent_id, state.actor_user_id, state.revision, false);
   }
   isOnline(id: string) {
     return this.nodes.has(id);
@@ -149,7 +175,7 @@ export class Gateway {
   valid(c: Connection) {
     const r = one(
       this.ctx.db,
-      "SELECT s.owner_id,s.node_epoch FROM node_binding_state s LEFT JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND (n.node_id IS NULL OR n.revoked_at IS NULL)",
+      'SELECT s.owner_id,s.node_epoch FROM node_binding_state s LEFT JOIN nodes n ON n.node_id=s.node_id WHERE s.node_id=? AND (n.node_id IS NULL OR n.revoked_at IS NULL)',
       c.node_id,
     );
     return (
@@ -162,7 +188,7 @@ export class Gateway {
   write(socket: WebSocket, frame: Row) {
     if (socket.readyState !== 1) return false;
     if (socket.bufferedAmount > 4 * 1024 * 1024) {
-      closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater, "outbound backlog");
+      closeUserStream(socket, USER_STREAM_CLOSE_CODES.tryAgainLater, 'outbound backlog');
       return false;
     }
     if (frame.op === 'event') {
@@ -176,7 +202,7 @@ export class Gateway {
     } else if (frame.type !== undefined) {
       imToNodeFrame(frame);
       if (frame.type === 'relay.message') decodeRelayInput(frame.payload);
-      else checkNodeNotice(frame.type,frame.payload);
+      else checkNodeNotice(frame.type, frame.payload);
     }
     socket.send(JSON.stringify(frame));
     return true;
@@ -184,27 +210,54 @@ export class Gateway {
   send(nodeId: string, frame: ToNodeRequest): boolean;
   send(nodeId: string, frame: Row): boolean {
     const c = this.nodes.get(nodeId);
-    if(frame.type==='agent.work.stop'&&!lifecycleAllows(this.ctx.db,frame.payload.agent_id,frame.payload.lifecycle_revision))return false;
-    if(frame.type==='agent.work.permission'&&!lifecycleAllows(this.ctx.db,frame.payload.root_agent_id,frame.payload.lifecycle_revision))return false;
-    if (frame.type === "relay.message") {
+    if (
+      frame.type === 'agent.work.stop' &&
+      !lifecycleAllows(this.ctx.db, frame.payload.agent_id, frame.payload.lifecycle_revision)
+    )
+      return false;
+    if (
+      frame.type === 'agent.work.permission' &&
+      !lifecycleAllows(this.ctx.db, frame.payload.root_agent_id, frame.payload.lifecycle_revision)
+    )
+      return false;
+    if (frame.type === 'relay.message') {
       if (this.ctx.updates?.gate(nodeId)) return false;
       if (!canDeliverRelayToNode(this.ctx.db, nodeId, frame.payload)) return false;
     }
-    if (frame.type === "node.streaming_delta" && frame.payload?.kind === "permission_response") {
-      const message = one(this.ctx.db, "SELECT m.conversation_id,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?", frame.payload.message_id);
-      const profile = message?.username?.startsWith("agent:") ? one(this.ctx.db, "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=?", message.username.slice(6), nodeId) : undefined;
-      const conversation = message ? one(this.ctx.db, "SELECT * FROM conversations WHERE id=?", message.conversation_id) : undefined;
-      if (!canAgentAccessConversation(this.ctx.db, profile, conversation) || !lifecycleAllows(this.ctx.db,profile!.agent_id,frame.payload.lifecycle_revision)) return false;
+    if (frame.type === 'node.streaming_delta' && frame.payload?.kind === 'permission_response') {
+      const message = one(
+        this.ctx.db,
+        'SELECT m.conversation_id,u.username FROM messages m JOIN users u ON u.id=m.sender_user_id WHERE m.id=?',
+        frame.payload.message_id,
+      );
+      const profile = message?.username?.startsWith('agent:')
+        ? one(
+            this.ctx.db,
+            'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=?',
+            message.username.slice(6),
+            nodeId,
+          )
+        : undefined;
+      const conversation = message
+        ? one(this.ctx.db, 'SELECT * FROM conversations WHERE id=?', message.conversation_id)
+        : undefined;
+      if (
+        !canAgentAccessConversation(this.ctx.db, profile, conversation) ||
+        !lifecycleAllows(this.ctx.db, profile!.agent_id, frame.payload.lifecycle_revision)
+      )
+        return false;
     }
     return !!c && this.valid(c) && this.write(c.socket, frame);
   }
   closeUser(id: string) {
     this.trajectory.closeUser(id);
-    for (const b of this.browsers) if (b.userId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
+    for (const b of this.browsers)
+      if (b.userId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
   }
   closeSession(id: string) {
     this.trajectory.closeSession(id);
-    for (const b of this.browsers) if (b.sessionId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
+    for (const b of this.browsers)
+      if (b.sessionId === id) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.policyViolation);
   }
   /** Persist loss of the current connection before closing its transport.
    *
@@ -212,36 +265,38 @@ export class Gateway {
    *   connection: Socket owner; a replaced connection cannot take its successor offline.
    *   reason: Local diagnostic category, never remote payload text.
    */
-  disconnect(connection: Connection, reason = "connection_closed") {
+  disconnect(connection: Connection, reason = 'connection_closed') {
     this.rpc.disconnect(connection);
     this.trajectory.closeDevice(connection);
     if (this.nodes.get(connection.node_id) !== connection) return;
     this.nodes.delete(connection.node_id);
     this.work.disconnect(connection);
     this.ctx.messaging.delivery.disconnect(connection.node_id);
-    this.ctx.db.prepare("UPDATE nodes SET status='offline',last_error=? WHERE node_id=?")
+    this.ctx.db
+      .prepare("UPDATE nodes SET status='offline',last_error=? WHERE node_id=?")
       .run(reason, connection.node_id);
-    this.publishNodeStatus(connection, "offline", { last_error: reason });
+    this.publishNodeStatus(connection, 'offline', { last_error: reason });
   }
   private publishNodeStatus(connection: Connection, status: string, extra: Row = {}) {
     this.broadcast([connection.owner_id], {
-      op: "event", event_type: "node.status_changed",
+      op: 'event',
+      event_type: 'node.status_changed',
       data: { node_id: connection.node_id, status, ...extra },
     });
-    this.events.sendAgentStatuses({kind: 'node', nodeId: connection.node_id, ownerId: connection.owner_id, status});
+    this.events.sendAgentStatuses({ kind: 'node', nodeId: connection.node_id, ownerId: connection.owner_id, status });
   }
   publishAgentHealth(agentId: string, nodeId: string, health: AgentHealthSummary) {
-    this.events.sendAgentStatuses({kind: 'health', agentId, nodeId, health});
+    this.events.sendAgentStatuses({ kind: 'health', agentId, nodeId, health });
   }
   publishPersonalRuntimeAvailability(agentId: string, nodeId: string, available: boolean) {
-    this.events.sendAgentStatuses({kind: 'runtime', agentId, nodeId, runtimeUnavailable: !available});
+    this.events.sendAgentStatuses({ kind: 'runtime', agentId, nodeId, runtimeUnavailable: !available });
   }
 
   revokeNode(id: string) {
     const connection = this.nodes.get(id);
     if (!connection) return;
-    this.disconnect(connection, "authority_revoked");
-    connection.socket.close(1008, "authority_revoked");
+    this.disconnect(connection, 'authority_revoked');
+    connection.socket.close(1008, 'authority_revoked');
   }
   revokeOwner(id: string) {
     for (const c of this.nodes.values()) if (c.owner_id === id) this.revokeNode(c.node_id);
@@ -258,7 +313,7 @@ export class Gateway {
         "SELECT s.session_id FROM auth_sessions s JOIN users u ON u.id=s.user_id WHERE s.session_id IN (SELECT value FROM json_each(?)) AND s.revoked=0 AND s.epoch=u.auth_epoch AND s.expires_at>? AND u.membership_status='active'",
         JSON.stringify(sessionIds),
         Math.floor(Date.now() / 1000),
-      ).map(r => String(r.session_id)),
+      ).map((r) => String(r.session_id)),
     );
   }
   browserValid(b: Pick<Browser, 'sessionId'>) {
@@ -270,126 +325,179 @@ export class Gateway {
   register(c: Connection, p: Row): Row {
     return this.registration.register(c, p);
   }
-  private readonly taskWrites=new Map<string,Set<Promise<Row>>>();
-  async handle(c:Connection,type:string,p:Row):Promise<Row> {
-    const key=`${c.node_id}:${p.agent_id}`;
+  private readonly taskWrites = new Map<string, Set<Promise<Row>>>();
+  async handle(c: Connection, type: string, p: Row): Promise<Row> {
+    const key = `${c.node_id}:${p.agent_id}`;
     // A timed-out client does not cancel its server-side write. Stop waits for that
     // outcome before its atomic pause, including PA-reviewed commits.
-    if(type==='task.execution.pause')await Promise.allSettled([...(this.taskWrites.get(key)??[])]);
-    const work=this.handleFrame(c,type,p);
-    if(type==='pa.action.commit'||type==='task_graph.command'&&isTaskGraphMutation(p.action)) {
-      const writes=this.taskWrites.get(key)??new Set<Promise<Row>>();this.taskWrites.set(key,writes);writes.add(work);
-      void work.finally(()=>{writes.delete(work);if(!writes.size)this.taskWrites.delete(key);}).catch(()=>{});
+    if (type === 'task.execution.pause') await Promise.allSettled([...(this.taskWrites.get(key) ?? [])]);
+    const work = this.handleFrame(c, type, p);
+    if (type === 'pa.action.commit' || (type === 'task_graph.command' && isTaskGraphMutation(p.action))) {
+      const writes = this.taskWrites.get(key) ?? new Set<Promise<Row>>();
+      this.taskWrites.set(key, writes);
+      writes.add(work);
+      void work
+        .finally(() => {
+          writes.delete(work);
+          if (!writes.size) this.taskWrites.delete(key);
+        })
+        .catch(() => {});
     }
-    const reply=await work;
-    checkGatewayReply(type,imToNodeFrame(reply),p);
+    const reply = await work;
+    checkGatewayReply(type, imToNodeFrame(reply), p);
     return reply;
   }
   private async handleFrame(c: Connection, type: string, p: Row): Promise<Row> {
-    const db = this.ctx.db,
-      s = this.ctx.messaging;
+    const db = this.ctx.db;
     const ack = (extra: Row = {}) => ({
-      type: "ack",
-      payload: { message_type: type, request_id:p.request_id, ...extra },
+      type: 'ack',
+      payload: { message_type: type, request_id: p.request_id, ...extra },
     });
-    if (type === "node.register") {
+    if (type === 'node.register') {
       const result = this.register(c, p);
       this.registration.observeRegistration(c, p);
       return ack(result);
     }
-    if (this.nodes.get(c.node_id) !== c || !this.valid(c) || p.node_id !== c.node_id)
-      fail(403, "node_not_registered");
+    if (this.nodes.get(c.node_id) !== c || !this.valid(c) || p.node_id !== c.node_id) fail(403, 'node_not_registered');
     c.lastSeen = Date.now();
-    if (type==='agent.deletion.work') {
-      if (!c.agent_deletion_v1) fail(409,'node_upgrade_required');
-      const operation=requireDeletionOperation(this.ctx,c,p);
-      if (operation.state==='deleted') return ack();
-      await registerWorkRedactions(this.ctx,c,{agent_id:operation.agent_id,operation_id:operation.operation_id},p.manifest);
+    if (type === 'agent.deletion.work') {
+      if (!c.agent_deletion_v1) fail(409, 'node_upgrade_required');
+      const operation = requireDeletionOperation(this.ctx, c, p);
+      if (operation.state === 'deleted') return ack();
+      await registerWorkRedactions(
+        this.ctx,
+        c,
+        { agent_id: operation.agent_id, operation_id: operation.operation_id },
+        p.manifest,
+      );
       return ack();
     }
-    if (type==='agent.deletion.report') {
-      if (!c.agent_deletion_v1) fail(409,'node_upgrade_required');
-      reportAgentDeletion(this.ctx,requireDeletionOperation(this.ctx,c,p),p);
+    if (type === 'agent.deletion.report') {
+      if (!c.agent_deletion_v1) fail(409, 'node_upgrade_required');
+      reportAgentDeletion(this.ctx, requireDeletionOperation(this.ctx, c, p), p);
       return ack();
     }
-    if(type==='agent.lifecycle.report') {
-      this.requireAgent(c,p.agent_id);
-      if(!c.agent_lifecycle_v1)fail(409,'node_upgrade_required');
-      new AgentLifecycles(this.ctx).report(p.agent_id,p);return ack();
+    if (type === 'agent.lifecycle.report') {
+      this.requireAgent(c, p.agent_id);
+      if (!c.agent_lifecycle_v1) fail(409, 'node_upgrade_required');
+      new AgentLifecycles(this.ctx).report(p.agent_id, p);
+      return ack();
     }
-    if(type==='task.execution.frozen_schedules') {
-      this.requireAgent(c,p.agent_id);
-      return ack({schedule_ids:all(db,'SELECT schedule_id FROM task_lifecycle_schedules WHERE agent_id=?',p.agent_id).map(row=>row.schedule_id)});
+    if (type === 'task.execution.frozen_schedules') {
+      this.requireAgent(c, p.agent_id);
+      return ack({
+        schedule_ids: all(db, 'SELECT schedule_id FROM task_lifecycle_schedules WHERE agent_id=?', p.agent_id).map(
+          (row) => row.schedule_id,
+        ),
+      });
     }
-    const effect=type==='agent.message'||type==='agent.config.boundary'||type==='pa.agent.creation'&&p.action==='create'||type==='pa.agent.management'&&['update','update_role','set_enabled','reconnect'].includes(p.action)||type==='pa.node.management'&&['rename','refresh_workers','update_runtime_settings','upsert_acp_worker','delete_acp_worker'].includes(p.action)||type==='task_graph.command'&&isTaskGraphMutation(p.action)||['pa.source.admit','pa.incident.report','pa.action.prepare','pa.action.review-result','pa.action.commit','credential.request.create','credential.request.clear_fence','credential.request.resume_check'].includes(type);
-    if(effect) {
-      const agentId=type==='agent.message'?String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:')[0]:p.agent_id;
-      this.requireAgent(c,agentId);requireLifecycle(db,agentId,p.lifecycle_revision);
+    const effect =
+      type === 'agent.message' ||
+      type === 'agent.config.boundary' ||
+      (type === 'pa.agent.creation' && p.action === 'create') ||
+      (type === 'pa.agent.management' && ['update', 'update_role', 'set_enabled', 'reconnect'].includes(p.action)) ||
+      (type === 'pa.node.management' &&
+        ['rename', 'refresh_workers', 'update_runtime_settings', 'upsert_acp_worker', 'delete_acp_worker'].includes(
+          p.action,
+        )) ||
+      (type === 'task_graph.command' && isTaskGraphMutation(p.action)) ||
+      [
+        'pa.source.admit',
+        'pa.incident.report',
+        'pa.action.prepare',
+        'pa.action.review-result',
+        'pa.action.commit',
+        'credential.request.create',
+        'credential.request.clear_fence',
+        'credential.request.resume_check',
+      ].includes(type);
+    if (effect) {
+      const agentId =
+        type === 'agent.message'
+          ? String(p.from_session_id ?? '')
+              .replace(/^agent:/, '')
+              .split('|tool_call:')[0]
+          : p.agent_id;
+      this.requireAgent(c, agentId);
+      requireLifecycle(db, agentId, p.lifecycle_revision);
     }
-    if (type==='node.work.progress') {
-      this.requireAgent(c,p.agent_id);
-      this.work.live.receive(c,p.agent_id,p.progress);
+    if (type === 'node.work.progress') {
+      this.requireAgent(c, p.agent_id);
+      this.work.live.receive(c, p.agent_id, p.progress);
       return ack();
     }
     if (type === 'node.capabilities.changed') {
       this.registration.capabilitiesChanged(c, p);
       return ack();
     }
-    if (this.rpc.accept(c, type, p)) return ack({request_id:p.request_id});
-    if (type.startsWith("pa.")) {
-      try { return {type:`${type}.result`,payload:{request_id:p.request_id,ok:true,result:await this.ctx.personal!.handle(c,type,p)}}; }
-      catch(error) {
-        const e=error as any;
-        const structured = isRecord(e.detail) && typeof e.detail.code === 'string'
-          ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
-          : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
-        return {type:`${type}.result`,payload:{request_id:p.request_id,ok:false,error:structured}};
+    if (this.rpc.accept(c, type, p)) return ack({ request_id: p.request_id });
+    if (type.startsWith('pa.')) {
+      try {
+        return {
+          type: `${type}.result`,
+          payload: { request_id: p.request_id, ok: true, result: await this.ctx.personal!.handle(c, type, p) },
+        };
+      } catch (error) {
+        const e = error as any;
+        const structured =
+          isRecord(e.detail) && typeof e.detail.code === 'string'
+            ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+            : { code: typeof e.detail === 'string' ? e.detail : 'personal_operation_failed', message: e.message };
+        return { type: `${type}.result`, payload: { request_id: p.request_id, ok: false, error: structured } };
       }
     }
-    if ([
-      'credential.request.create',
-      'credential.request.clear_fence',
-      'credential.request.resume_check',
-      'credential.wakeups.read',
-      'credential.wakeups.ack',
-    ].includes(type)) {
+    if (
+      [
+        'credential.request.create',
+        'credential.request.clear_fence',
+        'credential.request.resume_check',
+        'credential.wakeups.read',
+        'credential.wakeups.ack',
+      ].includes(type)
+    ) {
       try {
         this.requireAgent(c, p.agent_id);
         const svc = this.ctx.credentialRequests!;
         const result =
-          type === 'credential.request.create' ? svc.create(c, p)
-          : type === 'credential.request.clear_fence' ? svc.clearFence(c, p)
-          : type === 'credential.request.resume_check' ? svc.resumeCheck(c, p)
-          : type === 'credential.wakeups.read' ? svc.readWakeups(c, p)
-          : type === 'credential.wakeups.ack' ? svc.ackWakeups(c, p)
-          : fail(400, 'unsupported_credential_operation');
+          type === 'credential.request.create'
+            ? svc.create(c, p)
+            : type === 'credential.request.clear_fence'
+              ? svc.clearFence(c, p)
+              : type === 'credential.request.resume_check'
+                ? svc.resumeCheck(c, p)
+                : type === 'credential.wakeups.read'
+                  ? svc.readWakeups(c, p)
+                  : type === 'credential.wakeups.ack'
+                    ? svc.ackWakeups(c, p)
+                    : fail(400, 'unsupported_credential_operation');
         return { type: `${type}.result`, payload: { request_id: p.request_id, ok: true, result } };
       } catch (error) {
         const e = error as any;
-        const structured = isRecord(e.detail) && typeof e.detail.code === 'string'
-          ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
-          : { code: typeof e.detail === 'string' ? e.detail : 'credential_operation_failed', message: e.message };
+        const structured =
+          isRecord(e.detail) && typeof e.detail.code === 'string'
+            ? { ...e.detail, message: typeof e.detail.message === 'string' ? e.detail.message : e.message }
+            : { code: typeof e.detail === 'string' ? e.detail : 'credential_operation_failed', message: e.message };
         return { type: `${type}.result`, payload: { request_id: p.request_id, ok: false, error: structured } };
       }
     }
-    if (type === "node.heartbeat") {
+    if (type === 'node.heartbeat') {
       this.registration.heartbeat(c, p);
       return ack({ node_id: c.node_id });
     }
-    if (type === "agent.work.append")
+    if (type === 'agent.work.append')
       return {
-        type: "agent.work.ack",
+        type: 'agent.work.ack',
         payload: this.work.append(c.node_id, p, false, c),
       };
-    if (type === 'task.context.sync') return syncTaskContext(this,c,p);
-    if (['task.execution.snapshot','task.execution.pause','task.execution.expire_waiting'].includes(type)) {
-      return taskExecution(this,c,type,p);
+    if (type === 'task.context.sync') return syncTaskContext(this, c, p);
+    if (['task.execution.snapshot', 'task.execution.pause', 'task.execution.expire_waiting'].includes(type)) {
+      return taskExecution(this, c, type, p);
     }
-    if (type === "task_graph.command") return taskGraphCommand(this,c,p);
-    if (type === "conversation.query") {
+    if (type === 'task_graph.command') return taskGraphCommand(this, c, p);
+    if (type === 'conversation.query') {
       try {
         return {
-          type: "conversation.query.result",
+          type: 'conversation.query.result',
           payload: {
             request_id: p.request_id,
             ok: true,
@@ -398,7 +506,7 @@ export class Gateway {
         };
       } catch (e) {
         return {
-          type: "conversation.query.result",
+          type: 'conversation.query.result',
           payload: {
             request_id: p.request_id,
             ok: false,
@@ -407,176 +515,48 @@ export class Gateway {
         };
       }
     }
-    if (type.startsWith("channel.") || type === "channels.bootstrap") {
-      if (!this.channelHandler) fail(400, "channel control unavailable");
+    if (type.startsWith('channel.') || type === 'channels.bootstrap') {
+      if (!this.channelHandler) fail(400, 'channel control unavailable');
       return this.channelHandler(type, p);
     }
     if (
-      type === "event_source.reconcile.result" ||
-      type === "event_source.status" ||
-      type === "event.delivery.ack" ||
-      type === "event.recent_report" ||
-      type === "event_source.proposal.create"
+      type === 'event_source.reconcile.result' ||
+      type === 'event_source.status' ||
+      type === 'event.delivery.ack' ||
+      type === 'event.recent_report' ||
+      type === 'event_source.proposal.create'
     ) {
-      if (!this.eventSourceHandler) fail(400, "event source control unavailable");
+      if (!this.eventSourceHandler) fail(400, 'event source control unavailable');
       return this.eventSourceHandler(c, type, p);
     }
-    if (type === "node.delivery_receipt") return ack(deliveryReceipt(this, c, p));
-    if (type === 'agent.health.report') {
-      const agent = this.requireAgent(c, String(p.agent_id));
-      const state = p.state === 'degraded' ? 'degraded' : 'healthy';
-      const result = upsertAgentHealth(db, {
-        agent_id: String(agent.agent_id),
-        state,
-        failure_category: typeof p.failure_category === 'string' ? (p.failure_category as AgentFailureCategory) : null,
-        failed_model: typeof p.failed_model === 'string' ? p.failed_model : null,
-        turn_id: typeof p.turn_id === 'string' ? p.turn_id : null,
-        detail: typeof p.detail === 'string' ? p.detail : null,
-        occurred_at: typeof p.occurred_at === 'string' ? p.occurred_at : null,
-      });
-      if (result.changed) {
-        this.publishAgentHealth(String(agent.agent_id), String(agent.node_id), result.record);
-      }
-      return ack({ agent_id: String(agent.agent_id), state: result.record.state });
-    }
-    if (type === "node.streaming_delta") return ack(this.streaming(c, p));
-    if (type === 'agent.session.ensure') {
-      const agent=this.requireAgent(c,String(p.agent_id));
-      if(agent.work_mode!=='global' || typeof p.session_id!=='string' || !p.session_id)fail(400,'invalid_scope');
-      // The profile commit may still be waiting for this very node's apply response.
-      const runtime = (p.main_runtime ?? agent.main_runtime ?? 'dsh') as import('@nano/product-contracts').MainAgentRuntime;
-      const predecessors = p.supersedes_session_ids;
-      const registration = {scope:'global_main' as const,title:agent.display_name,runtime};
-      if (predecessors?.length) {
-        // WorkSync may be behind by several runtime switches, even back to the same runtime.
-        transaction(db, () => {
-          db.prepare(`UPDATE agent_work_sessions
-            SET payload=json_remove(json_set(payload,'$.retired',json('true'),'$.retired_reason','runtime_switch'),'$.historical_only')
-            WHERE root_agent_id=? AND node_id=? AND scope='global_main' AND session_id IN (SELECT value FROM json_each(?))`)
-            .run(agent.agent_id, c.node_id, JSON.stringify(predecessors));
-          this.work.register(agent.agent_id,p.session_id,c.node_id,{...registration,supersedes_session_id:predecessors[0]});
-        });
-      } else this.work.register(agent.agent_id,p.session_id,c.node_id,registration);
-      return ack({session_id:p.session_id});
-    }
-    if (type === 'agent.message.status') {
-      const agent=this.requireAgent(c,String(p.agent_id));
-      const previous=one(db,'SELECT * FROM agent_message_dispatch_log WHERE dispatch_request_key=? AND source_agent_id=?',`${agent.agent_id}:${String(p.operation_id)}`,agent.agent_id);
-      if(!previous)return ack({found:false});
-      if(!one(db,'SELECT 1 FROM conversations WHERE id=?',previous.conversation_id) || !agentAvailable(db,agent))fail(404,'conversation_id not found');
-      return ack({found:true,conversation_id:previous.conversation_id,message_id:previous.message_id,target_kind:previous.target_kind,target_id:previous.target_id,source_agent_id:agent.agent_id});
-    }
-    if (type === 'agent.message') {
-      const source=String(p.from_session_id??'').replace(/^agent:/,'').split('|tool_call:');
-      const agent=this.requireAgent(c,source[0]!);
-      if(p.reply_draft!==undefined)fail(422,'reply_draft is retired; use ComposeMessage');
-      let publication:AgentPublication;
-      try {publication=decodeAgentPublication(p);}catch(error){fail(400,(error as Error).message);}
-      return ack(s.publishAgent({...c,kind:'gateway'},agent.agent_id,source[1],publication));
-    }
-    if (type === "node.system_message") {
-      const source =
-        p.system_notice?.source_agent_id ??
-        p.agent_id ??
-        s
-          .members(p.conversation_id)
-          .find(
-            (u) =>
-              u.username.startsWith("agent:") &&
-              one(
-                db,
-                "SELECT 1 FROM agent_profiles WHERE agent_id=? AND node_id=?",
-                u.username.slice(6),
-                c.node_id,
-              ),
-          )
-          ?.username.slice(6);
-      const a = this.requireAgent(c, source);
-      requireLifecycle(db,a.agent_id,p.lifecycle_revision);
-      const personal=one(db,"SELECT * FROM personal_agent_bindings WHERE agent_id=?",a.agent_id);
-      if(personal && !this.ctx.personal!.ownerConversation(personal,p.conversation_id))fail(403,"personal_reviewed_delivery_required");
-      s.access({ ...c, kind: "gateway" }, p.conversation_id, a.agent_id, "write");
-      if (!p.text?.trim()) fail(400, "text required");
-      if (p.system_notice) {
-        if (
-          p.system_notice.kind !== "self_evolution_review" ||
-          !Array.isArray(p.system_notice.updated_targets) ||
-          p.system_notice.updated_targets.some((x: string) => !["skills", "memory"].includes(x))
-        )
-          fail(400, "invalid system notice");
-      }
-      let system = one(db, "SELECT * FROM users WHERE username='system'");
-      if (!system) {
-        const uid = chatId("u_");
-        db.prepare(
-          "INSERT INTO users(id,username,display_name,owner_id,created_at) VALUES(?,?,?,?,?)",
-        ).run(uid, "system", "System", uid, now());
-        system = one(db, "SELECT * FROM users WHERE id=?", uid);
-      }
-      const m = s.insertMessage(
-        p.conversation_id,
-        system!.id,
-        "system",
-        p.text,
-        [],
-        p.idempotency_key ?? null,
-        "completed",
-        { system_notice: p.system_notice ? { ...p.system_notice, source_agent_display_name: a.display_name } : undefined },
-      );
-      return ack({ message_id: m.id });
-    }
+    if (type === 'node.delivery_receipt') return ack(deliveryReceipt(this, c, p));
+    if (type === 'agent.health.report') return ack(reportAgentHealth(this, c, p));
+    if (type === 'node.streaming_delta') return ack(this.streaming(c, p));
+    if (type === 'agent.session.ensure') return ack(ensureAgentSession(this, c, p));
+    if (type === 'agent.message.status') return ack(agentMessageStatus(this, c, p));
+    if (type === 'agent.message') return ack(publishAgentMessage(this, c, p));
+    if (type === 'node.system_message') return ack(publishSystemMessage(this, c, p));
 
-    if (type === "agent.config.boundary") {
-      const a = this.requireAgent(c, p.agent_id);
-      s.access({ ...c, kind: "gateway" }, p.conversation_id, a.agent_id, "write");
-      const m = s.message(p.before_message_id);
-      if (m.conversation_id !== p.conversation_id) fail(400, "anchor not found");
-      let b = one(
-        db,
-        "SELECT * FROM agent_config_boundaries WHERE conversation_id=? AND before_message_id=? AND runtime_fingerprint=?",
-        p.conversation_id,
-        p.before_message_id,
-        p.runtime_fingerprint,
-      );
-      if (!b) {
-        const id = randomUUID();
-        const e = s.event(p.conversation_id, p.before_message_id, "agent.config.changed", {
-          id,
-          agent_id: p.agent_id,
-          before_message_id: p.before_message_id,
-          applied_at: p.applied_at ?? now(),
-        });
-        db.prepare("INSERT INTO agent_config_boundaries VALUES(?,?,?,?,?,?,?,?,?)").run(
-          id,
-          p.conversation_id,
-          p.agent_id,
-          p.before_message_id,
-          p.runtime_fingerprint,
-          p.fingerprint_schema,
-          p.profile_version ?? null,
-          p.applied_at ?? now(),
-          e.event_id,
-        );
-        b = { boundary_id: id };
-      }
-      return ack({ request_id: p.request_id, boundary_id: b.boundary_id });
-    }
-    fail(400, "unsupported_message_type");
+    if (type === 'agent.config.boundary') return ack(recordConfigBoundary(this, c, p));
+    fail(400, 'unsupported_message_type');
   }
   requireAgent(c: Connection, id: string): Row {
     const a = one(
       this.ctx.db,
-      "SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0",
+      'SELECT * FROM agent_profiles WHERE agent_id=? AND node_id=? AND owner_id=? AND is_stale=0',
       id,
       c.node_id,
       c.owner_id,
     );
-    if (!agentAvailable(this.ctx.db, a)) fail(403, "agent_not_accessible");
-    if(one(this.ctx.db,'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?',id)) this.ctx.personal!.authority(c,{agent_id:id});
+    if (!agentAvailable(this.ctx.db, a)) fail(403, 'agent_not_accessible');
+    if (one(this.ctx.db, 'SELECT 1 FROM personal_agent_bindings WHERE agent_id=?', id))
+      this.ctx.personal!.authority(c, { agent_id: id });
     return a!;
   }
-  streaming(c:Connection,p:unknown):ChatStreamReceipt {return this.chat.receive(c,p);}
-  relayMessage(m: Row, a: Row, key: string, extra: Row = {}, options: {deferDelivery?: boolean} = {}) {
+  streaming(c: Connection, p: unknown): ChatStreamReceipt {
+    return this.chat.receive(c, p);
+  }
+  relayMessage(m: Row, a: Row, key: string, extra: Row = {}, options: { deferDelivery?: boolean } = {}) {
     const suffix = `:${a.agent_id}`;
     const baseKey = key.endsWith(suffix) ? key.slice(0, -suffix.length) : key;
     this.ctx.messaging.dispatchMessageRelays(m as ChatMessage, {
@@ -587,11 +567,11 @@ export class Gateway {
     });
   }
   /** Persist Agent reply recipients inside the caller transaction when delivery is deferred. */
-  groupReply(messageId: string, options: {deferDelivery?: boolean} = {}) {
+  groupReply(messageId: string, options: { deferDelivery?: boolean } = {}) {
     return this.ctx.messaging.dispatchAgentMessageRelays(messageId, options);
   }
   /** Replay submitted permission responses only for active running replies and active worker permission cards. */
-  replaySubmittedPermissions(c: Pick<Connection, "node_id" | "node_epoch">) {
+  replaySubmittedPermissions(c: Pick<Connection, 'node_id' | 'node_epoch'>) {
     for (const row of all(
       this.ctx.db,
       `SELECT id,permission_request_json FROM messages
@@ -614,19 +594,19 @@ export class Gateway {
           }
         }
         if (
-          permission.status === "submitted" &&
+          permission.status === 'submitted' &&
           permission.node_id === c.node_id &&
           permission.node_epoch === c.node_epoch
         ) {
           this.send(c.node_id, {
-            type: "node.streaming_delta",
+            type: 'node.streaming_delta',
             payload: {
               lifecycle_revision: permission.lifecycle_revision,
-              kind: "permission_response",
+              kind: 'permission_response',
               message_id: row.id,
               request_id: permission.request_id,
               decision: permission.decision,
-              reason: permission.reason ?? "",
+              reason: permission.reason ?? '',
             },
           });
         }
@@ -638,8 +618,8 @@ export class Gateway {
     this.trajectory.shutdown();
     this.ctx.messaging.delivery.stop();
     for (const c of this.nodes.values()) {
-      this.disconnect(c, "server_shutdown");
-      c.socket.close(1001, "server_shutdown");
+      this.disconnect(c, 'server_shutdown');
+      c.socket.close(1001, 'server_shutdown');
     }
     for (const b of this.browsers) closeUserStream(b.socket, USER_STREAM_CLOSE_CODES.goingAway);
   }
