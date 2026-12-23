@@ -186,8 +186,10 @@ export async function desktop(dir, exe, installed, stub, benchmark) {
     const onMessage = e => {
       if (sample && sent !== undefined && matches(e)) sample.wsMs ??= performance.now() - sent;
     };
+    // Stable releases before stream.ready and current candidates both authenticate ping/pong.
+    const seed = Boolean(benchmark) || (installed && turn === 1);
     const channel = lanOrigin ? stream(lanOrigin,ticket,{origin:lanOrigin}) :
-      stream(base,ticket,headers(),{seed:installed && !benchmark && turn === 1,onMessage});
+      stream(base,ticket,headers(),{seed,onMessage});
     try {
       await channel.ready;
       channel.ws.send(JSON.stringify({op:'resume',after_event_id:0}));
