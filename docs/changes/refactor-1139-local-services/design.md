@@ -1,4 +1,4 @@
-# refactor-1135 本机服务职责拆分
+# refactor-1139 本机服务职责拆分
 
 对齐 motivation.md
 
@@ -54,3 +54,13 @@ docs/specs/im/desktop-client.md 与 auth-tenancy.md 均 no spec delta。离线�
 |---|---|---|---|---|---|
 | M1-node | 本机节点 | 无 | 串行一 | local_node 树与直接路径测试 | [reviewer] 离线、恢复和系统打开行为不变 [worker] 运行 local_node 测试，核对发布锁、空间、缓存、路径、安装器和原接口 |
 | M2-im | 单机服务 | 无 | 串行二 | local_im 树与直接路径测试 | [reviewer] 登录、访问、接管及退出结果不变 [worker] 运行 local_im 及集成后的库测试，核对身份、健康时限、代理、鉴权、平台分支和两树行数 |
+
+## 五端对齐矩阵
+
+| 平台 | 处置方式 | 验证投影 |
+|---|---|---|
+| Web | platform-exempt | 未改页面或浏览器接口，核对改动范围。 |
+| Desktop (macOS) | native-sync | 共享 Rust 流程，运行桌面测试和 Unix 子进程夹具。 |
+| Desktop (Windows) | native-sync | 同一 Rust 流程，核对目录租约、进程身份和安装调用的条件编译，Windows 原生测试由 CI 执行。 |
+| iOS | platform-exempt | 未改 Swift、鉴权协议或共享数据契约，核对改动范围。 |
+| Node (macOS / Windows / Linux) | platform-exempt | 未改 Node 实现或命令参数，核验原有发布锁互操作。 |
