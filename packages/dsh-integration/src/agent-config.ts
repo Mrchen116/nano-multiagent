@@ -280,15 +280,7 @@ export class ConfigurationScopes extends Service {
     await ctx.plugin(Cron, { agentId }).await();
     this.host.nanoComputer.register(ctx);
     await this.features(scope);
-    const freshCatalog = config.freshDefaultWorkspace === true && !!process.env.NANO_CONFIGURATION_INSPECTION_ID;
-    const directContext = freshCatalog ? { contextBundleEnabled: true } : this.directContextOverride?.(agentId);
-    if (freshCatalog) {
-      // Catalogs enable the preview's schedule owner asynchronously. Let its
-      // tools register before the workspace contributions, as in a full mount.
-      const scheduled = ctx.isolate('nanoScheduleOwner', Cron.scheduleOwnerRealm(agentId));
-      await new Promise<void>(ready => scheduled.inject(['nanoScheduleOwner'], () => ready()));
-    }
-    await this.extensions.attach(ctx, config, directContext);
+    await this.extensions.attach(ctx, config, this.directContextOverride?.(agentId));
     if (this.host.get('nanoCredentials') && this.host.get('nanoDynamicMcp')) {
       registerCredentialAndMcpTools(ctx, agent => this.forAgent(agent));
       if (!process.env.NANO_CONFIGURATION_INSPECTION_ID) {
