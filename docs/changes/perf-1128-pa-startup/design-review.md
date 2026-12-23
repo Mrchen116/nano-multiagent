@@ -51,3 +51,29 @@ R1-C1 · Author Resolution accepted · closed。configuration.ts:92,112–118 �
 ### Recommendations
 
 R2-R1 · 并发请求测试核对上层结果。agent-configuration-service.ts:375–404 将普通 prepare 异常映射为 capability_usage_unavailable，避免误将该结果描述成自动重试。
+
+## Round 3
+
+- reviewer target: /root/design，03666337a
+- review_mode: delta
+- mode_reason: 复核混合节点前置依赖及新增五端对齐矩阵
+- retained_from: Round 2，配置恢复保护及 R1-C1 关闭依据未变，其他未变部分沿用 Round 1
+- started_at: 2026-12-23T17:46:25+09:00
+- completed_at: 2026-12-23T17:46:29+09:00
+- duration: 4s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
+
+### Coverage 与历史问题闭环
+
+基线 48df81c24 的 runtime-partitions.ts:247–277 只有 Relay 等 cli-main。修订后混合节点 Relay 维持该顺序，定向 PA 无论先到后到都只依赖 ordinary，CLI 失败由 Relay 报告。两种到达顺序均纳入验证，无 CLI 时仍重叠加载。五端矩阵符合 change-workflow.md:52–64，变化在共享 Node 生命周期，未改变桌面宿主、页面或客户端协议。Windows 整机联验仍由委派方负责。本轮限设计，代码和测试由实施审查核验。R1-C1 维持 closed。
+
+### Issues
+
+无。
+
+### Recommendations
+
+无。
