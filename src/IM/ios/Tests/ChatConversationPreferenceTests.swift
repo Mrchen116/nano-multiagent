@@ -113,7 +113,7 @@ extension ChatLocalFirstTests {
         {"id":"root-1","conversation_id":"a","sender_user_id":"u_peer","sender_type":"user","delivery_status":"completed","permission_requests":[],"sender":{"type":"user","id":"u_peer","display_name":"Peer"},"content":"root","attachments":[],"created_at":"2026-12-16T00:00:00Z","thread":{"root_message_id":"root-1","reply_count":2,"unread_count":2,"latest_at":"2026-12-16T01:05:00Z","latest_preview":"reply","participants":[]}}
         """
         let rootMsg = try JSONDecoder().decode(ChatMessage.self, from: Data(rootMsgJSON.utf8))
-        store.timelines["a"] = [TimelineItem(type: "message", message: rootMsg)]
+        store.history.timelines["a"] = [TimelineItem(type: "message", message: rootMsg)]
 
         let unreadThreadsJSON = """
         {"unread_threads":[{"root_message_id":"root-1","unread_count":2,"root_created_at":"2026-12-16T00:00:00Z","latest_reply_at":"2026-12-16T01:05:00Z"}]}
@@ -128,7 +128,7 @@ extension ChatLocalFirstTests {
         await stub.setDetail(nil, status: 503)
         await store.markConversationAllRead("a")
         XCTAssertNotNil(store.listError)
-        XCTAssertEqual(store.timelines["a"]?.first?.message?.thread?.unread_count, 2)
+        XCTAssertEqual(store.history.timelines["a"]?.first?.message?.thread?.unread_count, 2)
 
         // Retry succeeds -> clears `listError` and zeros cached timeline root `thread?.unread_count`.
         var clearedConv = unreadConv
@@ -137,7 +137,7 @@ extension ChatLocalFirstTests {
         await stub.setDetail(try wireFixture(clearedConv))
         await store.retryListError()
         XCTAssertNil(store.listError)
-        XCTAssertEqual(store.timelines["a"]?.first?.message?.thread?.unread_count, 0)
+        XCTAssertEqual(store.history.timelines["a"]?.first?.message?.thread?.unread_count, 0)
 
         store.resetProjection()
         try await store.repository?.close()

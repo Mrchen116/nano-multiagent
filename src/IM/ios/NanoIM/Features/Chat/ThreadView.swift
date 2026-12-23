@@ -242,7 +242,7 @@ struct ThreadView: View {
         if let cachedRoot = activeCachedWindow?.root {
             return (cachedRoot.toDisplayMessage(), cachedRoot.interactive_summary)
         }
-        let fallback = store.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message ?? root
+        let fallback = store.history.timelines[conversation.id]?.first(where: { $0.message?.id == root.id })?.message ?? root
         if fallback.interactive != nil, let sanitized = CachedThreadMessage(root: fallback) {
             return (sanitized.toDisplayMessage(), sanitized.interactive_summary)
         }

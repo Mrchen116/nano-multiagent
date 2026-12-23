@@ -148,7 +148,7 @@ struct ConversationView: View {
     private var items: [TimelineItem] {
         // A visitor's cached window can be retained during authority verification.
         guard !store.checkingAccess.contains(conversationID) else { return [] }
-        let source = history.flatMap { store.visibleContext($0, in: conversationID) } ?? store.timelines[conversationID] ?? []
+        let source = history.flatMap { store.visibleContext($0, in: conversationID) } ?? store.history.timelines[conversationID] ?? []
         let timeline = source.filter { $0.message?.thread_root_message_id == nil }
         guard timeline.contains(where: { $0.message == nil }) else { return timeline }
         let messageIDs = Set(timeline.compactMap { $0.message?.id })
@@ -319,7 +319,7 @@ struct ConversationView: View {
                         operationError = error.localizedDescription
                         retryLocation = target
                     }
-                    if history == nil && store.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
+                    if history == nil && store.history.timelines[conversationID]?.isEmpty != false { await store.loadChat(conversationID) }
                 }
             }
             if !Task.isCancelled, store.messageLocation == target { store.messageLocation = nil }
@@ -398,7 +398,7 @@ struct ConversationView: View {
             }
         }
         .onChange(of: threadRoot?.id) { previous, next in
-            if previous != nil, next == nil, history == nil, store.timelines[conversationID]?.isEmpty != false {
+            if previous != nil, next == nil, history == nil, store.history.timelines[conversationID]?.isEmpty != false {
                 Task { await store.loadChat(conversationID) }
             }
         }
@@ -490,10 +490,10 @@ struct ConversationView: View {
                 .onChange(of: items.compactMap { $0.message?.id } + optimisticTail.map(\.key), initial: true) { _, ids in
                     scrollState.contentChanged(orderedMessageIDs: ids)
                 }
-                .onChange(of: store.restoreReadingPositions[conversationID]) { _, anchor in
+                .onChange(of: store.history.restoreReadingPositions[conversationID]) { _, anchor in
                     if let anchor, history == nil {
                         scrollState.restore(anchor)
-                        store.restoreReadingPositions[conversationID] = nil
+                        store.history.restoreReadingPositions[conversationID] = nil
                     }
                 }
                 .onChange(of: cardIdentities(in: items)) { _, identities in cardPresentations.prune(identities) }
@@ -600,12 +600,12 @@ struct ConversationView: View {
                     ProgressView(L("正在加载聊天…", "Loading conversation…")).frame(maxWidth: .infinity).padding(.vertical, 24)
                 }
             }
-            if history == nil && !store.checkingAccess.contains(conversationID) && store.olderNeedsNetwork.contains(conversationID) {
+            if history == nil && !store.checkingAccess.contains(conversationID) && store.history.olderNeedsNetwork.contains(conversationID) {
                 // B2: the local window was trimmed; offline scrolling must not be
                 // mistaken for "this is the beginning of the conversation".
                 Text(L("更早消息需要连接后才能读取", "Earlier messages need a connection")).font(.caption).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
-            if !store.checkingAccess.contains(conversationID) && (history == nil ? store.before[conversationID] != nil : history?.previous_cursor != nil) {
+            if !store.checkingAccess.contains(conversationID) && (history == nil ? store.history.before[conversationID] != nil : history?.previous_cursor != nil) {
                 Button(L("更早的消息", "Earlier messages")) {
                     Task { await loadEarlier() }
                 }.buttonStyle(.crewdenChip).disabled(loadingHistory).frame(maxWidth: .infinity)
@@ -722,8 +722,8 @@ struct ConversationView: View {
             scrollState.readingAnchorChanged = nil
             return
         }
-        scrollState.invalidateRestoration = { [weak store, conversationID] in store?.recordReadingPosition(nil, in: conversationID) }
-        scrollState.readingAnchorChanged = { [weak store, conversationID] in store?.recordReadingPosition($0, in: conversationID) }
+        scrollState.invalidateRestoration = { [weak store, conversationID] in store?.history.recordReadingPosition(nil, in: conversationID) }
+        scrollState.readingAnchorChanged = { [weak store, conversationID] in store?.history.recordReadingPosition($0, in: conversationID) }
     }
 
     private func refreshMessage(_ id: String) async {
@@ -922,7 +922,7 @@ struct ConversationView: View {
                 flashRoot(rootID, revision: revision)
                 return
             }
-            guard let previousCursor = store.before[conversationID] else {
+            guard let previousCursor = store.history.before[conversationID] else {
                 jumpStatus = .limitExceeded(rootID)
                 scrollState.endLocation(rootID, revision: revision, found: false)
                 return
@@ -940,7 +940,7 @@ struct ConversationView: View {
                 flashRoot(rootID, revision: revision)
                 return
             }
-            if store.before[conversationID] == previousCursor {
+            if store.history.before[conversationID] == previousCursor {
                 jumpStatus = .limitExceeded(rootID)
                 scrollState.endLocation(rootID, revision: revision, found: false)
                 return

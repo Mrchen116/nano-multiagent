@@ -428,7 +428,7 @@ final class ConventionsParityTests: XCTestCase {
         {"type":"message","message":{"id":"root-1","conversation_id":"chat-v10","sender_type":"user","sender_user_id":"owner","sender":{"type":"user","id":"owner","display_name":"Owner"},"content":"Root","attachments":[],"delivery_status":"completed","created_at":"2026-10-20T00:01:00Z","thread":{"reply_count":3,"unread_count":3}}}
         """#.utf8)
         let rootItem = try JSONDecoder().decode(TimelineItem.self, from: rootPayload)
-        store.timelines["chat-v10"] = [rootItem]
+        store.history.timelines["chat-v10"] = [rootItem]
 
         let readEventData = Data(#"""
         {"op":"event","event_type":"conversation.read","conversation_id":"chat-v10","data":{"conversation_id":"chat-v10","unread_count":2,"main_unread_count":2,"unread_thread_count":0,"is_muted":false,"is_pinned":false,"thread_root_message_id":"root-1","thread_unread_count":0}}
@@ -440,7 +440,7 @@ final class ConventionsParityTests: XCTestCase {
         XCTAssertEqual(store.conversations.first?.main_unread_count, 2)
         XCTAssertEqual(store.conversations.first?.unread_thread_count, 0)
         XCTAssertEqual(store.unreadThreads["chat-v10"] ?? [], [])
-        XCTAssertEqual(store.timelines["chat-v10"]?.first?.message?.thread?.unread_count, 0)
+        XCTAssertEqual(store.history.timelines["chat-v10"]?.first?.message?.thread?.unread_count, 0)
     }
 
     func testUnreadThreadJumpCoordinatorAndOlderRootRefreshStayAligned() async throws {
@@ -473,10 +473,10 @@ final class ConventionsParityTests: XCTestCase {
         let staleRootData = Data(#"""
         {"type":"message","message":{"id":"root-88","conversation_id":"chat-muted","sender_type":"user","sender_user_id":"bob","sender":{"type":"user","id":"bob","display_name":"Bob"},"content":"Older thread root outside latest 50","attachments":[],"delivery_status":"completed","created_at":"2026-04-17T08:00:00.000Z","thread":{"reply_count":1,"unread_count":0}}}
         """#.utf8)
-        store.timelines["chat-muted"] = [try JSONDecoder().decode(TimelineItem.self, from: staleRootData)]
+        store.history.timelines["chat-muted"] = [try JSONDecoder().decode(TimelineItem.self, from: staleRootData)]
         await store.refreshThreadRoot("chat-muted", rootID: "root-88")
-        XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.reply_count, 2)
-        XCTAssertEqual(store.timelines["chat-muted"]?.first?.message?.thread?.unread_count, 1)
+        XCTAssertEqual(store.history.timelines["chat-muted"]?.first?.message?.thread?.reply_count, 2)
+        XCTAssertEqual(store.history.timelines["chat-muted"]?.first?.message?.thread?.unread_count, 1)
     }
 }
 

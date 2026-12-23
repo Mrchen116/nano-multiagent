@@ -120,7 +120,7 @@ extension ChatLocalFirstTests {
         XCTAssertEqual(store.continuity.readFailures.count, 1)
         await stub.setMessages(try wireFixture(MessagePage(items: [earlier], next_before_message_id: nil)), before: latest.id)
         await store.retryConnectionReads(.conversation("a"))
-        XCTAssertEqual(store.timelines["a"]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.timelines["a"]?.map(\.id), [earlier.id, latest.id])
         XCTAssertTrue(store.continuity.readFailures.isEmpty)
         store.resetProjection()
         try await store.repository?.close()
@@ -348,12 +348,12 @@ extension ChatLocalFirstTests {
             await ping.release(0)
             await fulfillment(of: [changed], timeout: 3)
             XCTAssertEqual(store.connection == .online, handshakeSucceeds)
-            XCTAssertNil(store.timelines[chat.id])
+            XCTAssertNil(store.history.timelines[chat.id])
             let loaded = expectation(description: "selected chat renders after releasing its HTTP response")
-            withObservationTracking { _ = store.timelines } onChange: { loaded.fulfill() }
+            withObservationTracking { _ = store.history.timelines } onChange: { loaded.fulfill() }
             await stub.release()
             await fulfillment(of: [loaded], timeout: 3)
-            XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [row.id])
+            XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [row.id])
             XCTAssertEqual(store.connection == .online, handshakeSucceeds)
             run.cancel(); store.stop()
             await retry.releaseAll()
@@ -374,8 +374,8 @@ extension ChatLocalFirstTests {
         store.selectedID = chat.id
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
-        store.timelines[chat.id] = [earlier, latest]
-        store.before[chat.id] = earlier.id
+        store.history.timelines[chat.id] = [earlier, latest]
+        store.history.before[chat.id] = earlier.id
         await stub.setDetail(nil, status: 503)
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         await stub.hold("/im/v1/conversations/visitor", body: Data(), status: 503)
@@ -390,12 +390,12 @@ extension ChatLocalFirstTests {
         await store.loadConversations()
         XCTAssertTrue(store.checkingAccess.contains(chat.id))
         XCTAssertFalse(store.revokedChats.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
         await stub.setDetail(try wireFixture(chat))
         await store.retryAccess(chat.id)
         XCTAssertFalse(store.checkingAccess.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
-        XCTAssertEqual(store.before[chat.id], earlier.id)
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.before[chat.id], earlier.id)
         run.cancel(); store.stop()
         await run.value
         await stream.stop()
@@ -413,8 +413,8 @@ extension ChatLocalFirstTests {
         store.selectedID = chat.id
         let earlier = TimelineItem(type: "message", message: try message(1, conversation: chat.id))
         let latest = TimelineItem(type: "message", message: try message(2, conversation: chat.id))
-        store.timelines[chat.id] = [earlier, latest]
-        store.before[chat.id] = earlier.id
+        store.history.timelines[chat.id] = [earlier, latest]
+        store.history.before[chat.id] = earlier.id
         await stub.setMessages(try wireFixture(MessagePage(items: [latest], next_before_message_id: latest.id)))
         let messageReads = await stub.messageReadCount()
         await stub.hold("/im/v1/conversations/visitor", body: try wireFixture(chat))
@@ -430,15 +430,15 @@ extension ChatLocalFirstTests {
         await fulfillment(of: [connectionChanged], timeout: 3)
         XCTAssertTrue(store.connection.isOnline)
         XCTAssertTrue(store.checkingAccess.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
         let checked = expectation(description: "the detail response resolves visitor access")
         withObservationTracking { _ = store.checkingAccess } onChange: { checked.fulfill() }
         await stub.release()
         await fulfillment(of: [checked], timeout: 3)
         XCTAssertFalse(store.checkingAccess.contains(chat.id))
         XCTAssertFalse(store.revokedChats.contains(chat.id))
-        XCTAssertEqual(store.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
-        XCTAssertEqual(store.before[chat.id], earlier.id)
+        XCTAssertEqual(store.history.timelines[chat.id]?.map(\.id), [earlier.id, latest.id])
+        XCTAssertEqual(store.history.before[chat.id], earlier.id)
         for _ in 0..<100 {
             if await stub.messageReadCount() > messageReads { break }
             await Task.yield()

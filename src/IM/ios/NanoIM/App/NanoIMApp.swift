@@ -777,7 +777,7 @@ private struct RootTabs: View {
         let conversations = chat.conversations + (chat.inspectedConversation.map { [$0] } ?? [])
         let directory = AvatarDirectory(user:user, conversations:conversations, contacts:Array(avatarContacts.values))
         guard let id = chat.selectedID, !chat.checkingAccess.contains(id), !chat.revokedChats.contains(id) else { return directory }
-        return directory.includingHistory(chat.timelines[id]?.compactMap(\.message) ?? [])
+        return directory.includingHistory(chat.history.timelines[id]?.compactMap(\.message) ?? [])
     }
 
     private var inAppLinkDirectory: InAppLinkDirectory {

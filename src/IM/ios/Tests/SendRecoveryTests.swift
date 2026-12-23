@@ -50,7 +50,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(restored.drafts["chat"], "new work")
         XCTAssertEqual(restored.attachments["chat"]?.map(\.id), [newAttachment.id])
         XCTAssertTrue(try handoffAttempts().isEmpty)
-        XCTAssertEqual(restored.timelines["chat"]?.map(\.id), ["sent"])
+        XCTAssertEqual(restored.history.timelines["chat"]?.map(\.id), ["sent"])
         restored.resetProjection()
     }
 
@@ -72,7 +72,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(lookups, ["interaction:user:card-key"])
         XCTAssertNil(restored.interactionAttempt("chat", sourceMessageID: "card"))
         XCTAssertEqual(restored.drafts["chat"], "keep this unrelated text")
-        XCTAssertEqual(restored.timelines["chat"]?.map(\.id), ["sent"])
+        XCTAssertEqual(restored.history.timelines["chat"]?.map(\.id), ["sent"])
         XCTAssertTrue(try handoffAttempts().isEmpty)
         restored.resetProjection()
     }
@@ -116,7 +116,7 @@ final class SendRecoveryTests: XCTestCase {
         XCTAssertEqual(sent.count, 1)
         XCTAssertEqual(lookups.count, 1)
         XCTAssertNil(store.pending["chat"])
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["sent"])
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["sent"])
         store.resetProjection()
     }
 
@@ -133,7 +133,7 @@ final class SendRecoveryTests: XCTestCase {
         store.resetProjection()
         await transport.releasePost()
         await send.value
-        XCTAssertTrue(store.timelines.isEmpty)
+        XCTAssertTrue(store.history.timelines.isEmpty)
         XCTAssertTrue(store.pending.isEmpty)
         XCTAssertTrue(try handoffAttempts().isEmpty)
 

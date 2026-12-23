@@ -33,12 +33,8 @@ final class ChatStore {
     private var notifiedDedupeKeys: [String] = []
     var taskCardsRevision = 0
     var joinRequestsRevision = 0
-    var timelines: [String: [TimelineItem]] = [:]
+    let history = ChatTimelineReader()
     var unreadThreads: [String: [UnreadThreadSummary]] = [:]
-    private var receivedTimelineResults: Set<String> = []
-    var before: [String: String] = [:]
-    /// Conversations with a known incomplete local window: older history needs the network.
-    var olderNeedsNetwork: Set<String> = []
     var drafts: [String: String] = [:]
     var draftTaskLinks: [String: [DraftTaskLink]] = [:]
     var draftEmojis: [String: [DraftEmoji]] = [:]
@@ -47,85 +43,8 @@ final class ChatStore {
     var threadDraftEmojis: [String: [DraftEmoji]] = [:]
     private(set) var replies: [String: ChatReply] = [:]
     var messageLocation: ChatMessageLocation?
-    struct CachedMessagePreview: Equatable {
-        let item: MessagePreviewItem
-        let fetchedAt: Date
-    }
-    var messagePreviews: [String: CachedMessagePreview] = [:]
-    var messagePreviewRevision = UUID()
-    private var inflightMessagePreviewKeys: Set<String> = []
-    private static let messagePreviewTTL: TimeInterval = 60
-
-    func cachedMessagePreview(conversationID: String, messageID: String) -> MessagePreviewItem? {
-        messagePreviews["\(conversationID)\0\(messageID)"]?.item
-    }
-
-    func invalidateMessagePreviews(conversationID: String? = nil, messageID: String? = nil) {
-        if let conversationID {
-            let prefix = "\(conversationID)\0"
-            if let messageID {
-                messagePreviews.removeValue(forKey: "\(prefix)\(messageID)")
-            } else {
-                messagePreviews = messagePreviews.filter { !$0.key.hasPrefix(prefix) }
-            }
-        } else {
-            messagePreviews.removeAll()
-        }
-        messagePreviewRevision = UUID()
-    }
-
-    func ensureMessagePreviews(_ references: [MessageReferenceParser.ExtractedReference]) async {
-        let now = Date()
-        var pending: [MessagePreviewRefInput] = []
-        var pendingKeys: [String] = []
-        var seen: Set<String> = []
-        for ref in references {
-            let key = "\(ref.conversationID)\0\(ref.messageID)"
-            guard !seen.contains(key), !inflightMessagePreviewKeys.contains(key) else { continue }
-            seen.insert(key)
-            if let cached = messagePreviews[key], now.timeIntervalSince(cached.fetchedAt) < Self.messagePreviewTTL {
-                continue
-            }
-            pending.append(MessagePreviewRefInput(conversation_id: ref.conversationID, message_id: ref.messageID))
-            pendingKeys.append(key)
-        }
-        guard !pending.isEmpty else { return }
-        for key in pendingKeys { inflightMessagePreviewKeys.insert(key) }
-        defer { for key in pendingKeys { inflightMessagePreviewKeys.remove(key) } }
-
-        let token = epoch
-        let viewerID = user.id
-        for start in stride(from: 0, to: pending.count, by: 20) {
-            let end = min(start + 20, pending.count)
-            let chunk = Array(pending[start..<end])
-            do {
-                let response = try await client.resolveMessagePreviews(chunk)
-                guard token == epoch, user.id == viewerID else { return }
-                let fetchedAt = Date()
-                let byKey = Dictionary(uniqueKeysWithValues: response.items.map { ("\($0.conversation_id)\0\($0.message_id)", $0) })
-                for item in chunk {
-                    let key = "\(item.conversation_id)\0\(item.message_id)"
-                    let resolved = byKey[key] ?? MessagePreviewItem(
-                        conversation_id: item.conversation_id,
-                        message_id: item.message_id,
-                        status: "unavailable",
-                        conversation_title: nil,
-                        conversation_type: nil,
-                        thread_root_message_id: nil,
-                        sender: nil,
-                        content_excerpt: nil,
-                        sticker: nil,
-                        created_at: nil,
-                        attachments: nil,
-                        is_interactive: nil
-                    )
-                    messagePreviews[key] = CachedMessagePreview(item: resolved, fetchedAt: fetchedAt)
-                }
-            } catch {
-                // Keep quiet on transient network failures so normal chat scrolling stays smooth.
-            }
-        }
-    }
+    let previews = ChatMessagePreviewCache()
+    let threadCache = ChatThreadCache()
 
     var attachments: [String: [ChatAttachment]] = [:]
     var draftPhotos: [String: [DraftPhoto]] = [:]
@@ -175,7 +94,7 @@ final class ChatStore {
     private(set) var interactionPending: [String: SendAttempt] = [:] { didSet { pendingRevision = UUID() } }
     @ObservationIgnored private var pendingRevision = UUID()
     @ObservationIgnored private var unpersistedCleanups: [String: ChatAttemptPersistence.CleanupKind] = [:]
-    @ObservationIgnored private var cleanupBlocked = false
+    @ObservationIgnored var cleanupBlocked = false
     let interactionDrafts: InteractionDraftCoordinator
     private(set) var interactionEpoch = UUID()
     var interactionSending: Set<String> = []
@@ -192,7 +111,7 @@ final class ChatStore {
     }
     var composeRequest: ComposeRequest?
     // A wait is valid only for the live selection. Never restore it from the offline timeline.
-    private(set) var currentWait: (messageID: String, wait: ChatAgentWait, received: Date)?
+    var currentWait: (messageID: String, wait: ChatAgentWait, received: Date)?
     var selectedID: String? {
         didSet {
             if let oldValue, oldValue != selectedID {
@@ -240,27 +159,18 @@ final class ChatStore {
     var banner: ChatBanner?
     var checkingAccess: Set<String> = []
     private var cursor: Int?
-    private var epoch = UUID()
+    var epoch = UUID()
     @ObservationIgnored private var streamStop: Task<Void, Never>?
     @ObservationIgnored private var foregroundCorrection: Task<Void, Never>?
     @ObservationIgnored private var foregroundCorrectionID: UUID?
     private var projectionRevision = UUID()
     /// An authoritative discard retires reads, not unrelated frozen send ownership.
     private var discardReadRevision = UUID()
-    @ObservationIgnored private var threadAccessGeneration = UUID()
-    private struct CachedThreadMemoryEntry {
-        var window: CachedThreadWindow
-        let cleanupRevision: Int
-        let accessGeneration: UUID
-    }
-    @ObservationIgnored private var recentThreadWindows: [String: CachedThreadMemoryEntry] = [:]
-    @ObservationIgnored private var recentThreadOrder: [String] = []
-    private static let recentThreadMemoryLimit = 16
     @ObservationIgnored private var readSequence: UInt64 = 0
-    @ObservationIgnored private var latestReadResult: [ChatReadScope: UInt64] = [:]
+    @ObservationIgnored var latestReadResult: [ChatReadScope: UInt64] = [:]
 
     /// Freeze the partition and snapshot generation before IO, never after a response arrives.
-    private struct ReadRequest {
+    struct ReadRequest {
         let sequence: UInt64
         let epoch: UUID
         let revision: UUID
@@ -269,7 +179,7 @@ final class ChatStore {
         let context: ChatWriteContext?
     }
 
-    private func readRequest() async throws -> ReadRequest {
+    func readRequest() async throws -> ReadRequest {
         guard !cleanupBlocked else {
             throw ChatRepositoryError.databaseUnavailable(L("本机内容仍需清理，请重试。", "Local cleanup is still pending; retry storage."))
         }
@@ -280,7 +190,7 @@ final class ChatStore {
         return ReadRequest(sequence: readSequence, epoch: token, revision: revision, discardRevision: discardRevision, repository: repository, context: context)
     }
 
-    private func isCurrent(_ request: ReadRequest) async -> Bool {
+    func isCurrent(_ request: ReadRequest) async -> Bool {
         guard !Task.isCancelled, request.epoch == epoch, request.revision == projectionRevision,
               request.discardRevision == discardReadRevision, request.repository === repository else { return false }
         if let repository = request.repository {
@@ -288,14 +198,12 @@ final class ChatStore {
         }
         return !Task.isCancelled && request.epoch == epoch && request.revision == projectionRevision && request.discardRevision == discardReadRevision
     }
-    private var sendEpoch = UUID()
+    var sendEpoch = UUID()
     private var ownerRevision: Int?
     private let isForeground: @MainActor () -> Bool
     private var stream: UserStream
-    private var discarded: Set<String> = []
     private(set) var revokedChats: Set<String> = []
-    private var dirtyChats: Set<String> = []
-    private var executionCleanupRevisions: [String: Int] = [:]
+    var dirtyChats: Set<String> = []
     /// Permanent facts survive list churn/degraded storage, but never an owner reset.
     private var knownDeletedActorIDs: Set<String> = []
     static let maxReadingPositionBridgePages = 5
@@ -318,15 +226,12 @@ final class ChatStore {
         return !isPureStreamingDeltaEvent(event)
     }
 
-    private var readingPositions: [String: String] = [:]
-    private var pendingReadingPositions: [String: String] = [:]
-    var restoreReadingPositions: [String: String] = [:]
     private var needsList = false
     @ObservationIgnored private var pendingPersistedCursor: Int?
     private var refreshTask: Task<Void, Never>?
-    @ObservationIgnored private var threadRefresh: Task<Void, Never>?
-    @ObservationIgnored private var pendingThreadRoots: Set<String> = []
-    @ObservationIgnored private var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]
+    @ObservationIgnored var threadRefresh: Task<Void, Never>?
+    @ObservationIgnored var pendingThreadRoots: Set<String> = []
+    @ObservationIgnored var threadReads: [UInt64: (chat: String, counts: [String: Int])] = [:]
     private var accessRecovery: Task<Void, Never>?
     @ObservationIgnored private var deliveryTask: Task<Void, Never>?
     @ObservationIgnored private var pendingDelivery: Set<String> = []
@@ -405,7 +310,7 @@ final class ChatStore {
         return true
     }
 
-    private func recordReadFailure(_ scope: ChatReadScope, error: Error, request: ReadRequest) {
+    func recordReadFailure(_ scope: ChatReadScope, error: Error, request: ReadRequest) {
         guard !(error is CancellationError), (error as? ChatRepositoryError) != .staleWrite else { return }
         let failure = ChatFailure.from(error)
         if failure == .unauthorized || failure == .deactivated {
@@ -424,7 +329,7 @@ final class ChatStore {
         scheduleContinuityDeadline()
     }
 
-    private func readSucceeded(_ scope: ChatReadScope, request: ReadRequest? = nil) {
+    func readSucceeded(_ scope: ChatReadScope, request: ReadRequest? = nil) {
         if let request, !acceptReadResult(scope, request: request) { return }
         continuity.readSucceeded(scope)
         scheduleContinuityDeadline()
@@ -460,18 +365,6 @@ final class ChatStore {
         }
     }
 
-    func timelinePhase(_ id: String) -> ChatTimelinePhase {
-        if (timelines[id] ?? []).contains(where: { $0.message != nil }) { return .loaded }
-        if receivedTimelineResults.contains(id) { return .empty }
-        if let failure = continuity.readFailures[.timeline(id)] {
-            return failure.isTemporary ? .needsConnection : .failed
-        }
-        switch connection {
-        case .offline, .unavailable: return .needsConnection
-        default: return .loadingFirst
-        }
-    }
-
     init(client: IMClient, user: AuthUser, controller: ChatStorageController? = nil,
          continuityTiming: ChatContinuityTiming = ChatContinuityTiming(), stream: UserStream? = nil,
          reconnectSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
@@ -492,7 +385,7 @@ final class ChatStore {
         storage = next
         if previous !== repository {
             projectionRevision = UUID()
-            evictAllThreadCache()
+            threadCache.evictAllThreadCache()
         }
         guard case .ready = next else {
             if case .degraded = next { scheduleAttemptRestore() }
@@ -837,8 +730,7 @@ final class ChatStore {
     func stop() {
         currentWait = nil
         cancelThreadRefresh()
-        invalidateMessagePreviews()
-        inflightMessagePreviewKeys.removeAll()
+        previews.stop()
         if let pending = pendingPersistedCursor, let target = repository {
             pendingPersistedCursor = nil
             Task {
@@ -869,8 +761,6 @@ final class ChatStore {
     /// Reset every projection to its initial value; durable rows are the controller's business.
     func resetProjection() {
         sendEpoch = UUID(); interactionEpoch = UUID(); projectionRevision = UUID()
-        messagePreviews.removeAll()
-        inflightMessagePreviewKeys.removeAll()
         scopeTasks.values.forEach { $0.cancel() }; scopeTasks = [:]
         attemptPersistTasks.values.forEach { $0.cancel() }; attemptPersistTasks = [:]
         photoUploadTasks.values.forEach { $0.task.cancel() }; photoUploadTasks = [:]
@@ -883,14 +773,15 @@ final class ChatStore {
         queuedDrafts = [:]; dirtyDraftIDs = []
         stop()
         pendingDelivery.removeAll()
-        timelines = [:]; unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; draftEmojis = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; threadDraftEmojis = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
+        history.reset()
+        unreadThreads = [:]; drafts = [:]; draftTaskLinks = [:]; draftEmojis = [:]; threadDrafts = [:]; threadDraftTaskLinks = [:]; threadDraftEmojis = [:]; replies = [:]; messageLocation = nil; attachments = [:]; draftPhotos = [:]; uploadDrafts = [:]
         threadDraftPhotos = [:]; threadUploadedFiles = [:]; threadUploadDrafts = [:]; threadReplies = [:]
         optimisticMessages = []; liveThreadConfirmations = [:]; liveThreadConfirmationSeq = [:]; unavailableThreadRoots = []; visualKeysByMessageID = [:]
         syncLegacyPending()
         conversations = []
-        inspectedConversation = nil; openThreadRoot = nil; before = [:]; olderNeedsNetwork = []; receivedTimelineResults = []
+        inspectedConversation = nil; openThreadRoot = nil
         interactionPending = [:]; interactionSending = []; sending = []
-        discarded = []; revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
+        revokedChats = []; checkingAccess = []; selectedID = nil; interactionDrafts.clear(); composeRequest = nil; banner = nil
         pendingThreadTarget = nil; notifiedDedupeKeys = []
         listPhase = .loadingFirst; connection = .starting; pendingCount = 0; lastFullAt = nil; listError = nil; failedReadAllID = nil
         cursor = nil; needsList = false; pendingPersistedCursor = nil; dirtyChats = []
@@ -898,266 +789,9 @@ final class ChatStore {
         continuity = ChatConnectionContinuity()
         latestReadResult = [:]
         cancelContinuityDeadline()
-        executionCleanupRevisions = [:]; knownDeletedActorIDs = []; readingPositions = [:]; pendingReadingPositions = [:]; restoreReadingPositions = [:]
+        knownDeletedActorIDs = []
         taskCardsRevision = 0
-        evictAllThreadCache()
-    }
-
-    func isThreadMessageDiscarded(_ id: String) -> Bool { discarded.contains(id) }
-
-    func threadCleanupRevision(_ conversationID: String) -> Int { executionCleanupRevisions[conversationID] ?? 0 }
-
-    private func isEligibleForThreadCache(_ conversationID: String) -> Bool {
-        let chat = (inspectedConversation?.id == conversationID ? inspectedConversation : conversations.first { $0.id == conversationID })
-        guard let chat else { return false }
-        let isMember = chat.is_member ?? chat.participant_ids.contains(user.id)
-        return isMember && chat.dissolved_at == nil && chat.is_observer != true
-    }
-
-    private func threadCacheKey(_ conversationID: String, _ rootID: String) -> String {
-        "\(conversationID)::\(rootID)"
-    }
-
-    private func storeInMemoryThreadWindow(_ window: CachedThreadWindow, conversationID: String, rootID: String, cleanupRevision: Int, generation: UUID) {
-        guard !cleanupBlocked, !connection.requiresSignOut,
-              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
-              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
-              isEligibleForThreadCache(conversationID),
-              cleanupRevision == threadCleanupRevision(conversationID),
-              generation == threadAccessGeneration,
-              let cleaned = window.filteringDiscarded(discarded), !cleaned.isEmpty else { return }
-        let key = threadCacheKey(conversationID, rootID)
-        recentThreadWindows[key] = CachedThreadMemoryEntry(window: cleaned, cleanupRevision: cleanupRevision, accessGeneration: generation)
-        recentThreadOrder.removeAll { $0 == key }
-        recentThreadOrder.append(key)
-        while recentThreadOrder.count > Self.recentThreadMemoryLimit {
-            let oldest = recentThreadOrder.removeFirst()
-            recentThreadWindows.removeValue(forKey: oldest)
-        }
-    }
-
-    private func evictThreadCache(conversationID: String) {
-        let prefix = "\(conversationID)::"
-        recentThreadWindows = recentThreadWindows.filter { !$0.key.hasPrefix(prefix) }
-        recentThreadOrder.removeAll { $0.hasPrefix(prefix) }
-    }
-
-    private func evictThreadCache(conversationID: String, rootID: String) {
-        let key = threadCacheKey(conversationID, rootID)
-        recentThreadWindows.removeValue(forKey: key)
-        recentThreadOrder.removeAll { $0 == key }
-    }
-
-    private func evictAllThreadCache() {
-        recentThreadWindows.removeAll()
-        recentThreadOrder.removeAll()
-    }
-
-    private func pruneIneligibleThreadCaches(for chats: [Conversation]) {
-        for chat in chats {
-            let isMember = chat.is_member ?? chat.participant_ids.contains(user.id)
-            if !isMember || chat.dissolved_at != nil || chat.is_observer == true {
-                evictThreadCache(conversationID: chat.id)
-            }
-        }
-    }
-
-    private func removeDiscardedMessageFromThreadCache(conversationID: String?, messageID: String) {
-        for key in Array(recentThreadWindows.keys) {
-            if let conversationID, !key.hasPrefix("\(conversationID)::") { continue }
-            guard let entry = recentThreadWindows[key] else { continue }
-            if entry.window.root?.id == messageID || key.hasSuffix("::\(messageID)") {
-                recentThreadWindows.removeValue(forKey: key)
-                recentThreadOrder.removeAll { $0 == key }
-            } else if let filtered = entry.window.filteringDiscarded([messageID]), !filtered.isEmpty {
-                recentThreadWindows[key] = CachedThreadMemoryEntry(
-                    window: filtered,
-                    cleanupRevision: entry.cleanupRevision,
-                    accessGeneration: entry.accessGeneration
-                )
-            } else {
-                recentThreadWindows.removeValue(forKey: key)
-                recentThreadOrder.removeAll { $0 == key }
-            }
-        }
-    }
-
-    /// Synchronously returns a sanitized, authorized in-memory thread window for Frame-0 painting.
-    func inMemoryThreadWindow(conversationID: String, rootID: String) -> CachedThreadWindow? {
-        guard !cleanupBlocked, !connection.requiresSignOut,
-              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
-              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
-              isEligibleForThreadCache(conversationID) else { return nil }
-        let key = threadCacheKey(conversationID, rootID)
-        guard let entry = recentThreadWindows[key],
-              entry.cleanupRevision == threadCleanupRevision(conversationID),
-              entry.accessGeneration == threadAccessGeneration else { return nil }
-        return entry.window.filteringDiscarded(discarded)
-    }
-
-    /// Loads the structured cached window from local SQLite (and warms in-memory LRU if authorized).
-    func cachedThreadWindow(conversationID: String, rootID: String) async -> CachedThreadWindow? {
-        if let memory = inMemoryThreadWindow(conversationID: conversationID, rootID: rootID) {
-            return memory
-        }
-        guard !cleanupBlocked, !connection.requiresSignOut,
-              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
-              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
-              isEligibleForThreadCache(conversationID),
-              let request = try? await readRequest(), let repository = request.repository else { return nil }
-        let revision = threadCleanupRevision(conversationID), generation = threadAccessGeneration
-        let loaded = try? await repository.cachedThreadWindow(conversationID, rootID: rootID)
-        guard await isCurrent(request), generation == threadAccessGeneration, revision == threadCleanupRevision(conversationID),
-              !cleanupBlocked, !connection.requiresSignOut,
-              !checkingAccess.contains(conversationID), !revokedChats.contains(conversationID),
-              !discarded.contains(rootID), !unavailableThreadRoots.contains(rootID),
-              isEligibleForThreadCache(conversationID),
-              let filtered = loaded?.filteringDiscarded(discarded), !filtered.isEmpty else { return nil }
-        storeInMemoryThreadWindow(filtered, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)
-        return filtered
-    }
-
-    func readThreadPage(conversationID: String, rootID: String, before: String? = nil,
-                        fromCursor: String? = nil, limit: Int = 15) async throws -> ThreadPage {
-        let request = try await readRequest()
-        let revision = threadCleanupRevision(conversationID), generation = threadAccessGeneration
-        func checkAccess() throws {
-            guard !revokedChats.contains(conversationID), !discarded.contains(rootID) else {
-                throw APIError(status: 404, detail: "thread root is not available")
-            }
-            guard !checkingAccess.contains(conversationID), revision == threadCleanupRevision(conversationID),
-                  generation == threadAccessGeneration else { throw CancellationError() }
-        }
-        try checkAccess()
-        let page: ThreadPage
-        do {
-            page = try await client.threadMessages(conversationID, root: rootID, before: before, fromCursor: fromCursor, limit: limit)
-        } catch let error as APIError where error.isThreadUnavailable {
-            guard await isCurrent(request) else { throw CancellationError() }
-            try checkAccess()
-            threadAccessGeneration = UUID()
-            // The thread route checks conversation access first, then looks up the root.
-            if error.status == 403 || (error.status == 404 && error.detail == "conversation_id not found") {
-                await revokeConversation(conversationID, reason: .detailForbidden)
-            } else {
-                evictThreadCache(conversationID: conversationID, rootID: rootID)
-                if let repository = request.repository, let context = request.context {
-                    try? await repository.clearThreadReplies(conversationID, rootID: rootID, write: context)
-                }
-            }
-            throw error
-        }
-        guard await isCurrent(request) else { throw CancellationError() }
-        try checkAccess()
-        guard page.root.id == rootID, page.root.conversation_id == conversationID else {
-            throw APIError(status: 0, detail: L("服务器返回了其他话题。", "The server returned a different thread."))
-        }
-        // Only persist full latest windows; a short retained-range (`fromCursor != nil`) refresh must not overwrite a 15-reply cache.
-        let isCacheableLatestWindow = before == nil && (fromCursor == nil || page.replies.count >= 15)
-        if isCacheableLatestWindow {
-            let sanitizedRoot = CachedThreadMessage(root: page.root)
-            let sanitizedReplies = page.replies.suffix(15).compactMap { message -> CachedThreadMessage? in
-                guard message.conversation_id == conversationID,
-                      message.thread_root_message_id == rootID,
-                      !discarded.contains(message.id) else { return nil }
-                return CachedThreadMessage(reply: message)
-            }
-            let cachedWindow = CachedThreadWindow(
-                root: sanitizedRoot,
-                replies: sanitizedReplies,
-                replyCount: page.root.thread?.reply_count
-            )
-            if let repository = request.repository, let context = request.context {
-                do {
-                    try await repository.saveThreadWindow(
-                        conversationID,
-                        rootID: rootID,
-                        root: page.root,
-                        replies: page.replies,
-                        replyCount: page.root.thread?.reply_count,
-                        cleanupRevision: revision,
-                        write: context
-                    )
-                } catch ChatRepositoryError.staleWrite { throw CancellationError() }
-                catch { /* Online reading survives local storage failures. */ }
-                guard await isCurrent(request) else { throw CancellationError() }
-                try checkAccess()
-            }
-            // Populate in-memory LRU only after the durable write fence and post-await access checks pass.
-            if !cachedWindow.isEmpty {
-                storeInMemoryThreadWindow(cachedWindow, conversationID: conversationID, rootID: rootID, cleanupRevision: revision, generation: generation)
-            }
-        }
-        return page
-    }
-
-    private func cancelThreadRefresh() {
-        threadRefresh?.cancel()
-        threadRefresh = nil
-        pendingThreadRoots.removeAll()
-    }
-
-    /// Start immediately. Events received during a fetch belong to the next batch,
-    /// including another event for a root that is already being fetched.
-    private func scheduleThreadRefresh(_ id: String, root: String) {
-        pendingThreadRoots.insert(root)
-        guard threadRefresh == nil else { return }
-        threadRefresh = Task {
-            defer { if !Task.isCancelled { threadRefresh = nil } }
-            while !Task.isCancelled, !pendingThreadRoots.isEmpty {
-                // Fast loopback reads can finish between consecutive frames. Bound
-                // the start rate of follow-ups without waiting for a quiet period.
-                let next = ContinuousClock.now + .milliseconds(60)
-                let roots = pendingThreadRoots
-                pendingThreadRoots.removeAll()
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { await self.refreshUnreadThreads(id) }
-                    for root in roots {
-                        group.addTask { await self.refreshThreadRoot(id, rootID: root) }
-                    }
-                }
-                try? await Task.sleep(until: next, clock: .continuous)
-            }
-        }
-    }
-
-    private func refreshUnreadThreads(_ id: String) async {
-        guard !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id),
-              let request = try? await readRequest() else { return }
-        threadReads[request.sequence] = (id, [:])
-        defer { threadReads[request.sequence] = nil }
-        guard let response = try? await client.unreadThreads(id), await isCurrent(request),
-              !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-        unreadThreads[id] = applyingThreadReads(response.unread_threads, request: request)
-    }
-
-    func refreshThreadRoot(_ conversationID: String, rootID: String) async {
-        guard !Task.isCancelled, !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID),
-              timelines[conversationID]?.contains(where: { $0.message?.id == rootID }) == true,
-              let request = try? await readRequest() else { return }
-        threadReads[request.sequence] = (conversationID, [:])
-        defer { threadReads[request.sequence] = nil }
-        let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(rootID.pathComponent)"
-        guard let detail = try? await client.get(path) as MessageDetailEnvelope, await isCurrent(request),
-              !revokedChats.contains(conversationID), !checkingAccess.contains(conversationID),
-              detail.execution_cleanup_revision >= threadCleanupRevision(conversationID),
-              let index = timelines[conversationID]?.firstIndex(where: { $0.message?.id == rootID }) else { return }
-        var updated = detail.message
-        if let remaining = threadReads[request.sequence]?.counts[rootID] { updated.thread?.unread_count = remaining }
-        timelines[conversationID]?[index].message = updated
-    }
-
-    /// Only reads which overlapped the event need its watermark. The next server
-    /// request is authoritative again, including replies sent after the read.
-    private func applyingThreadReads(_ list: [UnreadThreadSummary], request: ReadRequest) -> [UnreadThreadSummary] {
-        guard let counts = threadReads[request.sequence]?.counts, !counts.isEmpty else { return list }
-        return list.compactMap { item in
-            guard let remaining = counts[item.root_message_id] else { return item }
-            guard remaining > 0 else { return nil }
-            var updated = item
-            updated.unread_count = remaining
-            return updated
-        }
+        threadCache.evictAllThreadCache()
     }
 
     static func threadDraftKey(conversationID: String, rootMessageID: String) -> String {
@@ -1403,68 +1037,6 @@ final class ChatStore {
         }
     }
 
-    /// Resolve a pending thread jump scoped strictly to `conversationID`, decoding the
-    /// `{ message, execution_cleanup_revision }` detail envelope when outside the loaded window.
-    func resolvePendingThreadRoot(conversationID: String) async -> ChatMessage? {
-        guard let target = pendingThreadTarget, target.conversationID == conversationID else { return nil }
-        if let found = timelines[conversationID]?.compactMap(\.message).first(where: { $0.id == target.rootMessageID }) {
-            pendingThreadTarget = nil
-            return found
-        }
-        let path = "/im/v1/conversations/\(conversationID.pathComponent)/messages/\(target.rootMessageID.pathComponent)"
-        let loaded: ChatMessage?
-        do {
-            loaded = (try await client.get(path) as MessageDetailEnvelope).message
-        } catch is CancellationError {
-            return nil
-        } catch let error as URLError where error.code == .cancelled {
-            return nil
-        } catch {
-            loaded = nil
-        }
-        // Ignore superseded targets (e.g., sign-out, conversation revocation, or a newer jump)
-        // and cancelled SwiftUI .task runs so valid thread targets/drafts are never dropped or leaked.
-        guard !Task.isCancelled, pendingThreadTarget == target else { return nil }
-        pendingThreadTarget = nil
-        if loaded == nil {
-            let key = Self.threadDraftKey(conversationID: conversationID, rootMessageID: target.rootMessageID)
-            if let fallbackRef = target.fallbackTaskReference {
-                if let stripped = ComposerTaskLink.removeTrailingAppended(
-                    from: threadDrafts[key] ?? "",
-                    links: threadDraftTaskLinks[key] ?? [],
-                    payload: fallbackRef
-                ) {
-                    setThreadDraft(
-                        conversationID: conversationID,
-                        rootMessageID: target.rootMessageID,
-                        text: stripped.text,
-                        taskLinks: stripped.links
-                    )
-                }
-                let appended = ComposerTaskLink.append(
-                    to: drafts[conversationID] ?? "",
-                    existingLinks: draftTaskLinks[conversationID] ?? [],
-                    payload: fallbackRef
-                )
-                setDraft(conversationID, appended.text, taskLinks: appended.links)
-            } else if let fallback = target.fallbackDraft, !fallback.isEmpty {
-                // Stale thread root could not be loaded: preserve the legacy reference draft on the main timeline.
-                if threadDrafts[key] == fallback {
-                    threadDrafts[key] = nil
-                    threadDraftTaskLinks[key] = nil
-                } else if let existing = threadDrafts[key], existing.hasSuffix("\n\n" + fallback) {
-                    setThreadDraft(
-                        conversationID: conversationID,
-                        rootMessageID: target.rootMessageID,
-                        text: String(existing.dropLast(fallback.count + 2))
-                    )
-                }
-                setDraft(conversationID, [drafts[conversationID] ?? "", fallback].filter { !$0.isEmpty }.joined(separator: "\n\n"))
-            }
-        }
-        return loaded
-    }
-
     func run() async {
         guard !connection.requiresSignOut else { return }
         let token = epoch
@@ -1518,14 +1090,14 @@ final class ChatStore {
                 _ = try? await client.session.updateUser()
                 guard token == epoch, !Task.isCancelled, !connection.requiresSignOut else { return }
                 connection = .online; attempt = 0
-                invalidateMessagePreviews()
+                previews.invalidateMessagePreviews()
                 NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                 var needsResync = false
                 for try await event in events {
                     guard token == epoch, !Task.isCancelled else { return }
                     if event.op == "membership_changed" {
                         let id = event.data?["conversation_id"].stringValue
-                        invalidateMessagePreviews(conversationID: id)
+                        previews.invalidateMessagePreviews(conversationID: id)
                         NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
                         if let id {
                             await verifyAccess(id)
@@ -1536,7 +1108,7 @@ final class ChatStore {
                     }
                     if event.op == "resync_required" {
                         needsResync = true
-                        invalidateMessagePreviews()
+                        previews.invalidateMessagePreviews()
                         cursor = nil
                         break
                     }
@@ -1634,12 +1206,12 @@ final class ChatStore {
                                                             executionCleanupRevisions: sync.execution_cleanup_revisions ?? [:],
                                                             privateDraftIDs: privateDraftIDs, write: context)
             guard request.epoch == epoch, request.discardRevision == discardReadRevision, self.repository === repository else { throw CancellationError() }
-            guard result.conversations.allSatisfy({ ($0.execution_cleanup_revision ?? 0) >= (executionCleanupRevisions[$0.id] ?? 0) }) else { throw CancellationError() }
+            guard result.conversations.allSatisfy({ ($0.execution_cleanup_revision ?? 0) >= (history.executionCleanupRevisions[$0.id] ?? 0) }) else { throw CancellationError() }
             projectionRevision = UUID()
             for chat in result.conversations { observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0) }
             for (id, revision) in sync.execution_cleanup_revisions ?? [:] { observeExecutionCleanup(id, revision: revision) }
             conversations = normalizingDeletedActors(result.conversations)
-            pruneIneligibleThreadCaches(for: conversations)
+            threadCache.pruneIneligibleThreadCaches(for: conversations, userID: user.id)
             revokedChats.subtract(Set(result.conversations.map(\.id)))
             pendingCount = result.pendingCount
             lastFullAt = (try? await repository.connectionSeed())?.lastFullAt ?? lastFullAt
@@ -1703,10 +1275,8 @@ final class ChatStore {
         revokedChats.formUnion(checkingAccess.subtracting(allowed))
         revokedChats.subtract(allowed)
         let optimisticConversationIDs = Set(optimisticMessages.map(\.conversationID))
-        let cachedThreadConversationIDs = Set(recentThreadWindows.keys.compactMap { key in
-            key.components(separatedBy: "::").first
-        })
-        for id in Set(timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
+        let cachedThreadConversationIDs = threadCache.conversationIDs
+        for id in Set(history.timelines.keys).union(uploadDrafts.keys).union(draftPhotos.keys).union(optimisticConversationIDs).union(cachedThreadConversationIDs).union(checkingAccess).union(pending.keys).union(interactionPending.values.map(\.conversationID)).union(privateDraftIDs) where !allowed.contains(id) {
             // A degraded partition still has old JSON/handoff qualification to revoke.
             await revokeConversation(id, reason: .snapshotAbsent)
         }
@@ -1717,7 +1287,7 @@ final class ChatStore {
         guard token == epoch, discardRevision == discardReadRevision else { return }
         checkingAccess = Set([pendingDetail].compactMap { $0 })
         conversations = values
-        pruneIneligibleThreadCaches(for: conversations)
+        threadCache.pruneIneligibleThreadCaches(for: conversations, userID: user.id)
         listPhase = values.isEmpty ? .empty : .loaded
     }
 
@@ -1780,7 +1350,7 @@ final class ChatStore {
             throw error
         }
         guard await isCurrent(request) else { return false }
-        guard values.allSatisfy({ ($0.execution_cleanup_revision ?? 0) >= (executionCleanupRevisions[$0.id] ?? 0) }) else { throw CancellationError() }
+        guard values.allSatisfy({ ($0.execution_cleanup_revision ?? 0) >= (history.executionCleanupRevisions[$0.id] ?? 0) }) else { throw CancellationError() }
         for chat in values {
             observeExecutionCleanup(chat.id, revision: chat.execution_cleanup_revision ?? 0)
             if chat.can_write == false || chat.dissolved_at != nil {
@@ -1788,14 +1358,14 @@ final class ChatStore {
             }
         }
         conversations = normalizingDeletedActors(values)
-        pruneIneligibleThreadCaches(for: conversations)
+        threadCache.pruneIneligibleThreadCaches(for: conversations, userID: user.id)
         listPhase = values.isEmpty && pendingCount == 0 ? .empty : (values.isEmpty ? .loadingFirst : .loaded)
         return true
     }
 
     func inspectConversation(_ id: String) async { _ = await confirmConversation(id) }
 
-    private func confirmConversation(_ id: String) async -> Bool {
+    func confirmConversation(_ id: String) async -> Bool {
         guard let request = try? await readRequest() else { return false }
         do {
             let loaded: Conversation = try await client.get("/im/v1/conversations/\(id.pathComponent)")
@@ -1833,7 +1403,7 @@ final class ChatStore {
             }
         }
         guard await isCurrent(request) else { throw CancellationError() }
-        guard (projection.execution_cleanup_revision ?? 0) >= (executionCleanupRevisions[projection.id] ?? 0) else { throw CancellationError() }
+        guard (projection.execution_cleanup_revision ?? 0) >= (history.executionCleanupRevisions[projection.id] ?? 0) else { throw CancellationError() }
         observeExecutionCleanup(projection.id, revision: projection.execution_cleanup_revision ?? 0)
         projection = normalizingDeletedActors([projection])[0]
         // Visible messages can return identical conversation metadata on each read.
@@ -1842,7 +1412,7 @@ final class ChatStore {
         if let index = updated.firstIndex(where: { $0.id == projection.id }) { updated[index] = projection }
         updated = normalizingDeletedActors(updated, including: [projection])
         if updated != conversations { conversations = updated }
-        pruneIneligibleThreadCaches(for: [projection])
+        threadCache.pruneIneligibleThreadCaches(for: [projection], userID: user.id)
         if projection.can_write == false || projection.dissolved_at != nil {
             clearReadOnlyDrafts(for: projection.id)
         }
@@ -1868,233 +1438,6 @@ final class ChatStore {
             if updated != inspectedConversation { self.inspectedConversation = updated }
         }
         return values.map(normalized)
-    }
-
-    /// Entering a cached chat never waits for the detail request (including its timeout).
-    func openConversation(_ id: String) async {
-        selectedID = id
-        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-        await loadLocalTimeline(id)
-        async let detail: Void = inspectConversation(id)
-        async let messages: Void = loadChat(id)
-        _ = await (detail, messages)
-    }
-
-    func locate(_ location: ChatMessageLocation) async throws -> ChatMessageDestination {
-        let id = location.conversationID
-        let owner = sendEpoch
-        func checkLocation() throws {
-            guard !Task.isCancelled, owner == sendEpoch, messageLocation == location else { throw CancellationError() }
-            if revokedChats.contains(id) || checkingAccess.contains(id) {
-                throw APIError(status: 403, detail: L("无法访问原文。", "The original message is unavailable."))
-            }
-        }
-        guard !Task.isCancelled, messageLocation == location else { throw CancellationError() }
-        guard await confirmConversation(id) else {
-            try checkLocation()
-            throw APIError(status: 0, detail: readFailureBody(.detail(id)))
-        }
-        try checkLocation()
-        await loadLocalTimeline(id)
-        try checkLocation()
-        let cached = timelines[id]?.compactMap(\.message) ?? []
-        var rootID = location.threadRootID
-        if rootID == nil {
-            if cached.contains(where: { $0.id == location.messageID && $0.thread_root_message_id == nil }) { return .live }
-            if location.resolveThread {
-                let detail: MessageDetailEnvelope = try await client.get("/im/v1/conversations/\(id.pathComponent)/messages/\(location.messageID.pathComponent)")
-                try checkLocation()
-                rootID = detail.message.thread_root_message_id
-            }
-        }
-        if let rootID {
-            if let root = cached.first(where: { $0.id == rootID }) { return .thread(root) }
-            let detail: MessageDetailEnvelope = try await client.get("/im/v1/conversations/\(id.pathComponent)/messages/\(rootID.pathComponent)")
-            try checkLocation()
-            return .thread(detail.message)
-        }
-        let page = try await readMessageContext(id, cursor: location.messageID, direction: .around)
-        try checkLocation()
-        guard page.items.contains(where: { $0.message?.id == location.messageID }) else {
-            throw APIError(status: 404, detail: L("找不到这条原文。", "The original message could not be found."))
-        }
-        return .history(page)
-    }
-
-    func readMessageContext(_ id: String, cursor: String, direction: MessageContextPage.Direction) async throws -> MessageContextPage {
-        let owner = sendEpoch
-        let page: MessageContextPage
-        do {
-            page = try await client.messageContext(id, cursor: cursor, direction: direction)
-        } catch let error as APIError where [403, 404].contains(error.status) {
-            // A missing anchor and a lost conversation have different visibility rules.
-            if owner == sendEpoch && !Task.isCancelled { await inspectConversation(id) }
-            throw error
-        }
-        guard owner == sendEpoch, !Task.isCancelled, !checkingAccess.contains(id), !revokedChats.contains(id),
-              page.execution_cleanup_revision >= (executionCleanupRevisions[id] ?? 0) else { throw CancellationError() }
-        observeExecutionCleanup(id, revision: page.execution_cleanup_revision)
-        return page
-    }
-
-    func canDisplayContext(_ page: MessageContextPage, in id: String) -> Bool {
-        !checkingAccess.contains(id) && !revokedChats.contains(id)
-            && page.execution_cleanup_revision == (executionCleanupRevisions[id] ?? 0)
-    }
-
-    func visibleContext(_ page: MessageContextPage, in id: String) -> [TimelineItem]? {
-        guard canDisplayContext(page, in: id) else { return nil }
-        let live = Dictionary((timelines[id] ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        return page.items.compactMap { item in
-            guard !discarded.contains(item.id), !discarded.contains(item.before_message_id ?? "") else { return nil }
-            return live[item.id] ?? item
-        }
-    }
-
-    func loadChat(_ id: String, older: Bool = false) async {
-        guard !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-        let scope: ChatReadScope = older ? .earlier(id) : .timeline(id)
-        let token = epoch
-        // Local first: an open conversation paints from disk before the request completes.
-        await loadLocalTimeline(id)
-        guard token == epoch, !Task.isCancelled else { return }
-        if older, before[id] == nil { return }
-        guard let request = try? await readRequest() else { return }
-        threadReads[request.sequence] = (id, [:])
-        defer { threadReads[request.sequence] = nil }
-        do {
-            var page = try await client.messages(id, before: older ? before[id] : nil)
-            guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-            let revision = page.execution_cleanup_revision ?? 0
-            let advanced = observeExecutionCleanup(id, revision: revision)
-            guard revision == (executionCleanupRevisions[id] ?? 0) else { return }
-            if advanced && older {
-                // Still persist the fence even when this older page is not admitted.
-                if let repository = request.repository, let context = request.context {
-                    _ = try await repository.applyPage(id, items: [], executionCleanupRevision: revision, write: context)
-                }
-                dirtyChats.insert(id); scheduleRefresh()
-                return
-            }
-            let anchor = pendingReadingPositions[id]
-            let existingIDs = Set((timelines[id] ?? []).map(\.id))
-            var bridgedPages = 0
-            if let anchor {
-                // Bridge pages must share a revision; a cleanup midway restarts from the latest page.
-                while !older,
-                      bridgedPages < Self.maxReadingPositionBridgePages,
-                      !page.items.contains(where: { $0.id == anchor }),
-                      let next = page.next_before_message_id {
-                    bridgedPages += 1
-                    let previous = try await client.messages(id, before: next)
-                    guard token == epoch, !Task.isCancelled, !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-                    if observeExecutionCleanup(id, revision: previous.execution_cleanup_revision ?? 0) {
-                        if let repository = request.repository, let context = request.context {
-                            _ = try await repository.applyPage(id, items: [], executionCleanupRevision: previous.execution_cleanup_revision ?? 0, write: context)
-                        }
-                        dirtyChats.insert(id); scheduleRefresh()
-                        return
-                    }
-                    guard revision == (executionCleanupRevisions[id] ?? 0), (previous.execution_cleanup_revision ?? 0) == revision else { return }
-                    page.items = TimelineMerge.merge(current: page.items, page: previous.items, older: true, discarded: discarded)
-                    page.next_before_message_id = previous.next_before_message_id
-                }
-            }
-            let replaceWindow = !older
-                && !existingIDs.isEmpty
-                && !page.items.isEmpty
-                && !page.items.contains(where: { existingIDs.contains($0.id) })
-                && page.next_before_message_id != nil
-            guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
-            let waiting = try await applyNetworkPage(id, page: page, older: older, replaceWindow: replaceWindow, request: request)
-            guard await isCurrent(request), revision == (executionCleanupRevisions[id] ?? 0) else { return }
-            confirmMessageDelivery(page.items.compactMap(\.message).filter {
-                $0.receipts_requested == true && $0.sender_user_id != user.id
-            }.map(\.id))
-            if older || replaceWindow || before[id] == nil { before[id] = page.next_before_message_id }
-            if !older, let serverUnreadThreads = page.unread_threads {
-                unreadThreads[id] = applyingThreadReads(serverUnreadThreads, request: request)
-            }
-            if !older, let anchor, pendingReadingPositions[id] == anchor {
-                pendingReadingPositions[id] = nil
-                if page.items.contains(where: { $0.id == anchor }) { restoreReadingPositions[id] = anchor }
-            }
-            readSucceeded(scope, request: request)
-            if !older, selectedID == id, latestReadResult[scope] == request.sequence {
-                currentWait = waiting.map { ($0.messageID, $0.wait, Date()) }
-            }
-            await recoverPending(id)
-        } catch {
-            guard await isCurrent(request), !(error is CancellationError) else { return }
-            if (error as? ChatRepositoryError) == .staleWrite { return }
-            if [403, 404].contains((error as? APIError)?.status ?? 0) {
-                await revokeConversation(id, reason: .detailForbidden)
-                guard token == epoch else { return }
-                return
-            }
-            guard token == epoch else { return }
-            recordReadFailure(scope, error: error, request: request)
-        }
-    }
-
-    // Keep volatile waits out of the offline cache. Return only the latest hint so the
-    // caller can confirm the request is still current after the repository write.
-    private func applyNetworkPage(_ id: String, page: MessagePage, older: Bool, replaceWindow: Bool = false,
-                                  request: ReadRequest) async throws
-        -> (messageID: String, wait: ChatAgentWait)? {
-        var page = page
-        var latest: (messageID: String, wait: ChatAgentWait)?
-        for index in page.items.indices {
-            guard let message = page.items[index].message, let wait = message.agent_wait else { continue }
-            latest = (message.id, wait)
-            page.items[index].message?.agent_wait = nil
-        }
-        try await applyPage(id, page: page, older: older, replaceWindow: replaceWindow, request: request)
-        return latest
-    }
-
-    /// Merge the durable window into the rendered projection. `TimelineMerge` supplies the
-    /// same `(created_at, id)` order the network merge uses, so a correction cannot reorder rows.
-    private func loadLocalTimeline(_ id: String) async {
-        guard !revokedChats.contains(id), !checkingAccess.contains(id),
-              let request = try? await readRequest(), let repository = request.repository,
-              let page = try? await repository.timeline(id), await isCurrent(request),
-              !revokedChats.contains(id), !checkingAccess.contains(id) else { return }
-        guard page.executionCleanupRevision >= (executionCleanupRevisions[id] ?? 0) else { return }
-        observeExecutionCleanup(id, revision: page.executionCleanupRevision)
-        if !page.items.isEmpty {
-            timelines[id] = TimelineMerge.merge(current: timelines[id] ?? [], page: page.items, older: false, discarded: discarded)
-        }
-        if page.olderNeedsNetwork, before[id] == nil { olderNeedsNetwork.insert(id) } else { olderNeedsNetwork.remove(id) }
-    }
-
-    private func applyPage(_ id: String, page: MessagePage, older: Bool, replaceWindow: Bool = false,
-                           request: ReadRequest, recordsHistory: Bool = true) async throws {
-        let revision = page.execution_cleanup_revision ?? 0
-        guard revision >= (executionCleanupRevisions[id] ?? 0) else { throw ChatRepositoryError.staleWrite }
-        if let repository = request.repository, let context = request.context {
-            let result = try await repository.applyPage(id, items: page.items,
-                                                        hasEarlierMessages: recordsHistory ? page.next_before_message_id != nil : nil,
-                                                        executionCleanupRevision: revision,
-                                                        replaceWindow: replaceWindow,
-                                                        write: context)
-            guard await isCurrent(request), result.executionCleanupRevision >= (executionCleanupRevisions[id] ?? 0) else { return }
-            observeExecutionCleanup(id, revision: result.executionCleanupRevision)
-            if result.olderNeedsNetwork, before[id] == nil { olderNeedsNetwork.insert(id) } else { olderNeedsNetwork.remove(id) }
-            timelines[id] = TimelineMerge.merge(current: replaceWindow ? [] : (timelines[id] ?? []), page: result.items, older: true, discarded: discarded)
-        } else {
-            guard await isCurrent(request), revision >= (executionCleanupRevisions[id] ?? 0) else { return }
-            observeExecutionCleanup(id, revision: revision)
-            timelines[id] = TimelineMerge.merge(current: replaceWindow ? [] : (timelines[id] ?? []), page: page.items, older: older, discarded: discarded)
-        }
-        if let counts = threadReads[request.sequence]?.counts, !counts.isEmpty, var items = timelines[id] {
-            for index in items.indices {
-                if let remaining = counts[items[index].id] { items[index].message?.thread?.unread_count = remaining }
-            }
-            timelines[id] = items
-        }
-        if recordsHistory { receivedTimelineResults.insert(id) }
-        reconcileConfirmedMessages(page.items.compactMap(\.message))
     }
 
     private func contactsChanged(_ delta: ContactDelta?) {
@@ -2174,10 +1517,10 @@ final class ChatStore {
 
     func retryProcessing(_ conversationID: String, noticeMessageID: String) async throws {
         let updated = try await client.retryProcessing(conversationID, noticeMessageID: noticeMessageID)
-        if var items = timelines[conversationID],
+        if var items = history.timelines[conversationID],
            let idx = items.firstIndex(where: { $0.message?.id == updated.id }) {
             items[idx].message = updated
-            timelines[conversationID] = items
+            history.timelines[conversationID] = items
         } else {
             dirtyChats.insert(conversationID)
             scheduleRefresh()
@@ -2191,7 +1534,7 @@ final class ChatStore {
         let data = event.data ?? .null
         if event.event_type == "contacts.changed" {
             // Revoke visibility before any network read. Only full invalidations also signal hosting changes.
-            invalidateMessagePreviews()
+            previews.invalidateMessagePreviews()
             contactsChanged(event.contact_delta)
             if event.contact_delta == nil { _ = try? await client.session.updateUser() }
             return
@@ -2249,7 +1592,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "conversation.membership_changed" || event.event_type == "conversation.deleted" {
-            invalidateMessagePreviews(conversationID: chat)
+            previews.invalidateMessagePreviews(conversationID: chat)
             NotificationCenter.default.post(name: .nanoTaskAccessReset, object: client)
             // The cursor-free frame also covers creation, rename and member addition, so the
             // event alone cannot tell "renamed" from "removed". Ask the server.
@@ -2257,7 +1600,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "user.profile_updated", let uid = data["user_id"].stringValue, !uid.isEmpty {
-            invalidateMessagePreviews()
+            previews.invalidateMessagePreviews()
             let nextName = data["display_name"].stringValue
             let hasAvatarKey = event.data?.objectValue?.keys.contains("avatar_version") == true
             let nextAvatar = data["avatar_version"].stringValue
@@ -2280,7 +1623,7 @@ final class ChatStore {
             }
             if let selectedID {
                 let inParticipants = conversations.first(where: { $0.id == selectedID })?.participants.contains(where: { ($0.user_id ?? $0.id) == uid }) == true
-                let inTimeline = (timelines[selectedID] ?? []).contains { item in
+                let inTimeline = (history.timelines[selectedID] ?? []).contains { item in
                     guard let message = item.message else { return false }
                     if message.sender_user_id == uid { return true }
                     return (message.receipts ?? []).contains { $0.recipient_id == uid }
@@ -2298,7 +1641,7 @@ final class ChatStore {
             return
         }
         if event.event_type == "conversation.updated", let chat, let nextTitle = data["title"].stringValue, !nextTitle.isEmpty {
-            invalidateMessagePreviews(conversationID: chat)
+            previews.invalidateMessagePreviews(conversationID: chat)
             if let index = conversations.firstIndex(where: { $0.id == chat }) {
                 conversations[index].title = nextTitle
                 let updated = conversations[index]
@@ -2340,7 +1683,7 @@ final class ChatStore {
                     }
                     unreadThreads[chat] = list
                 }
-                if var items = timelines[chat] {
+                if var items = history.timelines[chat] {
                     var patched = false
                     for i in items.indices where items[i].message?.id == readRoot {
                         if items[i].message?.thread != nil {
@@ -2348,7 +1691,7 @@ final class ChatStore {
                             patched = true
                         }
                     }
-                    if patched { timelines[chat] = items }
+                    if patched { history.timelines[chat] = items }
                 }
                 dirtyChats.insert(chat)
             }
@@ -2368,15 +1711,14 @@ final class ChatStore {
         guard let eventID = event.event_id, eventID > (cursor ?? 0) else { return }
         cursor = eventID
         if event.event_type == "message.discarded", let id = data["message_id"].stringValue {
-            if let chat { invalidateMessagePreviews(conversationID: chat, messageID: id) }
+            if let chat { previews.invalidateMessagePreviews(conversationID: chat, messageID: id) }
             discardReadRevision = UUID()
             if !checkingAccess.isEmpty { scheduleAccessRecovery() }
-            discarded.insert(id)
-            if let chat { timelines[chat]?.removeAll { $0.id == id } }
-            removeDiscardedMessageFromThreadCache(conversationID: chat, messageID: id)
+            history.discard(id, in: chat)
+            threadCache.removeDiscardedMessageFromThreadCache(conversationID: chat, messageID: id)
         }
         if event.event_type == "message.reconciled", let chat, let id = data["message_id"].stringValue {
-            invalidateMessagePreviews(conversationID: chat, messageID: id)
+            previews.invalidateMessagePreviews(conversationID: chat, messageID: id)
         }
         var convergedOwnEchoInPlace = false
         if event.event_type == "message.created",
@@ -2395,7 +1737,7 @@ final class ChatStore {
                 projected.content = content
             }
             convergedOwnEchoInPlace = true
-            await convergeOptimistic(key: clientKey, message: projected, cleanupRevision: executionCleanupRevisions[chat] ?? 0)
+            await convergeOptimistic(key: clientKey, message: projected, cleanupRevision: history.executionCleanupRevisions[chat] ?? 0)
         }
         if let chat, !convergedOwnEchoInPlace { dirtyChats.insert(chat) }
         let hasLoadedList = listPhase != .loadingFirst || !conversations.isEmpty || inspectedConversation != nil
@@ -2468,7 +1810,7 @@ final class ChatStore {
         notifiedDedupeKeys.append(key)
     }
 
-    private func confirmMessageDelivery(_ ids: [String]) {
+    func confirmMessageDelivery(_ ids: [String]) {
         pendingDelivery.formUnion(ids)
         guard deliveryTask == nil, !pendingDelivery.isEmpty else { return }
         deliveryTask = Task { [weak self] in
@@ -2517,9 +1859,9 @@ final class ChatStore {
     private func verifyAccess(_ id: String, preserveTimeline: Bool = false) async {
         if id == selectedID { cancelThreadRefresh() }
         checkingAccess.insert(id)
-        evictThreadCache(conversationID: id)
+        threadCache.evictThreadCache(conversationID: id)
         if !preserveTimeline {
-            timelines[id] = nil; before[id] = nil; olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
+            history.hide(id)
             readSucceeded(.earlier(id))
         }
         if banner?.conversationID == id { banner = nil }
@@ -2535,7 +1877,7 @@ final class ChatStore {
             checkingAccess.remove(id); revokedChats.remove(id)
             readSucceeded(.access(id), request: request)
             await loadLocalTimeline(id)
-            if preserveTimeline || (timelines[id]?.isEmpty ?? true) { await loadChat(id) }
+            if preserveTimeline || (history.timelines[id]?.isEmpty ?? true) { await loadChat(id) }
         } catch {
             guard await isCurrent(request), !(error is CancellationError) else { return }
             let failure = ChatFailure.from(error)
@@ -2554,7 +1896,7 @@ final class ChatStore {
     }
 
     /// The placeholder's retry must recheck authority, not reload a list that cannot decide absence.
-    func retryAccess(_ id: String) async { await verifyAccess(id, preserveTimeline: timelines[id] != nil) }
+    func retryAccess(_ id: String) async { await verifyAccess(id, preserveTimeline: history.timelines[id] != nil) }
 
     /// A healthy socket may never reconnect. Resolve an inconclusive membership check with
     /// bounded full-sync retries rather than leaving its placeholder there indefinitely.
@@ -2607,7 +1949,7 @@ final class ChatStore {
         }
     }
 
-    private func scheduleRefresh() {
+    func scheduleRefresh() {
         guard refreshTask == nil else { return }
         let token = epoch
         refreshTask = Task { [weak self] in
@@ -2626,29 +1968,6 @@ final class ChatStore {
             }
         }
     }
-    /// Keep the scroll anchor, while discarding all process-bearing pages from the old revision.
-    func recordReadingPosition(_ messageID: String?, in conversationID: String) {
-        readingPositions[conversationID] = messageID
-        if messageID == nil {
-            pendingReadingPositions[conversationID] = nil
-            restoreReadingPositions[conversationID] = nil
-        }
-    }
-
-    @discardableResult
-    private func observeExecutionCleanup(_ id: String, revision: Int) -> Bool {
-        guard revision > (executionCleanupRevisions[id] ?? 0) else { return false }
-        if id == selectedID { cancelThreadRefresh() }
-        executionCleanupRevisions[id] = revision
-        evictThreadCache(conversationID: id)
-        pendingReadingPositions[id] = readingPositions[id] ?? pendingReadingPositions[id]
-        timelines[id] = nil
-        before[id] = nil
-        readSucceeded(.earlier(id))
-        olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
-        return true
-    }
-
 
     @discardableResult
     private func submitReadBoundary(_ id: String, messageID: String, request: ReadRequest) async -> Error? {
@@ -2671,7 +1990,7 @@ final class ChatStore {
     }
 
     private func zeroCachedThreadUnread(conversationID id: String, rootID: String) {
-        guard var items = timelines[id],
+        guard var items = history.timelines[id],
               let idx = items.firstIndex(where: { $0.message?.id == rootID }),
               var msg = items[idx].message,
               var summary = msg.thread,
@@ -2679,7 +1998,7 @@ final class ChatStore {
         summary.unread_count = 0
         msg.thread = summary
         items[idx].message = msg
-        timelines[id] = items
+        history.timelines[id] = items
     }
 
     func markRead(_ id: String, messageID: String) async {
@@ -2959,7 +2278,7 @@ final class ChatStore {
     /// Unmerged local optimistic/failed tail bubbles for a main chat or thread timeline.
     func optimisticTail(conversationID: String, threadRootID: String? = nil, confirmedMessages: [ChatMessage]? = nil) -> [OptimisticMessage] {
         var confirmedKeys = Set<String>()
-        let confirmed = confirmedMessages ?? (timelines[conversationID]?.compactMap(\.message) ?? [])
+        let confirmed = confirmedMessages ?? (history.timelines[conversationID]?.compactMap(\.message) ?? [])
         for msg in confirmed {
             confirmedKeys.insert(msg.id)
             if let ck = msg.client_idempotency_key { confirmedKeys.insert(ck) }
@@ -3537,7 +2856,7 @@ final class ChatStore {
             let revision = try await sessionRevision()
             guard token == sendEpoch, let postIdx = optimisticMessages.firstIndex(where: { $0.key == key }) else { return }
             let chat = inspectedConversation?.id == conversationID ? inspectedConversation : conversations.first { $0.id == conversationID }
-            let cleanupRevision = try await repository?.executionCleanupRevision(conversationID) ?? executionCleanupRevisions[conversationID] ?? 0
+            let cleanupRevision = try await repository?.executionCleanupRevision(conversationID) ?? history.executionCleanupRevisions[conversationID] ?? 0
 
             // On retry of an already-posted message, verify server state first so we never duplicate work
             // or fail because of a later unrelated card edit. Handle lookup errors locally so we never
@@ -3614,8 +2933,8 @@ final class ChatStore {
                 if let threadRootID, api.isThreadUnavailable {
                     await clearOutboxScope(conversationID: conversationID, threadRootID: threadRootID, revision: revision)
                     unavailableThreadRoots.insert(threadRootID)
-                    threadAccessGeneration = UUID()
-                    evictThreadCache(conversationID: conversationID, rootID: threadRootID)
+                    threadCache.invalidateAccess()
+                    threadCache.evictThreadCache(conversationID: conversationID, rootID: threadRootID)
                     if let req = try? await readRequest(), let repository = req.repository, let context = req.context {
                         try? await repository.clearThreadReplies(conversationID, rootID: threadRootID, write: context)
                     }
@@ -3643,7 +2962,7 @@ final class ChatStore {
                 if api.status == 409 {
                     if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
                         guard token == sendEpoch else { return }
-                        let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? executionCleanupRevisions[conversationID] ?? 0
+                        let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? history.executionCleanupRevisions[conversationID] ?? 0
                         await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
                         return
                     }
@@ -3700,7 +3019,7 @@ final class ChatStore {
             // 8. Timeout / network error / 408 / 429 / 5xx / transient 401: single read-only lookup, never silent double-POST.
             if let committed = try? await client.lookupMessageAttempt(conversationID, key: key) {
                 guard token == sendEpoch else { return }
-                let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? executionCleanupRevisions[conversationID] ?? 0
+                let cleanupRev = (try? await repository?.executionCleanupRevision(conversationID)) ?? history.executionCleanupRevisions[conversationID] ?? 0
                 await convergeOptimistic(key: key, message: committed, cleanupRevision: cleanupRev)
                 return
             }
@@ -3916,7 +3235,7 @@ final class ChatStore {
             do {
                 if let committed = try await client.lookupMessageAttempt(item.conversationID, key: item.key) {
                     guard token == sendEpoch else { return }
-                    let cleanupRev = (try? await repository?.executionCleanupRevision(item.conversationID)) ?? executionCleanupRevisions[item.conversationID] ?? 0
+                    let cleanupRev = (try? await repository?.executionCleanupRevision(item.conversationID)) ?? history.executionCleanupRevisions[item.conversationID] ?? 0
                     await convergeOptimistic(key: item.key, message: committed, cleanupRevision: cleanupRev)
                 } else if let curIdx = optimisticMessages.firstIndex(where: { $0.key == item.key }) {
                     optimisticMessages[curIdx].state = .failedRetryable
@@ -3969,7 +3288,7 @@ final class ChatStore {
         return await interactionDrafts.flush(id)
     }
 
-    private func isCurrent(_ attempt: SendAttempt, token: UUID) -> Bool {
+    func isCurrent(_ attempt: SendAttempt, token: UUID) -> Bool {
         guard token == sendEpoch, !revokedChats.contains(attempt.conversationID), !checkingAccess.contains(attempt.conversationID) else { return false }
         if let source = attempt.sourceMessageID { return interactionAttempt(attempt.conversationID, sourceMessageID: source)?.key == attempt.draft.key }
         return pending[attempt.conversationID]?.key == attempt.draft.key
@@ -3980,7 +3299,7 @@ final class ChatStore {
         let id = attempt.conversationID
         // A sparse send acknowledgement has no page revision. Pin its qualification before
         // provider IO, not when appendSent receives a potentially pre-cleanup payload.
-        let cleanupRevision = try await repository?.executionCleanupRevision(id) ?? executionCleanupRevisions[id] ?? 0
+        let cleanupRevision = try await repository?.executionCleanupRevision(id) ?? history.executionCleanupRevisions[id] ?? 0
         let lookupKey = attempt.sourceMessageID == nil ? attempt.draft.key : "interaction:\(user.id):\(attempt.draft.key)"
         do {
             try await client.session.assertOwner(user.id, revision: revision)
@@ -4041,48 +3360,6 @@ final class ChatStore {
             }
             errors[id] = unconfirmedText
             throw APIError(status: 0, detail: unconfirmedText)
-        }
-    }
-
-    /// The confirmed message joins the durable window too, so the next first paint shows it.
-    private func appendSent(_ message: ChatMessage, cleanupRevision: Int) async {
-        guard let request = try? await readRequest() else { return }
-        let item = TimelineItem(type: "message", message: message)
-        try? await applyPage(message.conversation_id, page: MessagePage(items: [item], execution_cleanup_revision: cleanupRevision), older: false, request: request, recordsHistory: false)
-    }
-
-    /// Persist authoritative terminal/updated credential card state into both in-memory timelines
-    /// and the local SQLite partition so stale offline/scrolled-out pages converge immediately.
-    func convergeCredentialRequest(message: ChatMessage, updated: ChatCredentialRequest) async {
-        let conversationID = message.conversation_id
-        var patched = (timelines[conversationID]?.compactMap(\.message).first { $0.id == message.id }) ?? message
-        var list = patched.credential_requests ?? []
-        if let idx = list.firstIndex(where: { $0.request_id == updated.request_id }) {
-            // Never let a stale pending snapshot overwrite an authoritative terminal card.
-            if list[idx].status != "pending" && updated.status == "pending" { return }
-            list[idx] = updated
-        } else {
-            list.append(updated)
-        }
-        patched.credential_requests = list
-
-        let item = TimelineItem(type: "message", message: patched)
-        let revision = executionCleanupRevisions[conversationID] ?? 0
-        if let request = try? await readRequest() {
-            try? await applyPage(
-                conversationID,
-                page: MessagePage(items: [item], execution_cleanup_revision: revision),
-                older: false,
-                request: request,
-                recordsHistory: false
-            )
-        } else {
-            timelines[conversationID] = TimelineMerge.merge(
-                current: timelines[conversationID] ?? [],
-                page: [item],
-                older: false,
-                discarded: discarded
-            )
         }
     }
 
@@ -4201,7 +3478,7 @@ final class ChatStore {
 
     /// Removes one conversation's rendered state and books the revocation in the store, so a
     /// restart or an offline launch cannot show it again once access is known to be gone.
-    private func revokeConversation(_ id: String, reason: ChatRevokeReason?) async {
+    func revokeConversation(_ id: String, reason: ChatRevokeReason?) async {
         projectionRevision = UUID()
         let token = epoch
         // Stop rendering before IO. Access revocation must not first commit the weaker
@@ -4248,15 +3525,16 @@ final class ChatStore {
 
     private func clearConversationState(_ id: String) {
         if id == selectedID { currentWait = nil; cancelThreadRefresh() }
-        evictThreadCache(conversationID: id)
+        threadCache.evictThreadCache(conversationID: id)
         unreadThreads[id] = nil
         queuedDrafts[id] = nil; dirtyDraftIDs.remove(id)
         cancelAllPhotoUploads(for: id)
         localMediaImages.remove(conversationID: id)
         ProtectedMediaCleanup.notifyRevoked(conversationID: id)
         readSucceeded(.detail(id)); readSucceeded(.timeline(id)); readSucceeded(.earlier(id)); readSucceeded(.access(id))
-        recordReadingPosition(nil, in: id)
-        timelines[id] = nil; before[id] = nil; drafts[id] = nil; draftTaskLinks[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
+        history.recordReadingPosition(nil, in: id)
+        history.hide(id)
+        drafts[id] = nil; draftTaskLinks[id] = nil; replies[id] = nil; attachments[id] = nil; draftPhotos[id] = nil; uploadDrafts[id] = nil
         let threadPrefix = "\(id):"
         for key in threadDrafts.keys where key.hasPrefix(threadPrefix) {
             threadDrafts[key] = nil
@@ -4277,7 +3555,6 @@ final class ChatStore {
         for key in threadReplies.keys where key.hasPrefix(scopePrefix) {
             threadReplies[key] = nil
         }
-        olderNeedsNetwork.remove(id); receivedTimelineResults.remove(id)
         clearPending(id)
     }
 

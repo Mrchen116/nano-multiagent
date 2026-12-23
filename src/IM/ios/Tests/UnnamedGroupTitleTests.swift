@@ -92,16 +92,16 @@ extension ChatLocalFirstTests {
             content_excerpt: "other", sticker: nil, created_at: "2026-12-20T00:00:00Z",
             attachments: nil, is_interactive: false
         )
-        store.messagePreviews["g1\0m1"] = ChatStore.CachedMessagePreview(item: preview1, fetchedAt: Date())
-        store.messagePreviews["g2\0m2"] = ChatStore.CachedMessagePreview(item: preview2, fetchedAt: Date())
+        store.previews.messagePreviews["g1\0m1"] = ChatMessagePreviewCache.CachedMessagePreview(item: preview1, fetchedAt: Date())
+        store.previews.messagePreviews["g2\0m2"] = ChatMessagePreviewCache.CachedMessagePreview(item: preview2, fetchedAt: Date())
 
         let frame = #"{"op":"event","event_type":"conversation.updated","data":{"conversation_id":"g1","title":"张三、李小明、王五"}}"#
         await store.consume(try JSONDecoder().decode(UserEvent.self, from: Data(frame.utf8)))
 
         XCTAssertEqual(store.conversations.first { $0.id == "g1" }?.title, "张三、李小明、王五")
         XCTAssertEqual(store.inspectedConversation?.title, "张三、李小明、王五")
-        XCTAssertNil(store.cachedMessagePreview(conversationID: "g1", messageID: "m1"), "Updated group must invalidate cached previews for that conversation")
-        XCTAssertNotNil(store.cachedMessagePreview(conversationID: "g2", messageID: "m2"), "Other conversations' cached previews must remain intact")
+        XCTAssertNil(store.previews.cachedMessagePreview(conversationID: "g1", messageID: "m1"), "Updated group must invalidate cached previews for that conversation")
+        XCTAssertNotNil(store.previews.cachedMessagePreview(conversationID: "g2", messageID: "m2"), "Other conversations' cached previews must remain intact")
         store.resetProjection()
         try await store.repository?.close()
     }

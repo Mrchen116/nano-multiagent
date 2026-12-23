@@ -201,7 +201,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.setDetail(try wireFixture(try conversation("chat", title: "Original")))
         await store.openConversation("chat")
         XCTAssertEqual(store.inspectedConversation?.title, "Original", "Exercise the detail projection used by the open conversation view")
-        XCTAssertEqual(store.timelines["chat"]?.count, 3)
+        XCTAssertEqual(store.history.timelines["chat"]?.count, 3)
         // A read acknowledgement can carry metadata captured before the rename.
         await stub.hold("/im/v1/conversations/chat/read", body: try wireFixture(try conversation("chat", title: "Original")))
         let read = Task { await store.markRead("chat", messageID: "m3") }
@@ -209,7 +209,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.setDetail(try wireFixture(try conversation("chat", title: "Renamed")))
 
         await store.consume(try membershipEvent("chat"))
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2", "m3"], "a rename must not empty the timeline")
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1", "m2", "m3"], "a rename must not empty the timeline")
         XCTAssertEqual(store.conversations.first?.title, "Renamed")
         XCTAssertEqual(store.inspectedConversation?.title, "Renamed", "The visible detail must not override the updated list with its stale title")
         XCTAssertTrue(store.revokedChats.isEmpty)
@@ -264,7 +264,7 @@ final class ChatLocalFirstTests: XCTestCase {
 
         await store.consume(try membershipEvent("chat"))
         XCTAssertTrue(store.revokedChats.contains("chat"))
-        XCTAssertNil(store.timelines["chat"])
+        XCTAssertNil(store.history.timelines["chat"])
         XCTAssertNil(store.pending["chat"])
         XCTAssertFalse(store.conversations.contains { $0.id == "chat" })
 
@@ -330,7 +330,7 @@ final class ChatLocalFirstTests: XCTestCase {
         try await repository.purge()
         await stub.release()
         await request.value
-        XCTAssertTrue(store.timelines["chat"]?.isEmpty ?? true, "failed durable write is not permission to paint raw network data")
+        XCTAssertTrue(store.history.timelines["chat"]?.isEmpty ?? true, "failed durable write is not permission to paint raw network data")
     }
 
     func testDiscardSurvivesProjectionResetAndRepositoryReopen() async throws {
@@ -351,7 +351,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.hold("/im/v1/conversations/chat", body: try wireFixture(try conversation("chat")))
         let entry = Task { await store.openConversation("chat") }
         await stub.waitUntilHeld()
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1", "m2"], "detail timeouts must not gate local history")
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1", "m2"], "detail timeouts must not gate local history")
         await stub.release()
         await entry.value
     }
@@ -364,7 +364,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.setDetail(try wireFixture(try conversation("chat")))
         await store.retryAccess("chat")
         XCTAssertFalse(store.checkingAccess.contains("chat"))
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         store.stop()
     }
 
@@ -384,11 +384,11 @@ final class ChatLocalFirstTests: XCTestCase {
         let recovered = expectation(description: "the full-sync result releases the access placeholder")
         let pageRestored = expectation(description: "the selected local page is projected again")
         withObservationTracking { _ = store.checkingAccess } onChange: { recovered.fulfill() }
-        withObservationTracking { _ = store.timelines["chat"] } onChange: { pageRestored.fulfill() }
+        withObservationTracking { _ = store.history.timelines["chat"] } onChange: { pageRestored.fulfill() }
         await stub.release()
         await fulfillment(of: [recovered, pageRestored], timeout: 3)
         XCTAssertFalse(store.checkingAccess.contains("chat"))
-        XCTAssertEqual(store.timelines["chat"]?.map(\.id), ["m1"])
+        XCTAssertEqual(store.history.timelines["chat"]?.map(\.id), ["m1"])
         let reads = await stub.messageReadCount()
         XCTAssertEqual(reads, 1, "only the deliberately failed timeline correction read history")
         XCTAssertEqual(store.connection, .offline(attempt: 2, nextRetryAt: nil), "access recovery cannot heal the real-time transport")
@@ -603,7 +603,7 @@ final class ChatLocalFirstTests: XCTestCase {
         await stub.release()
         await loading.value
         XCTAssertEqual(store.timelinePhase("a"), .empty, "the view must show No messages yet, not Loading conversation")
-        XCTAssertTrue(store.timelines["a"]?.isEmpty ?? true)
+        XCTAssertTrue(store.history.timelines["a"]?.isEmpty ?? true)
         XCTAssertNil(store.errors["a"])
         let repository = try XCTUnwrap(store.repository)
         store.resetProjection()
@@ -620,15 +620,15 @@ final class ChatLocalFirstTests: XCTestCase {
         let items = try (1...2).map { TimelineItem(type: "message", message: try message($0, conversation: "a")) }
         await stub.setMessages(try wireFixture(MessagePage(items: items, next_before_message_id: "m1")))
         await store.loadChat("a")
-        XCTAssertEqual(store.timelines["a"]?.count, 2)
-        XCTAssertEqual(store.before["a"], "m1")
+        XCTAssertEqual(store.history.timelines["a"]?.count, 2)
+        XCTAssertEqual(store.history.before["a"], "m1")
         store.resetProjection()
         await store.loadSeed()
         await stub.failMessages(URLError(.notConnectedToInternet))
         await store.loadChat("a")
-        XCTAssertNil(store.before["a"], "the offline hint must not depend on a volatile network cursor")
-        XCTAssertTrue(store.olderNeedsNetwork.contains("a"))
-        XCTAssertEqual(store.timelines["a"]?.count, 2)
+        XCTAssertNil(store.history.before["a"], "the offline hint must not depend on a volatile network cursor")
+        XCTAssertTrue(store.history.olderNeedsNetwork.contains("a"))
+        XCTAssertEqual(store.history.timelines["a"]?.count, 2)
         try await store.repository?.close()
     }
 
