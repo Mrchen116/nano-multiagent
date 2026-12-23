@@ -3,8 +3,11 @@
 ## 范围与版本
 
 - 对照 fix.md 复核更新和换址共享的接入与恢复逻辑。
-- executed_base / effective_base 为 3823f183cea9412541ed57e44972500150ff7234。
-- validated_at / effective_through 为 c3921ca55c8509a7fb07c6fc69b8794e7edc1d03。其后仅归档修复与审查记录。
+- executed_base:  3823f183cea9412541ed57e44972500150ff7234。
+- effective_base: ed121287186c89c8930d7b36b6d08b913317f157
+- effective_through: 48a209e916507f444578b25bd710fd5724abc629
+- 同步 #911 的隔离目录预览挂载及调度工具注册顺序，未修改更新 RPC、分区或 Node 接入路径，保留审查裁决。
+- validated_at:  c3921ca55c8509a7fb07c6fc69b8794e7edc1d03。其后仅归档修复与审查记录。
 - 整体结论为 Approved。
 
 ## 审查结果
