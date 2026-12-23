@@ -4,7 +4,7 @@
 
 - 需求与约束见 [fix.md](fix.md)。
 - executed_base: 3823f183cea9412541ed57e44972500150ff7234。
-- validated_at: c4b8ce3fcf1659f4ac496acd8b158cc2ab5bee4c。后续仅记录证据和归档。
+- validated_at: 8f8b6bb09a15e59c29382622f0977de0ecb046e6。后续仅记录证据和归档。
 - 整体结论为 Approved。
 
 ## 审查结果
@@ -12,12 +12,12 @@
 | 问题 | 能力、执行者与模式 | 判断 | 决定性证据 / 限制 |
 |---|---|---|---|
 | 挂载范围与授权 | 独立代码审查 review | pass | capability-requests.ts 的节点入口到 index.ts 创建临时 home，workspace-tools.ts 的直接挂载路径无需初始化 owner，真实 home 目录仍用完整路径。 |
-| 声明扩展和工具顺序 | 独立代码审查 review 复核跨进程证据 | pass | agent-config.ts 保留声明加载与调度等待。复核 fresh-workspace-catalog.test.ts 的旧版失败、修复通过及移除等待后的失败日志。 |
+| 声明扩展和工具顺序 | 独立代码审查 review 复核跨进程证据 | pass | 复核组合日志与最终四对目录。index.ts 在预设前启用调度，cron-owners.ts 独立等待调度服务就绪，不依赖预设。agent-config.ts 保留声明扩展，先注册调度再注册电脑工具。 |
 | 请求语义 | 独立代码审查 review | no spec delta | 未修改权限、预览选择、请求期限、取消或清理，未更改共享接口或客户端。 |
 
 ## Findings 与关闭
 
-独立审查未发现需修正的问题。审查者复核原始记录，未独立复跑。
+主线程组合复测发现初版 c4b8ce3fc 存在调度注册竞态，撤回首次审查对等待实验的推断。review 对 8f8b6bb09 独立复核，确认目录挂载时序已修复，异常仍由 finally 清理，无存活问题。审查者复核原始记录，未独立复跑。
 
 ## 流程收口
 
