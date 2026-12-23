@@ -108,7 +108,7 @@ async function run(input,sourceSha,output) {
     process.exitCode = 1;
   } finally {
     report.cleanup = true;
-    try { await app?.shutdown(); } catch { report.cleanup = false; }
+    try { await app?.shutdown(true); } catch { report.cleanup = false; }
     stub?.close();
     try {
       if (root && report.cleanup) rmSync(root,{recursive:true,force:true,maxRetries:10});

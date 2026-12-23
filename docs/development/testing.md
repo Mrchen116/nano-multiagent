@@ -187,7 +187,7 @@ node tests/integration/desktop-benchmark.mjs "<临时宿主绝对路径>" "<40�
 node --test tests/integration/desktop-benchmark.test.mjs
 ```
 
-Windows 候选在启动节点时会注册交互账号的计划任务，退出只停止任务。禁止直接在日常系统运行。沙盒内不配置凭据，不映射用户目录，准备好 Node、ws 和脚本后只导出 JSON。脚本检查 OS 账号 WDAGUtilityAccount 以防误操作，账号名不能证明隔离。无论成功失败都要关闭并销毁沙盒，随之丢弃任务。cleanup 仅指宿主和运行目录，discardWindowsSandboxAfterRun 提醒销毁沙盒。同机对照使用相同沙盒配置。
+Windows 候选在启动节点时会注册交互账号的计划任务，退出只停止任务。禁止直接在日常系统运行。使用禁止联网的 .wsb，从专用只读输入目录复制工具和候选至沙盒本地。沙盒内不配置凭据，不映射用户目录，准备好 Node、ws 和脚本后只导出 JSON。脚本检查 OS 账号 WDAGUtilityAccount 以防误操作，账号名不能证明隔离。无论成功失败都要关闭并销毁沙盒，随之丢弃任务。cleanup 仅指宿主和运行目录，discardWindowsSandboxAfterRun 提醒销毁沙盒。同机对照使用相同沙盒配置。
 
 第二条跑轻量合同。额外设置环境变量 DESKTOP_BENCH_REPORT 指向首条报告可断言六轮结构。基准创建全新隔离目录和 Solo 用户，仅用回环模型驱动真实 inbox 和 send_message。每段三条，完成后再发，正常退出后同根重开，复核绑定、身份及所有消息。结束自动回收运行目录，候选副本和报告由调用方保管。失败保留 stage、已取得的样本和清理结果，退出非零。只统计 ok 与 cleanup 都为 true 的完整样本，另列失败数与阶段。
 

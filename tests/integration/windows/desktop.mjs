@@ -77,24 +77,30 @@ export async function desktop(dir, exe, installed, stub, benchmark) {
   function stop() {
     if (host && host.exitCode === null) execFileSync(exe,[...args,'--stop'],{env,timeout:90000,stdio:'ignore'});
   }
-  async function shutdown() {
+  async function shutdown(recovering = false) {
     if (!host?.pid) return;
     const exited = () => host.exitCode !== null || host.signalCode !== null;
     const premature = exited();
+    // With the lock released, --stop also reaps detached Gateway and Solo IM processes.
+    const requestStop = () => execFileSync(exe,[...args,'--stop'],{env,timeout:90000,stdio:'ignore'});
     try {
-      // Even after host death, --stop acquires the lock and reaps detached Solo services.
-      execFileSync(exe,[...args,'--stop'],{env,timeout:90000,stdio:'ignore'});
+      requestStop();
       await wait('host exit',exited,15000);
-      const code = host.exitCode;
-      host = undefined;
-      assert(!premature);
-      assert.equal(code,0);
     } catch (error) {
-      if (host && !exited()) {
+      if (!exited()) {
         host.kill('SIGKILL');
         await wait('failed host exit',exited,5000);
       }
-      throw error;
+      requestStop();
+      host = undefined;
+      if (!recovering) throw error;
+      return;
+    }
+    const code = host.exitCode;
+    host = undefined;
+    if (!recovering) {
+      assert(!premature);
+      assert.equal(code,0);
     }
   }
   const personal = '/im/v1/personal-agent';

@@ -73,3 +73,28 @@ if (process.env.DESKTOP_BENCH_REPORT) test('six distinct observations survive bo
     assert(report[key] > 0);
   }
 });
+
+test('after failed stop and host death, retry the packaged reaper before deleting state',{
+  skip:process.platform !== 'darwin'
+},async t => {
+  const {desktop} = await import('./windows/desktop.mjs');
+  const dir = mkdtempSync(join(tmpdir(),'reap-test-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const exe = join(dir,'host');
+  writeFileSync(exe,`#!/bin/sh
+cd "$2" || exit 1
+if [ "$3" = --stop ]; then
+  echo stop >> attempts
+  ! kill -0 "$(cat pid)" 2>/dev/null
+  exit $?
+fi
+echo $$ > pid
+mkdir desktop
+echo '{"pid":'$$',"solo_startup_error":"fixture"}' > desktop/host-state.json
+exec sleep 30
+`,{mode:0o700});
+  const app = await desktop(dir,exe,true,null,{env:{PATH:'/usr/bin:/bin'}});
+  try { await assert.rejects(app.start(),/Solo startup error/); }
+  finally { await app.shutdown(true); }
+  assert.equal(readFileSync(join(dir,'attempts'),'utf8'),'stop\nstop\n');
+});
