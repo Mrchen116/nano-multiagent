@@ -34,7 +34,7 @@ const owners = {
   ],
   'native-http': [
     'apps/desktop/src/generated_desktop_http.rs', 'apps/desktop/src/host_server/im_proxy.rs',
-    'apps/desktop/src/updater.rs', 'apps/desktop/src/updater/installer_download.rs',
+    'apps/desktop/src/updater/download.rs', 'apps/desktop/src/updater/installer_download.rs',
     'src/IM/ios/NanoIM/Client/Session.swift', 'src/IM/ios/NanoIM/Client/Transport.swift',
   ],
   'host-bridge': [

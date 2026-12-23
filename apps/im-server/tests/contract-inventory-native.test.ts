@@ -12,7 +12,7 @@ it('locates both Swift member actions, session modes, the desktop router, IPC, h
   const hostFiles = [host, ...globSync('apps/desktop/src/host_server/*.rs', {cwd: root}).map(file => file.replaceAll('\\', '/'))];
   const routes = 'apps/desktop/src/generated_desktop_http.rs';
   const tray = 'apps/desktop/src/tray.rs';
-  const updater = 'apps/desktop/src/updater.rs';
+  const updater = 'apps/desktop/src/updater/online.rs';
   const installer = 'apps/im-server/assets/install.sh';
   const desktopNode = 'apps/desktop/src/local_node.rs';
   const tunnel = 'scripts/prod_tunnel.py';
