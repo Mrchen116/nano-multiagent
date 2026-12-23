@@ -1,3 +1,4 @@
+import { maintenanceRuntimeCases } from '../../../tests/maintenance-runtime-cases.js';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -417,7 +418,7 @@ it('does not widen a dormant DSH-only policy when returning to Super on a CLI', 
   expect(normalizeMainRuntimeTransition({...candidate,execution_mode:'native'}, {previousRuntime:'dsh'}).worker_policy).toEqual(policy);
 });
 
-it.each([['codex','dsh'], ['dsh','codex']])('keeps Dreaming authorization and pagination across %s to %s', async (old, current) => {
+it.each(maintenanceRuntimeCases)('keeps Dreaming authorization and pagination across $old to $current ($parent/$child)', async ({old, current, parent, child, expected}) => {
   const {app, owner, now, headers} = await setupServer();
   app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,work_mode,main_runtime,is_stale,created_at,updated_at) VALUES('g1',?,'company:default','node-1','Global','global',?,0,?,?)").run(owner, old, now, now);
   let seq = 0;
@@ -434,14 +435,17 @@ it.each([['codex','dsh'], ['dsh','codex']])('keeps Dreaming authorization and pa
   add('old',old);
   app.im.db.prepare("UPDATE agent_profiles SET main_runtime=? WHERE agent_id='g1'").run(current);
   add('new',current,'old');
+  const db = app.im.db;
+  if (parent !== old) db.prepare("UPDATE agent_work_sessions SET payload=json_patch(payload,json_object('runtime',?)) WHERE session_id='old'").run(parent);
+  if (child) db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.runtime',?) WHERE session_id='old-dream'").run(child);
   const read = async (suffix='') => (await app.inject({method:'GET',url:'/im/v1/agents/g1/work?view=summary&catalog=separate&timeline=combined'+suffix,headers})).json();
   const first = await read('&limit=2');
   expect(first.turns.map((t:any) => t.session_id)).toEqual(['new-dream','new']);
   expect(first.turns[0].native_trajectory_supported).toBe(current === 'dsh');
   const last = await read('&before_seq='+first.next_cursor);
-  expect(last.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:old === 'dsh'}]);
+  expect(last.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:expected === 'dsh'}]);
   expect(last.next_cursor).toBeNull();
-  for (const [id,runtime] of [['old',old],['new',current]]) {
+  for (const [id,runtime] of [['old',expected],['new',current]]) {
     for (const op of ['prepare','authorize']) {
       const response = await app.inject({method:'POST',url:'/im/v1/agents/g1/trajectory/'+op,headers,payload:{session_id:id+'-dream'}});
       expect(response.statusCode).toBe(runtime === 'dsh' ? 200 : 409);
@@ -450,4 +454,12 @@ it.each([['codex','dsh'], ['dsh','codex']])('keeps Dreaming authorization and pa
   }
   app.im.db.prepare("UPDATE agent_work_sessions SET node_id='elsewhere' WHERE session_id='old'").run();
   expect((await read()).turns.map((t:any) => t.session_id)).toEqual(['new-dream','new']);
+  const authorize = (session_id: string) => app.inject({
+    method:'POST', url:'/im/v1/agents/g1/trajectory/authorize', headers, payload:{session_id},
+  });
+  expect((await authorize('old-dream')).statusCode).toBe(404);
+  db.exec("UPDATE agent_work_sessions SET node_id='node-1',root_agent_id='another' WHERE session_id='old'");
+  expect((await read()).turns.map((t:any) => t.session_id)).toEqual(['new-dream','new']);
+  expect((await authorize('old-dream')).statusCode).toBe(404);
+  expect((await authorize('unsynced')).statusCode).toBe(current === 'dsh' ? 200 : 409);
 });

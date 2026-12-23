@@ -5,7 +5,7 @@ import { agentAvailable, canAccessSpace, canViewAgentWork, bearer } from "./iden
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type WebSocket from 'ws';
-import { TRAJECTORY_MAX_BYTES, encodeTrajectoryValue, TrajectoryValueDecoder, type TrajectoryRequest, type TrajectoryScope } from '@nano/product-contracts';
+import { resolveMaintenanceRuntime, TRAJECTORY_MAX_BYTES, encodeTrajectoryValue, TrajectoryValueDecoder, type TrajectoryRequest, type TrajectoryScope } from '@nano/product-contracts';
 import { one, body, params, fail, query, type ImContext, type Row } from './context.js';
 import { isTrustedBrowserOrigin } from './server.js';
 import type { Connection } from './gateway.js';
@@ -68,15 +68,21 @@ export class TrajectoryObservers {
     const row = one(this.ctx.db, 'SELECT * FROM agent_work_sessions WHERE root_agent_id=? AND session_id=?', agentId, sessionId);
     const meta = row ? JSON.parse(row.payload) : {};
     // Desktop can authorize an unsynced session. Never use today's profile for a known maintenance child.
-    let runtime = meta.runtime ?? (!row || (row.scope === 'global_main' && !meta.retired) ? profile.main_runtime ?? 'dsh' : 'dsh');
+    let runtime: string;
     if (row?.scope === 'subagent' && (meta.maintenance_kind === 'dreaming' || one(this.ctx.db,
       "SELECT 1 FROM agent_work_turns WHERE session_id=? AND json_extract(payload,'$.origin')='dreaming' LIMIT 1", sessionId))) {
       const parent = one(this.ctx.db, "SELECT payload FROM agent_work_sessions WHERE root_agent_id=? AND node_id=? AND session_id=? AND scope='global_main'",
         agentId, row.node_id, row.parent_session_id);
       if (!parent || row.node_id !== profile.node_id) fail(404, '该执行不可访问');
-      runtime = meta.runtime ?? JSON.parse(parent.payload).runtime ?? 'dsh';
+      const history = resolveMaintenanceRuntime(meta.runtime, JSON.parse(parent.payload).runtime);
+      if (history.nativeTrajectorySupported) return;
+      runtime = history.runtime;
+    } else {
+      const useProfile = !row || (row.scope === 'global_main' && !meta.retired);
+      runtime = meta.runtime ?? (useProfile ? profile.main_runtime ?? 'dsh' : 'dsh');
+      if (runtime === 'dsh') return;
     }
-    if (runtime !== 'dsh') fail(409, {
+    fail(409, {
       code: 'trajectory_unsupported_for_runtime',
       runtime,
       ...(meta.runtime_display_name ? { runtime_display_name: meta.runtime_display_name } : {}),

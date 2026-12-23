@@ -496,3 +496,20 @@ export function selectMainRuntime(
     && (!requested || item.runtime === requested));
   return ready ? {main_runtime:ready.runtime, default_model:model || null} : null;
 }
+
+/** Resolve a maintenance execution only after verifying its historical parent.
+ *
+ * Args:
+ *   childRuntime: Persisted maintenance session tag.
+ *   parentRuntime: Persisted parent tag. Untagged pairs predate CLI support.
+ *
+ * Returns:
+ *   The historical runtime and whether it supports native trajectory access.
+ */
+export function resolveMaintenanceRuntime(
+  childRuntime: string | null | undefined,
+  parentRuntime: string | null | undefined,
+) {
+  const runtime = childRuntime ?? parentRuntime ?? 'dsh';
+  return {runtime, nativeTrajectorySupported: runtime === 'dsh'};
+}

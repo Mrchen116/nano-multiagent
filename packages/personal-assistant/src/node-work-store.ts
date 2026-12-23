@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   decodeWorkEvent,
+  resolveMaintenanceRuntime,
   workRedactedType,
   type DecodedWorkEvent,
   type WorkJournalEvent,
@@ -697,14 +698,14 @@ export class NodeWorkStore {
       const cached = sessionMetaCache.get(sessionId);
       if (cached) return cached;
       const row = this.db
-        .prepare(`SELECT s.scope,s.payload,coalesce(s.runtime,p.runtime,'dsh') AS runtime,p.session_id AS parent
+        .prepare(`SELECT s.scope,s.payload,s.runtime,p.runtime AS parent_runtime,p.session_id AS parent
           FROM node_work_sessions s LEFT JOIN node_work_sessions p ON p.session_id=s.parent_session_id
             AND p.root_agent_id=s.root_agent_id AND p.scope='global_main' WHERE s.session_id=? AND s.root_agent_id=?`)
-        .get(sessionId, agentId) as { scope: string; payload: string; runtime: string; parent: string | null } | undefined;
+        .get(sessionId, agentId) as { scope: string; payload: string; runtime: string | null; parent_runtime: string | null; parent: string | null } | undefined;
       const parsed = row ? (JSON.parse(row.payload) as Record<string, unknown>) : {};
       const meta = {
         scope: row?.scope ?? 'global_main',
-        native_trajectory_supported: Boolean(row?.parent && row.runtime === 'dsh'),
+        native_trajectory_supported: Boolean(row?.parent && resolveMaintenanceRuntime(row.runtime, row.parent_runtime).nativeTrajectorySupported),
         ...(typeof parsed.title === 'string' ? { maintenance_title: parsed.title.slice(0, 240) } : {}),
         ...(typeof parsed.maintenance_stage === 'string' ? { maintenance_stage: parsed.maintenance_stage } : {}),
       };
