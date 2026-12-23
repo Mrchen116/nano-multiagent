@@ -3,10 +3,10 @@ use super::release::{
     classify_target_release, load_trusted_release_config, parse_desktop_release_manifest,
     parse_strict_semver,
 };
+use super::solo::{refresh_solo_notification_daemon, SoloUpdatePauseGuard};
 use super::{
     notify_ui_updater_changed, now_secs, read_ui_active_file, read_updater_prefs,
-    refresh_solo_notification_daemon, write_ui_active_file, SoloUpdatePauseGuard,
-    StartupPromotionBackup, UpdaterMode,
+    write_ui_active_file, StartupPromotionBackup, UpdaterMode,
 };
 use crate::config::{
     append_host_log, current_desktop_platform_id, write_private_json, DesktopPaths,

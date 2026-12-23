@@ -3,20 +3,24 @@ use super::activation::{
     on_internal_reload_assets, parse_node_owner_id_from_config, remember_served_ui,
     rollback_startup_promotion_if_needed, try_promote_staged_update_on_startup,
 };
+use super::apply::apply_desktop_update;
 use super::download::{download_verified_file, validate_https_redirect_hop};
 use super::gc::{
     prune_stale_desktop_artifacts_on_startup, prune_stale_update_cache,
     record_direct_child_name_for_os,
 };
+use super::installer::{manual_install_error, open_downloaded_installer, open_installer_with};
+use super::online::{
+    begin_node_update, obtain_im_access_token, request_node_cancellation,
+    spawn_online_node_update_poller,
+};
 use super::release::{
     classify_target_release, parse_desktop_release_manifest, TrustedReleaseConfig,
 };
+use super::solo::execute_solo_hot_bundle_switch;
 use super::{
-    apply_desktop_update, begin_node_update, build_updater_snapshot, check_for_updates,
-    dismiss_updater_notice, execute_solo_hot_bundle_switch, manual_install_error,
-    next_poller_interval, obtain_im_access_token, open_downloaded_installer, open_installer_with,
-    read_ui_active_file, read_updater_prefs, request_node_cancellation,
-    spawn_online_node_update_poller, write_ui_active_file, write_updater_prefs,
+    build_updater_snapshot, check_for_updates, dismiss_updater_notice, next_poller_interval,
+    read_ui_active_file, read_updater_prefs, write_ui_active_file, write_updater_prefs,
     OriginUpdaterRuntime, UpdaterMode, VerifiedDesktopManifest, VerifiedPlatformInstaller,
     CURRENT_DATA_EPOCH, CURRENT_DESKTOP_SHELL_PROTOCOL, CURRENT_UPDATER_PROTOCOL,
     POLLER_INITIAL_INTERVAL, POLLER_MAX_INTERVAL,
