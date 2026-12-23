@@ -1449,6 +1449,7 @@
       "itemWaitingIdle": "Waiting",
       "itemWaitingIdleHint": "Takes effect after the current reply — you can leave now",
       "itemApplied": "✓ Active",
+      "itemAllowedNeedsPermission": "Allowed · Permission needed",
       "itemTurnedOff": "✓ Off",
       "itemFailed": "Not applied",
       "itemFailedHint": "Change did not take effect. Retry or cancel.",

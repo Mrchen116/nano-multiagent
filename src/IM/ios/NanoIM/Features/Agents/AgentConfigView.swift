@@ -37,8 +37,14 @@ private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
 
 @MainActor
 enum ActiveAgentConfigScreen {
+    struct DesktopContext {
+        var computerName: String
+        var permissions: DesktopPermissions?
+        var desiredComputerUse: Bool?
+    }
     static var activeAgentID: String?
     static var cachedDisplayNames: [String: String] = [:]
+    static var cachedDesktopContext: [String: DesktopContext] = [:]
 }
 
 struct LocalCapabilityOperation: Sendable {
@@ -1010,6 +1016,12 @@ struct AgentConfigView: View {
         let features = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? []
         let resolved = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
         let computerName = lifecycleContact?.node_name ?? personalComputerName ?? config?.node_id ?? ""
+        let computerUseNeedsPerm: Bool = {
+            guard resolved["computer_use"] == true, nodeOnline,
+                  let perms = capabilities?.desktop_permissions,
+                  perms.platform == "darwin" else { return false }
+            return perms.accessibility == false || perms.screen_recording == false || !perms.available
+        }()
         return VStack(alignment: .leading, spacing: 10) {
             AgentFeatureRows(
                 title: entry == .automation ? L("自动运行", "Automatic actions") : L("功能", "Features"),
@@ -1019,6 +1031,7 @@ struct AgentConfigView: View {
                 workMode: draft.work_mode,
                 disabled: configurationDisabled || checkingCapability,
                 lockedByPending: hasActivePendingCap,
+                needsPermissionKeys: computerUseNeedsPerm ? ["computer_use"] : [],
                 itemStates: derivedFeatureStatuses,
                 onRetryItem: { key in
                     if localCapOp?.kind == "feature", localCapOp?.name == key, let retry = localCapOp?.retryActions, !retry.isEmpty {
@@ -1520,6 +1533,14 @@ struct AgentConfigView: View {
 
     private func commitCapabilityChange(actions: [CapabilityAction], nextDraft: AgentDraft) async {
         guard let base = config, let primary = actions.first else { return }
+        if primary.kind == "feature" && primary.name == "computer_use" {
+            let computerName = lifecycleContact?.node_name ?? personalComputerName ?? base.node_id ?? ""
+            ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
+                computerName: computerName,
+                permissions: capabilities?.desktop_permissions,
+                desiredComputerUse: primary.enabled
+            )
+        }
         localCapClearTask?.cancel()
         let targetKey = primary.kind + ":" + primary.name
         localCapOp = LocalCapabilityOperation(
@@ -1681,6 +1702,13 @@ struct AgentConfigView: View {
             // Never wipe an already-loaded live catalog when a pending operation is settling.
             if let live = value.live_capabilities {
                 capabilities = live
+                let existing = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
+                let hostName = lifecycleContact?.node_name ?? personalComputerName ?? value.config.node_id ?? existing?.computerName ?? ""
+                ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
+                    computerName: hostName,
+                    permissions: live.desktop_permissions,
+                    desiredComputerUse: existing?.desiredComputerUse
+                )
             }
             if let models = value.live_models { liveModels = models }
             let settledPendingOp = localCapOp?.operationId != nil
@@ -1894,6 +1922,7 @@ private struct AgentFeatureRows: View {
     let workMode: String
     let disabled: Bool
     var lockedByPending = false
+    var needsPermissionKeys: Set<String> = []
     var itemStates: [String: LocalCapabilityOperation] = [:]
     var onRetryItem: ((String) -> Void)? = nil
     var onDismissError: ((String) -> Void)? = nil
@@ -1936,9 +1965,15 @@ private struct AgentFeatureRows: View {
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(Color.orange)
                                 case .applied:
-                                    Text(itemStatus.desiredEnabled ? L("✓ 已生效", "✓ Active") : L("✓ 已关闭", "✓ Off"))
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(Color.green)
+                                    if itemStatus.desiredEnabled && needsPermissionKeys.contains(feature.key) {
+                                        Text(L("已允许 · 需本机授权", "Allowed · Permission needed"))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color.orange)
+                                    } else {
+                                        Text(itemStatus.desiredEnabled ? L("✓ 已生效", "✓ Active") : L("✓ 已关闭", "✓ Off"))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(Color.green)
+                                    }
                                 case .error:
                                     Text(L("未生效", "Not applied") + (itemStatus.message.map { " · \($0)" } ?? ""))
                                         .font(.caption)

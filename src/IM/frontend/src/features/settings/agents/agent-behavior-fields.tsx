@@ -117,8 +117,16 @@ export function AgentFeatureField({
               pillText = t("agents.settings.itemWaitingIdle");
               pillClass = "is-waiting";
             } else if (status?.phase === "applied") {
-              pillText = status.enabled === false ? t("agents.settings.itemTurnedOff") : t("agents.settings.itemApplied");
-              pillClass = "is-applied";
+              if (status.enabled === false) {
+                pillText = t("agents.settings.itemTurnedOff");
+                pillClass = "is-applied";
+              } else if (needsPermission) {
+                pillText = t("agents.settings.itemAllowedNeedsPermission");
+                pillClass = "is-warning";
+              } else {
+                pillText = t("agents.settings.itemApplied");
+                pillClass = "is-applied";
+              }
             } else if (status?.phase === "error") {
               pillText = t("agents.settings.itemFailed");
               pillClass = "is-error";

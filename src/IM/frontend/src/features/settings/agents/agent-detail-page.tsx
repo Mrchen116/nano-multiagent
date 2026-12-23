@@ -1265,6 +1265,20 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
   const currentDeletion = closed && deletion.query.data?.revision === lifecycleState?.revision;
   const deleting = Boolean(deletion.query.data?.operation);
   const detailQuery = settings.query;
+  const syncedDesktopPerms = detailQuery.data?.capabilities?.desktop_permissions ?? null;
+  const syncedNodeName =
+    detailQuery.data?.config.node_name
+    ?? detailQuery.data?.capabilities?.node_name
+    ?? detailQuery.data?.owningNode?.node_name
+    ?? detailQuery.data?.config.node_id
+    ?? "";
+  useEffect(() => {
+    if (!syncedDesktopPerms && !syncedNodeName) return;
+    useAgentConfigToastStore.getState().setDesktopContext(agentId, {
+      computerName: syncedNodeName,
+      desktopPermissions: syncedDesktopPerms,
+    });
+  }, [agentId, syncedDesktopPerms, syncedNodeName]);
   const canManageRole = canManageOwner;
   const roleEditor = useAgentRoleEditor(agentId, canManageRole && activeSection === "config" && !settings.connectionReadOnly && !deleting);
   const serverPendingOp = detailQuery.data?.pendingOperation ?? null;
@@ -1396,6 +1410,9 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
     }
     const primary = actions[0];
     if (!primary) return;
+    if (primary.kind === "feature" && primary.name === "computer_use") {
+      useAgentConfigToastStore.getState().recordDesiredComputerUse(agentId, primary.enabled);
+    }
     const targetKey = `${primary.kind}:${primary.name}`;
     if (localCapClearTimer.current) {
       clearTimeout(localCapClearTimer.current);

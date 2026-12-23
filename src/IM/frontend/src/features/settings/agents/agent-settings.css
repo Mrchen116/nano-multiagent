@@ -965,13 +965,14 @@
 
 .im-config-toast-host {
   position: fixed;
+  top: 68px;
   right: 24px;
-  bottom: 76px;
+  bottom: auto;
   z-index: 60;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: min(360px, calc(100vw - 32px));
+  max-width: min(380px, calc(100vw - 32px));
   pointer-events: none;
 }
 .im-config-toast {
@@ -992,6 +993,10 @@
 .im-config-toast.is-committed {
   border-color: #bbf7d0;
 }
+.im-config-toast.is-needs-permission {
+  border-color: #fde68a;
+  background: #fffdf5;
+}
 .im-config-toast.is-rejected {
   border-color: #fecaca;
 }
@@ -1007,6 +1012,9 @@
   margin: 2px 0 0;
   font-size: 12px;
   color: #b91c1c;
+}
+.im-config-toast.is-needs-permission .im-config-toast-detail {
+  color: #92400e;
 }
 .im-config-toast-actions {
   display: flex;
@@ -1035,9 +1043,10 @@
 }
 @media (max-width: 767px) {
   .im-config-toast-host {
+    top: 64px;
     right: 12px;
     left: 12px;
-    bottom: 84px;
+    bottom: auto;
     max-width: none;
   }
 }

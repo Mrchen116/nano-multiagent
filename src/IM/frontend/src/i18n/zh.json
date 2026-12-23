@@ -1441,6 +1441,7 @@
       "itemWaitingIdle": "等待生效",
       "itemWaitingIdleHint": "当前回复结束后生效，可先离开",
       "itemApplied": "✓ 已生效",
+      "itemAllowedNeedsPermission": "已允许 · 需本机授权",
       "itemTurnedOff": "✓ 已关闭",
       "itemFailed": "未生效",
       "itemFailedHint": "本次修改未生效，可重试或取消",

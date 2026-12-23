@@ -5,9 +5,13 @@ import XCTest
 /// - While the node fast-returns `waiting_idle`, Tools/Skills catalog remains populated (never
 ///   "目录未就绪" / "Catalog unavailable") and the user can inspect Tools, navigate back without
 ///   an unsaved-draft block, and switch to Chats.
-/// - Background `agent.config.updated` settlement surfaces a non-blocking top banner in Chats.
-/// - Returning to Abilities shows Computer Use ON alongside the layered CuaDriver macOS permission
-///   card, and tapping "重新检测" triggers `?refresh=1` to refresh permissions to ready.
+/// - Background `agent.config.updated` settlement surfaces a non-overlapping banner in Chats that:
+///   (a) distinguishes "已允许电脑操作" + missing CuaDriver permission (naming the Mac only when
+///       user action is needed), and
+///   (b) uses plain outcome copy ("禅 · 记忆整理已生效") with NO device name for ordinary successes,
+///   while never overlapping the top-right Compose button or bottom TabBar.
+/// - Returning to Abilities shows the layered CuaDriver macOS permission card, and tapping "重新检测"
+///   triggers `?refresh=1` to refresh permissions to ready.
 @MainActor
 final class AgentSettingsSaveExperienceUITests: XCTestCase {
     private let app = XCUIApplication()
@@ -70,10 +74,42 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         return app.descendants(matching: .switch).matching(identifier: id).firstMatch
     }
 
+    private func tapToggle(_ toggle: XCUIElement) {
+        let inner = toggle.switches.firstMatch
+        if inner.exists {
+            inner.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        }
+    }
+
+    private func assertBannerDoesNotOverlapPrimaryActions() {
+        let banner = app.otherElements["config-settlement-banner"].firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "Settlement banner container should exist")
+        let bannerFrame = banner.frame
+        XCTAssertFalse(bannerFrame.isEmpty, "Settlement banner frame must be non-empty")
+
+        let composeBtn = app.buttons["新建聊天"].firstMatch
+        if composeBtn.exists {
+            XCTAssertFalse(
+                bannerFrame.intersects(composeBtn.frame),
+                "Settlement banner \(bannerFrame) must not overlap Compose button \(composeBtn.frame)"
+            )
+        }
+        let tabBar = app.tabBars.firstMatch
+        if tabBar.exists {
+            XCTAssertFalse(
+                bannerFrame.intersects(tabBar.frame),
+                "Settlement banner \(bannerFrame) must not overlap TabBar \(tabBar.frame)"
+            )
+        }
+    }
+
     func testImmediateCapabilityWaitingIdleAndSettlementJourney() throws {
         try launchAndSignIn()
 
-        let agentName = ProcessInfo.processInfo.environment["NANO_UI_AGENT_NAME"] ?? "禅 · Mac mini"
+        let agentName = ProcessInfo.processInfo.environment["NANO_UI_AGENT_NAME"] ?? "禅"
+        let nodeName = ProcessInfo.processInfo.environment["NANO_UI_NODE_NAME"] ?? "Mac mini"
 
         // 1. Open Agents tab -> tap agent -> open Abilities (能力).
         let agentsTab = app.tabBars.buttons["智能体"].firstMatch
@@ -100,13 +136,8 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         XCTAssertTrue(computerToggle.waitForExistence(timeout: 10), "Computer Use switch should exist")
         saveShot("ios-01-abilities-initial")
 
-        // 3. Toggle Computer Use ON (tap the right-side UISwitch thumb) -> immediate submit -> waiting_idle with no confirm modal.
-        let innerSwitch = computerToggle.switches.firstMatch
-        if innerSwitch.exists {
-            innerSwitch.tap()
-        } else {
-            computerToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-        }
+        // 3. Toggle Computer Use ON -> immediate submit -> waiting_idle with no confirm modal.
+        tapToggle(computerToggle)
         XCTAssertFalse(app.alerts.firstMatch.exists, "Toggling Computer Use must not show confirmation alert")
         XCTAssertFalse(app.sheets.firstMatch.exists, "Toggling Computer Use must not show confirmation sheet")
 
@@ -125,7 +156,7 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(waitingText.waitForExistence(timeout: 10), "Returning to Abilities should keep waiting_idle visible")
 
-        // 5. Navigate back out of Abilities (must NOT block or show unsaved-draft alert) and switch to Chats.
+        // 5. Navigate back out of Abilities (must NOT block) and switch to Chats.
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertFalse(app.buttons["放弃修改并离开"].exists, "Leaving Abilities while pending must not prompt to discard")
         XCTAssertTrue(abilitiesRow.waitForExistence(timeout: 10), "Should return to agent profile immediately")
@@ -136,13 +167,18 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         chatsTab.tap()
         saveShot("ios-04-chat-while-pending")
 
-        // 6. Settle pending operation on the isolated IM server -> verify non-blocking top banner in Chats.
+        // 6a. Settle Computer Use while macOS Accessibility is missing -> banner distinguishes "已允许"
+        //     from system-permission readiness and names Mac mini only because user action is needed.
         try triggerServerPost("/__sim/settle")
-        let bannerText = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", agentName, "电脑操作已生效")).firstMatch
-        XCTAssertTrue(bannerText.waitForExistence(timeout: 15), "Background settlement banner should show friendly agent name and 电脑操作已生效 in Chats")
-        saveShot("ios-05-chat-settlement-banner")
+        let permBannerTitle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", agentName, "已允许电脑操作")).firstMatch
+        XCTAssertTrue(permBannerTitle.waitForExistence(timeout: 15), "Banner should clearly say 已允许电脑操作 when macOS permission is missing")
+        let permBannerDetail = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", nodeName, "CuaDriver")).firstMatch
+        XCTAssertTrue(permBannerDetail.waitForExistence(timeout: 5), "Banner detail should name the Mac and CuaDriver when permission is missing")
+        assertBannerDoesNotOverlapPrimaryActions()
+        saveShot("ios-05a-chat-toast-needs-perm")
+        app.buttons["config-settlement-dismiss"].firstMatch.tap()
 
-        // 7. Return to Abilities -> verify Computer Use ON + CuaDriver missing desktop permissions card -> tap 重新检测.
+        // 7. Return to Abilities -> verify CuaDriver missing permissions card -> tap 重新检测 -> ready.
         agentsTab.tap()
         XCTAssertTrue(agentRow.waitForExistence(timeout: 10))
         agentRow.tap()
@@ -167,5 +203,26 @@ final class AgentSettingsSaveExperienceUITests: XCTestCase {
         let readyPerm = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "本机桌面权限已就绪")).firstMatch
         XCTAssertTrue(readyPerm.waitForExistence(timeout: 15), "Tapping 重新检测 should refresh permissions to ready via ?refresh=1")
         saveShot("ios-07-abilities-perms-ready")
+
+        // 8. Toggle an ordinary capability (dreaming) -> leave to Chats -> settle -> verify ordinary
+        //    success banner omits the device name completely and does not overlap primary actions.
+        let dreamingToggle = switchControl(id: "agent-feature-dreaming")
+        XCTAssertTrue(dreamingToggle.waitForExistence(timeout: 10), "Dreaming switch should exist")
+        tapToggle(dreamingToggle)
+        XCTAssertTrue(waitingText.waitForExistence(timeout: 15), "Dreaming toggle should enter waiting_idle")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(abilitiesRow.waitForExistence(timeout: 10))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        chatsTab.tap()
+
+        try triggerServerPost("/__sim/settle")
+        let ordinaryBannerTitle = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", agentName, "记忆整理已生效")).firstMatch
+        XCTAssertTrue(ordinaryBannerTitle.waitForExistence(timeout: 15), "Ordinary settlement banner should show 禅 · 记忆整理已生效")
+        XCTAssertFalse(ordinaryBannerTitle.label.contains(nodeName), "Ordinary success banner must NOT contain device name \(nodeName)")
+        let deviceLeakInBanner = app.otherElements["config-settlement-banner"].staticTexts.matching(NSPredicate(format: "label CONTAINS %@", nodeName)).firstMatch
+        XCTAssertFalse(deviceLeakInBanner.exists, "Ordinary success banner must NOT mention device name anywhere")
+        assertBannerDoesNotOverlapPrimaryActions()
+        saveShot("ios-05b-chat-toast-ordinary-success")
     }
 }

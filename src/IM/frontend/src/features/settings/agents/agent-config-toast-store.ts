@@ -1,4 +1,11 @@
 import { create } from "zustand";
+import type { DesktopPermissions } from "./im-agent-config-api";
+
+export interface AgentDesktopToastContext {
+  computerName: string;
+  desktopPermissions: DesktopPermissions | null;
+  desiredComputerUse?: boolean;
+}
 
 export interface AgentConfigToastItem {
   id: string;
@@ -9,6 +16,7 @@ export interface AgentConfigToastItem {
   changedKeys: string[];
   errorCode?: string;
   message?: string;
+  desktopContext?: AgentDesktopToastContext;
 }
 
 interface ActiveViewEntry {
@@ -20,7 +28,10 @@ interface AgentConfigToastStore {
   toasts: AgentConfigToastItem[];
   activeView: ActiveViewEntry | null;
   lastOutcomesByOp: Record<string, { status: "committed" | "rejected"; message?: string }>;
+  desktopContextByAgent: Record<string, AgentDesktopToastContext>;
   setActiveView: (entry: ActiveViewEntry | null) => void;
+  setDesktopContext: (agentId: string, context: { computerName: string; desktopPermissions: DesktopPermissions | null }) => void;
+  recordDesiredComputerUse: (agentId: string, enabled: boolean) => void;
   pushToast: (item: Omit<AgentConfigToastItem, "id">) => void;
   dismissToast: (id: string) => void;
 }
@@ -31,13 +42,48 @@ export const useAgentConfigToastStore = create<AgentConfigToastStore>((set, get)
   toasts: [],
   activeView: null,
   lastOutcomesByOp: {},
+  desktopContextByAgent: {},
   setActiveView: (entry) => set({ activeView: entry }),
+  setDesktopContext: (agentId, context) =>
+    set((state) => ({
+      desktopContextByAgent: {
+        ...state.desktopContextByAgent,
+        [agentId]: {
+          ...state.desktopContextByAgent[agentId],
+          computerName: context.computerName,
+          desktopPermissions: context.desktopPermissions,
+        },
+      },
+    })),
+  recordDesiredComputerUse: (agentId, enabled) =>
+    set((state) => ({
+      desktopContextByAgent: {
+        ...state.desktopContextByAgent,
+        [agentId]: {
+          computerName: state.desktopContextByAgent[agentId]?.computerName ?? "",
+          desktopPermissions: state.desktopContextByAgent[agentId]?.desktopPermissions ?? null,
+          desiredComputerUse: enabled,
+        },
+      },
+    })),
   pushToast: (item) => {
+    const existingCtx = get().desktopContextByAgent[item.agentId];
+    const resolvedCtx = item.desktopContext ?? existingCtx;
     set((state) => ({
       lastOutcomesByOp: {
         ...state.lastOutcomesByOp,
         [item.operationId]: { status: item.status, message: item.message },
       },
+      desktopContextByAgent:
+        item.changedKeys.includes("feature:computer_use") && state.desktopContextByAgent[item.agentId]
+          ? {
+              ...state.desktopContextByAgent,
+              [item.agentId]: {
+                ...state.desktopContextByAgent[item.agentId],
+                desiredComputerUse: undefined,
+              },
+            }
+          : state.desktopContextByAgent,
     }));
     const dedupeKey = `${item.operationId}:${item.status}`;
     if (seenOperationIds.has(dedupeKey)) return;
@@ -58,7 +104,10 @@ export const useAgentConfigToastStore = create<AgentConfigToastStore>((set, get)
     }
     const id = `${item.operationId}-${Date.now()}`;
     set((state) => ({
-      toasts: [...state.toasts.filter((t) => t.operationId !== item.operationId).slice(-2), { ...item, id }],
+      toasts: [
+        ...state.toasts.filter((t) => t.operationId !== item.operationId).slice(-2),
+        { ...item, desktopContext: resolvedCtx, id },
+      ],
     }));
     if (item.status === "committed") {
       window.setTimeout(() => {

@@ -194,7 +194,9 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     expect(screen.queryByRole("dialog")).toBeNull();
     // Immediate PATCH sent without clicking any Save bar.
     await waitFor(() => expect(cuToggle.checked).toBe(true));
-    expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("✓ 已生效");
+    // While macOS Accessibility permission is still missing, inline status clearly distinguishes
+    // "allowed" from "ready" instead of showing pure green "✓ 已生效".
+    expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("已允许 · 需本机授权");
     expect(screen.queryByText(/已同步到/)).toBeNull();
     expect(screen.queryByRole("button", { name: /保存修改|Save Agent/i })).toBeNull();
 
@@ -243,6 +245,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
         503,
       );
     };
+    desktopPerms = { platform: "darwin", available: true, accessibility: true, screen_recording: true };
     renderApp();
 
     const cuToggle = await waitFor(() => {
@@ -348,8 +351,33 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
       }
     });
     const toast = await screen.findByTestId("agent-config-toast-op-busy-1");
-    expect(toast).toHaveTextContent("禅");
-    expect(toast).toHaveTextContent("已生效");
+    // Because macOS Accessibility permission is missing, toast distinguishes "allowed" from "ready"
+    // and names the computer ONLY because the user needs to grant CuaDriver permission there.
+    expect(toast).toHaveTextContent("禅 已允许「电脑操作」");
+    expect(toast).toHaveTextContent("MacBook-Air");
+    expect(toast).toHaveTextContent("CuaDriver");
+    expect(toast).toHaveTextContent("辅助功能");
+
+    // Ordinary capability settlement (e.g. dreaming) uses plain outcome copy with NO device name.
+    await act(async () => {
+      for (const subscriber of stream.subscribers) {
+        subscriber.onEvent({
+          eventType: "agent.config.updated",
+          payload: {
+            agent_id: "zen-1",
+            display_name: "禅",
+            profile_version: 7,
+            operation_id: "op-ordinary-2",
+            status: "committed",
+            changed_keys: ["feature:dreaming"],
+          },
+        });
+      }
+    });
+    const ordinaryToast = await screen.findByTestId("agent-config-toast-op-ordinary-2");
+    expect(ordinaryToast).toHaveTextContent("禅");
+    expect(ordinaryToast).toHaveTextContent("已生效");
+    expect(ordinaryToast).not.toHaveTextContent("MacBook-Air");
   });
 
   it("reverts failed capability toggle inline with Retry and Cancel without leaving stale state", async () => {
@@ -363,6 +391,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
       config = { ...config, ...(body as Partial<AgentConfig>), profile_version: config.profile_version + 1 };
       return json(config);
     };
+    desktopPerms = { platform: "darwin", available: true, accessibility: true, screen_recording: true };
     renderApp();
 
     const cuToggle = await waitFor(() => {
@@ -378,7 +407,7 @@ describe("feat-1135 immediate capability toggle, async waiting_idle, permissions
     expect(cuToggle.checked).toBe(false);
     expect(screen.getByTestId("feature-status-slot-computer_use")).toHaveTextContent("MacBook-Air");
 
-    // Clicking 重试 commits and turns the toggle ON.
+    // Clicking 重试 commits and turns the toggle ON (with permissions granted, shows ✓ 已生效).
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(cuToggle.checked).toBe(true));
     expect(screen.getByTestId("feature-status-pill-computer_use")).toHaveTextContent("✓ 已生效");
