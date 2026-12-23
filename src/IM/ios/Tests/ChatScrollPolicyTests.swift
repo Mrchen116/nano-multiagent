@@ -354,8 +354,8 @@ final class ChatScrollPolicyTests: XCTestCase {
             adapter.register(marker, as: .content)
             adapter.register(viewport, as: .viewport)
         }
-        func addRow(_ id: String, y: CGFloat) {
-            let row = UIView(frame: CGRect(x: 16, y: y, width: 368, height: 200))
+        func addRow(_ id: String, y: CGFloat, height: CGFloat = 200) {
+            let row = UIView(frame: CGRect(x: 16, y: y, width: 368, height: height))
             content.addSubview(row); rows[id] = row
             adapter.register(row, as: .row(id))
         }
@@ -500,5 +500,115 @@ final class ChatScrollPolicyTests: XCTestCase {
         coordinator.rowDisappeared("opt-tail-1")
         XCTAssertFalse(coordinator.atBottom)
         XCTAssertTrue(coordinator.showLatest)
+    }
+
+    @MainActor
+    func testTailAccessoryPreventsPullBackClippingAndRealignsToAccessoryBottom() async {
+        for accessoryHeight: CGFloat in [24, 36] {
+            let coordinator = ChatScrollCoordinator()
+            let surface = ScrollSurface(adapter: coordinator.physicalGeometry)
+            let accessoryID = ChatScrollEndpoint.handlingTailID
+            // Place the last message above the trailing offline hint (12pt spacing) and keep the
+            // accessory itself 29pt (ChatScrollEndpoint.tailGap) above the bottom of the 2000pt content.
+            let accessoryY = 2000 - ChatScrollEndpoint.tailGap - accessoryHeight
+            let messageY = accessoryY - ChatScrollEndpoint.rowSpacing - 200
+            surface.addRow("last", y: messageY, height: 200)
+            surface.addRow(accessoryID, y: accessoryY, height: accessoryHeight)
+            surface.scroll.contentOffset.y = 1400 // True bottom of 2000pt content in 600pt viewport.
+            coordinator.attachMessageScroller { _, _ in XCTFail("Visible accessory at true bottom needs no jump") }
+            defer { coordinator.disappeared() }
+            coordinator.viewportChanged(surface.viewport.frame)
+            coordinator.geometryChanged(geometry(offset: 1400))
+            coordinator.contentChanged(orderedMessageIDs: ["last"], tailAccessoryID: accessoryID)
+
+            // Settled at true bottom: even though "last" is >29pt above viewport bottom,
+            // correctLayout must NOT pull contentOffset back up and clip the accessory.
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(surface.scroll.contentOffset.y, 1400)
+            XCTAssertTrue(coordinator.atBottom)
+            XCTAssertFalse(coordinator.showLatest)
+            XCTAssertEqual(surface.rows[accessoryID]!.convert(surface.rows[accessoryID]!.bounds, to: surface.window).maxY, 571, accuracy: 0.5)
+
+            // Simulate keyboard open -> close expansion: viewport expands from 300pt back to 600pt
+            // while contentOffset is still at 1700. Realignment must anchor the accessory bottom at 571, not "last".
+            surface.viewport.frame.size.height = 300
+            surface.scroll.contentInset.bottom = 300
+            surface.scroll.contentOffset.y = 1700
+            coordinator.viewportChanged(surface.viewport.frame)
+            coordinator.geometryChanged(geometry(offset: 1700))
+            surface.viewport.frame.size.height = 600
+            surface.scroll.contentInset.bottom = 0
+            surface.scroll.contentOffset.y = 1700
+            coordinator.viewportChanged(surface.viewport.frame)
+            coordinator.geometryChanged(geometry(offset: 1700))
+            await eventually { abs(surface.scroll.contentOffset.y - 1400) < 0.5 }
+            XCTAssertEqual(surface.rows[accessoryID]!.convert(surface.rows[accessoryID]!.bounds, to: surface.window).maxY, 571, accuracy: 0.5)
+        }
+    }
+
+    @MainActor
+    func testAppearingTailAccessoryTriggersBottomScrollAndNeverBecomesHistoryAnchor() async {
+        let coordinator = ChatScrollCoordinator()
+        let surface = ScrollSurface(adapter: coordinator.physicalGeometry)
+        let accessoryID = ChatScrollEndpoint.handlingTailID
+        // Start with "last" pinned 29pt above the viewport bottom; the newly appearing accessory
+        // starts at y = 583 (maxY = 613 > 600), partially hidden beneath the composer.
+        surface.addRow("A", y: 600, height: 200)
+        surface.addRow("last", y: 1771, height: 200)
+        surface.addRow(accessoryID, y: 1983, height: 30)
+        surface.scroll.contentOffset.y = 1400
+        var bottomJumps = 0
+        coordinator.attachMessageScroller { _, anchor in
+            if anchor == .bottom { bottomJumps += 1 }
+        }
+        defer { coordinator.disappeared() }
+        coordinator.viewportChanged(surface.viewport.frame)
+        coordinator.geometryChanged(geometry(offset: 1400))
+        coordinator.contentChanged(orderedMessageIDs: ["A", "last"], tailAccessoryID: accessoryID)
+        XCTAssertFalse(coordinator.atBottom, "Clipped tail accessory must not report atBottom")
+        await eventually { bottomJumps == 1 }
+
+        // Scrolling into history must only capture real message IDs as the reading anchor, never the
+        // accessory — even when the accessory itself intersects the viewport and sits above the only
+        // visible real message (tested for both bound UIKit and unbound SwiftUI fallback paths).
+        var recordedAnchors: [String?] = []
+        coordinator.readingAnchorChanged = { recordedAnchors.append($0) }
+        coordinator.phaseChanged(.tracking, geometry: geometry(offset: 1400))
+        coordinator.phaseChanged(.interacting, geometry: geometry(offset: 1400))
+        // At offset 1390: accessory is 583...613 (intersects 0...600 viewport, yet maxY=613 > 602 so
+        // atBottom is false -> .history); real row "last" is 590...790 (below accessory's minY=583).
+        // Without `validIDs.contains($0.key)`, captureAnchor would pick accessoryID instead of "last".
+        surface.rows["A"]!.frame.origin.y = 0
+        surface.rows[accessoryID]!.frame.origin.y = 1973
+        surface.rows["last"]!.frame.origin.y = 1980
+        surface.scroll.contentOffset.y = 1390
+        coordinator.geometryChanged(geometry(offset: 1390))
+        coordinator.phaseChanged(.idle, geometry: geometry(offset: 1390))
+        XCTAssertTrue(coordinator.readingHistory)
+        XCTAssertEqual(coordinator.policy.anchor?.id, "last")
+        XCTAssertFalse(recordedAnchors.contains(accessoryID))
+
+        // Verify the unbound `rows` fallback path also ignores a visible accessory above a real row.
+        let unbound = ChatScrollCoordinator()
+        var unboundAnchors: [String?] = []
+        unbound.readingAnchorChanged = { unboundAnchors.append($0) }
+        unbound.viewportChanged(CGRect(x: 0, y: 0, width: 400, height: 600))
+        unbound.contentChanged(orderedMessageIDs: ["A", "last"], tailAccessoryID: accessoryID)
+        unbound.rowChanged(accessoryID, frame: CGRect(x: 16, y: 583, width: 368, height: 30))
+        unbound.rowChanged("last", frame: CGRect(x: 16, y: 590, width: 368, height: 200))
+        unbound.phaseChanged(.tracking, geometry: geometry(offset: 1400))
+        unbound.phaseChanged(.interacting, geometry: geometry(offset: 1400))
+        unbound.geometryChanged(geometry(offset: 1390))
+        unbound.phaseChanged(.idle, geometry: geometry(offset: 1390))
+        XCTAssertTrue(unbound.readingHistory)
+        XCTAssertEqual(unbound.policy.anchor?.id, "last")
+        XCTAssertFalse(unboundAnchors.contains(accessoryID))
+
+        // Removing the accessory cleanly falls back to the last real message.
+        surface.rows["last"]!.frame.origin.y = 1771
+        coordinator.contentChanged(orderedMessageIDs: ["A", "last"], tailAccessoryID: nil)
+        XCTAssertTrue(coordinator.readingHistory)
+        surface.scroll.contentOffset.y = 1400
+        XCTAssertTrue(coordinator.atBottom)
     }
 }
