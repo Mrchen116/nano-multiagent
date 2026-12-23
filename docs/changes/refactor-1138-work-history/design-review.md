@@ -8,7 +8,10 @@
 - started_at: 2026-12-24T01:19:47+09:00
 - completed_at: 2026-12-24T01:20:24+09:00
 - duration: 37s
-- Verdict: Approved，0 CRITICAL / 0 WARNING
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING
 
 ### Coverage 与证据
 
