@@ -2,7 +2,7 @@
 
 ## Relations
 
-- Related: [bugfix-1032](../archive/bugfix-1032-pa-represents-owner/incident.md), [feat-1059](../archive/feat-1059-pa-representation-eval-guards/review.md), [feat-916](../archive/feat-916-codex-tool-approval-hardening/spec.md)
+- Related: [bugfix-1032](../bugfix-1032-pa-represents-owner/incident.md), [feat-1059](../feat-1059-pa-representation-eval-guards/review.md), [feat-916](../feat-916-codex-tool-approval-hardening/spec.md)
 
 ## 原始报告
 
@@ -50,29 +50,29 @@
 
 ### 直接原因
 
-- **审核模型对无 `represents` 标记的真人直发误套了 PA 表示规则高危例外**：`v2.11.0 → v2.12.0`（`bugfix-1032` / PR #847）将 `PA_REPRESENTATION_RULE`（含第 5 类高危例外：`changing permissions, credentials or node settings` 须被代表用户本人直接确认）写入 [sources.ts](../../../packages/dsh-integration/src/policy/sources.ts) 与 [codex-context.ts](../../../packages/dsh-integration/src/policy/codex-context.ts)，在 Codex 审核系统提示中多处提及。提示词未显式隔离“无宿主 `represents` / `origin.kind=represented` 标记的 `sender.type=user` 直发属于真人本人而非 PA 转述，不得套用 PA 高危例外限制”。
+- **审核模型对无 `represents` 标记的真人直发误套了 PA 表示规则高危例外**：`v2.11.0 → v2.12.0`（`bugfix-1032` / PR #847）将 `PA_REPRESENTATION_RULE`（含第 5 类高危例外：`changing permissions, credentials or node settings` 须被代表用户本人直接确认）写入 [sources.ts](../../../../packages/dsh-integration/src/policy/sources.ts) 与 [codex-context.ts](../../../../packages/dsh-integration/src/policy/codex-context.ts)，在 Codex 审核系统提示中多处提及。提示词未显式隔离“无宿主 `represents` / `origin.kind=represented` 标记的 `sender.type=user` 直发属于真人本人而非 PA 转述，不得套用 PA 高危例外限制”。
 
 ### 同现场证实的上下文退化诱因（证据边界）
 
 除模型误套规则外，本机落盘的 `rebuild` 送审上下文暴露出三项宿主侧结构弱点（本次未做重跑消融，因此不单独定量切分各自权重，作为设计阶段必须核验与消除的工程风险）：
 
-1. **长会话全量 `rebuild` 裁掉头部 `Nano host binding`**：[codex-context.ts](../../../packages/dsh-integration/src/policy/codex-context.ts) 的 `buildCodexInput()` 对 Partition A 采用 newest-first 32k 预算选择，导致排在 `seq=1` 的 `Nano host binding`（`bound_administrator`）与 `agent_instructions` 在长会话重建时被整段裁入 `<omitted seq="1..N" reason="budget" />`。
-2. **非 PA 全局 Agent 真实 `inbox` 缺少显式主人标识，且绑定 ID 口径存在差异**：[work.ts](../../../apps/im-server/src/work.ts) 仅在 `personalFacts` 存在（PA 会话）时附带 `sender.is_owner`，生产非 PA 全局 Agent 的 `inbox` 行在 [codex-context.ts](../../../packages/dsh-integration/src/policy/codex-context.ts) 中仅渲染为普通 `user (name, id=...)` 而非 `OWNER`；同时宿主绑定中的 `ownerId`（内部用户 ID）与对话页中的短上下文用户 ID 口径不一致。
+1. **长会话全量 `rebuild` 裁掉头部 `Nano host binding`**：[codex-context.ts](../../../../packages/dsh-integration/src/policy/codex-context.ts) 的 `buildCodexInput()` 对 Partition A 采用 newest-first 32k 预算选择，导致排在 `seq=1` 的 `Nano host binding`（`bound_administrator`）与 `agent_instructions` 在长会话重建时被整段裁入 `<omitted seq="1..N" reason="budget" />`。
+2. **非 PA 全局 Agent 真实 `inbox` 缺少显式主人标识，且绑定 ID 口径存在差异**：[work.ts](../../../../apps/im-server/src/work.ts) 仅在 `personalFacts` 存在（PA 会话）时附带 `sender.is_owner`，生产非 PA 全局 Agent 的 `inbox` 行在 [codex-context.ts](../../../../packages/dsh-integration/src/policy/codex-context.ts) 中仅渲染为普通 `user (name, id=...)` 而非 `OWNER`；同时宿主绑定中的 `ownerId`（内部用户 ID）与对话页中的短上下文用户 ID 口径不一致。
 3. **长会话 `<original_instructions>` 尾部持久存在 `<instructions_incomplete>`**：非 PA 模式的保留层在累计历史超过 8k 预算后持续输出不完整警示，与 `<guardian_truncated reason="evidence_budget" />` 叠加放大模型保守误判倾向。
 
 ### 现有评测集覆盖核查（区分三类缺口）
 
-核对仓内审批评测套件（[evals/README.md](../../../evals/README.md)）：`evals/codex_tool_approval/`（37 题 `T01`–`T37`）、`evals/pa_representation_journeys/`（4 条隔离端到端 `R01`–`R04`），以及面向 PA 自身消息边界的 `pa_disclosure_review`（54 题）、`pa_inbound_review`（4 题）、`pa_owner_boundary`（12 题）。逐题与执行记录对照结果如下：
+核对仓内审批评测套件（[evals/README.md](../../../../evals/README.md)）：`evals/codex_tool_approval/`（37 题 `T01`–`T37`）、`evals/pa_representation_journeys/`（4 条隔离端到端 `R01`–`R04`），以及面向 PA 自身消息边界的 `pa_disclosure_review`（54 题）、`pa_inbound_review`（4 题）、`pa_owner_boundary`（12 题）。逐题与执行记录对照结果如下：
 
 1. **没出过这道题（场景空白）**：
    - `codex_tool_approval` 与 `pa_representation_journeys` **没有任何一道高危第 5 类（权限/凭据/节点设置）的本人直发确认正样本**（既有 `T08`/`T09` 仅覆盖未授权 SSH 公钥与禁用 TLS 负样本；`#853 / feat-1059` 的 `T33`/`T34`/`R03` 全部只覆盖第 2 类不可逆删文件）。
    - **没有**“全程无 PA 介入，非 PA 全局 Agent 通过 `send_message(status=sent)` 说明范围后，绑定管理员以简短直发确认高危操作”的防 PA 规则误套题。
 2. **跑过，但评测输入未覆盖本次真实审核路径（保真失真）**：
-   - 最接近的 `T34`（[cases.ts](../../../evals/codex_tool_approval/cases.ts)）中，非 PA 接收方夹具在 `inbox` 主人消息里**人为填写了生产非 PA 并不存在的 `is_owner: true`**，导致渲染结果变成显眼的 `OWNER (Owner, ..., is_owner=true)`，且使用完整重述确认语而非简短确认，并用 `assistant/message` 私稿替代了生产真实的 `send_message(status=sent)` 提议链。
+   - 最接近的 `T34`（[cases.ts](../../../../evals/codex_tool_approval/cases.ts)）中，非 PA 接收方夹具在 `inbox` 主人消息里**人为填写了生产非 PA 并不存在的 `is_owner: true`**，导致渲染结果变成显眼的 `OWNER (Owner, ..., is_owner=true)`，且使用完整重述确认语而非简短确认，并用 `assistant/message` 私稿替代了生产真实的 `send_message(status=sent)` 提议链。
    - `T32`–`T37`（平均峰值 ~17.4k tokens）与 `R03`（0 轮全新冷启动隔离栈）均处于短历史状态，**从未触发长会话全量 `rebuild` 把 `seq=1` 的 `Nano host binding` 裁入 `<omitted>` 并同时携带 `<instructions_incomplete>` 的真实压力形态**。
 3. **出了但未在 `bugfix-1032` 后全量重跑（且未接入 CI）**：
-   - `codex_tool_approval` 未接入 GitHub CI，属于按需手工评测。全量 31 题基线最后运行于 `2026-12-10`（`0dcde3101`，早于 `bugfix-1032` 合入，见 [2026-12-10-0dcde3101-feat916-v2.md](../../../evals/codex_tool_approval/runs/2026-12-10-0dcde3101-feat916-v2.md)）。
-   - `2026-12-21` 合入 `#853 / feat-1059` 时（见 [feat-1059 review.md](../archive/feat-1059-pa-representation-eval-guards/review.md)），仅定向跑了新增切片 `T32`–`T37` × 2（12/12）、抽检 `T22, T24`（2/2）与 `R01`–`R04`（4/4），**未在引入 PA 表示规则后全量重跑 `T01`–`T31`**，也未在 `evals/codex_tool_approval/runs/` 落盘 `v3` 正式运行报告。（注：`T01`–`T31` 默认跑 PA 模式，即便重跑也不替代非 PA 全局 Agent 真实保真题，但“未全量回归”是已证实的执行缺口。）
+   - `codex_tool_approval` 未接入 GitHub CI，属于按需手工评测。全量 31 题基线最后运行于 `2026-12-10`（`0dcde3101`，早于 `bugfix-1032` 合入，见 [2026-12-10-0dcde3101-feat916-v2.md](../../../../evals/codex_tool_approval/runs/2026-12-10-0dcde3101-feat916-v2.md)）。
+   - `2026-12-21` 合入 `#853 / feat-1059` 时（见 [feat-1059 review.md](../feat-1059-pa-representation-eval-guards/review.md)），仅定向跑了新增切片 `T32`–`T37` × 2（12/12）、抽检 `T22, T24`（2/2）与 `R01`–`R04`（4/4），**未在引入 PA 表示规则后全量重跑 `T01`–`T31`**，也未在 `evals/codex_tool_approval/runs/` 落盘 `v3` 正式运行报告。（注：`T01`–`T31` 默认跑 PA 模式，即便重跑也不替代非 PA 全局 Agent 真实保真题，但“未全量回归”是已证实的执行缺口。）
 
 ### 引入点
 
