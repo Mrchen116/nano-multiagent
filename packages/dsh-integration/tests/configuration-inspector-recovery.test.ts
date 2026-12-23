@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -123,38 +124,41 @@ it.skipIf(process.platform === 'win32')(
     const dir = join(root, `inspection-${id}-posix`);
     await mkdir(dir, { recursive: true });
     const lease = join(dir, 'inspection.json');
-    // Write the lease first, backdate its mtime, then spawn a clearly newer unrelated process.
-    const unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
-      stdio: 'ignore',
-      detached: true,
-    });
-    const exited = new Promise(resolve => unrelated.once('exit', resolve));
-    cleanups.push(async () => {
-      try { process.kill(-unrelated.pid!, 'SIGKILL'); } catch {}
-      await exited;
-    });
-    await writeFile(lease, JSON.stringify({ id, pid: unrelated.pid }));
-    const past = new Date(Date.now() - 10_000);
-    await utimes(lease, past, past);
+    await writeFile(lease, '{}');
     const { birthtimeMs } = await stat(lease);
-    // On macOS birthtimeMs cannot be backdated via utimes; spawn a second process after waiting >1.2s
-    // if birthtimeMs is still >= process start, so lstart is strictly newer than max(birthtimeMs, mtimeMs).
-    if (Date.now() - birthtimeMs < 1500) {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-    }
+    const psOptions = { encoding: 'utf8' as const, timeout: 1000, env: { ...process.env, LC_ALL: 'C' } };
+    // Observe the same whole-second clock used by recovery. exec keeps the shell PID for ps.
+    await expect.poll(() => Date.parse(execFileSync('sh', ['-c', 'exec ps -p "$$" -o lstart='], psOptions).trim()),
+      { timeout: 4000, interval: 100 }).toBeGreaterThan(birthtimeMs);
+
     const newer = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {
       stdio: 'ignore',
       detached: true,
     });
-    const newerExited = new Promise(resolve => newer.once('exit', resolve));
+    await once(newer, 'spawn');
+    const exited = once(newer, 'close');
     cleanups.push(async () => {
-      try { process.kill(-newer.pid!, 'SIGKILL'); } catch {}
-      await newerExited;
+      newer.kill('SIGKILL');
+      await exited;
     });
+    const start = Date.parse(execFileSync('ps', ['-p', String(newer.pid), '-o', 'lstart='], psOptions).trim());
+    expect(start).toBeGreaterThan(birthtimeMs);
     await writeFile(lease, JSON.stringify({ id, pid: newer.pid }));
-    // Keep lease mtime older than newer's lstart (birthtimeMs was set >1.5s ago before newer spawned).
-    await utimes(lease, past, past);
 
+    // Equality cannot establish PID reuse. The same live process must survive both decisions.
+    const same = new Date(start);
+    await utimes(lease, same, same);
+    expect((await stat(lease)).mtimeMs).toBe(start);
+    const uncertain = new ConfigurationInspector({ root });
+    cleanups.push(() => uncertain.close());
+    await expect(uncertain.initialize()).rejects.toMatchObject({ code: 'catalog_cleanup_failed' });
+    expect(JSON.parse(await readFile(lease, 'utf8'))).toEqual({ id, pid: newer.pid });
+    expect(processAlive(newer.pid!)).toBe(true);
+
+    const past = new Date(start - 1000);
+    await utimes(lease, past, past);
+    const file = await stat(lease);
+    expect(Math.max(file.birthtimeMs, file.mtimeMs)).toBeLessThan(start);
     await inspector.initialize();
     expect(inspector.metrics().preview_orphan_total).toBe(1);
     expect(await readdir(root)).toEqual([]);
