@@ -85,7 +85,11 @@ Approved，0 CRITICAL / 0 WARNING。
 
 ### Verdict
 
-Approved，0 CRITICAL / 0 WARNING。仅裁决设计。原实施审查的 Blocked (Inconclusive) 保持有效。
+Approved，0 CRITICAL / 0 WARNING。仅裁决设计。
+
+### 第三轮设计审查时的实施状态
+
+原实施审查的 Blocked (Inconclusive) 保持有效。
 
 ### Coverage 与证据
 
