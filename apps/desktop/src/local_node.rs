@@ -429,8 +429,12 @@ fn seed_version_root(paths: &DesktopPaths, sha: &str) -> Result<PathBuf, String>
     Ok(paths.desktop_home.join("versions").join(sha))
 }
 
-// Node's update-worker uses proper-lockfile on this directory. Never take over
-// an existing lease, even when a different process appears to be stalled.
+// Match the proper-lockfile lease used by Node's prepareDesktopUpdate.
+pub(crate) fn publication_expired(path: &Path) -> io::Result<bool> {
+    let Some(meta) = plain_metadata(path)? else { return Ok(false) };
+    Ok(meta.is_dir() && meta.modified()?.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(10)))
+}
+
 pub(crate) struct PublicationLock {
     #[cfg(windows)]
     _directory: fs::File,
@@ -443,7 +447,14 @@ pub(crate) struct PublicationLock {
 impl PublicationLock {
     pub(crate) fn acquire(target: &Path) -> io::Result<Self> {
         let path = target.with_added_extension("publish-lock");
-        fs::create_dir(&path)?;
+        if let Err(e) = fs::create_dir(&path) {
+            if e.kind() != io::ErrorKind::AlreadyExists || !publication_expired(&path)? {
+                return Err(e);
+            }
+            // Only rmdir an empty, expired lease. A competing mkdir wins normally.
+            fs::remove_dir(&path)?;
+            fs::create_dir(&path)?;
+        }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
@@ -482,13 +493,15 @@ pub(crate) fn publish_version(stage: &Path, target: &Path, paths: &DesktopPaths)
     if !stage.join(node_rel_path()).is_file() || !stage.join("ui/frontend/index.html").is_file() {
         return Err("Staged version bundle is missing ui/frontend/index.html or runtime".into());
     }
+    let sha = target.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    if seed_version_root(paths, sha)? != target {
+        return Err("Invalid version directory".into());
+    }
     let lock = PublicationLock::acquire(target)
         .map_err(|e| format!("Cannot lock version {}: {e}", target.display()))?;
     if let Some(meta) = plain_metadata(target).map_err(|e| e.to_string())? {
         let manifest = target.join(".release-manifest.json");
-        let sha = target.file_name().and_then(|s| s.to_str()).unwrap_or_default();
-        if !meta.is_dir() || seed_version_root(paths, sha)? != target
-            || verify_ready_ui_version_root(target)
+        if !meta.is_dir() || verify_ready_ui_version_root(target)
         {
             return Err(format!("Refusing to replace version {}", target.display()));
         }

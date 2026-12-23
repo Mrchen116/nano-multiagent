@@ -522,8 +522,19 @@ fn installer_preparation_uses_packaged_layout_tools_when_reusing_a_runtime() {
     assert!(install().is_err());
     assert_eq!(fs::read(version.join("preserve")).unwrap(), b"old");
     assert!(!paths.seed_marker_path().exists());
-    assert!(publisher.wait().unwrap().success());
+    publisher.kill().unwrap();
+    publisher.wait().unwrap();
+    let lease = version.with_added_extension("publish-lock");
+    assert!(lease.is_dir());
+    assert!(Command::new("node").args(["-e", "require('fs').utimesSync(process.argv[1], 1, 1)"])
+        .arg(&lease).status().unwrap().success());
+    let orphan = version.parent().unwrap().join("c".repeat(64));
+    fs::create_dir(&orphan).unwrap();
+    crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
+    assert!(!orphan.exists());
+    assert!(version.join("preserve").is_file());
     install().unwrap();
+    assert!(!lease.exists());
     crate::updater::prune_stale_desktop_artifacts_on_startup(&paths);
     assert!(fs::read_dir(&paths.desktop_home).unwrap().flatten().any(|entry|
         fs::read(entry.path().join("preserve")).ok().as_deref() == Some(b"old")));

@@ -1165,15 +1165,23 @@ fn prune_stale_update_cache_inner(
 ) {
     let Ok(_lock) = lock_versions(paths, true) else { return };
     let versions_dir = paths.desktop_home.join("versions");
-    if fs::read_dir(&versions_dir).is_ok_and(|mut entries| entries.any(|e|
-        e.is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "publish-lock")))) {
-        return;
-    }
     let mut keep_shas: HashSet<String> = extra_keep_shas
         .iter()
         .filter(|s| !s.is_empty())
         .cloned()
         .collect();
+    if let Ok(entries) = fs::read_dir(&versions_dir) {
+        for entry in entries.flatten() {
+            let file = entry.file_name();
+            let Some(sha) = file.to_str().and_then(|n| n.strip_suffix(".publish-lock"))
+                .filter(|s| is_hex_len(s, 64)) else { continue };
+            if matches!(crate::local_node::publication_expired(&entry.path()), Ok(false)) {
+                return;
+            }
+            // A crashed publisher may have left recoverable data here.
+            keep_shas.insert(sha.to_owned());
+        }
+    }
     let mut keep_version_roots: HashSet<PathBuf> = HashSet::new();
 
     if let Ok(raw) = fs::read_to_string(paths.seed_marker_path()) {

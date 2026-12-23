@@ -101,3 +101,24 @@ retained_from: Round 3。五端处置、M2、M3、契约与实机验收安排不
 ### Issues 与 Recommendations
 
 无新增问题或建议。
+
+## Round 5
+
+- reviewer target 为 /root/design，9b0add656
+- review_mode 为 delta，mode_reason 为 M1 异常终止后遗留锁的恢复条件与 GC 退让范围变化
+- started_at 2026-12-23T17:31:05+09:00
+- completed_at 2026-12-23T17:31:18+09:00，duration 13s
+
+### Verdict
+
+Approved，0 CRITICAL / 0 WARNING。仅批准设计。
+
+### Coverage 与历史问题闭环
+
+retained_from: Round 4。原有有效发布、空目录恢复、停机、安装与旅程安排不变，R3-C1 活锁保护仍适用。
+
+apps/node/src/update-worker.ts:360–364 对版本锁未覆盖 stale 参数。核对本机 proper-lockfile/lib/lockfile.js:47–95、208，按 mtime 严格早于当前时间减 10000 毫秒判过期，非递归移除后重新争锁。设计末段把该例外限定于版本根直属合法 SHA 的普通空锁目录，链接、非空、未过期均不回收，重新取得锁才可发布。GC 遇活动租约退让，遗留锁及同 SHA 版本交由发布方处理，不再阻塞无关清理。与原 M1 并发和隔离测试边界一致。异常退出复现来自代码审查交接，本轮未重跑进程实验。
+
+### Issues 与 Recommendations
+
+无新增问题或建议。
