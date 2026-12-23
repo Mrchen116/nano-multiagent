@@ -77,6 +77,39 @@ describe('resolveSecret auto-persistence and security boundaries', () => {
     }
   });
 
+  it.runIf(process.platform === 'win32')('isolates new secrets from inherited access and leaves existing files alone', () => {
+    delete process.env.IM_JWT_SECRET;
+    delete process.env.IM_PUBLIC_MODE;
+    const dir = temporaryDirectory('im 密钥 ');
+    const db = join(dir, 'im.db');
+    const secret = join(dir, '.im_jwt_secret');
+    // Give local Guests read access to child files only, within this disposable fixture.
+    execFileSync('icacls.exe', [dir, '/grant', '*S-1-5-32-546:(OI)(IO)R']);
+    const inheritedGuests = (path: string) => execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command', `
+        $ErrorActionPreference = 'Stop'
+        $acl = [IO.File]::GetAccessControl($env:IM_TEST_CONTROL)
+        $acl.GetAccessRules($false, $true, [Security.Principal.SecurityIdentifier]) |
+          Where-Object { $_.IdentityReference.Value -eq 'S-1-5-32-546' -and $_.AccessControlType -eq 'Allow' } |
+          ForEach-Object { 'inherited' }
+      `,
+    ], { encoding: 'utf8', env: { ...process.env, IM_TEST_CONTROL: path } }).trim();
+    const control = join(dir, 'control');
+    writeFileSync(control, 'control');
+    expect(inheritedGuests(control)).toContain('inherited');
+    expect(resolveSecret(db)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expectPrivateFile(secret);
+
+    const existing = join(dir, 'existing');
+    mkdirSync(existing);
+    const existingPath = join(existing, '.im_jwt_secret');
+    const fixture = 'synthetic-existing-secret-for-test-only';
+    writeFileSync(existingPath, fixture);
+    expect(resolveSecret(join(existing, 'im.db'))).toBe(fixture);
+    expect(readFileSync(existingPath, 'utf8')).toBe(fixture);
+    expect(inheritedGuests(existingPath)).toContain('inherited');
+  });
+
   it('keeps explicit env precedence, public-mode enforcement, :memory: isolation, and corrupted secret failure', () => {
     const dir = temporaryDirectory('im-secret-rules-');
     const dbPath = join(dir, 'im.sqlite3');
