@@ -97,7 +97,11 @@ export type AgentPluginsDirCheck =
 export async function inspectAgentPluginsDirectory(dir: string): Promise<AgentPluginsDirCheck> {
   let entries: string[];
   try {
-    entries = await readdir(dir);
+    const files = await readdir(dir, { withFileTypes: true });
+    // DSH saves the profile via a same-directory atomic rename. Only the committed
+    // manifest controls loading; unrelated files and non-regular entries stay custom.
+    entries = files.filter(file => !(file.isFile() && /^package\.json\.[a-f0-9]{12}\.tmp$/.test(file.name)))
+      .map(file => file.name);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return { kind: 'standard', contextBundleEnabled: true };

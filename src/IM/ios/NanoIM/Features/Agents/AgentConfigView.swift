@@ -23,7 +23,7 @@ struct AgentLiveModels: Decodable, Sendable {
     }
 }
 
-private struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
+struct AgentConfigSnapshot: Decodable, Sendable, IMHTTPReply {
     static let imReplies: Set<IMNativeOperation> = [.controlSettings]
     struct Node: Decodable, Sendable { let state: String }
     let node: Node?
@@ -43,22 +43,9 @@ enum ActiveAgentConfigScreen {
         var desiredComputerUse: Bool?
     }
     static var activeAgentID: String?
+    static var activeViewToken: UUID?
     static var cachedDisplayNames: [String: String] = [:]
     static var cachedDesktopContext: [String: DesktopContext] = [:]
-}
-
-struct LocalCapabilityOperation: Sendable {
-    enum Phase: Equatable, Sendable { case queued, applying, waitingIdle, verifying, error }
-    var targetKey: String
-    var kind: String
-    var name: String
-    var desiredEnabled: Bool
-    var phase: Phase
-    var showBusy: Bool = false
-    var operationId: String? = nil
-    var baseVersion: Int = 0
-    var message: String? = nil
-    var retryActions: [CapabilityAction] = []
 }
 
 enum AgentConfigSaveOutcome: Equatable {
@@ -208,9 +195,9 @@ struct AgentConfigView: View {
     @State private var busy = false
     @State private var pending = false
     @State private var pendingOperation: AgentPendingOperation? = nil
-    @State private var capQueue: [LocalCapabilityOperation] = []
-    @State private var drainingCapQueue = false
-    @State private var busyRevealTask: Task<Void, Never>? = nil
+    @ObservedObject private var capQueueStore = AgentCapabilityQueueStore.shared
+    @State private var viewToken = UUID()
+    @State private var capabilityUsageTask: Task<Void, Never>? = nil
     @State private var refreshingPermissions = false
     @State private var retryingDesktopControl = false
     @State private var desktopControlError: String? = nil
@@ -279,6 +266,19 @@ struct AgentConfigView: View {
         case .automation: return heartbeatFormDirty
         case .abilities: return false
         }
+    }
+
+    private var capQueue: [LocalCapabilityOperation] {
+        capQueueStore.items(for: agentID)
+    }
+
+    private var resolvedComputerName: String {
+        AgentCapabilityQueueStore.firstNonEmpty(
+            lifecycleContact?.node_name,
+            config?.node_name,
+            personalComputerName,
+            config?.node_id
+        )
     }
 
     private var hasActivePendingCap: Bool {
@@ -423,13 +423,26 @@ struct AgentConfigView: View {
                 ActiveAgentConfigScreen.cachedDisplayNames[agentID] = name
             }
             ActiveAgentConfigScreen.activeAgentID = agentID
+            ActiveAgentConfigScreen.activeViewToken = viewToken
+            // Only advance an already-hydrated view (never seed `config` while `draft` is still blank).
+            if let current = config,
+               let latest = capQueueStore.latestServerBase(for: agentID),
+               latest.profile_version > current.profile_version {
+                config = latest
+                reprojectCapabilityDraft()
+            }
+            syncCapabilityQueueContext()
         }
         .onDisappear {
-            if ActiveAgentConfigScreen.activeAgentID == agentID {
+            if ActiveAgentConfigScreen.activeViewToken == viewToken {
                 ActiveAgentConfigScreen.activeAgentID = nil
+                ActiveAgentConfigScreen.activeViewToken = nil
             }
+            capQueueStore.detachView(agentID: agentID, viewToken: viewToken)
+            capabilityUsageTask?.cancel()
+            capabilityUsageTask = nil
+            checkingCapability = false
             timeoutRetryTask?.cancel()
-            busyRevealTask?.cancel()
             runtimeCheck.cancel(client)
             modelTest.cancel(client)
         }
@@ -519,15 +532,11 @@ struct AgentConfigView: View {
             let eventOpId = data["operation_id"].stringValue
             let eventStatus = data["status"].stringValue
             let eventMessage = data["message"].stringValue
+            if let eventStatus {
+                capQueueStore.recordServerOutcome(operationID: eventOpId, status: eventStatus, message: eventMessage)
+            }
             if eventStatus == "rejected" {
-                for idx in capQueue.indices where capQueue[idx].phase == .waitingIdle || capQueue[idx].phase == .applying {
-                    if eventOpId == nil || capQueue[idx].operationId == nil || capQueue[idx].operationId == eventOpId {
-                        capQueue[idx].phase = .error
-                        capQueue[idx].showBusy = true
-                        capQueue[idx].operationId = nil
-                        capQueue[idx].message = eventMessage ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel.")
-                    }
-                }
+                capQueueStore.markRejected(agentID: agentID, operationID: eventOpId, message: eventMessage)
             }
             if eventStatus == "rejected" && !pending && pendingOperation == nil && capQueue.isEmpty {
                 return
@@ -1023,7 +1032,7 @@ struct AgentConfigView: View {
     private var featureSection: some View {
         let features = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? []
         let resolved = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
-        let computerName = lifecycleContact?.node_name ?? config?.node_name ?? personalComputerName ?? config?.node_id ?? ""
+        let computerName = resolvedComputerName
         let computerUseEnabling = capQueue.contains {
             $0.targetKey == "feature:computer_use" && $0.desiredEnabled && $0.phase != .error
         }
@@ -1056,8 +1065,7 @@ struct AgentConfigView: View {
                     }
                 },
                 onDismissError: { key in
-                    let targetKey = "feature:" + key
-                    capQueue.removeAll { $0.targetKey == targetKey && $0.phase == .error }
+                    capQueueStore.dismissItem(agentID: agentID, targetKey: "feature:" + key)
                     reprojectCapabilityDraft()
                 },
                 onCapabilityChange: changeCapabilities
@@ -1289,8 +1297,10 @@ struct AgentConfigView: View {
                             }
                         },
                         onDismissInlineError: {
-                            capQueue.removeAll { $0.kind == "tool" && $0.phase == .error }
-                            reprojectCapabilityDraft()
+                            if let item = capQueue.first(where: { $0.kind == "tool" && $0.phase == .error }) {
+                                capQueueStore.dismissItem(agentID: agentID, targetKey: item.targetKey)
+                                reprojectCapabilityDraft()
+                            }
                         }
                     )
                 } label: {
@@ -1319,8 +1329,10 @@ struct AgentConfigView: View {
                             }
                         },
                         onDismissInlineError: {
-                            capQueue.removeAll { $0.kind == "skill" && $0.phase == .error }
-                            reprojectCapabilityDraft()
+                            if let item = capQueue.first(where: { $0.kind == "skill" && $0.phase == .error }) {
+                                capQueueStore.dismissItem(agentID: agentID, targetKey: item.targetKey)
+                                reprojectCapabilityDraft()
+                            }
                         }
                     )
                 } label: {
@@ -1597,15 +1609,20 @@ struct AgentConfigView: View {
         if removed.isEmpty {
             draft = candidate
             if immediateCommit {
-                enqueueCapabilityChange(actions: actions)
+                syncCapabilityQueueContext()
+                capQueueStore.enqueue(agentID: agentID, actions: actions, hasServerPending: pendingOperation != nil)
             }
             return
         }
+        // Serialize async capability-usage checks so rapid turn-OFF taps cannot race or clobber state.
+        let previousTask = capabilityUsageTask
         checkingCapability = true
-        Task {
-            defer { checkingCapability = false }
+        let nextTask = Task {
+            await previousTask?.value
+            guard !Task.isCancelled else { return }
             do {
                 let usage: CapabilityUsage = try await client.get(agentPath(agentID) + "/capability-usage")
+                guard !Task.isCancelled else { return }
                 if let block = usage.blocks(removing: removed).first {
                     capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + block.target.name)
                     return
@@ -1620,165 +1637,73 @@ struct AgentConfigView: View {
                     return
                 }
                 if immediateCommit {
-                    enqueueCapabilityChange(actions: actions)
+                    syncCapabilityQueueContext()
+                    capQueueStore.enqueue(agentID: agentID, actions: actions, hasServerPending: pendingOperation != nil)
                 }
-            } catch { capabilityToast = .init(text: CapabilityBlock(code: "capability_unavailable", target: action.target).message, anchor: action.kind + ":" + action.name) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                capabilityToast = .init(text: CapabilityBlock(code: "capability_unavailable", target: action.target).message, anchor: action.kind + ":" + action.name)
+            }
+        }
+        capabilityUsageTask = nextTask
+        Task {
+            await nextTask.value
+            if capabilityUsageTask == nextTask {
+                checkingCapability = false
+                capabilityUsageTask = nil
+            }
         }
     }
 
     private func reprojectCapabilityDraft() {
-        guard let base = config, let capabilities else { return }
-        var projected = base.draft
-        for item in capQueue where item.phase != .error {
-            _ = projected.changeCapabilities(item.retryActions, capabilities: capabilities, personal: personal)
-            projected.tool_allowlist = projected.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        }
-        draft.features = projected.features
-        draft.tool_allowlist = projected.tool_allowlist
-        draft.skills = projected.skills
-        draft.skills_selection_mode = "explicit_denylist"
+        guard let base = config else { return }
+        capQueueStore.projectDraft(base: base, into: &draft, agentID: agentID, capabilities: capabilities, personal: personal)
     }
 
-    private func enqueueCapabilityChange(actions: [CapabilityAction]) {
-        guard let primary = actions.first else { return }
-        let targetKey = primary.kind + ":" + primary.name
-        let hasWaiting = capQueue.contains { $0.phase == .waitingIdle || $0.phase == .verifying } || pendingOperation != nil
-        let entry = LocalCapabilityOperation(
-            targetKey: targetKey,
-            kind: primary.kind,
-            name: primary.name,
-            desiredEnabled: primary.enabled,
-            phase: .queued,
-            showBusy: hasWaiting,
-            retryActions: actions
+    private func syncCapabilityQueueContext() {
+        guard let base = config else { return }
+        capQueueStore.syncContext(
+            agentID: agentID,
+            serverBase: base,
+            capabilities: capabilities,
+            personal: personal,
+            computerName: resolvedComputerName,
+            pendingOperation: pendingOperation,
+            client: client,
+            viewToken: viewToken,
+            onConfirmed: { updated in
+                let wasComputerUse = self.config?.features["computer_use"] == true
+                self.config = updated
+                self.pending = false
+                self.pendingOperation = nil
+                self.reprojectCapabilityDraft()
+                if !wasComputerUse,
+                   updated.features["computer_use"] == true,
+                   self.capabilities?.desktop_permissions?.platform == "darwin",
+                   self.capabilities?.desktop_permissions?.available == false {
+                    Task { await self.refreshPermissionsNow() }
+                }
+            },
+            onPending: { pendingOp in
+                self.pending = true
+                self.pendingOperation = pendingOp
+            },
+            onBlocksRejected: { blocks in
+                if let block = blocks.first {
+                    self.capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + self.actionAnchor(block))
+                }
+                self.reprojectCapabilityDraft()
+            },
+            onVerifyNeeded: {
+                Task { await self.loadFullSettings(preserveError: true) }
+            },
+            onStateChanged: { latestBase in
+                if self.config == nil || latestBase.profile_version >= (self.config?.profile_version ?? 0) {
+                    self.config = latestBase
+                }
+                self.reprojectCapabilityDraft()
+            }
         )
-        if let idx = capQueue.firstIndex(where: { $0.targetKey == targetKey && ($0.phase == .queued || $0.phase == .error) }) {
-            capQueue[idx] = entry
-        } else {
-            capQueue.append(entry)
-        }
-        reprojectCapabilityDraft()
-        Task { await drainCapabilityQueue() }
-    }
-
-    private func drainCapabilityQueue() async {
-        guard !drainingCapQueue else { return }
-        guard !capQueue.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying }) else { return }
-        guard let nextIndex = capQueue.firstIndex(where: { $0.phase == .queued }) else { return }
-        guard let base = config, let capabilities else { return }
-
-        let item = capQueue[nextIndex]
-        var merged = base.draft
-        _ = merged.changeCapabilities(item.retryActions, capabilities: capabilities, personal: personal)
-        merged.tool_allowlist = merged.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        merged.skills_selection_mode = "explicit_denylist"
-        merged.fixed_tools = capabilities.fixed_tools ?? []
-
-        let baseSanitizedTools = base.draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
-        if merged.features == base.features && merged.tool_allowlist == baseSanitizedTools && merged.skills == (base.skills ?? []) {
-            capQueue.remove(at: nextIndex)
-            reprojectCapabilityDraft()
-            await drainCapabilityQueue()
-            return
-        }
-
-        drainingCapQueue = true
-        if item.kind == "feature" && item.name == "computer_use" {
-            let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
-            ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
-                computerName: computerName,
-                permissions: capabilities.desktop_permissions,
-                desiredComputerUse: item.desiredEnabled
-            )
-        }
-        capQueue[nextIndex].phase = .applying
-        capQueue[nextIndex].baseVersion = base.profile_version
-
-        busyRevealTask?.cancel()
-        busyRevealTask = Task {
-            try? await Task.sleep(for: .milliseconds(1500))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                for idx in capQueue.indices where capQueue[idx].phase == .applying || capQueue[idx].phase == .queued {
-                    capQueue[idx].showBusy = true
-                }
-            }
-        }
-
-        let payload = merged.payload(version: base.profile_version, confirmScopeWiden: false, personal: personal, capabilities: capabilities)
-        do {
-            let updated: AgentConfig = try await client.send(agentPath(agentID) + "/config", method: "PATCH", body: payload)
-            let wasComputerUse = base.features["computer_use"] == true
-            busyRevealTask?.cancel()
-            self.config = updated
-            pending = false
-            pendingOperation = nil
-            capQueue.removeAll { $0.targetKey == item.targetKey && $0.phase == .applying }
-            reprojectCapabilityDraft()
-            if !wasComputerUse,
-               item.kind == "feature",
-               item.name == "computer_use",
-               item.desiredEnabled,
-               capabilities.desktop_permissions?.platform == "darwin",
-               capabilities.desktop_permissions?.available == false {
-                Task { await refreshPermissionsNow() }
-            }
-        } catch {
-            busyRevealTask?.cancel()
-            if let api = error as? APIError, api.code == "config_apply_pending" {
-                let opId = api.operationId ?? "pending"
-                let reason = api.reason ?? "waiting_idle"
-                let changed = api.changedKeys.isEmpty ? [item.targetKey] : api.changedKeys
-                pending = true
-                pendingOperation = AgentPendingOperation(
-                    operation_id: opId,
-                    status: "pending",
-                    changed_keys: changed,
-                    reason: reason,
-                    started_at: api.startedAt
-                )
-                let belongs = changed.contains(item.targetKey)
-                for idx in capQueue.indices {
-                    if capQueue[idx].targetKey == item.targetKey && capQueue[idx].phase == .applying {
-                        capQueue[idx].phase = belongs ? .waitingIdle : .queued
-                        capQueue[idx].showBusy = true
-                        capQueue[idx].operationId = belongs ? opId : nil
-                    } else if capQueue[idx].phase == .queued {
-                        capQueue[idx].showBusy = true
-                    }
-                }
-            } else if let api = error as? APIError {
-                if let block = api.blocks.first {
-                    capabilityToast = .init(text: block.message, anchor: block.target.kind + ":" + actionAnchor(block))
-                    capQueue.removeAll { $0.targetKey == item.targetKey && $0.phase == .applying }
-                    reprojectCapabilityDraft()
-                } else {
-                    let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
-                    let msg = api.code == "agent_node_offline"
-                        ? L("\(computerName.isEmpty ? "运行电脑" : computerName) 当前离线，暂无法生效", "\(computerName.isEmpty ? "Computer" : computerName) is offline")
-                        : agentError(error)
-                    for idx in capQueue.indices where capQueue[idx].targetKey == item.targetKey && capQueue[idx].phase == .applying {
-                        capQueue[idx].phase = .error
-                        capQueue[idx].showBusy = true
-                        capQueue[idx].operationId = nil
-                        capQueue[idx].message = msg
-                    }
-                    reprojectCapabilityDraft()
-                }
-            } else {
-                // Unknown transport/disconnect outcome: verify from server instead of falsely reverting.
-                for idx in capQueue.indices where capQueue[idx].targetKey == item.targetKey && capQueue[idx].phase == .applying {
-                    capQueue[idx].phase = .verifying
-                    capQueue[idx].showBusy = true
-                }
-                Task { await loadFullSettings(preserveError: true) }
-            }
-        }
-        drainingCapQueue = false
-        if !capQueue.contains(where: { $0.phase == .waitingIdle || $0.phase == .verifying }),
-           capQueue.contains(where: { $0.phase == .queued }) {
-            await drainCapabilityQueue()
-        }
     }
 
     private func refreshPermissionsNow() async {
@@ -1857,7 +1782,13 @@ struct AgentConfigView: View {
             if let live = value.live_capabilities {
                 capabilities = live
                 let existing = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
-                let hostName = lifecycleContact?.node_name ?? value.config.node_name ?? personalComputerName ?? value.config.node_id ?? existing?.computerName ?? ""
+                let hostName = AgentCapabilityQueueStore.firstNonEmpty(
+                    lifecycleContact?.node_name,
+                    value.config.node_name,
+                    personalComputerName,
+                    value.config.node_id,
+                    existing?.computerName
+                )
                 ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
                     computerName: hostName,
                     permissions: live.desktop_permissions,
@@ -1867,47 +1798,21 @@ struct AgentConfigView: View {
             if let models = value.live_models { liveModels = models }
             let serverOnlineNow = value.node?.state == "online" || value.ready
             if !capQueue.isEmpty {
-                config = value.config
-                if value.pending_operation == nil {
-                    var nextQueue: [LocalCapabilityOperation] = []
-                    for var item in capQueue {
-                        if item.phase == .waitingIdle {
-                            if value.config.profile_version > item.baseVersion {
-                                continue
-                            }
-                            item.phase = .error
-                            item.showBusy = true
-                            item.operationId = nil
-                            item.message = item.message ?? L("本次修改未生效，可重试或取消", "Change did not take effect. Retry or cancel.")
-                            nextQueue.append(item)
-                        } else if item.phase == .verifying {
-                            if !serverOnlineNow {
-                                nextQueue.append(item)
-                                continue
-                            }
-                            let matchesServer: Bool = {
-                                if item.kind == "feature" { return (value.config.features[item.name] ?? false) == item.desiredEnabled }
-                                if item.kind == "tool" { return value.config.tool_allowlist.contains(item.name) == item.desiredEnabled }
-                                return !(value.config.skills ?? []).contains(item.name) == item.desiredEnabled
-                            }()
-                            if matchesServer { continue }
-                            item.phase = .error
-                            item.showBusy = true
-                            item.message = L("核对结果：本次修改未生效，可重试或取消", "Verified: change did not take effect. Retry or cancel.")
-                            nextQueue.append(item)
-                        } else {
-                            nextQueue.append(item)
-                        }
-                    }
-                    capQueue = nextQueue
+                let effectiveBase = capQueueStore.reconcileFromServer(
+                    agentID: agentID,
+                    confirmed: value.config,
+                    capabilities: value.live_capabilities ?? capabilities,
+                    pendingOperation: value.pending_operation,
+                    nodeOnline: serverOnlineNow
+                )
+                if config == nil || effectiveBase.profile_version >= (config?.profile_version ?? 0) {
+                    config = effectiveBase
                 }
                 reprojectCapabilityDraft()
-                if value.pending_operation == nil && capQueue.contains(where: { $0.phase == .queued }) {
-                    Task { await drainCapabilityQueue() }
-                }
             } else if !wasFormDirty {
-                config = value.config
-                draft = value.config.draft
+                let monotonicBase = capQueueStore.monotonicServerBase(for: agentID, incoming: value.config)
+                config = monotonicBase
+                draft = monotonicBase.draft
                 draft.tool_allowlist = draft.sanitizeStaticTools(personal: personal, capabilities: capabilities)
             } else if wasFormDirty && config?.profile_version != value.config.profile_version {
                 conflicted = true; saved = false
@@ -1921,6 +1826,7 @@ struct AgentConfigView: View {
             nodeOnline = value.node?.state == "online" || value.ready
             pendingOperation = value.pending_operation
             pending = value.pending_operation != nil
+            syncCapabilityQueueContext()
             if value.ready || value.pending_operation != nil {
                 timeoutRetryCount = 0
                 timeoutRetrying = false

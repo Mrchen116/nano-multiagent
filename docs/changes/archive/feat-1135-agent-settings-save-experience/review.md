@@ -2,8 +2,9 @@
 
 ## 范围与版本
 
-- `validated_at`: `f96bd7f54`
-- 分支：`unit/feat-1135-agent-settings-save-experience`（已合入最新 `origin/develop @ 3e1cb4c8d` 并重新生成契约产物）
+- `validated_at`: `c3e50156d`
+- `effective_through`: `c3e50156d`
+- 分支：`unit/feat-1135-agent-settings-save-experience`（含 Round 4/5 队列与收敛修复，已通过独立代码审查 `Pass`）
 - 关联文档：`spec.md`、`prototype.html`、`design.md`、`design-review.md`（Gate 2 `Approved`）
 - 整体结论: pass
 
@@ -77,6 +78,18 @@ Round 1 独立代码审查提出 3 项 Critical、4 项 Important、2 项 Minor�
   - iOS `NanoIM` 模拟器编译 `** BUILD SUCCEEDED **`。
   - 真实隔离模型与节点端到端实测（真实 IM + 真实 Node/DSH + 真实模型 `codexOAuth:gpt-6.2-sol`，15ms 采样无头 Playwright 连续拨动「电脑操作」→40ms→「自动整理记忆」及连续恢复）：`real_llm_reply="936新版联调就绪"`、`Tool errors: 0`、`sawLockoutText=false`、`sawSiblingDisabled=false`、`sawApplyingOrDonePill=false`、`maxDreamingShiftPx=0.5`、两次连续切换均真实落盘（`v20` / `v22`）。
   - 仓库门禁：`check_source_size.py`（阻断 0 份）、`check_platform_parity.py`、`docs_check.py`、`tests/contract/test_test_naming_and_size_contract.py` & `test_runtime_dependency_contract.py`（18 passed）全绿。
+
+## Round 5 独立增量复审与队列可靠性闭环（`c3e50156d`）
+
+- 针对 Round 4（`35ac2e9ef` + `d5b80726d`）补做独立增量代码审查，发现并闭环以下 Web 与 iOS 队列缺陷，复审结论 **`Pass`**（0 Blocking / 0 Important）：
+  1. **消除非本项 `503 config_apply_pending` 无限重试风暴（Web & iOS）**：`agent-capability-queue-store.ts` 与 `AgentCapabilityQueueStore.swift` 新增 `blockedByForeignPending` 锁，遇到他项挂起时暂停排空（仅 1 次 `PATCH`），待服务端清除 `pending_operation` 后自动恢复。
+  2. **iOS 队列升格为应用级后台 Store**：抽出 `AgentCapabilityQueueStore.swift`（`AgentConfigView.swift` 净缩减约 99 行），离开设置页去聊天时经 `viewToken` 隔离卸载回调但保留队列与后台排空；`NanoIMApp.swift` 在 `agent.config.updated` 与 `chat.connection == .online` 自动重连/回前台时触发后台核对与继续排空，并在 `clearChat()` 登出/切号时调用 `resetAll()`。
+  3. **单调 `profile_version` 保护与准确 `.verifying` / `.waitingIdle` 核对（Web & iOS）**：双端对在途队列和后台提交实施单调基线保护（不破坏新开页面的独立初始化，并忽略严格旧版本快照防止误杀 `waiting_idle`）；iOS `.verifying` 现正确在 `pending_operation != nil` 时转为 `.waitingIdle`，并统一使用 `effectiveFeatures` / `effectiveSelectedTools` / `isComputerUseSkillActive` 核对默认开启特性；双端 `waiting_idle` 收敛均严格校验 `configMatchesItem`，不再因无关版本递增误判生效。
+  4. **其他收口**：补齐 `use-agent-settings-state.ts` 的 `query.isFetching` 依赖、Web `AgentConfigToastHost` 断连恢复 `onRecovery` 与去重请求、Web `onConfirmed` 取消在途查询、iOS `changeCapabilities` 关闭能力前 `GET /capability-usage` 串行化与离页取消，以及同项二次切换收敛后清理残留 `error` 徽标。
+- **验证证据（`@ c3e50156d`）**：
+  - Web 前端全量设置测试 `vitest run src/features/settings/agents/ src/app/shell/app-shell.test.tsx src/i18n/i18n.test.ts`（46 个测试文件，含新增 `agent-capability-queue-resilience.test.ts` 3/3）全部通过，`tsc -b && vite build` 通过。
+  - iOS 真实模拟器（`iPhone 17 Pro / iOS 26.4`）`xcodebuild test`：`AgentCapabilityQueueStoreTests`（4/4，覆盖他项 503 暂停恢复、离页后台排空、`.verifying -> .waitingIdle` 与默认开启特性核对、堆叠视图 `viewToken` 保护及旧版本快照忽略）、`AgentContractsTests`、`CapabilitySelectionTests`、`AgentStatusParityTests` 共 **40/40 passed**（`** TEST SUCCEEDED **`）。
+  - 仓库门禁：`check_source_size.py --base origin/develop`（阻断 0 份）、`check-http-transports.py`、`check_platform_parity.py --base-ref origin/develop`、`docs_check.py`、`check_change_unit_archived.py` 与 `GITHUB_BASE_REF=develop pytest tests/contract/{test_test_naming_and_size_contract,test_runtime_dependency_contract}.py`（18/18）全部通过。
 
 ## 流程收口
 

@@ -70,8 +70,8 @@ it('reuses only the idle original driver and gates its thread bridge and callbac
   expect(result).toMatchObject({ worker_id: f.worker_id, thread_target: target });
   expect(JSON.stringify(result)).not.toContain(canonical);
   expect(f.product.mock.calls.at(-1)?.[1]).toMatchObject({ worker_id: f.worker_id, thread_target: target, rebind: true });
-  expect(vi.mocked(openCliWorker).mock.calls.slice(1).map(([opts]) => opts.sessionId)).toEqual(['original', 'original', 'original']);
-  expect(f.driver.close).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(openCliWorker).mock.calls.slice(1).map(([opts]) => opts.sessionId)).toEqual(['original', 'original']);
+  expect(f.driver.close).toHaveBeenCalledTimes(2);
   expect(f.driver.send.mock.calls.at(-1)?.[0]).toContain('new material');
   await f.end();
   expect(f.callback).toHaveBeenCalledTimes(2);

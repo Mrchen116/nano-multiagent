@@ -1309,14 +1309,20 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       }
       // Keep optimistic capability projections while queued/waiting capability changes are settling.
       if (localCapBusy) {
-        baseConfig.current = config;
-        const projected = projectOptimisticCapabilityConfig(config, capQueueItems, capabilities, personal);
+        if (config.profile_version >= baseConfig.current.profile_version) {
+          baseConfig.current = config;
+        }
+        const latestBase = baseConfig.current;
+        const projected = projectOptimisticCapabilityConfig(latestBase, capQueueItems, capabilities, personal);
         return {
           ...current,
           ...projected,
-          profile_version: config.profile_version,
-          updated_at: config.updated_at,
+          profile_version: latestBase.profile_version,
+          updated_at: latestBase.updated_at,
         };
+      }
+      if (config.profile_version < baseConfig.current.profile_version) {
+        return current;
       }
       if (!sameEditableConfig(current, baseConfig.current, capabilities, personal) && !sameEditableConfig(current, config, capabilities, personal)) {
         return current;
@@ -1388,9 +1394,11 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
       capabilities: capabilities ?? null,
       personal,
       zh,
+      pendingOperation: serverPendingOp,
       onConfirmed: (confirmed) => {
         const wasComputerUse = baseConfig.current?.features?.computer_use === true;
         baseConfig.current = confirmed;
+        void queryClient.cancelQueries({ queryKey: ["settings", "agents", agentId] });
         const remaining = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? EMPTY_CAP_QUEUE;
         const projected = projectOptimisticCapabilityConfig(confirmed, remaining, capabilities, personal);
         setDraft(current => current ? {
@@ -1447,7 +1455,7 @@ function AgentDetailPageContent({agentId, personal=false}: EditorProps & {agentI
         );
       },
     });
-  }, [agentId, detailQuery.data?.config, capabilities, personal, zh, queryClient]);
+  }, [agentId, detailQuery.data?.config, serverPendingOp, capabilities, personal, zh, queryClient]);
   const owningNode = detailQuery.data?.owningNode ?? null;
   const modelOptions = capabilities?.model_options ?? [];
   const platformDefaultModel = capabilities?.platform_default_model ?? null;
