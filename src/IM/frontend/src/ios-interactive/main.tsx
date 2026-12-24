@@ -68,6 +68,15 @@ function Card({config}: {config: Configuration}) {
       if (!allowInput(event)) return;
       const target = event.target instanceof Element ? event.target.closest('button,[role="button"],a') : null;
       label.current = (target?.getAttribute('aria-label') || target?.textContent || '').trim();
+      // WKWebView resolves root-relative anchors against the file bundle and
+      // rejects them before the navigation delegate can hand them to iOS.
+      const url = target instanceof HTMLAnchorElement ? target.getAttribute('href') : null;
+      if (url?.startsWith('/')) {
+        event.preventDefault();
+        if (!url.startsWith('//') && !url.includes('\\')) {
+          void action({type: 'open_url', params: {url}, humanFriendlyMessage: label.current});
+        }
+      }
     }}>
     <fieldset disabled={disabled} inert={disabled && !canPreview}>
       <CardAttachmentImage.Provider value={(index, alt) =>
