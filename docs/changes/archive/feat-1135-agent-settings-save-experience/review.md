@@ -71,7 +71,7 @@ Round 1 独立代码审查提出 3 项 Critical、4 项 Important、2 项 Minor�
 - 针对用户真实试用反馈（切换「电脑操作」时同页其他能力卡片短暂变灰并闪出「等待当前更改生效后可继续调整」），将 Web/Desktop 与 iOS 统一升级为「系统排队、不让用户排队」模型：
   - **去掉同页兄弟卡片锁定与提示行**：删除 `lockedBySibling` / `waitCurrentChange` 逻辑与文案；同页其他互不依赖的能力开关全程保持可点击、不变灰、不加字、不挪位。
   - **每助手后台 FIFO 队列（Web `agent-capability-queue-store.ts` + iOS `capQueue`）**：连续快速拨动多个互不依赖开关（如先开「电脑操作」、40ms 后紧接着关「自动整理记忆」）由系统按序串行提交；即使离开去聊天也能在后台自动继续排空。
-  - **安静快提交 + 零闪动收敛**：常规快速生效（`< 1500ms`）不闪「生效中」或「✓ 已生效」；修复真实节点下 `agent-status-ws-consumer.ts` 空 `extraPatch` 误重置 `ready/liveCapabilities` 与 `onConfirmed` 清空 `pendingOperation` 后短时丢失 `liveCapabilities` 导致的 47px 顶部横幅闪动；仅真实 `waiting_idle`、`verifying`（网络断连后主动核对而非误报失败）或单项 `error`（仅回退该项并给 `重试/取消`）在对应项原位提示。
+  - **安静快提交 + 零闪动收敛**：常规快速生效（`< 1500ms`）不闪「生效中」或「✓ 已生效」；修复真实节点下 `onConfirmed` 清空 `pendingOperation` 后短时丢失 `liveCapabilities` 导致的 47px 顶部横幅闪动与短暂只读，以及 `serverPendingOp (reason: "applying")` 穿透本地安静窗口的问题；仅真实 `waiting_idle`、`verifying`（网络断连后主动核对而非误报失败）或单项 `error`（仅回退该项并给 `重试/取消`）在对应项原位提示。
 - **验证证据**：
   - Web 前端单测（含新增 `agent-capability-queue.test.tsx`）与 `tsc -b && vite build` 全绿；`dist/assets/` 确认零残留「等待当前更改」文案。
   - iOS `NanoIM` 模拟器编译 `** BUILD SUCCEEDED **`。
