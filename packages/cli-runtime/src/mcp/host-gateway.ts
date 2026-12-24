@@ -848,12 +848,14 @@ export class HostMcpGateway {
             });
           }
         }
-        await this.options.onProductCall(
-          'inbox.prepare',
-          { content: traceContent, redacted: didRedact },
-          callId,
-          signal,
-        );
+        if (didRedact || traceContent.length > 1) {
+          await this.options.onProductCall(
+            'inbox.prepare',
+            { content: traceContent, redacted: didRedact },
+            callId,
+            signal,
+          );
+        }
         if (this.options.getActiveTurn() === turn) {
           this.options.onToolTrace?.({ phase: 'end', callId, tool: toolName, content: traceContent, isError: false });
         }

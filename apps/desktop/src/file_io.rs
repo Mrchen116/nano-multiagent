@@ -19,7 +19,7 @@ fn is_retryable_remove_error(err: &io::Error) -> bool {
     cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 145))
 }
 
-fn is_symlink_or_junction(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_symlink_or_junction(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }

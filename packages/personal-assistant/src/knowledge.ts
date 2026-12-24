@@ -53,7 +53,7 @@ export class KnowledgeUpdates {
       this.options.inbox.append({ event_id: linkId, type: 'session_linked', root_agent_id: review.agentId,
         session_id: review.rootSessionId, observed_at: new Date(review.at).toISOString(), payload: {
           parent_session_id: review.rootSessionId, child_session_id: review.childSessionId,
-          ...(stage ? {maintenance_kind:'dreaming', maintenance_stage:stage} : {}),
+          ...(stage ? {maintenance_kind:'dreaming', maintenance_stage:stage, runtime:this.options.inbox.workStore.mainRuntime(review.agentId, review.rootSessionId)} : {}),
           title: stageTitle ?? (review.kind === 'dreaming' ? 'Dreaming · 自动整理记忆' : review.kind === 'combined' ? '记忆与技能复盘' : review.kind === 'memory' ? '记忆整理' : '技能复盘'),
         } });
       if (review.kind === 'dreaming') {

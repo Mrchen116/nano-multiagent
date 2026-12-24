@@ -172,6 +172,8 @@ export class ModelSetup {
   }
   /** An in-flight credential/provider change must finish before a process update. */
   get busy(): boolean { return !!this.pending || !!this.rollback || this.committing; }
+  /** Whether the next ordinary launch must restore an interrupted provider change. */
+  get needsRecovery(): boolean { return !!this.rollback; }
   /** Inspect or mutate one computer; optimistic revisions fence drafts from other pages. */
   async handle(input: SetupRequest) {
     // Serve static zero-DSH catalog unless this action actually needs live DSH provider metadata.

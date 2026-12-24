@@ -564,7 +564,7 @@ interface Bodies {
   openMail: {context_epoch: number; url: string};
   attachmentSave: {context_epoch: number; request_id: string; path: string; file_name: string};
   attachmentStatus: {context_epoch: number; paths: string[]};
-  attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html'};
+  attachmentPreview: {context_epoch: number; path: string; download_id: string; kind: 'text' | 'pdf' | 'html' | 'excel'};
   attachmentCancel: {context_epoch: number; request_id: string};
   attachmentAction: {context_epoch: number; download_id: string; action: 'open' | 'reveal'};
   localImportSoloModels: DesktopImportSoloModelsInput;

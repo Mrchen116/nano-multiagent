@@ -3,6 +3,9 @@ import { desktopWindowEvents } from "@nano/product-contracts/window-bridge";
 import { ReadTextMessage } from "./message-frame";
 import { shouldGroupWithPreviousMessage, type GroupableMessage } from "./message-grouping";
 import { ThreadColumn } from "./thread-column";
+import { WorkspaceSplitter } from "./workspace-splitter";
+import { isImeComposing } from "../ime-guard";
+import { hasBlockingOverlayOpen, useOptionalWorkspaceLayout } from "../use-workspace-layout";
 import { AttachmentDropzone } from "../attachments/attachment-dropzone";
 import { timelineTimeDividers } from "./message-status-meta";
 import { ThreadUnreadJumpPill } from "./thread-unread-jump-pill";
@@ -129,6 +132,8 @@ export function MessagePane({
   onSendFailure,
   onBack,
   onOpenConfig,
+  configOpen,
+  slot3Superseded = false,
   onJoin,
   onOpenTasks,
   tasksOpen,
@@ -173,6 +178,7 @@ export function MessagePane({
     return () => onThreadOpenChange?.(false);
   }, [openThreadId, onThreadOpenChange]);
   const artifactWorkspace = useOptionalArtifactWorkspace();
+  const workspaceLayout = useOptionalWorkspaceLayout();
   const openThread = useCallback((id: string) => {
     setOpenThreadId(id);
     onOpenThread?.(id);
@@ -202,16 +208,15 @@ export function MessagePane({
     containerRef: messagesContainerRef,
     messages,
     enabled: !isOffline && conversation.is_member !== false && conversation.is_observer !== true,
-    occluded: Boolean(isMobile && openThreadId) || Boolean(artifactWorkspace?.isExpanded) || Boolean(isMobile && artifactWorkspace?.isOpen),
+    occluded: Boolean(isMobile && openThreadId) || Boolean(artifactWorkspace?.isExpanded)
+      || Boolean(isMobile && artifactWorkspace?.isOpen)
+      || Boolean(!isMobile && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.main),
   });
   const [joinError, setJoinError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
   const [optimisticMenu, setOptimisticMenu] = useState<{ key: string; anchor: { x: number; y: number } } | null>(null);
   // Sending never locks the composer; only read-only or dissolved states disable input.
-  const composerBusy = Boolean(
-    conversation.can_write === false
-    || Boolean(conversation.dissolved_at)
-  );
+  const composerBusy = Boolean(conversation.can_write === false || conversation.dissolved_at);
 
   const {
     composerBlocksCooperationStart, editDraft, insertMention, commit, sendSticker, retrySend,
@@ -341,11 +346,25 @@ export function MessagePane({
 
   return (
     <AvatarIdentities actors={chatActors}>
-    <section className={["chat-pane", activeMessageAction ? "chat-pane--message-actions-open" : "", openThreadId ? "chat-pane--with-thread" : ""].filter(Boolean).join(" ")} aria-label={conversation.title}
+    <section className={[
+      "chat-pane",
+      activeMessageAction ? "chat-pane--message-actions-open" : "",
+      openThreadId && !slot3Superseded ? "chat-pane--with-thread" : "",
+      slot3Superseded ? "chat-pane--slot3-superseded" : "",
+    ].filter(Boolean).join(" ")} aria-label={conversation.title}
       onKeyDown={event => {
-        if (!openThreadId || conversation.external_source || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-        // Never close ThreadColumn when Escape targets a composer with an open mention/slash picker.
+        if (event.key !== "Escape" || event.defaultPrevented || isImeComposing(event)) return;
+        // Never intercept Escape when targeting a composer with an open mention/slash picker or a portaled menu/dialog.
         if ((mainPickerOpen && event.target === composerRef.current) || (threadPickerOpen && event.target === threadInputRef.current)) return;
+        if (hasBlockingOverlayOpen()) return;
+        if (workspaceLayout && workspaceLayout.isDesktopFourPane && workspaceLayout.focusMode !== "normal") {
+          event.preventDefault();
+          workspaceLayout.exitFocusMode();
+          return;
+        }
+        // When transient GroupSettings occupies Slot 3, let GroupSettings handle Escape without closing the hidden Thread.
+        if (slot3Superseded) return;
+        if (!openThreadId || conversation.external_source) return;
         event.preventDefault();
         closeThread();
       }}>
@@ -355,6 +374,12 @@ export function MessagePane({
         onAdd={handleAdd}
         disabled={conversation.can_write === false || composerBusy}
         overlayLabel={zh ? "松开以上传文件到当前会话" : "Drop files to upload to this chat"}
+      >
+      <div
+        className="chat-pane-main-focus-wrap"
+        style={{ display: "contents" }}
+        onPointerDownCapture={() => workspaceLayout?.setActiveDiscussion("main")}
+        onFocusCapture={() => workspaceLayout?.setActiveDiscussion("main")}
       >
       <MessagePaneHeader
         conversation={conversation}
@@ -366,9 +391,36 @@ export function MessagePane({
         nodeUpdate={nodeUpdate}
         isMobile={isMobile}
         onBack={onBack}
-        onOpenConfig={onOpenConfig}
-        onOpenTasks={onOpenTasks}
-        tasksOpen={tasksOpen}
+        onOpenConfig={
+          onOpenConfig
+            ? () => {
+                if (configOpen && workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread) {
+                  workspaceLayout.setActiveDiscussion("thread");
+                  return;
+                }
+                onOpenConfig();
+              }
+            : undefined
+        }
+        configOpen={
+          configOpen !== undefined
+            ? Boolean(configOpen && !(workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread))
+            : undefined
+        }
+        onOpenTasks={
+          onOpenTasks
+            ? () => {
+                if (tasksOpen && workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread) {
+                  workspaceLayout.setActiveDiscussion("thread");
+                  return;
+                }
+                onOpenTasks();
+              }
+            : undefined
+        }
+        tasksOpen={Boolean(
+          tasksOpen && !(workspaceLayout?.isDesktopFourPane && workspaceLayout.solved.yielded.thread),
+        )}
         onRename={onRename}
         configLabel={configLabel}
         onPreferenceChange={onPreferenceChange}
@@ -666,10 +718,13 @@ export function MessagePane({
           />
         );
       })()}
+      </div>
       </AttachmentDropzone>
       {openThreadId && !conversation.external_source && (
+        <>
+        {!slot3Superseded && <WorkspaceSplitter kind="s2" />}
         <ThreadColumn key={openThreadId} composerStore={composerSnapshots} conversation={conversation} rootId={openThreadId}
-          visitKey={threadVisitKey}
+          visitKey={threadVisitKey} slot3Superseded={slot3Superseded}
           targetId={openThreadId === initialThreadId ? threadMessageId : null} selfUserId={selfUserId}
           mentionCandidates={mentionCandidates} slashSkills={slashSkills} slashCommands={slashCommands}
           uploadAttachment={uploadAttachment}
@@ -679,10 +734,7 @@ export function MessagePane({
           onDismissMenu={dismissActionSurface}
           onRead={onReadMessage} onPickerOpenChange={setThreadPickerOpen}
           workHrefFor={workHrefFor}
-          onCopyRequest={requestCopy}
-          onCopyPlainText={requestCopyPlainText}
-          onCopyLink={requestCopyLink}
-          onForward={openForwardModal}
+          onCopyRequest={requestCopy} onCopyPlainText={requestCopyPlainText} onCopyLink={requestCopyLink} onForward={openForwardModal}
           onMenuRequest={payload => requestMessageMenu({ ...payload, source: "thread" })}
           quickMentionFor={!isMobile ? (message => {
             const target = quickMentionTargetFor(message, "thread");
@@ -712,6 +764,7 @@ export function MessagePane({
               <MessageReceipt receipts={message.receipts ?? []} load={historyProcess && (signal => historyProcess.load(message.id,signal))} />}
           onClose={closeThread}
           onSent={message => onRecoveredRef.current?.(message)} />
+        </>
       )}
       {optimisticMenu && (() => {
         const menuItem = tailOptimistic.find(candidate => candidate.key === optimisticMenu.key);

@@ -1197,12 +1197,13 @@ export class CliMainRuntime {
           for (const rec of ledger.listSessionsForAgent(agentId)) known.add(rec.sessionId);
           for (const run of ledger.listDreamingRuns(agentId)) known.add(run.childSessionId);
         }
-        await this.options.dynamicMcp?.closeAgent(agentId).catch(() => {});
+        await this.options.dynamicMcp?.closeAgent(agentId);
         this.options.credentials?.purgeAgent(agentId);
         this.options.hostScheduler?.purgeAgent(agentId);
         this.options.handoffs?.purgeAgent?.(agentId);
         await this.unregisterAgent(agentId);
-        if (agentHome) {
+        // Node atomically detaches the entire Home. Avoid following intermediate links in that path.
+        if (agentHome && !params.detachHome) {
           for (const rel of [
             'cli-ledger.sqlite3',
             'cli-ledger.sqlite3-wal',

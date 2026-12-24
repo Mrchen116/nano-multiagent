@@ -280,3 +280,16 @@ it('persists rejected operation_conflict receipt even if the onConflict diagnost
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('allows lazy ordinary readiness to recover without waiting for its own pending preparation', async () => {
+  const agent = canonicalAgentConfiguration({agent_id:'lazy',workspace_root:'/tmp/lazy',display_name:'lazy'});
+  const operations = new ConfigurationOperations(':memory:', {
+    current:()=>undefined, resolve:async candidate=>candidate,
+    prepare:async()=>{await operations.recover(); return {ready:true};},
+    persist:async()=>{}, apply:async()=>{},
+  });
+  try {
+    expect(await operations.handle('create',{agent,expected_previous_fingerprint:null,operation_id:'lazy',candidate_fingerprint:agentConfigurationFingerprint(agent)}))
+      .toMatchObject({status:'applied'});
+  } finally { await operations.close(); }
+});

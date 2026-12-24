@@ -52,6 +52,16 @@ export function useVisibleReadReceipts({
   enabled,
   occluded = false,
 }: VisibleReadReceiptsOptions) {
+  const hasTrackableMessages = useMemo(
+    () => messages.some(
+      message =>
+        message.receipts_requested === true
+        && typeof message.id === "string"
+        && message.id.length > 0
+        && !message.id.includes(":relay:"),
+    ),
+    [messages],
+  );
   const messagesById = useMemo(() => {
     const map = new Map<string, Message>();
     for (const message of messages) {
@@ -102,7 +112,7 @@ export function useVisibleReadReceipts({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || !hasTrackableMessages) return;
 
     const visibleElements = visibleElementsRef.current;
     visibleElements.clear();
@@ -140,7 +150,7 @@ export function useVisibleReadReceipts({
             }
           } else {
             observed.delete(el);
-            observer?.unobserve(el);
+            observer?.unobserve?.(el);
             visibleElements.delete(el as HTMLElement);
           }
         };
@@ -155,7 +165,7 @@ export function useVisibleReadReceipts({
             if (record.type === "attributes") {
               const target = record.target as Element;
               observed.delete(target);
-              observer?.unobserve(target);
+              observer?.unobserve?.(target);
               visibleElements.delete(target as HTMLElement);
               if (target.matches("[data-message-id]")) {
                 observed.add(target);
@@ -222,7 +232,7 @@ export function useVisibleReadReceipts({
       observerRef.current = null;
       visibleElements.clear();
     };
-  }, [containerRef]);
+  }, [containerRef, hasTrackableMessages]);
 
   // Ensure newly rendered message elements are observed and re-evaluated whenever
   // messages, enabled, or occluded state changes.

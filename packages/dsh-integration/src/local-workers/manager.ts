@@ -25,10 +25,9 @@ import { SecretRedactionRegistry } from '../credentials/redaction.js';
 import { z } from 'zod';
 import { jsonBytes, workPageBytes } from '../work-page.js';
 import { hasModelOutput } from '../stream-output.js';
+import { isValidCliModelOutputDetail, ThreadConsumptionTracker } from '@nano/cli-runtime';
 import {
-  isValidCliModelOutputDetail,
   openCliWorker,
-  ThreadConsumptionTracker,
   type CliWorkerOptions,
 } from './drivers.js';
 import {

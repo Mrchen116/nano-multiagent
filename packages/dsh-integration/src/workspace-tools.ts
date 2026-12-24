@@ -252,10 +252,13 @@ class WorkspaceOwner {
     await managerRoot.plugin(PluginManager, {}).await();
     const owner = new WorkspaceOwner(host, agentHome, workspace, dir, managerRoot, resolver, resolution, changed, beforeOwnerPlugin);
     await owner.loadToolOwners();
+    // watchConfig reports existing files during registration. Attach reads the latest profile under the HMR lock.
+    let registering = true;
     for (const file of ['package.json', 'cordis.patch.yml']) owner.watches.push(await host.hmr.watchConfig(join(dir, file), async () => {
       // Management refreshes explicitly after the native package transaction; its intermediate writes are not activations.
-      if (!owner.changing) await owner.refresh();
+      if (!registering && !owner.changing) await owner.refresh();
     }));
+    registering = false;
     return owner;
   }
   private async loadToolOwners(): Promise<void> {
@@ -273,6 +276,13 @@ class WorkspaceOwner {
       await writeFile(join(this.dir, 'nano-tool-owners.json'), JSON.stringify(Object.fromEntries(this.toolOwners)), 'utf8');
     } catch { /* Never block plugin activation on attribution metadata persistence. */ }
   }
+  private publish(next: RuntimeResolution): void {
+    // Match DSH app-boot's ordered routing table, including linked workspace roots.
+    const table = ({localPackageNames, entries, linkedRoots}: RuntimeResolution) =>
+      JSON.stringify([localPackageNames, entries, linkedRoots]);
+    if (table(this.resolution) !== table(next)) this.resolver.pluginPackages.replace(next);
+    this.resolution = next;
+  }
   async refresh(): Promise<void> {
     let rows: EntryOptions[];
     let next: RuntimeResolution;
@@ -289,8 +299,7 @@ class WorkspaceOwner {
         localPackageNames: [...new Set([...next.localPackageNames, ...this.resolution.localPackageNames])],
         linkedRoots: [...next.linkedRoots, ...this.resolution.linkedRoots.filter(old => !next.linkedRoots.some(root => root.realPath === old.realPath))],
       };
-      this.resolver.pluginPackages.replace(retained);
-      this.resolution = retained;
+      this.publish(retained);
     }
     catch (error) { this.diagnostics = [String(error)]; return; }
     if (hasOwnerPlugin) await this.beforeOwnerPlugin?.();
@@ -358,8 +367,7 @@ class WorkspaceOwner {
       this.changed(mount.config.agentId, false);
     }
     // The removed plugins have drained; their dependency mappings can now leave the native table.
-    this.resolver.pluginPackages.replace(next);
-    this.resolution = next;
+    this.publish(next);
     this.diagnostics = [...new Set(diagnostics)];
   }
   private async assignToolMetadata(mount: Mount): Promise<void> {

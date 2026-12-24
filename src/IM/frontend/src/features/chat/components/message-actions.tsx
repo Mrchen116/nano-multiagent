@@ -219,6 +219,7 @@ export function useMessageActionTriggers({
   onMenuRequest?: (payload: MessageMenuRequestPayload) => void;
 }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const stopTracking = useRef<(() => void) | null>(null);
   const recentPointerRef = useRef<RecentPointerRecord | null>(null);
   const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdOpenedMenu = useRef(false);
@@ -239,6 +240,7 @@ export function useMessageActionTriggers({
     document.addEventListener("selectionchange", onSelectionChange);
     return () => {
       document.removeEventListener("selectionchange", onSelectionChange);
+      stopTracking.current?.();
       cancelHold();
     };
   }, []);
@@ -337,11 +339,37 @@ export function useMessageActionTriggers({
     onMenuRequest({ messageId, bodyElement: bodyRef.current, x: rect.left, y: rect.bottom, trigger: e.currentTarget });
   }
 
+  // Track only the active card. Waiting until a button gets focus can move it mid-click.
+  function trackToolbar() {
+    if (stopTracking.current) return;
+    const card = cardRef.current;
+    const toolbar = card?.querySelector<HTMLElement>(":scope > .chat-message-toolbar");
+    const scroller = card?.closest(".chat-pane-messages");
+    if (!card || !toolbar || !scroller) return;
+    const place = () => {
+      const spaceAbove = card.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      card.toggleAttribute("data-toolbar-below", spaceAbove < toolbar.offsetHeight);
+    };
+    place();
+    scroller.addEventListener("scroll", place);
+    stopTracking.current = () => scroller.removeEventListener("scroll", place);
+  }
+
+  function releaseToolbar() {
+    if (cardRef.current?.matches(":hover, :focus-within")) return;
+    stopTracking.current?.();
+    stopTracking.current = null;
+  }
+
   const enabled = hasMessageActions && Boolean(onMenuRequest);
 
   return {
     cardRef,
     cardProps: {
+      onMouseEnter: trackToolbar,
+      onMouseLeave: releaseToolbar,
+      onFocusCapture: trackToolbar,
+      onBlurCapture: releaseToolbar,
       onTouchStart: startHold,
       onTouchMove: moveHold,
       onTouchEnd: (event: ReactTouchEvent<HTMLDivElement>) => {

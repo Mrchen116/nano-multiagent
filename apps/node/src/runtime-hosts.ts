@@ -163,6 +163,7 @@ export function createRuntimeHosts(options: HostOptions) {
   }
   let reclaimingDormantOrdinary = false;
   async function reclaimDormantOrdinary(): Promise<boolean> {
+    if (runningSessionsByPartition.get('ordinary')?.size || options.modelSetup?.busy) return false;
     reclaimingDormantOrdinary = true;
     try {
       const reclaimed = await runtime.reclaimDormantOrdinaryIfEmpty();
@@ -185,7 +186,9 @@ export function createRuntimeHosts(options: HostOptions) {
     retired: (agentId) => !!deletionLedger.read(agentId),
     recovering: (agentId) => options.recovering(agentId),
     execution: (agentId, action, revision) => store.lifecycle.run(agentId, revision, action),
-    lazyOrdinaryDsh: () => config.llm.providers.length === 0,
+    configurationBusy: () => options.operations.busy,
+    // Pending configuration receipts are recovered by ordinary.onReady, even on an empty node.
+    lazyOrdinaryDsh: () => !options.operations?.pending().length && !options.modelSetup?.needsRecovery,
     beforeDshSubmit: (sessionId, params) => {
       const binding = store.bindingForSession(sessionId);
       if (!binding) return params;
@@ -276,6 +279,7 @@ export function createRuntimeHosts(options: HostOptions) {
         onLaunchAttempt: () => runtime.beginLaunchAttempt(partition),
         initialize: async (rpc) => {
           await writeFile(join(partitionHome, 'runtime.pid'), String(supervisor.process!.pid));
+          await runtime.waitForStartup(partition);
           await Promise.all(
             partition.agents
               .filter((agent) => options.agentLifecycle.allowed(agent.agentId))
@@ -373,7 +377,10 @@ export function createRuntimeHosts(options: HostOptions) {
                   !binding.conversationId.startsWith('history:') &&
                   partition.agents.some((agent) => agent.agentId === binding.agentId),
               )
-              .map(({ conversationId: _, ...binding }) => binding),
+              .map(({ conversationId: _, ...binding }) => ({
+                ...binding,
+                ownerRef: store.toolReferences.userRef(binding.agentId, binding.ownerId),
+              })),
             historicalTrajectoryBindings: store
               .bindings()
               .filter((binding) => {
@@ -443,7 +450,7 @@ export function createRuntimeHosts(options: HostOptions) {
               shouldKeepGatewayReadyOnOrdinaryUnavailable({
                 stopping: options.stopping(),
                 reclaimingDormantOrdinary,
-                ordinaryDormant: runtime.isDormant('ordinary'),
+                ordinaryDormant: runtime.isDormant('ordinary') || runtime.ordinaryOptional(),
                 hasDshAgents: [...runtime.partitions.values()].some((p) => p.key !== 'cli-main' && p.agents.length > 0),
                 cliMainAvailable: runtime.partitions.get('cli-main')?.runtime.available === true,
                 providerCount: config.llm.providers.length,

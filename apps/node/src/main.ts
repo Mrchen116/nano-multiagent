@@ -1,3 +1,4 @@
+import { createChangeGate } from './change-gate.js';
 import { AgentSignatures } from './agent-signatures.js';
 import { parseEnv } from 'node:util';
 import { createInterface } from 'node:readline';
@@ -72,7 +73,15 @@ const config = configuration.value;
 await protectConnectionDirectory(configPath, config.im_service.url, false, config.im_service.lan_im_id);
 const release = await loadNodeRelease();
 let stopping = false;
-let updateHolding: string | undefined;
+const { updating, prepareChange, resumeChange } = createChangeGate({
+  get runtime(): RuntimePartitions { return runtime; },
+  get events() { return managedEventSources; },
+  busy: changeBusy,
+  stopping: () => stopping,
+  resumeRecovery: () => recovery.resume(),
+  admitted,
+  recover: recoverAfterChange,
+});
 
 let admissions = 0;
 async function trackAdmission<T>(action: () => Promise<T>): Promise<T> {
@@ -85,7 +94,7 @@ async function trackAdmission<T>(action: () => Promise<T>): Promise<T> {
 }
 async function admitted<T>(action: () => Promise<T>): Promise<T> {
   if (stopping) throw new Error('Node is stopping');
-  if (updateHolding) throw new Error('Computer is preparing to update');
+  if (updating()) throw new Error('Computer is preparing to update');
   return trackAdmission(action);
 }
 applyGatewayEnvironment(config);
@@ -184,7 +193,7 @@ const hosts: RuntimeHosts = createRuntimeHosts({
   admitted,
   reportError,
   stopping: () => stopping,
-  updating: () => Boolean(updateHolding),
+  updating,
   recovering: (id) => isRecovering(id),
   get agentLifecycle() {
     return agentLifecycle;
@@ -275,7 +284,7 @@ const workers = installWorkerCatalog({
   release,
   nodeRedaction,
   cli: () => hosts.cliMainRuntime,
-  updating: () => Boolean(updateHolding),
+  updating,
   trackAdmission,
   reportError,
 });
@@ -349,7 +358,7 @@ paRuntime = assemblePersonalAssistantRuntime({
   proactive: {
     available: (agentId) =>
       !stopping &&
-      !updateHolding &&
+      !updating() &&
       !isRecovering(agentId) &&
       !cliDegradedAgents.has(agentId) &&
       runtime.availableFor(agentId) &&
@@ -388,7 +397,7 @@ product = new SingleThread({
     const channelAvailable = binding.conversationId.startsWith('external:')
       ? external.canRecoverConversation(binding.agentId, binding.conversationId)
       : relay.ready;
-    if (!stopping && !updateHolding && channelAvailable && runtime.availableFor(binding.agentId)) {
+    if (!stopping && !updating() && channelAvailable && runtime.availableFor(binding.agentId)) {
       return hosts.instanceFor(binding.agentId);
     }
   },
@@ -420,7 +429,7 @@ const recovery: RuntimeRecovery = createRuntimeRecovery({
   admitted,
   reportError,
   settlePartitions,
-  updating: () => Boolean(updateHolding),
+  updating,
   get agentLifecycle() {
     return agentLifecycle;
   },
@@ -474,7 +483,7 @@ const clock = createNodeClock({
     return agentLifecycle;
   },
   stopping: () => stopping,
-  updating: () => Boolean(updateHolding),
+  updating,
   recovering: (id) => isRecovering(id),
   reportError,
   publishCatalogChange,
@@ -489,10 +498,8 @@ const clock = createNodeClock({
 const { heartbeat } = clock;
 logicalClock = clock.logicalClock;
 // Desktop relocation and release updates share the runtime admission barrier.
-async function prepareChange(operationId: string) {
-  if (updateHolding && updateHolding !== operationId) return false;
-  updateHolding = operationId;
-  const busy = () =>
+function changeBusy(): boolean {
+  return (
     admissions > 0 ||
     inspector.metrics().preview_active > 0 ||
     modelSetup.busy ||
@@ -503,34 +510,19 @@ async function prepareChange(operationId: string) {
     proactiveCoordinator.busy ||
     operations.busy ||
     knowledge.busy ||
-    workflows.busy;
-  if (!runtime.available || busy()) return false;
-  const result = (await runtime.request('update.prepare', { operationId })) as { ready: boolean };
-  const ready = result.ready && !busy();
-  if (ready) await managedEventSources.pauseAll();
-  return ready;
+    workflows.busy
+  );
 }
-async function resumeChange(operationId: string) {
-  if (updateHolding && updateHolding !== operationId) return;
-  try {
-    if (runtime.available) await runtime.request('update.release', { operationId });
-  } finally {
-    updateHolding = undefined;
-  }
-  recovery.resume();
-  if (runtime.available && !stopping)
-    await admitted(async () => {
-      if (relay.ready)
-        await tasks.recoverStops(
-          agents.filter((agent) => runtime.availableFor(agent.agentId)).map((agent) => agent.agentId),
-        );
-      await external.recover();
-      await product.recover(!relay.ready);
-      await globalProduct.recover();
-      await knowledge.recover();
-      await workflows.recover();
-      await managedEventSources.resumeAll();
-    });
+async function recoverAfterChange() {
+  if (relay.ready)
+    await tasks.recoverStops(
+      agents.filter((agent) => runtime.availableFor(agent.agentId)).map((agent) => agent.agentId),
+    );
+  await external.recover();
+  await product.recover(!relay.ready);
+  await globalProduct.recover();
+  await knowledge.recover();
+  await workflows.recover();
 }
 const updater = new NodeUpdater(configuration, {
   authorize: authorizeLan,
@@ -561,7 +553,7 @@ const lifecycleHost = createAgentLifecycle({
   admitted,
   reportError,
   isRecovering,
-  updating: () => Boolean(updateHolding),
+  updating,
 });
 agentLifecycle = lifecycleHost.agentLifecycle;
 const { deletions } = lifecycleHost;
@@ -578,7 +570,7 @@ const localBridge = createLocalNodeService({
   inbox,
   deletionLedger,
   connection,
-  updating: () => Boolean(updateHolding),
+  updating,
   stopping: () => stopping,
   trackAdmission,
   prepareChange,
@@ -633,7 +625,7 @@ const inbound = createRelayInbound({
   admitted,
   trackAdmission,
   stopping: () => stopping,
-  updating: () => Boolean(updateHolding),
+  updating,
   syncRuntimeTimeZone,
   reportError,
 });
@@ -658,7 +650,7 @@ heartbeat.start();
 hostScheduler.start();
 const cliDreamingWatch = clock.startDreamingWatch();
 const signatureWatch = setInterval(() => {
-  if (relay.ready && !updateHolding) void signatures.refresh().catch(reportError);
+  if (relay.ready && !updating()) void signatures.refresh().catch(reportError);
 }, 10_000);
 signatureWatch.unref();
 const workStoragePruneWatch = setInterval(() => {

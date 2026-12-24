@@ -16,6 +16,8 @@ const INCOMPLETE_WARNING =
   '<instructions_incomplete>Original instruction evidence is incomplete. Remaining permissions are not the complete authorization; omitted restrictions or withdrawals may exist.</instructions_incomplete>';
 const OLDER_TRIMMED_WARNING =
   '<instructions_incomplete reason="older_history_trimmed">Earlier turns in this 3-day window were trimmed to fit the per-conversation/total budget; the newest messages in each active conversation remain intact above.</instructions_incomplete>';
+const NON_PA_OLDER_TRIMMED_WARNING =
+  '<instructions_incomplete reason="older_history_trimmed">Earlier turns were trimmed to fit the budget; the newest messages remain intact above.</instructions_incomplete>';
 
 export interface RetainedInstructions {
   units: Row[];
@@ -973,25 +975,38 @@ export function retainedEnvelope(
   );
 
   if (!isPersonal) {
-    // Non-PA mode keeps original full-unit behavior without PA scope header or 3k per-conv cap.
+    // Non-PA mode keeps original full-unit behavior without PA scope header or 3k per-conv cap,
+    // distinguishing pure older-history budget trimming from true missing fragments/empty compaction
+    // and deduplicating warnings across delta turns against authentic prior <original_instructions> blocks.
     const selected: string[] = [];
-    const render = (units: string[], incomplete: boolean) =>
-      `<original_instructions>\n${units.join('\n')}\n${incomplete ? INCOMPLETE_WARNING : ''}\n</original_instructions>\n`;
-    let omitted = retained.incomplete;
+    const render = (units: string[], warning: string | undefined) =>
+      `<original_instructions>\n${units.join('\n')}\n${warning ?? ''}\n</original_instructions>\n`;
+    let omittedOlder = false;
     const seen = new Set<string>();
     for (const unit of [...retained.units].reverse()) {
       const serialized = JSON.stringify(unit);
       if (seen.has(serialized)) continue;
       seen.add(serialized);
-      if (tokenCost(render([serialized, ...selected], true)) > budget) {
-        omitted = true;
+      // Reserve worst-case warning length so budget caps hold even when INCOMPLETE_WARNING applies.
+      if (tokenCost(render([serialized, ...selected], INCOMPLETE_WARNING)) > budget) {
+        omittedOlder = true;
         break;
       }
       selected.unshift(serialized);
     }
+    const droppedNewestOrWhole = selected.length === 0 && seen.size > 0;
+    const warning = retained.incomplete || droppedNewestOrWhole
+      ? INCOMPLETE_WARNING
+      : omittedOlder
+        ? NON_PA_OLDER_TRIMMED_WARNING
+        : undefined;
+    const isDelta = visible.length > 0;
+    const priorRetainedBlocks = isDelta ? extractPriorRetainedBlocks(history) : [];
+    const warningAlreadyVisible =
+      isDelta && Boolean(warning) && priorRetainedBlocks.some(block => block.includes(warning!));
     const missing = selected.filter(serialized => !visible.some(text => text.includes(serialized)));
-    if (!missing.length && !omitted) return '';
-    return render(missing, omitted);
+    if (!missing.length && (!warning || warningAlreadyVisible)) return '';
+    return render(missing, warningAlreadyVisible ? undefined : warning);
   }
 
   // PA mode: neutral 3-day header, per-conversation 3k cap with oldest-first intra-segment

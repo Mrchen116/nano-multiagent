@@ -83,6 +83,7 @@ export function diffCanonicalConfigurationFields(
 /** Write-ahead operation receipts reconcile durable node configuration with runtime scopes. */
 export class ConfigurationOperations {
   private readonly db: DatabaseSync;
+  private readonly executing = new Set<string>();
   private readonly chains = new Map<string, Promise<unknown>>();
   constructor(path: string, private readonly options: Options) {
     this.db = new DatabaseSync(path);
@@ -112,7 +113,11 @@ export class ConfigurationOperations {
   }
   handle(kind: 'create' | 'apply', intent: Intent): Promise<ConfigurationResult> {
     const key = String(intent.agent?.agent_id ?? intent.operation_id);
-    const task = (this.chains.get(key) ?? Promise.resolve()).then(() => this.perform(kind, intent));
+    const task = (this.chains.get(key) ?? Promise.resolve()).then(async () => {
+      this.executing.add(intent.operation_id);
+      try { return await this.perform(kind, intent); }
+      finally { this.executing.delete(intent.operation_id); }
+    });
     const settled = task.catch(() => {}); this.chains.set(key, settled);
     void settled.then(() => { if (this.chains.get(key) === settled) this.chains.delete(key); });
     return task;
@@ -194,7 +199,8 @@ export class ConfigurationOperations {
   async recover(): Promise<void> {
     for (const row of this.db.prepare('SELECT receipt FROM operations').all() as { receipt: string }[]) {
       const receipt = JSON.parse(row.receipt) as Receipt;
-      if (receipt.status === 'pending') await this.handle(receipt.kind as 'apply' | 'create', receipt.intent);
+      // Lazy ordinary startup can call recover from the prepare that owns this very receipt.
+      if (receipt.status === 'pending' && !this.executing.has(receipt.intent.operation_id)) await this.handle(receipt.kind as 'apply' | 'create', receipt.intent);
     }
   }
   /** Drop receipts with the retired Agent's configuration. */

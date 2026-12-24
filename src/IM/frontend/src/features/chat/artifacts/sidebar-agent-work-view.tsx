@@ -1895,7 +1895,7 @@ export function SidebarAgentWorkView({
                     agentId={source.agentId}
                     turn={turn}
                     isLatestTurn={index === turns.length - 1}
-                    nativeTrajectorySupported={view?.native_trajectory_supported === true}
+                    nativeTrajectorySupported={turn.native_trajectory_supported === true}
                     inRouter={inRouter}
                     names={names}
                     people={people}

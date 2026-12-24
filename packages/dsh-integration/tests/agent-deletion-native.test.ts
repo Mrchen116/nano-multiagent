@@ -154,3 +154,38 @@ it('purges cold A history and projection cache while B executes and reads in the
     await rm(home, {recursive: true, force: true});
   }
 }, 90_000);
+
+it('requires native history and a confirmed stop for an Agent now hosted by CLI, including after restart', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'nano-history-delete-'));
+  const agent = {agentId:'old', workspace:home, revision:'1', provider:'deepseek-official', model:'deepseek-flash'};
+  const binding = {sessionId:'native-root', agentId:'old', revision:'1', ownerId:'owner', cwd:home};
+  const operation = {agentId:'old', revision:3, operationId:'remove-old'};
+  let client: RuntimeClient | undefined;
+  async function start(active: boolean) {
+    await client?.shutdown();
+    client = new RuntimeClient({home, cwd:home});
+    registerNoopTaskHosts(client);
+    await client.rpc.request('initialize', {protocol:1, agents:active ? [agent] : [], bindings:active ? [binding] : []});
+    return client.rpc;
+  }
+  try {
+    await prepareProfile(home, [], {agentDeletion:true});
+    const original = await start(true);
+    await original.request('session.ensure', binding);
+    await original.request('session.export', {sessionId:binding.sessionId});
+    const cold = await start(false);
+    await expect(cold.request('agent.deletion.history', {agentId:'old', bindings:[binding,{...binding,sessionId:'unused'}]}))
+      .resolves.toEqual({sessionIds:[binding.sessionId]});
+    await expect(cold.request('agent.deletion.plan', operation)).rejects.toThrow('Unknown');
+    await expect(cold.request('agent.disable', {...operation, historicalBindings:[{...binding,cwd:'wrong'}]})).rejects.toThrow();
+    await expect(cold.request('agent.disable', {...operation, historicalBindings:[binding]})).resolves.toMatchObject({confirmed:true});
+    const plan = await cold.request('agent.deletion.plan', operation) as SessionDeletionPlan;
+    expect(plan.sessionIds).toEqual([binding.sessionId]);
+    const restarted = await start(false);
+    for (let attempt = 0; attempt < 2; attempt++)
+      await expect(restarted.request('agent.deletion.purge', {...operation, plan})).resolves.toMatchObject({purged:true});
+  } finally {
+    await client?.shutdown();
+    await rm(home,{recursive:true,force:true});
+  }
+}, 60000);

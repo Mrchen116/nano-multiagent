@@ -37,7 +37,7 @@ const agentConfig = modelRoute.extend({...agent, revision:id,mainRuntime:workerR
   freshDefaultWorkspace:z.literal(true).optional(),modelRouteFrozen:bool.optional(),pinnedWorkerModel:bool.optional(),
   executionNode:z.object({id,name:text.optional()}).optional(),extensions:z.object({global:text.optional(),agent:text.optional(),workspace:text.optional()}).optional(),
 });
-const boundSession = z.object({...identity,cwd:id,revision:id});
+const boundSession = z.object({...identity,ownerRef:id.optional(),cwd:id,revision:id});
 const named = z.object({name:id});
 const resolvedReasoning = z.object({default:text.optional(),levels:ids});
 const catalog = z.object({tools:z.array(named),skills:z.array(named),workflows:z.array(named),
@@ -109,9 +109,10 @@ export const hostControl = {
   'task.execution.state':rpc(input(agent),z.object({state:id})),
   'pa.evidence':rpc(input({...agent,...session}),z.object({sessionId:id,rootSessionId:id,messages:z.array(dataObject),system:text,contexts:text,ancestors:z.array(dataObject)})),
   'schedule.deleted.notify':rpc(input({...agent,...session,inputId:id,content:z.array(part)}),z.object({durable:z.literal(true)})),
+  'agent.deletion.history':rpc(input({...agent,bindings:z.array(boundSession)}),z.object({sessionIds:ids})),
   'agent.deletion.plan':rpc(input({...agent,revision:count,knownSessionIds:ids.optional()}),deletionPlan),
   'agent.deletion.purge':rpc(input({...agent,revision:count,...operation,plan:deletionPlan,knownSessionIds:ids.optional()}),z.object({purged:z.literal(true),sessionIds:ids})),
-  'agent.disable':rpc(input({...agent,revision:count}),z.object({confirmed:bool})),
+  'agent.disable':rpc(input({...agent,revision:count,historicalBindings:z.array(boundSession).optional()}),z.object({confirmed:bool})),
   'agent.enable':rpc(input({...agent,revision:count,disabledThroughRevision:count.optional(),blockedScheduleIds:ids.optional()}),z.object({enabled:z.literal(true)})),
   'session.handoff.snapshot':rpc(input({...agent,...session,recover:bool.optional(),restart:bool.optional(),idleOnly:bool.optional(),deadlineAt:z.number().optional(),maxBytes:count.optional()}),z.object({busy:bool,busyReason:text.optional(),summary:text,interruptedTurn:z.object({turn:count,channel:id}).optional()})),
   'configuration.features':rpc(dataObject,z.never()),

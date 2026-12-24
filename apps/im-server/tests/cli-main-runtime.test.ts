@@ -1,3 +1,4 @@
+import { maintenanceRuntimeCases } from '../../../tests/maintenance-runtime-cases.js';
 import { registerActiveUser } from './helpers/team-fixture.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,7 +39,7 @@ async function setupServer() {
     node_id: 'node-1',
     owner_id: owner,
     node_epoch: 1,
-    socket: { readyState: 1, close: () => {} },
+    socket: { readyState: 1, send: () => {}, close: () => {} },
   } as any);
   return {
     app,
@@ -415,4 +416,50 @@ it('does not widen a dormant DSH-only policy when returning to Super on a CLI', 
   const candidate = {agent_id:'a', work_mode:'global' as const,main_runtime:'codex' as const,execution_mode:'super' as const,worker_policy:policy};
   expect(() => normalizeMainRuntimeTransition(candidate, {previousRuntime:'codex',previousExecutionMode:'native'})).toThrow(/DSH/);
   expect(normalizeMainRuntimeTransition({...candidate,execution_mode:'native'}, {previousRuntime:'dsh'}).worker_policy).toEqual(policy);
+});
+
+it.each(maintenanceRuntimeCases)('keeps Dreaming authorization and pagination across $old to $current ($parent/$child)', async ({old, current, parent, child, expected}) => {
+  const {app, owner, now, headers} = await setupServer();
+  app.im.db.prepare("INSERT INTO agent_profiles(agent_id,owner_id,space_id,node_id,display_name,work_mode,main_runtime,is_stale,created_at,updated_at) VALUES('g1',?,'company:default','node-1','Global','global',?,0,?,?)").run(owner, old, now, now);
+  let seq = 0;
+  function add(id: string, runtime: string, predecessor?: string) {
+    const child = id + '-dream';
+    const events = [
+      [id,'session_registered',{scope:'global_main',runtime,...(predecessor ? {supersedes_session_id:predecessor} : {})}],
+      [id,'turn_started',{origin:'inbox'},id],
+      [id,'session_linked',{child_session_id:child,parent_session_id:id,maintenance_stage:'consolidate',maintenance_kind:'dreaming'}],
+      [child,'turn_started',{origin:'dreaming'},child],
+    ].map(([session_id,type,payload,turn_id]) => ({seq:++seq,event_id:'event-'+seq,root_agent_id:'g1',session_id,type,payload,turn_id,observed_at:now}));
+    expect(app.im.gateway.work.append('node-1',{node_id:'node-1',journal_id:'j1',from_seq:seq-3,events} as any).through_seq).toBe(seq);
+  }
+  add('old',old);
+  app.im.db.prepare("UPDATE agent_profiles SET main_runtime=? WHERE agent_id='g1'").run(current);
+  add('new',current,'old');
+  const db = app.im.db;
+  if (parent !== old) db.prepare("UPDATE agent_work_sessions SET payload=json_patch(payload,json_object('runtime',?)) WHERE session_id='old'").run(parent);
+  if (child) db.prepare("UPDATE agent_work_sessions SET payload=json_set(payload,'$.runtime',?) WHERE session_id='old-dream'").run(child);
+  const read = async (suffix='') => (await app.inject({method:'GET',url:'/im/v1/agents/g1/work?view=summary&catalog=separate&timeline=combined'+suffix,headers})).json();
+  const first = await read('&limit=2');
+  expect(first.turns.map((t:any) => t.session_id)).toEqual(['new-dream','new']);
+  expect(first.turns[0].native_trajectory_supported).toBe(current === 'dsh');
+  const last = await read('&before_seq='+first.next_cursor);
+  expect(last.turns).toMatchObject([{session_id:'old-dream',native_trajectory_supported:expected === 'dsh'}]);
+  expect(last.next_cursor).toBeNull();
+  for (const [id,runtime] of [['old',expected],['new',current]]) {
+    for (const op of ['prepare','authorize']) {
+      const response = await app.inject({method:'POST',url:'/im/v1/agents/g1/trajectory/'+op,headers,payload:{session_id:id+'-dream'}});
+      expect(response.statusCode).toBe(runtime === 'dsh' ? 200 : 409);
+      if (runtime !== 'dsh') expect(response.json().detail).toMatchObject({code:'trajectory_unsupported_for_runtime',runtime});
+    }
+  }
+  app.im.db.prepare("UPDATE agent_work_sessions SET node_id='elsewhere' WHERE session_id='old'").run();
+  expect((await read()).turns.map((t:any) => t.session_id)).toEqual(['new-dream','new']);
+  const authorize = (session_id: string) => app.inject({
+    method:'POST', url:'/im/v1/agents/g1/trajectory/authorize', headers, payload:{session_id},
+  });
+  expect((await authorize('old-dream')).statusCode).toBe(404);
+  db.exec("UPDATE agent_work_sessions SET node_id='node-1',root_agent_id='another' WHERE session_id='old'");
+  expect((await read()).turns.map((t:any) => t.session_id)).toEqual(['new-dream','new']);
+  expect((await authorize('old-dream')).statusCode).toBe(404);
+  expect((await authorize('unsynced')).statusCode).toBe(current === 'dsh' ? 200 : 409);
 });

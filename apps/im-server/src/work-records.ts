@@ -8,7 +8,7 @@ import { WORK_STORAGE_BOUNDS, skeletonizeWorkItemPayload } from '@nano/product-c
 import { all, one, now, fail, transaction } from './context.js';
 import { agentAvailable } from './identity.js';
 import { updateWorkLifetimeUsage } from './work-lifetime-usage.js';
-import { standaloneCompaction, standaloneCompactions, WorkSummaries } from './work-summaries.js';
+import { maintenanceTrajectoryFields, standaloneCompaction, standaloneCompactions, WorkSummaries } from './work-summaries.js';
 import type { WorkSessionRecord, WorkEventRecord, WorkTurnRecord, WorkItemRecord, WorkItemView, WorkSessionView, WorkTurnData, WorkItemData, WorkItemsPage, WorkTurnsPage, WorkTurnView, WorkFocus, WorkRecordView, WorkCatalogFilter, WorkCatalogPage } from './work-record-types.js';
 
 const sha256Hex = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -1742,6 +1742,7 @@ export class WorkRecords {
     const page = combined ? {
       turns: combined.rows.map(row => ({
         ...this.turnView(root, row.scope, row, true, true),
+        ...maintenanceTrajectoryFields(row),
         maintenance_title: row.maintenance_title ?? undefined,
         maintenance_stage: row.maintenance_stage ?? undefined,
       })),

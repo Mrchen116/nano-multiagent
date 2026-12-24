@@ -1469,6 +1469,24 @@
     }
   },
   "chat": {
+    "workspaceLayout": {
+      "resizeList": "拖拽调整会话列表宽度（双击恢复默认）",
+      "resizeThread": "拖拽调整话题栏宽度（双击恢复默认）",
+      "resizeSidebar": "拖拽调整右侧工作台宽度（双击恢复默认）",
+      "collapseList": "收起会话列表",
+      "collapseListShortcut": "收起列表 (⌘⇧S)",
+      "expandList": "展开会话列表",
+      "expandListShortcut": "展开列表 (⌘⇧S)",
+      "pullRestoreSplit": "拉出左侧分栏",
+      "expandThread": "展开话题",
+      "expandThreadShortcut": "展开话题 (⌘⇧E)",
+      "restoreSplit": "恢复分栏",
+      "restoreSplitShortcut": "恢复分栏 (Esc)",
+      "backToMainChat": "切回主聊天",
+      "openSidebar": "展开右侧工作台",
+      "closeSidebar": "收起右侧工作台",
+      "expandWideTable": "展开话题查看宽表"
+    },
     "browserVersion": {
       "title": "请更新浏览器以打开聊天",
       "description": "当前浏览器版本过低，无法显示聊天。请将 Safari 更新至 16.4 或更高版本，或在电脑上用最新版 Chrome 打开 Crewden。",

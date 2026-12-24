@@ -6,8 +6,11 @@ import { chatRelayHttp } from "@nano/product-contracts/im-chat-http";
 import { randomUuid } from "../../../random-uuid";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bell, BellRing, FileText, PanelRight, X } from "lucide-react";
+import { ArrowLeft, Bell, BellRing, FileText, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useReflowReadingAnchor } from "../hooks/use-reflow-reading-anchor";
+import { useOptionalWorkspaceLayout } from "../use-workspace-layout";
+import { MarkdownSurfaceContext } from "./message-markdown";
 import { authFetchJson } from "../../auth/auth-fetch";
 import { useAuthStore } from "../../auth/auth-store";
 import { confirmMessageDelivery } from "../../../realtime/user-stream/delivery-receipts";
@@ -100,6 +103,8 @@ interface ThreadColumnProps {
   slashCommands?: SlashCommandCandidate[];
   uploadAttachment?(file: File): Promise<Attachment>;
   isMobile: boolean;
+  /** True when transient GroupSettings occupies Slot 3 while ThreadColumn stays mounted hidden. */
+  slot3Superseded?: boolean;
   /** Gate remote thread fetches until auth and conversation detail are ready (defaults to true). */
   remoteEnabled?: boolean;
   /** Allow Desktop read-history fallback rows before online replies arrive (defaults to true). */
@@ -314,6 +319,7 @@ export function ThreadColumn({
   slashCommands = [],
   uploadAttachment,
   isMobile,
+  slot3Superseded = false,
   remoteEnabled = true,
   allowSavedHistory = true,
   isOffline = false,
@@ -340,6 +346,7 @@ export function ThreadColumn({
 }: ThreadColumnProps) {
   const { t, i18n } = useTranslation();
   const { session: desktopHistory } = useDesktopHistory();
+  const workspaceLayout = useOptionalWorkspaceLayout();
   const queryClient = useQueryClient();
   const key = ["chat", "thread", conversation.id, rootId, selfUserId];
   const params = { conversation_id: conversation.id, root_id: rootId };
@@ -985,7 +992,10 @@ export function ThreadColumn({
     containerRef: scrollerRef,
     messages: threadMessages,
     enabled: !isOffline && !denied && conversation.is_member !== false && conversation.is_observer !== true,
-    occluded: Boolean(artifactWorkspace?.isExpanded) || Boolean(isMobile && artifactWorkspace?.isOpen),
+    occluded: Boolean(slot3Superseded)
+      || Boolean(artifactWorkspace?.isExpanded)
+      || Boolean(isMobile && artifactWorkspace?.isOpen)
+      || Boolean(!isMobile && workspaceLayout?.isDesktopFourPane && !workspaceLayout.solved.visible.thread),
   });
   const availableMessageIds = useMemo(
     () => new Set(threadMessages.map((m) => m.id)),
@@ -1002,6 +1012,10 @@ export function ThreadColumn({
   const replies = readingTimeline((data?.items ?? []).map(({message}) => ({type:"message", message})), savedReplies?.messages, rootId);
   const replyTimeDividers = timelineTimeDividers(replies, i18n.language || "zh-CN");
   useDesktopReadingAnchor(scrollerRef, conversation.id, rootId, !data && replies.length > 0);
+  useReflowReadingAnchor(scrollerRef, {
+    isPinnedToBottom: () => stickRef.current,
+    registerCapture: (fn) => workspaceLayout?.registerAnchorCapture("thread", fn),
+  });
 
   const replyToThreadMessage = useCallback(
     (message: Message, quotedText?: string) => {
@@ -1231,8 +1245,16 @@ export function ThreadColumn({
       }))
     : [];
 
+  const desktopFourPane = Boolean(workspaceLayout?.isDesktopFourPane && !isMobile);
+  const isThreadFocused = Boolean(
+    desktopFourPane &&
+    (workspaceLayout?.focusMode === "thread-focus" || workspaceLayout?.focusMode === "thread-side"),
+  );
+  const mainHidden = Boolean(desktopFourPane && workspaceLayout && !workspaceLayout.solved.visible.main);
+
   return (
     <AvatarIdentities actors={actors}>
+      <MarkdownSurfaceContext.Provider value="thread">
       <AttachmentDropzone
         as="aside"
         className="chat-thread-column"
@@ -1242,6 +1264,12 @@ export function ThreadColumn({
         disabled={!canWrite || !composerVisible}
         overlayLabel={i18n.language.startsWith("zh") ? "松开以上传文件到当前话题" : "Drop files to upload to this thread"}
       >
+        <div
+          className="chat-thread-focus-scope"
+          style={{ display: "contents" }}
+          onPointerDownCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
+          onFocusCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
+        >
         <header className="chat-pane-header">
           {isMobile && (
             <button type="button" className="chat-pane-back" onClick={onClose} aria-label={t("common.back", "Back")}>
@@ -1249,10 +1277,33 @@ export function ThreadColumn({
             </button>
           )}
           <div className="chat-pane-header-body">
-            <h2 className="chat-pane-title">
-              <PanelRight size={14} aria-hidden="true" />
-              {t("chat.messagePane.threadTitle")}
-            </h2>
+            {mainHidden ? (
+              <div className="chat-thread-breadcrumb">
+                <button
+                  type="button"
+                  className="chat-thread-breadcrumb-parent"
+                  data-testid="thread-breadcrumb-parent"
+                  onClick={() => workspaceLayout?.returnFromThreadBreadcrumb()}
+                  title={
+                    isThreadFocused
+                      ? t("chat.workspaceLayout.restoreSplitShortcut")
+                      : t("chat.workspaceLayout.backToMainChat")
+                  }
+                >
+                  {conversation.title}
+                </button>
+                <span className="chat-thread-breadcrumb-sep" aria-hidden="true">›</span>
+                <h2 className="chat-pane-title">
+                  <PanelRight size={14} aria-hidden="true" />
+                  {t("chat.messagePane.threadTitle")}
+                </h2>
+              </div>
+            ) : (
+              <h2 className="chat-pane-title">
+                <PanelRight size={14} aria-hidden="true" />
+                {t("chat.messagePane.threadTitle")}
+              </h2>
+            )}
             {isMobile && <span className="chat-thread-source">{conversation.title}</span>}
           </div>
           {isGroup && canWrite && data && (
@@ -1266,6 +1317,35 @@ export function ThreadColumn({
               onClick={() => void toggleFollow()}
             >
               {data.following ? <BellRing size={17} /> : <Bell size={17} />}
+            </button>
+          )}
+          {mainHidden && artifactWorkspace && (
+            <button
+              type="button"
+              className={`chat-thread-action-btn${artifactWorkspace.isOpen ? " is-active" : ""}`}
+              data-testid="thread-header-artifacts-toggle"
+              aria-pressed={artifactWorkspace.isOpen}
+              aria-label={t(artifactWorkspace.isOpen ? "chat.workspaceLayout.closeSidebar" : "chat.workspaceLayout.openSidebar")}
+              title={t(artifactWorkspace.isOpen ? "chat.workspaceLayout.closeSidebar" : "chat.workspaceLayout.openSidebar")}
+              onClick={() => artifactWorkspace.togglePanel()}
+            >
+              <PanelRight size={16} strokeWidth={1.85} aria-hidden="true" />
+              {workspaceLayout?.hasHiddenLiveSideTabs && (
+                <span className="chat-header-alive-dot" data-testid="thread-header-artifacts-alive-dot" aria-hidden="true" />
+              )}
+            </button>
+          )}
+          {desktopFourPane && (
+            <button
+              type="button"
+              className={`chat-thread-action-btn${isThreadFocused ? " is-active" : ""}`}
+              data-testid="thread-expand-btn"
+              aria-pressed={isThreadFocused}
+              aria-label={t(isThreadFocused ? "chat.workspaceLayout.restoreSplit" : "chat.workspaceLayout.expandThread")}
+              title={t(isThreadFocused ? "chat.workspaceLayout.restoreSplitShortcut" : "chat.workspaceLayout.expandThreadShortcut")}
+              onClick={() => workspaceLayout?.toggleThreadFocus()}
+            >
+              {isThreadFocused ? <Minimize2 size={15} strokeWidth={1.9} aria-hidden="true" /> : <Maximize2 size={15} strokeWidth={1.9} aria-hidden="true" />}
             </button>
           )}
           {!isMobile && (
@@ -1420,7 +1500,9 @@ export function ThreadColumn({
             );
           })()}
         <ReeditConflictDialog open={pendingReeditKey !== null} onCancel={cancelReedit} onConfirm={confirmReedit} />
+        </div>
       </AttachmentDropzone>
+      </MarkdownSurfaceContext.Provider>
     </AvatarIdentities>
   );
 }

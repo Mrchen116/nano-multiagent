@@ -1334,6 +1334,45 @@ fn is_descendant_of_main_ui(app: &AppHandle, view_ptr: *const NSView) -> bool {
     result
 }
 
+/// Map whitelisted AppKit `KeyDown` shortcuts when firstResponder is inside a sidebar child `WKWebView`.
+fn match_macos_sidebar_shortcut(
+    cmd: bool,
+    ctrl: bool,
+    shift: bool,
+    opt: bool,
+    chars: &str,
+) -> Option<serde_json::Value> {
+    // Shift+Tab on AppKit yields NSBackTabCharacter (`\u{19}`).
+    if ctrl && !cmd && !opt && (chars == "\t" || chars == "\u{19}") {
+        Some(json!({ "type": "shortcut", "action": if shift || chars == "\u{19}" { "prev_tab" } else { "next_tab" } }))
+    } else if cmd && !ctrl && !opt {
+        match (shift, chars) {
+            (false, "f") => Some(json!({ "type": "shortcut", "action": "find" })),
+            (false, "l") => Some(json!({ "type": "shortcut", "action": "focus_address" })),
+            (false, "r") => Some(json!({ "type": "shortcut", "action": "reload" })),
+            (false, "w") => Some(json!({ "type": "shortcut", "action": "close_tab" })),
+            (false, "t") => Some(json!({ "type": "shortcut", "action": "open_launcher" })),
+            (true, "t") => Some(json!({ "type": "shortcut", "action": "reopen_closed_tab" })),
+            (false, "\\") => Some(json!({ "type": "shortcut", "action": "toggle_sidebar" })),
+            (false, "k") => Some(json!({ "type": "shortcut", "action": "global_search" })),
+            (true, "s") => Some(json!({ "type": "shortcut", "action": "toggle_conversation_list" })),
+            (true, "e") => Some(json!({ "type": "shortcut", "action": "toggle_thread_focus" })),
+            (false, "[") => Some(json!({ "type": "shortcut", "action": "back" })),
+            (false, "]") => Some(json!({ "type": "shortcut", "action": "forward" })),
+            (_, "=" | "+") => Some(json!({ "type": "shortcut", "action": "zoom_in" })),
+            (false, "-") => Some(json!({ "type": "shortcut", "action": "zoom_out" })),
+            (false, "0") => Some(json!({ "type": "shortcut", "action": "zoom_reset" })),
+            (false, d) if d.len() == 1 && ("1"..="9").contains(&d) => {
+                let idx = d.parse::<i64>().unwrap_or(1) - 1;
+                Some(json!({ "type": "shortcut", "action": "select_tab_index", "index": idx }))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
 /// Install local AppKit monitors for shortcuts and click-dismiss when focus/clicks hit a child sidebar WKWebView.
 pub fn install_global_event_monitors(app: AppHandle, store: Arc<Mutex<SidebarStore>>) {
     let app_c = app.clone();
@@ -1384,33 +1423,7 @@ pub fn install_global_event_monitors(app: AppHandle, store: Arc<Mutex<SidebarSto
                 .map(|s| s.to_string().to_ascii_lowercase())
                 .unwrap_or_default();
 
-            // Shift+Tab on AppKit yields NSBackTabCharacter (`\u{19}`).
-            let matched: Option<serde_json::Value> = if ctrl && !cmd && !opt && (chars == "\t" || chars == "\u{19}") {
-                Some(json!({ "type": "shortcut", "action": if shift || chars == "\u{19}" { "prev_tab" } else { "next_tab" } }))
-            } else if cmd && !ctrl && !opt {
-                match (shift, chars.as_str()) {
-                    (false, "f") => Some(json!({ "type": "shortcut", "action": "find" })),
-                    (false, "l") => Some(json!({ "type": "shortcut", "action": "focus_address" })),
-                    (false, "r") => Some(json!({ "type": "shortcut", "action": "reload" })),
-                    (false, "w") => Some(json!({ "type": "shortcut", "action": "close_tab" })),
-                    (false, "t") => Some(json!({ "type": "shortcut", "action": "open_launcher" })),
-                    (true, "t") => Some(json!({ "type": "shortcut", "action": "reopen_closed_tab" })),
-                    (false, "\\") => Some(json!({ "type": "shortcut", "action": "toggle_sidebar" })),
-                    (false, "k") => Some(json!({ "type": "shortcut", "action": "global_search" })),
-                    (false, "[") => Some(json!({ "type": "shortcut", "action": "back" })),
-                    (false, "]") => Some(json!({ "type": "shortcut", "action": "forward" })),
-                    (_, "=" | "+") => Some(json!({ "type": "shortcut", "action": "zoom_in" })),
-                    (false, "-") => Some(json!({ "type": "shortcut", "action": "zoom_out" })),
-                    (false, "0") => Some(json!({ "type": "shortcut", "action": "zoom_reset" })),
-                    (false, d) if d.len() == 1 && ("1"..="9").contains(&d) => {
-                        let idx = d.parse::<i64>().unwrap_or(1) - 1;
-                        Some(json!({ "type": "shortcut", "action": "select_tab_index", "index": idx }))
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
+            let matched = match_macos_sidebar_shortcut(cmd, ctrl, shift, opt, chars.as_str());
 
             if let Some(payload) = matched {
                 if matches!(
@@ -1467,4 +1480,37 @@ pub fn install_global_event_monitors(app: AppHandle, store: Arc<Mutex<SidebarSto
             GLOBAL_MONITORS.with(|m| m.borrow_mut().push(mon));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_macos_sidebar_shortcut;
+    use serde_json::json;
+
+    #[test]
+    fn macos_sidebar_shortcut_whitelist_forwards_workspace_and_search_keys() {
+        assert_eq!(
+            match_macos_sidebar_shortcut(true, false, false, false, "k"),
+            Some(json!({ "type": "shortcut", "action": "global_search" }))
+        );
+        assert_eq!(
+            match_macos_sidebar_shortcut(true, false, true, false, "s"),
+            Some(json!({ "type": "shortcut", "action": "toggle_conversation_list" }))
+        );
+        assert_eq!(
+            match_macos_sidebar_shortcut(true, false, true, false, "e"),
+            Some(json!({ "type": "shortcut", "action": "toggle_thread_focus" }))
+        );
+        assert_eq!(
+            match_macos_sidebar_shortcut(true, false, false, false, "\\"),
+            Some(json!({ "type": "shortcut", "action": "toggle_sidebar" }))
+        );
+        assert_eq!(
+            match_macos_sidebar_shortcut(true, false, false, false, "w"),
+            Some(json!({ "type": "shortcut", "action": "close_tab" }))
+        );
+        // Unshifted Cmd+S / Cmd+E must pass through to the embedded webpage untouched.
+        assert_eq!(match_macos_sidebar_shortcut(true, false, false, false, "s"), None);
+        assert_eq!(match_macos_sidebar_shortcut(true, false, false, false, "e"), None);
+    }
 }

@@ -1,6 +1,6 @@
-use super::{
-    download_http_builder, file_sha256, resolve_effective_download_url, VerifiedPlatformInstaller,
-};
+use super::download::{download_http_builder, resolve_effective_download_url};
+use super::VerifiedPlatformInstaller;
+use crate::local_node::file_sha256;
 use crate::host_server::HostSharedState;
 use reqwest::{header, Client, StatusCode};
 use std::fs;

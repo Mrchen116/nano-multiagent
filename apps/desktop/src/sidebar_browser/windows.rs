@@ -430,6 +430,8 @@ pub fn attach_platform_hooks(
                         (true, 0x54) => Some(json!({ "type": "shortcut", "action": "reopen_closed_tab" })),
                         (false, 0xDC) => Some(json!({ "type": "shortcut", "action": "toggle_sidebar" })), // Ctrl+\
                         (false, 0x4B) => Some(json!({ "type": "shortcut", "action": "global_search" })),  // Ctrl+K
+                        (true, 0x53) => Some(json!({ "type": "shortcut", "action": "toggle_conversation_list" })), // Ctrl+Shift+S
+                        (true, 0x45) => Some(json!({ "type": "shortcut", "action": "toggle_thread_focus" })),      // Ctrl+Shift+E
                         (_, v) if v == VK_TAB.0 as u32 => Some(json!({ "type": "shortcut", "action": if shift { "prev_tab" } else { "next_tab" } })),
                         (_, v) if v == VK_OEM_PLUS.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_in" })),
                         (false, v) if v == VK_OEM_MINUS.0 as u32 => Some(json!({ "type": "shortcut", "action": "zoom_out" })),

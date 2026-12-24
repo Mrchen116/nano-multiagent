@@ -30,6 +30,12 @@
 - **R1-WARN-2（closed）**：`HostEventLedger` `turn_model_output` 增加 `last_output_seq` 并在 `lookupInput` 按 `last_output_seq >= input.seq` 判定，隔离同轮 Codex mid-turn `steer` 与先前输出；补齐回归测试。
 - **R1-WARN-3（closed）**：`ChatStore.activeMediaCoverCount` 追踪 `ChatMessageView` 两处 `.fullScreenCover` 图片/画廊预览并纳入 `ConversationView.isOccluded` 与 `ThreadView.isOccluded`。
 - **R1-NIT-1 & R1-NIT-2（closed）**：iOS `ChatReadReceipts` 过滤 `:relay:` 临时 ID；`global-agent.ts` `/stop` 与停词释放路径统一补刷 `released.consumedMessageIds`。
+- **CI 复核与 `origin/develop` 同步修复（closed）**：
+  - 合并最新 `origin/develop`（含 `feat-1134` 四栏布局与 `refactor-1137` 通知模块拆分），将 `MessagePane`/`ThreadColumn` 隐藏态（`!solved.visible.main`、`!solved.visible.thread`、`slot3Superseded`）接入可见已读遮挡判定，并将桌面送达确认接入拆分后的 `notifications.rs` 与 `notifications/delivery_receipt_tests.rs`，重新生成 `NativeHTTPValidation.js` 与 `generated_desktop_http.rs`。
+  - 修复 `packages/dsh-integration/src/local-workers/manager.ts` 直接从 `@nano/cli-runtime` 导入 `ThreadConsumptionTracker` / `isValidCliModelOutputDetail`，消除单测 mock `./drivers.js` 导致的 3 个后端分片失败。
+  - 修复 `packages/cli-runtime/src/mcp/host-gateway.ts` 仅在含光栅图或脱敏改写时调用 `inbox.prepare`（纯文本未脱敏读取直接由 `InboxStore.commitRead` 核验 `reads.digest`），恢复 `cli-pa-identity.test.ts` 且保持图片与脱敏读取摘要严校验。
+  - 修复 `use-visible-read-receipts.ts` 仅在存在 `receipts_requested === true` 待追踪消息时创建 `IntersectionObserver` 并安全调用 `observer?.unobserve?.(el)`，修复 `message-image.test.tsx`。
+  - 补齐下方《桌面原生验收表》中 `通知` 的 macOS/Windows 缺口声明。
 
 ## 流程收口
 
@@ -44,3 +50,12 @@
 |---|---|---|---|
 | people/Web | retained | src/IM/frontend/src/features/people/people-directory-page.test.tsx | 本单仅改动聊天消息送达/已读回执契约与读写逻辑，未触及同事目录、找人搜索与成员资料页，已核对 `people-directory-page.test.tsx` 既有目录/搜索用例仍完全适用 |
 | people/iOS | retained | src/IM/ios/UITests/LocalFirstLaunchUITests.swift | 本单仅改动 iOS 聊天主时间线/话题回执与同步确认，未触及原生找人目录与同事页，已核对 `testTeamSearchCreationAndPreferences` 场景边界未受影响 |
+
+## 桌面原生验收表
+
+桌面操作范围：通知
+
+| 桌面操作 | 客户端 | 验收 | 受审提交 | 系统输入 | 最终观察 | 证据或原因 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 通知 | macOS WKWebView | 缺口 | — | — | — | 隔离 Agent 会话未安装并运行交互式签名桌面客户端，未在 macOS 系统通知中心实测后台收件触发送达确认、通知展示与点击唤起；后台流与送达确认契约仅由 `apps/desktop/src/notifications/delivery_receipt_tests.rs` Rust 单元回归补充验证，待人工或实机桌面客户端复核 |
+| 通知 | Windows WebView2 | 缺口 | — | — | — | 当前开发与验证环境为 macOS，无可用 Windows 交互桌面会话，未在 Windows 通知中心/Toast 实测后台收件送达确认与通知点击唤起；由 CI Windows wire contracts 与 Rust 单元回归补充覆盖，待 Windows 实机复核 |
