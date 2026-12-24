@@ -270,6 +270,12 @@ export function AttachmentAnnotationsPanel({
   }, [sortedEntries, onPostedAnchorsChange, onPostedEntriesChange]);
 
   useEffect(() => {
+    if (draftAnchor && canWrite) {
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [draftAnchor, canWrite]);
+
+  useEffect(() => {
     if (draftAnchor && canWrite && draftOffscreenEdge === null && pendingFocusOnReturnRef.current) {
       pendingFocusOnReturnRef.current = false;
       requestAnimationFrame(() => inputRef.current?.focus());
