@@ -28,7 +28,7 @@ mod toast;
 mod windows_notify;
 
 pub use delivery::ActiveDaemonSession;
-pub(crate) use delivery::clear_stale_notifications;
+pub(crate) use delivery::{clear_stale_notifications, delivered_notification_summaries};
 use delivery::{deliver_os_notification, dismiss_notifications, matches_notification_scope};
 use dismiss::{
     dismiss_filter_for_conversation_read, dismiss_filter_for_conversation_updated,

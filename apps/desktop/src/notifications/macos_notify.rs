@@ -124,6 +124,28 @@ pub(crate) fn dismiss_matching(filter: &DismissFilter) {
     }
 }
 
+/// Return non-sensitive route/kind/request_id metadata for currently delivered macOS banners
+/// (never includes notification title, body, or account scope).
+pub(crate) fn delivered_notification_summaries() -> Vec<serde_json::Value> {
+    if NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return Vec::new();
+    }
+    let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+    let delivered = center.deliveredNotifications();
+    let mut out = Vec::with_capacity(delivered.count());
+    for i in 0..delivered.count() {
+        let notification = delivered.objectAtIndex(i);
+        if let Some(meta) = delivered_meta(&notification) {
+            out.push(serde_json::json!({
+                "route": meta.route,
+                "kind": meta.kind,
+                "request_id": meta.request_id,
+            }));
+        }
+    }
+    out
+}
+
 pub fn install_click_handler(host: Weak<HostSharedState>) {
     // Never swizzle NSBundle: only post native Notification Center banners when running inside
     // a real `.app` bundle (where CFBundleIdentifier is set).

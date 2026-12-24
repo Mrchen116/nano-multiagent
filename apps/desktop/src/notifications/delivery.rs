@@ -63,6 +63,20 @@ pub(crate) fn os_notification_center_allowed(
     }
 }
 
+pub(crate) fn delivered_notification_summaries(paths: &DesktopPaths) -> Vec<serde_json::Value> {
+    if !os_notification_center_allowed(paths, false) {
+        return Vec::new();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_notify::delivered_notification_summaries()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
 pub(crate) fn clear_stale_notifications(paths: &DesktopPaths, current: Option<&ActiveDaemonSession>) {
     if !os_notification_center_allowed(paths, false) {
         return;
