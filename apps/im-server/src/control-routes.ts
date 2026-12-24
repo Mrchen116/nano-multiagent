@@ -15,6 +15,7 @@ import {
   nodeStatusSql,
   paRuntimeUnavailableSql,
   readAgentStatusSignals,
+  settingsNodeNamePatch,
   settingsNodeState,
 } from './agent-status.js';
 import {activeTaskCount, registerTaskGraphRoutes} from './task-graphs.js';
@@ -433,17 +434,17 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     const signals = readAgentStatusSignals(ctx.db, String(profile.agent_id));
     const health = projectAgentHealthForViewer(readAgentHealth(ctx.db, String(profile.agent_id)), true);
     const nodeState = settingsNodeState(ctx.db, profile, !!settingsConnection(ctx, profile));
+    const nodeNamePatch = settingsNodeNamePatch(ctx.db, profile);
     return {
       config: {
-        ...profileResponse(profile, true),
-        ...signatureView(ctx.db, profile),
-        health,
+        ...profileResponse(profile, true), ...signatureView(ctx.db, profile), ...nodeNamePatch, health,
         lifecycle_disabled: signals.lifecycle_disabled,
         lifecycle_stopping: signals.lifecycle_stopping,
         ...(signals.runtime_unavailable ? { runtime_unavailable: true } : {}),
       },
       node: { node_id: profile.node_id, state: nodeState },
-      display, live_capabilities: live, live_models: liveModels, pending_operation: latestPending, ready: !!live && !latestPending,
+      display, live_capabilities: live ? { ...live, ...nodeNamePatch } : live,
+      live_models: liveModels, pending_operation: latestPending, ready: !!live && !latestPending,
     };
   }});
   app.route({...settingsSections.plugins.route, handler: async (req, reply) => {
@@ -510,12 +511,10 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
             }
             publishDynamicTitles();
           }
-          const r = profileResponse(p, false);
-          return {...r,...signatureView(ctx.db,p)};
+          return {...profileResponse(p, false),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
         }
       }
-      const r = profileResponse(p, source === "mirror");
-      return {...r,...signatureView(ctx.db,p)};
+      return {...profileResponse(p, source === "mirror"),...signatureView(ctx.db,p),...settingsNodeNamePatch(ctx.db,p)};
     });
   }});
   app.route({...jsonRouteOptions(controlHttp.configure), handler: async (req) => {
@@ -571,7 +570,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
     };
     return ops.serialized(id, async () => {
       const recovered = await ops.recoverEdit(id, u.owner_id, b.profile_version, candidateFor);
-      if (recovered) return {...recovered,...signatureView(ctx.db,recovered)};
+      if (recovered) return {...recovered,...signatureView(ctx.db,recovered),...settingsNodeNamePatch(ctx.db,recovered)};
       const p = requireProfile(ctx, id, u.owner_id);
       if (!p.node_id)
         fail(422, {
@@ -596,7 +595,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
       }
       requireSettingsNodeOnline(ctx, p);
       const updated=await ops.update(p, {...candidateFor(p),runtime_verification:b.runtime_verification}, u.owner_id);
-      return {...updated,...signatureView(ctx.db,updated)};
+      return {...updated,...signatureView(ctx.db,updated),...settingsNodeNamePatch(ctx.db,updated)};
     });
   }});
   for (const operation of [controlHttp.plugins, controlHttp.managePlugins]) app.route({...jsonRouteOptions(operation), handler: async req => {
@@ -644,6 +643,7 @@ export function registerControlRoutes(app: FastifyInstance, ctx: ImContext) {
         return {
           agent_id: p.agent_id,
           node_id: p.node_id,
+          ...settingsNodeNamePatch(ctx.db, p),
           workspace_root: p.workspace_root,
           models: modelOptions(r.models),
           skills: allowlistOptions(r.skills),

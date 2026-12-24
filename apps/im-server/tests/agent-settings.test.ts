@@ -714,3 +714,58 @@ it('keeps cached live_capabilities with desktop_permissions while pending, retur
     await app.close();
   }
 });
+
+it('includes computer display name (preferring alias over node_name) on settings, capabilities, and config reads', async () => {
+  const { app, ctx, db } = setup();
+  db.prepare("UPDATE nodes SET node_name='Mac mini', alias=NULL WHERE node_id='n'").run();
+  ctx.gateway.request = vi.fn(async (_node, action, args) => {
+    if (action === 'agent.capabilities.resolve') return { capabilities };
+    if (action === 'agent.config.apply') {
+      return {
+        status: 'applied',
+        operation_id: args.operation_id,
+        candidate_fingerprint: args.candidate_fingerprint,
+        agent: args.agent,
+      };
+    }
+    return {};
+  });
+  try {
+    const initial = (await app.inject('/im/v1/agents/a/settings')).json();
+    expect(initial.config.node_name).toBe('Mac mini');
+    expect(initial.live_capabilities.node_name).toBe('Mac mini');
+
+    const caps = (await app.inject('/im/v1/agents/a/capabilities')).json();
+    expect(caps.node_name).toBe('Mac mini');
+
+    const cfgRes = await app.inject({
+      url: '/im/v1/agents/a/config?source=mirror',
+      headers: { authorization: 'Bearer test-user' },
+    });
+    expect(cfgRes.statusCode, cfgRes.body).toBe(200);
+    expect(cfgRes.json().node_name).toBe('Mac mini');
+
+    // User-defined alias overrides hardware node_name across settings and PATCH /config responses.
+    db.prepare("UPDATE nodes SET alias='卧室 Mac mini' WHERE node_id='n'").run();
+    const aliased = (await app.inject('/im/v1/agents/a/settings')).json();
+    expect(aliased.config.node_name).toBe('卧室 Mac mini');
+    expect(aliased.live_capabilities.node_name).toBe('卧室 Mac mini');
+
+    const patch = await app.inject({
+      method: 'PATCH',
+      url: '/im/v1/agents/a/config',
+      payload: {
+        profile_version: 1,
+        display_name: 'A',
+        tool_allowlist: ['task_graph', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'],
+        skills: [],
+        skills_selection_mode: 'explicit_denylist',
+        collaboration_scope: 'team',
+      },
+    });
+    expect(patch.statusCode, patch.body).toBe(200);
+    expect(patch.json().node_name).toBe('卧室 Mac mini');
+  } finally {
+    await app.close();
+  }
+});

@@ -97,6 +97,7 @@ struct AgentConfig: Codable, Sendable, Equatable {
     var agent_id: String
     var owner_id: String
     var node_id: String?
+    var node_name: String? = nil
     var display_name: String
     var description: String
     var signature: String? = nil

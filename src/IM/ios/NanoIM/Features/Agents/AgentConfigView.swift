@@ -811,7 +811,7 @@ struct AgentConfigView: View {
             if global { connectionControls(config) }
             if capabilities != nil {
                 RuntimePicker(catalog: catalog, runtime: draft.main_runtime,
-                              computer: lifecycleContact?.node_name ?? personalComputerName ?? config.node_id ?? "") {
+                              computer: lifecycleContact?.node_name ?? config.node_name ?? personalComputerName ?? config.node_id ?? "") {
                     draft.switchMainRuntime(to: $0)
                     if let capabilities { draft.revalidateModel(in: capabilities) }
                 }
@@ -1015,7 +1015,7 @@ struct AgentConfigView: View {
     private var featureSection: some View {
         let features = capabilities?.featuresForMode(mode: draft.work_mode, personal: personal, mainRuntime: draft.main_runtime) ?? []
         let resolved = draft.effectiveFeatures(capabilities: capabilities, personal: personal)
-        let computerName = lifecycleContact?.node_name ?? personalComputerName ?? config?.node_id ?? ""
+        let computerName = lifecycleContact?.node_name ?? config?.node_name ?? personalComputerName ?? config?.node_id ?? ""
         let computerUseNeedsPerm: Bool = {
             guard resolved["computer_use"] == true, nodeOnline,
                   let perms = capabilities?.desktop_permissions,
@@ -1534,7 +1534,7 @@ struct AgentConfigView: View {
     private func commitCapabilityChange(actions: [CapabilityAction], nextDraft: AgentDraft) async {
         guard let base = config, let primary = actions.first else { return }
         if primary.kind == "feature" && primary.name == "computer_use" {
-            let computerName = lifecycleContact?.node_name ?? personalComputerName ?? base.node_id ?? ""
+            let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
             ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
                 computerName: computerName,
                 permissions: capabilities?.desktop_permissions,
@@ -1622,7 +1622,7 @@ struct AgentConfigView: View {
                 localCapOp = nil
                 return
             }
-            let computerName = lifecycleContact?.node_name ?? personalComputerName ?? base.node_id ?? ""
+            let computerName = lifecycleContact?.node_name ?? base.node_name ?? personalComputerName ?? base.node_id ?? ""
             let msg: String = {
                 if let api = error as? APIError, api.code == "agent_node_offline" {
                     return L("\(computerName.isEmpty ? "运行电脑" : computerName) 当前离线，暂无法生效", "\(computerName.isEmpty ? "Computer" : computerName) is offline")
@@ -1703,7 +1703,7 @@ struct AgentConfigView: View {
             if let live = value.live_capabilities {
                 capabilities = live
                 let existing = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
-                let hostName = lifecycleContact?.node_name ?? personalComputerName ?? value.config.node_id ?? existing?.computerName ?? ""
+                let hostName = lifecycleContact?.node_name ?? value.config.node_name ?? personalComputerName ?? value.config.node_id ?? existing?.computerName ?? ""
                 ActiveAgentConfigScreen.cachedDesktopContext[agentID] = .init(
                     computerName: hostName,
                     permissions: live.desktop_permissions,
