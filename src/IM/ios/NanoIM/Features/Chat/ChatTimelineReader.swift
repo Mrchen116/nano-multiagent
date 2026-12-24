@@ -14,6 +14,13 @@ final class ChatTimelineReader {
     private var readingPositions: [String: String] = [:]
     var pendingReadingPositions: [String: String] = [:]
     var restoreReadingPositions: [String: String] = [:]
+    /// Server-authoritative first unread main message ID captured on initial page fetch (`.some(nil)` = confirmed none).
+    var initialFirstUnreadMessageID: [String: String?] = [:]
+
+    /// Clear cached initial unread anchor metadata when leaving a conversation so the next entry gets fresh state.
+    func clearUnreadAnchor(for conversationID: String) {
+        initialFirstUnreadMessageID[conversationID] = nil
+    }
 
     /// Keep the scroll anchor, while discarding all process-bearing pages from the old revision.
     func recordReadingPosition(_ messageID: String?, in conversationID: String) {
@@ -34,6 +41,7 @@ final class ChatTimelineReader {
         readingPositions.removeAll()
         pendingReadingPositions.removeAll()
         restoreReadingPositions.removeAll()
+        initialFirstUnreadMessageID.removeAll()
     }
 
     func discard(_ messageID: String, in conversationID: String?) {
@@ -46,6 +54,7 @@ final class ChatTimelineReader {
         before[id] = nil
         olderNeedsNetwork.remove(id)
         receivedTimelineResults.remove(id)
+        initialFirstUnreadMessageID[id] = nil
     }
 
     func advanceCleanup(_ id: String, revision: Int) -> Bool {
@@ -271,6 +280,9 @@ extension ChatStore {
             if older || replaceWindow || history.before[id] == nil { history.before[id] = page.next_before_message_id }
             if !older, let serverUnreadThreads = page.unread_threads {
                 receipts.replace(serverUnreadThreads, in: id, request: request)
+            }
+            if !older {
+                history.initialFirstUnreadMessageID[id] = .some(page.first_unread_message_id)
             }
             if !older, let anchor, history.pendingReadingPositions[id] == anchor {
                 history.pendingReadingPositions[id] = nil

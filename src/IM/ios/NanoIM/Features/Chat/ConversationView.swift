@@ -118,12 +118,23 @@ struct ConversationView: View {
     @State private var visibilityTracker = ChatVisibleReceiptTracker()
     @State private var lastWatermarkMessageID: String?
     @State private var visibleRootIDs: Set<String> = []
+    @State private var bottomVisibleRootIDs: Set<String> = []
+    @State private var unreadAnchor = ChatUnreadAnchorState()
     private struct ReadWatermarkTrigger: Equatable {
         let conversationID: String
         let messageID: String?
         let canMark: Bool
         let online: Bool
         let unreadCount: Int
+    }
+    private struct UnreadAnchorEvalKey: Equatable {
+        let conversationID: String
+        let serverHydrated: Bool
+        let serverFirstUnreadID: String?
+        let loadedIDs: [String]
+        let hasMoreOlder: Bool
+        let loadingHistory: Bool
+        let hasExplicitTarget: Bool
     }
     private var isOccluded: Bool {
         !isAppeared
@@ -540,11 +551,25 @@ struct ConversationView: View {
                 .onChange(of: scrollState.showLatest) { _, awayFromBottom in
                     if !awayFromBottom { unseenCount = 0 }
                 }
-                .onChange(of: conversationID) { _, _ in
+                .onChange(of: conversationID, initial: true) { oldID, newID in
+                    if oldID != newID {
+                        store.history.clearUnreadAnchor(for: oldID)
+                    }
                     resetUnseenTracking()
                     lastWatermarkMessageID = nil
                     visibleRootIDs = []
+                    bottomVisibleRootIDs = []
                     visibilityTracker.reset()
+                    let expectingUnread = (conversation?.unreadSegments().main ?? 0) > 0
+                    unreadAnchor.reset(
+                        scopeKey: newID,
+                        expectingUnread: expectingUnread,
+                        hasExplicitTarget: location != nil || history != nil
+                    )
+                    scrollState.deferAutoLatest = unreadAnchor.shouldDeferBottomAnchor
+                }
+                .onChange(of: unreadAnchorEvalKey(in: items), initial: true) { _, key in
+                    evaluateUnreadAnchor(key)
                 }
                 .onChange(of: items.compactMap { $0.message?.id }, initial: true) { _, ids in
                     trackUnseenIncomingMessages(items)
@@ -609,7 +634,11 @@ struct ConversationView: View {
                     visibilityTracker.onVisibleIDsChanged = { ids in
                         visibleRootIDs = ids
                     }
+                    visibilityTracker.onBottomVisibleIDsChanged = { ids in
+                        bottomVisibleRootIDs = ids
+                    }
                     visibleRootIDs = visibilityTracker.visibleIDs
+                    bottomVisibleRootIDs = visibilityTracker.bottomVisibleIDs
                     scrollAttachment = scrollState.attachMessageScroller { id, anchor in
                         var transaction = Transaction(animation: nil)
                         transaction.disablesAnimations = true
@@ -622,7 +651,9 @@ struct ConversationView: View {
                 }
                 .onDisappear {
                     visibilityTracker.onVisibleIDsChanged = nil
+                    visibilityTracker.onBottomVisibleIDsChanged = nil
                     visibilityTracker.reset()
+                    store.history.clearUnreadAnchor(for: conversationID)
                     if let scrollAttachment { scrollState.detachMessageScroller(scrollAttachment) }
                     scrollAttachment = nil
                 }
@@ -641,7 +672,7 @@ struct ConversationView: View {
         .background(ChatScrollGeometryMarker(adapter: scrollState.physicalGeometry, role: .viewport))
         .scrollDismissesKeyboard(.interactively)
         .contentMargins(ChatScrollEndpoint.contentMargin, for: .scrollContent)
-        .defaultScrollAnchor(location == nil ? .bottom : .top, for: .initialOffset)
+        .defaultScrollAnchor((location == nil && !unreadAnchor.shouldDeferBottomAnchor) ? .bottom : .top, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
             scrollState.viewportChanged(frame)
@@ -651,6 +682,11 @@ struct ConversationView: View {
             scrollState.geometryChanged(geometry)
         }
         .onScrollPhaseChange { _, phase, context in
+            if phase == .tracking || phase == .interacting {
+                if unreadAnchor.tripUserScroll() {
+                    scrollState.deferAutoLatest = false
+                }
+            }
             scrollState.phaseChanged(phase, geometry: context.geometry)
         }
         .overlay(alignment: .top) {
@@ -668,10 +704,17 @@ struct ConversationView: View {
             bottomUnreadJumpOverlay(items: items, proxy: proxy)
         }
         .overlay(alignment: .bottomTrailing) {
+            let remainingUnread = ChatUnreadAnchorMetrics.countUnreadBelowViewport(
+                messages: items.compactMap(\.message),
+                entryFirstUnreadID: unreadAnchor.entryFirstUnreadID,
+                lastWatermarkID: lastWatermarkMessageID,
+                bottomVisibleIDs: bottomVisibleRootIDs,
+                selfUserID: store.user.id
+            )
             LatestMessagesButton(
                 scroll: scrollState,
                 locating: location != nil || history != nil,
-                unseenCount: history == nil && location == nil ? unseenCount : 0,
+                unseenCount: history == nil && location == nil ? max(unseenCount, remainingUnread) : 0,
                 action: handleLatestMessagesTap
             )
         }
@@ -778,6 +821,8 @@ struct ConversationView: View {
     }
 
     private func handleLatestMessagesTap() {
+        unreadAnchor.tripUserScroll()
+        scrollState.deferAutoLatest = false
         unseenCount = 0
         if history != nil || location != nil {
             history = nil
@@ -892,6 +937,10 @@ struct ConversationView: View {
                 Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.year().month().day().hour().minute())
                     .font(.caption2).foregroundStyle(NanoTheme.muted).frame(maxWidth: .infinity)
             }
+            if unreadAnchor.entryFirstUnreadID == message.id {
+                ChatUnreadDividerView(accessibilityID: "chat.unreadDivider")
+                    .id("chat.unreadDivider")
+            }
             ChatMessageView(
                 client: store.client,
                 chat: store,
@@ -955,17 +1004,84 @@ struct ConversationView: View {
         }
     }
 
+    private func unreadAnchorEvalKey(in items: [TimelineItem]) -> UnreadAnchorEvalKey {
+        let serverEntry = store.history.initialFirstUnreadMessageID[conversationID]
+        return UnreadAnchorEvalKey(
+            conversationID: conversationID,
+            serverHydrated: serverEntry != nil,
+            serverFirstUnreadID: serverEntry ?? nil,
+            loadedIDs: items.compactMap { $0.message?.id },
+            hasMoreOlder: store.history.before[conversationID] != nil,
+            loadingHistory: loadingHistory,
+            hasExplicitTarget: location != nil || history != nil
+        )
+    }
+
+    private func evaluateUnreadAnchor(_ key: UnreadAnchorEvalKey) {
+        if key.hasExplicitTarget {
+            unreadAnchor.applyExplicitTarget()
+            scrollState.deferAutoLatest = false
+            return
+        }
+        let action = unreadAnchor.evaluate(
+            firstUnreadMessageID: key.serverFirstUnreadID,
+            serverHydrated: key.serverHydrated,
+            loadedMessageIDs: key.loadedIDs,
+            hasMoreOlder: key.hasMoreOlder,
+            isLoadingOlder: key.loadingHistory,
+            maxAutoPages: 3
+        )
+        scrollState.deferAutoLatest = unreadAnchor.shouldDeferBottomAnchor
+        switch action {
+        case .anchor(let targetID):
+            scrollState.anchorToUnreadTop(targetID, scrollTargetID: "chat.unreadDivider")
+            Task { @MainActor in
+                await Task.yield()
+                await Task.yield()
+                unreadAnchor.finishSettling()
+            }
+        case .fetchOlder:
+            Task { await loadEarlier() }
+        case .none:
+            break
+        }
+    }
+
     private func readWatermarkTrigger(in items: [TimelineItem]) -> ReadWatermarkTrigger {
-        let canMark = canSendReadReceipts && history == nil
-        let messageID = canMark
-            ? ChatVisibleReceiptTracker.latestVisibleMessageID(visibleIDs: visibleRootIDs, in: items.compactMap(\.message))
-            : nil
+        let canMark = canSendReadReceipts && history == nil && !unreadAnchor.shouldSuppressInitialRead
+        let messages = items.compactMap(\.message)
+        let candidate: String?
+        if !canMark {
+            candidate = nil
+        } else if scrollState.atBottom {
+            candidate = ChatVisibleReceiptTracker.latestBottomVisibleMessageID(
+                bottomVisibleIDs: bottomVisibleRootIDs,
+                in: messages
+            ) ?? messages.last(where: { !$0.id.contains(":relay:") })?.id
+        } else {
+            candidate = ChatVisibleReceiptTracker.latestBottomVisibleMessageID(
+                bottomVisibleIDs: bottomVisibleRootIDs,
+                in: messages
+            )
+        }
+        let messageID: String?
+        if let candidate {
+            if ChatUnreadAnchorMetrics.isMonotonicAdvance(candidateID: candidate, after: lastWatermarkMessageID, in: messages) {
+                messageID = candidate
+            } else if candidate == lastWatermarkMessageID && scrollState.atBottom && (conversation?.unreadSegments().main ?? 0) > 0 {
+                messageID = candidate
+            } else {
+                messageID = nil
+            }
+        } else {
+            messageID = nil
+        }
         return ReadWatermarkTrigger(
             conversationID: conversationID,
             messageID: messageID,
             canMark: canMark,
             online: store.connection.isOnline,
-            unreadCount: conversation?.unread_count ?? 0
+            unreadCount: conversation?.unreadSegments().main ?? conversation?.unread_count ?? 0
         )
     }
 

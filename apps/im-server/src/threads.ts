@@ -162,6 +162,172 @@ export function unreadThreadBreakdown(
   };
 }
 
+/**
+ * Resolve the viewer's authoritative main-timeline read watermark and first unread message ID.
+ *
+ * Uses pure main-timeline unread (`main_unread_count > 0`) decoupled from thread unread.
+ * When `last_read_message_id` is NULL (e.g. newly joined member receiving first messages),
+ * selects the `main_unread_count`-th newest eligible message so historical messages are not mis-anchored.
+ */
+export function resolveMainUnreadAnchor(
+  db: DatabaseSync,
+  conversationId: string,
+  userId: string,
+): { viewer_last_read_message_id: string | null; first_unread_message_id: string | null } {
+  const participant = one(
+    db,
+    'SELECT last_read_message_id, unread_count FROM conversation_participants WHERE conversation_id=? AND user_id=?',
+    conversationId,
+    userId,
+  );
+  if (!participant) {
+    return { viewer_last_read_message_id: null, first_unread_message_id: null };
+  }
+  const viewerLastRead = typeof participant.last_read_message_id === 'string' && participant.last_read_message_id
+    ? participant.last_read_message_id
+    : null;
+  const conv = one(db, 'SELECT * FROM conversations WHERE id=?', conversationId);
+  const tracksThreads = !conv?.external_source;
+  const threadTotals = tracksThreads
+    ? one(
+        db,
+        'SELECT count(*) AS unread_thread_count, coalesce(sum(unread_count), 0) AS thread_unread_sum FROM thread_follows WHERE conversation_id=? AND user_id=? AND unread_count>0',
+        conversationId,
+        userId,
+      )
+    : undefined;
+  const { main_unread_count: mainUnreadCount } = unreadThreadBreakdown(
+    Number(participant.unread_count ?? 0),
+    threadTotals as { unread_thread_count?: number; thread_unread_sum?: number } | undefined,
+  );
+  if (mainUnreadCount <= 0) {
+    return { viewer_last_read_message_id: viewerLastRead, first_unread_message_id: null };
+  }
+
+  const watermarkRowid = viewerLastRead
+    ? one(db, 'SELECT rowid FROM messages WHERE id=? AND conversation_id=?', viewerLastRead, conversationId)?.rowid
+    : undefined;
+
+  let firstRow: { id: string } | undefined;
+  if (conv?.external_source) {
+    const ownerSourceId = resolveConversationExternalOwnerSourceId(db, conv) ?? null;
+    const eligibleWhere = `conversation_id=? AND thread_root_id IS NULL
+      AND (
+        sender_user_id!=?
+        OR (
+          sender_type='user'
+          AND COALESCE(sender_source_id,'')!=''
+          AND (? IS NULL OR sender_source_id!=?)
+          AND NOT EXISTS (SELECT 1 FROM owner_direct_agent_messages od WHERE od.message_id=messages.id)
+          AND NOT EXISTS (SELECT 1 FROM provider_message_facts pf WHERE pf.message_id=messages.id AND coalesce(json_extract(pf.facts_json,'$.context_only'),0)=1)
+        )
+      )`;
+    if (watermarkRowid !== undefined) {
+      firstRow = one(
+        db,
+        `SELECT id FROM messages WHERE ${eligibleWhere} AND rowid>? ORDER BY rowid ASC LIMIT 1`,
+        conversationId,
+        userId,
+        ownerSourceId,
+        ownerSourceId,
+        watermarkRowid,
+      ) as { id: string } | undefined;
+    } else {
+      firstRow = (one(
+        db,
+        `SELECT id FROM messages WHERE ${eligibleWhere} ORDER BY rowid DESC LIMIT 1 OFFSET ?`,
+        conversationId,
+        userId,
+        ownerSourceId,
+        ownerSourceId,
+        mainUnreadCount - 1,
+      ) ?? one(
+        db,
+        `SELECT id FROM messages WHERE ${eligibleWhere} ORDER BY rowid ASC LIMIT 1`,
+        conversationId,
+        userId,
+        ownerSourceId,
+        ownerSourceId,
+      )) as { id: string } | undefined;
+    }
+  } else if (watermarkRowid !== undefined) {
+    firstRow = one(
+      db,
+      'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND sender_user_id!=? AND rowid>? ORDER BY rowid ASC LIMIT 1',
+      conversationId,
+      userId,
+      watermarkRowid,
+    ) as { id: string } | undefined;
+  } else {
+    firstRow = (one(
+      db,
+      'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND sender_user_id!=? ORDER BY rowid DESC LIMIT 1 OFFSET ?',
+      conversationId,
+      userId,
+      mainUnreadCount - 1,
+    ) ?? one(
+      db,
+      'SELECT id FROM messages WHERE conversation_id=? AND thread_root_id IS NULL AND sender_user_id!=? ORDER BY rowid ASC LIMIT 1',
+      conversationId,
+      userId,
+    )) as { id: string } | undefined;
+  }
+
+  return {
+    viewer_last_read_message_id: viewerLastRead,
+    first_unread_message_id: firstRow?.id ?? null,
+  };
+}
+
+/**
+ * Resolve the viewer's authoritative thread read watermark, first unread reply ID, and thread unread count.
+ *
+ * Returns `first_unread_message_id: null` and `unread_count: 0` for non-members, unfollowed threads,
+ * or threads with zero unread deliveries.
+ */
+export function resolveThreadUnreadAnchor(
+  db: DatabaseSync,
+  conversationId: string,
+  rootMessageId: string,
+  userId: string,
+): { viewer_last_read_message_id: string | null; first_unread_message_id: string | null; unread_count: number } {
+  const isMember = Boolean(
+    one(db, 'SELECT 1 FROM conversation_participants WHERE conversation_id=? AND user_id=?', conversationId, userId),
+  );
+  const follow = one(
+    db,
+    'SELECT following, last_read_message_id, unread_count FROM thread_follows WHERE conversation_id=? AND root_message_id=? AND user_id=?',
+    conversationId,
+    rootMessageId,
+    userId,
+  );
+  const viewerLastRead = typeof follow?.last_read_message_id === 'string' && follow.last_read_message_id
+    ? follow.last_read_message_id
+    : null;
+  if (!isMember || follow?.following !== 1) {
+    return { viewer_last_read_message_id: viewerLastRead, first_unread_message_id: null, unread_count: 0 };
+  }
+  const unreadCount = Math.max(0, Number(follow.unread_count ?? 0));
+  if (unreadCount <= 0) {
+    return { viewer_last_read_message_id: viewerLastRead, first_unread_message_id: null, unread_count: 0 };
+  }
+  const firstRow = one(
+    db,
+    `SELECT m.id FROM thread_deliveries d
+     JOIN messages m ON m.id=d.message_id
+     WHERE d.user_id=? AND d.unread=1 AND m.conversation_id=? AND m.thread_root_id=?
+     ORDER BY m.rowid ASC LIMIT 1`,
+    userId,
+    conversationId,
+    rootMessageId,
+  ) as { id: string } | undefined;
+  return {
+    viewer_last_read_message_id: viewerLastRead,
+    first_unread_message_id: firstRow?.id ?? null,
+    unread_count: unreadCount,
+  };
+}
+
 /** Return the viewer's unread threads in main-timeline root order (earliest root first). */
 export function listUnreadThreads(
   db: DatabaseSync,

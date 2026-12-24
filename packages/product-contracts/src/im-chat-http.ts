@@ -254,6 +254,7 @@ const unreadThread=z.object({
 const unreadThreads=z.object({unread_threads:z.array(unreadThread)});
 const historyPage = unreadThreads.partial().extend({
   items:z.array(timeline),next_before_message_id:string.nullable(),direct_read_through_message_id:string.optional(),execution_cleanup_revision:number.optional(),
+  viewer_last_read_message_id:string.nullable().optional(),first_unread_message_id:string.nullable().optional(),
 });
 const named = z.object({name:string,description:string});
 const commands = z.object({agent_id:string,display_name:string,status:string,skills:z.array(named.extend({skill_key:string})),commands:z.array(named)});
@@ -411,7 +412,11 @@ export const chatRelayHttp = {
   syncCursor:imJsonOperation('/im/v1/sync','GET',syncCursor),
   receipts:{body:receiptBody,...imJsonOperation('/im/v1/message-receipts','POST',ack,receiptBody)},
   unreadThreads:imJsonOperation('/im/v1/conversations/:conversation_id/unread-threads','GET',unreadThreads),
-  thread:imJsonOperation(threadPath,'GET',z.object({root:resultMessage,following:bool,next_before:string.nullable().optional(),items:z.array(z.object({type:z.literal('message'),message:resultMessage}))})),
+  thread:imJsonOperation(threadPath,'GET',z.object({
+    root:resultMessage,following:bool,next_before:string.nullable().optional(),
+    viewer_last_read_message_id:string.nullable().optional(),first_unread_message_id:string.nullable().optional(),unread_count:z.int().nonnegative().optional(),
+    items:z.array(z.object({type:z.literal('message'),message:resultMessage})),
+  })),
   follow:imJsonOperation(`${threadPath}/follow`,'POST',z.object({following:bool}),z.object({following:bool})),
   permission:imJsonOperation('/im/v1/conversations/:conversation_id/permissions/:request_id','POST',
     z.looseObject({status:z.enum(['submitted','resolved']),request_id:string,decision:string,decided_by:text}),

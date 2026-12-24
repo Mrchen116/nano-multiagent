@@ -28,6 +28,8 @@ final class ChatScrollCoordinator {
     @ObservationIgnored private var messageScroller: MessageScroller?
     @ObservationIgnored private var pendingMessageGeometry: PendingMessageGeometry?
     @ObservationIgnored private var nativeTopRevision: Int?
+    /// True while waiting for server unread metadata so automatic tail-following stays paused.
+    @ObservationIgnored var deferAutoLatest: Bool = false
 
     init() {
         physicalGeometry.invalidated = { [weak self] in self?.scheduleCorrection() }
@@ -275,6 +277,22 @@ final class ChatScrollCoordinator {
         scheduleCorrection()
     }
 
+    /// Anchor once to the top of the first unread message (or its divider) without pulling back to bottom.
+    func anchorToUnreadTop(_ id: String, scrollTargetID: String? = nil) {
+        correction?.cancel(); correction = nil
+        resolvingLocation = false
+        deferAutoLatest = false
+        policy.locate(id)
+        nativeTopRevision = nil
+        pendingMessageGeometry = nil
+        lastCorrection = nil
+        invalidateRestoration?()
+        readingAnchorChanged?(id)
+        _ = requestMessage(scrollTargetID ?? id, anchor: .top)
+        updateButton()
+        scheduleCorrection()
+    }
+
     func restore(_ id: String) {
         guard policy.intent == .history, !policy.pausesCorrection else { return }
         let targetY = policy.anchor?.viewportY ?? 0
@@ -349,7 +367,7 @@ final class ChatScrollCoordinator {
                                 rowGeometry: rowGeometry)
         guard key != lastCorrection else { return }
         if policy.intent == .latest {
-            guard let tailID = effectiveTailID else { return }
+            guard !deferAutoLatest, let tailID = effectiveTailID else { return }
             if !atBottom {
                 if requestMessage(tailID, anchor: .bottom) { lastCorrection = key }
             } else if let snapshot = rowGeometry, snapshot.bottomLimit - snapshot.topLimit > 1,

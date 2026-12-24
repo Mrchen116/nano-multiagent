@@ -47,6 +47,10 @@ export function useChatHistory({
 }: ChatHistoryOptions) {
   const queryClient = useQueryClient();
   const [unreadThreads, setUnreadThreads] = useState<UnreadThreadSummary[]>([]);
+  const [initialUnreadAnchor, setInitialUnreadAnchor] = useState<{
+    conversationId: string;
+    firstUnreadMessageId: string | null;
+  } | null>(null);
   const jumpAbortRef = useRef<AbortController | null>(null);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [hasMoreHistory, setHasMoreHistory] = useState<boolean | null>(null);
@@ -207,6 +211,7 @@ export function useChatHistory({
     setHasMoreHistory(null);
     setIsLoadingHistory(false);
     setUnreadThreads([]);
+    setInitialUnreadAnchor(null);
     historyRequestRef.current = null;
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
@@ -266,6 +271,11 @@ export function useChatHistory({
     if (messagesQuery.data.unread_threads !== undefined) {
       setUnreadThreads(messagesQuery.data.unread_threads);
     }
+    setInitialUnreadAnchor((current) =>
+      current?.conversationId === conversationId
+        ? current
+        : { conversationId, firstUnreadMessageId: messagesQuery.data.first_unread_message_id ?? null },
+    );
     pendingLiveMessageIdsRef.current.clear();
     pendingDiscardedMessageIdsRef.current.clear();
   }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
@@ -383,8 +393,14 @@ export function useChatHistory({
   const isDiscarded = (id: string) => visitDiscards.current.has(id);
   const clearDeltas = () => deltaBatcherRef.current?.clear();
 
+  const initialFirstUnreadMessageId =
+    initialUnreadAnchor !== null && initialUnreadAnchor.conversationId === conversationId
+      ? initialUnreadAnchor.firstUnreadMessageId
+      : undefined;
+
   return {
     unreadThreads, setUnreadThreads, streamState, dispatch,
+    initialFirstUnreadMessageId,
     handleJumpToUnreadThread, appendCreated, observeExecutionCleanup,
     paging: {
       hasMoreHistory, isLoadingHistory, loadOlderMessages, isDiscarded,

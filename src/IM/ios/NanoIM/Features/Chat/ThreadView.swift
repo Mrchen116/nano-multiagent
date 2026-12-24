@@ -103,6 +103,27 @@ struct ThreadView: View {
     @State private var isAppeared = false
     @State private var visibilityTracker = ChatVisibleReceiptTracker()
     @State private var visibleMessageIDs: Set<String> = []
+    @State private var bottomVisibleMessageIDs: Set<String> = []
+    @State private var unreadAnchor: ChatUnreadAnchorState
+    @State private var lastWatermarkMessageID: String?
+    @State private var unseenWhileScrolledUp = 0
+    @State private var seenReplyIDs: Set<String> = []
+    @State private var seenRepliesInitialized = false
+    @State private var jumpingToBottom = false
+    @State private var jumpSettleTask: Task<Void, Never>?
+    @State private var unreadAnchorTarget: QuoteDestination?
+    private struct ThreadAnchorEvalKey: Equatable {
+        let hydrated: Bool
+        let firstUnreadID: String?
+        let loadedIDs: [String]
+        let hasMoreOlder: Bool
+        let pagingActive: Bool
+        let hasExplicitTarget: Bool
+    }
+    private struct ThreadWatermarkTrigger: Equatable {
+        let messageID: String?
+        let canMark: Bool
+    }
     @State private var voice = VoiceDraft()
     @State private var composing = false
     private var draftText: String { store.composer.threadDraft(conversationID: conversation.id, rootMessageID: root.id) }
@@ -159,7 +180,7 @@ struct ThreadView: View {
     @State private var previewDraftImage: UIImage?
     @State private var confirmReeditKey: String?
     @State private var changingFollow = false
-    @State private var followsTail = true
+    @State private var followsTail: Bool
     @State private var userScrolling = false
     @State private var error: String?
     @ScaledMetric(relativeTo: .body) private var mentionRowHeight = 48.0
@@ -173,6 +194,15 @@ struct ThreadView: View {
         self.openChat = openChat
         let initialCleanup = store.threads.threadCleanupRevision(conversation.id)
         let initialCached = store.threads.inMemoryThreadWindow(conversationID: conversation.id, rootID: root.id)
+        let expectingUnread = targetReply == nil && (root.thread?.unread_count ?? 0) > 0
+        var anchor = ChatUnreadAnchorState()
+        anchor.reset(
+            scopeKey: "\(conversation.id):\(root.id)",
+            expectingUnread: expectingUnread,
+            hasExplicitTarget: targetReply != nil
+        )
+        _unreadAnchor = State(initialValue: anchor)
+        _followsTail = State(initialValue: targetReply == nil && !expectingUnread)
         _acceptedCleanup = State(initialValue: initialCleanup)
         _cachedWindow = State(initialValue: initialCached)
         _cacheChecked = State(initialValue: initialCached != nil)
@@ -487,14 +517,23 @@ struct ThreadView: View {
                 visibilityTracker.onVisibleIDsChanged = { ids in
                     visibleMessageIDs = ids
                 }
+                visibilityTracker.onBottomVisibleIDsChanged = { ids in
+                    bottomVisibleMessageIDs = ids
+                }
                 visibleMessageIDs = visibilityTracker.visibleIDs
+                bottomVisibleMessageIDs = visibilityTracker.bottomVisibleIDs
                 submitVisibleThreadReads()
             }
             .onDisappear {
                 isAppeared = false
                 visibilityTracker.onVisibleIDsChanged = nil
+                visibilityTracker.onBottomVisibleIDsChanged = nil
                 visibilityTracker.reset()
                 visibleMessageIDs = []
+                bottomVisibleMessageIDs = []
+                jumpSettleTask?.cancel()
+                jumpSettleTask = nil
+                jumpingToBottom = false
                 paging?.cancel()
                 cardPresentations.clear()
                 if store.openThreadRoot == root.id { store.openThreadRoot = nil }
@@ -547,8 +586,14 @@ struct ThreadView: View {
                 }
                 if !replies.isEmpty {
                     ForEach(replies) { message in
-                        row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
-                            .id(store.outbox.visualKey(for: message))
+                        VStack(alignment: .leading, spacing: 10) {
+                            if unreadAnchor.entryFirstUnreadID == message.id {
+                                ChatUnreadDividerView(accessibilityID: "thread.unreadDivider")
+                                    .id("thread.unreadDivider")
+                            }
+                            row(message, showTimestamp: timestampIDs.contains(message.id), cachedInteractiveSummary: summaryByID[message.id])
+                        }
+                        .id(store.outbox.visualKey(for: message))
                     }
                 } else if window.root == nil {
                     if !hasUsableCache && !loadingLatest && cacheChecked && (error != nil || isOfflineLike) {
@@ -586,7 +631,7 @@ struct ThreadView: View {
             }.padding()
         }
         .scrollDismissesKeyboard(.interactively)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor((targetReply == nil && !unreadAnchor.shouldDeferBottomAnchor) ? .bottom : .top, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, frame in
             visibilityTracker.updateViewport(frame)
@@ -594,11 +639,36 @@ struct ThreadView: View {
         .onScrollPhaseChange { _, phase, context in
             let wasUserScrolling = userScrolling
             userScrolling = phase == .interacting || phase == .decelerating
-            if userScrolling || (phase == .idle && wasUserScrolling) { followsTail = nearTail(context.geometry) }
+            if phase == .tracking || phase == .interacting {
+                unreadAnchor.tripUserScroll()
+                if jumpingToBottom {
+                    jumpSettleTask?.cancel()
+                    jumpSettleTask = nil
+                    jumpingToBottom = false
+                }
+            }
+            if userScrolling || (phase == .idle && wasUserScrolling) {
+                followsTail = nearTail(context.geometry)
+                if followsTail {
+                    unseenWhileScrolledUp = 0
+                    jumpingToBottom = false
+                    jumpSettleTask?.cancel()
+                    jumpSettleTask = nil
+                }
+            }
             if userScrolling && !followsTail { window.retainReadingPosition() }
         }
         .onScrollGeometryChange(for: Bool.self) { nearTail($0) } action: { _, near in
-            if userScrolling { followsTail = near }
+            if userScrolling {
+                followsTail = near
+                if near { unseenWhileScrolledUp = 0 }
+            } else if jumpingToBottom && near {
+                jumpSettleTask?.cancel()
+                jumpSettleTask = nil
+                jumpingToBottom = false
+                followsTail = true
+                unseenWhileScrolledUp = 0
+            }
         }
         .onScrollGeometryChange(for: TailScrollSize?.self) { geometry in
             guard geometry.contentSize.height > geometry.visibleRect.height else { return nil }
@@ -607,29 +677,77 @@ struct ThreadView: View {
                 visibleHeight: Int(round(geometry.visibleRect.height))
             )
         } action: { _, size in
-            guard size != nil, followsTail, !userScrolling, (targetReply == nil || destination != nil),
+            guard size != nil, followsTail, !userScrolling, !unreadAnchor.shouldDeferBottomAnchor,
+                  (targetReply == nil || destination != nil),
                   let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
             proxy.scrollTo(id, anchor: .bottom)
         }
         .overlay(alignment: .bottomTrailing) {
-            if !followsTail, let tailID = tailOptimistic.last?.key ?? replies.last?.id {
-                Button {
-                    followsTail = true
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(tailID, anchor: .bottom) }
-                } label: {
-                    Image(systemName: "arrow.down").padding(12).background(.regularMaterial, in: Circle())
-                        .overlay { Circle().strokeBorder(NanoTheme.border.opacity(0.5), lineWidth: 0.5) }
-                        .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            let remainingUnread = ChatUnreadAnchorMetrics.countUnreadBelowViewport(
+                messages: replies,
+                entryFirstUnreadID: unreadAnchor.entryFirstUnreadID,
+                lastWatermarkID: lastWatermarkMessageID,
+                bottomVisibleIDs: bottomVisibleMessageIDs,
+                selfUserID: store.user.id
+            )
+            let pillCount = max(remainingUnread, unseenWhileScrolledUp)
+            if !jumpingToBottom, (!followsTail || pillCount > 0), let tailID = tailOptimistic.last?.key ?? replies.last?.id {
+                ChatScrollToBottomPill(
+                    unreadCount: pillCount,
+                    accessibilityID: "thread.scrollToBottom"
+                ) {
+                    unreadAnchor.tripUserScroll()
+                    jumpSettleTask?.cancel()
+                    jumpingToBottom = true
+                    unseenWhileScrolledUp = 0
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo(tailID, anchor: .bottom)
+                    }
+                    jumpSettleTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(700))
+                        guard !Task.isCancelled, jumpingToBottom, !userScrolling else { return }
+                        jumpingToBottom = false
+                        followsTail = true
+                        proxy.scrollTo(tailID, anchor: .bottom)
+                        if canMarkThreadRead, let liveTailID = window.tailID {
+                            if await store.readStatus.markRead(conversation.id, messageID: liveTailID, receiptMessageIDs: []) {
+                                lastWatermarkMessageID = liveTailID
+                            }
+                        }
+                    }
                 }
-                .padding()
-                .accessibilityLabel(L("最新回复", "Latest replies"))
             }
+        }
+        .onChange(of: threadAnchorEvalKey, initial: true) { _, key in
+            evaluateThreadUnreadAnchor(key)
+        }
+        .onChange(of: unreadAnchorTarget) { _, target in
+            guard let target else { return }
+            followsTail = false
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if unreadAnchor.entryFirstUnreadID == target.messageID {
+                    proxy.scrollTo("thread.unreadDivider", anchor: .top)
+                } else {
+                    proxy.scrollTo(target.messageID, anchor: .top)
+                }
+            }
+            Task { @MainActor in
+                await Task.yield()
+                await Task.yield()
+                unreadAnchor.finishSettling()
+            }
+        }
+        .onChange(of: replies.map(\.id), initial: true) { _, _ in
+            trackUnseenThreadReplies(replies)
         }
         .onChange(of: window.root == nil ? nil : targetReply, initial: true) { _, id in
             if let id { locate(id) }
         }
         .onChange(of: destination) { _, target in
             if let target {
+                unreadAnchor.applyExplicitTarget()
                 proxy.scrollTo(target.messageID, anchor: .center)
                 highlightedID = target.messageID
                 Task {
@@ -642,11 +760,16 @@ struct ThreadView: View {
             if let target { proxy.scrollTo(target.messageID, anchor: .top) }
         }
         .onChange(of: Tail(isLive: window.root != nil, messageID: tailOptimistic.last?.key ?? replies.last?.id), initial: true) { _, tail in
-            if followsTail, (targetReply == nil || destination != nil), let id = tail.messageID { proxy.scrollTo(id, anchor: .bottom) }
+            if followsTail, !unreadAnchor.shouldDeferBottomAnchor, (targetReply == nil || destination != nil), let id = tail.messageID {
+                proxy.scrollTo(id, anchor: .bottom)
+            }
         }
-        .task(id: (followsTail || destination?.messageID == window.tailID) && canMarkThreadRead ? window.tailID : nil) {
-            guard (followsTail || destination?.messageID == window.tailID), canMarkThreadRead, let tailID = window.tailID else { return }
-            await store.readStatus.markRead(conversation.id, messageID: tailID, receiptMessageIDs: [])
+        .task(id: threadWatermarkTrigger) {
+            let trigger = threadWatermarkTrigger
+            guard trigger.canMark, let messageID = trigger.messageID else { return }
+            if await store.readStatus.markRead(conversation.id, messageID: messageID, receiptMessageIDs: []) {
+                lastWatermarkMessageID = messageID
+            }
         }
         .onChange(of: cardIdentities(in: visibleMessages)) { _, identities in cardPresentations.prune(identities) }
         .onChange(of: store.interactionEpoch) { _, _ in cardPresentations.clear() }
@@ -656,6 +779,84 @@ struct ThreadView: View {
     }
 
     private var line: some View { Rectangle().fill(.separator).frame(height: 1) }
+
+    private var threadAnchorEvalKey: ThreadAnchorEvalKey {
+        ThreadAnchorEvalKey(
+            hydrated: window.hasCapturedInitialUnread,
+            firstUnreadID: window.initialFirstUnreadMessageID,
+            loadedIDs: items.map(\.id),
+            hasMoreOlder: window.nextBefore != nil,
+            pagingActive: paging != nil,
+            hasExplicitTarget: targetReply != nil || destination != nil
+        )
+    }
+
+    private var threadWatermarkTrigger: ThreadWatermarkTrigger {
+        let canMark = canMarkThreadRead && !unreadAnchor.shouldSuppressInitialRead && !jumpingToBottom
+        guard canMark else { return ThreadWatermarkTrigger(messageID: nil, canMark: false) }
+        let candidate: String?
+        if followsTail {
+            candidate = window.tailID
+        } else {
+            candidate = ChatVisibleReceiptTracker.latestBottomVisibleMessageID(
+                bottomVisibleIDs: bottomVisibleMessageIDs,
+                in: items
+            )
+        }
+        guard let candidate,
+              ChatUnreadAnchorMetrics.isMonotonicAdvance(candidateID: candidate, after: lastWatermarkMessageID, in: items) else {
+            return ThreadWatermarkTrigger(messageID: nil, canMark: false)
+        }
+        return ThreadWatermarkTrigger(messageID: candidate, canMark: true)
+    }
+
+    private func evaluateThreadUnreadAnchor(_ key: ThreadAnchorEvalKey) {
+        if key.hasExplicitTarget {
+            unreadAnchor.applyExplicitTarget()
+            return
+        }
+        let action = unreadAnchor.evaluate(
+            firstUnreadMessageID: key.firstUnreadID,
+            serverHydrated: key.hydrated,
+            loadedMessageIDs: key.loadedIDs,
+            hasMoreOlder: key.hasMoreOlder,
+            isLoadingOlder: key.pagingActive,
+            maxAutoPages: 6
+        )
+        switch action {
+        case .anchor(let targetID):
+            followsTail = false
+            unreadAnchorTarget = QuoteDestination(messageID: targetID, requestID: UUID())
+        case .fetchOlder:
+            guard paging == nil else { return }
+            followsTail = false
+            startPaging { _ = try await prepend() }
+        case .none:
+            if key.hydrated && unreadAnchor.phase == .skipped && unreadAnchor.entryFirstUnreadID == nil
+                && targetReply == nil && !userScrolling {
+                followsTail = true
+            }
+        }
+    }
+
+    private func trackUnseenThreadReplies(_ replies: [ChatMessage]) {
+        guard !replies.isEmpty else { return }
+        if !seenRepliesInitialized {
+            seenReplyIDs = Set(replies.map(\.id))
+            seenRepliesInitialized = true
+            return
+        }
+        let added = replies.filter { msg in
+            !seenReplyIDs.contains(msg.id)
+                && !msg.isSystemMessage
+                && msg.sender_user_id != store.user.id
+                && msg.sender.id != store.user.id
+        }
+        for msg in replies { seenReplyIDs.insert(msg.id) }
+        if !followsTail && !added.isEmpty {
+            unseenWhileScrolledUp += added.count
+        }
+    }
 
     private func nearTail(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY < 48
@@ -1459,6 +1660,11 @@ struct ThreadView: View {
         }
         store.composer.setThreadDraft(conversationID: conversation.id, rootMessageID: root.id, text: "", taskLinks: [], emojis: [])
         quote = nil
+        unreadAnchor.tripUserScroll()
+        jumpingToBottom = false
+        jumpSettleTask?.cancel()
+        jumpSettleTask = nil
+        unseenWhileScrolledUp = 0
         followsTail = true
     }
 
