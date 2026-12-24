@@ -32,10 +32,12 @@ import {
 } from "./task-graphs-api";
 import { actorName, plainTaskSnippet } from "./task-progress";
 import { useTaskStatusLabel } from "./task-status-badge";
+import { useOptionalWorkspaceLayout } from "../chat/use-workspace-layout";
 import "./task-graphs.css";
 
 export interface ConversationTasksPanelProps {
   conversationId: string;
+  conversationTitle?: string;
   canCreate?: boolean;
   mobile?: boolean;
   filter: ConversationTaskFilter;
@@ -69,6 +71,7 @@ function rowHint(item: TaskActivity): string {
 /** Companion conversation-scoped tasks panel shared by group and direct chats. */
 export function ConversationTasksPanel({
   conversationId,
+  conversationTitle,
   canCreate,
   mobile = false,
   filter,
@@ -82,6 +85,7 @@ export function ConversationTasksPanel({
   const client = useQueryClient();
   const userId = useAuthStore(state => state.user?.id ?? null);
   const statusLabel = useTaskStatusLabel();
+  const workspaceLayout = useOptionalWorkspaceLayout();
 
   const query = useTaskActivity(conversationId);
   const [collapsed, setCollapsed] = useState<Record<TaskStatus, boolean>>(() => ({
@@ -239,12 +243,21 @@ export function ConversationTasksPanel({
   }
 
   const showingDetail = Boolean(selectedRef);
+  const showBreadcrumb = Boolean(
+    !mobile &&
+    !showingDetail &&
+    workspaceLayout?.isDesktopFourPane &&
+    !workspaceLayout.solved.visible.main &&
+    conversationTitle,
+  );
 
   return (
     <aside
       className={`conv-tasks-panel${mobile ? " conv-tasks-panel--mobile" : ""}${showingDetail ? " conv-tasks-panel--detail" : ""}`}
       aria-label={t("tasks.conversationPanel.heading")}
       data-testid="conversation-tasks-panel"
+      onPointerDownCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
+      onFocusCapture={() => workspaceLayout?.setActiveDiscussion("thread")}
     >
       <header className="conv-tasks-header">
         <div className="conv-tasks-header-lead">
@@ -270,6 +283,20 @@ export function ConversationTasksPanel({
                 >
                   <ArrowLeft size={19} strokeWidth={1.8} aria-hidden="true" />
                 </button>
+              )}
+              {showBreadcrumb && (
+                <span className="chat-thread-breadcrumb">
+                  <button
+                    type="button"
+                    className="chat-thread-breadcrumb-parent"
+                    data-testid="tasks-breadcrumb-parent"
+                    onClick={() => workspaceLayout?.returnFromThreadBreadcrumb()}
+                    title={t("chat.workspaceLayout.backToMainChat")}
+                  >
+                    {conversationTitle}
+                  </button>
+                  <span className="chat-thread-breadcrumb-sep" aria-hidden="true">›</span>
+                </span>
               )}
               <h2>{t("tasks.conversationPanel.heading")}</h2>
             </>

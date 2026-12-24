@@ -166,6 +166,30 @@ describe("MessagePane", () => {
     });
   }
 
+  it("keeps actions visible while scrolling a hovered message and on keyboard focus", () => {
+    render(<MemoryRouter>{pane(DIRECT_CONV, { messages: [SAMPLE_MESSAGES[1]] })}</MemoryRouter>);
+    const card = screen.getByTestId("message-bubble-m2");
+    const toolbar = within(card).getByRole("toolbar");
+    const scroller = card.closest(".chat-pane-messages")!;
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 80, 320, 400));
+    Object.defineProperty(toolbar, "offsetHeight", { value: 34 });
+    const position = vi.spyOn(card, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 100, 180, 48));
+    fireEvent.mouseEnter(card);
+    expect(card).toHaveAttribute("data-toolbar-below");
+    position.mockReturnValue(new DOMRect(40, 150, 180, 48));
+    fireEvent.scroll(scroller);
+    expect(card).not.toHaveAttribute("data-toolbar-below");
+    fireEvent.mouseLeave(card);
+    position.mockReturnValue(new DOMRect(40, 100, 180, 48));
+    fireEvent.scroll(scroller);
+    expect(card).not.toHaveAttribute("data-toolbar-below");
+    fireEvent.focus(within(toolbar).getAllByRole("button")[0]);
+    expect(card).toHaveAttribute("data-toolbar-below");
+    position.mockReturnValue(new DOMRect(40, 150, 180, 48));
+    fireEvent.scroll(scroller);
+    expect(card).not.toHaveAttribute("data-toolbar-below");
+  });
+
   it('links each Global reply to its own message anchor in the same Agent Work', () => {
     const reply = SAMPLE_MESSAGES[1];
     render(<MemoryRouter>{pane(DIRECT_CONV, {

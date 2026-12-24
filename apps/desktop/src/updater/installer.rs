@@ -29,13 +29,17 @@ pub(super) async fn open_installer_with(
     let guard = state.updater.task_lock.clone().try_lock_owned().map_err(|_| "Update already in progress")?;
     let cfg = state.host_config.read().unwrap().clone();
     let storage_key = cfg.storage_key();
+    // Keep admission closed through failure publication, even if the worker finishes first.
+    let launch_guard = Arc::new(guard);
+    let guard = launch_guard.clone();
     let (path, target, manual) = {
-        let map = state.updater.by_origin.lock().unwrap();
-        let rt = map.get(&storage_key).ok_or("No installer ready")?;
+        let mut map = state.updater.by_origin.lock().unwrap();
+        let rt = map.get_mut(&storage_key).ok_or("No installer ready")?;
         let target = rt.target.clone().ok_or("No target manifest")?;
         if rt.phase != "installer_ready" || rt.mode != Some(UpdaterMode::Installer) {
             return Err("No installer ready".into());
         }
+        rt.installer_launch = Arc::downgrade(&guard);
         (rt.installer_path.clone().ok_or("No installer path")?, target, rt.error_code.is_some())
     };
     let expected = target.clone();
@@ -55,7 +59,7 @@ pub(super) async fn open_installer_with(
                 && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
                 .ok_or("Update target changed")?;
             let mut shutdown = worker.shutdown_tx.lock().unwrap();
-            if shutdown.is_none() { return Err("Already shutting down".into()); }
+            if shutdown.is_none() || crate::quit::started().is_some() { return Err("Already shutting down".into()); }
             // Keep the marker until the helper has successfully relaunched.
             let marker = path.with_extension("manual-install");
             let install = fs::write(&marker, []).and_then(|_| crate::mac_update::launch(staged, &marker));
@@ -69,6 +73,15 @@ pub(super) async fn open_installer_with(
             return Ok(());
         }
         let _ = manual;
+        #[cfg(test)]
+        {
+            let gate = worker.updater.by_origin.lock().unwrap()
+                .get_mut(&cfg.storage_key()).unwrap().verification_gate.take();
+            if let Some((entered, resume)) = gate {
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        }
         verify_downloaded_installer(&worker.paths, &path, &target.installer.sha256)?;
         let key = cfg.storage_key();
         let active = worker.host_config.read().unwrap();
@@ -76,7 +89,12 @@ pub(super) async fn open_installer_with(
         let rt = map.get_mut(&key).filter(|rt| active.context_epoch == cfg.context_epoch
             && active.storage_key() == key && rt.phase == "installer_ready" && rt.target.as_ref() == Some(&target))
             .ok_or("Update target changed")?;
+        let shutdown = worker.shutdown_tx.lock().unwrap();
+        if shutdown.is_none() || crate::quit::started().is_some() {
+            return Err("Already shutting down".into());
+        }
         if let Some(mut helper) = launch(&path)? {
+            drop(shutdown);
             rt.phase = "switching".into();
             rt.error_code = None;
             drop(map);

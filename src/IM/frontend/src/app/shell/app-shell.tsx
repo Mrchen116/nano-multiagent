@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { computeUnreadBadgeTotal } from "@nano/product-contracts/client-parity";
 
 import { isDesktopClient } from "../../desktop/desktop-context";
+import { CHAT_RAIL_CLICK_EVENT } from "../../features/chat/use-workspace-layout";
 import { useSoloWorkspaceState } from "../../desktop/solo-mode";
 import { DesktopNodeOnboardingBanner } from "../../desktop/desktop-node-onboarding-banner";
 import {
@@ -37,7 +38,9 @@ export function AppShell({ children }: PropsWithChildren) {
   useNodeDirectoryEvents();
   useUsageActivity();
   const isMobile = useIsMobile();
+  const location = useLocation();
   const conversationMatch = useMatch("/chat/:conversationId");
+  const isChatRoute = location.pathname === "/chat" || location.pathname.startsWith("/chat/");
   const isMobileConversation = isMobile && Boolean(conversationMatch);
   const { t } = useTranslation();
   const { isSoloPersonalOnly: soloMode } = useSoloWorkspaceState();
@@ -77,7 +80,24 @@ export function AppShell({ children }: PropsWithChildren) {
           <Link to="/chat" className="im-shell-brand-link" aria-label={t("shell.home")}><NanoBrand className="im-shell-brand" /></Link>
           <DesktopRailWorkspacePill />
           <nav aria-label="primary" className="im-shell-tabs">
-            <NavLink to="/chat" end={false}>
+            <NavLink
+              to="/chat"
+              end={false}
+              onClick={(event) => {
+                if (
+                  !isMobile &&
+                  isChatRoute &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey &&
+                  event.button === 0
+                ) {
+                  event.preventDefault();
+                  window.dispatchEvent(new CustomEvent(CHAT_RAIL_CLICK_EVENT));
+                }
+              }}
+            >
               <span className="im-shell-rail-icon-wrap">
                 <ChatNavIcon />
                 {totalUnread > 0 && (

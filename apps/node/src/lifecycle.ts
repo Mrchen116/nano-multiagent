@@ -27,7 +27,8 @@ import { loadNodeRelease } from "./release.js";
 import { cliEnvironmentKey, cliSearchPath } from "@nano/cli-runtime";
 import { buildServicePath, configuredWorkerPath } from "./service-path.js";
 import { DESKTOP_PROXY_MANAGED_KEYS, redactUrlCredentials } from "@nano/product-contracts/desktop-local";
-import type { NodeRelease } from "@nano/product-contracts";
+import { gatewayStatePublisher, type GatewayState } from "./gateway-state-publisher.js";
+export type { GatewayState } from "./gateway-state-publisher.js";
 import type { NodeConfigurationFile } from "./configuration.js";
 const exec = promisify(execFile);
 // Capture the host's per-launch fence before applying any workspace environment.
@@ -41,19 +42,6 @@ function checkDesktopStart() {
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const entry = fileURLToPath(new URL("./cli.js", import.meta.url));
 const root = resolve(dirname(entry), "../../..");
-export interface GatewayState {
-  pid: number;
-  config_path: string;
-  process_start: string;
-  ready: boolean;
-  runtime_pid?: number;
-  connected?: boolean;
-  entry?: string;
-  node_exec?: string;
-  desktop_managed?: boolean;
-  desktop_proxy_generation?: string;
-  release?: NodeRelease;
-}
 // Cold startup after Windows logon can take over a minute on an ordinary desktop.
 export const defaultGatewayStartupSeconds = process.platform === "win32" ? 120 : 60;
 export interface GatewayTiming {
@@ -626,22 +614,10 @@ export async function claimGateway(config: string) {
   checkDesktopStart();
   await atomicPrivate(statePath(config), state);
   checkDesktopStart();
-  return {
-    async ready(runtimePid: number) {
-      state.ready = true;
-      state.runtime_pid = runtimePid;
-      await atomicPrivate(statePath(config), state);
-    },
-    async connected(connected: boolean) {
-      state.connected = connected;
-      await atomicPrivate(statePath(config), state);
-    },
-    async unavailable() {
-      state.ready = false;
-      delete state.runtime_pid;
-      await atomicPrivate(statePath(config), state);
-    },
-    async close() {
+  return gatewayStatePublisher(
+    state,
+    (snapshot) => atomicPrivate(statePath(config), snapshot),
+    async () => {
       const current = await gatewayState(config);
       if (
         current?.pid === process.pid &&
@@ -650,7 +626,7 @@ export async function claimGateway(config: string) {
         await rm(statePath(config), { force: true });
       await release();
     },
-  };
+  );
 }
 /** Decide whether an `ordinary` DSH partition `onUnavailable` transition should keep the Gateway marked ready.
  *

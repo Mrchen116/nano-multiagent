@@ -175,3 +175,34 @@ Mini 在本次干净源码上按内容恢复未变输入的时间戳，只有通
 Mini 从受信版本手动安装 `scripts/mini_ios/` 到主账号控制的 `/Users/Shared/nano-ios-live`，独立 nanoci 只可写 out/，使用同目录 node/bin 的 Node 24 与 pnpm 11.7.0。主账号把 io.nano.ios-dispatch.plist 放进 ~/Library/LaunchAgents 并用 launchctl bootstrap 加载到自己的 GUI 域。以主账号运行一次 `/bin/bash /Users/Shared/nano-ios-live/install.sh` 安装系统服务，由 launchd 以 nanoci 启动 worker。两者 KeepAlive，过载或进程退出无需再次 sudo。系统重启仍需解锁并登录主账号。生产凭据不得放入构建账号。普通账号和 sandbox-exec 无法提供虚拟机隔离，勿扩大接单范围。仅保留最近一次 out/last.log，禁止上传含敏感数据的日志。
 
 首次空闲时由 nanoci 创建并关闭空白 iOS 26.4 模拟器。仅此初始化允许连续高 CPU 最长约 40 秒，失败后停止接单以避免循环加载。每个任务克隆设备，完成后删除副本。克隆启动后静置 15 秒。主账号在安装目录的 bridge-ip 中设置本机 Bridge IPv4 地址。控制器领取前及执行中检查两项 /health，启动前异常或中途连续两次超时（单次 500 ms）或非 200 时回退。另设连续 90 秒整机 CPU 空闲低于 10% 的上限。空闲时连续按 10 秒窗口测整机 CPU，平均空闲率至少 25% 才接单，采样异常拒接。磁盘准入大于 32 GiB，运行时保留 25 GiB，内存压力异常即停止。查看 out/guard 确认最近一次保护或模板准备事件。
+
+## 桌面候选包六轮基准
+
+手动复测，常规 PR 和周度 RC 均不触发此命令。在仓库根使用 Node 24.22.1（含 node:sqlite）和 apps/im-server 的 ws 8.20.0。已有依赖可直接用，最小独立 checkout 可在该目录的 node_modules 放置 ws，或按仓库锁文件安装依赖。无需构建 Rust、前端、IM 或配置模型。
+
+只用可信的通用 Solo 包，拒绝预设远程 IM 的候选。隔离目录内关闭自动更新。先对照 manifest 的 installer.sha256 和 source_commit。把完整候选复制到专属临时目录，保留资源及 seed 归档。macOS 从只读挂载的 DMG 复制 Crewden.app 到 /private/tmp 下，传 Contents/MacOS/crewden-desktop。本地 Windows 只在新建的 Windows Sandbox 内执行。把完整解包目录放在沙盒自身的临时目录下，传与 seed-archives 同级的 CrewdenDesktop.exe。不要传安装器、日常安装、开发构建或仅复制一个可执行文件。每次用新 JSON 文件名。
+
+```sh
+node tests/integration/desktop-benchmark.mjs "<临时宿主绝对路径>" "<40位源码提交>" "<新报告.json>"
+node --test tests/integration/desktop-benchmark.test.mjs
+```
+
+Windows 候选在启动节点时会注册交互账号的计划任务，退出只停止任务。禁止直接在日常系统运行。使用禁止联网的 .wsb，从专用只读输入目录复制工具和候选至沙盒本地。沙盒内不配置凭据，不映射用户目录，准备好 Node、ws 和脚本后只导出 JSON。脚本检查 OS 账号 WDAGUtilityAccount 以防误操作，账号名不能证明隔离。无论成功失败都要关闭并销毁沙盒，随之丢弃任务。cleanup 仅指宿主和运行目录，discardWindowsSandboxAfterRun 提醒销毁沙盒。同机对照使用相同沙盒配置。
+
+第二条跑轻量合同。额外设置环境变量 DESKTOP_BENCH_REPORT 指向首条报告可断言六轮结构。基准创建全新隔离目录和 Solo 用户，仅用回环模型驱动真实 inbox 和 send_message。每段三条，完成后再发，正常退出后同根重开，复核绑定、身份及所有消息。结束自动回收运行目录，候选副本和报告由调用方保管。失败保留 stage、已取得的样本和清理结果，退出非零。只统计 ok 与 cleanup 都为 true 的完整样本，另列失败数与阶段。
+
+- freshReadyMs 含随包运行时解包、Solo 自动注册、认证与在线，reopenReadyMs 为重开至同一用户的节点上线。setupMs 包括本地模型验证保存、能力查询、绑定和角色读取。restoreMs 为重开后的绑定与历史核验。
+- 逐轮从提交输入前计时。wsMs 在匹配 WS 帧抵达时记录，persistedMs 为独立 SQLite 连接每 25 ms 读到同一回复的时间，包含调度与轮询误差，不能推断物理刷盘顺序。completedMs 是轮询观察到对应回合完成的时间。控制台 wait 日志有 300 ms 轮询误差，以 JSON 为准。
+- 在同机、同电源模式、相近负载、相同驱动版本下交替跑基线和候选，先各一次，出现差异再各跑至少三次。分别比较启动、绑定、第 1 和第 4 条及其余四条的中位数和范围，保留每次 JSON、驱动提交、机器标签与负载记录。headless-host 不测首窗、界面绘制或外部推理，跨机单点不设门限。
+
+### 托管 Windows 复测
+
+独立的 [Desktop benchmark](../../.github/workflows/desktop-benchmark.yml) 只接受手动触发。工作流进入默认分支后，在 Actions 选择 Desktop benchmark → Run workflow，选本仓 develop 或 main，输入正式版本号（不带 v）及对应标签的 40 位小写源码 SHA。也可在仓库根执行下列命令，后续版本只需更换两个参数。
+
+```sh
+gh workflow run desktop-benchmark.yml --ref develop -f version=2.12.0 -f source_sha=ea7dc5beb5740723bcdbb65bd619e447987256c8
+```
+
+只接受本仓通过官方 Actions 发布的稳定版本。校验标签、发布目标、资产上传者、GitHub 资产 SHA-256、随包清单的版本和源码、安装包摘要及大小。拒绝草稿、预发行、任意链接与 PR 产物。下载步骤独享只读令牌。后续步骤在空白 GitHub 托管 Windows VM 内静默安装，再复制带 seed 的程序目录到临时区运行同一 CLI。未发布的受信候选可按上文在本地 Mac 或一次性 Windows Sandbox 运行。
+
+Runner 和工作流标记仅防误用，禁止在普通机器伪造。下载 Actions 产物 desktop-benchmark-<run>-<attempt> 中的 report.json，保留 14 天。计划任务随 VM 回收。托管机与个人电脑的数据分开分析。

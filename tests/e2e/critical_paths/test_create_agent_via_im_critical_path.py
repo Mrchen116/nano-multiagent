@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from ._im_client import IMClient, restart_gateway
 from ._recording import (
     StubLLMStack,
-    _wait_records,
+    _load_records,
     _message_blob,
     stub_im_user,
     stub_llm_stack,
@@ -39,7 +40,30 @@ def _history_messages(request: dict) -> list[dict]:
     return messages
 
 
+def _reply_request(record: Path, turn: int) -> dict:
+    """Return the actual model request that read this turn, before its ACK."""
+    return next(
+        row["request"]
+        for row in _load_records(record)
+        if any(
+            part.get("tool_use_id") == f"read-{turn}" and not part.get("is_error")
+            for part in row["request"]["messages"][-1]["content"]
+            if isinstance(part, dict)
+        )
+    )
+
+
 @pytest.mark.e2e
+@pytest.mark.parametrize(
+    "stub_llm_stack",
+    [
+        {
+            "script": "anthropic_sse_collaboration_recording.py",
+            "env": {"NANO_FIXTURE_COLLABORATION": "created"},
+        }
+    ],
+    indirect=True,
+)
 def test_agent_created_via_im_preserves_context_across_restart(
     stub_im_user: IMClient, stub_llm_stack: StubLLMStack
 ) -> None:
@@ -101,7 +125,7 @@ def test_agent_created_via_im_preserves_context_across_restart(
     )
     assert workspace_root.is_dir()
     assert (
-        workspace_root / ".nanoassistant/ROLE.md"
+        e2e_stack.agent_home(new_agent_id) / "ROLE.md"
     ).read_text() == "CREATED_AGENT_INSTRUCTIONS"
     assert (
         im_user.get_agent_role(new_agent_id)["content"] == "CREATED_AGENT_INSTRUCTIONS"
@@ -120,7 +144,7 @@ def test_agent_created_via_im_preserves_context_across_restart(
     second = "SECOND" + secrets.token_hex(4).upper()
     im_user.send_message(conversation_id, second)
     im_user.wait_for_agent_reply_with(conversation_id, "ACK-2")
-    before = _wait_records(record, 2)[-1]
+    before = _reply_request(record, 2)
     restarted_at = restart_gateway(e2e_stack.wt_dir, e2e_stack.im_port)
     im_user.wait_for_node_reconnect(
         node_id=node_id,
@@ -130,12 +154,13 @@ def test_agent_created_via_im_preserves_context_across_restart(
     third = "AFTERRESTART" + secrets.token_hex(4).upper()
     im_user.send_message(conversation_id, third)
     im_user.wait_for_agent_reply_with(conversation_id, "ACK-3")
-    after = _wait_records(record, 3)[-1]
+    after = _reply_request(record, 3)
     # Compare actual historical message structure, not whether a model recalls a token.
     assert _history_messages(after)[: len(before["messages"])] == _history_messages(
         before
     )
-    blob = _message_blob(after)
+    # Global user text and previous sends are carried in tool results and calls.
+    blob = json.dumps(_history_messages(after), ensure_ascii=False)
     assert blob.index(sentinel) < blob.index(second) < blob.index(third)
     assert "ACK-1" in blob and "ACK-2" in blob
     assert "CREATED_AGENT_INSTRUCTIONS" in _message_blob(after)

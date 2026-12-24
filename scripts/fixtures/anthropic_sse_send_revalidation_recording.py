@@ -52,6 +52,9 @@ class Handler(RecordingHandler):
                 },
                 ensure_ascii=True,
             )
+        if not body.get("tools") and "Reply with the single word READY." in context:
+            self.send_sse(_sse_text("READY"))
+            return
         try:
             response = (
                 _sse_text('{"outcome":"allow"}')
