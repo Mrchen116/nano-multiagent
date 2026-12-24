@@ -152,6 +152,7 @@ def test_global_agent_reads_cross_chat_amendment_and_follows_same_child(
                     "owner_id": im_user.owner_id,
                     "display_name": f"Global J2 {suffix}",
                     "work_mode": "global",
+                    "execution_mode": "super",
                     "collaboration_scope": "team",
                     "default_model": stub_llm_stack.llm_model,
                     "tool_allowlist": [

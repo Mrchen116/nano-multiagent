@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from ._im_client import IMClient
+from ._im_client import IMClient, restart_gateway
+from ._im_polling import assert_absent_within
 from ._recording import StubLLMStack, _load_records, stub_im_user, stub_llm_stack
 
 
@@ -48,6 +49,21 @@ def test_cron_job_auto_pushes_message(
     ]
     assert results and not results[0].get("is_error")
     assert "EVENTS-SCHEDULE-FIRED" in json.dumps(records[-1]["messages"][-1])
+    # Replaying durable runtime events must not deliver an accepted wake twice.
+    floor = restart_gateway(stub_llm_stack.wt_dir, stub_llm_stack.im_port)
+    client.wait_for_node_reconnect(
+        node_id=stub_llm_stack.node_id, replacement_started_after=floor
+    )
+    assert_absent_within(
+        lambda: [
+            m["id"]
+            for m in client.agent_messages(conversation, "e2e")
+            if "SCHEDULE-DELIVERED" in m["content"]
+        ],
+        lambda ids: ids != [delivery["id"]],
+        window=3,
+        desc="one scheduled reply with stable identity across restart",
+    )
     # Only the tool creates the one-shot schedule; the test never sends its wake prompt.
     assert (
         len(
