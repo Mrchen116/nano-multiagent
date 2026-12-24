@@ -1,6 +1,6 @@
 ## MODIFIED Requirements
 
-### Requirement: iOS 聊天定位和阅读位置保持一致，不被动态内容覆盖
+### Requirement: 原生聊天阅读连续性
 
 客户端 SHALL 区分跟随最新与主动阅读历史，按用户最近的明确意图定位；尺寸变化和迟到的后台结果 SHALL NOT 覆盖更新的用户操作。
 

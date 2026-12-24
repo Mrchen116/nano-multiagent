@@ -113,6 +113,7 @@ struct ThreadView: View {
     @State private var isCurrentlyNearTail = false
     @State private var jumpSettleTask: Task<Void, Never>?
     @State private var unreadAnchorTarget: QuoteDestination?
+    @State private var initialTailScrollToken: UUID?
     private struct ThreadAnchorEvalKey: Equatable {
         let hydrated: Bool
         let firstUnreadID: String?
@@ -773,6 +774,15 @@ struct ThreadView: View {
                 proxy.scrollTo(id, anchor: .bottom)
             }
         }
+        .onChange(of: initialTailScrollToken) { _, token in
+            guard token != nil, followsTail, !userScrolling,
+                  let id = tailOptimistic.last?.key ?? replies.last?.id else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                proxy.scrollTo(id, anchor: .bottom)
+            }
+        }
         .task(id: threadWatermarkTrigger) {
             let trigger = threadWatermarkTrigger
             guard trigger.canMark, let messageID = trigger.messageID else { return }
@@ -843,7 +853,11 @@ struct ThreadView: View {
         case .none:
             if key.hydrated && unreadAnchor.phase == .skipped && unreadAnchor.entryFirstUnreadID == nil
                 && targetReply == nil && !userScrolling {
+                let wasFollowing = followsTail
                 followsTail = true
+                if !wasFollowing && !isCurrentlyNearTail {
+                    initialTailScrollToken = UUID()
+                }
             }
         }
     }
