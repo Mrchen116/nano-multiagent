@@ -2366,7 +2366,10 @@ export default class NanoRuntime {
           ? { ...source, kind: 'user' as const }
           : input.source.kind === 'represented'
             ? { ...source, kind: 'nano-represented' as const }
-            : { ...source, kind: 'nano-system' as const };
+            // Host reminders must take the same delivery and approval path as native schedules.
+            : input.source.kind === 'system' && input.source.channel === 'schedule'
+              ? { ...source, kind: 'schedule' as const }
+              : { ...source, kind: 'nano-system' as const };
       const original = freezeMessage({ id: MessageId(input.inputId), role: 'user' as const, content, source: mappedSource });
       const [message] = this.chatScope.queued(input.sessionId,original);
       if (!message || config?.collaborationScope === 'owner_only' && input.source.nanoTeamChat) return {accepted:false, withdrawn:true, durable:true};
