@@ -1,6 +1,6 @@
 # Delta Spec: IM Desktop Client
 
-> 目标: [docs/specs/im/desktop-client.md](../../../../specs/im/desktop-client.md)
+> 目标: [docs/specs/im/desktop-client.md](../../../../../specs/im/desktop-client.md)
 > 变更单元: feat-1156
 
 ## MODIFIED Requirements
