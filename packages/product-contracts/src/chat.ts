@@ -224,8 +224,13 @@ export function formatMediaTimestamp(timeSec: number): string {
 
 function compactAnchorLabelText(value: string | undefined, maxChars = 48): string {
   if (!value) return '';
-  // Neutralize unseen/bidi chars and prompt-header delimiters (`[`, `]`, backticks) from untrusted HTML labels.
-  const clean = value.replace(AGENT_UNSEEN_CHARS_RE, '').replace(/[\[\]`]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Normalize whitespace before stripping `\p{Cc}` so `\n`/`\t` become spaces instead of gluing words.
+  const clean = value
+    .replace(/\s+/g, ' ')
+    .replace(AGENT_UNSEEN_CHARS_RE, '')
+    .replace(/[\[\]`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return '';
   const chars = Array.from(clean);
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}…` : clean;
@@ -298,15 +303,31 @@ function compactSelectorForAgent(css: string | undefined): string | undefined {
   return truncateChars(singleLine, AGENT_SELECTOR_MAX_CHARS);
 }
 
-function sanitizeProjectedTextForAgent(value: string | undefined): string | undefined {
+function sanitizeProjectedSingleLineForAgent(value: string | undefined): string | undefined {
   if (!value) return undefined;
-  const cleaned = escapeUnseenForAgent(value).trim();
-  return cleaned || undefined;
+  const singleLine = value.replace(/\s+/g, ' ').trim();
+  if (!singleLine) return undefined;
+  return escapeUnseenForAgent(singleLine);
+}
+
+function sanitizeProjectedQuoteForAgent(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const normalized = value.replace(/\r\n?/g, '\n');
+  const escaped = normalized
+    .split('\n')
+    .map(line => escapeUnseenForAgent(line.replace(/\t/g, ' ')))
+    .join('\n')
+    .trim();
+  return escaped || undefined;
 }
 
 function cleanSectionContextItem(value: string | undefined, maxChars: number): string | undefined {
   if (!value) return undefined;
-  const clean = value.replace(AGENT_UNSEEN_CHARS_RE, '').replace(/\s+/g, ' ').trim();
+  const clean = value
+    .replace(/\s+/g, ' ')
+    .replace(AGENT_UNSEEN_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!clean) return undefined;
   return truncateChars(clean, maxChars).replaceAll(AGENT_HEADING_SEPARATOR, ' > ');
 }
@@ -400,9 +421,9 @@ export function projectAttachmentAnnotationAnchorForAgent(
 ): AttachmentAnnotationAnchor {
   switch (anchor.kind) {
     case 'html-dom': {
-      const css = sanitizeProjectedTextForAgent(compactSelectorForAgent(anchor.css_selector));
-      const label = sanitizeProjectedTextForAgent(anchor.label);
-      const quote = sanitizeProjectedTextForAgent(anchor.quote);
+      const css = compactSelectorForAgent(sanitizeProjectedSingleLineForAgent(anchor.css_selector));
+      const label = sanitizeProjectedSingleLineForAgent(anchor.label);
+      const quote = sanitizeProjectedQuoteForAgent(anchor.quote);
       const headings = cleanHeadingsForAgent(anchor.headings);
       const region = cleanSectionContextItem(anchor.region, AGENT_REGION_MAX_CHARS);
       return {
@@ -416,7 +437,7 @@ export function projectAttachmentAnnotationAnchorForAgent(
       };
     }
     case 'md-section': {
-      const quote = sanitizeProjectedTextForAgent(anchor.quote);
+      const quote = sanitizeProjectedQuoteForAgent(anchor.quote);
       return {
         kind: 'md-section',
         heading_id: anchor.heading_id,
@@ -425,7 +446,7 @@ export function projectAttachmentAnnotationAnchorForAgent(
       };
     }
     case 'pdf-page': {
-      const quote = sanitizeProjectedTextForAgent(anchor.quote);
+      const quote = sanitizeProjectedQuoteForAgent(anchor.quote);
       return {
         kind: 'pdf-page',
         page: anchor.page,

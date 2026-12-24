@@ -113,13 +113,13 @@ describe('Agent context projection for html-dom and Raft-aligned annotation form
     expect(boundedWhere.length).toBeLessThan(260);
     expect(boundedWhere).toContain('…');
 
-    // Unseen bidi/format chars are neutralized in compact header and structured JSON projection
+    // Unseen bidi/format chars are neutralized while preserving word-boundary newlines/tabs in labels, headings, and multi-line quotes
     const bidiCompact = formatAttachmentAnnotationAnchorLabel({
       kind: 'html-dom',
       target_kind: 'element',
-      label: 'btn\u061C\u202Eok',
+      label: 'Hello\nWorld\tbtn\u061C\u202Eok',
     });
-    expect(bidiCompact).toBe('btnok');
+    expect(bidiCompact).toBe('Hello World btnok');
     const bidiProjected = projectAttachmentAnnotationForAgent({
       attachment_message_id: 'msg_1',
       attachment_url: '/im/v1/conversations/c1/attachments/a1',
@@ -127,13 +127,19 @@ describe('Agent context projection for html-dom and Raft-aligned annotation form
       anchor: {
         kind: 'html-dom',
         target_kind: 'element',
-        css_selector: 'button#ok',
+        css_selector: `${'div.x > '.repeat(30)}button\u202E#ok`,
         label: 'btn\u202Eok',
-        quote: 'text\u061Cquote',
+        quote: 'line 1\nline 2\u061C',
+        headings: ['Tab\nOne'],
       },
     });
     expect(JSON.stringify(bidiProjected)).not.toContain('\u202E');
     expect(JSON.stringify(bidiProjected)).not.toContain('\u061C');
+    if (bidiProjected.anchor?.kind === 'html-dom') {
+      expect(bidiProjected.anchor.quote).toBe('line 1\nline 2\\u061c');
+      expect(bidiProjected.anchor.headings).toEqual(['Tab One']);
+      expect(bidiProjected.anchor.css_selector?.length).toBeLessThanOrEqual(200);
+    }
   });
 
   it('retains bounded css_selector, headings, and region while stripping prefix/suffix/offsets in Inbox.read and ToolReferences', () => {
