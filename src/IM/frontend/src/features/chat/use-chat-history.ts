@@ -283,21 +283,24 @@ export function useChatHistory({
     if (messagesQuery.data.unread_threads !== undefined) {
       setUnreadThreads(messagesQuery.data.unread_threads);
     }
-    // Only latch initial unread anchor from a fresh post-entry fetch; warm React Query cache from
-    // a prior visit can carry stale `first_unread_message_id` (null or already-read message).
+    pendingLiveMessageIdsRef.current.clear();
+    pendingDiscardedMessageIdsRef.current.clear();
+  }, [conversationId, Boolean(activeConversation), messagesQuery.data]);
+
+  // Latch initial unread anchor in a separate effect so background refetch state
+  // transitions (`isFetching` / `dataUpdatedAt`) never re-dispatch `reset` on the live timeline.
+  useEffect(() => {
+    if (!conversationId || !activeConversation || !messagesQuery.data) return;
     const isFreshForVisit =
       !messagesQuery.isPlaceholderData
       && (messagesQuery.dataUpdatedAt > visitUnreadBaselineRef.current.dataUpdatedAt
         || (!messagesQuery.isFetching && messagesQuery.isFetchedAfterMount));
-    if (isFreshForVisit) {
-      setInitialUnreadAnchor((current) =>
-        current?.conversationId === conversationId
-          ? current
-          : { conversationId, firstUnreadMessageId: messagesQuery.data.first_unread_message_id ?? null },
-      );
-    }
-    pendingLiveMessageIdsRef.current.clear();
-    pendingDiscardedMessageIdsRef.current.clear();
+    if (!isFreshForVisit) return;
+    setInitialUnreadAnchor((current) =>
+      current?.conversationId === conversationId
+        ? current
+        : { conversationId, firstUnreadMessageId: messagesQuery.data.first_unread_message_id ?? null },
+    );
   }, [
     conversationId,
     Boolean(activeConversation),
