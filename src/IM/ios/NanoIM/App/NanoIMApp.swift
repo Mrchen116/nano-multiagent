@@ -310,6 +310,7 @@ final class AppModel {
         chat?.resetProjection()
         chat = nil
         chatPartition = nil
+        AgentCapabilityQueueStore.shared.resetAll()
     }
 
     /// Two phases on purpose: the local start must not wait for any network round trip, and a
@@ -983,12 +984,21 @@ private struct RootTabs: View {
                   let agentID = data["agent_id"].stringValue, !agentID.isEmpty,
                   let status = data["status"].stringValue, status == "committed" || status == "rejected" else { return }
             let keys = data["changed_keys"].arrayValue?.compactMap(\.stringValue) ?? []
+            let opID = data["operation_id"].stringValue
+            let eventMessage = data["message"].stringValue
+            AgentCapabilityQueueStore.shared.recordServerOutcome(operationID: opID, status: status, message: eventMessage)
             let desktopCtx = ActiveAgentConfigScreen.cachedDesktopContext[agentID]
             if keys.contains("feature:computer_use"), var updatedCtx = desktopCtx {
                 updatedCtx.desiredComputerUse = nil
                 ActiveAgentConfigScreen.cachedDesktopContext[agentID] = updatedCtx
             }
             if ActiveAgentConfigScreen.activeAgentID == agentID { return }
+            if AgentCapabilityQueueStore.shared.hasItems(for: agentID) {
+                if status == "rejected" {
+                    AgentCapabilityQueueStore.shared.markRejected(agentID: agentID, operationID: opID, message: eventMessage)
+                }
+                Task { await AgentCapabilityQueueStore.shared.reconcileInBackground(agentID: agentID, client: client) }
+            }
             let agentName = inAppLinkDirectory.agentNames[agentID]
                 ?? ActiveAgentConfigScreen.cachedDisplayNames[agentID]
                 ?? data["display_name"].stringValue
@@ -1009,22 +1019,26 @@ private struct RootTabs: View {
                     ? L("\(agentName) · 设置未生效", "\(agentName) · Settings did not apply")
                     : L("\(agentName) · 设置已生效", "\(agentName) · Settings applied")
             }
-            let detail = isError ? data["message"].stringValue : permDetail
-            let opID = data["operation_id"].stringValue ?? UUID().uuidString
+            let detail = isError ? eventMessage : permDetail
+            let bannerOpID = opID ?? UUID().uuidString
             configBannerDismissTask?.cancel()
             withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                configSettlementBanner = ConfigSettlementBanner(id: "\(opID)-\(status)", text: headline, detail: detail, tone: tone)
+                configSettlementBanner = ConfigSettlementBanner(id: "\(bannerOpID)-\(status)", text: headline, detail: detail, tone: tone)
             }
             let delaySeconds: Double = tone == .success ? 4.0 : 6.0
             configBannerDismissTask = Task {
                 try? await Task.sleep(for: .seconds(delaySeconds))
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    if configSettlementBanner?.id == "\(opID)-\(status)" {
+                    if configSettlementBanner?.id == "\(bannerOpID)-\(status)" {
                         withAnimation(.easeOut(duration: 0.2)) { configSettlementBanner = nil }
                     }
                 }
             }
+        }
+        .onChange(of: chat.connection == .online) { _, isOnline in
+            guard isOnline else { return }
+            Task { await AgentCapabilityQueueStore.shared.reconcileAllInBackground(client: client) }
         }
         .environment(\.teamDiscoveryEnabled, teamDiscoveryEnabled)
         .onChange(of: teamDiscoveryEnabled) { _, enabled in

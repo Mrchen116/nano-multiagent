@@ -112,6 +112,15 @@ export function AgentConfigToastHost() {
   const dismissToast = useAgentConfigToastStore((s) => s.dismissToast);
 
   useEffect(() => {
+    const reconcileAgent = (agentId: string) => {
+      void getAgentDetailState(agentId)
+        .then((fresh) => {
+          useAgentCapabilityQueueStore
+            .getState()
+            .reconcileFromServer(agentId, fresh.config, fresh.pendingOperation, fresh.config.node_status === "online");
+        })
+        .catch(() => undefined);
+    };
     return subscribeUserStream({
       onEvent: (event) => {
         if (event.eventType !== "agent.config.updated") return;
@@ -122,15 +131,18 @@ export function AgentConfigToastHost() {
         void queryClient.invalidateQueries({ queryKey: ["settings", "agents"], exact: true });
         // If queued capability changes exist for this agent while the user is away in Chat,
         // reconcile from server and keep draining the queue in the background.
-        const queued = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId];
-        if (queued?.length) {
-          void getAgentDetailState(agentId)
-            .then((fresh) => {
-              useAgentCapabilityQueueStore
-                .getState()
-                .reconcileFromServer(agentId, fresh.config, fresh.pendingOperation, fresh.config.node_status === "online");
-            })
-            .catch(() => undefined);
+        const store = useAgentCapabilityQueueStore.getState();
+        const queued = store.itemsByAgent[agentId];
+        if (queued?.length && !store.hasActiveView(agentId)) {
+          reconcileAgent(agentId);
+        }
+      },
+      onRecovery: () => {
+        const store = useAgentCapabilityQueueStore.getState();
+        for (const [agentId, items] of Object.entries(store.itemsByAgent)) {
+          if (items.length > 0 && !store.hasActiveView(agentId)) {
+            reconcileAgent(agentId);
+          }
         }
       },
     });

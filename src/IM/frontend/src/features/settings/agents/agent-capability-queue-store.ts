@@ -15,6 +15,7 @@ import { capabilityCatalog } from "./capability-editor";
 import {
   AgentConfigRequestError,
   getAgentConfigRequestDetail,
+  getAgentDetailState,
   isConfigApplyPendingError,
   updateAgentConfig,
   type AgentConfig,
@@ -44,6 +45,12 @@ interface AgentQueueRuntime {
   personal: boolean;
   zh: boolean;
   draining: boolean;
+  /** Pauses draining when 503 config_apply_pending belongs to another operation until server clears it. */
+  blockedByForeignPending: boolean;
+  /** True while AgentDetailPage callbacks are attached for this agent. */
+  hasActiveView: boolean;
+  /** Set when a commit settles while detached so returning with stale cached React Query data won't downgrade serverBase. */
+  committedWhileDetached: boolean;
   onConfirmed?: (confirmed: AgentConfig) => void;
   onPending?: (pending: PendingConfigOperation) => void;
   onBlocksRejected?: (error: unknown) => boolean;
@@ -53,6 +60,7 @@ interface AgentQueueRuntime {
 
 interface AgentQueueStoreState {
   itemsByAgent: Record<string, CapabilityQueueItem[]>;
+  hasActiveView: (agentId: string) => boolean;
   syncContext: (
     agentId: string,
     ctx: {
@@ -60,6 +68,7 @@ interface AgentQueueStoreState {
       capabilities: CapabilitySnapshot | null;
       personal: boolean;
       zh: boolean;
+      pendingOperation?: PendingConfigOperation | null;
       onConfirmed?: (confirmed: AgentConfig) => void;
       onPending?: (pending: PendingConfigOperation) => void;
       onBlocksRejected?: (error: unknown) => boolean;
@@ -95,10 +104,36 @@ function clearBusyTimer(agentId: string) {
 function getRuntime(agentId: string): AgentQueueRuntime {
   let rt = runtimes.get(agentId);
   if (!rt) {
-    rt = { serverBase: null, capabilities: null, personal: false, zh: true, draining: false };
+    rt = {
+      serverBase: null,
+      capabilities: null,
+      personal: false,
+      zh: true,
+      draining: false,
+      blockedByForeignPending: false,
+      hasActiveView: false,
+      committedWhileDetached: false,
+    };
     runtimes.set(agentId, rt);
   }
   return rt;
+}
+
+/** Keep rt.serverBase monotonic while queue items are active or after a detached background commit. Returns false if incoming was rejected as stale. */
+function maybeAdvanceServerBase(rt: AgentQueueRuntime, incoming: AgentConfig, hasActiveItems: boolean): boolean {
+  if (rt.draining) return true;
+  if (
+    rt.serverBase &&
+    (hasActiveItems || rt.committedWhileDetached) &&
+    incoming.profile_version < rt.serverBase.profile_version
+  ) {
+    return false;
+  }
+  rt.serverBase = incoming;
+  if (rt.committedWhileDetached) {
+    rt.committedWhileDetached = false;
+  }
+  return true;
 }
 
 function applyActionsOntoConfig(
@@ -212,7 +247,7 @@ function buildPatchPayload(nextConfig: AgentConfig) {
 
 async function drainAgentQueue(agentId: string): Promise<void> {
   const rt = getRuntime(agentId);
-  if (rt.draining) return;
+  if (rt.draining || rt.blockedByForeignPending) return;
   const currentItems = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? [];
   if (currentItems.some(item => item.phase === "waiting_idle" || item.phase === "verifying")) return;
   const nextIndex = currentItems.findIndex(item => item.phase === "queued");
@@ -231,7 +266,9 @@ async function drainAgentQueue(agentId: string): Promise<void> {
     useAgentCapabilityQueueStore.setState(state => ({
       itemsByAgent: {
         ...state.itemsByAgent,
-        [agentId]: (state.itemsByAgent[agentId] ?? []).filter(entry => entry !== item),
+        [agentId]: (state.itemsByAgent[agentId] ?? []).filter(
+          entry => entry !== item && !(entry.targetKey === item.targetKey && entry.phase === "error"),
+        ),
       },
     }));
     if (rt.serverBase) rt.onStateChanged?.(rt.serverBase);
@@ -283,12 +320,14 @@ async function drainAgentQueue(agentId: string): Promise<void> {
           node_status: updated.node_status ?? base.node_status ?? capabilities.node_status ?? null,
         }
       : { ...nextConfig, profile_version: base.profile_version + 1 };
+    rt.blockedByForeignPending = false;
     rt.serverBase = confirmed;
+    if (!rt.hasActiveView) rt.committedWhileDetached = true;
     useAgentCapabilityQueueStore.setState(state => ({
       itemsByAgent: {
         ...state.itemsByAgent,
         [agentId]: (state.itemsByAgent[agentId] ?? []).filter(
-          entry => !(entry.targetKey === item.targetKey && entry.phase === "applying"),
+          entry => !(entry.targetKey === item.targetKey && (entry.phase === "applying" || entry.phase === "error")),
         ),
       },
     }));
@@ -302,6 +341,10 @@ async function drainAgentQueue(agentId: string): Promise<void> {
       const operationId = reqErr?.operationId ?? "pending";
       const changedKeys = reqErr?.changedKeys.length ? reqErr.changedKeys : [item.targetKey];
       const belongsToItem = changedKeys.includes(item.targetKey);
+      if (!belongsToItem) {
+        // Pause draining until the foreign pending operation settles on the server.
+        rt.blockedByForeignPending = true;
+      }
       useAgentCapabilityQueueStore.setState(state => ({
         itemsByAgent: {
           ...state.itemsByAgent,
@@ -368,7 +411,17 @@ async function drainAgentQueue(agentId: string): Promise<void> {
           ),
         },
       }));
-      rt.onVerifyNeeded?.();
+      if (rt.onVerifyNeeded) {
+        rt.onVerifyNeeded();
+      } else {
+        void getAgentDetailState(agentId)
+          .then((fresh) => {
+            useAgentCapabilityQueueStore
+              .getState()
+              .reconcileFromServer(agentId, fresh.config, fresh.pendingOperation, fresh.config.node_status === "online");
+          })
+          .catch(() => undefined);
+      }
       if (rt.serverBase) rt.onStateChanged?.(rt.serverBase);
     }
   } finally {
@@ -377,6 +430,7 @@ async function drainAgentQueue(agentId: string): Promise<void> {
 
   const remaining = useAgentCapabilityQueueStore.getState().itemsByAgent[agentId] ?? [];
   if (
+    !rt.blockedByForeignPending &&
     !remaining.some(entry => entry.phase === "waiting_idle" || entry.phase === "verifying") &&
     remaining.some(entry => entry.phase === "queued")
   ) {
@@ -387,21 +441,31 @@ async function drainAgentQueue(agentId: string): Promise<void> {
 /** Per-agent FIFO queue for capability toggles so users can flip independent switches rapidly without sibling lockouts. */
 export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, get) => ({
   itemsByAgent: {},
+  hasActiveView: (agentId) => Boolean(runtimes.get(agentId)?.hasActiveView),
   syncContext: (agentId, ctx) => {
     const rt = getRuntime(agentId);
-    if (!rt.draining) rt.serverBase = ctx.serverBase;
+    const hasActiveItems = (get().itemsByAgent[agentId] ?? []).some(entry => entry.phase !== "error");
+    maybeAdvanceServerBase(rt, ctx.serverBase, hasActiveItems);
     rt.capabilities = ctx.capabilities;
     rt.personal = ctx.personal;
     rt.zh = ctx.zh;
+    rt.hasActiveView = true;
     rt.onConfirmed = ctx.onConfirmed;
     rt.onPending = ctx.onPending;
     rt.onBlocksRejected = ctx.onBlocksRejected;
     rt.onVerifyNeeded = ctx.onVerifyNeeded;
     rt.onStateChanged = ctx.onStateChanged;
+    if (ctx.pendingOperation === null && rt.blockedByForeignPending) {
+      rt.blockedByForeignPending = false;
+      if ((get().itemsByAgent[agentId] ?? []).some(entry => entry.phase === "queued")) {
+        void drainAgentQueue(agentId);
+      }
+    }
   },
   detachCallbacks: (agentId) => {
     const rt = runtimes.get(agentId);
     if (!rt) return;
+    rt.hasActiveView = false;
     rt.onConfirmed = undefined;
     rt.onPending = undefined;
     rt.onBlocksRejected = undefined;
@@ -414,7 +478,7 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
     const rt = getRuntime(agentId);
     const targetKey = `${primary.kind}:${primary.name}`;
     const existing = get().itemsByAgent[agentId] ?? [];
-    const hasWaiting = existing.some(entry => entry.phase === "waiting_idle" || entry.phase === "verifying");
+    const hasWaiting = existing.some(entry => entry.phase === "waiting_idle" || entry.phase === "verifying") || rt.blockedByForeignPending;
     const nextEntry: CapabilityQueueItem = {
       targetKey,
       kind: primary.kind,
@@ -465,13 +529,21 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
   },
   reconcileFromServer: (agentId, confirmed, pendingOperation, nodeOnline) => {
     const rt = getRuntime(agentId);
-    if (!rt.draining) rt.serverBase = confirmed;
     const existing = get().itemsByAgent[agentId] ?? [];
-    if (existing.length === 0) return;
+    const hasActiveItems = existing.some(entry => entry.phase !== "error");
+    // Ignore strictly older snapshots while monotonic protection is active so stale GETs never fail waiting_idle/verifying items.
+    if (!maybeAdvanceServerBase(rt, confirmed, hasActiveItems)) {
+      return;
+    }
+    if (existing.length === 0) {
+      if (!pendingOperation) rt.blockedByForeignPending = false;
+      return;
+    }
 
     const outcomes = useAgentConfigToastStore.getState().lastOutcomesByOp;
     const pendingKeys = pendingOperation?.changed_keys ?? [];
     let changed = false;
+    const settledKeys = new Set<string>();
     const nextList: CapabilityQueueItem[] = [];
 
     for (const entry of existing) {
@@ -482,10 +554,9 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
         }
         changed = true;
         const settled = entry.operationId ? outcomes[entry.operationId] : undefined;
-        const applied =
-          confirmed.profile_version > (entry.baseVersion ?? 0) ||
-          configMatchesItem(confirmed, entry, rt.capabilities, rt.personal);
+        const applied = configMatchesItem(confirmed, entry, rt.capabilities, rt.personal);
         if (applied && settled?.status !== "rejected") {
+          settledKeys.add(entry.targetKey);
           continue;
         }
         nextList.push({
@@ -518,6 +589,7 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
         }
         changed = true;
         if (configMatchesItem(confirmed, entry, rt.capabilities, rt.personal)) {
+          settledKeys.add(entry.targetKey);
           continue;
         }
         nextList.push({
@@ -531,11 +603,18 @@ export const useAgentCapabilityQueueStore = create<AgentQueueStoreState>((set, g
       nextList.push(entry);
     }
 
+    const finalList = settledKeys.size > 0
+      ? nextList.filter(entry => !(entry.phase === "error" && settledKeys.has(entry.targetKey)))
+      : nextList;
+    if (finalList.length !== nextList.length) changed = true;
+
+    rt.blockedByForeignPending = Boolean(pendingOperation && !finalList.some(entry => entry.phase === "waiting_idle"));
+
     if (changed) {
-      set(state => ({ itemsByAgent: { ...state.itemsByAgent, [agentId]: nextList } }));
+      set(state => ({ itemsByAgent: { ...state.itemsByAgent, [agentId]: finalList } }));
       if (rt.serverBase) rt.onStateChanged?.(rt.serverBase);
     }
-    if (!pendingOperation && nextList.some(entry => entry.phase === "queued")) {
+    if (!pendingOperation && !rt.blockedByForeignPending && finalList.some(entry => entry.phase === "queued")) {
       void drainAgentQueue(agentId);
     }
   },

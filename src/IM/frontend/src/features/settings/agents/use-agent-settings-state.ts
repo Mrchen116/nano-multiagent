@@ -140,7 +140,7 @@ export function useAgentSettingsState(agentId: string) {
         ...(modelSource.capabilities.main_runtimes ? { main_runtimes: modelSource.capabilities.main_runtimes } : {}),
       },
     };
-  }, [rawData, query.data, models.data, saved.data]);
+  }, [rawData, query.data, query.isFetching, models.data, saved.data]);
 
   const nodeState = streamReady ? mergedData?.config.node_status ?? "unknown" : "unknown";
   const connectionReadOnly = nodeState !== "online";
