@@ -520,6 +520,7 @@ export function useHtmlPreviewBridge({
         const label = sanitizeLabel(payload.label, MAX_HTML_LABEL) || undefined;
         const rawHeadings = Array.isArray(payload.headings)
           ? payload.headings
+              .slice(0, MAX_HTML_HEADINGS * 4)
               .map(h => sanitizeLabel(h, MAX_HTML_HEADING))
               .filter(Boolean)
               .slice(0, MAX_HTML_HEADINGS)

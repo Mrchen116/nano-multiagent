@@ -224,8 +224,8 @@ export function formatMediaTimestamp(timeSec: number): string {
 
 function compactAnchorLabelText(value: string | undefined, maxChars = 48): string {
   if (!value) return '';
-  // Neutralize prompt-header delimiters (`[`, `]`, backticks) from untrusted HTML labels.
-  const clean = value.replace(/[\[\]`]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Neutralize unseen/bidi chars and prompt-header delimiters (`[`, `]`, backticks) from untrusted HTML labels.
+  const clean = value.replace(AGENT_UNSEEN_CHARS_RE, '').replace(/[\[\]`]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const chars = Array.from(clean);
   return chars.length > maxChars ? `${chars.slice(0, maxChars - 1).join('').trimEnd()}…` : clean;
@@ -298,6 +298,12 @@ function compactSelectorForAgent(css: string | undefined): string | undefined {
   return truncateChars(singleLine, AGENT_SELECTOR_MAX_CHARS);
 }
 
+function sanitizeProjectedTextForAgent(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const cleaned = escapeUnseenForAgent(value).trim();
+  return cleaned || undefined;
+}
+
 function cleanSectionContextItem(value: string | undefined, maxChars: number): string | undefined {
   if (!value) return undefined;
   const clean = value.replace(AGENT_UNSEEN_CHARS_RE, '').replace(/\s+/g, ' ').trim();
@@ -353,11 +359,13 @@ export function formatAttachmentAnnotationWhereForAgent(
   if (anchor.kind !== 'html-dom') {
     return formatAttachmentAnnotationAnchorLabel(anchor);
   }
-  const css = compactSelectorForAgent(anchor.css_selector);
-  const lastStep = css ? css.split('>').pop()?.trim() : undefined;
+  const rawCss = anchor.css_selector?.replace(/\r?\n/g, ' ').replace(/\s+/g, ' ').trim() || undefined;
+  const css = compactSelectorForAgent(rawCss);
+  const lastStep = rawCss ? rawCss.split('>').pop()?.trim() : undefined;
   const parts: string[] = [];
   if (anchor.target_kind === 'element') {
-    const tag = extractHtmlTagName(anchor.label) ?? extractHtmlTagName(lastStep);
+    // Prefer the leaf CSS selector step over free-text label so prose labels never masquerade as HTML tags.
+    const tag = extractHtmlTagName(lastStep) ?? extractHtmlTagName(anchor.label);
     parts.push(tag ? `element <${tag}>` : 'element');
   } else {
     const tag = extractHtmlTagName(lastStep);
@@ -392,32 +400,38 @@ export function projectAttachmentAnnotationAnchorForAgent(
 ): AttachmentAnnotationAnchor {
   switch (anchor.kind) {
     case 'html-dom': {
-      const css = compactSelectorForAgent(anchor.css_selector);
+      const css = sanitizeProjectedTextForAgent(compactSelectorForAgent(anchor.css_selector));
+      const label = sanitizeProjectedTextForAgent(anchor.label);
+      const quote = sanitizeProjectedTextForAgent(anchor.quote);
       const headings = cleanHeadingsForAgent(anchor.headings);
       const region = cleanSectionContextItem(anchor.region, AGENT_REGION_MAX_CHARS);
       return {
         kind: 'html-dom',
         target_kind: anchor.target_kind,
         ...(css ? { css_selector: css } : {}),
-        ...(anchor.label ? { label: anchor.label } : {}),
-        ...(anchor.quote ? { quote: anchor.quote } : {}),
+        ...(label ? { label } : {}),
+        ...(quote ? { quote } : {}),
         ...(headings ? { headings } : {}),
         ...(region ? { region } : {}),
       };
     }
-    case 'md-section':
+    case 'md-section': {
+      const quote = sanitizeProjectedTextForAgent(anchor.quote);
       return {
         kind: 'md-section',
         heading_id: anchor.heading_id,
         heading_title: anchor.heading_title,
-        ...(anchor.quote ? { quote: anchor.quote } : {}),
+        ...(quote ? { quote } : {}),
       };
-    case 'pdf-page':
+    }
+    case 'pdf-page': {
+      const quote = sanitizeProjectedTextForAgent(anchor.quote);
       return {
         kind: 'pdf-page',
         page: anchor.page,
-        ...(anchor.quote ? { quote: anchor.quote } : {}),
+        ...(quote ? { quote } : {}),
       };
+    }
     default:
       return anchor;
   }

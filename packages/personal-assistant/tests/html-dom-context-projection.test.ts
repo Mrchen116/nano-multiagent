@@ -100,15 +100,40 @@ describe('Agent context projection for html-dom and Raft-aligned annotation form
     expect(textWhere).toContain('selector "p[data-title=\\"a · b\\"]"');
     expect(textWhere).toContain('in "Section > One"');
 
-    // Overlong css_selector (>200 chars) is bounded with ellipsis
-    const longSel = `#root > ${Array.from({ length: 30 }, (_, i) => `div.level-${i}`).join(' > ')}`;
+    // Overlong css_selector (>200 chars) is bounded with ellipsis while <tag> is extracted from the untruncated leaf
+    const longSel = `#root > ${Array.from({ length: 30 }, (_, i) => `div.level-${i}`).join(' > ')} > button.cta`;
     const boundedWhere = formatAttachmentAnnotationWhereForAgent({
       kind: 'html-dom',
       target_kind: 'element',
       css_selector: longSel,
+      label: 'Submit order',
     });
+    expect(boundedWhere).toContain('element <button>');
+    expect(boundedWhere).not.toContain('element <submit>');
     expect(boundedWhere.length).toBeLessThan(260);
     expect(boundedWhere).toContain('…');
+
+    // Unseen bidi/format chars are neutralized in compact header and structured JSON projection
+    const bidiCompact = formatAttachmentAnnotationAnchorLabel({
+      kind: 'html-dom',
+      target_kind: 'element',
+      label: 'btn\u061C\u202Eok',
+    });
+    expect(bidiCompact).toBe('btnok');
+    const bidiProjected = projectAttachmentAnnotationForAgent({
+      attachment_message_id: 'msg_1',
+      attachment_url: '/im/v1/conversations/c1/attachments/a1',
+      file_name: 'p.html',
+      anchor: {
+        kind: 'html-dom',
+        target_kind: 'element',
+        css_selector: 'button#ok',
+        label: 'btn\u202Eok',
+        quote: 'text\u061Cquote',
+      },
+    });
+    expect(JSON.stringify(bidiProjected)).not.toContain('\u202E');
+    expect(JSON.stringify(bidiProjected)).not.toContain('\u061C');
   });
 
   it('retains bounded css_selector, headings, and region while stripping prefix/suffix/offsets in Inbox.read and ToolReferences', () => {

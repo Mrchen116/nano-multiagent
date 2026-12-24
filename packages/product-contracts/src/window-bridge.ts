@@ -801,10 +801,11 @@ if(parts.length>0)return normText(parts.join(" "),max);
 return"";
 }
 function collectSectionContext(el){
+if(!el||el.nodeType!==1)return{};
 var region="";
 var LANDMARK_TAGS={SECTION:1,NAV:1,MAIN:1,ASIDE:1,ARTICLE:1,DIALOG:1};
 var LANDMARK_ROLES={region:1,tabpanel:1,dialog:1,navigation:1,main:1,complementary:1,article:1};
-var cur=el&&el.nodeType===1?el:null;
+var cur=el;
 while(cur&&cur!==document.documentElement&&cur!==document.body){
 if(!isLayerNode(cur)){
 var role=(cur.getAttribute&&cur.getAttribute("role")||"").toLowerCase();
@@ -822,10 +823,19 @@ var tablists=_querySelectorAll.call(document,'[role="tablist"]');
 for(var ti=0;ti<tablists.length&&activeTabs.length<1;ti++){
 var tl=tablists[ti];
 if(isLayerNode(tl)||isHiddenOrDetached(tl))continue;
-var pos=el&&el.compareDocumentPosition?el.compareDocumentPosition(tl):0;
-if(!(pos&2)&&!(tl.contains&&tl.contains(el)))continue;
-var tab=tl.querySelector('[role="tab"].active,[role="tab"][aria-current="true"],[role="tab"][aria-current="page"]')||tl.querySelector('[role="tab"][aria-selected="true"]');
-if(tab&&!isHiddenOrDetached(tab)){
+var pos=el.compareDocumentPosition?el.compareDocumentPosition(tl):0;
+if((pos&1)||(!(pos&2)&&!(tl.contains&&tl.contains(el))))continue;
+var tabs=Element.prototype.querySelectorAll.call(tl,'[role="tab"]');
+var activeTab=null,ariaTab=null;
+for(var tbi=0;tbi<tabs.length;tbi++){
+var cand=tabs[tbi];
+if(isHiddenOrDetached(cand))continue;
+var isCur=(cand.classList&&cand.classList.contains("active"))||cand.getAttribute("aria-current")==="true"||cand.getAttribute("aria-current")==="page";
+if(isCur&&!activeTab){activeTab=cand;break;}
+if(cand.getAttribute("aria-selected")==="true"&&!ariaTab)ariaTab=cand;
+}
+var tab=activeTab||ariaTab;
+if(tab){
 var tabText=normText(tab.textContent||tab.getAttribute("aria-label")||"",MAX_HEADING);
 if(tabText)activeTabs.push(tabText);
 }
@@ -837,8 +847,8 @@ var headingNodes=_querySelectorAll.call(document,'h1,h2,h3,h4,h5,h6,[role="headi
 for(var hi=0;hi<headingNodes.length;hi++){
 var h=headingNodes[hi];
 if(isLayerNode(h)||isHiddenOrDetached(h))continue;
-var hPos=el&&el.compareDocumentPosition?el.compareDocumentPosition(h):0;
-if(h!==el&&!(hPos&2)&&!(h.contains&&h.contains(el)))continue;
+var hPos=el.compareDocumentPosition?el.compareDocumentPosition(h):0;
+if((hPos&1)||(h!==el&&!(hPos&2)&&!(h.contains&&h.contains(el))))continue;
 var hText=normText(h.textContent||h.getAttribute("aria-label")||"",MAX_HEADING);
 if(!hText)continue;
 var hTag=(h.tagName||"").toUpperCase();
